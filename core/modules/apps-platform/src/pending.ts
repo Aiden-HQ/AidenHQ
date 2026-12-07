@@ -12,7 +12,7 @@ type Query = (sql: string, params?: unknown[]) => Promise<{ rows: Record<string,
 export async function pendingDeploys(q: Query, ctx: HostApi): Promise<void> {
   const gone = await q("delete from pending_deploys where (sha is null and since < now() - interval '15 minutes') or since < now() - interval '2 hours' returning app, sha");
   for (const g of gone.rows) if (g.sha) console.error(`apps: the deploy of ${String(g.app)} at ${String(g.sha).slice(0, 12)} waited two hours and was given up`);
-  await q("update pending_deploys set handed = true where not handed and sha is not null and since < now() - interval '6 minutes'");
+  await q("update pending_deploys set handed = true, tries = tries + 1 where not handed and sha is not null and since < now() - interval '6 minutes'");
   const { rows } = await q("select app, req, sha, grace, tries from pending_deploys where handed and sha is not null order by since");
   for (const r of rows) {
     const app = String(r.app), sha = String(r.sha);

@@ -209,5 +209,5 @@ test("a build reaches no Docker socket, launcher state or entitlement, and a fai
   expect(String(linked)).not.toContain(KEY);
 
   // No such folder at the commit.
-  expect(String(await images().image({ ...app, path: "nowhere" }).catch((e: unknown) => e))).toContain("has no folder nowhere");
+  expect(String(await images().image({ ...app, path: "nowhere" }, undefined, { waitMs: 60_000 }).catch((e: unknown) => e))).toContain("has no folder nowhere");
 }, 900_000);

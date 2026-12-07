@@ -8,7 +8,8 @@ import { APP_IMAGE, type AppBuildView, appImageTag, BuildId, ImageApp } from "./
 // the app's folder at one commit, so its layer cache is shared across builds and a Dockerfile that upgrades libc6 (gVisor
 // can't run that) still builds. The launcher is the one Docker client: the build gets only the tar the kernel sent as its
 // folder and these fixed flags. No `--allow` (so `RUN --network=host` and insecure mode are refused), secret, ssh, build
-// arg, extra context or platform; the default build network, as legacy. A build runs as this launcher's child: a restart
+// arg, extra context or platform; the host daemon's own builder (a buildx config of the launcher's own, empty, so no
+// container or remote builder anyone selected is used); the default build network, as legacy. A build runs as this launcher's child: a restart
 // ends it, and the kernel asks again (protocol.ts AppBuildView).
 
 // Legacy's build box limit; a build past it is killed (BuildKit cancels it).
@@ -26,9 +27,9 @@ type Docker = (args: string[], o?: { timeoutMs?: number; max?: number; stdin?: n
 
 // `docker buildx` runs the buildx plugin as a process of its own: the build is its own process group, killed whole at the
 // deadline (killing only the docker CLI leaves the plugin building).
-function build(args: string[], timeoutMs: number): Promise<Result> {
+function build(args: string[], timeoutMs: number, buildxConfig: string): Promise<Result> {
   return new Promise((resolve) => {
-    const c = spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const c = spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"], detached: true, env: { ...process.env, BUILDX_CONFIG: buildxConfig } });
     let out = "", timedOut = false;
     const keep = (d: Buffer) => (out = (out + d.toString("utf8")).slice(-LOG_MAX));
     c.stdout.on("data", keep);
@@ -54,7 +55,11 @@ export function appBuilds(o: { state: string; docker?: Docker; build?: typeof bu
   const root = join(o.state, "app-builds");
   mkdirSync(root, { recursive: true, mode: 0o700 });
   // A context left by a build a restart cut off: nothing reads it again.
-  for (const d of readdirSync(root)) rmSync(join(root, d, "ctx"), { recursive: true, force: true });
+  for (const d of readdirSync(root)) for (const f of ["ctx", "context.tar"]) rmSync(join(root, d, f), { recursive: true, force: true });
+  // buildx keeps its builder choice here: nothing ever selects one, so a build runs on the current context's docker driver.
+  const buildx = join(o.state, "buildx");
+  rmSync(buildx, { recursive: true, force: true });
+  mkdirSync(buildx, { recursive: true, mode: 0o700 });
   const running = new Map<string, { since: number; done: Promise<void> }>();
   const dir = (id: string) => join(root, BuildId.parse(id));
   const context = (id: string) => join(dir(id), "ctx");
@@ -84,7 +89,7 @@ export function appBuilds(o: { state: string; docker?: Docker; build?: typeof bu
     const done = (async () => {
       let r: Result;
       try {
-        r = await run(buildArgs(app, id, context(id)), APP_BUILD_MS);
+        r = await run(buildArgs(app, id, context(id)), APP_BUILD_MS, buildx);
       } finally {
         rmSync(context(id), { recursive: true, force: true });
       }

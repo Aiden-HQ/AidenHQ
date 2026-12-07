@@ -102,7 +102,7 @@ afterAll(async () => {
 
 const bw = linux ? test : test.skip;
 
-test("the image's docker client carries buildx, which the launcher builds app images with", async () => {
+bw("the image's docker client carries buildx, which the launcher builds app images with", async () => {
   expect(await ok(["docker", "run", "--rm", "--entrypoint", "docker", IMAGE, "buildx", "version"])).toContain("github.com/docker/buildx");
 }, 60_000);
 

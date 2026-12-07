@@ -14,12 +14,12 @@ export type BoardMountDeps = Omit<AuthDeps, "origin"> & {
 
 // A task attachment: 25 MiB decoded, sent base64 inside JSON (4/3 of it, plus the fields), by the Board or the owner MCP's attach_file.
 const UPLOADS = { path: /^(?:\/api\/tasks\/[^/]+\/attachments|\/mcp)$/, maxBytes: 34 * 1024 * 1024 };
-// Above their own deadlines: `ask` waits up to 50 s and a page's tool 60 s (through /mcp), a page's tool 200 s (the apps platform's
-// deploy waits up to its connection's 180 s for the app's health), a search's
+// Above their own deadlines: `ask` waits up to 50 s and a page's tool 60 s (through /mcp), a page's tool 320 s (the apps platform's
+// deploy runs up to its connection's 300 s: a build wait, then the app's health and a rollback), a search's
 // query embedding 30 s, and the OIDC provider's discovery and code exchange openid-client's 30 s.
 const SLOW = [
   { path: /^\/mcp$/, seconds: 90 },
-  { path: /^\/api\/pages\//, seconds: 200 },
+  { path: /^\/api\/pages\//, seconds: 320 },
   { path: /^\/api\/search$/, seconds: 45 },
   // A channel test waits for the channel's own send, which a push service may take 15 s to accept.
   { path: /^\/api\/notify\/test$/, seconds: 90 },

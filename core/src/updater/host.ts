@@ -112,11 +112,14 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     // Bounded as legacy's (`timeout -k`): `timeout` kills its whole process group, the buildx plugin docker hands the prune to
     // included, so a daemon that stops answering never holds the updater's lock.
     const prune = (...a: string[]) => run(["timeout", "-k", "30s", "15m", "docker", "builder", "prune", "-af", ...a]);
-    await prune("--filter", "until=168h");
+    const aged = await prune("--filter", "until=168h");
     const root = await run(["docker", "info", "-f", "{{.DockerRootDir}}"], { timeoutMs: 15_000 });
     const gb = buildCacheCeilingGb(root.code === 0 && root.out.trim() ? diskBytesAt(root.out.trim()) : undefined);
     // `--max-used-space` is the current flag; an older daemon knows only `--keep-storage`.
-    if ((await prune("--max-used-space", `${gb}GB`)).code !== 0) await prune("--keep-storage", `${gb}GB`);
+    let capped = await prune("--max-used-space", `${gb}GB`);
+    if (capped.code !== 0) capped = await prune("--keep-storage", `${gb}GB`);
+    for (const [what, r] of [["the week's unused build cache", aged], ["the build cache over its ceiling", capped]] as const)
+      if (r.code !== 0) throw new Error(`pruning ${what} failed (${r.code}): ${r.err.trim().slice(0, 300)}`);
   };
   const composeFile = join(paths.opt, "compose.yaml");
   const project = o.project ?? PROJECT;

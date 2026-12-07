@@ -31,7 +31,8 @@ const POLL_MS = 2_000;
 /** A build that ran and failed: the commit's own (its log, the repo's output, is data). */
 export class BuildFailed extends HostRefused {}
 const SHORT = /^[0-9a-f]{7,40}$/;
-const PATH = /^(?!\/)(?!.*(^|\/)\.\.?(\/|$))[\w.@+-]+(\/[\w.@+-]+)*$/;
+// The manifest's own rule (sdk App.path): relative, no `..`; any other name git holds is the repo's own.
+const inside = (p: string) => !p.startsWith("/") && !p.split(/[\\/]/).includes("..") && !/[\0\n\r]/.test(p);
 
 /** The launcher's app builds over HTTP. */
 export function launcherBuilds(o: { url: string; key(): string; fetchImpl?: typeof fetch }) {
@@ -67,7 +68,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
     if (!repo) throw new HostRefused(`app ${app.name} names no repository to build from: deploy a digest-pinned image`);
     if (!d.listed(repo)) throw new HostRefused(`app ${app.name}'s repository ${repo} is outside the repositories this install builds from (the agents orgs and local/*)`);
     const path = (app.path ?? ".").replace(/^\.\/|\/$/g, "") || ".";
-    if (path !== "." && !PATH.test(path)) throw new HostRefused(`app ${app.name}'s path ${app.path} is not a folder inside its repository`);
+    if (path !== "." && !inside(path)) throw new HostRefused(`app ${app.name}'s path ${app.path} is not a folder inside its repository`);
     return { ...app, repo, path };
   };
 
@@ -94,6 +95,19 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
     return full;
   }
 
+  const uploads = new Map<string, Promise<z.infer<typeof AppBuildView>>>();
+  async function upload(app: AppSource & { repo: string; path: string }, id: string, full: string) {
+    const ctx = await d.git.appContext(app.repo, full, app.path, CONTEXT_MAX).catch((e: unknown) => {
+      throw new HostRefused(e instanceof Error ? e.message : String(e));
+    });
+    if (!ctx) throw new HostRefused(`${app.repo} has no folder ${app.path} at ${full.slice(0, 12)}`);
+    try {
+      return await d.builds.start(app.name, id, Bun.file(ctx.file));
+    } finally {
+      ctx.done();
+    }
+  }
+
   // The log's last lines, at most 4,000 characters: the reply stays small, the whole log stays on the launcher.
   const failed = (app: AppSource, sha: string, log: string) =>
     new BuildFailed(`app ${app.name}'s image didn't build at ${sha.slice(0, 12)}:\n${log.trim().split("\n").slice(-30).join("\n").slice(-4000)}`);
@@ -104,27 +118,33 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
       const app = sourceOf(raw);
       const full = await commitOf(app, sha);
       const id = buildId(d.ws, app, app.path, full);
-      let sent = false;
+      // `sent`: this call sent the context; `joined`: it saw the build running. Either way the build's failure is its answer.
+      let sent = false, joined = false;
       for (;;) {
         const s = await d.builds.status(app.name, id);
         if (s.state === "ready") return { image: s.image, sha: full };
-        // A failure seen before this call sent anything is an earlier attempt's: this call builds again (legacy rebuilt on
-        // every deploy). One it sent itself is the answer.
-        if (s.state === "failed" && (sent || o.retry === false)) throw failed(app, full, s.log);
+        if (s.state === "building") joined = true;
+        // A failure seen before this call sent or joined anything is an earlier attempt's: this call builds again (legacy rebuilt
+        // on every deploy).
+        if (s.state === "failed" && (sent || joined || o.retry === false)) throw failed(app, full, s.log);
         if (s.state === "missing" || s.state === "failed") {
           // Sent once per call: a launcher that restarts mid-build is joined again by the next call.
-          if (sent) throw new HostRefused(`app ${app.name}'s build at ${full.slice(0, 12)} was interrupted (the launcher restarted): deploy again`);
-          const ctx = await d.git.appContext(app.repo, full, app.path, CONTEXT_MAX).catch((e: unknown) => {
-            throw new HostRefused(e instanceof Error ? e.message : String(e));
-          });
-          if (!ctx) throw new HostRefused(`${app.repo} has no folder ${app.path} at ${full.slice(0, 12)}`);
-          try {
-            const started = await d.builds.start(app.name, id, Bun.file(ctx.file));
-            if (started.state === "ready") return { image: started.image, sha: full };
-          } finally {
-            ctx.done();
+          if (sent || joined) throw new HostRefused(`app ${app.name}'s build at ${full.slice(0, 12)} was interrupted (the launcher restarted): deploy again`);
+          // The context goes up in the background (one upload per build here, which a second caller joins): a slow fetch or
+          // upload still answers `building` at the deadline.
+          let up = uploads.get(id);
+          if (!up) {
+            up = upload(app, id, full).finally(() => uploads.delete(id));
+            uploads.set(id, up);
           }
           sent = true;
+          const started = await Promise.race([up, Bun.sleep(Math.max(deadline - now(), 0)).then(() => undefined)]);
+          if (started === undefined) {
+            up.catch((e: unknown) => console.error(`apps: sending ${app.name}'s build context at ${full.slice(0, 12)} failed`, e));
+            return { building: true, sha: full };
+          }
+          if (started.state === "ready") return { image: started.image, sha: full };
+          continue;
         }
         if (now() >= deadline) return { building: true, sha: full };
         await Bun.sleep(Math.min(POLL_MS, Math.max(deadline - now(), 0) + 10));

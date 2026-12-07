@@ -167,7 +167,7 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
   // The app's images built from source but this one and the one a rollback returns to go.
   const back = await healthy(ctx, name, gen, image);
   const keep = [image, back?.image].filter((i): i is string => i !== undefined && LOCAL.test(i));
-  if (keep.length) await ctx.host("apps.image_keep", { name, keep }).catch((err: unknown) => console.error(`apps: removing ${name}'s old images failed`, err));
+  await ctx.host("apps.image_keep", { name, keep }).catch((err: unknown) => console.error(`apps: removing ${name}'s old images failed`, err));
   return { gen, image, healthy: true, started: true };
 }
 
@@ -283,6 +283,8 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
   try {
     await ctx.host("apps.status", { name });
   } catch (err) {
+    // A waited ask goes on: the next minute's tick files it again (a new attempt), until it runs or is given up.
+    if (waited) await ctx.db.query("update pending_deploys set tries = tries + 1 where app = $1 and req = $2", [name, req]);
     return { ok: false, app: name, detail: message(err) };
   }
   if (waited) {

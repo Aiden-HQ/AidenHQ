@@ -211,6 +211,23 @@ test("a built deploy that finds the app busy waits for the next tick, then deplo
   expect(a.fake.starts[0]?.spec.image).toBe(LOCAL);
 }, 90_000);
 
+test("a pinned deploy a restart cut off before its hand-off is handed by the tick, and deploys once built", async () => {
+  const LOCAL = `sha256:${"f".repeat(64)}`;
+  const images: AppImages = {
+    image: async (_app, sha) => ({ image: LOCAL, sha: sha ?? "d".repeat(40) }),
+    commit: async (_app, sha) => sha ?? "d".repeat(40),
+    state: async () => ({ state: "ready" }),
+    keep: async () => undefined,
+  };
+  const a = await runWorld({ images });
+  h = a;
+  // As the call left it: the commit pinned, never handed, its call long over.
+  await a.db.owner.pool.query("insert into \"mod_apps-platform\".pending_deploys (app, req, sha, since) values ('dash', $2, $1, now() - interval '7 minutes')", ["d".repeat(40), crypto.randomUUID()]);
+  await a.tick();
+  await until("the cut-off deploy once built", async () => (a.fake.starts.length === 1 ? true : undefined), 30_000);
+  expect(a.fake.starts[0]?.spec.image).toBe(LOCAL);
+}, 60_000);
+
 test("an agent that may not act on an app never touches its waiting deploy", async () => {
   const images: AppImages = { image: async (_app, sha) => ({ building: true, sha: sha ?? "c".repeat(40) }), commit: async (_app, sha) => sha ?? "c".repeat(40), state: async () => ({ state: "building" }), keep: async () => undefined };
   const a = await runWorld({ images });
