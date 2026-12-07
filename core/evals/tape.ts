@@ -408,9 +408,11 @@ export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], se
     // The state before the first batch: what the first run's effects are measured against.
     const start = await snapshot();
     const alerts: { run: string; n: number }[] = [];
+    let stopped = false;
     for (const c of cases) {
       // A batch still running after the quiet limit would read the next batch's tape: the rest of the window is not run.
-      if (runs.at(-1)?.failed === "unsettled") {
+      stopped ||= runs.at(-1)?.failed === "unsettled";
+      if (stopped) {
         runs.push({ id: c.id, writes: [], misses: [], attempts: [], ended: [], outputs: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, failed: "not_run" });
         after[c.id] = [];
         alerts.push({ run: c.id, n: 0 });

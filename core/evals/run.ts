@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { fence, loadPrompts, loadSkills, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
@@ -292,8 +292,13 @@ if (import.meta.main) {
   }
   const key = evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]);
   // `--dump <path>`: every case's result, text included, written only there and never inside the repository.
-  const dump = values.dump ? resolve(values.dump) : undefined;
-  if (dump && !relative(join(import.meta.dirname, "../.."), dump).startsWith("..")) throw new Error("--dump must name a path outside the repository");
+  const parent = values.dump ? dirname(resolve(values.dump)) : undefined;
+  const dump = values.dump && parent && existsSync(parent) ? join(realpathSync(parent), basename(values.dump)) : undefined;
+  const inRepo = (p: string) => {
+    const rel = relative(realpathSync(join(import.meta.dirname, "../..")), p);
+    return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+  };
+  if (values.dump && (!dump || existsSync(dump) || inRepo(dump))) throw new Error("--dump must name a new file in an existing folder outside the repository");
   const details: unknown[] = [];
   const reports = await runEval({
     ...(dump ? { onDetail: (d: unknown) => details.push(d) } : {}),
@@ -308,8 +313,8 @@ if (import.meta.main) {
     cacheDir: join(STORE_DIR, "eval-cache"),
   });
   if (dump) {
-    mkdirSync(dirname(dump), { recursive: true });
-    writeFileSync(dump, JSON.stringify({ workload, from: values.from, to: values.to, details }), { mode: 0o600 });
+    // A new private file: an existing one is never truncated.
+    writeFileSync(dump, JSON.stringify({ workload, from: values.from, to: values.to, details }), { mode: 0o600, flag: "wx" });
   }
   for (const r of reports) {
     if (!textFree(r)) throw new Error("the report carries text: refusing to print it");
