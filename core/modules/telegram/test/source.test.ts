@@ -1,0 +1,90 @@
+import { expect, test } from "bun:test";
+import { RateLimited, type HostApi } from "@aidenhq/core-sdk";
+import { readGolden } from "../../../test/fixtures/compare-mappers.ts";
+import { portSuite, withWorld, type PortSuite } from "../../../test/fixtures/port-suite.ts";
+import relations from "./tapes/relations.legacy.json" with { type: "json" };
+
+import { telegram } from "../src/source.ts";
+import { T0, telegramVendor } from "./vendor.ts";
+
+const golden = readGolden(new URL("./tapes/scenario.legacy.json", import.meta.url).pathname);
+const MIN = 60_000;
+const suite: PortSuite<ReturnType<typeof telegramVendor>> = {
+  module: "telegram",
+  connection: "telegram_account",
+  impl: telegram,
+  vendor: () => telegramVendor(),
+  at: T0,
+  async play(w, v) {
+    await w.connect();
+    await w.settle();
+    v.live();
+    await w.advance(MIN);
+    await w.advance(MIN);
+  },
+  golden,
+  relations,
+};
+
+portSuite(suite);
+
+test("the history walk stores older messages as baseline and never posts them; a live message is read once", () =>
+  withWorld(suite, async (w, v) => {
+    await suite.play(w, v);
+    const rows = await w.rows("message");
+    expect(rows.filter((r) => r.message_id === "1" || r.message_id === "2" || r.message_id === "5").length).toBe(3);
+    const events = (await w.events()).map((e) => String(e.source_id));
+    expect(events.filter((id) => ["7:1", "7:2", "7:5", "8:3"].includes(id))).toEqual([]);
+    expect(events).toContain("7:10");
+  }), 120_000);
+
+test("an agent's own send, a message without text and a muted channel under `tagged` are stored or left, never posted", () =>
+  withWorld(suite, async (w, v) => {
+    await suite.play(w, v);
+    const events = (await w.events()).map((e) => String(e.source_id));
+    expect(events).not.toContain("7:15");
+    expect(events).not.toContain("8:11");
+    expect((await w.rows("message")).map((r) => r.message_id)).toContain("15");
+    expect((await w.rows("message")).map((r) => r.message_id)).not.toContain("13");
+  }), 120_000);
+
+test("with telegram_muted = all, a muted channel is stored and its messages are posted", () =>
+  withWorld({ ...suite, settings: { telegram_muted: "all" } }, async (w, v) => {
+    await suite.play(w, v);
+    expect((await w.rows("message")).map((r) => r.message_id)).toContain("13");
+    expect((await w.events()).map((e) => String(e.source_id))).toContain("9:13");
+  }), 120_000);
+
+test("a session notice is raised to the owner under its key, even while the queue is read", () =>
+  withWorld(suite, async (w, v) => {
+    v.notices.push({ key: "telegram:session:1", kind: "alert", text: "Telegram signed AidenHQ out." });
+    await suite.play(w, v);
+    expect(w.notices.at(-1)).toEqual({ text: "Telegram signed AidenHQ out.", key: "telegram:session:1", kind: "alert" });
+  }), 120_000);
+
+test("a cursor the adapter's queue never held is dead and the walk starts over from the queue", () =>
+  withWorld(
+    suite,
+    async (w, v) => {
+      await suite.play(w, v);
+      expect((await w.events()).map((e) => String(e.source_id))).toContain("7:10");
+    },
+    { wrap: (vendor) => { let lied = false; return (tool, args) => (tool === "telegram_updates" && !lied && Number(args.after) > 0 ? ((lied = true), { updates: [], next: "0", reset: true }) : vendor(tool, args)); } },
+  ), 120_000);
+
+// The history walk's pacing and flood waits are the page's own fields (the runner honours them): checked on `fetch` directly.
+const stub = (answer: unknown): HostApi => {
+  const ctx = { tools: { call: async (_c: string, tool: string) => ({ kind: "ok", result: tool === "telegram_notices" ? { notices: [] } : answer }) }, host: async () => ({}), notify: async () => undefined };
+  return ctx as unknown as HostApi; // as: only the host functions the source calls are scripted
+};
+const window = { since: new Date(T0.getTime() - 30 * 86_400_000).toISOString(), until: T0.toISOString() };
+const scope = { account: "a", scope: "chats" };
+
+test("a history page's pause is the page's retry delay, and the walk's position is the next page", async () => {
+  const p = await telegram().fetch(scope, { ...window }, "history", {}, stub({ updates: [], next_page: "{\"i\":1}", pause_ms: 5000 }));
+  expect(p).toMatchObject({ done: false, retryAfterMs: 5000, next: { kind: "token", page: "{\"i\":1}" } });
+});
+
+test("a flood wait Telegram asked for is a rate limit with its length", async () => {
+  await expect(telegram().fetch(scope, { ...window }, "history", {}, stub({ updates: [], rate_limited_ms: 31_000 }))).rejects.toEqual(new RateLimited("Telegram asked the account to wait", 31_000));
+});

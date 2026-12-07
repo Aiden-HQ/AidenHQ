@@ -9,7 +9,7 @@ import { ACTIONS, type Action, type WriteArgs, type sender } from "./send.js";
 import type { Store } from "./store.js";
 import { WRITES } from "./writes.js";
 
-type ServerDeps = { auth: Auth; guard: ReturnType<typeof adapterGuard>; send: ReturnType<typeof sender>; store: Store; aliases: Aliases; excluded: Excluded };
+type ServerDeps = { auth: Auth; guard: ReturnType<typeof adapterGuard>; send: ReturnType<typeof sender>; store: Store; aliases: Aliases; excluded: Excluded; feed?: { page(after: number, limit: number): unknown } };
 
 // Sign-in is the adapter's own tools (QR or phone-code pairing), reached through the kernel's `signin.start`. The connection's health read is
 // `whatsapp_owner`, which fails while the account is not signed in or WhatsApp ended the session.
@@ -40,6 +40,10 @@ export function buildServer(d: ServerDeps): McpServer {
   registerSignin(server, d.auth);
   // Read by the module's worker, which hands each notice to the host's `notify(text, { key, kind })`; answers even while halted.
   server.registerTool("whatsapp_notices", { description: "What the owner is to be told about the link's session: a halt WhatsApp caused, under a stable key.", inputSchema: z.strictObject({}), annotations: { readOnlyHint: true } }, async () => json({ notices: d.auth.notices() }));
+  // The module's source reads this, and a manifest `named` tool reaches no agent by a plain `read` grant: the queue's text is unfenced and a read trims it.
+  // Outside `read()`: the queue answers while the link is down, so a halted session's last updates still reach the source.
+  const { feed } = d;
+  if (feed) server.registerTool("whatsapp_updates", { description: "The source's feed: updates after the cursor `after` (what the last page ended at, which also acknowledges everything up to it), in order, with the cursor to pass next.", inputSchema: z.strictObject({ after: z.string().regex(/^[0-9]{1,15}$/), limit: z.number().int().min(1).max(200).optional() }), annotations: { readOnlyHint: true } }, async (a) => json(feed.page(Number(a.after), a.limit ?? 100)));
   server.registerTool(ACCOUNT_TOOL, { description: "The account this adapter is signed in as now, which the kernel ties a write to at intent.", inputSchema: z.strictObject({}), annotations: { readOnlyHint: true } }, async () => json({ account: d.guard.account() ?? null }));
   server.registerTool(STATUS_TOOL, { description: "The state of a write by its effect key.", inputSchema: StatusArgs, annotations: { readOnlyHint: true } }, async (args) => toolResult(d.guard.status(args)));
   for (const [name, w] of Object.entries(WRITES)) {

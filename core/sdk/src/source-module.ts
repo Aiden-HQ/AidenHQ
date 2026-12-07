@@ -126,3 +126,17 @@ export function capText(s: string | null | undefined, cap = TEXT_CAP): { text: s
   if (buf.length <= cap) return { text: clean, truncated: false };
   return { text: buf.subarray(0, cap).toString("utf8").replace(/\uFFFD+$/, ""), truncated: true };
 }
+
+// An adapter's update queue (`updateFeed` in `@aidenhq/core-sdk/adapter`) read as a token source: the page after `token`, and the token to commit.
+// `reset`: the adapter's queue was replaced, so the source's cursor is dead (the runner repairs it).
+export async function feedPage(ctx: HostApi, connection: string, tool: string, token: string, limit = 100): Promise<{ updates: unknown[]; next: string; full: boolean }> {
+  const r = z.object({ updates: z.array(z.unknown()), next: z.string(), reset: z.literal(true).optional() }).parse(toolObject(tool, await readTool(ctx, connection, tool, { after: token, limit })));
+  if (r.reset) throw new CursorInvalid(`${tool}: the adapter's queue no longer holds the cursor`);
+  return { updates: r.updates, next: r.next, full: r.updates.length >= limit };
+}
+
+// What the owner is to be told about an adapter's session (`<service>_notices`), each under its own stable key, so a repeat tells them once.
+export async function raiseNotices(ctx: HostApi, connection: string, tool: string): Promise<void> {
+  const r = z.object({ notices: z.array(z.object({ key: z.string(), kind: z.enum(["alert", "info"]), text: z.string() })) }).parse(toolObject(tool, await readTool(ctx, connection, tool, {})));
+  for (const n of r.notices) await ctx.notify(n.text, { key: n.key, kind: n.kind });
+}
