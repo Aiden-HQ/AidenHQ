@@ -30,7 +30,9 @@ export const reactFor = (summon: Summon, entry: string | undefined): string | un
 };
 // Every reaction a source may send: the receipts the kernel allows it.
 export const reactions = (summon: Summon): string[] => [...(summon.react === undefined ? [] : [summon.react]), ...Object.values(summon.by_entry ?? {})];
-export type LoadedSource = { module: string; connection: string; decl: ParsedSourceDecl; listen: boolean; webhook?: SourceWebhook; reads: string[]; summon?: Summon };
+export type LoadedSource = { module: string; connection: string; decl: ParsedSourceDecl; listen: boolean; webhook?: SourceWebhook; reads: string[]; summon?: Summon;
+  // A conversation in this source is one chat with the agent: each thread opens its own chat and its answer goes back there.
+  chats?: boolean };
 
 // The port runtime implements with module workers: every call is bounded by its deadline, except `listen`, which runs
 // while `holds()` says the lease holds and ends when `signal` aborts.

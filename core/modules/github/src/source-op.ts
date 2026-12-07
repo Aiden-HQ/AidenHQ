@@ -19,7 +19,11 @@ export function configOf(ctx: HostApi): Config {
     return repos.success ? Object.fromEntries(Object.entries(repos.data.repos).filter(([, v]) => v.enabled === true).map(([k, v]) => [k.toLowerCase(), `${v.mode ?? ""}:${v.model ?? ""}`])) : {};
   };
   const deployBranches = async () => z.array(z.object({ repo: z.string(), branch: z.string() })).parse(await ctx.host("codehost.deploy_branches", {}));
-  return { orgs: () => get("github_orgs"), coverage: () => get("github_warehouse_coverage"), repos: async () => [...new Set([...(await get("github_repos")), ...Object.keys(await enabled())])], queued: enabled, deployBranches };
+  const fleetOrg = async () => {
+    const v = z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: ["github_fleet_org"] }))["github_fleet_org"]?.value;
+    return typeof v === "string" ? v : "";
+  };
+  return { fleetOrg, orgs: () => get("github_orgs"), coverage: () => get("github_warehouse_coverage"), repos: async () => [...new Set([...(await get("github_repos")), ...Object.keys(await enabled())])], queued: enabled, deployBranches };
 }
 
 const Scoped = z.object({ account: z.string().optional(), scope: z.string() });

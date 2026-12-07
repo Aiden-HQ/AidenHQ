@@ -69,7 +69,10 @@ function cachedProvider(p: Provider, dir: string, ns: string): Provider {
   return {
     ...p,
     async send(body, x) {
-      const key = createHash("sha256").update(ns).update("\0").update(JSON.stringify(body)).digest("hex");
+      // A run moved to a fresh routing session (`<agent>:<attempt>:<n>`) gets fresh answers; the ids in it are the replay's
+      // own random ones, so only the move itself is in the key, and a re-run still hits.
+      const moved = x.affinity.split(":").length > 1 ? x.affinity.slice(x.affinity.lastIndexOf(":") + 1) : "";
+      const key = createHash("sha256").update(ns).update("\0").update(JSON.stringify(body)).update("\0").update(moved).digest("hex");
       const file = join(dir, key.slice(0, 2), `${key}.sse`);
       if (existsSync(file)) return new Response(readFileSync(file), { headers: { "content-type": "text/event-stream" } });
       const res = await p.send(body, x);
@@ -148,6 +151,23 @@ const outcomeText = (final: string | undefined, did: readonly string[], asked?: 
     ...(asked ? [`Asked for (each may have been refused or failed): ${asked.join("; ") || "(nothing)"}`] : []),
     ...(unread?.length ? [`Could not read (not_recorded): ${[...new Set(unread)].join("; ")}`] : []),
   ].join("\n");
+
+/** The calls in `asked` beyond those that took effect (`did`), each matched to the same call (tool and arguments, white space
+ * aside; both are capped, so up to the shorter), one for one, in order. */
+export function beyond(asked: readonly string[], did: readonly string[]): string[] {
+  const key = (s: string) => s.replace(/\s+/g, "");
+  const same = (a: string, b: string) => {
+    const n = Math.min(a.length, b.length);
+    return a.slice(0, n) === b.slice(0, n);
+  };
+  const left = did.map(key);
+  return asked.filter((a) => {
+    const i = left.findIndex((d) => same(key(a), d));
+    if (i < 0) return true;
+    left.splice(i, 1);
+    return false;
+  });
+}
 
 /** The work as the judge reads it: the task, its conversation, then what started this run, in the core's terms. */
 const workText = (c: EvalCase) =>
@@ -343,11 +363,13 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             const c = byId.get(r.id);
             if (c?.reference.kind !== "aiden") return;
             const work = workText(c);
+            const did = [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects];
             const now = outcomeText(
               r.final,
-              [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects],
-              // An action is "<tool> <args as JSON, capped>": a GET through a tool that also writes is a read.
-              r.actions.filter((a) => !/"method":\s*"(GET|HEAD)"/i.test(a) && (effectful(a.split(" ")[0] ?? "", {}) || store.wrote.has(a.split(" ")[0] ?? ""))),
+              did,
+              // An action is "<tool> <args as JSON, capped>": a GET through a tool that also writes is a read. As on today's side,
+              // only what did not take effect is listed as asked: a call already in "Did" is not listed twice.
+              beyond(r.actions.filter((a) => !/"method":\s*"(GET|HEAD)"/i.test(a) && (effectful(a.split(" ")[0] ?? "", {}) || store.wrote.has(a.split(" ")[0] ?? ""))), did),
               r.misses,
             );
             const today = outcomeText(c.reference.final, c.reference.actions, c.reference.asked);

@@ -39,6 +39,16 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
       const gh = client(deps, rates, "call");
       const out: ScopeDecl[] = [];
       for (const repo of await deps.config.repos()) if (REPO.test(repo)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: FEED_REQUIRED_BY });
+      // The fleet org's repos each get a feed too (legacy listed them itself): code review reviews them with its default settings.
+      const fleetOrg = (await deps.config.fleetOrg?.()) ?? "";
+      if (NAME.test(fleetOrg)) {
+        try {
+          const have = new Set(out.map((s) => s.scope));
+          for (const repo of await coveredRepos(gh, fleetOrg, [])) if (!have.has(`feed:${repo.toLowerCase()}`)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: FEED_REQUIRED_BY });
+        } catch (err) {
+          deps.warn?.(`github: no feeds for the fleet org ${fleetOrg} this time: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       // An app's own branch is read whatever else is watched (a repo the feed also reads announces a default-branch move twice;
       // the apps platform takes a commit once). A lookup that fails costs only these scopes this time (`keep` holds their tips).
       try {

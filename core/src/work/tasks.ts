@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { NEVER, nextSlot } from "../schedule/index.ts";
 import { z } from "zod";
 import type { Engine } from "../engine/index.ts";
+import { conversationKey } from "../conversation/index.ts";
 import { append, lockHead, recordNotice } from "../events/index.ts";
 import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
@@ -373,9 +374,31 @@ async function scopeOfActor(w: W, by: Actor): Promise<string[] | null> {
   return item ? scopeOf(w.tx, w.ws, item) : null;
 }
 
-// An enabled agent's chat task, made the first time the owner writes to it: the Board's chat and a channel's both land
-// there. A disabled agent has none to write to.
-export async function chatTask(w: W, agent: AgentId, by: Actor): Promise<TaskId | undefined> {
+// Where a chat lives in its source: the conversation key the router uses, and the channel, thread root and permalink it
+// names (a Slack DM's main timeline has no thread). A chat made for one conversation answers there.
+export type Conversation = { key: string; channel?: string | undefined; thread?: string | undefined; url?: string | undefined };
+
+// The conversation an event came in by: the router's key, from the connection and account the event carries and the body's
+// resource, thread and entry. Both the chat and the answer's notice take it from here, never re-deriving it apart.
+export function eventConversation(connection: string, body: unknown): Conversation | undefined {
+  const b = z.looseObject({ account: z.string().optional(), resource: z.string().optional(), thread: z.string().optional(), entry: z.unknown().optional(), url: z.string().optional() }).safeParse(body);
+  if (!b.success || b.data.resource === undefined) return undefined;
+  return {
+    key: conversationKey(connection, b.data.account ?? "", b.data.resource, b.data.thread, b.data.entry),
+    channel: b.data.resource,
+    ...(b.data.thread === undefined ? {} : { thread: b.data.thread }),
+    ...(b.data.url === undefined ? {} : { url: b.data.url }),
+  };
+}
+
+/** Whether a conversation is its source's main timeline (a Slack DM's top-level messages): that chat is the agent's own. */
+export const onMainTimeline = (c: Conversation): boolean => c.thread === undefined;
+
+// An enabled agent's chat task, made the first time the owner writes to it: without a conversation, the Board chat and the
+// DM's main timeline land there. With one, its own chat, found or made once per conversation: a second message in the same
+// Slack thread lands on it.
+export async function chatTask(w: W, agent: AgentId, by: Actor, conversation?: Conversation): Promise<TaskId | undefined> {
+  if (conversation && !onMainTimeline(conversation)) return threadChat(w, agent, by, conversation);
   // Only the first message locks the agent's row (to make one chat); later ones take only the task's lock, as runs do.
   const row = (lock: string) => w.tx.query(`select name, chat_task from core.agents where workspace_id = $1 and id = $2 and enabled ${lock}`, [w.ws, agent]);
   let { rows } = await row("");
@@ -392,6 +415,42 @@ export async function chatTask(w: W, agent: AgentId, by: Actor): Promise<TaskId 
   return task;
 }
 
+// The chat of one conversation (a Slack thread), found or made, once however many messages arrive at once: the
+// conversation's own lock serialises the find-and-make, and the partial unique index at `core.tasks` refuses a second.
+async function threadChat(w: W, agent: AgentId, by: Actor, conversation: Conversation): Promise<TaskId | undefined> {
+  const found = await findConversationChat(w, agent, conversation, "for no key update");
+  if (found) return found;
+  const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, agent]);
+  if (!rows[0]) return undefined;
+  return createTask(w, { title: `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, conversation });
+}
+
+async function findConversationChat(w: W, agent: AgentId, conversation: Conversation, lock: "" | "for no key update"): Promise<TaskId | undefined> {
+  await w.tx.query("select pg_advisory_xact_lock(hashtextextended('core.chat:' || $1 || ':' || $2 || ':' || $3, 0))", [w.ws, agent, conversation.key]);
+  const hit = await w.tx.query(`select id, settled_at, assignee_agent_id from core.tasks where workspace_id = $1 and chat_agent = $2 and conversation = $3 ${lock}`, [w.ws, agent, conversation.key]);
+  if (!hit.rows[0]) return undefined;
+  // The chat is the agent's again: the owner may have reassigned it to themselves (which keeps `chat_agent`), and a summons
+  // to that agent is its next message. One chat per conversation keeps it that chat, never a second with the same key.
+  // A settled chat comes back with the message that names it, as any chat the owner says something on does.
+  await w.tx.query("update core.tasks set assignee_agent_id = $3, assignee_user_id = null, settled_at = null where workspace_id = $1 and id = $2 and (assignee_agent_id is distinct from $3 or settled_at is not null)", [w.ws, hit.rows[0].id, agent]);
+  return TaskId.parse(hit.rows[0].id);
+}
+
+/**
+ * The chat an owner's own message lands on, found or made: a thread is a chat of its own, and the DM's main timeline is the
+ * agent's channel chat (`chatTask`, `agents.chat_task`), so a non-threaded message keeps the chat it always had. A new
+ * chat's first input is held so the message the caller adds beside it is in the same run: nothing starts on the placeholder,
+ * as a Board chat's first line starts its own. `input` carries the source's own conversation (a summoned thread) to that run.
+ */
+export async function conversationChat(w: W, agent: AgentId, by: Actor, conversation: Conversation, title?: string, input?: { key?: string; body: unknown }): Promise<TaskId | undefined> {
+  if (onMainTimeline(conversation)) return chatTask(w, agent, by);
+  const found = await findConversationChat(w, agent, conversation, "for no key update");
+  if (found) return found;
+  const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, agent]);
+  if (!rows[0]) return undefined;
+  return createTask(w, { title: title ?? `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, conversation, ...(input ? { input } : {}) });
+}
+
 export async function createTask(
   w: W,
   b: NewTask & {
@@ -405,6 +464,9 @@ export async function createTask(
     hold?: boolean;
     // A chat with this agent (an owner chat: never a task), and the task a side chat is about (work/chats.ts).
     chat?: AgentId;
+    // The source conversation a chat is for (a Slack thread, a DM's timeline) and where it lives: its answer goes back
+    // there and the Board links to it (`chatTask`).
+    conversation?: Conversation;
     asideOf?: TaskId;
     // No first input at all: the assignee is woken by the first comment or assignment that follows (a thread made for a message
     // that may still be refused must owe nothing meanwhile).
@@ -446,9 +508,9 @@ export async function createTask(
     }
   }
   const { rows } = await w.tx.query(
-    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools, chat_agent, aside_of)
+    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools, chat_agent, aside_of, conversation, conversation_channel, conversation_thread, conversation_url)
      values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), $2, $3,
-             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
      returning id, number`,
     [
       w.ws,
@@ -465,6 +527,10 @@ export async function createTask(
       tools,
       b.chat ?? null,
       b.asideOf ?? null,
+      b.conversation?.key ?? null,
+      b.conversation?.channel ?? null,
+      b.conversation?.thread ?? null,
+      b.conversation?.url ?? null,
     ],
   );
   const id = TaskId.parse(rows[0]?.id);
@@ -501,7 +567,8 @@ export async function authorityFor(w: W, actor: Actor): Promise<Authority> {
 }
 
 // A comment's authority comes from its verified author, never from its caller.
-export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; effect?: { key: string; item: string }; due?: Date; hold?: boolean }): Promise<string> {
+/** `operator`: the owner's operator (their own Claude, through the owner MCP) posted it for them; only code that knows how it came in sets it. */
+export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; operator?: boolean; effect?: { key: string; item: string }; due?: Date; hold?: boolean }): Promise<string> {
   if (b.effect) {
     const c = await claimEffect(w, b.effect.key, b.effect.item, "comment");
     if (!c.fresh) return c.ref;
@@ -513,9 +580,11 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   const ownerPrincipal = isOwnerPrincipal(b.by, { userRole: () => role, attests: w.attests });
   // A key the owner types or pastes never becomes task or model content.
   const body = ownerPrincipal ? maskSecrets(b.body) : b.body;
+  // Only a person's comment is relayed by their operator.
+  const operator = b.operator === true && b.by.kind === "user";
   const { rows } = await w.tx.query(
-    "insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, $4, $5) returning id",
-    [w.ws, task, JSON.stringify(b.by), authority, body],
+    "insert into core.comments (workspace_id, task_id, author, authority, body, operator) values ($1, $2, $3, $4, $5, $6) returning id",
+    [w.ws, task, JSON.stringify(b.by), authority, body, operator],
   );
   const id = z.string().parse(rows[0]?.id);
   // Anything said on a settled chat brings it back to the active list.
@@ -527,7 +596,7 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   const scheduled = fromTask && fromTask !== task ? (await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'kind' = 'schedule'", [w.ws, fromTask])).rowCount === 1 : false;
   // The work it wakes keeps the authority it was asked with: a check-in lends it none.
   const resumed = scheduled ? z.object({ created_authority: Authority }).parse((await w.tx.query("select created_authority from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]).created_authority : undefined;
-  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), ...(scheduled ? { fromRoutine: true } : {}), authority: resumed === "external" ? "external" : authority, ownerPrincipal, body, ...(starts ? {} : { starts: false }) }, b.by, b.due, b.hold);
+  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), ...(scheduled ? { fromRoutine: true } : {}), authority: resumed === "external" ? "external" : authority, ownerPrincipal, body, ...(operator ? { operator } : {}), ...(starts ? {} : { starts: false }) }, b.by, b.due, b.hold);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
 }
@@ -556,9 +625,12 @@ export function remind(
 
 /**
  * A timed wake (`core__remind_at`): at `due` the agent runs again on `task`, the note its run's input, from the sender
- * and with the authority that set it. Once per `key`. The scheduler's `fireWakes` delivers it.
+ * and with the authority that set it. Once per `key`, and once per task, agent and minute: a second wake for the same minute
+ * keeps the first (and its note). Answers whether this one was armed. The scheduler's `fireWakes` delivers it.
  */
-export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; note: string; key: string; sender: Actor; authority: Authority }): Promise<void> {
+export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; note: string; key: string; sender: Actor; authority: Authority }): Promise<boolean> {
+  const same = await w.tx.query("select 1 from core.wakes where workspace_id = $1 and task_id = $2 and agent_id = $3 and (key = $4 or date_trunc('minute', due_at) = date_trunc('minute', $5::timestamptz))", [w.ws, o.task, o.agent, o.key, o.due]);
+  if (same.rowCount) return false;
   const tools = await scopeOfActor(w, o.sender);
   await w.tx.query(
     `insert into core.wakes (workspace_id, key, agent_id, task_id, due_at, sender, authority, note, tools, chat)
@@ -566,6 +638,7 @@ export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; n
      on conflict (workspace_id, key) do nothing`,
     [w.ws, o.key, o.agent, o.task, o.due, JSON.stringify(o.sender), o.authority, o.note, tools],
   );
+  return true;
 }
 
 const WakeRow = z.object({ key: z.string(), agent_id: AgentId, task_id: TaskId, sender: z.unknown(), authority: Authority, note: z.string(), tools: z.array(z.string()).nullable(), chat: z.boolean() });

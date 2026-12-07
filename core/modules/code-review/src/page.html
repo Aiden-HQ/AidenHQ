@@ -107,9 +107,12 @@
     return wrap;
   }
 
-  function stop(repo) {
-    const b = h("button", { type: "button", className: "sm", textContent: "Stop watching", ariaLabel: `Stop watching ${repo}` });
-    b.addEventListener("click", () => propose({ unwatch: [repo] }, `Stopped watching ${repo}`));
+  // A fleet repo is always reviewed: removing its own settings only returns it to the fleet default, and with none there is nothing to stop.
+  function stop(r) {
+    if (r.fleet && !r.listed) return null;
+    const label = r.fleet ? "Use fleet default" : "Stop watching";
+    const b = h("button", { type: "button", className: "sm", textContent: label, ariaLabel: `${label}: ${r.repo}` });
+    b.addEventListener("click", () => propose({ unwatch: [r.repo] }, r.fleet ? `${r.repo} on the fleet default` : `Stopped watching ${r.repo}`));
     return b;
   }
 
@@ -122,7 +125,7 @@
         ...data.repos.map((r) => h("div", { className: "watch" },
           h("div", {}, h("b", { textContent: r.repo })),
           seg(PRESETS, r.preset, `${r.repo} review preset`, (p) => propose({ watch: [{ repo: r.repo, preset: p }] }, `${r.repo} on the ${p} preset`)),
-          stop(r.repo))),
+          stop(r))),
         data.repos.length ? null : h("div", { className: "empty", textContent: "No repository is watched yet." }),
         h("div", { className: "add" }, add, go)));
   }

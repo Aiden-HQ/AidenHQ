@@ -61,14 +61,15 @@ export type AttemptCtx = {
   createTask(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority }): Promise<TaskId>;
   // A self-task under `on` (default this task), due at `due`, that reports the note there and closes itself.
   remind(name: string, b: { due: Date; note: string; body: string; on?: TaskId; check: TaskId }): Promise<TaskId>;
-  // A timed wake of this task: at `due` its agent runs again on it with the note as input.
-  wake(name: string, b: { due: Date; note: string }): Promise<void>;
+  // A timed wake of this task: at `due` its agent runs again on it with the note as input. False when one is already armed for that minute.
+  wake(name: string, b: { due: Date; note: string }): Promise<boolean>;
   assign(name: string, task: TaskId, to: AgentId): Promise<void>;
   // One journaled local action in a transaction that still holds this attempt's task: a replay returns its first result.
   // `by` is who acts and with what authority, and `effect` the step's own effect key, for an op that claims one.
   // The answer comes back as the journal holds it (unknown): the caller parses it.
   act(name: string, fn: (w: W, by: { actor: Actor; authority: Authority; effect: { key: string; item: string } }) => Promise<unknown>): Promise<unknown>;
-  ask(name: string, question: string): Promise<{ reply: string } | "expired">;
+  /** `operator`: the owner's operator posted the answer for them. */
+  ask(name: string, question: string): Promise<{ reply: string; operator?: true } | "expired">;
   sleepUntil(name: string, at: Date): Promise<void>;
   // The work item's wait-name prefix: a wait `<origKey>:<kind>:<key>` is found by every retry and successor of the item.
   origKey: string;
@@ -91,7 +92,7 @@ export type Outcome = { kind: "done" } | { kind: "refused"; code: string; why: s
 // Authority lost mid-run (fence moved, reassigned, closed, disabled): the run stops and is refused, never retried.
 class Stale extends Error {}
 const Snapshot = z.object({ inputs: z.array(Input), authority: Authority, item: z.string() });
-const Result = z.union([z.object({ body: z.string(), authority: Authority }), z.object({ expired: z.literal(true) })]);
+const Result = z.union([z.object({ body: z.string(), authority: Authority, operator: z.literal(true).optional() }), z.object({ expired: z.literal(true) })]);
 const Asked = z.object({ expiresAt: z.string().nullable() });
 const AskRecord = z.object({ requester: z.unknown(), expiresAt: z.string() });
 const EXPIRED = { expired: true };
@@ -359,7 +360,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         };
 
         // A2 then the reply wait; the answer lives in core.wait_results, so a retry or successor of the item finds it.
-        const ask = async (name: string, question: string): Promise<{ reply: string } | "expired"> => {
+        const ask = async (name: string, question: string): Promise<{ reply: string; operator?: true } | "expired"> => {
           const wait = waitName(ctx.origKey, "reply", name);
           const stored = (w: W) => w.tx.query("select payload from core.wait_results where workspace_id = $1 and wait = $2", [w.ws, wait]).then((r) => (r.rows[0] ? Result.parse(r.rows[0].payload) : undefined));
           const asked = Asked.parse(
@@ -401,7 +402,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           if ("expired" in got) return "expired";
           ref.authority = lowest([ref.authority, got.authority]);
           a.authority = ref.authority;
-          return { reply: got.body };
+          return { reply: got.body, ...(got.operator ? { operator: got.operator } : {}) };
         };
 
         const out = await body(a);
@@ -493,7 +494,8 @@ function askedOn(inputs: Input[]): string | undefined {
 }
 
 async function chatWorking(w: W, r: { agent: AgentId; task: TaskId; attempt: string }, connection: string) {
-  const chat = await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and chat_task = $3", [w.ws, r.agent, r.task]);
+  // Any of the agent's chats, its main-timeline one and a thread's: the owner sees "typing…" where they wrote.
+  const chat = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and chat_agent = $3", [w.ws, r.task, r.agent]);
   if (!chat.rowCount) return;
   await emit(w, "chat.working", { task: r.task, body: { connection }, sourceId: `chat.working:${r.attempt}` });
 }
@@ -517,8 +519,10 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
   };
   const asked = answer.success && ownerWord(answer.data) ? answer.data : (inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender ?? (await last()));
   if (asked?.kind !== "connector") return;
+  // Any of the agent's chats answers on its connection: the DM's one (`agents.chat_task`) and a thread's. A task, or a chat
+  // since reassigned, does not.
   const { rows } = await w.tx.query(
-    "select t.number from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.chat_task = t.id where t.workspace_id = $1 and t.id = $2 and a.id = $3",
+    "select t.number, t.conversation, t.conversation_channel as channel, t.conversation_thread as thread from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_agent_id = $3 and t.chat_agent = $3",
     [w.ws, r.task, r.agent],
   );
   if (!rows[0]) return;
@@ -529,8 +533,14 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
   if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
   const text = reply.length > NOTICE_MAX ? `${cut}${more}` : reply;
   const key = `chat.reply:${r.attempt}`;
+  // The conversation the chat is for, when the agent made one for it: the answer goes back there (a Slack thread), not the
+  // DM's main timeline.
+  // The entry the conversation came in by (its conversation key's last segment, `slack:app:<id>`): a thread answered as that
+  // app's bot, the only identity in a DM with it. `onMainTimeline`'s chat carries no conversation, so none.
+  const to = z.object({ conversation: z.string().nullable(), channel: z.string().nullable(), thread: z.string().nullable() }).parse(rows[0]);
+  const entry = (to.conversation?.split("|")[4] ?? "") || undefined;
   // Its own dedupe key: two turns answering the same words both reach the owner.
-  await recordNotice(w.tx, w.ws, { source: "core", key, actor, task: r.task, notice: { kind: "reply", text, dedupe_key: key, via: asked.connection } });
+  await recordNotice(w.tx, w.ws, { source: "core", key, actor, task: r.task, notice: { kind: "reply", text, dedupe_key: key, via: asked.connection, ...(to.channel && to.thread ? { channel: to.channel, thread: to.thread, ...(entry ? { entry } : {}) } : {}) } });
 }
 
 // The notice an ask sends the owner: its words and the form's question (the Board's form marker never goes out) and, when it is

@@ -81,12 +81,13 @@ export function fakeGithub() {
 }
 export type FakeGithub = ReturnType<typeof fakeGithub>;
 
-export const config = (c: Partial<{ orgs: string[]; coverage: string[]; repos: string[]; queued: string[]; deployBranches: { repo: string; branch: string }[] }> = {}): Config => ({
+export const config = (c: Partial<{ orgs: string[]; coverage: string[]; repos: string[]; queued: string[]; fleet: string; deployBranches: { repo: string; branch: string }[] }> = {}): Config => ({
   queued: async () => Object.fromEntries((c.queued ?? []).map((r) => [r.toLowerCase(), "k"])),
   deployBranches: async () => c.deployBranches ?? [],
   orgs: async () => c.orgs ?? [],
   coverage: async () => c.coverage ?? [],
   repos: async () => c.repos ?? [],
+  fleetOrg: async () => c.fleet ?? "",
 });
 
 // A pull request as the REST list gives it.

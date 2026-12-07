@@ -78,6 +78,10 @@ export const TaskEdit = z.object({
   // `provider`: the model provider the pick belongs to; on another provider the task runs on its agent's own pick.
   executor: z.object({ model: z.string().min(1).max(200).optional(), effort: z.string().regex(/^[a-z]{1,20}$/).optional(), provider: z.enum(["openrouter", "chatgpt", "claude"]).optional() }).nullable().optional(),
 });
+/** The owner's tasks in the order they are to rank, first on top; `move` first plans one of them (a drop from another column). */
+export const TaskOrder = z.object({ ids: z.array(z.uuid()).min(1).max(1000), move: z.object({ task: z.uuid(), bucket: Bucket, planOn: z.iso.date().nullable().optional(), since: z.iso.date().nullable().optional() }).optional() });
+/** What a `move` replaced (the web's Undo is one more plan with it), or null without one. */
+export const Ordered = z.object({ undo: Planned.shape.undo.nullable() });
 export const TaskMerge = z.object({ into: z.uuid() });
 
 // --- Home (Task 7) ---
@@ -435,7 +439,8 @@ export const AgentPage = z.object({
 });
 export type AgentPage = z.infer<typeof AgentPage>;
 /** `settled`: out of the active list until something is said on it. `current`: the one chat channels land in. */
-export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), settled: z.boolean(), current: z.boolean(), updatedAt: At });
+/** `link`: the chat's own conversation in its source (a Slack thread's permalink), when it has one. */
+export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), settled: z.boolean(), current: z.boolean(), updatedAt: At, link: z.string().nullable() });
 export type ChatRow = z.infer<typeof ChatRow>;
 /** An agent's chats, active before settled, newest first: `currentRow` is the channel chat, `earlier` every other one (side chats are on their task). */
 /** `more`: older chats follow past this page (`offset` in `ChatsPage`). */
@@ -520,6 +525,12 @@ export const LedgerPeriod = z.object({ usd: z.number(), calls: z.number(), prev:
 export const CostLedger = z.object({
   from: At,
   to: At,
+  /** How `series` is cut: by the hour (a slot is the UTC hour, named by the instant it starts, `YYYY-MM-DDTHH:00:00Z`) or the day (`YYYY-MM-DD`, in the owner's zone). */
+  bucket: z.enum(["hour", "day"]),
+  /** The owner's zone: the day a `YYYY-MM-DD` slot is, and how an hour's instant reads on the clock. */
+  zone: z.string(),
+  /** The first and last slot the window touches, cut like `series`: the chart draws every slot between them. */
+  span: z.object({ from: z.string(), to: z.string() }),
   overview: z.object({
     today: LedgerPeriod,
     week: LedgerPeriod,
@@ -536,6 +547,17 @@ export const CostLedger = z.object({
   series: z.array(z.object({ t: z.string(), model: z.string(), usd: z.number(), calls: z.number() })),
 });
 export type CostLedger = z.infer<typeof CostLedger>;
+/** The window of a Costs read: the last `days`, or `from` to `to` (a custom range, at most as long as spend is kept). */
+export const CostsWindow = z.object({ days: z.coerce.number().int().min(1).optional(), from: z.iso.datetime().optional(), to: z.iso.datetime().optional(), bucket: z.enum(["hour", "day"]).optional() });
+/** Where one agent's or model's spend went: split by model (an agent) or by agent (a model), its costliest tasks and runs, and the part no task claims. */
+export const CostTop = z.object({
+  total: LedgerMetrics,
+  split: z.array(LedgerMetrics.extend({ key: z.string(), name: z.string() })),
+  tasks: z.array(z.object({ task: TaskRef, agent: z.string().nullable(), usd: z.number(), calls: z.number() })),
+  runs: z.array(z.object({ run: Id, agent: z.string().nullable(), first: At, usd: z.number(), calls: z.number() })),
+  noTask: z.number(),
+});
+export type CostTop = z.infer<typeof CostTop>;
 
 // --- Flow (journeys only) ---
 export const Journey = z.object({

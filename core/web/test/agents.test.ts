@@ -131,10 +131,10 @@ describe("Teammates", () => {
         if (p === "/api/agents/chief-of-staff/chats")
           return {
             current: "t-chat",
-            currentRow: { task: { id: "t-chat", identifier: "WOR-1", title: "Chat with Aiden" }, open: true, settled: false, current: true, updatedAt: "2026-12-07T07:01:00Z" },
+            currentRow: { task: { id: "t-chat", identifier: "WOR-1", title: "Chat with Aiden" }, open: true, settled: false, current: true, updatedAt: "2026-12-07T07:01:00Z", link: null },
             earlier: [
-              { task: { id: "t-new", identifier: "WOR-4", title: "Offsite plans" }, open: true, settled: false, current: false, updatedAt: "2026-12-06T00:00:00Z" },
-              { task: { id: "t-old", identifier: "WOR-3", title: "Last week" }, open: true, settled: true, current: false, updatedAt: "2026-12-01T00:00:00Z" },
+              { task: { id: "t-new", identifier: "WOR-4", title: "Offsite plans" }, open: true, settled: false, current: false, updatedAt: "2026-12-06T00:00:00Z", link: "https://example.slack.com/archives/C1/p2" },
+              { task: { id: "t-old", identifier: "WOR-3", title: "Last week" }, open: true, settled: true, current: false, updatedAt: "2026-12-01T00:00:00Z", link: null },
             ],
             more: false,
           };
@@ -148,6 +148,7 @@ describe("Teammates", () => {
     const lists = [...el.querySelectorAll(".mate-side ul.ask-list")];
     expect(lists[0]?.textContent).toContain("Offsite plans");
     expect(lists[0]?.textContent).not.toContain("Last week");
+    expect(lists[0]?.querySelector<HTMLAnchorElement>("a[href='https://example.slack.com/archives/C1/p2']")?.textContent).toBe("Open in Slack");
     expect(el.querySelector(".mate-side .ui-disc-btn")?.textContent).toContain("Settled (1)");
     expect(el.querySelector<HTMLAnchorElement>("a[href='#/agents/t/chief-of-staff/c/t-old']")).not.toBeNull();
     expect(el.querySelector<HTMLAnchorElement>("a.btn[href='#/agents/t/chief-of-staff/c/new']")?.textContent).toBe("New chat");

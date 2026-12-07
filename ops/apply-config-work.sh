@@ -891,7 +891,27 @@ validateChecks() {
   lap local-images
   # A release's prebuilt images (compile swapped them in for the builds) are pulled, all at once, by digest; what is already
   # here is kept. Then the images still built locally build beside the running containers (a build never touches one).
-  COMPOSE_FILE="$files" docker compose pull --policy missing --ignore-buildable --quiet || { why="a release image failed to pull"; return 1; }
+  # Each attempt is a whole pull: containerd keeps the layers it already has, so a retry resumes rather than restarts. A reset
+  # partway through a layer is transient, so it is retried (1 s, then 2 s, each with jitter) before the generation is refused,
+  # and the last attempt's own output names the real cause in `why`. compose prints its progress (no --quiet), so a slow
+  # unpack on a small host does not read as a hang.
+  local pull_try pull_log pull_rc pull_line pulled=0
+  pull_log="$(mktemp)"
+  for pull_try in 1 2 3; do
+    # A subshell with pipefail, so the pull's own status survives the tee that prints its progress (and errexit here is guarded by ||).
+    pull_rc=0
+    ( set -o pipefail; COMPOSE_FILE="$files" docker compose pull --policy missing --ignore-buildable 2>&1 | tee "$pull_log" ) || pull_rc=$?
+    if [ "$pull_rc" = 0 ]; then pulled=1; why=""; break; fi
+    # The reason is read out of the generation's JSON line by ops/host-metrics.sh up to its first quote: a quoted URL in
+    # docker's own error (Head "https://…": unauthorized) would cut the alert short, so quotes are dropped here.
+    pull_line="$(grep -v '^[[:space:]]*$' "$pull_log" | tail -n 1 | tr -s '[:space:]' ' ' | tr -d '"' | cut -c1-300 | sed 's/ *$//')"
+    why="a release image failed to pull${pull_line:+: $pull_line}"
+    [ "$pull_try" -lt 3 ] || break
+    echo "apply: attempt $pull_try of 3: $why; retrying" >&2
+    sleep "$(( 2 ** (pull_try - 1) )).$(( RANDOM % 10 ))"
+  done
+  rm -f "$pull_log"
+  [ "$pulled" = 1 ] || return 1
   lap pull
   # Only the services whose build inputs moved since they were last built here, or whose image is missing (buildImages).
   build_files="$files"

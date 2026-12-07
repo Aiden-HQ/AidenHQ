@@ -14,12 +14,12 @@ const HOST = ["baseline", "first_seen_at", "ingested_at", "seq", "tsv"];
 const tape = (name: string) => JSON.parse(readFileSync(new URL(`./tapes/${name}`, import.meta.url), "utf8"));
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
-type Opts = { bulk?: boolean; features?: string[]; orgs?: string[]; coverage?: string[]; repos?: string[]; page?: number; window?: number; searchPage?: number; searchPages?: number; origin?: string };
+type Opts = { bulk?: boolean; features?: string[]; orgs?: string[]; coverage?: string[]; repos?: string[]; fleet?: string; page?: number; window?: number; searchPage?: number; searchPages?: number; origin?: string };
 async function setup(o: Opts = {}) {
   const gh = fakeGithub();
   const ref: { offsetMs: number } = { offsetMs: 0 };
   const now = () => Date.now() + ref.offsetMs;
-  const source = githubSource({ http: gh.http, now, config: config({ orgs: o.orgs ?? [], coverage: o.coverage ?? [], repos: o.repos ?? [] }) }, { page: o.page ?? 25, window: o.window ?? 1000, searchPage: o.searchPage ?? 100, searchPages: o.searchPages ?? 10 });
+  const source = githubSource({ http: gh.http, now, config: config({ orgs: o.orgs ?? [], coverage: o.coverage ?? [], repos: o.repos ?? [], ...(o.fleet ? { fleet: o.fleet } : {}) }) }, { page: o.page ?? 25, window: o.window ?? 1000, searchPage: o.searchPage ?? 100, searchPages: o.searchPages ?? 10 });
   const calls: SourceCalls = {
     scopes: (_s, account) => source.scopes(account),
     start: (_s, _a, scope, since) => source.start(scope, since),
@@ -257,6 +257,13 @@ test("a renamed org's failed lookup does not block the watched repo's feed scope
     s.gh.head("o/r", "a".repeat(40), 0);
     s.gh.failures.push((req) => (req.url.endsWith("/users/gone") ? { status: 404, headers: {}, body: JSON.stringify({ message: "Not Found" }) } : undefined));
     expect((await s.source.scopes("acct")).map((x) => x.scope)).toEqual(["feed:o/r", "org:gone"]);
+  }));
+
+test("every repo of the fleet org gets a feed with no entry of its own (code review's default reviews), archived ones apart", () =>
+  run({ repos: ["fleet/listed"], fleet: "fleet" }, async (s) => {
+    s.gh.set("/users/fleet", { type: "Organization" });
+    s.gh.set("/orgs/fleet/repos?type=all&per_page=100&page=1", [{ full_name: "fleet/listed" }, { full_name: "fleet/Api" }, { full_name: "fleet/old", archived: true }, { full_name: "fleet/forked", fork: true }]);
+    expect((await s.source.scopes("acct")).map((x) => x.scope)).toEqual(["feed:fleet/listed", "feed:fleet/api"]);
   }));
 
 test("org: a board whose items can't be read marks nothing removed", () =>
