@@ -1,7 +1,8 @@
 # Recorded-task evals
 
-Replays recorded Intake batches and chief-of-staff jobs on the new loop and scores them against today (ADR 0020,
-`[R:core.evals-on-recorded-tasks]`). It runs only on the owner's Mac.
+Replays recorded Intake batches and any agent's recorded jobs on the new loop and scores them against today (ADR 0020,
+`[R:core.evals-on-recorded-tasks]`), and replays recorded GitHub events into code review's and the Maintainer's own code. It
+runs only on the owner's Mac, by hand: no CI job runs it.
 
 ## Run
 
@@ -10,7 +11,26 @@ bun run db                                    # Postgres 18 for the throwaway re
 export OPENROUTER_EVAL_KEY_FILE=…/openrouter_eval_key   # the capped eval key, chmod 600; never openrouter_key
 bun run eval --workload intake --from 2026-12-05 --to 2026-12-09
 bun run eval --workload aiden --from 2026-12-05 --to 2026-12-09 --model role:default,~z-ai/glm-flash-latest,~openai/gpt-luna-latest
+bun run eval --workload fleet-steward --from 2026-12-06 --to 2026-12-07 --limit 60   # any agent key
 ```
+
+`--workload` is `intake` (Intake's batches), `aiden` (the chief of staff) or any agent's key: one replay and one judge for every
+agent, from its own jobs, handbook and memory in the store.
+
+## Every agent's eval
+
+| Who | Eval | Run |
+| --- | --- | --- |
+| Intake | batch replay, decision agreement + judge | `bun run eval --workload intake` |
+| Aiden, Fleet Steward, Maintainer (its runs), Meetings, App Maintainer, Security Watch, Aria, Architect, Server Manager, UI Designer, Red Teamer, Open Loops, Reviewer Manager, local-module agents (velocity, roadmap) | job replay + pairwise judge | `bun run eval --workload <agent key>` |
+| Code review (which heads get which reviews, each head's risk tier) | recorded PR events into the real module, no model | `bun run evals/code-review.ts --from … --to … --settings <code_review.json>` |
+| Maintainer (which issues get a fix, build, triage or decision task) | recorded issue events into the real module, no model | `bun run evals/maintainer.ts --from … --to …` |
+| Engineers (coding) | `coding/` (a throwaway VM) | `coding/README.md` |
+| Code review findings, Ship | not replayed: findings need the reviewer engines in a computer box; Ship's rounds read live PR state (mergeability, the merge verdict) that no capture records | |
+
+Both decision replays need only `bun run db` (`DATABASE_URL`), print counts, and write the per-head or per-issue pairs (ids,
+no text) with `--dump`. The private baselines for later reworks (the day files' sha256, the setting used, each report and a
+short summary) are in `~/Development/Aiden/.private/core-rebuild-fixtures/evals/<agent>/`, never in the repository.
 
 Every recorded day is run (and counts in coverage), scored against the recorded outcome unless the owner's correction
 in the days read overrides it, with no waiting period; with fewer than 2 such
