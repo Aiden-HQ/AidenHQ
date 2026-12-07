@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import type { AttemptRef } from "../kinds/index.ts";
 import { BOX_BODY_MAX, Hint, LAUNCHER_HEADER, SessionSpec } from "../../launcher/protocol.ts";
 import type { Identity } from "../identity/index.ts";
 import type { Store } from "../store/index.ts";
@@ -33,9 +34,15 @@ export type SandboxDeps = {
   gateway: Omit<GatewayDeps, "store">;
   // Wakes the reconciler (a launcher's exit hint).
   wake(): void;
+  // A module's box op asked by a session's box, as the attempt that holds its work item now (runtime/box-ops.ts).
+  boxOp?(ref: AttemptRef, module: string, op: string, body: unknown): Promise<{ status: number; body: Record<string, unknown> }>;
 };
 
 const MCP_MAX = 1024 * 1024;
+// Evidence files (8 MB a call) come this way too.
+const BOX_OP_MAX = 12 * 1024 * 1024;
+const MODULE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const OP = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const MODEL_ROUTES: ModelRoute[] = ["responses", "chat/completions", "messages"];
 const status = (n: number, text: string) => new Response(text, { status: n });
 const digest = (s: string) => createHash("sha256").update(s).digest();
@@ -177,8 +184,28 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     }),
   );
 
+  // A module's box op (legacy's job tools, same path): only a trusted session whose work item an attempt holds now asks, and the
+  // module answers from the kernel's record of that attempt, never from what the box names. The answer may hold a released
+  // secret, so it is never logged or cached.
+  const boxOp = box(async (who, req, params) => {
+    const s = session(who);
+    const op = d.boxOp;
+    if (!s || !op || s.c.untrusted) return status(403, "forbidden");
+    if (!s.c.ref) return new Response("the session's work item is between attempts; retry shortly", { status: 503, headers: { "retry-after": "2" } });
+    const module = params["module"] ?? "";
+    const name = params["op"] ?? "";
+    if (!MODULE.test(module) || !OP.test(name)) return status(404, "no such op");
+    const body: unknown = await req.json().catch(() => undefined);
+    const r = await op(s.c.ref, module, name, body);
+    // The box is read again before the answer leaves: a session ended, relaunched or marked untrusted meanwhile gets nothing.
+    const again = await caller(req);
+    if (!again || again.c.kind !== "session" || again.c.untrusted || again.c.ref?.attempt !== s.c.ref.attempt) return status(403, "forbidden");
+    return Response.json(r.body, { status: r.status, headers: { "cache-control": "no-store" } });
+  });
+
   return [
     ...models,
+    { method: "POST", pattern: "/sandbox/v1/jobtools/module/:module/:op", maxBody: BOX_OP_MAX, handler: boxOp },
     {
       method: "GET",
       pattern: "/sandbox/api/v1/models",

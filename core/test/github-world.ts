@@ -20,8 +20,9 @@ export const CONN = "github";
 // `publish`: the install's publish settings (no computers run here: the launcher is unreachable), so PRs may open; `repos`:
 // the folder of the local code host's bare repos (`local/<name>` is `<repos>/<name>.git`), which the kernel's git cache fetches.
 // `review`: the AI reviewer, run between a destructive write's intent and its send (default: approve).
+// `modules`: other real official modules loaded beside it unchanged (their tests left out), such as ship and code-review.
 // `app`: the install's GitHub App, minted against the fake's address.
-export async function githubWorld(o: { stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; localStubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint } = {}) {
+export async function githubWorld(o: { modules?: string[]; stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; localStubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint } = {}) {
   const vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-github-"));
@@ -33,6 +34,7 @@ export async function githubWorld(o: { stubs?: Record<string, { manifest: string
     .replace("host: api.github.com", `host: "${host}"`)
     .replace(/\nhttp:\n {2}hosts:\n(?: {4}- .+\n)+/, `\nhttp:\n  hosts:\n    - "${host}"\n`);
   writeFileSync(join(dir, "manifest.yaml"), manifest);
+  for (const name of o.modules ?? []) cpSync(new URL(`../modules/${name}/`, import.meta.url).pathname, join(root, name), { recursive: true, filter: (p) => !p.includes("/test") });
   // `localStubs`: the same, as the install's own (local) modules.
   const local = join(root, ".local");
   for (const [at, stubs] of [[root, o.stubs ?? {}], [local, o.localStubs ?? {}]] as const) {

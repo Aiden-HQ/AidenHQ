@@ -1,0 +1,12 @@
+{
+  "title": "board.task_lines: a read that gives one line of a task's detail in the task drawer. The tool takes { task: <task number> } and answers { text, tone? } or null when it has nothing to say. Compile adds `module`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "label", "connection", "tool"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,40}$", "description": "its address within the module; unique across modules"},
+    "label": {"type": "string", "minLength": 1, "maxLength": 40, "description": "the line's name in the drawer (Check)"},
+    "connection": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,62}$", "description": "one of this module's own connections: it serves the tool"},
+    "tool": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$", "description": "a read tool of `connection`, never a write"}
+  }
+}

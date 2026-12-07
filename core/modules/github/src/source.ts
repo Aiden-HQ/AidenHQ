@@ -1,9 +1,10 @@
 import { isoZ, type FetchFrom, type FetchResult, type Json, type ScopeDecl, type StartResult } from "@aidenhq/core-sdk";
-import { client, CursorRejected, NeedsAuthorization, RateLimited, type Deps, type Gh, type Read, type Tuning } from "./api.ts";
+import { client, CursorRejected, NeedsAuthorization, RateLimited, sec, Yield, type Deps, type Gh, type Read, type Tuning } from "./api.ts";
 import { DECL } from "./decl.ts";
 import { eventOf, feedPass, parseState, tokenOf } from "./feed.ts";
 import { dig, isRec, list, str } from "./json.ts";
 import { orgFetch } from "./org.ts";
+import { Rates } from "./rate.ts";
 import { velocityFetch } from "./velocity.ts";
 
 // The GitHub source (docs/design/sources.md): three kinds of scope on one connection.
@@ -19,16 +20,20 @@ const FEED_EVERY_MS = 30_000;
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const VELOCITY_DAYS = 365;
+// Where org and velocity walks put a live cursor's high: two hours past the `since` they were handed (org.ts, velocity.ts).
+const OVERLAP_MS = 2 * 3_600_000;
 
 
 
 export function githubSource(deps: Deps, tuning: Tuning = {}) {
   const now = () => deps.now();
+  const rates = deps.rates ?? new Rates();
   return {
     decl: DECL,
 
     async scopes(_account: string): Promise<ScopeDecl[]> {
-      const gh = client(deps);
+      // A few listing pages per account, read like a tool's: holding them off would drop the account's scopes for the pass.
+      const gh = client(deps, rates, "call");
       const out: ScopeDecl[] = [];
       for (const repo of await deps.config.repos()) if (REPO.test(repo)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: FEED_REQUIRED_BY });
       const orgs = (await deps.config.orgs()).filter((o) => NAME.test(o));
@@ -54,11 +59,19 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
 
     // The kernel hands module state back as it stored it: JSON.
     async fetch(scope: string, from: FetchFrom, mode: "live" | "history", stored: Record<string, unknown>): Promise<FetchResult> {
-      const gh = client(deps);
+      // The feed is what Ship and code review act on: it reads like a tool. The warehouse walks are bulk.
+      const gh = client(deps, rates, scope.startsWith("feed:") ? "call" : "bulk");
       const state: Record<string, Json> = JSON.parse(JSON.stringify(stored));
       try {
         return await read(scope, { gh, from, mode, state, now: now() });
       } catch (err) {
+        // Nothing was read: an empty page at the same place with the wait, so the scope sleeps to the reset and no pass fails.
+        // `unread`: it says nothing of GitHub, so a scope waiting on an authorization keeps waiting.
+        if (err instanceof Yield && "since" in from) {
+          const high = mode === "live" ? isoZ(Date.parse(from.since) + OVERLAP_MS) : "until" in from ? sec(from.until) : sec(from.since);
+          return { page: { items: [], next: { kind: "time", high, ...(from.page ? { page: from.page } : {}) }, done: false, retryAfterMs: Math.max(1, err.resetAt - now()), unread: true } };
+        }
+        if (err instanceof Yield) return { rateLimited: { retryAfterMs: Math.max(1, err.resetAt - now()) } };
         if (err instanceof RateLimited) return { rateLimited: err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs } };
         if (err instanceof CursorRejected) return { cursorInvalid: true };
         // Authorization only (the owner must reconnect, authorize SSO or grant the app): the kernel backs the scope off instead

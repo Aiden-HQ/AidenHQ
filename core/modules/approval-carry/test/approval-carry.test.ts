@@ -1,0 +1,294 @@
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { contextFile } from "../src/evaluate.ts";
+import { approvalCarryWorld, REPO, sha, type ApprovalCarryWorld } from "./world.ts";
+
+setDefaultTimeout(60_000);
+let h: ApprovalCarryWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+});
+
+const A = sha("a"), H = sha("b"), H2 = sha("c"), M = sha("1"), B1 = sha("2");
+const CONTEXT = "aidenhq/approval-holds";
+const OBSERVE = "aidenhq/approval-holds (observe)";
+const MODEL = "~test/judge";
+const rows = async (x: ApprovalCarryWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
+
+/** The PR (number 7) with one approval at A. A push to `head` after it is an ordinary one: A is an ancestor, the base never moved past B1. */
+async function open(mode: "observe" | "enforce" = "enforce", head = H) {
+  h = await approvalCarryWorld();
+  await h.setting("approval_carry", { repos: { [REPO]: { enabled: true, mode, model: MODEL } } });
+  await h.baseAt("main");
+  await h.reviews([{ id: 1, commit: A }]);
+  await h.compare({ [`main>${A}`]: { status: "ahead", merge_base: M }, [`${A}>${head}`]: { status: head === A ? "identical" : "ahead", merge_base: A }, [`main>${head}`]: { status: "ahead", merge_base: B1 } });
+  await h.pr({ head });
+  return h;
+}
+const push = (x: ApprovalCarryWorld, head = H) => x.github("pull_request.synchronize", { number: 7, head, base_ref: "main" });
+const run = (name = CONTEXT) => (e: { args?: Record<string, unknown> }) => e.args?.name === name;
+const check = (conclusion: string | null, sha: string, extra: Record<string, unknown> = {}) => expect.objectContaining({ kind: "call", connection: "github_checker", tool: "checker_check_run", args: expect.objectContaining({ repo: REPO, sha, conclusion, ...extra }) });
+
+test("a repo that is not enabled posts nothing", async () => {
+  h = await approvalCarryWorld();
+  await h.baseAt("main");
+  await h.reviews([{ id: 1, commit: A }]);
+  await h.pr({ head: A });
+  expect(await push(h, A)).toEqual([]);
+  expect(h.posts()).toEqual([]);
+});
+
+test("a head equal to the approved commit passes at once, with no judge run", async () => {
+  const x = await open("enforce", A);
+  expect(await push(x, A)).toEqual([check("success", A, { name: CONTEXT })]);
+  expect(await x.runs()).toEqual([]);
+});
+
+test("a push after the approval starts one judge run, then passes when it rates the change the same intent", async () => {
+  const x = await open();
+  expect(await push(x)).toEqual([check(null, H, { name: CONTEXT })]);
+  const [started, ...more] = await x.runs();
+  expect(more).toEqual([]);
+  expect(started?.spec).toEqual({ approved: A, base_merged: B1, approved_base: M, model: MODEL, context: expect.stringMatching(/^[0-9a-f]{64}$/) });
+  // The same event again starts nothing twice.
+  expect(await push(x)).toEqual([]);
+  expect((await x.runs()).length).toBe(1);
+  const done = await x.finishJudge({ kind: "rated", rating: "same_intent", reason: "renumbered the migration", model: "fake-judge" });
+  expect(done).toEqual([check("success", H, { name: CONTEXT, summary: expect.stringContaining("maya") })]);
+  const summary = String(done[0]?.args?.summary);
+  for (const word of [A.slice(0, 12), "same_intent", "renumbered the migration", "fake-judge", H.slice(0, 12), B1.slice(0, 12), MODEL]) expect(summary).toContain(word);
+});
+
+test("a change that is different fails with what needs a person, and nobody is asked on the module's own", async () => {
+  const x = await open();
+  await push(x);
+  const done = await x.finishJudge({ kind: "rated", rating: "different", reason: "new endpoint", change: "adds POST /export", model: "m" });
+  expect(done).toEqual([check("failure", H, { title: "a change since maya's approval needs a person: adds POST /export" })]);
+  expect((await rows(x, `select reason, uncovered from "mod_approval-carry".verdicts order by at desc limit 1`))[0]).toMatchObject({ reason: "substantive", uncovered: ["1"] });
+  expect(x.posts().filter((e) => e.tool === "checker_request_reviewers" || e.tool === "checker_dismiss_review")).toEqual([]);
+});
+
+test("a judge error fails the check as an outage and never passes", async () => {
+  const x = await open();
+  await push(x);
+  const done = await x.finishJudge({ kind: "error", why: "the model timed out" });
+  expect(done).toEqual([check("failure", H, { title: expect.stringContaining("could not rate the change") })]);
+  expect((await x.finishJudge({ kind: "rated", rating: "same_intent", reason: "r", model: "m" }).catch(() => "none"))).toBe("none");
+});
+
+test("a judge result that arrives after the head moved passes neither head", async () => {
+  const x = await open();
+  await push(x);
+  await x.compare({ [`${A}>${H2}`]: { status: "ahead", merge_base: A }, [`main>${H2}`]: { status: "ahead", merge_base: B1 } });
+  await x.pr({ head: H2 });
+  const done = await x.finishJudge({ kind: "rated", rating: "same_intent", reason: "r", model: "m" });
+  // The result is recorded for H, and H2 is rated on its own run: pending, never inheriting the pass.
+  expect(done).toEqual([check(null, H2, { name: CONTEXT })]);
+  expect(x.posts().filter((e) => e.args?.conclusion === "success")).toEqual([]);
+  expect((await x.runs()).length).toBe(2);
+});
+
+test("a retarget fails without a judge run, even when it happened before the first poll", async () => {
+  const x = await open("enforce", A);
+  expect(await push(x, A)).toEqual([check("success", A)]);
+  await x.pr({ head: A, base_ref: "release" });
+  await x.compare({ [`release>${A}`]: { status: "ahead", merge_base: M } });
+  expect(await x.github("pull_request.edited", { number: 7, changed: "base", base_ref: "release", base_ref_before: "main" })).toEqual([check("failure", A, { title: expect.stringContaining("retargeted") })]);
+  // First seen after the retarget: the baseline holds the base at the review's time (from the timeline), so it still fails.
+  await x.close();
+  const y = await open("enforce", A);
+  await y.pr({ head: A, base_ref: "release" });
+  await y.compare({ [`release>${A}`]: { status: "ahead", merge_base: M } });
+  expect(await push(y, A)).toEqual([check("failure", A, { title: expect.stringContaining("retargeted") })]);
+  expect(await y.runs()).toEqual([]);
+});
+
+test("each approval keeps its own baseline, and the check passes only when every one is covered", async () => {
+  const x = await open();
+  const A2 = sha("d"), M2 = sha("3");
+  await x.reviews([{ id: 1, commit: A }, { id: 2, reviewer: "raj", commit: A2 }]);
+  await x.compare({ [`main>${A2}`]: { status: "ahead", merge_base: M2 }, [`${A2}>${H}`]: { status: "ahead", merge_base: A2 } });
+  await push(x);
+  expect((await x.runs()).map((r) => r.spec.approved).sort()).toEqual([A, A2].sort());
+  expect((await rows(x, `select review_id, commit, approved_base from "mod_approval-carry".baseline order by review_id`)).map((r) => [r.commit, r.approved_base])).toEqual([[A, M], [A2, M2]]);
+  const first = await x.finishJudge({ kind: "rated", rating: "same_intent", reason: "r", model: "m" });
+  expect(first).toEqual([check(null, H)]);
+  expect(await x.finishJudge({ kind: "rated", rating: "trivial", reason: "r", model: "m" })).toEqual([check("success", H)]);
+});
+
+test("a judge outage is rated again at the same binding on the next resync", async () => {
+  const x = await open();
+  await push(x);
+  await x.finishJudge({ kind: "error", why: "the model timed out" });
+  expect(await x.github("github.resync", {})).toEqual([check(null, H)]);
+  expect((await rows(x, `select attempt, state from "mod_approval-carry".ratings order by attempt`)).map((r) => [r.attempt, r.state])).toEqual([[1, "failed"], [2, "running"]]);
+  expect(await x.finishJudge({ kind: "rated", rating: "same_intent", reason: "r", model: "m" })).toEqual([check("success", H)]);
+});
+
+test("a force-push fails without a judge run", async () => {
+  const x = await open();
+  await x.compare({ [`${A}>${H}`]: { status: "diverged", merge_base: M } });
+  expect(await push(x)).toEqual([check("failure", H, { title: expect.stringContaining("force-pushed") })]);
+  expect(await x.runs()).toEqual([]);
+});
+
+test("observe mode posts a neutral check under its own context and changes nothing", async () => {
+  const x = await open("observe");
+  expect(await push(x)).toEqual([check(null, H, { name: OBSERVE })]);
+  const done = await x.finishJudge({ kind: "rated", rating: "different", reason: "new endpoint", change: "adds POST /export", model: "judge-m" });
+  expect(done).toEqual([check("neutral", H, { name: OBSERVE, summary: expect.stringContaining("Enforce would have said: failure") })]);
+  expect(x.posts().filter(run(CONTEXT))).toEqual([]);
+  expect(x.posts().filter((e) => e.tool !== "checker_check_run")).toEqual([]);
+  // The rating is kept with its model for tuning, beside what the approver did next.
+  await x.reviews([{ id: 1, commit: A }, { id: 2, commit: H, state: "APPROVED", at: "2026-12-07T11:00:00Z" }]);
+  await x.github("pull_request_review.submitted", { number: 7, state: "APPROVED", head: H }, { author: "maya" });
+  expect(await x.tool("approval_carry_report", {})).toEqual({ ratings: [expect.objectContaining({ reviewer: "maya", rating: "different", model: "judge-m", next: "re-approved" })] });
+});
+
+test("a replayed event returns the same effects", async () => {
+  const x = await open();
+  const first = await x.github("pull_request.synchronize", { number: 7, head: H, base_ref: "main" }, { position: "5000" });
+  expect(await x.github("pull_request.synchronize", { number: 7, head: H, base_ref: "main" }, { position: "5000" })).toEqual(first);
+});
+
+test("enabling a repo, or switching it to enforce, judges its open PRs at once", async () => {
+  const x = await open("observe", A);
+  await x.openPrs([{ number: 7, head: A }]);
+  expect(await x.github("github.resync", {})).toEqual([check("neutral", A, { name: OBSERVE })]);
+  // Nothing changed: no second pass.
+  expect(await x.github("github.resync", {})).toEqual([]);
+  await x.setting("approval_carry", { repos: { [REPO]: { enabled: true, mode: "enforce", model: MODEL } } });
+  expect(await x.github("github.resync", {})).toEqual([check("success", A, { name: CONTEXT })]);
+});
+
+test("the base moving under an unchanged head leaves the verdict, and no new run", async () => {
+  const x = await open();
+  await push(x);
+  await x.finishJudge({ kind: "rated", rating: "same_intent", reason: "r", model: "m" });
+  // The live base tip moved; the head still contains B1, so the binding and the rating are the same.
+  await x.compare({ [`main>${A}`]: { status: "ahead", merge_base: M } });
+  expect(await x.github("pull_request.edited", { number: 7, changed: "base", base_ref: "main", base_ref_before: "main" })).toEqual([]);
+  expect((await x.runs()).length).toBe(1);
+});
+
+const events = async (x: ApprovalCarryWorld, kind: string) => (await x.db.owner.pool.query("select body from events.log where kind = $1 order by position", [kind])).rows.map((r) => r.body);
+
+test("approval_carry_verify passes a matching stored pass, and a binding that changed fails and asks to be judged again", async () => {
+  const x = await open("enforce", A);
+  await push(x, A);
+  expect(await x.tool("approval_carry_verify", { repo: REPO, number: 7, head: A })).toEqual({ pass: true, why: "ok" });
+  // A retarget leaves the stored pass bound to the old target: nothing passes, and the check is judged again.
+  await x.pr({ head: A, base_ref: "release" });
+  await x.compare({ [`release>${A}`]: { status: "ahead", merge_base: M } });
+  expect(await x.tool("approval_carry_verify", { repo: REPO, number: 7, head: A })).toMatchObject({ pass: false });
+  expect(await events(x, "approval_carry.reevaluate_requested")).toEqual([{ resource: REPO, data: { repo: REPO, number: 7 } }]);
+  expect(await x.deliver("on_own", "approval_carry.reevaluate_requested", { resource: REPO, data: { repo: REPO, number: 7 } })).toEqual([check("failure", A, { title: expect.stringContaining("retargeted") })]);
+  // Observe never gates.
+  await x.setting("approval_carry", { repos: { [REPO]: { enabled: true, mode: "observe", model: MODEL } } });
+  expect(await x.tool("approval_carry_verify", { repo: REPO, number: 7, head: A })).toEqual({ pass: true, why: "observe" });
+});
+
+/** PR 8 beside PR 7, each at its approved head: 7 passes, 8 holds whatever `reviews` says. */
+async function queue(mode: "observe" | "enforce" = "enforce") {
+  const x = await open(mode, A);
+  const A8 = sha("e");
+  await x.pr({ head: A8 }, 8);
+  await x.reviews([{ id: 11, commit: A8 }], 8);
+  await x.compare({ [`main>${A8}`]: { status: "ahead", merge_base: M } });
+  await push(x, A);
+  await x.github("pull_request.synchronize", { number: 8, head: A8, base_ref: "main" });
+  return { x, A8, G: sha("f"), group: (prs: { number: number; head: string }[], G = sha("f")) => x.github("merge_group.checks_requested", { head: G, base_ref: "main", prs }) };
+}
+
+test("a merge group passes on its commit only when every member holds a current pass at its queued head", async () => {
+  const { x, A8, G, group } = await queue();
+  expect(await group([{ number: 7, head: A }, { number: 8, head: A8 }])).toEqual([check("success", G, { name: CONTEXT })]);
+  // A member queued at a head other than the one its pass was for fails the group.
+  expect(await group([{ number: 7, head: A }, { number: 8, head: sha("9") }], sha("0"))).toEqual([check("failure", sha("0"), { title: expect.stringContaining("#8") })]);
+  // A member with no approval fails it too.
+  await x.reviews([], 8);
+  await x.github("pull_request_review.dismissed", { number: 8, review_id: 11, reviewer: "maya", head: A8 });
+  expect((await group([{ number: 7, head: A }, { number: 8, head: A8 }], sha("1")))[0]).toEqual(check("failure", sha("1")));
+});
+
+test("in observe a merge group is neutral on the observe context", async () => {
+  const { A8, G, group } = await queue("observe");
+  expect(await group([{ number: 7, head: A }, { number: 8, head: A8 }])).toEqual([check("neutral", G, { name: OBSERVE })]);
+});
+
+test("an active group is checked again when a member's verdict changes, and a closed group is not", async () => {
+  const { x, A8, G, group } = await queue();
+  const H8 = sha("7");
+  // Member 8 moves to a pushed head that needs the judge: the group waits, then follows the verdict, with no new feed event.
+  await x.pr({ head: H8 }, 8);
+  await x.compare({ [`${sha("e")}>${H8}`]: { status: "ahead", merge_base: A8 }, [`main>${H8}`]: { status: "ahead", merge_base: B1 } });
+  await x.github("pull_request.synchronize", { number: 8, head: H8, base_ref: "main" });
+  expect(await group([{ number: 7, head: A }, { number: 8, head: H8 }])).toEqual([check(null, G, { name: CONTEXT })]);
+  const passed = await x.finishJudge({ kind: "rated", rating: "same_intent", reason: "r", model: "m" });
+  expect(passed).toEqual([check("success", H8), check("success", G, { name: CONTEXT })]);
+  // A pass turning into a failure turns the group's check to failure.
+  await x.reviews([{ id: 11, commit: A8, state: "CHANGES_REQUESTED" }], 8);
+  const failed = await x.github("pull_request_review.submitted", { number: 8, state: "CHANGES_REQUESTED", head: H8 }, { author: "maya" });
+  expect(failed).toEqual([check("failure", H8), check("failure", G)]);
+  // The queue rebuilt the group: the old commit is closed, and a later change posts nothing on it.
+  await x.github("merge_group.closed", { head: G });
+  await x.reviews([{ id: 11, commit: A8, state: "APPROVED" }], 8);
+  expect((await x.github("pull_request_review.submitted", { number: 8, state: "APPROVED", head: H8 }, { author: "maya" })).filter((e) => e.args?.sha === G)).toEqual([]);
+});
+
+test("approval_carry_dismiss refuses in observe and while the check passes, and otherwise dismisses exactly the uncovered approvals", async () => {
+  const x = await open("enforce", A);
+  await push(x, A);
+  await expect(x.tool("approval_carry_dismiss", { repo: REPO, number: 7, head: A })).rejects.toThrow(/nothing to dismiss/);
+  await x.compare({ [`${A}>${H}`]: { status: "diverged", merge_base: M }, [`main>${H}`]: { status: "ahead", merge_base: B1 } });
+  await x.pr({ head: H });
+  await push(x, H);
+  expect(await x.tool("approval_carry_dismiss", { repo: REPO, number: 7, head: H })).toEqual({ requested: [1] });
+  const [asked] = await events(x, "approval_carry.dismiss_requested");
+  expect(asked).toEqual({ resource: REPO, data: { repo: REPO, number: 7, head: H, review_ids: [1] } });
+  const effects = await x.deliver("on_own", "approval_carry.dismiss_requested", asked);
+  expect(effects).toEqual([
+    expect.objectContaining({ tool: "checker_dismiss_review", args: expect.objectContaining({ repo: REPO, number: 7, review_id: 1, head: H }) }),
+    expect.objectContaining({ tool: "checker_request_reviewers", args: { repo: REPO, number: 7, reviewers: ["maya"] } }),
+  ]);
+  await x.setting("approval_carry", { repos: { [REPO]: { enabled: true, mode: "observe", model: MODEL } } });
+  await expect(x.tool("approval_carry_dismiss", { repo: REPO, number: 7, head: H })).rejects.toThrow(/observe/);
+});
+
+test("the page shows each enabled repo's PRs with their verdicts, and the configure tool only proposes a setting change", async () => {
+  const x = await open("enforce", A);
+  await push(x, A);
+  await x.openPrs([{ number: 7, head: A }]);
+  const served = await x.host.workers.invoke("approval-carry", "page:approval-carry", {}, 20_000, {});
+  expect("ok" in served ? JSON.stringify(served.value) : "").toContain("/*kit:css*/");
+  expect(await x.tool("approval_carry_overview", {})).toEqual({ problems: [], repos: [{ repo: REPO, mode: "enforce", model: MODEL, prs: [{ number: 7, head: A, verdict: { conclusion: "success", reason: "ok", title: expect.any(String), uncovered: [] } }] }] });
+  expect(await x.tool("approval_carry_configure", { repo: REPO, mode: "observe" })).toEqual({ changes: [`set ${REPO}`], _aidenhq: { settings_change: [{ kind: "setting", key: "approval_carry", value: { repos: { [REPO]: { enabled: true, mode: "observe", model: MODEL } } }, base: expect.any(Number) }] } });
+});
+
+test("a judge result not bound to the inputs the run started with is refused", async () => {
+  const x = await open();
+  expect(await push(x)).toEqual([check(null, H)]);
+  const refused = await x.finishJudge({ kind: "rated", rating: "same_intent", reason: "r", model: "m" }, { unbound: true });
+  expect(refused).toEqual([check("failure", H, { title: expect.stringContaining("could not rate the change") })]);
+});
+
+test("a PR text over the kernel's input cap is cut to fit, keeping every commit and thread", () => {
+  const long = (n: number) => "y".repeat(n);
+  const file = contextFile({ number: 7, title: "t", body: long(3_000_000), commits: [{ sha: A, message: long(300_000) }], threads: [{ reviewer: "maya", path: "a.ts", body: long(900_000) }] });
+  expect(file.length).toBeLessThan(1_900_001);
+  const parsed = JSON.parse(file);
+  expect(parsed.commits.length).toBe(1);
+  expect(parsed.threads[0].reviewer).toBe("maya");
+  expect(parsed.body).toContain("[cut:");
+  expect(contextFile({ number: 7, title: "t", body: "short", commits: [], threads: [] })).toContain('"short"');
+});
+
+test("a PR that returns to an earlier binding posts that verdict again", async () => {
+  const x = await open("enforce", A);
+  expect(await push(x, A)).toEqual([check("success", A)]);
+  await x.pr({ head: A, base_ref: "release" });
+  await x.compare({ [`release>${A}`]: { status: "ahead", merge_base: M } });
+  expect(await x.github("pull_request.edited", { number: 7, changed: "base", base_ref: "release" })).toEqual([check("failure", A)]);
+  await x.pr({ head: A, base_ref: "main" });
+  expect(await x.github("pull_request.edited", { number: 7, changed: "base", base_ref: "main" })).toEqual([check("success", A)]);
+});

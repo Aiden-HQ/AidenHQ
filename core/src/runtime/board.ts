@@ -215,6 +215,10 @@ function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["l
   };
 }
 
+const TaskLineDecl = z.object({ id: z.string(), label: z.string(), connection: z.string(), tool: z.string() });
+// What a task line's read answers: its words and how they read, or null for nothing to say.
+const TaskLineAnswer = z.object({ text: z.string().max(500), tone: z.enum(["ok", "bad", "warn"]).optional() }).nullable();
+
 /** The Board on the kernel's listener: its routes, sign-in, sessions, the owner MCP's OAuth server, the live streams, Connections, Modules, module pages and the owner MCP. */
 export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ close(): Promise<void> }> {
   const { store, settings } = p;
@@ -264,6 +268,31 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
             await runAfterSetup({ ...p.work, tx, ws });
           },
         },
+        // Each module's `board.task_lines` read adds a line to a task's detail; one that fails or has nothing to say is left out.
+        ...(m
+          ? {
+              taskLines: {
+                async lines(ws: WorkspaceId, task: number) {
+                  if (ws !== m.registry.ws) return [];
+                  const { rows } = await store.pool.query("select contributor, entry from core.module_contributions where workspace_id = $1 and point = 'board.task_lines' order by contributor, id", [ws]);
+                  const out: { id: string; label: string; text: string; tone?: "ok" | "bad" | "warn" }[] = [];
+                  for (const r of rows) {
+                    const e = TaskLineDecl.safeParse(r.entry);
+                    // The read is the contributing module's own, and a read tool of that connection.
+                    if (!e.success || !m.registry.modules.get(String(r.contributor))?.manifest.connections?.[e.data.connection]?.tools?.read?.includes(e.data.tool)) continue;
+                    const got = await m.readOwner({ connection: e.data.connection, tool: e.data.tool, args: { task } }).catch((err: unknown) => ({ kind: "failed" as const, error: String(err) }));
+                    if (got.kind !== "ok") {
+                      console.error(`board: ${String(r.contributor)}'s task line ${e.data.id} failed`, got.kind === "failed" ? got.error : got.kind);
+                      continue;
+                    }
+                    const line = TaskLineAnswer.safeParse(got.result);
+                    if (line.success && line.data) out.push({ id: `${String(r.contributor)}.${e.data.id}`, label: e.data.label, text: line.data.text, ...(line.data.tone ? { tone: line.data.tone } : {}) });
+                  }
+                  return out;
+                },
+              },
+            }
+          : {}),
         pages: {
           keysOf(ws, id) {
             const page = pageOf(ws, id);

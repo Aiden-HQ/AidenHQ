@@ -51,6 +51,10 @@ export const MergeState = z.looseObject({
         .looseObject({
           number: z.number(),
           state: z.string(),
+          title: z.string().optional(),
+          author: z.looseObject({ login: z.string() }).nullish(),
+          maintainerCanModify: z.boolean().optional(),
+          headRepository: z.looseObject({ nameWithOwner: z.string() }).nullish(),
           isDraft: z.boolean().optional(),
           isCrossRepository: z.boolean().optional(),
           headRefName: z.string().optional(),
@@ -58,7 +62,10 @@ export const MergeState = z.looseObject({
           baseRefName: z.string(),
           isInMergeQueue: z.boolean().optional(),
           mergeStateStatus: z.string().nullish(),
+          // The PR's node id: what GitHub's enqueue names.
+          id: z.string().optional(),
           reviewDecision: z.string().nullish(),
+          reviewRequests: z.looseObject({ totalCount: z.number() }).nullish(),
           mergeCommit: z.looseObject({ oid: z.string(), message: z.string() }).nullish(),
           labels: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ name: z.string() })) }).nullish(),
           latestOpinionatedReviews: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ state: z.string() })) }).nullish(),
@@ -158,7 +165,7 @@ function mergeMethod(s: MergeState): "squash" | "merge" | "rebase" | undefined {
 
 /**
  * How the PR's base branch merges, read from GitHub beside the merge state. `queue`: the base's rules require its merge
- * queue, so the queue (GitHub's async merge API) is the only way in. `parent`: for a PR on another branch, the PR whose head
+ * queue, so the queue (GitHub's `enqueuePullRequest`) is the only way in. `parent`: for a PR on another branch, the PR whose head
  * that branch is (a stack): still open, merged into the default branch, or neither.
  */
 export type Path = { queue: boolean; parent?: { kind: "open" | "merged"; number: number } | { kind: "none" } };

@@ -26,6 +26,11 @@ const Decision = z.object({ trusted: z.boolean() });
 type Query = HostApi["db"]["query"];
 type Repo = z.infer<typeof Repo>;
 
+/** Whether this is the first time the marker is filed: a fix or build task is filed once per issue, ever (the daily run follows an open one). */
+async function firstFiling(q: Query, marker: string): Promise<boolean> {
+  return (await q("insert into filed (marker) values ($1) on conflict do nothing", [marker.toLowerCase()])).rowCount > 0;
+}
+
 const task = (position: string, title: string, body: string, marker: string): Effect => ({ position, kind: "create_task", agent: AGENT, title, body, markers: [marker] });
 
 async function trusted(ctx: HostApi, repo: string, number: number, label: string): Promise<boolean> {
@@ -44,49 +49,53 @@ async function onEvent(q: Query, ctx: HostApi, r: Repo, position: string, kind: 
   const number = Number(data.number);
   if (!Number.isInteger(number) || number < 1) return [];
   const ref = `${r.repo}#${number}`;
+  // The tables key a repo in lower case (a listed repo's own spelling may differ from the feed's, and from the legacy store's).
+  const rk = r.repo.toLowerCase();
   const label = typeof data.label === "string" ? data.label : "";
   const decides = r.fixes || r.features;
   const out: Effect[] = [];
   const fileFix = async (l: string) => {
     if (r.fixes && same(l, r.fix_label) && (await trusted(ctx, r.repo, number, l))) {
-      await settle(q, r.repo, number, "answered");
-      out.push(task(position, `Maintainer: ${ref} is labelled for a fix`, `${ref} carries the ${r.fix_label} label from a trusted collaborator. Follow "Each run: a labelled issue".`, `maintainer-issue:${ref}`));
+      await settle(q, rk, number, "answered");
+      if (await firstFiling(q, `maintainer-issue:${ref}`)) out.push(task(position, `Maintainer: ${ref} is labelled for a fix`, `${ref} carries the ${r.fix_label} label from a trusted collaborator. Follow "Each run: a labelled issue".`, `maintainer-issue:${ref}`));
     } else if (decides && l === BUILD && (await trusted(ctx, r.repo, number, l))) {
-      out.push(task(position, `Maintainer: build ${ref} (agent-build)`, `${ref} carries agent-build from a trusted collaborator. Follow "Each run: a build request".`, `maintainer-build:${ref}`));
+      if (await firstFiling(q, `maintainer-build:${ref}`)) out.push(task(position, `Maintainer: build ${ref} (agent-build)`, `${ref} carries agent-build from a trusted collaborator. Follow "Each run: a build request".`, `maintainer-build:${ref}`));
     } else if (decides && l === DECISION && (await trusted(ctx, r.repo, number, l))) {
-      await q("insert into decisions (repo, number) values ($1, $2) on conflict do nothing", [r.repo, number]);
-      await settle(q, r.repo, number, "answered");
+      await q("insert into decisions (repo, number) values ($1, $2) on conflict do nothing", [rk, number]);
+      await settle(q, rk, number, "answered");
     }
   };
 
   if (kind === "issues.labeled") {
-    if (REJECT.some((x) => same(x, label))) await q("update triage_runs set reject_labels = array(select distinct unnest(reject_labels || $3::text[])) where repo = $1 and number = $2", [r.repo, number, [label.toLowerCase()]]);
+    if (REJECT.some((x) => same(x, label))) await q("update triage_runs set reject_labels = array(select distinct unnest(reject_labels || $3::text[])) where repo = $1 and number = $2", [rk, number, [label.toLowerCase()]]);
     else await fileFix(label);
   } else if (kind === "issues.unlabeled") {
-    if (label === DECISION) await q("delete from decisions where repo = $1 and number = $2", [r.repo, number]);
-    if (REJECT.some((x) => same(x, label))) await q("update triage_runs set reject_labels = array_remove(reject_labels, $3) where repo = $1 and number = $2", [r.repo, number, label.toLowerCase()]);
+    if (label === DECISION) await q("delete from decisions where repo = $1 and number = $2", [rk, number]);
+    // The owner relabels to approve edited text: taking the build label off lets the next label file a fresh task.
+    if (label === BUILD) await q("delete from filed where marker = $1", [`maintainer-build:${ref}`.toLowerCase()]);
+    if (REJECT.some((x) => same(x, label))) await q("update triage_runs set reject_labels = array_remove(reject_labels, $3) where repo = $1 and number = $2", [rk, number, label.toLowerCase()]);
   } else if (kind === "issues.reopened") {
-    await q("update triage_runs set closed_reject = false where repo = $1 and number = $2", [r.repo, number]);
+    await q("update triage_runs set closed_reject = false where repo = $1 and number = $2", [rk, number]);
     // A closed issue that already carried a label has no task yet: its labels are read afresh.
     for (const l of [r.fix_label, BUILD, DECISION]) await fileFix(l);
   } else if (kind === "issues.closed") {
-    await q("delete from decisions where repo = $1 and number = $2", [r.repo, number]);
-    if (data.state_reason === "not_planned" || data.state_reason === "duplicate") await settle(q, r.repo, number, "closed_reject");
+    await q("delete from decisions where repo = $1 and number = $2", [rk, number]);
+    if (data.state_reason === "not_planned" || data.state_reason === "duplicate") await settle(q, rk, number, "closed_reject");
   } else if (kind === "issues.opened") {
     const labels = [...(body.labels ?? []), ...(Array.isArray(data.labels) ? data.labels.map(String) : [])];
     const labelled = labels.some((l) => same(l, r.fix_label) || l === BUILD || l === DECISION);
     if (r.triage !== "off" && data.state !== "closed" && !labelled) {
       const author = String(body.author ?? "").toLowerCase();
-      const runs = (await q("select author, reject_labels, closed_reject, answered from triage_runs where repo = $1 and author = $2 and at > now() - interval '1 day'", [r.repo, author])).rows.map((x): Run => ({ author: String(x.author), reject_labels: z.array(z.string()).parse(x.reject_labels), closed_reject: x.closed_reject === true, answered: x.answered === true }));
+      const runs = (await q("select author, reject_labels, closed_reject, answered from triage_runs where repo = $1 and author = $2 and at > now() - interval '1 day'", [rk, author])).rows.map((x): Run => ({ author: String(x.author), reject_labels: z.array(z.string()).parse(x.reject_labels), closed_reject: x.closed_reject === true, answered: x.answered === true }));
       // Past the cap the issue waits: the daily run has it (with `triage: new+backlog`).
       if (admit(runs, author, data.member === true, r.triage_cap_per_author_day || DEFAULT_CAP).ok) {
-        const filed = await q("insert into triage_runs (repo, number, author) values ($1, $2, $3) on conflict do nothing returning number", [r.repo, number, author]);
+        const filed = await q("insert into triage_runs (repo, number, author) values ($1, $2, $3) on conflict do nothing returning number", [rk, number, author]);
         if (filed.rowCount) out.push(task(position, `Maintainer: triage ${ref}`, `${ref} was opened without a fix label. Follow the skill triage for it.`, `maintainer-triage:${ref}`));
       }
     }
   } else if (kind === "issue_comment.created") {
     const comment = Number(/^comment:(\d+)$/.exec(body.id ?? "")?.[1] ?? 0);
-    const inDecisions = (await q("select 1 from decisions where repo = $1 and number = $2", [r.repo, number])).rowCount > 0;
+    const inDecisions = (await q("select 1 from decisions where repo = $1 and number = $2", [rk, number])).rowCount > 0;
     // Only a member's comment costs a read: the reporter's, a stranger's and the fleet's own cost nothing.
     if (inDecisions && comment && data.author_kind === "owner" && Decision.parse(await github(ctx, "github_decision_comment", { repo: r.repo, number, comment })).trusted) {
       out.push(task(position, `Maintainer: decision on ${ref}`, `A trusted collaborator commented on ${ref} (comment ${comment}), which waits on a decision. Follow "Each run: a decision".`, `maintainer-decision:${ref}:${comment}`));

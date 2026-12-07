@@ -122,6 +122,22 @@ describe("module page", () => {
     expect(el.textContent).toContain("Changed elsewhere");
   });
 
+  it("answers the frame's tool call as the MCP result its kit reads: the kernel's structured answer as structuredContent", async () => {
+    const { fake, fromFrame } = await mountView((p) => (p === "/api/pages/m-test/tools/maintainer_config" ? { result: { repos: [{ repo: "acme/api" }] } } : p === "/api/pages/m-test/tools/note" ? { result: "plain words" } : p === "/api/pages/m-test/tools/notes" ? { result: { content: [] } } : undefined));
+    await act(async () => fromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} }));
+    await settle();
+    await act(async () => fromFrame({ jsonrpc: "2.0", id: "r1", method: "tools/call", params: { name: "maintainer_config", arguments: {} } }));
+    await act(async () => fromFrame({ jsonrpc: "2.0", id: "r2", method: "tools/call", params: { name: "note", arguments: {} } }));
+    await settle();
+    const answer = (id: string) => (fake.posts.find((m) => m.id === id) as { result: Record<string, unknown> }).result;
+    expect(answer("r1")).toEqual({ content: [{ type: "text", text: JSON.stringify({ repos: [{ repo: "acme/api" }] }, null, 2) }], structuredContent: { repos: [{ repo: "acme/api" }] } });
+    expect(answer("r2")).toEqual({ content: [{ type: "text", text: "plain words" }] });
+    // A tool's own data with a `content` field is data, not an MCP envelope.
+    await act(async () => fromFrame({ jsonrpc: "2.0", id: "r3", method: "tools/call", params: { name: "notes", arguments: {} } }));
+    await settle();
+    expect(answer("r3").structuredContent).toEqual({ content: [] });
+  });
+
   it("hands a view's message to Ask Aiden as its own words only (the composer appends it to the draft)", async () => {
     localStorage.setItem("draft:first:chief-of-staff", "unsent words");
     const asked: unknown[] = [];

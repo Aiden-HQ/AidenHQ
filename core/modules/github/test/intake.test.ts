@@ -2,6 +2,7 @@
 import type { HttpRequest, HttpResponse, Page } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { client } from "../src/api.ts";
+import { Rates } from "../src/rate.ts";
 import { githubSource } from "../src/source.ts";
 import { config, fakeGithub, pr, scopeDriver } from "./fake-github.ts";
 
@@ -66,7 +67,7 @@ test("a read GitHub's edge fails is sent again, a bounded number of times", asyn
       const status = statuses[Math.min(sent.length - 1, statuses.length - 1)] ?? 200;
       return { status, headers: {}, body: status === 200 ? JSON.stringify({ data: { ok: true } }) : "" };
     };
-    return { sent, gh: client({ http, now: () => T0 }) };
+    return { sent, gh: client({ http, now: () => T0 }, new Rates(), "bulk") };
   };
   const once = answers([502, 504, 200]);
   expect(await once.gh.graphql("q", {})).toEqual({ data: { ok: true }, errors: [] });

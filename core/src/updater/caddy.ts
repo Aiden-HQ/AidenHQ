@@ -49,6 +49,7 @@ export function checked(e: Exposure): Exposure {
   }
   if (e.mode === "local" && e.lan && !isIPv4(e.ip)) throw bad("LAN address", e.ip);
   if (e.mode === "cloudflare" && !HOST.test(e.domain)) throw bad("domain", e.domain);
+  if (e.mode === "cloudflare") for (const h of e.hosts ?? []) if (!HOST.test(h) || h !== h.toLowerCase()) throw bad("app hostname", h);
   return e;
 }
 
@@ -208,9 +209,17 @@ export function renderFrontCaddy(f: Front): string {
 `;
 }
 
+/** The hostnames that need a rule of their own: not the domain's fixed names, nor any name the one-label wildcard already covers. */
+export function tunnelHosts(domain: string, hosts: string[]): string[] {
+  const fixed = new Set(["board", "signin", "apps", "door"].map((n) => `${n}.${domain}`));
+  const covered = (h: string) => h.endsWith(`.${domain}`) && !h.slice(0, -domain.length - 1).includes(".");
+  return [...new Set(hosts)].filter((h) => !fixed.has(h) && !covered(h)).sort();
+}
+
 /** cloudflared's config for a domain: every public name goes to Caddy. The tunnel id comes from the credentials the owner linked. */
-export function renderCloudflared(domain: string, tunnelId: string): string {
+export function renderCloudflared(domain: string, tunnelId: string, hosts: string[] = []): string {
   if (!HOST.test(domain)) throw bad("domain", domain);
+  for (const h of hosts) if (!HOST.test(h) || h !== h.toLowerCase()) throw bad("app hostname", h);
   if (!/^[0-9a-f-]{36}$/.test(tunnelId)) throw bad("tunnel id", tunnelId);
   const rule = (hostname: string) => `  - hostname: ${hostname}\n    service: http://caddy:${CLOUDFLARE_PORT}\n`;
   return [
@@ -218,6 +227,8 @@ export function renderCloudflared(domain: string, tunnelId: string): string {
     "credentials-file: /etc/cloudflared/credentials.json",
     "ingress:",
     ...["board", "signin", "apps", "door"].map((n) => rule(`${n}.${domain}`).trimEnd()),
+    // Every app and My apps hostname, whatever its zone (as legacy's compile routed each exact name): the gate's own 404 answers an unknown one.
+    ...tunnelHosts(domain, hosts).map((h) => rule(h).trimEnd()),
     rule(`"*.${domain}"`).trimEnd(),
     "  - service: http_status:404",
     "",

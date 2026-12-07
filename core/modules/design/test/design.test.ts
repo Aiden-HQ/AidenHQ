@@ -1,5 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { codeHostFor, localCodeHost } from "../../../src/sandbox/index.ts";
+import { readFileSync } from "node:fs";
+import { parseManifest, z } from "@aidenhq/core-sdk";
+import { parse } from "yaml";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { designWorld } from "./world.ts";
 
@@ -104,6 +111,12 @@ test("evidence is stored for the run's own agent and read back in parts", async 
   expect(await tool(x, "design_evidence_put", { run: "r-1", files: [{ name: "a.png", data: "aGVsbG8=" }] }, true)).toEqual({ error: expect.stringContaining("belongs to another agent") });
   await x.db.owner.pool.query("insert into mod_design.evidence (run, name, data) values ('r-1','a.png', 'aGVsbG8=')");
   expect(await tool(x, "design_image", { run: "r-1", name: "a.png", offset: 1, length: 3 })).toEqual({ ok: { data: Buffer.from("ell").toString("base64"), type: "image/png", size: 5 } });
+  await x.db.owner.pool.query("insert into mod_design.evidence (run, name, data) values ('r-1','report.json', $1)", [Buffer.from('{"bugs":[]}').toString("base64")]);
+  expect(await tool(x, "design_image", { run: "r-1", name: "report.json", offset: 1, length: 6 })).toEqual({ ok: { text: '"bugs"', type: "application/json", size: 11, next: 7 } });
+  // A part that would end inside a character stops before it; the next part starts there.
+  await x.db.owner.pool.query("insert into mod_design.evidence (run, name, data) values ('r-1','notes.md', $1)", [Buffer.from('{"a":"é"}').toString("base64")]);
+  expect(await tool(x, "design_image", { run: "r-1", name: "notes.md", offset: 0, length: 7 })).toEqual({ ok: { text: '{"a":"', type: "text/markdown", size: 10, next: 6 } });
+  expect(await tool(x, "design_image", { run: "r-1", name: "notes.md", offset: 6, length: 7 })).toEqual({ ok: { text: 'é"}', type: "text/markdown", size: 10, next: 10 } });
 });
 
 test("design's agents hold only the tools they need", async () => {
@@ -112,4 +125,144 @@ test("design's agents hold only the tools they need", async () => {
   expect(await granted("ui-designer")).toEqual([]);
   expect(await granted("ui-reviewer")).toContain("design.design_run_finish");
   expect(await granted("ui-reviewer")).not.toContain("design.design_configure");
+});
+
+// Supplied logins switched on in the module's copy (src/box.ts ships them off).
+const loginsOn = { "src/box.ts": (t: string) => t.replace("const SUPPLIED_LOGINS = false;", "const SUPPLIED_LOGINS = true;") };
+// Computers wired (a launcher nobody answers): the code connection's tools exist, so the UI Reviewer holds code_session.
+function computers() {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-design-code-"));
+  return {
+    launcher: { url: "http://127.0.0.1:9", key: () => "launcher-key", boxUrl: "http://10.231.10.1:8200" },
+    codeHost: codeHostFor({ local: localCodeHost(join(dir, "local")) }),
+    dataDir: dir,
+    scope: { listed: () => false, agentsOrgs: () => [] },
+    price: () => "unlisted" as const,
+    openrouterKey: () => undefined,
+    image: () => "aidenhq-computer:test",
+    backstopMs: 60_000,
+  };
+}
+// A pass's task as the subscriber files it (by the system, with its markers) or as an agent's task_create could, held by a
+// live attempt of `agent` as a session's work item is.
+async function heldTask(x: HostWorld, agent: string, by: unknown, markers: string[]) {
+  const task = String((await x.db.owner.pool.query("insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), 'pass', $2, $3, 'owner') returning id", [x.ws, agent, JSON.stringify(by)])).rows[0]?.id);
+  for (const m of markers) await x.db.owner.pool.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3)", [x.ws, m, task]);
+  const item = `w-${task}`;
+  const attempt = `run-${task}`;
+  await x.db.owner.pool.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [x.ws, item, agent, task]);
+  await x.db.owner.pool.query("insert into core.pending (workspace_id, agent_id, task_id, revision, item, live_run) values ($1, $2, $3, 1, $4, $5)", [x.ws, agent, task, item, attempt]);
+  await x.db.owner.pool.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, $2, $3, $4, $2, $5, 'owner', 1)", [x.ws, attempt, agent, task, item]);
+  return { ws: x.ws, agent, task, attempt, fence: 1, authority: "owner" };
+}
+
+test("with computers wired, the UI Reviewer opens coding sessions from the first start", async () => {
+  h = await designWorld({ code: computers() });
+  const got = await rows(h, "select g.tool from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'ui-reviewer' and g.connection = 'code'");
+  expect(got.map((r) => r.tool)).toEqual(["code_session"]);
+});
+
+test("a pass's session gets its app's supplied login only while it runs that pass, and the login is stored nowhere", async () => {
+  h = await designWorld({ code: computers(), edit: loginsOn });
+  const x = h;
+  const boxOp = x.core.boxOp;
+  if (!boxOp) throw new Error("the kernel has no box ops");
+  await setting(x, "ui_testing", { apps: [APP, { name: "board-app", url: "https://board-app.example.com", aidenhq_app: true }] });
+  const login = { login_url: "https://acme.example.com/login", username: "reviewer@acme.example.com", password: "pw-7f3c-hidden" };
+  x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { ...login, extra: "not a declared field" }, "board-app": login }));
+  const reviewer = String((await rows(x, "select id from core.agents where key = 'ui-reviewer'"))[0]?.id);
+  const pass = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass", "design:pass:board-app:r-board"]);
+  const forged = await heldTask(x, reviewer, { kind: "agent", agent: reviewer }, ["design:pass:acme:r-pass"]);
+  const insert = (id: string, app: string, depth: string, t = pass.task) =>
+    x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status, depth, slot) values ($1, 't', 'pass', $2, $3, $4, 'm', 'running', $5, 1)", [id, app, t, pass.agent, depth]);
+  await insert("r-pass", "acme", "tester");
+  const ask = (r: typeof pass, app: string, op = "login") => boxOp(r as never, "design", op, { app });
+
+  // The pass's own attempt gets the declared fields of its app's entry, nothing more.
+  expect(await ask(pass, "acme")).toEqual({ status: 200, body: login });
+  // Another task or agent (a second session, another agent's job) is refused, as is an unknown app or op.
+  expect(await ask(await heldTask(x, reviewer, { kind: "system" }, []), "acme")).toEqual({ status: 403, body: { error: expect.stringContaining("isn't acme's running pass") } });
+  expect(await ask({ ...pass, agent: randomUUID() }, "acme")).toMatchObject({ status: 403 });
+  // A run claimed from a task whose pass marker an agent wrote itself gets nothing.
+  await x.db.owner.pool.query("update mod_design.runs set task = $1 where id = 'r-pass'", [forged.task]);
+  expect(await ask(forged, "acme")).toMatchObject({ status: 403 });
+  await x.db.owner.pool.query("update mod_design.runs set task = $1 where id = 'r-pass'", [pass.task]);
+  expect(await ask(pass, "nope")).toMatchObject({ status: 403 });
+  expect(await ask(pass, "acme", "app-session")).toMatchObject({ status: 403 });
+  // The pass's evidence goes onto its own run from the box; another agent's box can't write to it.
+  const put = (r: typeof pass) => boxOp(r as never, "design", "evidence-put", { run: "r-pass", files: [{ name: "home.png", data: "aGVsbG8=" }] });
+  expect(await put(pass)).toEqual({ status: 200, body: { stored: 1 } });
+  expect(await put({ ...pass, agent: randomUUID() })).toMatchObject({ status: 403 });
+  expect(await put(forged)).toEqual({ status: 403, body: { error: expect.stringContaining("isn't this task's") } });
+  // A revoked code_session grant stops both: the box acts under the grant that opened it.
+  await x.db.owner.pool.query("delete from core.grants where agent_id = $1 and connection = 'code' and tool = 'code_session'", [reviewer]);
+  expect(await ask(pass, "acme")).toMatchObject({ status: 403 });
+  expect(await put(pass)).toMatchObject({ status: 403 });
+  await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'code_session')", [x.ws, reviewer]);
+  expect(await ask(pass, "acme")).toEqual({ status: 200, body: login });
+  // An AidenHQ app is read-only: it is never signed in with a supplied login, even with an entry set and a pass running.
+  await insert("r-board", "board-app", "tester");
+  expect(await ask(pass, "board-app")).toEqual({ status: 403, body: { error: expect.stringContaining("AidenHQ app") } });
+  // A scan doesn't sign in; a finished or stopped pass gets nothing.
+  await x.db.owner.pool.query("update mod_design.runs set depth = 'scan' where id = 'r-pass'");
+  expect(await ask(pass, "acme")).toMatchObject({ status: 403 });
+  await x.db.owner.pool.query("update mod_design.runs set depth = 'tester', status = 'done', slot = null where id = 'r-pass'");
+  expect(await ask(pass, "acme")).toMatchObject({ status: 403 });
+
+  // Released only in the answer: no table the kernel or the module writes holds it (events, journals, runs, logs of calls).
+  const tables = await rows(x, "select table_schema as s, table_name as t from information_schema.tables where table_type = 'BASE TABLE' and table_schema not in ('pg_catalog', 'information_schema')");
+  for (const { s, t } of tables) {
+    const hit = await rows(x, `select 1 from "${String(s)}"."${String(t)}" as r where r::text like '%pw-7f3c9a%' limit 1`);
+    expect(`${String(s)}.${String(t)}: ${hit.length}`).toBe(`${String(s)}.${String(t)}: 0`);
+  }
+});
+
+test("the kernel releases only a secret the module marks for boxes", async () => {
+  h = await designWorld({ code: computers(), edit: { ...loginsOn, "manifest.yaml": (t) => t.replace("    box: true\n", "") } });
+  const x = h;
+  await setting(x, "ui_testing", { apps: [APP] });
+  x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { login_url: "https://acme.example.com/login", username: "u", password: "pw-unmarked" } }));
+  const reviewer = String((await rows(x, "select id from core.agents where key = 'ui-reviewer'"))[0]?.id);
+  const held = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass"]);
+  const task = held.task;
+  await x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status, depth, slot) values ('r-pass', 't', 'pass', 'acme', $1, $2, 'm', 'running', 'tester', 1)", [task, reviewer]);
+  const r = await x.core.boxOp?.(held as never, "design", "login", { app: "acme" });
+  expect(r).toEqual({ status: 502, body: { error: expect.stringContaining("doesn't declare as a box map") } });
+});
+
+test("the UI testing page is a served view over tools Design declares, with the sign-ins its secret allows", async () => {
+  h = await designWorld();
+  // The Board registers `page` with its page routes; this world has no Board.
+  h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
+  const r = parseManifest(parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
+  if (!r.ok) throw new Error(JSON.stringify(r));
+  const page = r.manifest.pages?.["ui-testing"];
+  expect(page).toMatchObject({ connection: "design", view: "ui://design/page", settings: ["ui_testing"] });
+  const tools = r.manifest.connections?.design?.tools;
+  for (const t of page?.tools ?? []) expect([...(tools?.read ?? []), ...(tools?.write ?? [])]).toContain(t);
+  // The sign-ins panel offers exactly the fields the secret's shape holds: a stored entry with any other field is refused.
+  const shape = r.manifest.secrets?.ui_logins?.shape?.fields?.map((f) => f.name).sort();
+  expect(page?.secret_maps?.[0]?.fields.map((f) => f.name).sort()).toEqual(shape);
+  const served = await h.host.workers.invoke("design", "page:ui-testing", {}, 20_000, {});
+  if (!("ok" in served)) throw new Error(served.why);
+  const view = served.value as { contents: { uri: string; mimeType: string; text: string }[] };
+  expect(view.contents[0]).toMatchObject({ uri: "ui://design/page", mimeType: "text/html;profile=mcp-app" });
+  expect(view.contents[0]?.text).toContain("/*kit:css*/");
+  expect(view.contents[0]?.text).toContain("/*kit:js*/");
+  // The page's reads: each app with its last run, and the recent runs.
+  await setting(h, "ui_testing", { apps: [APP] });
+  expect(await tool(h, "design_overview", {})).toMatchObject({ ok: { apps: [{ name: "acme" }] } });
+  expect(await tool(h, "design_runs", { limit: 12 })).toEqual({ ok: { runs: [] } });
+});
+
+test("as shipped, supplied logins are saved but never released: passes run signed out", async () => {
+  h = await designWorld({ code: computers() });
+  const x = h;
+  await setting(x, "ui_testing", { apps: [APP] });
+  x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { login_url: "https://acme.example.com/login", username: "u", password: "pw-off" } }));
+  const reviewer = String((await rows(x, "select id from core.agents where key = 'ui-reviewer'"))[0]?.id);
+  const held = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass"]);
+  await x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status, depth, slot) values ('r-pass', 't', 'pass', 'acme', $1, $2, 'm', 'running', 'tester', 1)", [held.task, reviewer]);
+  expect(await x.core.boxOp?.(held as never, "design", "login", { app: "acme" })).toEqual({ status: 403, body: { error: expect.stringContaining("not used yet") } });
+  expect(await x.core.boxOp?.(held as never, "design", "evidence-put", { run: "r-pass", files: [{ name: "home.png", data: "aGVsbG8=" }] })).toEqual({ status: 200, body: { stored: 1 } });
 });
