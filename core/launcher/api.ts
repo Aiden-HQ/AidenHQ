@@ -170,6 +170,11 @@ export function controlServer(cfg: Config, runtime: string) {
     const dir = baseDir(cfg.state, id), next = `${dir}.next`;
     rmSync(next, { recursive: true, force: true });
     mkdirSync(next, { recursive: true });
+    // A base no session has pulled yet (a fresh install, a new computer image) is fetched here, the way a launch would.
+    if ((await docker(["image", "inspect", image])).exitCode !== 0) {
+      const p = await docker(["pull", image], { timeoutMs: RUN_MS });
+      if (p.exitCode !== 0) throw new Error(`docker pull ${image}: ${p.stderr.trim()}`);
+    }
     const save = await docker(["save", "-o", join(next, "base.tar"), image], { timeoutMs: 30 * 60_000 });
     if (save.exitCode !== 0) throw new Error(`docker save ${image}: ${save.stderr.trim()}`);
     const x = await exec("tar", ["-xf", join(next, "base.tar"), "-C", next, "--no-same-owner"], { timeoutMs: 10 * 60_000 });
@@ -536,9 +541,10 @@ export function controlServer(cfg: Config, runtime: string) {
 }
 
 const RESULT_MAX = 256 * 1024;
-const utf8 = new TextDecoder("utf-8", { fatal: true });
-// A check's own file as its exact text: null only when nothing is there; "" when something is there but is not a regular
-// file of valid UTF-8 within `max` bytes with no NUL (a link, a folder, too large, binary), so the kernel fails it.
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+// A check's own file as its exact text, a BOM kept (the receipt hashes the bytes written): null only when nothing is
+// there; "" when something is there but is not a regular file of valid UTF-8 within `max` bytes with no NUL (a link, a
+// folder, too large, binary), so the kernel fails it.
 function ownText(out: string, name: string, max: number): string | null {
   try {
     lstatSync(join(out, name));

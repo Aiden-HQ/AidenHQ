@@ -31,7 +31,8 @@ export type Receipt = z.infer<typeof Receipt>;
 
 // What a receipt must be bound to for its caller. `none`: the caller's policy accepts a check that had nothing to run;
 // without it, a receipt of a check that did not run is refused. `result`: the sha256 of the result the caller holds.
-export type Binding = { repo: string; head: string; run: string; judge?: string; policy?: string; none?: boolean; result?: string };
+// `hash`: the recipe the caller runs today, so a receipt from an earlier version of the recipe is refused.
+export type Binding = { repo: string; head: string; run: string; hash: string; judge?: string; policy?: string; none?: boolean; result?: string };
 
 const FIELDS = ["v", "check", "repo", "head", "run", "judge", "policy", "hash", "verdict", "ran", "summary", "at"] as const;
 // `result` is signed after the fixed fields only when present, as legacy does, so receipts without one keep their signatures.
@@ -64,6 +65,7 @@ export function verifyReceipt(secret: string, raw: unknown, want: Binding): { ok
   if (x.repo.toLowerCase() !== want.repo.toLowerCase()) return { ok: false, why: `it is for ${x.repo}` };
   if (x.head !== want.head) return { ok: false, why: `it is for head ${x.head.slice(0, 12)}` };
   if (x.run !== want.run) return { ok: false, why: `it is a ${x.run} check's` };
+  if (x.hash !== want.hash) return { ok: false, why: "it was checked by another version of the recipe" };
   if (x.judge !== (want.judge ?? null) || x.policy !== (want.policy ?? null)) return { ok: false, why: `it was judged by ${String(x.judge).slice(0, 12)} with policy ${x.policy}` };
   if (x.verdict !== "pass") return { ok: false, why: "it didn't pass" };
   // Missing evidence never counts as passing: a check that didn't run passes only where the caller's policy says none is needed.

@@ -155,7 +155,7 @@ test("a check sees only its snapshot and judge", async () => {
   expect(await text(id, "net.txt")).toBe("401");
   expect(view.state).toBe("exited");
   expect(view.receipt).toMatchObject({ check: id, repo: "local/demo", head, run: "tests", hash: "recipe-hash", verdict: "pass", ran: true });
-  expect(checks.verify(view.receipt, { repo: "local/demo", head, run: "tests" })).toEqual({ ok: true });
+  expect(checks.verify(view.receipt, { repo: "local/demo", head, run: "tests", hash: "recipe-hash" })).toEqual({ ok: true });
   expect((await x.events("check.finished")).map((e) => e.body)).toEqual([expect.objectContaining({ sandbox: id, verdict: "pass" })]);
 }, 300_000);
 
@@ -163,7 +163,7 @@ test("the verdict comes from the out folder, not stdout", async () => {
   const x = await kernel();
   const { view, checks } = await check(x, ["sh", "-c", `echo PASS; echo '{"verdict":"fail","summary":"one case failed"}' > /aidenhq-out/verdict.json`]);
   expect(view.receipt).toMatchObject({ verdict: "fail", ran: true, summary: "one case failed" });
-  expect(checks.verify(view.receipt, { repo: "local/demo", head, run: "tests" })).toEqual({ ok: false, why: "it didn't pass" });
+  expect(checks.verify(view.receipt, { repo: "local/demo", head, run: "tests", hash: "recipe-hash" })).toEqual({ ok: false, why: "it didn't pass" });
 }, 300_000);
 
 test("a check past its time limit ends failed", async () => {
@@ -180,9 +180,9 @@ test("a receipt binds the exact check", async () => {
   expect(view.result?.result).toBe('{"b":2,"a":1}\n');
   const result = resultHash(z.string().parse(view.result?.result));
   expect(view.receipt?.result).toBe(result);
-  expect(checks.verify(view.receipt, { repo: "local/demo", head, run: "tests", result })).toEqual({ ok: true });
-  expect(checks.verify(view.receipt, { repo: "local/demo", head, run: "tests", result: resultHash("{}") })).toEqual({ ok: false, why: "its result isn't this one" });
-  expect(checks.verify(view.receipt, { repo: "local/demo", head: "0".repeat(40), run: "tests", result })).toMatchObject({ ok: false });
+  expect(checks.verify(view.receipt, { repo: "local/demo", head, run: "tests", hash: "recipe-hash", result })).toEqual({ ok: true });
+  expect(checks.verify(view.receipt, { repo: "local/demo", head, run: "tests", hash: "recipe-hash", result: resultHash("{}") })).toEqual({ ok: false, why: "its result isn't this one" });
+  expect(checks.verify(view.receipt, { repo: "local/demo", head: "0".repeat(40), run: "tests", hash: "recipe-hash", result })).toMatchObject({ ok: false });
   expect(SandboxId.parse(id)).toMatch(/^chk_[0-9a-f]{32}$/);
 }, 300_000);
 

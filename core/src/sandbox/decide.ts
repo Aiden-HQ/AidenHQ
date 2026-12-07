@@ -166,6 +166,7 @@ export function checkVerdict(r: CheckResult, run: string, timeoutMs: number): Ch
   if (r.timedOut) return { verdict: "fail", ran: true, summary: `${run} ran past its ${Math.ceil(timeoutMs / 60_000)} min limit` };
   if (r.exitCode !== 0) return { verdict: "fail", ran: true, summary: `${run} failed (exit ${String(r.exitCode)})${tail ? `: ${tail}` : ""}` };
   if (r.result === "") return { verdict: "fail", ran: true, summary: `${run} wrote a result.json that is not readable text` };
+  if (r.result !== null && parseJson(r.result) === undefined) return { verdict: "fail", ran: true, summary: `${run} wrote a result.json that is not JSON` };
   if (r.verdict === null) return { verdict: "pass", ran: true, summary: `${run} passed` };
   const v = VerdictFile.safeParse(parseJson(r.verdict));
   if (!v.success) return { verdict: "fail", ran: true, summary: `${run} wrote a verdict.json that is not a verdict` };
@@ -176,7 +177,7 @@ export function checkVerdict(r: CheckResult, run: string, timeoutMs: number): Ch
 
 const parseJson = (text: string): unknown => {
   try {
-    return JSON.parse(text);
+    return JSON.parse(text.replace(/^\uFEFF/, "")); // a BOM is kept for the hash, ignored for the JSON
   } catch {
     // ignore: text that is not JSON parses to nothing, which the verdict schema refuses
     return undefined;

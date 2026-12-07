@@ -350,12 +350,13 @@ test("a check writes its verdict", async () => {
   const ctx = mkdtempSync(join(tmpdir(), "ahq-ctx-"));
   mkdirSync(join(ctx, "ws"));
   writeFileSync(join(ctx, "ws", "verdict.in"), '{"pass":true}');
+  writeFileSync(join(ctx, "ws", "result.in"), '\uFEFF{"ok":true}');
   expect((await api(`/runs/${id}/context`, { method: "PUT", body: tarOf(ctx) })).status).toBe(200);
-  const script = "cp /workspace/verdict.in /aidenhq-out/verdict.json && ! touch /workspace/new";
+  const script = "cp /workspace/verdict.in /aidenhq-out/verdict.json && cp /workspace/result.in /aidenhq-out/result.json && ! touch /workspace/new";
   expect((await put(id, check(["sh", "-c", script], { readOnly: true }))).status).toBe(200);
   expect(await exited(id)).toMatchObject({ exitCode: 0, hasResult: true });
   const r = await resultOf(id);
-  expect(r.result).toMatchObject({ exitCode: 0, timedOut: false, verdict: '{"pass":true}' });
+  expect(r.result).toMatchObject({ exitCode: 0, timedOut: false, verdict: '{"pass":true}', result: '\uFEFF{"ok":true}' });
   expect(await (await file(id, "verdict.json")).json()).toEqual({ pass: true });
   rmSync(ctx, { recursive: true, force: true });
 });
