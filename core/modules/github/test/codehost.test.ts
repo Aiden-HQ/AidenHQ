@@ -48,7 +48,7 @@ function branchPrs(r: Seen, prs: (branch: string) => { number: number; repo: str
 const isBranchQuery = (r: Seen) => path(r) === "/graphql" && String(json(r).query).includes("associatedPullRequests");
 
 // GitHub's merge state for a PR at HEAD: open on main, `ci` and the review status as given, mergeable as given.
-function mergeState(o: { checks?: { name: string; conclusion: string | null }[]; head?: string; merge?: string; fork?: boolean; labels?: string[] } = {}) {
+function mergeState(o: { checks?: { name: string; conclusion: string | null }[]; head?: string; merge?: string; fork?: boolean; labels?: string[]; filesCut?: boolean } = {}) {
   const nodes = (o.checks ?? [{ name: "ci", conclusion: "SUCCESS" }]).map((c, i) => ({ __typename: "CheckRun", databaseId: 10 + i, name: c.name, status: c.conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion: c.conclusion, startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" }));
   return {
     data: {
@@ -69,7 +69,7 @@ function mergeState(o: { checks?: { name: string; conclusion: string | null }[];
           reviewDecision: null,
           labels: { nodes: (o.labels ?? []).map((name) => ({ name })) },
           latestOpinionatedReviews: { nodes: [] },
-          files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "src/a.ts", changeType: "MODIFIED" }] },
+          files: { pageInfo: { hasNextPage: o.filesCut ?? false }, nodes: [{ path: "src/a.ts", changeType: "MODIFIED" }] },
           commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes } } } }] },
           baseRef: { target: { statusCheckRollup: { contexts: { nodes: [] } } } },
         },
@@ -211,6 +211,27 @@ test("merge waits and fails by the merge rule and code review's verdict, then me
   const puts = sent(w);
   expect(puts).toHaveLength(1);
   expect(json(puts[0])).toEqual({ sha: HEAD, merge_method: "squash", commit_message: expect.stringMatching(/^AidenHQ-Merge: [0-9a-f-]{36}$/) });
+}, 90_000);
+
+test("a PR over 100 files whose image scan was skipped merges unless a page of its files changes an image", async () => {
+  g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW } });
+  const w = g;
+  let last = "src/z.ts";
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/graphql") return { status: 200, body: mergeState({ filesCut: true, checks: [{ name: "ci", conclusion: "SUCCESS" }, { name: "image-scan", conclusion: "SKIPPED" }] }) };
+    if (p === "/repos/acme/api/pulls/7/files") {
+      const page = Number(new URL(`http://x${r.path}`).searchParams.get("page"));
+      return { status: 200, body: page === 1 ? Array.from({ length: 100 }, (_, i) => ({ filename: `src/f${i}.ts`, status: "modified" })) : [{ filename: last, status: "added" }, { filename: "old/Dockerfile", status: "removed" }] };
+    }
+    if (p === "/repos/acme/api/pulls/7/merge" && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
+    return { status: 404 };
+  };
+  last = "deploy/Dockerfile";
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("image-scan check was skipped") });
+  // A deleted Dockerfile is not an image change.
+  last = "src/z.ts";
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok", result: { merged: true } });
 }, 90_000);
 
 test("a merge whose answer was lost is proved only by its own mark: an open PR or someone else's merge is unknown", async () => {

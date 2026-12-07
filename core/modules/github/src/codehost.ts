@@ -53,6 +53,25 @@ function openMark(task: string, repo: string, a: { head: string; base: string; t
 }
 const OPEN_MARK = /<!-- (AidenHQ-Open: [0-9a-f]{32}) -->/g;
 
+const PrFile = z.array(z.looseObject({ filename: z.string(), status: z.string() }));
+// GitHub lists at most 3,000 of a PR's files over REST; a longer list stays cut, which the merge rule reads as unscanned.
+const FILE_PAGES = 30;
+/** The merge state, its file list paged in full when GraphQL's first 100 were cut (a skipped image scan reads it). */
+async function mergeStateOf(gh: GitHub, owner: string, name: string, number: number): Promise<MergeState> {
+  const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number }));
+  const pr = state.repository?.pullRequest;
+  if (!pr?.files?.pageInfo.hasNextPage) return state;
+  const nodes: { path: string; changeType: string }[] = [];
+  let page = 1;
+  for (; page <= FILE_PAGES; page++) {
+    const got = PrFile.parse(await gh.get(`/repos/${owner}/${name}/pulls/${number}/files`, { per_page: 100, page }));
+    nodes.push(...got.map((f) => ({ path: f.filename, changeType: f.status === "removed" ? "DELETED" : f.status.toUpperCase() })));
+    if (got.length < 100) break;
+  }
+  pr.files = { pageInfo: { hasNextPage: page > FILE_PAGES }, nodes };
+  return state;
+}
+
 const BranchRef = z.looseObject({
   repository: z.looseObject({
     ref: z.looseObject({ target: z.looseObject({ oid: z.string() }), associatedPullRequests: z.looseObject({ nodes: z.array(z.looseObject({ number: z.number(), url: z.string(), body: z.string(), baseRepository: z.looseObject({ nameWithOwner: z.string() }) })) }) }).nullable(),
@@ -114,7 +133,7 @@ export const codehostReads: Record<string, Read> = {
     z.object({ repo: repoArg, number }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
-      const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number: a.number }));
+      const state = await mergeStateOf(gh, owner, name, a.number);
       const pr = state.repository?.pullRequest;
       if (!pr) throw new Refused(`${owner}/${name}#${a.number} not found`);
       const review = pr.state === "OPEN" ? await reviewOf(ctx, `${owner}/${name}`, a.number, pr.headRefOid) : "unchecked";
@@ -197,7 +216,7 @@ export const codehostWrites: Record<string, Write> = {
     async (a, { gh, ctx }, recheck) => {
       const { owner, name } = splitRepo(a.repo);
       await publishable(ctx, `${owner}/${name}`);
-      const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number: a.number }));
+      const state = await mergeStateOf(gh, owner, name, a.number);
       // GitHub's side first: a PR that can't merge anyway says why without asking code review.
       const pre = decide(state, a.head, Date.now(), "unchecked");
       const d = pre.do === "wait" && pre.why === UNCHECKED ? decide(state, a.head, Date.now(), await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)) : pre;

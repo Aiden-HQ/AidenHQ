@@ -31,14 +31,14 @@ export function github(api: Api): ModuleDef {
   };
   const describe = (t: { description: string; input: z.ZodType }) => ({ description: t.description, input_schema: z.toJSONSchema(t.input, { io: "input", unrepresentable: "any" }) });
   return defineModule({
-    // The github source (source-op.ts): decl, scopes, start, fetch.
-    ops: { source: sourceOp },
     tools: {
       [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
       [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
     },
     plans: { [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])) },
     ops: {
+      // The github source (source-op.ts): decl, scopes, start, fetch.
+      source: sourceOp,
       codehost: (rest, input, ctx) => {
         if (rest !== "facts") throw new Error(`github answers no codehost:${rest}`);
         return publishFacts(input, ctx);
