@@ -26,6 +26,7 @@ import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, ownServiceUrl, serviceFns } from "./services.ts";
 import { answerFns } from "./answers.ts";
+import { findFns } from "./finds.ts";
 import { stagedFns } from "./staged.ts";
 export { CHECK_INPUT_MAX } from "./staged.ts";
 import { pairing, pairingFns, type Pairing } from "./pairing.ts";
@@ -599,6 +600,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl })) fns.set(k, f);
   for (const [k, f] of Object.entries(pairingFns({ store, ws: o.ws, registry }))) fns.set(k, f);
   for (const [k, f] of Object.entries(answerFns({ store, ws: o.ws }))) fns.set(k, f);
+  for (const [k, f] of Object.entries(findFns({ store, ws: o.ws }))) fns.set(k, f);
   for (const [k, f] of Object.entries(stagedFns({ store, ws: o.ws }))) fns.set(k, f);
   // The entries other modules contribute to one of the calling module's own points.
   fns.set("points.read", {

@@ -9,7 +9,7 @@ import webpush from "web-push";
 import { z } from "zod";
 import { UserId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
-import { decisionText } from "../../src/notify/index.ts";
+import { decisionText, tapFromChannel, type TapDeps } from "../../src/notify/index.ts";
 import type { AttemptCtx } from "../../src/work/index.ts";
 import { fakeHttp } from "../fakes/http-vendor.ts";
 import { hostWorld } from "../modhost-world.ts";
@@ -251,4 +251,27 @@ test("Phone approvals standard: a write that changes a setting stays the Board's
   expect([p?.decision, p?.url]).toEqual([undefined, `/#/approvals/${dec.write_id}`]);
   const tap = await b.tap(mine.key, dec, "approve");
   expect([tap.status, ((await tap.json()) as { code: string }).code]).toEqual([403, "forbidden"]);
+}, 240_000);
+
+test("an owner channel's Approve all decides every decision it delivered, each on its own digest, and names what it skipped", async () => {
+  const b = await setup();
+  await b.phone("pixel");
+  const one = await b.ask("first");
+  const two = await b.ask("second");
+  await b.pushed(one);
+  await b.pushed(two);
+  const deps: TapDeps = { decide: b.h.core.writes.decide, covers: async () => true };
+  // The kernel tells a channel how many wait with this one, so the notification can offer to decide them together.
+  const three = await b.ask("third");
+  await b.h.core.notices?.pass();
+  const args = z.object({ requests: z.array(z.object({ webpush: z.object({ payload: z.object({ decision: z.object({ id: z.string() }).optional() }) }) })) });
+  expect(args.parse((await b.h.q("select w.rendered from core.notices n join core.writes w on w.id = n.write_id where n.decision_id = $1", [three.id]))[0]?.rendered).requests[0]?.webpush.payload.decision?.id).toBe(three.id);
+  expect(Number((await b.h.q("select w.args->'decision'->>'pending' as p from core.notices n join core.writes w on w.id = n.write_id where n.decision_id = $1", [three.id]))[0]?.p)).toBe(3);
+  // The third's own notification is delivered too; one decision expired meanwhile is skipped, not approved.
+  await b.h.q("update core.decisions set expires_at = now() - interval '1 second' where id = $1", [two.id]);
+  const said = await b.h.tx((t) => tapFromChannel(t.tx, t.ws, deps, "push", { answer: "approve", all: true }));
+  expect(said).toContain("Approved 2");
+  const state = async (id: string) => (await b.h.q("select state, via from core.decisions where id = $1", [id]))[0];
+  expect([await state(one.id), await state(three.id)]).toEqual([{ state: "approved", via: "channel" }, { state: "approved", via: "channel" }]);
+  expect((await state(two.id))?.state).toBe("pending");
 }, 240_000);

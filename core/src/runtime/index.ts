@@ -35,6 +35,7 @@ import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
 import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
 
 export { declsOf, type BoardOpts } from "./board.ts";
+export { todayPort } from "./today.ts";
 export { retireApps, type AppImages } from "./apps.ts";
 export { CANARY_DISCOVERY, CANARY_SCRIPT } from "./canary.ts";
 export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
@@ -628,7 +629,7 @@ export async function startCore(
           }
         : {}),
     });
-    const consumer = startConsumer(store, work, { route: router.pass, ports: { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()] }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) } });
+    const consumer = startConsumer(store, work, { route: router.pass, ports: { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()], tapDeps: (ws) => (writes ? { decide: writes.decide, covers: (tx, call) => phoneDecides(tx, ws, call, settings.catalog(ws)) } : undefined) }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) } });
     // Owner notices send like every other writer: only once the kernel is open.
     notices?.start();
     return { scheduler, consumer, hostApply: startHostApply(store, ports, deps.updater, { now: base.now, ...(deps.hostStartup === false ? { startup: false } : {}) }) };

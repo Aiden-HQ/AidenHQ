@@ -17,6 +17,8 @@ export type Delivered = { position: string; source: string; connection?: string;
 // `calls` list, and each source connection's designated read tools (absent: not a source connection).
 export type SubscriberCalls = { handle(module: string, handler: string, events: Delivered[], deadlineMs: number): Promise<unknown> };
 export type ModuleCall = (ws: WorkspaceId, c: { module: string; agent: string; connection: string; tool: string; args: unknown; authority: Authority; key: string }) => Promise<ToolResult>;
+// What an owner channel's button press says (the notify module decides it): one decision on its digest and the text it sat under, or every waiting one.
+export type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined; digest?: string | undefined; shown?: string | undefined; all?: boolean | undefined };
 export type ConsumerPorts = {
   subscribers?: SubscriberCalls;
   moduleCall?: ModuleCall;
@@ -24,6 +26,8 @@ export type ConsumerPorts = {
   // A source connection's designated read tools: absent means the connection is not a source's (no read gate), and an
   // empty list means nothing exposes it (a source that failed to load, an unknown connection).
   readsOf?(connection: string): readonly string[] | undefined;
+  // An owner channel's button press, decided like a phone's tap (the notify module's `tapFromChannel`); the words come back for the owner.
+  tap?(tx: Tx, ws: WorkspaceId, connection: string, t: ChannelTap): Promise<string>;
   // The workspace whose module host runs subscriber code: other workspaces' module subscriptions are not dispatched here.
   workspace?: WorkspaceId;
   // The module that declares a source connection: its own subscribers read it without a grant.
@@ -51,6 +55,11 @@ export const Effect = z.discriminatedUnion("kind", [
   // A line to the owner where they wrote (the event's own connection, as a reply notice): a voice note's transcript, or
   // why a file didn't come through. Only for an attested owner's event, once per event and ordinal.
   z.strictObject({ kind: z.literal("say"), position, text: z.string().min(1).max(4_000) }),
+  // The owner's own button on a decision the channel showed (Telegram's Approve and Reject): decided as the owner through the
+  // same tap path a phone's is, bound to the decision's digest (its first 16 or more characters) and to the notification
+  // text the button sat under (`shown`). `all`: every decision this channel delivered that still waits, each on its own
+  // digest. Refused unless the event carries owner authority; how it went is told to the owner on that channel.
+  z.strictObject({ kind: z.literal("decide"), position, answer: z.enum(["approve", "reject"]), decision: z.uuid().optional(), digest: z.string().min(16).max(64).optional(), shown: z.string().max(8_000).optional(), all: z.literal(true).optional() }),
   // The owner's own `/stop` from a source: stops the live run on that agent's chat task (never another task), under the same
   // owner attestation as `reply`. Its outcome comes back to the module alone, as its own `stop.outcome` event
   // (`{ position, task, outcome: "stopped" | "idle" | "refused", why? }`).
@@ -399,7 +408,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     try {
       await store.tx(async (tx) => {
         if (!(await stillAt(tx, s))) return;
-        await applyEffects({ ...deps, tx, ws: s.workspace_id }, s, done.effects, batch.events, (p, n) => `sub:${s.id}:${p}:${n}`, owns(s.module));
+        await applyEffects({ ...deps, tx, ws: s.workspace_id }, s, done.effects, batch.events, (p, n) => `sub:${s.id}:${p}:${n}`, owns(s.module), ports.tap);
         await advance(tx);
       });
     } catch (err) {
@@ -530,7 +539,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       const done = await runHandler(s, events, calls, keyOf);
       if ("error" in done) return refuse("handler_failed", done.error);
       await store.tx(async (tx) => {
-        await applyEffects({ ...deps, tx, ws }, s, done.effects, events, keyOf, owns(s.module));
+        await applyEffects({ ...deps, tx, ws }, s, done.effects, events, keyOf, owns(s.module), ports.tap);
         await record(tx);
       });
       return undefined;
@@ -552,17 +561,17 @@ async function stillAt(tx: Tx, s: { workspace_id: WorkspaceId; id: string; posit
 }
 
 // Every effect acts with the authority of the event it names; a module adds no authority of its own.
-async function applyEffects(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf, owns: (connection: string) => boolean) {
+async function applyEffects(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf, owns: (connection: string) => boolean, tap?: ConsumerPorts["tap"]) {
   // Enqueues and comments hold their spawn: each target decides it once, after the whole batch is owed, so one batch is one attempt.
   const targets = new Map<string, { agent: AgentId; task: TaskId }>();
   // A `say` goes after the rest: a reply locks its task before anything appends to the log (the order a finishing run
   // takes), and the line can then name the task its event's reply landed on.
   const ordered = [...effects.filter((k) => k.effect.kind !== "say"), ...effects.filter((k) => k.effect.kind === "say")];
-  await applyEach(w, s, ordered, events, keyOf, targets, owns);
+  await applyEach(w, s, ordered, events, keyOf, targets, owns, tap);
   for (const t of targets.values()) await applyPending(w, t, { kind: "due", now: w.now() });
 }
 
-async function applyEach(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf, targets: Map<string, { agent: AgentId; task: TaskId }>, owns: (connection: string) => boolean) {
+async function applyEach(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf, targets: Map<string, { agent: AgentId; task: TaskId }>, owns: (connection: string) => boolean, tap?: ConsumerPorts["tap"]) {
   // The task each event's reply landed on, so a reply to that event's line (the voice echo) threads back to it.
   const landed = new Map<string, TaskId>();
   for (const { effect: e, n, result } of effects) {
@@ -677,6 +686,20 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         }
         const on = landed.get(e.position);
         await recordNotice(w.tx, w.ws, { source: "core", key: yk, actor: { kind: "system" }, ...(on ? { task: on } : {}), notice: { kind: "reply", text: e.text, dedupe_key: yk, via: ev.actor.connection } });
+        break;
+      }
+      case "decide": {
+        const owner = ev.actor.kind === "connector" && owns(ev.actor.connection) && (await authorityFor(w, ev.actor)) === "owner";
+        const dk = `sub:${s.id}:${e.position}:${n}:decide`;
+        if (!owner || ev.actor.kind !== "connector" || !tap) {
+          await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: decide refused: ${!owner ? "its event does not carry the owner's authority" : "no decision path is wired"}`, position: BigInt(e.position) });
+          break;
+        }
+        // One decision per event and ordinal: a replayed tap decides nothing twice.
+        if (!(await claimEffect(w, dk, item, "decide")).fresh) break;
+        const said = await tap(w.tx, w.ws, ev.actor.connection, { answer: e.answer, decision: e.decision, digest: e.digest, shown: e.shown, all: e.all });
+        await recordEffect(w, dk, "done");
+        await recordNotice(w.tx, w.ws, { source: "core", key: `${dk}:said`, actor: { kind: "system" }, notice: { kind: "reply", text: said.slice(0, 3_900), dedupe_key: dk, via: ev.actor.connection } });
         break;
       }
       case "stop": {

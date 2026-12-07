@@ -5,6 +5,9 @@ import { TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
 export { startOfDay } from "./day.ts";
+export { tapDecision, tapFromChannel, type ChannelTap, type Tap, type TapDeps } from "./tap.ts";
+import { decisionText } from "./text.ts";
+export { decisionText };
 import { serialPass } from "../work/index.ts";
 import type { ToolCall, ToolResult } from "../writes/index.ts";
 
@@ -45,6 +48,8 @@ type Deps = {
   leaseMs?: number;
 };
 
+// An ask's notice is the question the task waits on: its source names that wait.
+const REQUESTER = "core:requester:";
 const DEDUPE_MS = 10 * 60_000;
 const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
@@ -67,44 +72,8 @@ const ROUTINE: readonly NoticeKind[] = ["done", "info"];
 const DEFAULT_CHANNELS = ["slack", "channel-telegram", "channel-push", "whatsapp"];
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-const Row = z.object({ id: z.string(), kind: z.enum(NOTICE_KINDS), prefer: z.string().nullable(), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), at: z.number(), attempts: z.number(), decision_id: z.string().nullable() });
+const Row = z.object({ id: z.string(), source: z.string(), kind: z.enum(NOTICE_KINDS), prefer: z.string().nullable(), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), at: z.number(), attempts: z.number(), decision_id: z.string().nullable() });
 const Viewed = z.object({ write_id: z.string(), digest: z.string(), open: z.boolean(), connection: z.string(), tool: z.string(), args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), reason: z.string().nullable() });
-
-// Approve and Reject go only beside the whole request: its text must fit one phone notification (as a JSON string).
-const WHOLE_BYTES = 2_400;
-// What each vendor request does: its method and address, then its query and body unless the body is the arguments
-// themselves (a planner may add fields the arguments don't name, such as a series' start and end). A request of another
-// shape is shown whole.
-const Sent = z.object({ requests: z.array(z.unknown()) });
-const Hop = z.object({ method: z.string(), path: z.string(), query: z.unknown().optional(), body: z.unknown().optional() });
-function sends(rendered: unknown, args: unknown): string {
-  const r = Sent.safeParse(rendered);
-  if (!r.success) return JSON.stringify(rendered) ?? "null";
-  const same = JSON.stringify(args);
-  return r.data.requests
-    .map((q) => {
-      const h = Hop.safeParse(q);
-      if (!h.success) return JSON.stringify(q) ?? "null";
-      const query = h.data.query === undefined ? "" : ` ${JSON.stringify(h.data.query)}`;
-      const body = h.data.body === undefined || JSON.stringify(h.data.body) === same ? "" : ` ${JSON.stringify(h.data.body)}`;
-      return `${h.data.method} ${h.data.path}${query}${body}`;
-    })
-    .join("; ");
-}
-
-/**
- * A decision notice's text on a channel: the kernel's summary, the reviewer's reason (from `decision.opened`: the
- * decision's own `reason` column takes the owner's word once decided) and the request whole (the arguments,
- * the account, and what each vendor request does), or a pointer to the Board when it won't
- * fit one notification (`whole: false`, so no buttons). A phone's tap is checked against this same text.
- */
-export function decisionText(summary: string, w: { args: unknown; rendered: unknown; account: string | null; reason: string | null }): { text: string; whole: boolean } {
-  const on = w.account && w.account !== "default" ? ` (account ${w.account})` : "";
-  const why = w.reason ? `${summary}\nWhy it needs you: ${w.reason.slice(0, 1_000)}` : summary;
-  const sent = w.rendered === null || w.rendered === undefined ? "" : `\nSends: ${sends(w.rendered, w.args)}`;
-  const whole = `${why}\nRequest${on}: ${JSON.stringify(w.args) ?? "null"}${sent}`;
-  return Buffer.byteLength(JSON.stringify(whole)) <= WHOLE_BYTES ? { text: whole, whole: true } : { text: `${why}\nThe request is too long for a notification: open it on the Board to read it and decide.`, whole: false };
-}
 
 const Cursor = z.coerce.bigint();
 
@@ -297,7 +266,7 @@ export function createNotices(d: Deps) {
 
   // A decision notice as a channel gets it: the request read in whole (or a pointer to the Board), the card's address, and,
   // while the owner can still make it from a notification and Phone approvals cover it, the id and digest a tap binds to.
-  async function decisionView(id: string | null, summary: string): Promise<{ text: string; decision: { write: string; id?: string; digest?: string } } | undefined> {
+  async function decisionView(id: string | null, summary: string, connection: string): Promise<{ text: string; decision: { write: string; id?: string; digest?: string; pending?: number } } | undefined> {
     if (!id) return undefined;
     return d.store.tx(async (tx) => {
       const { rows } = await tx.query(
@@ -310,7 +279,19 @@ export function createNotices(d: Deps) {
       if (!r.success) return undefined;
       const view = decisionText(summary, r.data);
       const answerable = view.whole && r.data.open && (await d.phoneDecides(tx, r.data));
-      return { text: view.text, decision: { write: r.data.write_id, ...(answerable ? { id, digest: r.data.digest } : {}) } };
+      // How many decisions wait on this channel with this one (the others' notifications were delivered here): a channel with
+      // buttons offers to decide them together.
+      let pending = 1;
+      if (answerable) {
+        const others = await tx.query(
+          `select distinct x.id, w.connection, w.tool from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id
+           join core.notices n on n.workspace_id = x.workspace_id and n.decision_id = x.id join core.writes nw on nw.workspace_id = n.workspace_id and nw.id = n.write_id and nw.connection = $3 and nw.state = 'delivered'
+           where x.workspace_id = $1 and x.state = 'pending' and x.expires_at > now() and x.id <> $2`,
+          [d.ws, id, connection],
+        );
+        for (const o of others.rows) if (await d.phoneDecides(tx, { connection: String(o.connection), tool: String(o.tool) })) pending++;
+      }
+      return { text: view.text, decision: { write: r.data.write_id, ...(answerable ? { id, digest: r.data.digest, ...(pending > 1 ? { pending } : {}) } : {}) } };
     });
   }
 
@@ -338,8 +319,8 @@ export function createNotices(d: Deps) {
         // A channel that is off or not connected now is passed over on this round.
         if (!c?.up) continue;
         await d.store.pool.query("update core.notices set at = $3, channel = $4 where workspace_id = $1 and id = $2", [d.ws, n.id, i, module]);
-        const view = await decisionView(n.decision_id, n.text);
-        const args = { kind: n.kind, text: view?.text ?? n.text, ...(n.task_id ? { task: n.task_id } : {}), ...(n.questions ? { questions: n.questions } : {}), ...(view ? { decision: view.decision } : {}) };
+        const view = await decisionView(n.decision_id, n.text, c.connection);
+        const args = { kind: n.kind, text: view?.text ?? n.text, ...(n.task_id ? { task: n.task_id } : {}), ...(n.source.startsWith(REQUESTER) ? { wait: n.source.slice(REQUESTER.length) } : {}), ...(n.questions ? { questions: n.questions } : {}), ...(view ? { decision: view.decision } : {}) };
         r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args, run, name: "send", claim });
       }
       const write = (await d.store.pool.query("select id from core.writes where workspace_id = $1 and origin->>'run' = $2", [d.ws, run])).rows[0]?.id ?? null;
@@ -365,7 +346,7 @@ export function createNotices(d: Deps) {
     for (;;) {
       const claimed = await d.store.tx(async (tx) => {
         const { rows } = await tx.query(
-          `select id, kind, prefer, text, task_id, questions, channels, channel, at, attempts, decision_id from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
+          `select id, source, kind, prefer, text, task_id, questions, channels, channel, at, attempts, decision_id from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
           [d.ws, now()],
         );
         if (!rows[0]) return undefined;

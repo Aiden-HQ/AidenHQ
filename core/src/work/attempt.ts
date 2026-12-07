@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
-import { Actor, AgentId, AttemptId, Authority, Input, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, askForm, AttemptId, Authority, Input, TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { admit, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
@@ -373,7 +373,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                 if (claim.fresh) {
                   const asked = await comment(w, i.task, { body: question, by: actor });
                   const body = { kind: "child.needs", child: i.task, number: await numberOf(w, i.task), question };
-                  const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { kind: "decision", text: question.slice(0, 4000) }, by: actor, authority: ref.authority, noticeDirectOwner: false });
+                  const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: askNotice(question), by: actor, authority: ref.authority, noticeDirectOwner: false });
                   rec = { requester, expiresAt: new Date(w.now().getTime() + replyExpiryMs).toISOString() };
                   await recordEffect(w, k.key, asked, rec);
                 } else rec = AskRecord.parse(claim.result);
@@ -523,4 +523,12 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
   const key = `chat.reply:${r.attempt}`;
   // Its own dedupe key: two turns answering the same words both reach the owner.
   await recordNotice(w.tx, w.ws, { source: "core", key, actor, task: r.task, notice: { kind: "reply", text, dedupe_key: key, via: asked.connection } });
+}
+
+// The notice an ask sends the owner: its words without the Board's form marker, and, when it is one question with options,
+// those options (a channel offers them as one-tap answers; the numbered list carries them as words).
+function askNotice(question: string): { kind: "decision"; text: string; questions?: string[] } {
+  const form = askForm(question);
+  const one = form.questions.length === 1 ? form.questions[0] : undefined;
+  return { kind: "decision", text: form.text.slice(0, 4000) || "(a question)", ...(one && one.options.length && !one.multi ? { questions: one.options.map((o) => o.slice(0, 200)) } : {}) };
 }

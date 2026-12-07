@@ -18,9 +18,9 @@ connections:
       base: https://api.telegram.org
       auth:
         path_token: telegram_notify_bot_token
-        # What the module's own code reads with the bot token (the updates, and where a file the owner sent is); every
+        # What the module's own code reads with the bot token (the updates, where a file the owner sent is, and the bare acknowledgement of a button press, which sends nothing); every
         # other Bot API call is a planned write. `files`: it also downloads those files.
-        reads: [getUpdates, getFile]
+        reads: [getUpdates, getFile, answerCallbackQuery]
         files: true
     # The Bot API's documented refusals that change nothing; a 401 or 403 (a revoked token, the bot blocked) is failed
     # already, so the notice queue tries the next channel.
@@ -45,7 +45,7 @@ connections:
           routes:
             - POST /bot%3Ctoken%3E/sendMessage
           only:
-            body: [chat_id, text, disable_web_page_preview]
+            body: [chat_id, text, disable_web_page_preview, reply_markup]
       send_typing:
         none: Telegram's "typing…" in the owner's own paired chat, while an answer is being written (the kernel sends it)
         verify:
@@ -83,7 +83,7 @@ calls:
 subscribes:
   telegram_bot:
     handler: owner_chat
-    filter: { kind: [message] }
+    filter: { kind: [message, callback] }
 setup_flows:
   - id: phone
     label: Aiden on your phone

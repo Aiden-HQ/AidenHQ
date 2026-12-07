@@ -483,12 +483,12 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     return null;
   });
 
-  // The key of the agent a call runs as: a module that keeps something per agent (its own Slack app) knows who is asking, never
+  // The key and name of the agent a call runs as: a module that keeps something per agent (its own Slack app) knows who is asking, never
   // from the call's arguments. Only the attempt's own agent, and only a module that declares nothing it could not already see.
   add("agent.key", z.strictObject({}), () => true, async (call) => {
     const id = call.ref?.agent ?? refuse("only an agent's own call asks who it runs as");
-    const { rows } = await d.store.pool.query("select key from core.agents where workspace_id = $1 and id = $2", [d.ws, id]);
-    return { key: z.string().parse(rows[0]?.key) };
+    const { rows } = await d.store.pool.query("select key, name from core.agents where workspace_id = $1 and id = $2", [d.ws, id]);
+    return { key: z.string().parse(rows[0]?.key), name: z.string().parse(rows[0]?.name) };
   });
   // A short hash of one entry of a map secret (tokens, which are long and random): a module notices that a pasted value changed
   // without ever holding it. null while there is none.
