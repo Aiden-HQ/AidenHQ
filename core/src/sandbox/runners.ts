@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { RUNNER_PREFIX, RunnerOrg, runnerRunId, type RunnerSpec, type RunView } from "../../launcher/protocol.ts";
 import type { Store } from "../store/index.ts";
-import { serialPass } from "../work/loop.ts";
+import { serialPass } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 
 // The self-hosted GitHub Actions runners (ported from legacy's aidenhq-ci-runner@ units, ops/ci-runner.sh and the code host's
@@ -16,7 +16,7 @@ export type RunnerPlan = { runners: { org: string; slots: number }[]; group: str
 export const RunnerPlan = z.strictObject({ runners: z.array(z.strictObject({ org: z.string(), slots: z.number().int().min(0) })), group: z.string(), repos: z.array(z.string()) });
 /** A mint GitHub refused: `scope` when the owner's sign-in lacks the permission (admin:org) or the org, `other` for the rest. */
 export type Mint = { token: string } | { refused: "scope" | "other"; why: string };
-export type RunnerNeed = { label: string; value: string } | null;
+type RunnerNeed = { label: string; value: string } | null;
 
 export type RunnerDeps = {
   store: Store;

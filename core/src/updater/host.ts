@@ -23,7 +23,7 @@ export type Result = { code: number; out: string; err: string };
  * (launcher/runner.ts CI_NET, a test keeps them equal); no host port, no app bridges. */
 export const CI_NET_ENV: Record<string, string> = { NET: "aidenhq-ci", BRIDGE: "ahq-ci", SUBNET: "10.231.4.0/24", GATEWAY: "10.231.4.1", GATEWAY_PORT: "", APP_BRIDGES: "", TABLE: "aidenhq_ci" };
 /** The file that says the CI runners' firewall rule was loaded this boot: the launcher starts a runner only while it exists. */
-export const ciFirewallMarker = (paths: Pick<Paths, "run">) => join(paths.run, "firewall", "ci");
+const ciFirewallMarker = (paths: Pick<Paths, "run">) => join(paths.run, "firewall", "ci");
 export type Exec = (argv: string[], o?: { stdinFile?: string; stdoutFile?: string; timeoutMs?: number; env?: Record<string, string> }) => Promise<Result>;
 
 export const exec: Exec = async (argv, o = {}) => {

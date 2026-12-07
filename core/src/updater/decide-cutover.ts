@@ -255,7 +255,7 @@ export function checkedProblems(f: CheckedFacts): string[] {
 
 /** What legacy's instance says about its runners: whether its ci module is on, the fleet org and the other orgs' runner group. */
 export type CiFacts = { enabled: boolean; fleetOrg: string | null; group: string };
-export type RunnerCount = { org: string; count: number };
+type RunnerCount = { org: string; count: number };
 export const RUNNER_UNIT = /^aidenhq-ci-runner@(.+)\.service$/;
 // A GitHub organization or user name, as the setting stores it.
 const ORG = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;

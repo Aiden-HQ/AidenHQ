@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { checkedProblems, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
 import { bundledManifests, connectionsPlan, modulesDir } from "../../src/cutover/index.ts";
-import { ciRunnerCounts, ciRunnersValue } from "../../src/updater/decide-cutover.ts";
+import { ciRunnerCounts, ciRunnersValue } from "../../src/updater/index.ts";
 import { TARGET, h, memFs } from "./world.ts";
 
 const ROOT = "/home/owner/aidenhq";

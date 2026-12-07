@@ -14,7 +14,7 @@ import { containerName, LABEL, type RunnerSpec } from "./protocol.ts";
 export const CI_NET = { name: "aidenhq-ci", bridge: "ahq-ci", subnet: "10.231.4.0/24", gateway: "10.231.4.1" } as const;
 const RUNNER_LIMITS = { memory: "8g", cpus: "4", pids: "2048" };
 /** Where the entrypoint reads its one start file (a folder of the image's runner user). */
-export const START_FILE = "/opt/aidenhq/start/runner";
+const START_FILE = "/opt/aidenhq/start/runner";
 
 /** The `docker create` line: legacy's container, never the launcher's sandbox runtime (CI jobs need runc's writable, executable root). */
 export function runnerCreateArgs(id: string, gen: number, spec: RunnerSpec, image: string): string[] {
@@ -30,7 +30,7 @@ export function runnerCreateArgs(id: string, gen: number, spec: RunnerSpec, imag
 }
 
 /** The start file: data the entrypoint parses line by line (never sources). Every value was checked by RunnerSpec. */
-export function startFile(spec: RunnerSpec): string {
+function startFile(spec: RunnerSpec): string {
   return [`url=https://github.com/${spec.org}`, `group=${spec.group ?? ""}`, `allowed=${spec.allowed.join(" ")}`, `token=${spec.token}`, ""].join("\n");
 }
 

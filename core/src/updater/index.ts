@@ -7,7 +7,7 @@ export { Busy, STATE_DIR, cutoverStore, fileStore, holdLock, nodeFs, withLock, t
 export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, adapterVolume, adaptersOf, appOriginOf, originOf, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 export { parseFront, renderFrontCaddy } from "./caddy.ts";
 export { adapterLine, adapterPlans, type AdapterFacts, type AdapterPlan } from "./adapters-plan.ts";
-export { dockerHost, exec, type DockerHostOpts, type Exec, type Result } from "./host.ts";
+export { CI_NET_ENV, dockerHost, exec, type DockerHostOpts, type Exec, type Result } from "./host.ts";
 export { RUNSC_ARGS, mergeDaemon } from "./daemon.ts";
 export { applyExposure, applyRoutes, chooseDefault, exposureStore, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, signinHost, switchExposure, type ExposureOps, type HostFacts, type Switch } from "./exposure.ts";
 export { checked, tunnelHosts } from "./caddy.ts";
@@ -15,7 +15,7 @@ export { hostProbe, verifyRoute, type Probe, type Reply, type RouteResult } from
 export { Config, createApi, serveSocket, type Available, type ApiDeps, type ConfigResult, type LastRun } from "./api.ts";
 export { applyConfig, configStore, DEFAULTS, type ApplyDeps, type StoredConfig } from "./config.ts";
 export { composeServices, createHealth, publicPing, startHealth, type HealthDeps } from "./health.ts";
-export { Connections, CutoverPhase, CutoverState, KEPT_UNITS, LEGACY_UNITS, checkedProblems, cutoverResume, cutoverSettled, cutoverStep, isLegacyUnit, unknownUnits, type CutoverResult, type LegacyContainer, type LegacyUnit, type Resume } from "./decide-cutover.ts";
+export { Connections, CutoverPhase, CutoverState, KEPT_UNITS, LEGACY_UNITS, checkedProblems, cutoverResume, cutoverSettled, cutoverStep, isLegacyUnit, unknownUnits, ciRunnerCounts, ciRunnersValue, type CutoverResult, type LegacyContainer, type LegacyUnit, type Resume } from "./decide-cutover.ts";
 export { DRAIN_MS, cutover, cutoverCli, cutoverDryRun, type CutoverDeps, type CutoverOpts } from "./cutover.ts";
 export { LAYOUT_MARK, cutoverCore, cutoverPaths, type CoreSide, type CoreSideDeps, type CutoverPaths } from "./cutover-core.ts";
 export { FreezeStatus, OPEN_SQL, QUIESCE_SQL, RESET_SQL, TERMINATE_SQL, WRITABLE_SESSION, legacyHost, type LegacyHost, type LegacyMounts, type LegacyRecord, type WarehouseAccess } from "./legacy-host.ts";

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RunnerSpec } from "../../launcher/protocol.ts";
 import { CI_NET, runnerBusy, runnerCreateArgs, startRunner } from "../../launcher/runner.ts";
-import { CI_NET_ENV } from "../../src/updater/host.ts";
+import { CI_NET_ENV } from "../../src/updater/index.ts";
 import { until } from "../until.ts";
 
 // A runner container as the launcher starts one, with real Docker: the real entrypoint (core/modules/ci/runner/start.sh) in an
