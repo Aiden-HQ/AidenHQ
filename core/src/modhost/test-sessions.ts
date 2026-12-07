@@ -26,12 +26,17 @@ export const TestUser = z.strictObject({
   apps: z.array(z.string().regex(APP)).min(1).refine((a) => new Set(a).size === a.length, "an app is named twice"),
 });
 export type TestUser = z.infer<typeof TestUser>;
-/** The setting as saved, or undefined when it is unset (the canary is off). */
+/** The setting as the settings view has it, or undefined when it is unset (the canary is off). */
 export const testUserOf = (d: { setting(key: string): unknown }): TestUser | undefined => TestUser.optional().catch(undefined).parse(d.setting("test_user") ?? undefined);
+/** The setting as committed now: every mint, handoff and check reads it here, so a removal counts on the next request. */
+async function testUserNow(d: Db): Promise<TestUser | undefined> {
+  const { rows } = await d.store.pool.query("select value from core.settings where workspace_id = $1 and key = 'test_user'", [d.ws]);
+  return TestUser.optional().catch(undefined).parse(rows[0]?.value ?? undefined);
+}
 
 export type TestMode = "read" | "test-write";
 type Db = { store: Store; ws: WorkspaceId };
-type Deps = Db & { setting(key: string): unknown };
+type Deps = Db;
 type Live = { email: string; app: string; expires: string; mode: TestMode };
 
 /** Why a test user's email can't be used: it is an account's (the owner's or a member's). */
@@ -61,7 +66,7 @@ async function taskHeld(d: Deps, task: TaskId, agent: AgentId): Promise<boolean>
  * task is open and assigned to the agent.
  */
 export async function mintTestSession(d: Deps, a: { agent: AgentId; task: TaskId; app: string; mode: TestMode }): Promise<{ id: string; expires: string; code: string; state: string } | Refusal> {
-  const tu = testUserOf(d);
+  const tu = await testUserNow(d);
   if (!tu) return refuse("off", "the test user is off: the owner names it in setting test_user ({ email, apps })");
   if (!tu.apps.includes(a.app)) return refuse("not_allowed", `${a.app} isn't in setting test_user's apps`);
   const host = await sharedHost(d, a.app);
@@ -76,7 +81,7 @@ export async function mintTestSession(d: Deps, a: { agent: AgentId; task: TaskId
   const { rows } = await d.store.pool.query(
     `insert into core.test_sessions (workspace_id, code_hash, state, code_expires_at, agent_id, task_id, app, host, email, mode, expires_at)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id`,
-    [d.ws, sha256(code), state, new Date(Date.now() + CODE_MS), a.agent, a.task, a.app, host, tu.email, a.mode, expires],
+    [d.ws, sha256(code), sha256(state), new Date(Date.now() + CODE_MS), a.agent, a.task, a.app, host, tu.email, a.mode, expires],
   );
   const id = String(rows[0]?.id);
   console.log(JSON.stringify({ msg: "test session minted", session: id, agent: a.agent, task: a.task, app: a.app, mode: a.mode, expires: expires.toISOString() }));
@@ -95,11 +100,11 @@ export async function endTestSession(d: Db, id: string, reason: string): Promise
 
 /**
  * Whether the setting still names this session's app and email, and the app is still shared at the host it was minted for:
- * a removed app, a changed email, an unshare or a new host ends it.
+ * a removed app, a changed email, an unshare, a new host or an account made with that email ends it.
  */
 const stillNamed = async (d: Deps, r: { app: string; email: string; host: string }) => {
-  const tu = testUserOf(d);
-  return Boolean(tu && tu.email === r.email && tu.apps.includes(r.app)) && (await sharedHost(d, r.app)) === r.host;
+  const tu = await testUserNow(d);
+  return Boolean(tu && tu.email === r.email && tu.apps.includes(r.app)) && (await sharedHost(d, r.app)) === r.host && !(await accountEmail(d, r.email));
 };
 
 /** Spends a handoff code for its app and state: the session's token, made now. Undefined when refused. */
@@ -111,7 +116,7 @@ async function redeemTestCode(d: Deps, q: { code: string; app: string; state: st
             token_hash = case when s.app = $3 and s.state = $4 and s.code_expires_at > now() and s.expires_at > now() and s.revoked_at is null then $5 end
       where s.workspace_id = $1 and s.code_hash = $2
       returning s.id, s.app, s.host, s.email, s.expires_at, s.token_hash is not null as ok`,
-    [d.ws, sha256(q.code), q.app, q.state, sha256(token)],
+    [d.ws, sha256(q.code), q.app, sha256(q.state), sha256(token)],
   );
   const r = rows[0];
   if (!r?.ok) return undefined;
@@ -147,6 +152,9 @@ export async function checkTestSession(d: Deps, q: { token: string; app: string 
     await endTestSession(d, r.id, "task-closed");
     return { status: 401 };
   }
+  // A revoke or expiry that landed while the checks above ran ends it here: no request is served on a session already gone.
+  const still = await d.store.pool.query("select 1 from core.test_sessions where workspace_id = $1 and id = $2 and revoked_at is null and expires_at > now()", [d.ws, r.id]);
+  if (!still.rowCount) return { status: 401 };
   return { email: r.email, app: r.app, expires: r.expires_at.toISOString(), mode: r.mode };
 }
 

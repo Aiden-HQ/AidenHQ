@@ -60,11 +60,9 @@ export async function requestNew(input: unknown, ctx: HostApi): Promise<{ id: st
 async function feedbackSignal(r: z.infer<typeof NewRequest>, ctx: HostApi): Promise<{ id: string; status: string }> {
   const id = await ctx.db.tx(async ({ query }) => {
     await query("select pg_advisory_xact_lock(hashtext($1))", [`requests:${r.app}`]);
-    const cur = (await query("select id, text from requests where app = $1 and kind = 'feedback' and status = 'open' and context is null limit 1", [r.app])).rows[0];
-    if (cur) {
-      await query("update requests set text = $2 where id = $1", [cur.id, String(Math.min((Number(cur.text) || 1) + 1, 1000))]);
-      return str(cur.id);
-    }
+    // Only an item still unread takes the signal: one a listing marked read meanwhile is left as its agent read it.
+    const cur = (await query("update requests set text = least(coalesce(nullif(text, '')::int, 1) + 1, 1000)::text where id = (select id from requests where app = $1 and kind = 'feedback' and status = 'open' and context is null limit 1) and context is null returning id", [r.app])).rows[0];
+    if (cur) return str(cur.id);
     await query("insert into requests (id, app, kind, email, name, role, text) values ($1, $2, 'feedback', $3, $4, $5, '1') on conflict (id) do nothing", [r.id, r.app, r.email, r.name, r.role]);
     return r.id;
   });
@@ -106,13 +104,14 @@ const shown = (r: Record<string, unknown>) => ({ id: str(r.id), kind: str(r.kind
 export async function requestOne(input: unknown, ctx: HostApi): Promise<unknown> {
   const a = parse(Mine, input, "request_one");
   const row = (await ctx.db.query("select * from requests where app = $1 and email = $2 and id = $3", [a.app, a.email, a.id ?? ""])).rows[0];
-  return row ? shown(row) : null;
+  // A feedback item counts everyone's signals on the app: its text is no one visitor's to read.
+  return row ? shown(row.kind === "feedback" ? { ...row, text: "" } : row) : null;
 }
 
 /** The visitor's own requests on this app, newest first. */
 export async function requestMine(input: unknown, ctx: HostApi): Promise<unknown> {
   const a = parse(Mine, input, "request_mine");
-  const rows = (await ctx.db.query("select * from requests where app = $1 and email = $2 order by at desc limit 100", [a.app, a.email])).rows;
+  const rows = (await ctx.db.query("select * from requests where app = $1 and email = $2 and kind <> 'feedback' order by at desc limit 100", [a.app, a.email])).rows;
   return { requests: rows.map(shown) };
 }
 
@@ -131,10 +130,10 @@ const List = z.strictObject({ name: AppName.optional() });
 export async function appRequests(input: unknown, ctx: HostApi): Promise<string> {
   const a = parse(List, input, "app_requests");
   const apps = await maintained(ctx, a.name);
+  // Feedback once listed is read: marked first, so a signal after this takes a new unread item (and its own wake) instead of
+  // raising a count already read.
+  await ctx.db.query("update requests set context = 'read' where app = any($1) and kind = 'feedback' and status = 'open' and context is null", [apps]);
   const rows = (await ctx.db.query("select id, kind, app, email, role, text, context, at from requests where app = any($1) and status = 'open' and kind in ('access', 'feedback') order by at", [apps])).rows;
-  // Feedback once listed is read: the next signal opens a new item, with a new wake.
-  const listed = rows.filter((r) => r.kind === "feedback").map((r) => str(r.id));
-  if (listed.length) await ctx.db.query("update requests set context = 'read' where id = any($1) and kind = 'feedback'", [listed]);
   const out = rows.map((r) => {
     const text = `${str(r.text)}${str(r.context) && r.kind === "access" ? `\n\n(context: ${str(r.context)})` : ""}`;
     return `request ${str(r.id)} · ${str(r.kind)} · app ${str(r.app)} · from ${str(r.email)} (role when asked: ${str(r.role)}) · ${r.at instanceof Date ? r.at.toISOString() : str(r.at)}\n${fenced(text, "in-app request")}`;

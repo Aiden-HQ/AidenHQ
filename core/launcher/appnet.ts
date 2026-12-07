@@ -123,7 +123,8 @@ export function ensureCanaryNetwork(id: string, pool: Pool, members: Member[]): 
     const nets = await appNetworks(EXTRA.canary);
     let net = nets.find((n) => n.name === name);
     if (!net) {
-      const used = new Set(nets.map((n) => n.subnet));
+      // Every pool network counts: an app an older allocator placed in this range keeps its subnet.
+      const used = new Set([...nets, ...(await appNetworks())].map((n) => n.subnet));
       const i = Array.from({ length: 4096 - CANARY_FIRST }, (_, k) => CANARY_FIRST + k).find((k) => !used.has(`${pool.a}.${pool.b}.${k >> 4}.${(k & 15) << 4}/28`));
       if (i === undefined) throw new Error("the canary network range is full");
       const base = [pool.a, pool.b, i >> 4, (i & 15) << 4];

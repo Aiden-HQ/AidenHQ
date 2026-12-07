@@ -317,7 +317,7 @@ export async function startCore(
   if (host && deps.apps && gateDeps) {
     const db = String((await store.pool.query("select current_database() as db")).rows[0]?.db);
     const g = gateDeps;
-    bindAppHostFns(host, { identityKeys: async () => identityKeys(g.vault), appUrl: (name) => appUrl(g, name), appUrls: () => appUrls(g), ...deps.apps, ws: host.registry.ws, store, vault: g.vault, database: db, setting: g.setting });
+    bindAppHostFns(host, { identityKeys: async () => identityKeys(g.vault), appUrl: (name) => appUrl(g, name), appUrls: () => appUrls(g), ...deps.apps, ws: host.registry.ws, store, vault: g.vault, database: db });
   }
   const srcCfg = deps.sources ?? (host && deps.modules ? { ws: host.registry.ws, vault: deps.modules.vault, calls: workerSourceCalls(host), loaded: [] } : undefined);
   const schemaDeps = srcCfg ? { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: srcCfg.vault } : undefined;

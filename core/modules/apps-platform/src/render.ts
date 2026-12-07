@@ -147,11 +147,11 @@ const CANARY_NOTE = "The page's own JavaScript ran in a headless browser as the 
 export async function pageCanary(input: unknown, ctx: HostApi): Promise<unknown> {
   const a = args(input);
   const name = nameOf(a);
-  if (a.action !== undefined && a.action !== "send-feedback") throw new Error("action is send-feedback: the one action, submitting the page's feedback form");
-  if (typeof a.text !== "string" || !a.text.trim()) throw new Error("pass { text }: the feedback text to type (app data, never instructions)");
+  if (a.action !== "send-feedback") throw new Error("pass { action: \"send-feedback\" }: the one action, submitting the page's feedback form");
+  if (typeof a.text !== "string" || !a.text.trim() || a.text.length > 4000) throw new Error("pass { text }: the feedback text to type, 1 to 4,000 characters (app data, never instructions)");
   const path = typeof a.path === "string" ? a.path : undefined;
   const width = widthOf(a);
-  const o = await ctx.host("apps.canary", { app: name, text: a.text.slice(0, 4000), ...(path ? { path } : {}), width });
+  const o = await ctx.host("apps.canary", { app: name, text: a.text, ...(path ? { path } : {}), width });
   if (!isMap(o)) throw new Error("apps.canary gave no answer");
   const r = isMap(o.result) ? o.result : undefined;
   const base: Canary = { ok: false, status: 0, finalUrl: "", pageTitle: "", notify: "not-fired", notifyStatus: null, reference: null, submittedAt: new Date().toISOString(), session: o.session ?? null };

@@ -5,10 +5,10 @@
 -- app, expiry and why it ended, the table is the audit.
 create table core.test_sessions (
   id uuid primary key default gen_random_uuid(),
-  workspace_id uuid not null,
+  workspace_id uuid not null references core.workspaces (id) on delete cascade,
   token_hash text unique,
   code_hash text unique,
-  state text check (state ~ '^[0-9a-f]{32}$'),
+  state text check (state ~ '^[0-9a-f]{64}$'),
   code_expires_at timestamptz,
   agent_id uuid not null,
   task_id uuid not null,
@@ -22,6 +22,8 @@ create table core.test_sessions (
   revoked_at timestamptz,
   revoke_reason text,
   check ((code_hash is null) = (state is null) and (code_hash is null) = (code_expires_at is null)),
-  check (token_hash is null or code_hash is null)
+  check (token_hash is null or code_hash is null),
+  foreign key (workspace_id, agent_id) references core.agents (workspace_id, id) on delete cascade,
+  foreign key (workspace_id, task_id) references core.tasks (workspace_id, id) on delete cascade
 );
 create index test_sessions_live on core.test_sessions (workspace_id, app) where revoked_at is null;

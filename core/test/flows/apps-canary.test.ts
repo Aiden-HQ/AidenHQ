@@ -157,21 +157,21 @@ test("a canary signs in for its own task, submits through the page, proves the s
 test("a canary is refused without the setting, outside its apps, on an unshared app, or off the agent's own open task; no browser starts", async () => {
   const w = await world();
   const ref = await w.held("scout");
-  expect(await w.canary(ref, { name: "site", text: "hi" })).toMatchObject({ error: expect.any(String), why: expect.stringContaining("test user is off") });
+  expect(await w.canary(ref, { name: "site", action: "send-feedback", text: "hi" })).toMatchObject({ error: expect.any(String), why: expect.stringContaining("test user is off") });
   expect(await w.setting("test_user", { email: EMAIL, apps: ["other"] })).not.toMatchObject({ kind: "refused" });
-  expect(await w.canary(ref, { name: "site", text: "hi" })).toMatchObject({ why: expect.stringContaining("isn't in setting test_user's apps") });
+  expect(await w.canary(ref, { name: "site", action: "send-feedback", text: "hi" })).toMatchObject({ why: expect.stringContaining("isn't in setting test_user's apps") });
   await w.setting("test_user", { email: EMAIL, apps: ["site"] });
   // Not as a module's own read (no attempt, so no task of the agent's own).
-  expect(await w.host.readAs({ module: "viewer", agent: "scout" }, { connection: "apps", tool: "app_page_canary", args: { name: "site", text: "hi" } }, "external")).toMatchObject({ kind: "failed" });
+  expect(await w.host.readAs({ module: "viewer", agent: "scout" }, { connection: "apps", tool: "app_page_canary", args: { name: "site", action: "send-feedback", text: "hi" } }, "external")).toMatchObject({ kind: "failed" });
   // A task that is closed, or another agent's.
   await w.q("update core.tasks set status = 'done' where id = $1", [ref.task]);
-  expect(await w.canary(ref, { name: "site", text: "hi" })).toMatchObject({ why: expect.stringContaining("own open task") });
+  expect(await w.canary(ref, { name: "site", action: "send-feedback", text: "hi" })).toMatchObject({ why: expect.stringContaining("own open task") });
   const other = await w.held("scout");
   await w.q("update core.tasks set assignee_agent_id = (select id from core.agents where workspace_id = $1 and key = 'site-bot') where id = $2", [w.ws, other.task]);
-  expect(await w.canary(other, { name: "site", text: "hi" })).toMatchObject({ why: expect.stringContaining("own open task") });
+  expect(await w.canary(other, { name: "site", action: "send-feedback", text: "hi" })).toMatchObject({ why: expect.stringContaining("own open task") });
   // An app shared at no host has no page to sign in to.
   await w.q("delete from core.app_access where app = 'site'");
-  expect(await w.canary(await w.held("scout"), { name: "site", text: "hi" })).toMatchObject({ why: expect.stringContaining("isn't a shared app") });
+  expect(await w.canary(await w.held("scout"), { name: "site", action: "send-feedback", text: "hi" })).toMatchObject({ why: expect.stringContaining("isn't a shared app") });
   // Another tool's call never mints, even inside an attempt.
   expect(await w.host.workers.invoke("apps-platform", "tool:apps.app_view", { name: "site" }, 10_000, { ref: (await w.held("scout")) as never })).toBeDefined();
   expect(w.fake.runs.filter((r) => r.network !== "boxes" && "canary" in r.network)).toHaveLength(0);
@@ -203,14 +203,14 @@ test("a handoff is spent once, bound to its app and state; a check ends the sess
     expect((await w.gate("/v1/gate/test-session/redeem", { code, app: "site", state })).status).toBe(401);
     return { output: { error: "the handoff didn't land on the test listener" } };
   });
-  const r = await w.canary(ref, { name: "site", text: "hi" });
+  const r = await w.canary(ref, { name: "site", action: "send-feedback", text: "hi" });
   expect(r).toMatchObject({ ok: true, value: { ok: false, error: expect.stringContaining("handoff"), session: { revoked: true } } });
   // A code for another app is no sign-in either.
   w.fake.browser(async (_job, input) => {
     expect((await w.gate("/v1/gate/test-session/redeem", { code: input.code, app: "other", state: input.state })).status).toBe(401);
     return { output: { error: "refused" } };
   });
-  await w.canary(ref, { name: "site", text: "hi" });
+  await w.canary(ref, { name: "site", action: "send-feedback", text: "hi" });
   // A live session: refused for another app (409), ended by a closed task, a removed setting or a new host.
   const live = async (end: () => Promise<unknown>, reason: string) => {
     w.fake.browser(async (_job, input) => {
@@ -225,7 +225,7 @@ test("a handoff is spent once, bound to its app and state; a check ends the sess
       return { output: { error: "ended" } };
     });
     const task = await w.held("scout");
-    await w.canary(task, { name: "site", text: "hi" });
+    await w.canary(task, { name: "site", action: "send-feedback", text: "hi" });
     const [row] = await w.q("select revoke_reason from core.test_sessions where workspace_id = $1 order by created_at desc limit 1", [w.ws]);
     expect(row?.revoke_reason).toBe(reason);
     return task;
@@ -233,6 +233,9 @@ test("a handoff is spent once, bound to its app and state; a check ends the sess
   await live(async () => w.q("update core.tasks set status = 'done' where workspace_id = $1 and status = 'open' and title = 'canary'", [w.ws]), "task-closed");
   await live(async () => w.setting("test_user", { email: "other@aidenhq.test", apps: ["site"] }), "setting-removed");
   await w.setting("test_user", { email: EMAIL, apps: ["site"] });
+  // An account made later with the test user's email ends its session: the test user is never a real person.
+  await live(async () => w.q("insert into core.users (workspace_id, email, name, role) values ($1, $2, 'Later', 'member')", [w.ws, EMAIL]), "setting-removed");
+  await w.q("delete from core.users where workspace_id = $1 and email = $2", [w.ws, EMAIL]);
   await live(async () => w.q("update core.app_access set host = 'moved.apps.example.test' where app = 'site'"), "setting-removed");
 }, 60_000);
 
@@ -257,7 +260,7 @@ test("the test user only signals feedback: one unread item per app, counted, an 
     expect(new Set(ids).size).toBe(1);
     return { output: { error: "done" } };
   });
-  await w.canary(await w.held("scout"), { name: "site", text: "hi" });
+  await w.canary(await w.held("scout"), { name: "site", action: "send-feedback", text: "hi" });
   const rows = (await w.db.owner.pool.query(`select kind, email, role, text, context from "mod_apps-platform".requests where app = 'site'`)).rows;
   expect(rows).toEqual([{ kind: "feedback", email: EMAIL, role: "member", text: "25", context: null }]);
   expect(await w.events("app.feedback")).toHaveLength(25);
@@ -281,21 +284,23 @@ test("ok is a save the page proved: notify fired, the intake answered 2xx and th
   ];
   for (const [output, ok] of cases) {
     w.fake.browser(async () => ({ output }));
-    const r = await w.canary(await w.held("scout"), { name: "site", text: "hi" });
+    const r = await w.canary(await w.held("scout"), { name: "site", action: "send-feedback", text: "hi" });
     expect(r, JSON.stringify(output)).toMatchObject({ ok: true, value: { ok, session: { revoked: true } } });
   }
   // A browser that failed outright still revokes, and says why without quoting the code.
   w.fake.browser(async (_job, input) => {
     throw new Error(`the launcher refused the job: code=${String(input.code)} ${String(input.code)}`);
   });
-  const failed = await w.canary(await w.held("scout"), { name: "site", text: "hi" });
+  const failed = await w.canary(await w.held("scout"), { name: "site", action: "send-feedback", text: "hi" });
   expect(failed).toMatchObject({ error: expect.any(String) });
   expect(JSON.stringify(failed)).toContain("code=***");
   const rows = await w.sessions();
   expect(rows).toHaveLength(cases.length + 1);
   expect(rows.every((r) => r.revoked === true && r.revoke_reason === "run-finished")).toBe(true);
   // A width outside the renderer's range is refused before any session.
-  expect(await w.canary(await w.held("scout"), { name: "site", text: "hi", width: 100 })).toMatchObject({ error: expect.any(String) });
+  expect(await w.canary(await w.held("scout"), { name: "site", action: "send-feedback", text: "hi", width: 100 })).toMatchObject({ error: expect.any(String) });
   expect(await w.canary(await w.held("scout"), { name: "site", text: "hi", action: "delete" })).toMatchObject({ error: expect.any(String) });
+  expect(await w.canary(await w.held("scout"), { name: "site", text: "hi" })).toMatchObject({ error: expect.any(String) });
+  expect(await w.canary(await w.held("scout"), { name: "site", action: "send-feedback", text: "x".repeat(4001) })).toMatchObject({ error: expect.any(String) });
   expect(await w.sessions()).toHaveLength(cases.length + 1);
 }, 60_000);

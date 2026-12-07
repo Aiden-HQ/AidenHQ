@@ -5,7 +5,7 @@ import type { JobPort } from "../sandbox/index.ts";
 import { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER } from "./app-identity.ts";
 import { plainPath, publicUrl, type Lookup } from "./app-render.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { endTestSession, HostRefused, mintTestSession, type GateDeps, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
+import { endTestSession, HostRefused, mintTestSession, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { CANARY_SCRIPT, CANARY_TIMEOUT_MS, canaryOrigin, scrubHandoff } from "./canary.ts";
 import type { Store } from "../store/index.ts";
 import { bindLegacyGate } from "./apps-legacy.ts";
@@ -40,8 +40,6 @@ export type AppsHost = {
   appUrl?: (name: string) => Promise<string | undefined>;
   // Every app's address, from one route table (a list asks once, not per app).
   appUrls?: () => Promise<Map<string, string>>;
-  // The install's settings (the test user's, for app_page_canary); absent, the canary is off.
-  setting?: GateDeps["setting"];
 };
 
 const NAME = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
@@ -347,7 +345,6 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     if (!d.jobs || !d.renderImage) throw new HostRefused("this install renders no pages: it has no computer image");
     const ref = call.ref;
     if (call.op !== "tool:apps.app_page_canary" || !ref) throw new HostRefused("only an agent's own app_page_canary call, on its own task, signs in as the test user");
-    if (!d.setting) throw new HostRefused("the test user is off on this install");
     await viewer(call, a.app);
     const done = await slot();
     let session: { id: string; expires: string; revoked: boolean } | undefined;
@@ -357,10 +354,14 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       // Minted once the render has its slot, so the one-minute handoff covers the run, never the wait; a call that ended
       // while it waited mints nothing.
       if (call.ended) throw new HostRefused("the call ended before the browser started");
-      const m = await mintTestSession({ store: d.store, ws: d.ws, setting: d.setting }, { agent: ref.agent, task: ref.task, app: a.app, mode: "test-write" });
+      const m = await mintTestSession({ store: d.store, ws: d.ws }, { agent: ref.agent, task: ref.task, app: a.app, mode: "test-write" });
       if ("kind" in m) throw new HostRefused(m.why);
       session = { id: m.id, expires: m.expires, revoked: false };
       secrets = [m.code, m.state];
+      // A call that ends (its caller gone) ends the session at once: the browser, if it still runs, is signed out.
+      const id = m.id;
+      call.cleanup.push(() => void endTestSession({ store: d.store, ws: d.ws }, id, "call-ended").catch((e: unknown) => console.error("apps: revoking a test session failed", e)));
+      if (call.ended) throw new HostRefused("the call ended before the browser started");
       const input = JSON.stringify({ listener: canaryOrigin(a.app), path: a.path?.startsWith("/") ? a.path : "/", text: a.text, width: a.width ?? 1280, code: m.code, state: m.state });
       const r = await d.jobs.run({ image: d.renderImage, command: ["node", "-e", CANARY_SCRIPT], input, timeoutMs: CANARY_TIMEOUT_MS, network: { canary: a.app }, resultMax: RENDER_RESULT_MAX });
       let result: unknown = null;

@@ -148,7 +148,7 @@ test("an agent not granted the page tools is refused, and the canary signs in on
   h = w;
   for (const tool of ["app_view", "web_view", "app_check", "app_page_canary"]) expect(await w.read(tool, { name: "site", url: "https://example.com/", text: "hi" }, "site-bot"), tool).toMatchObject({ kind: "refused" });
   // A read as the agent's grants, outside any attempt, has no task of its own: no session, no browser.
-  expect(await w.read("app_page_canary", { name: "site", text: "hi" })).toMatchObject({ kind: "failed", error: expect.stringContaining("own task") });
+  expect(await w.read("app_page_canary", { name: "site", action: "send-feedback", text: "hi" })).toMatchObject({ kind: "failed", error: expect.stringContaining("own task") });
   expect(w.fake.runs).toHaveLength(0);
 }, 60_000);
 
