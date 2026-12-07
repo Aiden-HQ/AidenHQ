@@ -124,7 +124,7 @@ async function channelContext(input: unknown, ctx: HostApi) {
   const thread = str(a, "thread_ts");
   const limit = typeof a.limit === "number" && a.limit >= 1 ? Math.min(Math.floor(a.limit), 100) : 30;
   const q = new URLSearchParams({ channel, limit: String(limit), ...(thread ? { ts: thread } : {}) });
-  const res = await ctx.http.fetch({ url: `https://slack.com/api/${thread ? "conversations.replies" : "conversations.history"}?${q}`, secret: "slack_live_bot_token" });
+  const res = await ctx.http.fetch({ url: `https://slack.com/api/${thread ? "conversations.replies" : "conversations.history"}?${q}`, secret: LIVE_BOT });
   const r = SlackAnswer(JSON.parse(res.body || "{}"));
   if (!r.ok) throw new Refused(`Slack refused: ${r.error ?? res.status} (the bot must be a member of the channel)`);
   const messages = r.messages
@@ -205,6 +205,8 @@ const TOOLS = {
     },
   },
 };
+
+const LIVE_BOT = "slack_live_bot_token";
 
 export default defineModule({
   hooks: { tools: () => TOOLS },
