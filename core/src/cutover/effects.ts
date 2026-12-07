@@ -276,7 +276,9 @@ async function importOwed(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<voi
     counts.legacy += rows.length;
     for (const r of rows) await store.tx((tx) => obligation(tx, ws, { key: `import:${table}:${r.task}`, store: KERNEL, state, disposition: "history" }));
   }
-  const notices = db.rows(Notify, "select id, msg from owner_notify order by id");
+  // The router leases a row for two minutes and deletes it on ack: unleased rows and rows whose lease lapsed are retried by
+  // legacy, so they are owed; one taken a moment ago is being delivered.
+  const notices = db.rows(Notify, "select id, msg from owner_notify where taken is null or taken < ? order by id", now.getTime() - 2 * 60_000);
   counts.legacy += notices.length;
   for (const n of notices) {
     await store.tx(async (tx) => {
@@ -353,11 +355,13 @@ async function importLanes(ctx: StepCtx, counts: Counts): Promise<void> {
         const { key, ref, due, note, taskRef } = o;
         const agent = await agentOf(tx, ws, ref);
         const named = await taskOf(tx, ws, taskRef);
-        const parent = named ?? (agent ? await chatOf(tx, ws, needWork(ctx), agent) : undefined);
+        // The wake goes to the task's own assignee (the task may have moved on); one now with a person falls back to the chat.
+        const holder = named ? (await tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [ws, named])).rows[0]?.assignee_agent_id : undefined;
+        const parent = named && holder ? named : (agent ? await chatOf(tx, ws, needWork(ctx), agent) : undefined);
         if (!agent || !parent) return void (await obligation(tx, ws, { key, store: rel, state: o.state, disposition: "history", payload: { why: "no chat or task to remind on" } }));
         // A reminder on a named task wakes that task's agent on it; one on the chat is a self-task that reports the note there.
         // Neither can show a verified sender, so neither carries the owner's authority.
-        if (named) await wake({ ...needWork(ctx), tx, ws }, { agent, task: named, due: due ?? now, note, key, sender: SYSTEM, authority: "external" });
+        if (named && holder) await wake({ ...needWork(ctx), tx, ws }, { agent: AgentId.parse(holder), task: named, due: due ?? now, note, key, sender: SYSTEM, authority: "external" });
         else await remind({ ...needWork(ctx), tx, ws }, { agent, parent, due: due ?? now, note, key, body: o.body ?? `${REMINDER}\n\nThe reminder: ${note}`, check: parent, by: SYSTEM, authority: "external" });
         await obligation(tx, ws, { key, store: rel, state: o.state, disposition: "imported", task: parent });
         counts.imported++;
