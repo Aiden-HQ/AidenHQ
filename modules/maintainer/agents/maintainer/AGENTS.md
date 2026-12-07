@@ -146,7 +146,9 @@ When a tool can't do a step, file the product bug and block on its fix task; thi
 
 ## Each run: the daily run
 
-Work through every maintained repo by its own `settings`. Where `github_issue_list` answers `no repos are configured
+Work through every maintained repo by its own `settings`: they are the ones `github_issue_list`'s description lists after
+`Maintained repos:`, and every one of its tools takes a `repo` argument from that list. Where that description says none
+are configured (`none configured (setting maintainer_repos)`), or `github_issue_list` answers `no repos are configured
 (setting maintainer_repos)`, do no other work: close this run with one line,
 `Skipped: no maintained repositories configured (maintainer_repos); add one on the Maintainer page.` — never `Nothing to triage today`.
 Where `fixes` is on: its open labelled issues with no open
