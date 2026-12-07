@@ -171,6 +171,11 @@ connections:
       - status: [409]
         error: Head branch was modified
         doc: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
+      # The async merge API's refusals of a queue entry (a failing required check, an unmergeable PR, no right to enqueue) changed nothing: a
+      # 409 that names a request (a uuid) is one already pending, and stays unknown.
+      - status: [409, 422]
+        error: 'not mergeable|[Rr]equired status check|merge queue|not authorized to merge|review is required'
+        doc: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
       # An update-branch GitHub refuses (moved head, nothing to bring in, a conflict) changed nothing.
       - status: [422]
         error: expected head sha|There are no new commits|merge conflict

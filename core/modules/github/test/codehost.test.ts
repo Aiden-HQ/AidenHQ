@@ -591,6 +591,11 @@ test("a stacked PR waits on its parent, then moves onto the default branch once 
   expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD, stack: "merge_queue" })).toMatchObject({ kind: "ok" });
   const [queued] = w.vendor.seen.filter((r) => path(r).includes("merge-async"));
   expect([queued?.method, path(queued!), json(queued)]).toEqual(["PUT", "/repos/acme/api/pulls/7/merge-async", { sha: HEAD, merge_action: "merge_queue" }]);
+  // GitHub refusing the async request (a required check went red after the last look) is a definite no, in its words.
+  const stackAnswer = w.vendor.state.answer;
+  w.vendor.state.answer = (r, n) => (path(r).endsWith("/merge-async") ? { status: 409, body: { message: "Pull request is not mergeable: required status check is failing" } } : stackAnswer(r, n));
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD, stack: "merge_queue" })).toMatchObject({ kind: "failed", error: expect.stringContaining("required status check is failing") });
+  w.vendor.state.answer = stackAnswer;
   refusal = { data: { enqueuePullRequest: null }, errors: [STACK] };
   expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "failed", error: expect.stringContaining("part of a stack") });
   // Only where the merge rule says to queue: a head that moved, or a PR not ready, sends nothing.
