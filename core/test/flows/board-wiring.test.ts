@@ -79,6 +79,15 @@ test("Why, Replay and a subscription's Resync answer through the mounted Board, 
   // An owner's request only: no session, no replay.
   expect((await fetch(`${http.url}/api/subscriptions/${sub}/replay`, { method: "POST", headers: { origin: http.url, "content-type": "application/json" }, body: JSON.stringify({ position: hit?.position }) })).status).toBe(401);
 
+  // The replay settled the poison it answered: no second Replay is offered, and the event's own words (its sender) find it.
+  const after = z.object({ hits: z.array(z.object({ outcome: z.string(), resolved: z.boolean() })) }).parse(await (await c.get("/api/why?q=U9")).json()).hits;
+  expect(after.find((h) => h.outcome === "poison")).toMatchObject({ resolved: true });
+  expect(after.find((h) => h.outcome === "replayed")).toMatchObject({ resolved: true });
+  // A subscription behind retention is a Resync (no position), never a Replay.
+  await w.q("insert into core.dispositions (workspace_id, subject_kind, subject, position, outcome, why) values ($1, 'subscription', $2, 5, 'window_expired', 'retention removed events')", [w.ws, `subscription:${sub}`]);
+  const gone = z.object({ hits: z.array(z.object({ outcome: z.string(), position: z.string().nullable() })) }).parse(await (await c.get("/api/why?q=retention")).json()).hits;
+  expect(gone).toEqual([{ outcome: "window_expired", position: null }]);
+
   // Resync: a subscription behind the log's retention restarts past what was removed.
   await w.q("update core.subscriptions set state = 'behind', position = 0 where id = $1", [sub]);
   await prune(w.core.store, w.ws, new Date(Date.now() + 60_000));
@@ -98,6 +107,10 @@ test("Flow counts the window's attempts, not every attempt the task ever had", a
   const attempts = async (days: number) => z.object({ journeys: z.array(z.object({ attempts: z.number(), failed: z.number() })) }).parse((await x.call("GET", "/api/flow", { input: { days } })).body).journeys[0]?.attempts;
   expect(await attempts(7)).toBe(0);
   expect(await attempts(14)).toBe(1);
+  // A failure counts when the attempt ends: one that started 25 hours ago and failed now is in a one-day window.
+  await x.q("update core.attempts set started_at = now() - interval '25 hours', ended_at = now(), state = 'failed' where task_id = $1", [task]);
+  const failed = async (days: number) => z.object({ journeys: z.array(z.object({ attempts: z.number(), failed: z.number() })) }).parse((await x.call("GET", "/api/flow", { input: { days } })).body).journeys[0];
+  expect(await failed(1)).toMatchObject({ attempts: 0, failed: 1 });
 });
 
 test("an imported write opens by the legacy record's id as well as its own", async () => {

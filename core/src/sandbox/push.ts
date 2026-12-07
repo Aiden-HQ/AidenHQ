@@ -31,7 +31,7 @@ export type PushScope = {
   instanceRepo(): string | undefined;
   productRepo(): string | undefined;
   platform(agent: string): boolean;
-  securityPrs(repo: string): boolean | undefined;
+  securityPrs(repo: string): boolean | undefined | Promise<boolean | undefined>;
   // The tools (`connection.tool`) the loaded modules' `publish_scope` names as holding scoped work (the security module's
   // `security.finding_verdict`); none declared, no work is scoped.
   holderTools(): string[];
@@ -77,8 +77,8 @@ function headElsewhere(facts: Awaited<ReturnType<PublishFacts["facts"]>>, repo: 
 // Scoped work (legacy security-prs.ts) publishes only where the owner said security fixes open PRs, whatever the publish
 // facts say: a task created or held, itself or an ancestor, by an agent granted a loaded module's `publish_scope` holder
 // tool. The holders and the task chain are read from core tables; `code.push` and the code host's PR writes both ask it.
-export async function publishScopeRefusal(tx: Tx, ws: WorkspaceId, task: TaskId, repo: string, scope: Pick<PushScope, "securityPrs" | "agentsOrgs" | "holderTools">): Promise<Refusal | undefined> {
-  const listed = scope.securityPrs(repo);
+// `listed` is `scope.securityPrs(repo)`, asked before the transaction: it may be a call to a module's worker.
+export async function publishScopeRefusal(tx: Tx, ws: WorkspaceId, task: TaskId, repo: string, scope: Pick<PushScope, "agentsOrgs" | "holderTools">, listed: boolean | undefined): Promise<Refusal | undefined> {
   const open = listed ?? scope.agentsOrgs().some((o) => o.toLowerCase() === repo.split("/")[0]?.toLowerCase());
   if (open) return undefined;
   const tools = scope.holderTools();
@@ -170,17 +170,19 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   }
 
   // The session as it may be pushed now, and the security rule over its task: read again at the send boundary.
-  const standing = (ws: WorkspaceId, id: string, owner: { task: string; agent: string }) =>
-    store.tx(async (tx) => {
-      const got = await session(tx, ws, id, owner);
-      if ("kind" in got) return got;
-      return (await securityRefusal(tx, ws, got.task, got.spec.repo)) ?? got;
-    });
+  const standing = async (ws: WorkspaceId, id: string, owner: { task: string; agent: string }) => {
+    const got = await store.tx((tx) => session(tx, ws, id, owner));
+    if ("kind" in got) return got;
+    return (await securityRefusal(ws, got.task, got.spec.repo)) ?? got;
+  };
 
   const pushed = (ws: WorkspaceId, effectKey: string, task: string, body: object) =>
     store.tx((tx) => append(tx, ws, { source: "core", sourceId: `code.pushed:${effectKey}`, kind: "code.pushed", actor: { kind: "system" }, taskId: TaskId.parse(task), body }));
 
-  const securityRefusal = (tx: Tx, ws: WorkspaceId, task: TaskId, repo: string) => publishScopeRefusal(tx, ws, task, repo, d.scope);
+  const securityRefusal = async (ws: WorkspaceId, task: TaskId, repo: string) => {
+    const listed = await d.scope.securityPrs(repo);
+    return store.tx((tx) => publishScopeRefusal(tx, ws, task, repo, d.scope, listed));
+  };
 
   const propose = proposeModule({ store, git, codeHost: d.codeHost, instanceRepo: d.scope.instanceRepo });
 
@@ -204,7 +206,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     const untrusted = await untrustedTask(ws, task);
     if (untrusted) return untrusted;
     const repo = d.scope.instanceRepo();
-    return repo ? store.tx((tx) => securityRefusal(tx, ws, TaskId.parse(task), repo)) : undefined;
+    return repo ? securityRefusal(ws, TaskId.parse(task), repo) : undefined;
   }
 
   async function prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal> {

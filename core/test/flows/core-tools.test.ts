@@ -347,12 +347,13 @@ test("an agent lists a task's attachments and reads a text one, and a binary one
   const put = (name: string, mime: string, bytes: Buffer) => w?.q("insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, 'x')", [w.ws, filed, name, mime, bytes]);
   await put("notes.md", "text/markdown", Buffer.from("the plan: ship it"));
   await put("photo.png", "image/png", Buffer.from([137, 80, 78, 71]));
+  await put("utf16.txt", "text/plain", Buffer.from("hi", "utf16le"));
   await put("emoji.txt", "text/plain", Buffer.from("😀😀"));
   await put("long.txt", "text/plain", Buffer.from(`${"a".repeat(8_000)}${"b".repeat(500)}`));
   const asker = await w.task(agent, { title: "read them" });
   w.replyAs(
     agent,
-    { events: calls(call("c1", "core__task_attachment", { task: number }), call("c2", "core__task_attachment", { task: number, file: "notes.md" }), call("c3", "core__task_attachment", { task: number, file: "photo.png" }), call("c4", "core__task_attachment", { task: number, file: "gone.txt" }), call("c5", "core__task_attachment", { task: number, file: "long.txt" }), call("c6", "core__task_attachment", { task: number, file: "long.txt", from: 8_000 }), call("c7", "core__task_attachment", { task: number, file: "emoji.txt", from: 1 })) },
+    { events: calls(call("c1", "core__task_attachment", { task: number }), call("c2", "core__task_attachment", { task: number, file: "notes.md" }), call("c3", "core__task_attachment", { task: number, file: "photo.png" }), call("c4", "core__task_attachment", { task: number, file: "gone.txt" }), call("c5", "core__task_attachment", { task: number, file: "long.txt" }), call("c6", "core__task_attachment", { task: number, file: "long.txt", from: 8_000 }), call("c7", "core__task_attachment", { task: number, file: "emoji.txt", from: 1 }), call("c8", "core__task_attachment", { task: number, file: "utf16.txt" })) },
     { events: answer("NO_REPLY") },
   );
   await w.settled(asker);
@@ -370,4 +371,6 @@ test("an agent lists a task's attachments and reads a text one, and a binary one
   expect(out[5]).not.toContain("…more");
   // An offset inside a character is refused, never cut into one.
   expect(out[6]).toStartWith("error: bad_offset");
+  // Text with NUL bytes (a UTF-16 file) is refused, not journaled.
+  expect(out[7]).toStartWith("error: not_text");
 });

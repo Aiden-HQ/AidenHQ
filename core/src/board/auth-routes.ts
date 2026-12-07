@@ -7,6 +7,8 @@ import type { Writes } from "../writes/index.ts";
 import {
   BackupCodes,
   BackupCodesInput,
+  ConsentClient,
+  ConsentClientQuery,
   ConsentInput,
   Decided,
   DeviceDecision,
@@ -228,7 +230,7 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       handle: async ({ ws, user, input }) => {
         if (!user) return refuse("not_owner", "sign in");
         if ((await d.store.tx((tx) => d.login(tx, ws))).oidc) return OIDC_ONLY;
-        const r = d.identity.invite(ws, input.email);
+        const r = await d.identity.invite(ws, input.email);
         return "kind" in r ? r : { link: `${d.origin()}/#/invite/${r.code}`, expires: r.expires };
       },
     }),
@@ -365,6 +367,15 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
         return oauth(req, "/oauth2/authorize");
       },
     },
+    route({
+      // The consent page resolves the client's registered name here: the signed authorize query carries only its id.
+      method: "GET",
+      path: "/api/consent-client",
+      auth: "session",
+      input: ConsentClientQuery,
+      output: ConsentClient,
+      handle: async ({ user, input }) => (user ? { name: await d.identity.clientName(input.client_id) } : refuse("not_owner", "sign in")),
+    }),
     {
       // The web's consent page (`#/consent`) posts the signed authorize query back with the owner's answer.
       method: "POST",

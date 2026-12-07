@@ -12,6 +12,7 @@ import {
   mountBoard,
   ownerMcp,
   pageRoutes,
+  pushRoutes,
   reachRoutes,
   PROVIDER_CONNECTIONS,
   sseRoutes,
@@ -80,6 +81,9 @@ type Parts = {
   ports: SettingsPorts;
   secret(name: string): string;
   modules?: ModuleHost;
+  // The vault holding `vapid.json` and the notice queue, for the devices card.
+  vault?: { get(name: string): string | undefined; put(name: string, value: string): void };
+  notices?: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }> };
   // The source runner's resync (absent where no runner runs) and the consumer's replay; the rest of `SourcesPort` is built here from the store.
   sources?: { resync?: SourcesPort["resync"]; replay: (ws: WorkspaceId, subscription: string, position: bigint, by: Actor) => Promise<void | Refusal> };
   // The apps gate's app sessions, for the owner MCP's `app_session`.
@@ -162,9 +166,11 @@ const whyHit = (r: WhyNot): WhyHit => ({
   at: r.at.toISOString(),
   scope: r.subject_kind === "source" ? r.subject : null,
   subscription: r.subject_kind === "subscription" ? r.subject.replace(/^subscription:/, "") : null,
-  position: r.position === null ? null : r.position.toString(),
+  // Replay re-delivers one poisoned event; every other record is not replayable (a subscription behind retention is resynced).
+  position: r.outcome === "poison" && r.position !== null ? r.position.toString() : null,
   detail: r.why,
-  resolved: r.resolved_at !== null,
+  // A replay's own receipt is a settled record, never an action.
+  resolved: r.resolved_at !== null || r.outcome === "replayed",
 });
 
 const ModRow = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), enabled: z.boolean(), state: z.enum(["loaded", "refused"]), why: z.string().nullable() });
@@ -265,6 +271,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     }),
     ...sseRoutes(store, hub, o.stream ?? createStream(), p.identity),
     ...pageRoutes({ store, pages, settings, modules: p.ports.modules, writes: p.writes, secrets }),
+    ...pushRoutes({ store, ...(p.vault ? { vault: p.vault } : {}), ...(p.notices ? { notices: p.notices } : {}) }),
     ...reachRoutes({
       store,
       pages,

@@ -23,7 +23,7 @@ export type ModulesDeps = {
   root: string;
 };
 
-const MarketSource = z.object({ marketplace: z.string(), sha: z.string() });
+const MarketSource = z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() });
 const Row = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), state: z.string(), why: z.string().nullable(), enabled: z.boolean(), source: z.unknown() });
 
 export function moduleRoutes(d: ModulesDeps): Route[] {
@@ -129,7 +129,7 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
         const got = await fetchListed(d.store, ctx.ws, { root: d.root, fetch: d.fetch, marketplaces: mkts }, held.data.source.marketplace, name);
         if ("refused" in got) return refuse("fetch_refused", got.refused);
-        if (got.sha === held.data.source.sha) return refuse("up_to_date", `${name} is already at its marketplace's pin`);
+        if (got.sha === held.data.source.sha && got.url === held.data.source.url && got.path === held.data.source.path) return refuse("up_to_date", `${name} is already at its marketplace's pin`);
         return save(ctx.ws, ctx.user, name, { on: held.data.on, source: got }, cur.rev, ctx.via);
       },
     }),

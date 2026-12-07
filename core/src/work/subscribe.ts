@@ -460,7 +460,11 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (at > z.coerce.bigint().parse(row.rows[0]?.position)) return refuse("not_reached", "the subscription has not reached that event yet");
       // Each replay request gets its own key, so two concurrent requests are two deliveries, each recorded once.
       const k = randomUUID();
-      const record = (tx: Tx) => subscriptionDisposition(tx, ws, sub, { outcome: "replayed", why: `replayed by ${by.kind}`, position: at });
+      // A delivered replay settles the poison it answers, so the Board stops offering the same replay.
+      const record = async (tx: Tx) => {
+        await tx.query("update core.dispositions set resolved_at = now() where workspace_id = $1 and subject = $2 and position = $3 and outcome = 'poison' and resolved_at is null", [ws, `subscription:${sub}`, at.toString()]);
+        await subscriptionDisposition(tx, ws, sub, { outcome: "replayed", why: `replayed by ${by.kind}`, position: at, detail: { resolved: true } });
+      };
       // Only what the router has routed, as the live pass reads.
       const one = async (tx: Tx) => {
         const through = await ceiling(tx, ws);

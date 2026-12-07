@@ -1,0 +1,1 @@
+query($owner: String!, $name: String!, $number: Int!, $comment: ID!) { repository(owner: $owner, name: $name) { issue(number: $number) { lastEditedAt } } node(id: $comment) { ... on IssueComment { userContentEdits(first: 20) { totalCount nodes { editor { login } } } } } }

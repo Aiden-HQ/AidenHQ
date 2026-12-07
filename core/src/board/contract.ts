@@ -24,6 +24,9 @@ export const BackupCodes = z.object({ codes: z.array(z.string()) });
 // `stale`: a reject clearing a stale or duplicate decision, which never counts as the owner's veto.
 export const DeviceDecision = z.object({ digest: z.string(), decision: z.enum(["approve", "reject"]), reason: z.string().max(2000).optional(), stale: z.boolean().optional() });
 export const Decided = z.object({ id: z.string(), state: z.enum(["approved", "rejected"]) });
+// The consent page's client: the name the app registered under (the app's own claim), null when it registered none.
+export const ConsentClientQuery = z.object({ client_id: z.string().min(1).max(2048) });
+export const ConsentClient = z.object({ name: z.string().nullable() });
 export const ConsentInput = z.object({ accept: z.boolean(), oauth_query: z.string() });
 // Enrolment: an account's first authenticator, before its first sign-in. Refused once one is confirmed.
 export const EnrollInput = Credentials;
@@ -300,7 +303,7 @@ const Scalar = z.union([z.string(), z.number(), z.boolean()]);
 export const SettingDeclWire = z.object({
   title: z.string(),
   doc: z.string().optional(),
-  type: z.enum(["string", "number", "boolean", "url", "object", "array"]).optional(),
+  type: z.enum(["string", "number", "boolean", "url", "timezone", "object", "array"]).optional(),
   default: z.unknown().optional(),
   values: z.array(Scalar).optional(),
   pattern: z.string().optional(),
@@ -568,6 +571,22 @@ export type SettingsSaved = z.infer<typeof SettingsSaved>;
 export const SettingsUndo = z.object({ revision: z.uuid() });
 export const RevisionsQuery = z.object({ subject: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).default(30) });
 export const Revisions = z.object({ revisions: z.array(RevisionRow) });
+
+// --- Phones and desktops that get notifications ---
+export const PushDevice = z.object({ id: z.string(), label: z.string(), created: z.string(), last_ok: z.string().nullable() });
+const PushLabel = z.string().trim().min(1).max(80);
+// What a browser's `PushSubscription.toJSON()` holds; the push service's endpoint is https and nothing else.
+const PushSubscription = z.object({
+  endpoint: z.url({ protocol: /^https$/ }).max(2048),
+  keys: z.object({ p256dh: z.string().min(1).max(200), auth: z.string().min(1).max(100) }),
+});
+export const PushAdd = z.object({ subscription: PushSubscription, label: PushLabel });
+export const PushRename = z.object({ label: PushLabel });
+export const NotifyTestInput = z.object({ transport: z.string().min(1).max(100) });
+export const PushList = z.object({ key: z.string(), devices: z.array(PushDevice) });
+export const PushAdded = z.object({ id: z.string() });
+// One channel's own answer to the owner's test message.
+export const NotifyTestResult = z.object({ sent: z.boolean(), off: z.literal(true).optional(), reason: z.string().optional(), note: z.string().optional() });
 
 // --- Module pages (Task 10) ---
 
