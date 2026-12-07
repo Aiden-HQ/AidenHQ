@@ -321,12 +321,6 @@ const WRITE_VERB = /(^|_)(wait|decide|send|post|reply|create|update|delete|remov
 // tagged read with a write verb (a wait) still arms something. A write the replay took for a read was answered
 // `not_recorded` (a comment, a filed issue).
 const TAGGED = connectionTools(join(import.meta.dirname, "../modules"));
-/** `app_api` with GET or HEAD asks what `app_query` does (the app, the path and its query): each is served the other's recording, as one read. */
-export function readAlias(tool: string, args: unknown): { tool: string; args: unknown } {
-  if (tool !== "app_api" || !readsOnly(args)) return { tool, args };
-  const a = z.looseObject({ name: z.unknown(), path: z.unknown() }).catch({ name: undefined, path: undefined }).parse(args);
-  return { tool: "app_query", args: { name: a.name, path: a.path } };
-}
 /** A call that only reads through an HTTP-style tool that also writes (`app_api` with GET or HEAD). */
 export const readsOnly = (args: unknown) => /^(GET|HEAD)$/i.test(z.looseObject({ method: z.string().catch("") }).catch({ method: "" }).parse(args).method);
 /** Whether a tool writes; with the call's arguments, a GET through such a tool does not. */

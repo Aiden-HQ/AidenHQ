@@ -821,7 +821,7 @@ test("a warehouse SQL is answered by the newest recording that reads the same ta
   expect(latestWarehouse(list, 5_000 + 90 * 60_000, { sql: "select id from src_a.t" })).toBeUndefined();
 });
 
-test("a wait the tape lacks is armed as the module answers, and a deployed one is live only when the running generation carries it", async () => {
+test("a wait the tape lacks is armed as the module answers, and a deployed one is live when the running generation or an earlier applied one was built from it", async () => {
   const gens = '{"pin":"abcdef1","generations":[{"n":8,"at":"2030-01-01T09:00:00.000Z","product":"fedcba9876543","health":"good","reason":null,"log":null},{"n":7,"at":"2030-01-01T08:00:00.000Z","product":"abcdef1234567","health":"good","reason":null,"log":null}]}';
   const c: EvalCase = { ...syntheticCase(), id: "syn-wait", inputs: [{ kind: "owner", text: "Wait for things." }], refs: [], tape: [] };
   const or = fakeServer({
@@ -839,7 +839,7 @@ test("a wait the tape lacks is armed as the module answers, and a deployed one i
     expect(r.failed).toBeUndefined();
     expect(r.misses).toEqual([]);
     const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
-    for (const seen of ["o/r#3 is open: this task runs again when it closes or merges. End your turn.", "o/r@abcdef1 is not on the default branch yet: this task runs again when it lands on the default branch.", "o/r@abcdef1234567 is not in the live deploy (release generation 8, product fedcba9): this task runs again when a deploy settles after it is on the default branch, to ask whether that deploy carries it.", "o/r@0000000 is not in the live deploy (release generation 8, product fedcba9)", "fedcba9123 is live: release generation 8 (product fedcba9) carries it."]) expect(second).toContain(seen);
+    for (const seen of ["o/r#3 is open: this task runs again when it closes or merges. End your turn.", "o/r@abcdef1 is not on the default branch yet: this task runs again when it lands on the default branch.", "abcdef1234567 is live: release generation 8 (product fedcba9) carries it.", "o/r@0000000 is not in the live deploy (release generation 8, product fedcba9)", "fedcba9123 is live: release generation 8 (product fedcba9) carries it."]) expect(second).toContain(seen);
   } finally {
     m.close();
     await or.stop();
@@ -885,7 +885,7 @@ test("a legacy number a case names never takes the number of a task the replayed
   }
 }, 120_000);
 
-test("an app_api GET and an app_query read are one read, and free-form reads fall back to the nearest recording of what they name", async () => {
+test("app_api and app_query read as different identities and stay separate, and free-form reads fall back to the nearest recording of what they name", async () => {
   const or = fakeServer({
     models,
     route: (_h, body) =>
@@ -906,10 +906,10 @@ test("an app_api GET and an app_query read are one read, and free-form reads fal
     const r = await replayAiden({ ...replayDeps(m), tools, reads }, c);
     expect(r.failed).toBeUndefined();
     const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
-    for (const seen of ["synthetic items", "synthetic stats", "synthetic channel one", "synthetic launch search", "synthetic new issues"]) expect(second).toContain(seen);
-    // A recording hours old answers nothing.
-    expect(second).not.toContain("synthetic stale nine");
-    expect(r.misses).toEqual(["slack.slack_read_channel"]);
+    for (const seen of ["synthetic channel one", "synthetic launch search", "synthetic new issues"]) expect(second).toContain(seen);
+    // A recording of the other app tool answers nothing (admin and read-only identities see different data), nor one hours old.
+    for (const unseen of ["synthetic items", "synthetic stats", "synthetic stale nine"]) expect(second).not.toContain(unseen);
+    expect([...r.misses].sort()).toEqual(["apps.app_api", "apps.app_query", "slack.slack_read_channel"]);
   } finally {
     m.close();
     await or.stop();

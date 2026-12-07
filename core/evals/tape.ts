@@ -14,7 +14,7 @@ import type { Executor, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import { createdBy, legacyNumber, sized, tapeTasks, taskAt, type EvalCase, type Store, type StoreRead, type TapeCall, type TaskSeen } from "./cases.ts";
 import type { ModuleTool, ShippedAgent } from "./schemas.ts";
 import { answers, callSubjects, GITHUB_CONNECTIONS, latestObject, latestSearch, recordedRead, type StoredGithub } from "./github.ts";
-import { action, readAlias, readsOnly, sideEffect, toolMap, writes } from "./tool-map.ts";
+import { action, readsOnly, sideEffect, toolMap, writes } from "./tool-map.ts";
 
 // Tape replay: the real loop on a disposable Postgres through `startCore`, with connection reads served from the
 // recorded tape and connection writes recorded as outcomes, never sent. Core tools run for real on the replay's tasks.
@@ -318,17 +318,15 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     // Only this case's turns: those since it started.
     current.turnsBefore.push(new Set((await q("select work_item || '/' || step as k from core.model_outputs where at >= $1", [current.started])).map((r) => String(r.k))));
   };
-  const served = (connection: string, asked: string, given: unknown, read: boolean) => {
-    const { tool, args } = readAlias(asked, given);
+  const served = (connection: string, tool: string, args: unknown, read: boolean) => {
     const want = canonicalJson(sized(args));
     const exactly = canonicalJson(args ?? null);
     const unused = (match: "exact" | "sized" | "shell") =>
       current.tape.findIndex((c, i) => {
         const m = toolMap(c.tool, c.args);
         if (match === "shell") return m.kind === "shell_read" && m.reads.filter((r) => r.connection === connection && r.tool === tool).length > (current.uses.get(`${i}:${connection}.${tool}`) ?? 0) && namesSame(args, c.args);
-        const rec = m.kind === "connection" ? readAlias(m.tool, c.args) : undefined;
-        const same = rec && (match === "exact" ? canonicalJson(rec.args ?? null) === exactly : canonicalJson(sized(rec.args)) === want);
-        return m.kind === "connection" && m.connection === connection && rec?.tool === tool && !current.uses.has(`${i}`) && same;
+        const same = match === "exact" ? canonicalJson(c.args ?? null) === exactly : canonicalJson(sized(c.args)) === want;
+        return m.kind === "connection" && m.connection === connection && m.tool === tool && !current.uses.has(`${i}`) && same;
       });
     // A GitHub read of an object the tape recorded under any GitHub tool or `gh` command: the best fitting recording that did
     // not fail (the same tool first, then a shell read), reusable since several tools ask about one object.
@@ -366,13 +364,12 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     const inline = await INLINE_READS[`${c.connection}.${c.tool}`]?.(current.batch, q);
     if (inline !== undefined) return { kind: "ok", result: inline };
     const github = GITHUB_CONNECTIONS.has(c.connection);
-    const a = readAlias(c.tool, c.args);
-    const list = d.reads?.get(`${c.connection}.${a.tool}`);
+    const list = d.reads?.get(`${c.connection}.${c.tool}`);
     const stored = hit
       ? undefined
-      : (latest(list, o.clock.at, a.tool, a.args) ??
+      : (latest(list, o.clock.at, c.tool, c.args) ??
         (github && c.tool === "github_search_issues" ? (latestObject(d.github, o.clock.at, FRESH_MS, c.connection, c.tool, c.args) ?? latestSearch(d.github, o.clock.at, FRESH_MS, c.args)) : undefined) ??
-        (c.tool === "warehouse_query" ? latestWarehouse(list, o.clock.at, c.args) : latestNear(list, o.clock.at, a.tool, a.args)));
+        (c.tool === "warehouse_query" ? latestWarehouse(list, o.clock.at, c.args) : latestNear(list, o.clock.at, c.tool, c.args)));
     if (stored !== undefined) return { kind: "ok", result: stored };
     const name = `${c.connection}.${c.tool}`;
     if (!hit) {
