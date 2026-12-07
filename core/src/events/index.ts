@@ -36,12 +36,17 @@ export const OwnerNotice = z.strictObject({
   questions: z.array(z.string().trim().min(1).max(200)).min(1).max(5).optional(),
   // A `reply`'s connection: the one the owner asked on, whose channel it goes to first.
   via: z.string().min(1).max(200).optional(),
+  // A `reply`'s conversation: the source chat it answers (a Slack thread), so it goes there and not to the main timeline.
+  channel: z.string().min(1).max(200).optional(),
+  thread: z.string().min(1).max(200).optional(),
+  // The entry point the conversation came in by (`slack:app:<id>`): a thread answered as that app's bot, the one in the chat.
+  entry: z.string().min(1).max(200).optional(),
   // The pending owner decision the kernel announces (`decision.opened`); only the core's own notices carry one.
   decision: z.uuid().optional(),
 });
 export type OwnerNotice = z.infer<typeof OwnerNotice>;
 /** What an agent's `notify` or a module's may say: every kind but the kernel's `reply`, and never a decision to answer. */
-export const AgentNotice = OwnerNotice.omit({ via: true, decision: true }).extend({ kind: z.enum(["decision", "done", "info", "alert", "report"]) });
+export const AgentNotice = OwnerNotice.omit({ via: true, channel: true, thread: true, entry: true, decision: true }).extend({ kind: z.enum(["decision", "done", "info", "alert", "report"]) });
 
 /**
  * Records an owner notice under its producer's stable key: a retry records nothing new. Returns the notice's id, the

@@ -200,6 +200,16 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           const agent = ctx.input.to === "me" ? undefined : AgentId.safeParse(ctx.input.to);
           if (agent && !(agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [ctx.ws, agent.data])).rowCount)) return refuse("unknown_agent", "no such teammate");
           const x = w(tx, ctx.ws);
+          // A conversation is one chat per agent: a chat for a Slack thread cannot move to an agent that already has that
+          // thread's chat, so the request is refused as it stands rather than aborting on the unique index.
+          if (agent?.success) {
+            const clash = await tx.query(
+              `select 1 from core.tasks b join core.tasks a on a.workspace_id = b.workspace_id and a.id = $2
+               where b.workspace_id = $1 and b.chat_agent = $3 and b.id <> a.id and b.conversation is not null and b.conversation = a.conversation`,
+              [ctx.ws, t.id, agent.data],
+            );
+            if (clash.rowCount) throw new Rollback(refuse("chat_taken", "that teammate already has this conversation's chat"));
+          }
           // The reassignment stops the previous run (A7) first, so the note is input only for the new assignee.
           await assign(x, t.id, { to: agent?.success ? { agent: agent.data } : { user: o.user }, by: o.by, authority: await authorityFor(x, o.by), needsRequest: true, ...(ctx.input.note ? { withNote: true } : {}) });
           // A reassigned chat is that agent's chat from now on (assigned to the owner it keeps its agent, as legacy did).

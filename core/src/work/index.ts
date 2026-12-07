@@ -9,5 +9,5 @@ export { partitionUpkeep, RECORD_DAYS, runAfterSetup, runNow, runTrial, startSch
 export { matches, Selector } from "./selector.ts";
 export { connectionOf, Effect, enqueueRoutineWork, resync, startConsumer, subscriptionDisposition, resumeRoutineSubscriptions, retractRoutineSubscriptions, syncModuleSubscriptions, syncRoutineSubscription, type ConsumerPorts, type Delivered } from "./subscribe.ts";
 export { settleChat, sideChat, startChat, type Said } from "./chats.ts";
-export { applyPending, assign, attach, attachOnce, authorityFor, chatTask, claimOnce, close, comment, correct, createAgent, createTask, enqueue, grant, importHistory, recur, remind, reopen, resumeWait, retry, stop, taskWaits, tellRequester, waitOn, wake, type HistoricalAttachment, type HistoricalComment, type HistoricalTask, type NewTask, type W, type WorkDeps } from "./tasks.ts";
+export { applyPending, assign, attach, attachOnce, authorityFor, chatTask, claimOnce, close, comment, conversationChat, correct, createAgent, createTask, enqueue, eventConversation, fireWake, grant, importHistory, onMainTimeline, recur, remind, reopen, resumeWait, retry, stop, taskWaits, tellRequester, waitOn, wake, type Conversation, type HistoricalAttachment, type HistoricalComment, type HistoricalTask, type NewTask, type W, type WorkDeps } from "./tasks.ts";
 export { rebalance } from "./rebalance.ts";

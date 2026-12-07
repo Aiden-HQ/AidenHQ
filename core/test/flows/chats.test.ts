@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
-import { comment, createTask, settleChat, sideChat, startChat } from "../../src/work/index.ts";
+import { chatTask, comment, conversationChat, createTask, settleChat, sideChat, startChat, type Conversation } from "../../src/work/index.ts";
 import { answer, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
@@ -102,6 +102,41 @@ test("a chat settles once its last turn has failed for good and its handed-out w
   await w.tx((x) => settleChat(x, chat, false, w!.owner));
   await under("research the market", []);
   expect(await w.tx((x) => settleChat(x, chat, true, w!.owner))).toMatchObject({ code: "chat_busy" });
+});
+
+test("a thread chat answers in its thread, the DM's chat without; each keeps its own context", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("aiden");
+  const owner = { kind: "connector" as const, connection: "attesting", externalId: "owner", attestedOwner: true };
+  const thread: Conversation = { key: "attesting|acct|C0TEAM123|100.1", channel: "C0TEAM123", thread: "100.1", url: "https://example.slack.com/archives/C0TEAM123/p1001" };
+  const inThread = await w.tx((x) => conversationChat(x, agent, owner, thread));
+  const dm = await w.tx((x) => conversationChat(x, agent, owner, { key: "attesting|acct|D0|" }));
+  // A second message in the thread lands on the same chat, and so does a second on the DM's timeline.
+  expect(await w.tx((x) => conversationChat(x, agent, owner, thread))).toBe(inThread);
+  expect(await w.tx((x) => conversationChat(x, agent, owner, { key: "attesting|acct|D0|" }))).toBe(dm);
+  expect([inThread, dm]).not.toContain(undefined);
+  expect(inThread).not.toBe(dm);
+  // The thread is stored on its chat: the Board reads it as the link back.
+  expect((await w.q("select conversation, conversation_channel, conversation_thread, conversation_url from core.tasks where id = $1", [inThread]))[0]).toEqual({
+    conversation: thread.key, conversation_channel: "C0TEAM123", conversation_thread: "100.1", conversation_url: thread.url,
+  });
+  expect((await w.q("select conversation from core.tasks where id = $1", [dm]))[0]?.conversation).toBeNull();
+
+  w.replyAs(agent, { events: answer("Thread answer.") }, { events: answer("DM answer.") });
+  // The owner's words came in on the channel, so each answer relays there: the thread chat's in its thread, the DM's on
+  // the main timeline.
+  await w.tx((x) => comment(x, inThread!, { body: "in the thread", by: owner }));
+  await w.tx((x) => comment(x, dm!, { body: "in the DM", by: owner }));
+  await w.settled(inThread!, 1);
+  await w.settled(dm!, 1);
+  // The thread chat's answer goes back with that thread; the DM's carries none, so it posts on the timeline.
+  const noticeOf = async (task: TaskId) => (await w!.q("select body from events.log where kind = 'notice.owner' and task_id = $1 and body->>'kind' = 'reply'", [task]))[0]?.body as Record<string, unknown>;
+  expect(await noticeOf(inThread!)).toMatchObject({ channel: "C0TEAM123", thread: "100.1" });
+  expect((await noticeOf(dm!)).thread).toBeUndefined();
+  // Each chat's run saw only its own words.
+  const seen = w.bodies().map((b) => JSON.stringify(inputOf(b)));
+  expect(seen.some((t) => t.includes("in the thread") && !t.includes("in the DM"))).toBe(true);
+  expect(seen.some((t) => t.includes("in the DM") && !t.includes("in the thread"))).toBe(true);
 });
 
 test("a side chat is linked to its task, shows the task as data, and never wakes the task's agent", async () => {
