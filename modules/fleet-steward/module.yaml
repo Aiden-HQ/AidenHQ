@@ -11,6 +11,9 @@ roles:
   # for the detector's stuck rule and its week-over-week stage check, and the flow_report tool; product-issues (the chief of staff's):
   # the product-bug issues' status, which the digest's live-fix check reads.
   requests: [ kernel.cp-read, kernel.work-read, kernel.tasks, kernel.owner-notice, kernel.routing, kernel.flow-read, apps.read, product-issues, kernel.fleet-read, kernel.fleet-settle, kernel.fleet-audit, kernel.librarian, kernel.routing-tuner ]
+labels:
+  # The Librarian's weekly report (skill knowledge-lint), one per ISO week.
+  - { name: librarian-report, color: "#7c3aed" }
 agents:
   fleet-steward:
     name: Fleet Steward
