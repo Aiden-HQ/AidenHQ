@@ -18,7 +18,6 @@ import type { Actor, GitHubAccess, Op } from "../../connections/github-mcp/src/c
 import { approvedAt, HOLD_LABEL, REVIEWS_FIELDS } from "./merge-gate.ts";
 import { approvals } from "./approvals.ts";
 import { contextRank } from "./aidenhq-sdk/checks.ts";
-import { ASYNC_POLLS, ASYNC_POLL_MS, asyncPath, readAsync, requestKey, requestStore } from "./async-merge.ts";
 import { createMerges } from "./merges.ts";
 import { commentsAsk, type CommentsAsk } from "./member-comments.ts";
 import type { ReviewGate } from "./review-gate.ts";
@@ -136,8 +135,8 @@ const slugOf = (repo: unknown) => {
 const QUEUE_READ = `query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { id state headRefOid baseRefName authorAssociation labels(first: 100) { nodes { name } } isInMergeQueue reviewDecision ${REVIEWS_FIELDS} } } }`;
 
 const IN_QUEUE = `query($id: ID!) { node(id: $id) { ... on PullRequest { isInMergeQueue } } }`;
-/** An accepted async merge request still being processed: nothing is wrong (ship asks again next round) and nothing is queued yet, so neither a hold nor done. */
-const PENDING = "ship-enqueue-pending:";
+/** The merge queue entry, bound to the head. GitHub refuses an App the async merge REST API for the queue ("Enqueuer is not authorized to merge"); this mutation accepts the same token. A stacked PR is answered with GitHub's own refusal (only the async REST API queues it), which a person acts on. */
+const ENQUEUE = `mutation($input: EnqueuePullRequestInput!) { enqueuePullRequest(input: $input) { mergeQueueEntry { id } } }`;
 
 export function createService(o: Options) {
   const log = o.log ?? (() => {});
@@ -1457,112 +1456,7 @@ export function createService(o: Options) {
     return { ok: true, text: `Approved ${url} at \`${String(a.head).slice(0, 12)}\` as ${login}.` };
   }
 
-  /** An adopted PR into its merge queue: GitHub's async merge REST API (`merge_action: merge_queue`, bound to the head; in a stack GitHub merges up to this PR). A 202 is an acceptance, not a merge: its request is read at its own GET until terminal; a 409 names the request already pending, which is read instead of making a second. Nothing reports a merge GitHub didn't report as `merged`. */
-  async function enqueueAsync(actor: Actor, s: ReturnType<typeof slugOf>, n: number, a: any, url: string,
-    settle: () => Promise<{ ok: boolean; text: string } | undefined>,
-    /** Read again right before the request goes out, empty only while the write still stands: the REST call binds the head alone, never the adoption, base or hold label. */
-    precheck: () => Promise<string>,
-  ): Promise<{ ok: boolean; text: string; ambiguous?: true }> {
-    const path = asyncPath(s.slug, n);
-    const head = `\`${String(a.head).slice(0, 12)}\``;
-    const said = (status: string, details: any): { ok: boolean; text: string } | undefined => {
-      if (status === "merged") return { ok: true, text: `${url} is merged at ${head}${details?.sha ? ` (merge commit \`${String(details.sha).slice(0, 12)}\`)` : ""}.` };
-      if (status === "enqueued") return { ok: true, text: `${url} is in the merge queue at ${head}.` };
-      if (status === "failed") return { ok: false, text: `GitHub refused to queue ${url}: ${String(details?.message ?? "the asynchronous merge failed").replace(/[\r\n]+/g, " ").slice(0, 300)}` };
-      return undefined;
-    };
-    const pending = (why: string) => ({ ok: false, text: `${PENDING} ${url}: ${why} not merged.` }) as { ok: boolean; text: string };
-    const store = requestStore(join(o.cacheDir, "async-requests.json"), log);
-    const key = requestKey(s.slug, n, String(a.head));
-    const keep = (uuid?: string) => store.set(key, uuid ? { uuid, actor: actor.key } : undefined);
-    const poll = async (uuid: string, by: Pick<Actor, "rest"> = actor): Promise<{ out?: { ok: boolean; text: string }; again?: true; gone?: true; transient?: string }> => {
-      const got = await readAsync(by.rest, s.slug, n, uuid);
-      // Its result is kept 24 hours: a request GitHub no longer holds is not a merge this record can claim.
-      if (got.got === 404) return { gone: true };
-      if (got.got >= 300 || !got.status) return { transient: `GitHub answered ${got.got} reading it: ${got.message.slice(0, 160)}` };
-      const out = said(got.status, got.details);
-      return out ? { out } : { again: true };
-    };
-    const until = o.asyncPolls ?? ASYNC_POLLS;
-    const wait = async (i: number) => { if (i) await new Promise((done) => setTimeout(done, o.asyncPollMs ?? ASYNC_POLL_MS)); };
-    const kept = store.get(key);
-    // Read back as the identity that made it (its own GET answers only to that identity).
-    const known = kept?.uuid;
-    // One that can't be used any more (the App removed) is dropped, loudly, and the PR read back, never asked as another identity; only a definite answer (app_refused) drops it, a transient failure keeps it for the next attempt.
-    const by = kept && kept.actor !== actor.key ? await access.actorByKey(kept.actor).catch((e: Error & { need?: { cause?: string } }) => {
-      if (e.need?.cause !== "app_refused") throw e;
-      log("kept async merge request dropped: its identity can't be used", { pr: url, actor: kept.actor, err: String(e.message).slice(0, 200) });
-      keep();
-      return undefined;
-    }) : actor;
-    if (known && !by) {
-      const back = await settle();
-      return back ?? pending(`the identity that made async merge request ${known} for ${head} can't be used any more, so it was dropped; the next round asks afresh:`);
-    }
-    if (known && by) {
-      const first = await poll(known, by);
-      if (first.out) { keep(); return first.out; }
-      if (first.gone) keep();
-      else if (first.again || first.transient) {
-        for (let i = 1; i < until; i++) {
-          await wait(i);
-          const next = await poll(known, by);
-          if (next.out) { keep(); return next.out; }
-          if (next.gone) { keep(); break; }
-        }
-        if (store.get(key)?.uuid === known) {
-          // The PR read back as merged or queued at this head settles it even while the request polls; the kept id is dropped with it so a later re-enqueue never reads this request's stale answer.
-          const back = await settle();
-          if (back) { keep(); return back; }
-          return pending(`GitHub is still processing async merge request ${known} for ${head}:`);
-        }
-      }
-    }
-    const refused = await precheck();
-    if (refused) return { ok: false, text: refused };
-    let r: { status: number; body: any } | undefined;
-    try { r = await actor.rest("PUT", path, { sha: a.head, merge_action: "merge_queue" }); } catch (e) {
-      // GitHub refused the App (a 403 the client throws typed): its refusal, said, never a request that may have gone through.
-      if ((e as { status?: number }).status === 403) return { ok: false, text: `GitHub refused to queue ${url}: ${String((e as Error).message).slice(0, 300)}` };
-      log("async merge request unanswered", { pr: url, err: String((e as Error).message).slice(0, 200) });
-    }
-    // No answer (a timeout, a 5xx): the request may have been made and GitHub names it on a repeat (409) while pending, so the caller reads the PR back and, unless queued, asks again next round: never a hold on an answer that never came.
-    if (!r || r.status >= 500) return { ok: false, ambiguous: true, text: `${PENDING} ${url}: GitHub didn't answer the async merge request for ${head}: not merged.` };
-    if (r.status >= 300 && r.status !== 409) return { ok: false, text: `GitHub refused to queue ${url}: ${String(r.body?.message ?? r.status).slice(0, 300)}` };
-    const details = r.body?.details ?? {};
-    if (r.status === 409) {
-      // A request for another action is another intent: it is not this enqueue's, and it is not retried behind its back.
-      if (details?.merge_action && details.merge_action !== "merge_queue")
-        return { ok: false, text: `GitHub already has a ${String(details.merge_action).replace(/_/g, " ")} request for ${url}, not a queue request: not reported as queued.` };
-      // A request for another head (a contributor pushed meanwhile) credits this head nothing but clears on its own: ask again next round. Attempts are bounded so a head that keeps meeting another's request is a visible wait, not an endless re-ask.
-      if (details?.expected_head_sha && details.expected_head_sha !== a.head) {
-        const why = `GitHub holds an async merge request for \`${String(details.expected_head_sha).slice(0, 12)}\`, not ${head}:`;
-        return Number(a.attempt) > 1 ? { ok: false, text: `${url}: ${why} not queued; the next round asks once that request clears.` } : { ok: false, ambiguous: true, text: `${PENDING} ${url}: ${why} not merged.` };
-      }
-    }
-    // A bare 200 names no head: proof only once the PR itself reads merged (or queued) at this one (GitHub answers it for a PR another writer queued at another head).
-    if (r.status === 200) {
-      const now = await settle();
-      if (now) return now;
-      return { ok: false, text: `${url}: GitHub answered the async merge request with \`${String(r.body?.status ?? "no status")}\`, and the PR doesn't read as queued or merged at ${head}: not queued.` };
-    }
-    const uuid = String(details?.uuid ?? "");
-    if (!uuid) return pending(`GitHub holds an async merge request for ${head} with no request id to read:`);
-    keep(uuid);
-    // Bounded, and a transient read inside the budget is retried, never turned into a failure: GitHub holds the request either way.
-    for (let i = 0; i < until; i++) {
-      await wait(i);
-      const got = await poll(uuid);
-      if (got.out) { keep(); return got.out; }
-      if (got.gone) { keep(); return pending(`GitHub no longer holds async merge request ${uuid} for ${head}:`); }
-    }
-    // Still pending at the end of the wait: if the PR reads merged or queued at this head the kept id goes with it (a re-enqueue after a removal makes its own request); otherwise the request stands and its id is kept so the next round reads it to its end.
-    const back = await settle();
-    if (back) { keep(); return back; }
-    return pending(`GitHub accepted the async merge request ${uuid} for ${head} and is still processing it:`);
-  }
-
-  /** An adopted PR into its branch's merge queue through the async merge API, bound to the head (enqueueAsync). A lost answer (timeout, 5xx) is reconciled by reading the PR's queue entry, never by asking again: queued (or merged) at this head is done; anything else fails and the next round files a new attempt after reading the PR. */
+  /** An adopted PR into its branch's merge queue through GraphQL `enqueuePullRequest`, bound to the head (`expectedHeadOid`). A lost answer (timeout, 5xx) or a refusal is reconciled by reading the PR's queue entry: queued (or merged) at this head is done; otherwise a lost answer is asked again next round (`ship-tier-pending`) and a refusal is GitHub's, in its words. */
   async function enqueue(a: any): Promise<{ ok: boolean; text: string; objects?: string[] }> {
     const s = slugOf(a.repo);
     const n = Number(a.number);
@@ -1610,29 +1504,36 @@ export function createService(o: Options) {
     // GitHub may still count an earlier commit's.
     const mine = appApprovals.of(s.slug, n);
     if ((pr.reviewDecision === "REVIEW_REQUIRED" || pr.reviewDecision === "APPROVED") && !approvedAt(pr, a.head, mine)) return { ok: false, text: `ship-tier-pending: ${url} has no approval on \`${String(a.head).slice(0, 12)}\` from someone who can push: not queued; queued again once it has one.` };
+    // Every authorizing gate is read again right before the request: the mutation binds the head alone, never the approval, code-review pass, base or hold.
     // ignore: a failed read reads as none
-    const out = await enqueueAsync(actor, s, n, a, url, async () => { const back = await read().catch(() => undefined); return back && settled(back); }, async () => {
-      // Every authorizing gate is read again right before the request (a kept request is read first, which takes minutes): the REST request binds the head alone, never the approval, code-review pass, base or hold.
-      // ignore: a failed read reads as none
-      const now = await read().catch(() => undefined);
-      // Can't read it, can't authorize it: the head is asked again next round, never held on a transient failure.
-      if (!now) return `ship-tier-pending: ${url} couldn't be read again before the enqueue: not queued.`;
-      if (now.state !== "OPEN") return `${url} is ${String(now.state).toLowerCase()}: not queued.`;
-      if (now.headRefOid !== a.head) return `ship-head-moved: ${url} is at \`${String(now.headRefOid).slice(0, 12)}\`, not \`${String(a.head).slice(0, 12)}\`: not queued.`;
-      if (now.baseRefName !== a.base) return `ship-scope: ${url}'s base changed: it now targets \`${now.baseRefName}\`, not \`${a.base}\`: not queued.`;
-      if ((now.labels?.nodes ?? []).some((l: { name?: string }) => l?.name === HOLD_LABEL)) return `${url} carries the \`${HOLD_LABEL}\` label: not queued; queued once it is removed.`;
-      if ((now.reviewDecision === "REVIEW_REQUIRED" || now.reviewDecision === "APPROVED") && !approvedAt(now, a.head, appApprovals.of(s.slug, n))) return `ship-tier-pending: ${url} has no approval on \`${String(a.head).slice(0, 12)}\` from someone who can push: not queued; queued again once it has one.`;
-      const gate = await o.reviewGate(s.slug, n, a.head, { base: String(now.baseRefName ?? ""), association: String(now.authorAssociation ?? "") });
-      // `ship-tier-pending`: a gate that closed or can't be reached is asked again next round. A plain "not queued" would hold the PR for good.
-      if (gate && "wait" in gate) return `ship-tier-pending: not queued: ${gate.wait}${gate.unblock ? ` (${gate.unblock})` : ""}`;
-      return (await adoptionEnded(s.slug, n, a.generation, String(a.head), { do: "merge", head: a.head, base: String(now.baseRefName ?? ""), association: String(now.authorAssociation ?? ""), labels: (now.labels?.nodes ?? []).map((l: { name?: string }) => String(l?.name)) })) ?? "";
-    });
-    if (!out.ambiguous) return out;
-    // No answer at all, or another head's request: read the PR back, and unless it is queued or merged at this head the next
-    // round reads it and asks again.
+    const now2 = await read().catch(() => undefined);
+    // Can't read it, can't authorize it: the head is asked again next round, never held on a transient failure.
+    if (!now2) return retry("GitHub couldn't read it again before the enqueue");
+    if (now2.state !== "OPEN") return { ok: false, text: `${url} is ${String(now2.state).toLowerCase()}: not queued.` };
+    if (now2.headRefOid !== a.head) return { ok: false, text: `ship-head-moved: ${url} is at \`${String(now2.headRefOid).slice(0, 12)}\`, not \`${String(a.head).slice(0, 12)}\`: not queued.` };
+    if (now2.baseRefName !== a.base) return { ok: false, text: `ship-scope: ${url}'s base changed: it now targets \`${now2.baseRefName}\`, not \`${a.base}\`: not queued.` };
+    if ((now2.labels?.nodes ?? []).some((l: { name?: string }) => l?.name === HOLD_LABEL)) return { ok: false, text: `${url} carries the \`${HOLD_LABEL}\` label: not queued; queued once it is removed.` };
+    if ((now2.reviewDecision === "REVIEW_REQUIRED" || now2.reviewDecision === "APPROVED") && !approvedAt(now2, a.head, appApprovals.of(s.slug, n))) return { ok: false, text: `ship-tier-pending: ${url} has no approval on \`${String(a.head).slice(0, 12)}\` from someone who can push: not queued; queued again once it has one.` };
+    const gate = await o.reviewGate(s.slug, n, a.head, { base: String(now2.baseRefName ?? ""), association: String(now2.authorAssociation ?? "") });
+    // `ship-tier-pending`: a gate that closed or can't be reached is asked again next round. A plain "not queued" would hold the PR for good.
+    if (gate && "wait" in gate) return { ok: false, text: `ship-tier-pending: not queued: ${gate.wait}${gate.unblock ? ` (${gate.unblock})` : ""}` };
+    const ended2 = await adoptionEnded(s.slug, n, a.generation, String(a.head), { do: "merge", head: a.head, base: String(now2.baseRefName ?? ""), association: String(now2.authorAssociation ?? ""), labels: (now2.labels?.nodes ?? []).map((l: { name?: string }) => String(l?.name)) });
+    if (ended2) return { ok: false, text: ended2 };
+    let r: { status: number; body: any } | undefined;
+    try { r = await actor.rest("POST", "/graphql", { query: ENQUEUE, variables: { input: { pullRequestId: pr.id, expectedHeadOid: a.head } } }); } catch (e) {
+      // GitHub refused the App (a 403 the client throws typed): its refusal, said, never a request that may have gone through.
+      if ((e as { status?: number }).status === 403) return { ok: false, text: `GitHub refused to queue ${url}: ${String((e as Error).message).replace(/[\r\n]+/g, " ").slice(0, 300)}` };
+      log("enqueue request unanswered", { pr: url, err: String((e as Error).message).slice(0, 200) });
+    }
+    if (r && r.status < 300 && r.body?.data?.enqueuePullRequest?.mergeQueueEntry) return { ok: true, text: `${url} is in the merge queue at \`${String(a.head).slice(0, 12)}\`.` };
+    // No entry back (a lost answer, or a refusal that may follow an earlier attempt that landed): the PR itself is the proof. Queued or merged at this head is done; never a second request.
     // ignore: a failed read reads as none
     const back = await read().catch(() => undefined);
-    return (back && settled(back)) ?? { ok: false, text: out.text };
+    const landed = back && settled(back);
+    if (landed) return landed;
+    if (!r || r.status >= 500) return { ok: false, text: `ship-tier-pending: ${url}: GitHub didn't answer the enqueue request for \`${String(a.head).slice(0, 12)}\`: not queued.` };
+    const why = r.body?.errors?.[0]?.message ?? r.body?.message ?? (r.status >= 300 ? `HTTP ${r.status}` : "no queue entry returned");
+    return { ok: false, text: `GitHub refused to queue ${url}: ${String(why).replace(/[\r\n]+/g, " ").slice(0, 300)}` };
   }
 
   /** Creates org/name, private, with a README: only for an approved create_repo; naming, adding or detecting a repo never creates one. "exists" when GitHub says the name is taken. A repo created here is the fleet's: it opts in to "Automatically delete head branches", which is also Ship's branch sweep's opt-in (branch-sweep.ts). */
