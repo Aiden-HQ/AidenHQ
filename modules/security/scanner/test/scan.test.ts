@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseFeed } from "../src/zerowire.js";
+import { grypeScan } from "../src/grype.js";
 import { DDL, parseTargets, readSbomBatch, scanPass, type Batch } from "../src/scan.js";
 import { runSecurityPass } from "../src/pass.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
@@ -613,6 +614,86 @@ it("src_security: a shared image key whose second SBOM failed keeps the target u
   expect(failure).toBeInstanceOf(Error);
   expect(runs.filter((x) => x.scope === target)).toHaveLength(1);
   expect(runs.find((x) => x.scope === target)?.error).toMatch(/no room/);
+});
+
+// Node's execFile rejection: the message names the argv, and stderr, code and signal sit beside it.
+const execFailure = (stderr: string, extra: { code?: number | null; signal?: string | null } = {}) =>
+  Object.assign(new Error("Command failed: grype sbom:/sbom/current/host.json -o json -q"), { stderr, code: 1, signal: null, ...extra });
+
+it("src_security: a grype non-zero exit records the stderr tail, exit code and SBOM size on the target", async () => {
+  const { store, runs } = fakeStore();
+  const root = mkdtempSync(join(tmpdir(), "scanner-grype-"));
+  const sbom = join(root, "host.json");
+  writeFileSync(sbom, "x".repeat(2 * 1024 * 1024));
+  const now = Date.parse("2026-12-07T10:37:00Z");
+  let calls = 0;
+  // A long stderr: only its tail fits beside the facts, and the tail is what names the cause.
+  const noise = `STDERR HEAD ${"noise ".repeat(200)}`;
+  const exec = async () => {
+    calls++;
+    throw execFailure(`${noise}failed to load vulnerability db: the database is corrupt\nsee grype's log for the full trace`);
+  };
+  const deps = {
+    dbUpdate: async () => undefined,
+    readBatch: async (): Promise<Batch> => ({ finishedAt: new Date(now - 3_600_000), targets: parseTargets("host\thost.json\t\t", root), imagesComplete: true }),
+    grype: (f: string, timeoutMs?: number) => grypeScan(f, timeoutMs ?? 45 * 60_000, exec),
+    now: () => now,
+  };
+
+  // Every target failed, so the pass itself is a total failure; the target's own row still carries the detail.
+  await scanPass(store, deps).catch(() => undefined);
+  // The second failure is the one recorded, and it says so.
+  expect(calls).toBe(2);
+  const error = runs.find((r) => r.scope === "host")!.error!;
+  expect(error).toMatch(/^grype on host: attempt 2\/2 · exit code 1 · SBOM 2\.0 MB · stderr: .*see grype's log for the full trace$/);
+  expect(error).not.toContain("STDERR HEAD");
+  expect(error).not.toMatch(/the command failed/);
+  expect(error.length).toBeLessThanOrEqual(300 + "grype on host: ".length);
+  rmSync(root, { recursive: true, force: true });
+});
+
+it("src_security: a grype failure with no stderr still names its exit status, never \"the command failed\"", async () => {
+  const { store, runs } = fakeStore();
+  const root = mkdtempSync(join(tmpdir(), "scanner-grype-"));
+  writeFileSync(join(root, "host.json"), "x");
+  const now = Date.parse("2026-12-07T10:37:00Z");
+  const deps = {
+    dbUpdate: async () => undefined,
+    readBatch: async (): Promise<Batch> => ({ finishedAt: new Date(now - 3_600_000), targets: parseTargets("host\thost.json\t\t", root), imagesComplete: true }),
+    grype: (f: string, timeoutMs?: number) => grypeScan(f, timeoutMs ?? 45 * 60_000, async () => { throw execFailure("", { code: 137 }); }),
+    now: () => now,
+  };
+
+  await scanPass(store, deps).catch(() => undefined);
+  const error = runs.find((r) => r.scope === "host")!.error!;
+  expect(error).toMatch(/attempt 2\/2 · exit code 137 · SBOM 1 B/);
+  expect(error).not.toMatch(/the command failed/);
+  // A kill (the OOM case) has no exit code: the signal is what is recorded.
+  const killed = await grypeScan(join(root, "host.json"), 60_000, async () => { throw execFailure("", { code: null, signal: "SIGKILL" }); }).catch((err: Error) => err.message);
+  expect(killed).toMatch(/signal SIGKILL/);
+  rmSync(root, { recursive: true, force: true });
+});
+
+it("src_security: grype is retried once only while the call budget can fit it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "scanner-grype-"));
+  const sbom = join(root, "host.json");
+  writeFileSync(sbom, "x");
+  let calls = 0;
+  const exec = async () => { calls++; throw execFailure("boom"); };
+  // The first attempt used the whole budget: the retry is skipped and said so.
+  let clock = 0;
+  const slow = async () => { calls++; clock += 30_000; throw execFailure("boom"); };
+  const skipped = await grypeScan(sbom, 30_000, slow, () => clock).catch((err: Error) => err.message);
+  expect(calls).toBe(1);
+  expect(skipped).toMatch(/attempt 1\/2 .*retry skipped: 0 ms/);
+  // A retry that fits runs once more, and its own failure is the one recorded.
+  calls = 0;
+  clock = 0;
+  const quick = async () => { calls++; clock += 5_000; throw execFailure("boom"); };
+  const retried = await grypeScan(sbom, 30_000, quick, () => clock).catch((err: Error) => err.message);
+  expect(calls).toBe(2);
+  expect(retried).toMatch(/attempt 2\/2/);
+  rmSync(root, { recursive: true, force: true });
 });
 
 it("src_security: a pass that scanned no target records the failure on its own pass row", async () => {
