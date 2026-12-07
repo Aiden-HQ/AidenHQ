@@ -6,9 +6,11 @@ import { scopeOf, TASK_USD } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
 import type { ToolResult } from "../writes/index.ts";
+import { startOfDay } from "../notify/index.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE } from "./chat.ts";
 import { contextStep, readContext, type ContextDeps } from "./context.ts";
 import { MAX_MODEL_CALLS, next, type LoopState } from "./decide.ts";
+import { createProgress } from "./progress.ts";
 import { cap, fence } from "./fence.ts";
 import { parse, type ParseTurn } from "./parse.ts";
 import type { Item, ToolView } from "./render.ts";
@@ -23,6 +25,9 @@ import { billingPorts, isLocalCore, refOf, runCore, sideCall, type BilledCall, t
 export { TOOL_RESULT_MAX } from "../kinds/index.ts";
 import { TOOL_RESULT_MAX } from "../kinds/index.ts";
 export const PAUSE_MS = 5 * 60_000;
+// The coding tool is granted as a read but its run edits, commits and tests in the box: for the watchdog it is a write.
+const isCodeSession = (t: Pick<ToolView, "connection" | "tool">) => t.connection === "code" && t.tool === "code_session";
+export { startOfDay };
 
 type BodyDeps = ContextDeps & {
   store: Store;
@@ -41,25 +46,6 @@ const AgentRow = z.object({ chat_task: z.string().nullable(), models: z.unknown(
 const Called = z.union([z.object({ turn: Turn }), z.object({ paused: z.enum(["quota", "auth"]), message: z.string() })]);
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
 const user = (content: string): Item => ({ role: "user", content });
-
-// The wall clock in `timeZone` at instant `t`, as if it were UTC.
-function wall(t: number, timeZone: string): { at: number; midnight: number } {
-  const p = Object.fromEntries(
-    new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })
-      .formatToParts(new Date(t))
-      .map((x) => [x.type, Number(x.value)]),
-  );
-  const [y, m, d] = [p["year"] ?? 1970, (p["month"] ?? 1) - 1, p["day"] ?? 1];
-  return { at: Date.UTC(y, m, d, p["hour"] ?? 0, p["minute"] ?? 0, p["second"] ?? 0), midnight: Date.UTC(y, m, d) };
-}
-
-/** The UTC instant the owner's day began, at the zone's offset at that midnight (DST changes included). */
-export function startOfDay(now: Date, timeZone: string): Date {
-  const t = Math.floor(now.getTime() / 1000) * 1000;
-  const { at, midnight } = wall(t, timeZone);
-  const guess = midnight - (at - t);
-  return new Date(midnight - (wall(guess, timeZone).at - guess));
-}
 
 /** A tool's result as the model reads it: capped, fenced when the tool's output is untrusted, errors typed. */
 export function resultText(r: ToolResult, tool: Pick<ToolView, "connection" | "tool" | "fenced">): string {
@@ -156,6 +142,9 @@ export function createBody(d: BodyDeps): AttemptBody {
         counters: { created: 0 },
       };
 
+      // A run that makes no progress is stopped (progress.ts).
+      const progress = createProgress({ now: d.now });
+
       // One model call: a step around policy's paid call. A plan or key limit is journaled as the step's answer, so a
       // timer wake replays the pauses already taken and calls the provider once.
       const call = async (label: string): Promise<ParseTurn> => {
@@ -195,7 +184,7 @@ export function createBody(d: BodyDeps): AttemptBody {
               notice: { kind: "alert", text: `Model calls are paused (${out.message}). Runs pick up again by themselves every 5 minutes.` },
             }),
           );
-          await a.sleepUntil(`pause:${label}:${n}`, new Date(d.now().getTime() + (d.pauseMs ?? PAUSE_MS)));
+          await progress.waiting(() => a.sleepUntil(`pause:${label}:${n}`, new Date(d.now().getTime() + (d.pauseMs ?? PAUSE_MS))));
         }
       };
 
@@ -207,6 +196,8 @@ export function createBody(d: BodyDeps): AttemptBody {
       let judged = 0;
       let label = `m${++m}`;
       for (;;) {
+        const stalled = progress.check();
+        if (stalled) throw new Error(stalled);
         const turn = await call(label);
         state.modelCalls++;
         const action = next(state, parse(turn, offered));
@@ -217,6 +208,12 @@ export function createBody(d: BodyDeps): AttemptBody {
             for (const [j, c] of action.calls.entries()) {
               const name = `t${label.replace(/^m/, "")}.${j}`;
               let output: string;
+              // Between calls too: a write later in the batch cannot erase a limit already reached.
+              const stalled = progress.check();
+              if (stalled) throw new Error(stalled);
+              if (c.kind === "run" && c.tool.access === "read" && !isCodeSession(c.tool)) progress.read(`${c.tool.connection}.${c.tool.tool}`, c.args);
+              // A write moves the run only when it was accepted: a refused or failed one is no progress.
+              let moved = false;
               if (c.kind === "reject") output = `error: ${c.why}: ${c.detail}`;
               else if (c.tool.connection === "core" && isLocalCore(c.tool.tool)) {
                 const r = await beating(a, d.heartbeatMs, d.log, () => runCore(env, name, c.tool.tool, c.args));
@@ -224,18 +221,24 @@ export function createBody(d: BodyDeps): AttemptBody {
                   close = r.close;
                   closeNote = r.note;
                 }
+                moved = !r.error;
                 output = c.tool.fenced && !r.error ? fence(cap(r.text, TOOL_RESULT_MAX), `core.${c.tool.tool}`) : r.text;
-              } else if (c.tool.connection === "code" && c.tool.tool === "code_session" && d.code) {
+              } else if (isCodeSession(c.tool) && d.code) {
                 const code = d.code;
                 // A session waits up to hours on its box; the chat never waits [R:core.no-chat-suspension].
                 const r = chat
                   ? { kind: "refused" as const, code: "not_in_chat", why: "a coding session runs on a task: file one (task_create) and run code_session there" }
-                  : await beating(a, d.heartbeatMs, d.log, () => code.run(a, name, c.args));
+                  : await progress.waiting(() => beating(a, d.heartbeatMs, d.log, () => code.run(a, name, c.args)));
+                moved = !("kind" in r);
                 output = resultText("kind" in r ? r : { kind: "ok", result: r }, c.tool);
               } else {
-                const r = await beating(a, d.heartbeatMs, d.log, () => a.tool(name, { connection: c.tool.connection, tool: c.tool.tool, args: c.args, ...(chat ? { detachDelivery: true } : {}) }));
+                const use = () => beating(a, d.heartbeatMs, d.log, () => a.tool(name, { connection: c.tool.connection, tool: c.tool.tool, args: c.args, ...(chat ? { detachDelivery: true } : {}) }));
+                // A write may wait on the owner's decision or its delivery; that wait is not idle time.
+                const r = await (c.tool.access === "read" ? use() : progress.waiting(use));
+                moved = r.kind === "ok" || r.kind === "unknown";
                 output = resultText(r, c.tool);
               }
+              if (moved && c.kind === "run" && (c.tool.access !== "read" || isCodeSession(c.tool))) progress.wrote(`${c.tool.connection}.${c.tool.tool}`);
               input.push({ type: "function_call_output", call_id: c.id, output });
             }
             label = `m${++m}`;

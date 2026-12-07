@@ -2,6 +2,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { read as readEvents, recordNotice, type OwnerNotice } from "../events/index.ts";
+import { notifyBrake } from "../notify/index.ts";
 import type { AttemptRef, Authority, Refusal, WorkspaceId } from "../kinds/index.ts";
 import { authorize, authorizeAgent, holds, type LimitsOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
@@ -482,12 +483,16 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     }
     // Recorded only while the attempt still holds its task, under the module's key on that task, so a retry records
     // nothing new; the notice intake delivers it from the log.
-    const recorded = await store.tx(async (tx) =>
-      (await holds(tx, ref))
-        ? recordNotice(tx, ref.ws, { source: n.module, key: `notice:${ref.task}:${n.key}`, actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, task: ref.task, notice: n.notice })
-        : undefined,
-    );
+    // The per-task brake on an agent's notices applies here as it does to the agent's own `notify` tool.
+    const recorded = await store.tx(async (tx) => {
+      if (!(await holds(tx, ref))) return undefined;
+      const limit = await notifyBrake(tx, ref.ws, { agent: ref.agent, task: ref.task, kind: n.notice.kind, now: (o.now ?? (() => new Date()))(), timezone: o.timezone ?? "UTC", key: { source: n.module, id: `notice:${ref.task}:${n.key}` } });
+      if (limit) return { limit };
+      await recordNotice(tx, ref.ws, { source: n.module, key: `notice:${ref.task}:${n.key}`, actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, task: ref.task, notice: n.notice });
+      return {};
+    });
     if (recorded === undefined) throw new HostRefused("this attempt no longer holds its task");
+    if (recorded.limit) throw new HostRefused(recorded.limit);
   };
 
   const net = o.net ?? netPolicy();

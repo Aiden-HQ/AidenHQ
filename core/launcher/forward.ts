@@ -72,8 +72,10 @@ export function boxServer({ kernelUrl, key, waitMs = WAIT_MS, retryMs = 1000, he
         );
         up.on("error", (e: NodeJS.ErrnoException) => {
           if (hungUp) return;
-          // Nothing reached the kernel on a refused connection, so resending is safe.
-          if (e.code === "ECONNREFUSED" && Date.now() < giveUpAt) return void setTimeout(send, retryMs);
+          // Nothing reached the kernel on a refused connection, so resending is safe; a read (GET) cut before its answer
+          // began (the kernel died mid-request) is resent too, since reading twice changes nothing.
+          const again = e.code === "ECONNREFUSED" || (req.method === "GET" && !res.headersSent && (e.code === "ECONNRESET" || e.code === "EPIPE"));
+          if (again && Date.now() < giveUpAt) return void setTimeout(send, retryMs);
           fail(res, 502, "kernel_unreachable", `the kernel is unreachable (${e.message})`);
         });
         up.end(body);
