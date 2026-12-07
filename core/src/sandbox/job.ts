@@ -1,0 +1,47 @@
+import { randomBytes } from "node:crypto";
+import { JobResult, type JobSpec } from "../../launcher/protocol.ts";
+import type { LauncherClient } from "./client.ts";
+
+// One-shot jobs on the launcher (its `job` kind): started, waited on and purged in one call, with no row of their own. A
+// caller that dies mid-run leaves the container to the launcher's sweep.
+
+export type JobRun = Omit<JobSpec, "kind"> & { resultMax: number };
+/** `output`: the file the job wrote, or null when it wrote none (or one larger than `resultMax`). */
+export type JobOutcome = { exitCode: number | null; timedOut: boolean; output: string | null; log: string };
+export type JobPort = { run(job: JobRun): Promise<JobOutcome> };
+
+const POLL_MS = 500;
+// Past the job's own limit: the launcher's sweep kills it within this, and the answer is read after.
+const SLACK_MS = 20_000;
+
+export function launcherJobs(launcher: LauncherClient, o: { pollMs?: number } = {}): JobPort {
+  const poll = o.pollMs ?? POLL_MS;
+  return {
+    async run({ resultMax, ...spec }) {
+      const id = `job-${randomBytes(8).toString("hex")}`;
+      const deadline = Date.now() + spec.timeoutMs + SLACK_MS;
+      try {
+        // Busy is the launcher staging or pulling for now: asked again until the job's own time is up.
+        for (;;) {
+          const r = await launcher.put(id, { gen: 1, spec: { kind: "job", ...spec } });
+          if ("refused" in r) throw new Error(`the launcher refused the job: ${r.refused}`);
+          if (!("busy" in r)) break;
+          if (Date.now() > deadline) throw new Error("the launcher stayed busy: try again in a minute");
+          await Bun.sleep(poll);
+        }
+        for (;;) {
+          const r = await launcher.result(id);
+          const done = JobResult.safeParse(r?.result);
+          if (done.success) {
+            const file = await launcher.file(id, "result.json", resultMax);
+            return { ...done.data, output: file ? new TextDecoder().decode(file) : null };
+          }
+          if (Date.now() > deadline) throw new Error(`the job didn't finish within ${Math.round(spec.timeoutMs / 1000)} s`);
+          await Bun.sleep(poll);
+        }
+      } finally {
+        await launcher.stop(id, 1, "purge").catch((e: unknown) => console.error(`jobs: removing ${id} failed (the launcher's sweep removes it)`, e));
+      }
+    },
+  };
+}

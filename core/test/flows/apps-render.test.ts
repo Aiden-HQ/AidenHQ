@@ -1,0 +1,206 @@
+import { afterEach, expect, test } from "bun:test";
+import { createPrivateKey, createPublicKey, verify } from "node:crypto";
+import { cpSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
+import type { AppImages } from "../../src/runtime/index.ts";
+import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
+import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
+
+// Phase 3b Task 9, the page tools: app_view, web_view and app_check through the real apps-platform module and the
+// kernel's `apps.render`, on a fake launcher (its `job` kind recorded, its answers scripted). The kernel picks the network
+// and the identity; the identity never comes back; a private address never reaches the launcher.
+
+const MODULES = join(import.meta.dir, "../../modules");
+const RUN = join(fixtures, "apps-run");
+const RENDER = join(fixtures, "apps-render");
+const IMAGE = "example.test/computer@sha256:" + "c".repeat(64);
+const ADDRESS = "10.232.0.2:8080";
+
+function fakePort(): AppPort {
+  const now = new Map<string, AppStatus>();
+  return {
+    async start(name, gen, spec) {
+      const s: AppStatus = { gen, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: `10.232.0.2:${spec.port}`, startedAt: new Date().toISOString() };
+      now.set(name, s);
+      return s;
+    },
+    async stop() {},
+    async status(name) {
+      return now.get(name) ?? null;
+    },
+    async logs() {
+      return "";
+    },
+  };
+}
+
+// The launcher's job kind: each run recorded; `answer` writes the job's result file from what the run was given.
+function fakeJobs() {
+  const runs: JobRun[] = [];
+  let answer: (job: JobRun, input: Record<string, unknown>) => unknown = () => ({ status: 200, url: "http://x/", title: "T", timed_out: false, snapshot: "- heading \"T\"", truncated: false });
+  const jobs: JobPort = {
+    async run(job): Promise<JobOutcome> {
+      runs.push(job);
+      const out = answer(job, JSON.parse(job.input));
+      return { exitCode: 0, timedOut: false, output: out === undefined ? null : JSON.stringify(out), log: "" };
+    },
+  };
+  return { jobs, runs, answer: (f: typeof answer) => (answer = f) };
+}
+
+const dns: Record<string, string[]> = { "example.com": ["93.184.215.14"], "v6.example": ["2606:4700::1111"], "rebind.example": ["93.184.215.14", "192.168.20.5"], kernel: ["172.18.0.4"] };
+
+let h: HostWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+}, 30_000);
+
+async function world(o: { image?: boolean } = {}) {
+  const official = mkdtempSync(join(tmpdir(), "ahq-apps-render-"));
+  cpSync(join(RUN, "official"), official, { recursive: true });
+  cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
+  const fake = fakeJobs();
+  const images: AppImages = { image: async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }) };
+  const w = await hostWorld({
+    livenessMs: 5_000,
+    dirs: { official, local: join(RENDER, "local") },
+    apps: { port: fakePort(), images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, ...(o.image === false ? {} : { renderImage: IMAGE }), lookup: async (host) => (dns[host] ?? []).map((address) => ({ address })) },
+  });
+  const refused = [...w.host.registry.refused.entries()];
+  if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
+  const deployed = await w.core.writes.moduleWrite(w.ws, { module: "apps-platform", agent: "app-maintainer", authority: "external", key: "deploy-site", connection: "apps", tool: "app_deploy", args: { name: "site" } });
+  if (deployed.kind !== "ok") throw new Error(`deploy: ${JSON.stringify(deployed)}`);
+  const read = (tool: string, args: Record<string, unknown>, agent = "scout") => w.host.readAs({ module: "viewer", agent }, { connection: "apps", tool, args }, "external");
+  const ok = async (tool: string, args: Record<string, unknown>, agent = "scout") => {
+    const r = await read(tool, args, agent);
+    if (r.kind !== "ok") throw new Error(`${tool}: ${JSON.stringify(r)}`);
+    return r.result;
+  };
+  return { ...w, fake, read, ok };
+}
+
+const claims = (token: string) => JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString());
+
+test("app_view renders the app on its own network as a read-only member, and the identity never comes back", async () => {
+  const w = await world();
+  h = w;
+  let token = "";
+  w.fake.answer((_job, input) => {
+    token = String((input.headers as Record<string, string>)["x-aidenhq-identity"]);
+    // A page that echoes what it was sent: the token in its address, title, snapshot and an error-ish field.
+    return { status: 200, url: `${input.url}?k=${token}`, title: `hello ${token}`, timed_out: false, snapshot: `- text "${token}"`, truncated: false, png: "iVBORw0KGgo=" };
+  });
+  const r = await w.ok("app_view", { name: "site", path: "/board?tab=q1", screenshot: true });
+  const [run] = w.fake.runs;
+  if (!run) throw new Error("nothing rendered");
+  expect(run).toMatchObject({ image: IMAGE, network: { app: "site" }, command: ["node", "-e", expect.stringContaining("Fetch.failRequest")] });
+  const input = JSON.parse(run.input);
+  expect(input).toMatchObject({ url: `http://${ADDRESS}/board?tab=q1`, origin: `http://${ADDRESS}`, width: 1280, screenshot: true });
+  // A five-minute member token for this app and this agent, that may only read, signed with the apps platform's key.
+  expect(claims(token)).toMatchObject({ iss: "aidenhq-apps", aud: "site", sub: "agent:scout", kind: "agent", role: "member", methods: ["GET", "HEAD"] });
+  const c = claims(token);
+  expect(c.exp - c.iat).toBe(300);
+  const [head = "", body = "", sig = ""] = token.split(".");
+  const key = createPublicKey(createPrivateKey(w.vault.vault.get("identity/apps.pem") ?? ""));
+  expect(verify(null, Buffer.from(`${head}.${body}`), key, Buffer.from(sig, "base64url"))).toBe(true);
+  expect(JSON.stringify(r)).not.toContain(token);
+  expect(r).toMatchObject({ app: "site", status: 200, title: "hello ***", untrusted_page_snapshot: '- text "***"', screenshot_png_base64: "iVBORw0KGgo=" });
+}, 60_000);
+
+test("a page's answer is capped, and a bad path, width or stopped renderer is refused before any render", async () => {
+  const w = await world();
+  h = w;
+  w.fake.answer(() => ({ status: 200, url: "http://x/", title: "t".repeat(5000), timed_out: false, snapshot: "s".repeat(50_000), truncated: false, png: "A".repeat(800 * 1024) }));
+  const r = await w.ok("app_view", { name: "site" });
+  expect(r).toMatchObject({ truncated: true, screenshot_left_out: expect.any(String) });
+  const o = r as { untrusted_page_snapshot: string; title: string };
+  expect(o.untrusted_page_snapshot).toHaveLength(20_000);
+  expect(o.title).toHaveLength(300);
+  expect(JSON.stringify(r)).not.toContain("screenshot_png_base64");
+  const before = w.fake.runs.length;
+  for (const path of ["/a/../admin", "//evil.example/", "http://evil/", "/a#x", "/%2e%2e/x", "a"]) expect(await w.read("app_view", { name: "site", path }), path).toMatchObject({ kind: "failed" });
+  expect(await w.read("app_view", { name: "site", width: 100 })).toMatchObject({ kind: "failed" });
+  expect(await w.read("app_view", { name: "nope" })).toMatchObject({ kind: "failed" });
+  expect(w.fake.runs).toHaveLength(before);
+}, 60_000);
+
+test("an agent not granted the page tools is refused, and the canary says what it waits on", async () => {
+  const w = await world();
+  h = w;
+  for (const tool of ["app_view", "web_view", "app_check"]) expect(await w.read(tool, { name: "site", url: "https://example.com/" }, "site-bot"), tool).toMatchObject({ kind: "refused" });
+  expect(w.fake.runs).toHaveLength(0);
+  expect(await w.ok("app_page_canary", { app: "site", text: "hi" })).toMatchObject({ ok: false, error: expect.stringContaining("not available in this release yet") });
+}, 60_000);
+
+test("web_view renders a public page on the boxes network with no identity; a private address never reaches the launcher", async () => {
+  const w = await world();
+  h = w;
+  await w.ok("web_view", { url: "https://example.com/a?b=1" });
+  await w.ok("web_view", { url: "http://v6.example/", screenshot: true });
+  expect(w.fake.runs.map((r) => r.network)).toEqual(["boxes", "boxes"]);
+  const input = JSON.parse(w.fake.runs[0]?.input ?? "{}");
+  expect(input).toEqual({ width: 1280, screenshot: false, url: "https://example.com/a?b=1", origin: "https://example.com" });
+  for (const url of ["http://127.0.0.1/", "http://10.231.10.1:8200/", "http://172.20.0.2:8080/", "https://192.168.20.5:8443/", "http://100.100.1.2/", "http://169.254.169.254/latest/meta-data", "http://[::1]/", "http://[fd00::1]/", "http://[::ffff:127.0.0.1]/", "http://0.0.0.0/", "http://2130706433/", "http://rebind.example/", "http://kernel:3000/", "http://nowhere.example/", "http://[2001:db8::1]/", "http://[64:ff9b::808:808]/"])
+    expect(await w.read("web_view", { url }), url).toMatchObject({ kind: "failed", error: expect.stringMatching(/not a public address|doesn't resolve/) });
+  for (const url of ["file:///etc/passwd", "ftp://example.com/", "javascript:alert(1)", "https://user:pw@example.com/", "not a url", `https://example.com/${"a".repeat(2000)}`])
+    expect(await w.read("web_view", { url }), url).toMatchObject({ kind: "failed", error: expect.stringMatching(/http|too long/) });
+  expect(w.fake.runs).toHaveLength(2);
+}, 60_000);
+
+test("without the computer image no page renders, and the answer says why", async () => {
+  const w = await world({ image: false });
+  h = w;
+  expect(await w.read("web_view", { url: "https://example.com/" })).toMatchObject({ kind: "failed", error: expect.stringContaining("no computer image") });
+}, 60_000);
+
+test("app_check passes an app that refuses a forged or missing identity, and fails one that serves without it", async () => {
+  const w = await world();
+  h = w;
+  // The app's door refuses every probe; its front page loads with a console error; its health reports two checks.
+  w.fake.answer((_job, input) => ({
+    probes: (input.probes as unknown[]).map(() => ({ status: 401 })),
+    quality: JSON.stringify([{ name: "eta_sourced", ok: false, count: 3, sample: "row 7" }, { name: "fresh", ok: true }]),
+    pages: [{ path: "/", status: 200, contentType: "text/html", console: ["boom <script>"], png: "iVBORw0KGgo=" }],
+  }));
+  const good = await w.ok("app_check", { name: "site" });
+  const run = w.fake.runs[0];
+  expect(run?.network).toEqual({ app: "site" });
+  const input = JSON.parse(run?.input ?? "{}");
+  expect(input.probes).toEqual([
+    { method: "GET", path: "/", forged: true },
+    { method: "GET", path: "/", forged: false },
+    { method: "GET", path: "/api/agent", forged: true },
+    { method: "GET", path: "/api/agent", forged: false },
+    { method: "HEAD", path: "/health", forged: true },
+    { method: "HEAD", path: "/health", forged: false },
+  ]);
+  expect(input).toMatchObject({ app: "site", health_path: "/health", pages: [{ path: "/" }] });
+  expect(good).toMatchObject({
+    app: "site",
+    ok: true,
+    summary: expect.stringContaining("1 warning"),
+    quality: { state: "ok", checks: [{ name: "eta_sourced", ok: false, count: 3, sample: "row 7" }, { name: "fresh", ok: true, count: null, sample: null }] },
+    screenshot_png_base64: "iVBORw0KGgo=",
+  });
+  expect((good as { checks: { probe: string; ok: boolean }[] }).checks.map((c) => [c.probe, c.ok])).toEqual([["health", true], ["identity", true], ["render", true]]);
+  // A page text sample is sanitized data.
+  expect(JSON.stringify(good)).toContain('"untrusted_page_text":"boom script"');
+
+  // The forged token is served: the app answers without the platform's sign-in.
+  w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map((_p, i) => ({ status: i === 0 ? 200 : 401 })), quality: null, pages: [{ path: "/", status: 502 }] }));
+  const bad = await w.ok("app_check", { name: "site" });
+  expect(bad).toMatchObject({ ok: false, summary: expect.stringContaining("answers without the platform's sign-in"), quality: { state: "none" } });
+  expect((bad as { checks: { probe: string; ok: boolean; findings: { verdict?: string }[] }[] }).checks.find((c) => c.probe === "identity")?.findings[0]?.verdict).toBe("open");
+  expect((bad as { checks: { probe: string; ok: boolean }[] }).checks.find((c) => c.probe === "render")?.ok).toBe(false);
+
+  // Checks that couldn't be read are unknown, never "the app has none".
+  w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, quality_error: "the health path answered 500", pages: [{ path: "/", status: 200 }] }));
+  expect(await w.ok("app_check", { name: "site" })).toMatchObject({ quality: { state: "unknown", why: "the health path answered 500" } });
+
+  // A probe that never answered proves nothing: unconfirmed, and hard.
+  w.fake.answer(() => undefined);
+  expect(await w.ok("app_check", { name: "site" })).toMatchObject({ ok: false, quality: { state: "unknown" } });
+}, 60_000);

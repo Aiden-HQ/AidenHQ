@@ -33,7 +33,7 @@ export { retireApps, type AppImages } from "./apps.ts";
 export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
 export type { AppTransport } from "./apps-data.ts";
 // The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
-export { launcherApps } from "../sandbox/index.ts";
+export { launcherApps, launcherClient, launcherJobs } from "../sandbox/index.ts";
 export { workerSourceCalls } from "./sources.ts";
 export { moduleFacts } from "./codehost.ts";
 
@@ -95,7 +95,7 @@ type CoreDeps = {
   // runs on its worker. Absent both, no source runs.
   // The apps platform's deploy port (the launcher's `app` kind), its image builder and the app-facing caller address;
   // absent, the `apps.*` host functions are not registered and no app runs.
-  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "transport">;
+  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "transport" | "jobs" | "renderImage" | "lookup">;
   sources?: {
     ws: WorkspaceId;
     loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: { react?: string | undefined } }[];
