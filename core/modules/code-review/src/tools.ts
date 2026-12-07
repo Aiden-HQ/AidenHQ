@@ -7,6 +7,7 @@ import { answer, dismiss, FINDING_ID, SLUG } from "./findings.ts";
 import { verdict } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
 import { announce, headOf } from "./status.ts";
+import { reclassify } from "./subscriber.ts";
 import { factsFor, failRun, recordReview, runHead, settlePost } from "./state.ts";
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -35,7 +36,11 @@ export async function gate(input: unknown, ctx: HostApi) {
   if (!/^[0-9a-f]{7,64}$/.test(head)) throw new Error("give the head's sha");
   const cfg = await config(ctx);
   const entry: Entry | undefined = cfg.repos.find((r) => r.repo === at.repo);
-  return ctx.db.tx(async (tx) => verdict(await factsFor(tx, entry, at, head, cfg.errors)));
+  return ctx.db.tx(async (tx) => {
+    // A read that fails (an agent's call whose grant can't reach the PR's files) leaves the stale tier: the verdict waits on it.
+    if (entry) await reclassify(ctx, tx, entry, at, head).catch(() => undefined);
+    return verdict(await factsFor(tx, entry, at, head, cfg.errors));
+  });
 }
 
 export const codeReviewConfig = async (_a: unknown, ctx: HostApi) => {

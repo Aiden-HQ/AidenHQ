@@ -23,13 +23,13 @@ const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.positio
 type Pr = { repo: string; number: number; head: string; base_ref: string; draft: boolean; fork: boolean; author: string; association: string; own: boolean; open: boolean; merged: boolean };
 // The GitHub source's event as it is logged: the repo is the event's `resource`, the login its `author`, and the PR's own facts are in
 // `data`; `author_kind` is owner (an owner, member or collaborator), agent (a PR our agents wrote) or outside. A PR is open for every
-// kind but `closed`.
+// kind but `closed`. `agent` rests on a footer anyone can paste, so a fork carrying it is still its outside author's.
 function prOf(body: unknown, kind: string): Pr | undefined {
   const d = isMap(body) && isMap(body.data) ? body.data : undefined;
   const repo = isMap(body) ? text(body.resource).toLowerCase() : "";
   if (!d || !repo || typeof d.number !== "number" || typeof d.head !== "string") return undefined;
   const closed = kind === "pull_request.closed";
-  return { repo, number: d.number, head: d.head, base_ref: text(d.base_ref), draft: d.draft === true, fork: d.fork === true, author: isMap(body) ? text(body.author) : "", association: d.author_kind === "owner" ? "MEMBER" : "", own: d.author_kind === "agent", open: !closed, merged: closed && d.merged === true };
+  return { repo, number: d.number, head: d.head, base_ref: text(d.base_ref), draft: d.draft === true, fork: d.fork === true, author: isMap(body) ? text(body.author) : "", association: d.author_kind === "owner" ? "MEMBER" : "", own: d.author_kind === "agent" && d.fork !== true, open: !closed, merged: closed && d.merged === true };
 }
 
 /** A read tool's result: the kernel's envelope is `{ kind: "ok", result }`; anything else is a refusal or failure, and the delivery fails so it is tried again. */
@@ -50,6 +50,13 @@ async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
     offset += files.length;
   }
   return out.length > TOO_MANY_FILES ? null : out;
+}
+
+/** A head classified under rules since changed: classified again now, so a reviewed head never waits on an event to be read. */
+export async function reclassify(ctx: HostApi, tx: Tx, entry: Entry, at: { repo: string; number: number }, head: string): Promise<void> {
+  const r = (await tx.query("select * from prs where repo = $1 and number = $2", [at.repo, at.number])).rows[0];
+  if (!r || !r.open || r.head !== head || r.tier_head !== head || r.tier_config === entry.hash) return;
+  await classifyHead(ctx, tx, entry, { repo: at.repo, number: at.number, head, base_ref: text(r.base_ref), draft: r.draft === true, fork: r.fork === true, author: text(r.author), association: text(r.association), own: r.own === true, open: true, merged: false });
 }
 
 async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr): Promise<void> {
