@@ -77,6 +77,8 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
   const [note, setNote] = useState<{ ok: boolean; text: string; sample?: string; signin?: boolean } | null>(null);
   // Where the shown tools were tested (kind and address): classes from one address don't carry over to another.
   const [testedAt, setTestedAt] = useState("");
+  // What the last successful MCP test was for (address, kind, sign-in and key): a changed credential needs a fresh test.
+  const [testedFor, setTestedFor] = useState("");
   const [busy, setBusy] = useState<"" | "test" | "save">("");
   const [problem, setProblem] = useState("");
   // The connection is saved but its grants were not: the form is done, and only a way out remains.
@@ -102,15 +104,15 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
   const docsOk = kind !== "http" || guideOf(purpose, docs).length <= GUIDE_MAX;
   const secretOk = (mode !== "header" || (value.length > 0 && headerOk)) && keyOk;
   const draft = { kind, url: url.trim(), auth: authOf(mode, { header, clientId }), ...(mode === "header" && value ? { value } : {}) };
-  const canTest = NAME.test(name) && !clash && urlOk && secretOk && !busy && (kind === "mcp" || pathOk);
-  // OAuth saves first, then Connect, and the tools come after: nothing to confirm yet.
-  const needsTools = kind === "mcp" && mode !== "oauth";
-  const canSave = NAME.test(name) && !clash && urlOk && secretOk && docsOk && !busy && !saved && (kind === "mcp" || pathOk) && (!needsTools || (tools !== null && tools.some((t) => t.on))) && (kind === "mcp" || purpose.trim().length > 0);
-
   // What a test answered for: an answer for a draft that has changed since is dropped, never shown or kept as tools.
   const asked = JSON.stringify([kind, draft.url, draft.auth, value, testPath]);
   const current = useRef(asked);
   current.current = asked;
+  const canTest = NAME.test(name) && !clash && urlOk && secretOk && !busy && (kind === "mcp" || pathOk);
+  // OAuth saves first, then Connect, and the tools come after: nothing to confirm yet.
+  const needsTools = kind === "mcp" && mode !== "oauth";
+  const canSave = NAME.test(name) && !clash && urlOk && secretOk && docsOk && !busy && !saved && (kind === "mcp" || pathOk) && (!needsTools || (tools !== null && testedFor === asked && tools.some((t) => t.on))) && (kind === "mcp" || purpose.trim().length > 0);
+
   const test = () => {
     setBusy("test");
     setNote(null);
@@ -134,6 +136,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
             return { name: t.name, description: t.description, class: was?.class ?? t.proposed, on: was?.on ?? true, seen };
           }));
           setTestedAt(here);
+          setTestedFor(mine);
           setNote({ ok: true, text: found.length ? `It works: ${found.length} tool${found.length === 1 ? "" : "s"} found.` : "It answered, but lists no tools." });
         } else setNote({ ok: true, text: "It answered.", ...(r.sample ? { sample: r.sample } : {}) });
       },
@@ -182,7 +185,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
     }
   };
 
-  const why = canSave || busy ? "" : !NAME.test(name) || clash ? "Give it a name first." : !urlOk ? "Add its address first." : !secretOk ? "Add the key or token, or choose another sign-in." : !docsOk ? `The docs are over ${GUIDE_MAX.toLocaleString("en-US")} characters: shorten them.` : needsTools && tools === null ? "Test it first so there are tools to choose from." : needsTools && !tools?.some((t) => t.on) ? "Switch on at least one tool." : kind === "http" && !purpose.trim() ? "Say in one line what it's for." : !pathOk ? "Give the path to call, starting with /." : "";
+  const why = canSave || busy ? "" : !NAME.test(name) || clash ? "Give it a name first." : !urlOk ? "Add its address first." : !secretOk ? "Add the key or token, or choose another sign-in." : !docsOk ? `The docs are over ${GUIDE_MAX.toLocaleString("en-US")} characters: shorten them.` : needsTools && (tools === null || testedFor !== asked) ? "Test it first so there are tools to choose from." : needsTools && !tools?.some((t) => t.on) ? "Switch on at least one tool." : kind === "http" && !purpose.trim() ? "Say in one line what it's for." : !pathOk ? "Give the path to call, starting with /." : "";
   const destructive = kind === "http" ? [HTTP_TOOLS[1]!.name] : (tools ?? []).filter((t) => t.on && t.class === "destructive").map((t) => t.name);
   return (
     <Page title="Add connection" sub="Connect any MCP server or web API. Agents get its tools on their next job.">
@@ -264,7 +267,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
         <section className="lc-step">
           <h2>Who uses it</h2>
           {needsTools || kind === "http" ? (
-            <WhoUses agents={agents} grants={grants} onChange={setGrants} destructive={destructive} canWrite={canWriteGrants(kind, tools)} />
+            <WhoUses agents={agents} grants={grants} onChange={(g) => setGrants(kind === "http" && reviewAll ? Object.fromEntries(Object.entries(g).map(([id, x]) => [id, { ...x, destructive: [HTTP_TOOLS[1]!.name] }])) : g)} destructive={destructive} canWrite={canWriteGrants(kind, tools)} />
           ) : (
             <p className="lc-muted">Its tools appear once you have signed in. Then choose who uses it from its page in Connections.</p>
           )}

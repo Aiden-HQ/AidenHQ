@@ -61,8 +61,11 @@ function grantChanges(connection: string, now: Access[], grants: Grants, was: Gr
   return now.flatMap((a) => {
     const id = a.agent.id;
     if (same(grants[id], was[id])) return [];
-    const want = toolsFor(a.tools, grants[id]);
     const have = a.tools.filter((t) => t.granted).map((t) => t.name).sort();
+    // Only the by-name destructive tools changed (the dropdown didn't): the exact reads and writes the agent holds stay.
+    const g = grants[id];
+    const byName = g !== undefined && was[id] !== undefined && g.access === was[id]?.access;
+    const want = byName ? [...a.tools.filter((t) => t.granted && t.class !== "destructive").map((t) => t.name), ...toolsFor(a.tools, g).filter((n) => a.tools.find((t) => t.name === n)?.class === "destructive")].sort() : toolsFor(a.tools, g);
     return same(want, have) ? [] : [{ subject: { kind: "grant" as const, agent: id, connection }, value: want, base: base.get(id) ?? a.rev }];
   });
 }

@@ -169,7 +169,7 @@ describe("Add connection", () => {
 });
 
 describe("An added connection's detail", () => {
-  const def = { label: "Notes", kind: "mcp", url: "https://mcp.example.com/mcp", auth: { mode: "header", header: "Authorization" }, tools: [{ name: "search", class: "read", on: true }, { name: "post", class: "write", on: true }], guide: null, reviewAll: false, testPath: null, revision: 5 };
+  const def = { label: "Notes", kind: "mcp", url: "https://mcp.example.com/mcp", auth: { mode: "header", header: "Authorization" }, tools: [{ name: "search", class: "read", on: true }, { name: "post", class: "write", on: true }, { name: "wipe", class: "destructive", on: true }], guide: null, reviewAll: false, testPath: null, revision: 5 };
   const added = { name: "notes", module: "added", title: "Notes", kind: "connection", view: { state: "connected", label: "Connected" }, account: null, lines: null, accounts: null, connectedAt: null, lastOkAt: null, signin: null, setup: null, bulkIngest: false, usedBy: [], def };
 
   const routesFor = (state: { held: Record<string, string[]>; revs: Record<string, number> }) => ({
@@ -249,6 +249,16 @@ describe("An added connection's detail", () => {
     expect(document.body.textContent).toContain("changed since it was read");
     expect(stale.held.a1).toEqual([]);
     expect(again.sent.filter((s) => s.path === "/api/settings").map((s) => (s.body as { changes: { base: number }[] }).changes[0]!.base)).toEqual([2]);
+  });
+
+  it("keeps an agent's exact reads when only a by-name destructive tool is ticked", async () => {
+    const state = { held: { a1: ["search"] } as Record<string, string[]>, revs: { a1: 2 } as Record<string, number> };
+    const { sent } = await open(state);
+    const box = document.querySelector<HTMLInputElement>(".lc-who-destructive input[type=checkbox]")!;
+    await act(async () => box.click());
+    await act(async () => button(document.body, "Save changes").click());
+    await settle();
+    expect(sent.find((s) => s.path === "/api/settings")?.body).toEqual({ changes: [{ subject: { kind: "grant", agent: "a1", connection: "notes" }, value: ["search", "wipe"], base: 2 }] });
   });
 
   it("lets one save both reclassify a tool and change the same agent's access", async () => {
