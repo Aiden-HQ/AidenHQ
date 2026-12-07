@@ -31,7 +31,10 @@ Two connections. Destructive tools are reviewed and need a grant naming them.
   `github_pr_threads`, `github_job_log`, `github_project_read`; reads return what is new and unresolved (`github_issue_read`
   takes a `since` cursor and returns `next_since`; `github_pr_threads` lists unresolved threads; `github_job_log` the failing
   step; `github_pr_files` stats) and page the rest instead of cutting it; destructive issue and PR writes
-  (`github_issue_comment`, `github_pr_review` (comment only), `github_rerun_failed`, `github_product_issue*`).
+  (`github_issue_comment`, `github_pr_review` (comment only), `github_rerun_failed`, `github_product_issue*`). A product
+  bug's fingerprint is normalised before it is filed (lowercased, every run outside `[a-z0-9-]` one hyphen), and this
+  instance's own names and hosts are rewritten out of the title, body and evidence; anything the rewrite can't reach still
+  refuses the report.
 - `github_official` (GitHub's own MCP server, as you): read-only, such as `get_file_contents`, `get_commit`,
   `list_commits`. Every mutating tool is refused.
 - Warehouse source `src_github` (issues, project items, changes, and the velocity data below).
