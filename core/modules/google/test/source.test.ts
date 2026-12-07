@@ -15,8 +15,9 @@ const MAIL = "owner@example.com";
 const tape = (name: string) => join(import.meta.dir, "tapes", `${name}.ndjson`);
 const golden = (name: string) => readGolden(join(import.meta.dir, "tapes", `${name}.legacy.json`));
 
-async function gmail(name: string, fn: (s: SourceWorld) => Promise<void>, o: Partial<Deps> = {}) {
-  const s = await sourceWorld({ module: "google", connection: "google_workspace", attests: "google_workspace", impl: (now) => gmailSource({ now, ...o }), http: tapedHttp(tape(name)), at: AT, pin: true });
+async function gmail(name: string, fn: (s: SourceWorld) => Promise<void>, o: Partial<Deps> & { summon?: boolean } = {}) {
+  const { summon, ...deps } = o;
+  const s = await sourceWorld({ module: "google", connection: "google_workspace", attests: "google_workspace", impl: (now) => gmailSource({ now, ...deps }), http: tapedHttp(tape(name)), at: AT, pin: true, ...(summon ? { summon: {} } : {}) });
   try {
     await fn(s);
   } finally {
@@ -120,6 +121,24 @@ test("gmail: mail to an agent's own address is that agent's event, and the owner
       expect(ev.find((e) => e.id === `${MAIL}:x2:${A}`)?.actor.attestedOwner).toBe(true);
     },
     { addresses: async () => parseAddresses([{ agent: "aria", address: "Aria@Example.com" }, { agent: "pending", address: "pending@example.com" }, { agent: "bad", address: "not an address" }]) },
+  ), 30_000);
+
+test("gmail: mail to an agent's address opens a task for that agent, with no reaction sent", () =>
+  gmail(
+    "gmail-reach",
+    async (s) => {
+      const aria = await s.w.agent("aria");
+      await s.connect();
+      await s.settle();
+      await until("the summons is filed", async () => (await s.w.core.pass(), (await s.w.q("select 1 from core.summon_claims where state = 'filed'")).length === 2));
+      // Two mail threads to the address: a task each, the stranger's words external and the owner's own mail the owner's.
+      const tasks = await s.w.q("select id from core.tasks where assignee_agent_id = $1", [aria]);
+      expect(tasks).toHaveLength(2);
+      const comments = await s.w.q("select c.authority from core.comments c where c.task_id = any($1) order by c.authority", [tasks.map((x) => x.id)]);
+      expect(comments.map((c) => c.authority)).toEqual(["external", "owner"]);
+      expect((await s.w.q("select reacted_at, react_result from core.summon_claims")).every((c) => c.reacted_at === null && c.react_result === null)).toBe(true);
+    },
+    { summon: true, addresses: async () => parseAddresses([{ agent: "aria", address: "aria@example.com" }]) },
   ), 30_000);
 
 const LATE = String(Date.parse("2020-01-01T00:00:00Z") / 1000);

@@ -1,0 +1,98 @@
+import { expect, test } from "bun:test";
+import { readConfig, PRESETS } from "../src/config.ts";
+import { answerOf, wordOf } from "../src/findings.ts";
+import { statusOf, verdict, type Facts, type Run } from "../src/rubric.ts";
+
+const HEAD = "a".repeat(40);
+const entry = readConfig({ repos: [{ repo: "acme/app" }] }).repos[0]!;
+const run = (over: Partial<Run> = {}): Run => ({ engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "medium", moment: "open", head: HEAD, status: "done", posted: "posted", why: null, created: 1, ...over });
+const facts = (over: Partial<Facts> = {}): Facts => ({ watched: true, seen: HEAD, head: HEAD, tier: { name: "standard", cfg: entry.tiers.standard }, rounds: 0, runs: [run()], open: [], ...over });
+const codes = (f: Facts) => verdict(f).reasons.map((r) => r.code);
+
+test("the rubric passes once the mandatory reviewers are done and no important finding is open", () => {
+  expect(verdict(facts())).toMatchObject({ verdict: "pass", requires_review: true, tier: "standard" });
+  expect(codes(facts({ open: [{ id: "f", title: "bug", path: "a.ts", line: 1 }] }))).toEqual(["findings"]);
+});
+
+test("the rubric waits for what cannot pass yet, each with its reason", () => {
+  // A repo nobody watches has no review coming: it passes. While the setting has errors it may be a dropped entry: it waits.
+  expect(verdict(facts({ watched: false }))).toMatchObject({ verdict: "pass", requires_review: false });
+  expect(codes(facts({ watched: false, configErrors: ["repos[0]: repo is owner/name"] }))).toEqual(["config"]);
+  expect(codes(facts({ seen: undefined }))).toEqual(["not_started"]);
+  expect(codes(facts({ seen: "b".repeat(40) }))).toEqual(["moved"]);
+  expect(codes(facts({ tier: undefined }))).toEqual(["not_started"]);
+  expect(codes(facts({ runs: [run({ status: "running", posted: null })] }))).toEqual(["running"]);
+  expect(codes(facts({ runs: [run({ status: "queued", posted: null, why: "spend cap reached: the install's daily limit" })] }))).toEqual(["spend_limit"]);
+  expect(codes(facts({ runs: [run({ posted: "pending" })] }))).toEqual(["running"]);
+  expect(codes(facts({ runs: [run({ posted: "refused", why: "GitHub said no" })] }))).toEqual(["not_posted"]);
+  expect(codes(facts({ runs: [run({ status: "failed", posted: null, why: "no finder finished" })] }))).toEqual(["failed"]);
+  expect(codes(facts({ runs: [run({ status: "skipped", posted: null, why: "too big" })] }))).toEqual(["not_reviewed"]);
+  expect(codes(facts({ runs: [] }))).toEqual(["not_started"]);
+});
+
+test("a tier no combo gates asks for no review, only what an earlier mandatory run left open", () => {
+  const skip = { name: "skip" as const, cfg: entry.tiers.skip };
+  expect(verdict(facts({ tier: skip, runs: [] }))).toMatchObject({ verdict: "pass", requires_review: false });
+  expect(codes(facts({ tier: skip, runs: [], open: [{ id: "f", title: "bug", path: "a.ts", line: 1 }] }))).toEqual(["findings"]);
+});
+
+test("a push review is waited on only once a push queued it, and rounds used up leave the opening review standing", () => {
+  const sensitive = { name: "sensitive" as const, cfg: entry.tiers.sensitive };
+  const B = "b".repeat(40);
+  const opener = run({ engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "medium" });
+  // Moved to B with rounds left: B waits on its own review.
+  expect(codes(facts({ tier: sensitive, head: B, seen: B, runs: [opener] }))).toEqual(["not_started"]);
+  const push = run({ head: B, moment: "push", engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "low", status: "running", posted: null });
+  expect(codes(facts({ tier: sensitive, head: B, seen: B, runs: [opener, push] }))).toEqual(["running"]);
+  // Rounds used up: the opening review stands for B.
+  const spent = facts({ tier: { name: "standard", cfg: { ...entry.tiers.standard, push_rounds: 1 } }, head: B, seen: B, rounds: 1, runs: [run()] });
+  expect(verdict(spent).verdict).toBe("pass");
+});
+
+test("the settings parser lists every problem and drops the repo that has one", () => {
+  const c = readConfig({ repos: [{ repo: "acme/ok", preset: "thorough" }, { repo: "bad", preset: "x" }, { repo: "acme/dup" }, { repo: "acme/dup" }, { repo: "acme/c", by_tier: { skip: { on_open: [] } } }, { repo: "acme/d", by_tier: { standard: { on_push: [{ engine: "codex", model: "m/x", effort: "low", mandatory: true }], on_open: [{ engine: "codex", model: "m/x", effort: "low" }] } } }] });
+  expect(c.repos.map((r) => r.repo)).toEqual(["acme/ok"]);
+  expect(c.errors).toEqual([
+    "repos[1]: repo is owner/name",
+    "repos[2]: acme/dup is listed more than once",
+    "repos[3]: acme/dup is listed more than once",
+    "repos[4]: by_tier.skip runs no review: point the rules at another tier instead",
+    "repos[5]: by_tier.standard: a mandatory on_push combo needs a mandatory on_open one",
+  ]);
+  expect(c.repos[0]?.tiers.sensitive).toEqual(PRESETS.thorough.sensitive);
+  expect(readConfig(undefined)).toEqual({ repos: [], errors: [] });
+  expect(readConfig({ repos: "acme/x" }).errors).toEqual(["settings.code_review.repos is a list of { repo: owner/name, … }"]);
+});
+
+test("an answer needs a word and a reason that says something", () => {
+  expect(answerOf("Fixed: moved the check")).toEqual({ word: "fixed", reason: "moved the check" });
+  expect(answerOf("won’t fix - old code path")).toEqual({ word: "won't fix", reason: "old code path" });
+  expect(answerOf("by design, the caller retries")).toEqual({ word: "by design", reason: "the caller retries" });
+  expect(answerOf("fixed")).toBeUndefined();
+  expect(answerOf("fixed: --")).toBeUndefined();
+  expect(answerOf("looks fixed to me")).toBeUndefined();
+  expect(answerOf("<!-- aidenhq-review --> fixed: our own post")).toBeUndefined();
+  expect(wordOf("WONT FIX")).toBe("won't fix");
+});
+
+test("the commit status says pass, what is open, what cannot run, or that a review is to come", () => {
+  const of = (f: Facts) => statusOf(verdict(f));
+  expect(of(facts())).toEqual({ state: "success", description: "code review passed" });
+  expect(of(facts({ tier: { name: "skip", cfg: entry.tiers.skip }, runs: [] }))).toEqual({ state: "success", description: "code review not required for this change" });
+  expect(of(facts({ open: [{ id: "f", title: "bug", path: "a.ts", line: 1 }, { id: "g", title: "bug", path: "a.ts", line: 2 }] }))).toEqual({ state: "failure", description: "2 important findings open" });
+  expect(of(facts({ runs: [run({ status: "failed", posted: null, why: "no finder finished" })] }))).toMatchObject({ state: "failure", description: expect.stringContaining("failed past its retries") });
+  expect(of(facts({ runs: [run({ status: "running", posted: null })] }))).toEqual({ state: "pending", description: "code review is running" });
+  // Nothing is known about an unwatched repo, a head the module has not seen, a moved head or a tier still being read.
+  expect(of(facts({ watched: false, configErrors: ["x"] }))).toBeUndefined();
+  expect(of(facts({ seen: undefined }))).toBeUndefined();
+  expect(of(facts({ seen: "b".repeat(40) }))).toBeUndefined();
+  expect(of(facts({ tier: undefined }))).toBeUndefined();
+});
+
+test("a review of an earlier head still unposted holds the head the PR moved on to", () => {
+  const B = "b".repeat(40);
+  const earlier = run({ head: B, moment: "push", engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "low", status: "done", posted: "pending" });
+  const standing = { name: "standard" as const, cfg: { ...entry.tiers.standard, push_rounds: 1 } };
+  expect(codes(facts({ tier: standing, head: "c".repeat(40), seen: "c".repeat(40), rounds: 1, runs: [run(), earlier] }))).toEqual(["running"]);
+  expect(verdict(facts({ tier: standing, head: "c".repeat(40), seen: "c".repeat(40), rounds: 1, runs: [run(), { ...earlier, posted: "posted" }] })).verdict).toBe("pass");
+});

@@ -47,6 +47,8 @@ export async function sourceWorld(o: {
   at: Date;
   // The clock starts at `at` and moves only when the test moves it, so requests that carry times match a tape.
   pin?: boolean;
+  // The source's summon declaration (`{}` for a source with no reaction), as its manifest has it.
+  summon?: { react?: string | undefined };
   // The connection whose events carry the owner's attestation (`from_owner`, `to_agent`, `entry`), as its manifest's `attests`.
   attests?: string;
   features?: string[];
@@ -131,7 +133,7 @@ export async function sourceWorld(o: {
   const w = await world({
     attests: (c) => c === o.attests,
     sources: {
-      loaded: [{ module: o.module, connection: o.connection, decl: impl.decl, listen: impl.listen !== undefined, reads: [] }],
+      loaded: [{ module: o.module, connection: o.connection, decl: impl.decl, listen: impl.listen !== undefined, reads: [], ...(o.summon ? { summon: o.summon } : {}) }],
       calls,
       vault,
     },
