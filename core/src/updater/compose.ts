@@ -15,7 +15,9 @@ export const Paths: Paths = {
 
 /** How the install is reached. `ip` of a tailscale mode is this host's tailnet address, where 443 is published. */
 export type Exposure =
-  | { mode: "local"; lan: boolean }
+  | { mode: "local"; lan: false }
+  /** The LAN variant publishes the board on this host's own LAN address as well as loopback (sign-ins there finish by paste-back). */
+  | { mode: "local"; lan: true; ip: string }
   | { mode: "public"; ip: string }
   | { mode: "tailscale"; name: string; ip: string }
   | { mode: "cloudflare"; domain: string };
@@ -33,6 +35,35 @@ const KERNEL_PORT = 3000;
 const BOX_GATEWAY = "10.231.10.1";
 
 const RESERVED = new Set(["postgres", "kernel", "caddy", "cloudflared", "launcher"]);
+/** The origin the Board is reached at in this mode: what its cookies, its CSRF check and an https-only sign-in must name. */
+export function originOf(e: Exposure): string {
+  switch (e.mode) {
+    case "local":
+      // The LAN variant is browsed at the LAN address, so that is the origin its CSRF check and cookies name.
+      return e.lan ? `http://${e.ip}:${BOARD_PORT}` : `http://localhost:${BOARD_PORT}`;
+    case "public":
+      return `https://${e.ip}`;
+    case "tailscale":
+      return `https://${e.name}`;
+    case "cloudflare":
+      return `https://board.${e.domain}`;
+  }
+}
+
+/** The origin template the kernel names app doors by (`{app}` is the app's name), or none where a mode has no doors (tailscale). */
+export function appOriginOf(e: Exposure): string | undefined {
+  switch (e.mode) {
+    case "local":
+      return `http://{app}.localhost:3130`;
+    case "public":
+      return `https://{app}.${e.ip.replaceAll(".", "-")}.sslip.io`;
+    case "cloudflare":
+      return `https://{app}.${e.domain}`;
+    case "tailscale":
+      return undefined;
+  }
+}
+
 type Service = Record<string, unknown>;
 const log = { driver: "json-file", options: { "max-size": "10m", "max-file": "3" } };
 
@@ -66,7 +97,8 @@ function foreignService(m: CoreManifest, name: string): { service: Service; volu
 
 function caddy(m: CoreManifest, e: Exposure, paths: Paths): Service {
   const loop = (port: number) => `127.0.0.1:${port}:${port}`;
-  const ports = [e.mode === "local" && e.lan ? `${BOARD_PORT}:${BOARD_PORT}` : loop(BOARD_PORT), loop(APPS_PORT)];
+  const ports = [loop(BOARD_PORT), loop(APPS_PORT)];
+  if (e.mode === "local" && e.lan) ports.splice(1, 0, `${e.ip}:${BOARD_PORT}:${BOARD_PORT}`);
   if (e.mode === "public") ports.push("443:443");
   if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`);
   const volumes = [`${paths.opt}/Caddyfile:/etc/caddy/Caddyfile:ro`, `${paths.data}/caddy:/data`];
@@ -94,7 +126,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       user: `${UID}:${UID}`,
       depends_on: { postgres: { condition: "service_healthy" } },
       env_file: [`${paths.opt}/kernel.env`],
-      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0" },
+      environment: { AIDENHQ_RELEASE: m.release, AIDENHQ_SECRETS: paths.secrets, AIDENHQ_RUN_DIR: "/run/kernel", AIDENHQ_PORT: String(KERNEL_PORT), AIDENHQ_HOST: "0.0.0.0", AIDENHQ_BOARD_ORIGIN: originOf(e), ...(appOriginOf(e) ? { AIDENHQ_APP_ORIGIN: appOriginOf(e) } : {}) },
       // The vault view and the updater's socket directory are the kernel process's alone: the worker's sandbox binds neither.
       volumes: [`${paths.secrets}:${paths.secrets}`, `${paths.run}/updater:${paths.run}/updater`, `${paths.data}/kernel:${paths.data}/kernel`],
       tmpfs: ["/run/kernel:uid=10001,gid=10001,mode=0700"],

@@ -20,7 +20,7 @@ export const COLUMN_TYPES = ["text", "boolean", "integer", "bigint", "numeric", 
 
 // The columns the kernel adds to every table (and the two tables it adds to every schema): a module may not declare them.
 export const HOST_COLUMNS = ["workspace_id", "baseline", "first_seen_at", "ingested_at", "seq", "tsv"] as const;
-export const HOST_TABLES = ["scope", "change"] as const;
+export const HOST_TABLES = ["change"] as const;
 
 export const Table = z.strictObject({
   name: Ident,

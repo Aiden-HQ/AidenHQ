@@ -2,7 +2,7 @@ export { CHAT_HISTORY, OUTCOME_TOOLS, contextStep, ensureContext, loadContext, r
 export { cap, fence, FENCE_CLOSE, FENCE_OPEN, stripHidden } from "./fence.ts";
 export { loadPrompts, PROMPT_IDS, PROMPTS_DIR } from "./prompts.ts";
 export type { PromptId, Prompts } from "./prompts.ts";
-export { applies, PromptApplies, render, TASK_MAX, TOOL_NAME, ToolView, type AgentView, type Context, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
+export { applies, PromptApplies, render, TASK_MAX, ToolView, type AgentView, type Context, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
 export { loadSkills, type Skill, type SkillIndex, type SkillRoot } from "./skills.ts";
 export { createLoop, type HostPorts, type LoopDeps } from "./loop.ts";
 export { createBody, PAUSE_MS, resultText, startOfDay, TOOL_RESULT_MAX } from "./body.ts";

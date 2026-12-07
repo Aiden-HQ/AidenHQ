@@ -92,12 +92,47 @@ function scrubText(text: string, found?: Found): string {
     local.add(original);
     found?.(original);
   });
-  const replaced = replaceValues(text, local);
-  // A value the text spells another way (`\/`, `\uXXXX`) survives the replacement: then the JSON is written out again,
-  // exactness yielding to the mask.
+  // A credential-named member's own value is masked where it stands, at any length; other found values by replacing them.
+  const replaced = replaceValues(maskMembers(text, inner), local);
+  // A value the text spells another way (`\/`, `\uXXXX`), or a short one nested deeper under a credential name, survives:
+  // then the JSON is written out again, exactness yielding to the mask.
   const left = jsonOf(replaced);
-  if (left !== undefined && survives(left, local)) return maskSecrets(JSON.stringify(scrub(inner, "", found)), found);
+  if (left === undefined || survives(left, local) || !membersMasked(left)) return maskSecrets(JSON.stringify(scrub(inner, "", found)), found);
   return maskSecrets(replaced, found);
+}
+
+// The credential-named keys `v` holds, however deep.
+function secretKeys(v: Json, into = new Set<string>()): Set<string> {
+  if (v === null || typeof v !== "object") return into;
+  for (const [k, x] of Array.isArray(v) ? v.map((x): [string, Json] => ["", x]) : Object.entries(v)) {
+    if (SECRET_KEY.test(k)) into.add(k);
+    secretKeys(x, into);
+  }
+  return into;
+}
+
+// Each credential-named member's string or number value replaced with the mask in the text itself.
+function maskMembers(text: string, inner: Json): string {
+  let out = text;
+  for (const k of secretKeys(inner)) {
+    const name = JSON.stringify(k).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp(`(${name}\\s*:\\s*)(?:"(?:[^"\\\\]|\\\\.)*"|-?\\d[\\d.eE+-]*)`, "g"), (_m, head: string) => `${head}${JSON.stringify(MASK)}`);
+  }
+  return out;
+}
+
+// Whether every credential-named member of `v` is masked (or empty).
+function membersMasked(v: Json): boolean {
+  if (v === null || typeof v !== "object") return true;
+  return (Array.isArray(v) ? v.map((x): [string, Json] => ["", x]) : Object.entries(v)).every(([k, x]) => (SECRET_KEY.test(k) && x !== null && x !== "" ? x === MASK || (typeof x === "object" && !hasLeaf(x)) : membersMasked(x)));
+}
+
+// Whether a structure under a credential name still holds a string or number.
+function hasLeaf(v: Json): boolean {
+  if (typeof v === "string") return v !== MASK;
+  if (typeof v === "number") return true;
+  if (v === null || typeof v !== "object") return false;
+  return (Array.isArray(v) ? v : Object.values(v)).some(hasLeaf);
 }
 
 // Whether any value of `values` (of at least TRACKED characters) is still readable in `v`.
@@ -160,7 +195,7 @@ export function maskUrl(href: string, subst: (s: string) => string = same): stri
 function bodyText(body: Buffer, headers: Record<string, string>, f: (s: string) => string): string {
   const text = body.toString("utf8");
   const form = Object.entries(headers).some(([k, v]) => k.toLowerCase() === "content-type" && v.startsWith("application/x-www-form-urlencoded"));
-  return form ? new URLSearchParams([...new URLSearchParams(text)].map(([k, x]) => [k, f(x)])).toString() : f(text);
+  return form ? new URLSearchParams([...new URLSearchParams(text)].map(([k, x]) => [k, SECRET_KEY.test(k) ? MASK : f(x)])).toString() : f(text);
 }
 
 export function readTape(path: string): { key: string; req: Json; res: Json }[] {
@@ -288,7 +323,8 @@ export function withToolTape(read: ToolRead, tape: Tape): ToolRead {
   return async (connection, tool, args) => {
     const written = scrub(JsonValue.parse(args ?? null));
     const digest = createHash("sha256").update(tape.subst(canonicalJson(written))).digest("hex").slice(0, 16);
-    const answer = await tape.call(`tool ${connection}.${tool} args:${digest}`, { connection, tool, args: written }, async () => JsonValue.parse(await read(connection, tool, args)));
+    // The recorder sees the arguments as sent, so a credential among them is tracked and masked where a vendor echoes it.
+    const answer = await tape.call(`tool ${connection}.${tool} args:${digest}`, { connection, tool, args: JsonValue.parse(args ?? null) }, async () => JsonValue.parse(await read(connection, tool, args)));
     return answer;
   };
 }

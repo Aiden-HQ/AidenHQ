@@ -2,7 +2,7 @@
 // connector's OAuth token is bound to the MCP address. Issues updated since the cursor are re-read with a two-hour overlap (an unchanged
 // row is a no-op). News is only what involves the owner: an issue newly assigned to them and comments by others on issues they own or
 // created. The host decides news from the vendor time and the scope's connect time, so the overlap never posts a comment twice.
-import { readOwn, readTool, toolObject, USERS, type HostApi, type Item, type Json, type Page, type SourceDecl, type SourceImpl, type SourceScope, type Table, z } from "@aidenhq/core-sdk";
+import { readOwn, readTool, toolObject, USERS, type Cursor, type HostApi, type Item, type Json, type Page, type SourceDecl, type SourceImpl, type SourceScope, type Table, z } from "@aidenhq/core-sdk";
 import { comment, cycle, issue, page, parseMe, project, teamKey, user, type Issue, type Page as ListPage, type Person } from "./map.ts";
 
 const CONNECTION = "linear";
@@ -12,6 +12,7 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const OVERLAP_MS = 2 * HOUR;
 const PAGE = 50;
+const MIN_LIMIT = 5;
 // The issue fields asked for by name (list_issues' documented `fields`), so the answer's shape never depends on a default.
 const ISSUE_FIELDS = ["id", "uuid", "title", "description", "url", "createdAt", "updatedAt", "status", "labels", "assignee", "assigneeId", "createdBy", "createdById", "project", "team", "priority"];
 
@@ -99,12 +100,12 @@ async function reference(call: Call, at: string): Promise<Item[]> {
   for (const u of await all(async (cursor) => page("list_users", await call("list_users", { limit: PAGE, ...cursorArg(cursor) }), "users", (x, i) => user("list_users", x, i)))) items.push({ at, table: "users", row: u });
   const teams = await all(async (cursor) => page("list_teams", await call("list_teams", { limit: PAGE, ...cursorArg(cursor) }), "teams", (x, i) => teamKey("list_teams", x, i)));
   for (const t of teams) for (const c of page("list_cycles", await call("list_cycles", { teamId: t.id }), "cycles", (x, i) => cycle("list_cycles", t.key, x, i)).items) items.push({ at, table: "cycle", row: c });
-  for (const p of await all(async (cursor) => page("list_projects", await call("list_projects", { limit: PAGE, ...cursorArg(cursor) }), "projects", (x, i) => project("list_projects", x, i)))) items.push({ at: p.source_updated_at ?? at, table: "project", row: p });
+  for (const p of await all(async (cursor) => page("list_projects", await call("list_projects", { limit: PAGE, ...cursorArg(cursor) }), "projects", (x, i) => project("list_projects", x, i)))) items.push({ at, table: "project", row: p });
   return items;
 }
 
-const issueRows = (call: Call, args: Record<string, unknown>, cursor?: string) =>
-  call("list_issues", { ...args, fields: ISSUE_FIELDS, limit: PAGE, ...cursorArg(cursor) }).then((j) => page("list_issues", j, "issues", (x, i) => issue("list_issues", x, i)));
+const issueRows = (call: Call, args: Record<string, unknown>, limit: number, cursor?: string) =>
+  call("list_issues", { ...args, fields: ISSUE_FIELDS, limit, ...cursorArg(cursor) }).then((j) => page("list_issues", j, "issues", (x, i) => issue("list_issues", x, i)));
 
 export function linear(now: () => Date = () => new Date()): SourceImpl {
   return {
@@ -135,15 +136,26 @@ export function linear(now: () => Date = () => new Date()): SourceImpl {
       const baselineAt = typeof state.baseline_at === "string" ? Date.parse(state.baseline_at) : live ? Date.parse(from.since) + OVERLAP_MS : undefined;
       if (typeof state.baseline_at !== "string" && baselineAt !== undefined) set.baseline_at = new Date(baselineAt).toISOString();
 
-      const items: Item[] = from.page === undefined && live ? await reference(call, stamp) : [];
-      const listed = await issueRows(call, { updatedAt: window, orderBy: "updatedAt" }, from.page);
-      let issues = listed.items;
-      // A history walk keeps to its window: the live feed owns everything after it.
-      if (until !== undefined) issues = issues.filter((i) => Date.parse(i.source_updated_at) < until);
-      // The first history page also holds every issue assigned to the owner whatever its age, so a row we lack for an issue assigned to them is a new assignment.
-      if (!live && from.page === undefined) {
-        const known = new Set(issues.map((i) => i.issue_id));
-        issues.push(...(await all((cursor) => issueRows(call, { assignee: "me" }, cursor))).filter((i) => !known.has(i.issue_id)));
+      // Reference rows carry the window's start, so they never move the newest time a repair would restart from.
+      const items: Item[] = from.page === undefined && live ? await reference(call, from.since) : [];
+      const limit = z.number().int().min(MIN_LIMIT).catch(PAGE).parse(state.limit);
+      const here: Cursor = { kind: "time", high: new Date(Date.parse(from.since) + (live ? OVERLAP_MS : 0)).toISOString(), ...(from.page === undefined ? {} : { page: from.page }) };
+      let issues: Issue[];
+      let next: string | undefined;
+      try {
+        const listed = await issueRows(call, { updatedAt: window, orderBy: "updatedAt" }, limit, from.page);
+        next = listed.next;
+        // A history walk keeps to its window: the live feed owns everything after it.
+        issues = until === undefined ? listed.items : listed.items.filter((i) => Date.parse(i.source_updated_at) < until);
+        // The first history page also holds every issue assigned to the owner whatever its age, so a row we lack for an issue assigned to them is a new assignment.
+        if (!live && from.page === undefined) {
+          const known = new Set(issues.map((i) => i.issue_id));
+          issues.push(...(await all((cursor) => issueRows(call, { assignee: "me" }, limit, cursor))).filter((i) => !known.has(i.issue_id)));
+        }
+      } catch (err) {
+        // A page too large for one read is asked again at half the size.
+        if (!(err instanceof Error && /oversized/i.test(err.message)) || limit <= MIN_LIMIT) throw err;
+        return { items, done: false, next: here, state: { set: { ...set, limit: Math.max(MIN_LIMIT, Math.floor(limit / 2)) } } };
       }
       const prior = new Map<string, string | null>();
       const mineAssigned = issues.filter((i) => i.assignee_id === owner.id).map((i) => i.issue_id);
@@ -162,12 +174,13 @@ export function linear(now: () => Date = () => new Date()): SourceImpl {
             at: c.created_at,
             table: "comment",
             row: { comment_id: c.comment_id, issue_id: i.issue_id, identifier: i.identifier, team: i.team, author_id: c.author_id, author: c.author, body: c.body, created_at: c.created_at, url: c.url },
-            ...(live && !byOwner ? { events: [commentEvent(i, c, owner)] } : {}),
+            // News is a comment made inside this read's window and after the connect: an issue newly relevant to the owner brings its older discussion to the warehouse alone.
+            ...(live && !byOwner && Date.parse(c.created_at) >= Math.max(Date.parse(from.since), baselineAt ?? 0) ? { events: [commentEvent(i, c, owner)] } : {}),
           });
         }
       }
       const state_ = Object.keys(set).length ? { state: { set } } : {};
-      if (listed.next) return { items, done: false, next: { kind: "time", high: new Date(Date.parse(from.since) + (live ? OVERLAP_MS : 0)).toISOString(), page: listed.next }, ...state_ };
+      if (next) return { items, done: false, next: { kind: "time", high: new Date(Date.parse(from.since) + (live ? OVERLAP_MS : 0)).toISOString(), page: next }, ...state_ };
       // The cursor is where this pass started, never the newest item it saw: the next pass re-reads the overlap behind it, so an update the vendor's list showed late is still read.
       return live ? { items, done: true, next: { kind: "time", high: stamp }, ...state_ } : { items, done: true, ...state_ };
     },

@@ -54,3 +54,35 @@ test("with only the apps platform enabled, owners are kept and no record is", ()
     expect(await w.rows("contact")).toEqual([]);
     expect(await w.rows("deal_stage")).toEqual([]);
   }, { bulk: false }), 120_000);
+
+test("a page too large for one read is asked again smaller", () => {
+  let refused = 0;
+  return withWorld(
+    suite,
+    async (w, v) => {
+      v.bulk(250);
+      await w.connect();
+      await w.settle();
+      expect(refused).toBeGreaterThan(0);
+      expect((await w.rows("contact")).length).toBe(250);
+    },
+    {
+      wrap: (vendor) => (tool, args) => {
+        if (tool === "search_crm_objects" && args.objectType === "contacts" && Number(args.limit) > 100) {
+          refused++;
+          throw new Error("oversized: hubspot.search_crm_objects answered 2000000 bytes, too many for one read");
+        }
+        return vendor(tool, args);
+      },
+    },
+  );
+}, 120_000);
+
+test("records the index counted at a bulk-edit time but did not serve are read again", () =>
+  withWorld(suite, async (w, v) => {
+    v.bulk(450);
+    v.hideFirstRound = 100;
+    await w.connect();
+    await w.settle();
+    expect((await w.rows("contact")).length).toBe(450);
+  }), 120_000);

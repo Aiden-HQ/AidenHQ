@@ -2,6 +2,9 @@ import { defineModule, type HostApi } from "@aidenhq/core-sdk";
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+// A tagged run's results once it finished, so a later call acknowledges what one that outlived its deadline attempted.
+const finished = new Map<string, unknown[]>();
+
 // Runs each step and records its result or its error, so a test sees what the kernel allowed.
 async function run(input: unknown, ctx: HostApi) {
   const steps = isMap(input) && Array.isArray(input.steps) ? input.steps.filter(isMap) : [];
@@ -9,6 +12,7 @@ async function run(input: unknown, ctx: HostApi) {
   for (const s of steps) {
     try {
       if (typeof s.sleep === "number") await Bun.sleep(s.sleep);
+      else if (typeof s.recall === "string") out.push({ recalled: finished.get(s.recall) ?? null });
       else if (Array.isArray(s.tx)) {
         const stmts = s.tx.filter(isMap);
         out.push(await ctx.db.tx(async (q) => {
@@ -21,6 +25,7 @@ async function run(input: unknown, ctx: HostApi) {
       out.push({ error: err instanceof Error ? err.message : String(err) });
     }
   }
+  if (isMap(input) && typeof input.tag === "string") finished.set(input.tag, out);
   return out;
 }
 

@@ -92,10 +92,12 @@ const INVENTORY: Record<string, Row> = {
 };
 
 /** Modules with no legacy folder: new official modules the plan adds. */
-const NEW_MODULES: Record<string, Row> = { "library-hub": row("Tasks 11 and 12", "3b") };
+const NEW_MODULES: Record<string, Row> = { "library-hub": row("Tasks 11 and 12", "3b"), "doc-summaries": row("Task 11", "owned:3a") };
 
 /** The 3b rows whose port has landed: each is checked for a manifest that loads. A port adds its module here in the PR that adds its manifest; at phase 3b's exit every 3b row is here. */
 const LANDED = new Set<string>([
+  // Task 3
+  "intake",
   // Task 2
   "chief-of-staff",
   "open-loops",
@@ -122,6 +124,11 @@ const LANDED = new Set<string>([
   "weekly-review",
   // Task 4
   "aria",
+  // Task 8
+  "security",
+  "ci",
+  "monitoring",
+  "server-manager",
   // Task 10
   "voice",
   // Task 11

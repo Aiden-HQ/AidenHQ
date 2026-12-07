@@ -11,8 +11,6 @@ import { until } from "../until.ts";
 // against a scripted vendor behind the module's own tool reads, with a pinned clock the test moves.
 
 export type Vendor = (tool: string, args: Record<string, unknown>) => unknown;
-// A stream a source's listen opened: its request, and a way to deliver a frame as the kernel would.
-export type Stream = { req: { url: string; headers?: Record<string, string> | undefined }; send(frame: unknown): void };
 export type Request = { tool: string; args: Record<string, unknown> };
 
 // The module's `http.fetch` over a recorded tape (the kernel's request seam wrapped by the tape, so replay keys are the ones a
@@ -30,6 +28,9 @@ export function tapedHttp(path: string): (req: HttpRequest) => Promise<HttpRespo
   };
 }
 
+// A stream a source's listen opened: its request, and a way to deliver a frame as the kernel would.
+export type Stream = { req: { url: string; headers?: Record<string, string> | undefined }; send(frame: unknown): void };
+
 const unavailable = (what: string) => async (): Promise<never> => {
   throw new Error(`${what} is not available to a source in a test`);
 };
@@ -38,14 +39,14 @@ export async function sourceWorld(o: {
   module: string;
   connection: string;
   impl: (now: () => Date) => SourceImpl;
-  // The connection whose events carry the owner's attestation (`from_owner`, `to_agent`, `entry`), as its manifest's `attests`.
-  attests?: string;
   vendor?: Vendor;
   // A source that reads vendor REST through the module's `http.fetch` (a recorded tape), not through its connection's tools.
   http?: (req: HttpRequest) => Promise<HttpResponse>;
   at: Date;
   // The clock starts at `at` and moves only when the test moves it, so requests that carry times match a tape.
   pin?: boolean;
+  // The connection whose events carry the owner's attestation (`from_owner`, `to_agent`, `entry`), as its manifest's `attests`.
+  attests?: string;
   features?: string[];
   bulk?: boolean;
   // The module's settings as the install holds them.
@@ -54,8 +55,13 @@ export async function sourceWorld(o: {
   const vault = memVault();
   const ref: { read?: ReturnType<typeof sourceReader>; ws?: WorkspaceId; w?: World } = {};
   const requests: Request[] = [];
-  const now = () => new Date((o.pin ? o.at.getTime() : Date.now()) + (ref.w?.clock.offsetMs ?? 0));
+  const now = () => new Date(ref.w?.clock.frozenAt ?? Date.now() + (ref.w?.clock.offsetMs ?? 0));
   const streams: Stream[] = [];
+  // The clock moves by the injected offset, or (pinned) by the frozen time.
+  const bump = (ms: number) => {
+    if (ref.w?.clock.frozenAt !== undefined) ref.w.clock.frozenAt += ms;
+    else if (ref.w) ref.w.clock.offsetMs += ms;
+  };
   const impl = o.impl(now);
   const ops = sourceOps({ [impl.decl.name]: impl });
   const ctx: HostApi = {
@@ -118,17 +124,17 @@ export async function sourceWorld(o: {
       }),
   };
   const w = await world({
-    ...(o.pin ? { epoch: o.at.getTime() } : {}),
     attests: (c) => c === o.attests,
     sources: {
       loaded: [{ module: o.module, connection: o.connection, decl: impl.decl, listen: impl.listen !== undefined, reads: [] }],
       calls,
       vault,
-      needs: { bulkIngest: async () => o.bulk ?? false, enabled: async () => ({ features: o.features ?? ["intake", "apps-platform"], appSources: [] }) },
     },
+    sourceNeeds: { bulkIngest: async () => o.bulk ?? false, enabled: async () => ({ features: o.features ?? ["intake", "apps-platform"], appSources: [] }) },
   });
   ref.w = w;
-  if (!o.pin) w.clock.offsetMs = o.at.getTime() - Date.now();
+  if (o.pin) w.clock.frozenAt = o.at.getTime();
+  else w.clock.offsetMs = o.at.getTime() - Date.now();
   ref.ws = w.ws;
   ref.read = sourceReader({ databaseUrl: w.db.url, store: w.db.store, vault });
   await w.db.owner.tx(async (tx) => {
@@ -146,7 +152,7 @@ export async function sourceWorld(o: {
       // A failed pass backs off; the test skips the wait.
       if (o.failures && rows.some((s) => s.last_error !== null && s.live_run === null)) return rows;
       const failed = rows.find((s) => s.last_error !== null && s.live_run === null && s.next_at !== null && new Date(String(s.next_at)).getTime() > t);
-      if (failed) w.clock.offsetMs += new Date(String(failed.next_at)).getTime() - t + 1000;
+      if (failed) bump(new Date(String(failed.next_at)).getTime() - t + 1000);
       return !failed && rows.length > 0 && rows.every((s) => s.live_run === null && s.state !== "starting" && (s.state === "retired" || (s.polled_at !== null && (s.next_at === null || new Date(String(s.next_at)).getTime() > t)))) && rows;
     }, 60_000);
   return {
@@ -155,18 +161,18 @@ export async function sourceWorld(o: {
     impl,
     // The invocation context a test can call the source with directly.
     ctx,
-    now,
     streams,
     api: w.core.sources,
     // The lease keeper's pass: it starts a `listen` for each live account.
     keep: () => api.keep(),
+    now,
     connection: o.connection,
     connect: () => api.connect(w.ws, impl.decl.name, "acct"),
     settle,
     scopes,
     // `failures`: a scope that failed counts as done (its backoff is not skipped), for a test of the failure itself.
     async advance(ms: number, o: { failures?: boolean } = {}) {
-      w.clock.offsetMs += ms;
+      bump(ms);
       await Bun.sleep(50);
       await settle(o);
     },

@@ -8,7 +8,6 @@ import { capText, readOwn, readSetting, readTool, USERS, type FetchFrom, type Ho
 import { ChangelogPage, changeRows, confluencePage, DAY, fieldsFor, iso, siteCloudId, fieldsKey, issueRow, learnFields, listOf, MINUTE, pageRow, peopleOf, searchKeys, searchPage, toolData, type FieldIds, type Issue } from "./map.ts";
 
 const CONNECTION = "jira";
-const FEATURES = ["apps-platform"];
 const HOUR = 3_600_000;
 const OVERLAP_MS = 2 * HOUR;
 const PAGE = 50;
@@ -74,8 +73,8 @@ const PAGE_T: Table = {
 const common = "baseline, first_seen_at, ingested_at, seq";
 export const decl: SourceDecl = {
   name: "jira",
-  // Nothing here is read by a feature module: every stream is the bulk-ingest toggle's (or an enabled app's), people apart.
-  tables: [ISSUE, PAGE_T, SPRINT, { ...USERS, requiredBy: FEATURES }, BOARD, BOARD_SPRINT, ISSUE_CHANGE, CHANGELOG_SYNC],
+  // Nothing here is read by a feature module: every stream, people included, is the bulk-ingest toggle's (or an enabled app's).
+  tables: [ISSUE, PAGE_T, SPRINT, USERS, BOARD, BOARD_SPRINT, ISSUE_CHANGE, CHANGELOG_SYNC],
   views: [
     {
       name: "issues",
@@ -170,7 +169,7 @@ const Packed = z.object({ t: z.string().optional(), m: z.number() });
 const pack = (t: string | undefined, m: number) => JSON.stringify({ ...(t === undefined ? {} : { t }), m });
 const unpack = (page: string | undefined) => (page === undefined ? undefined : Packed.parse(JSON.parse(page)));
 
-export type JiraOptions = { now?: () => Date; paceMs?: number };
+type JiraOptions = { now?: () => Date; paceMs?: number };
 
 export function jira(o: JiraOptions = {}): SourceImpl {
   const now = o.now ?? (() => new Date());
@@ -197,22 +196,11 @@ export function jira(o: JiraOptions = {}): SourceImpl {
     ...(set ? { state: { set } } : {}),
   });
 
-  const issueItems = (issues: Issue[], site: string, ids: FieldIds, baseline: boolean): Item[] =>
+  const issueItems = (issues: Issue[], site: string, ids: FieldIds): Item[] =>
     issues.flatMap((i) => [
-      { at: baseline ? EPOCH : (iso(i.fields.updated) ?? stamp()), table: "issue", row: issueRow(i, site, ids) },
+      { at: iso(i.fields.updated) ?? stamp(), table: "issue", row: issueRow(i, site, ids) },
       ...peopleOf(i).map((row) => ({ at: stamp(), table: "users", row })),
     ]);
-
-  async function searchAll(ctx: HostApi, jql: string, fields: string[], view: "compact" | "full"): Promise<Issue[]> {
-    const out: Issue[] = [];
-    let next: string | undefined;
-    do {
-      const p = searchPage(await call(ctx, "searchJiraIssuesUsingJql", { jql, fields, maxResults: PAGE, view, ...(next ? { nextPageToken: next } : {}) }));
-      out.push(...p.issues);
-      next = p.next;
-    } while (next);
-    return out;
-  }
 
   // Issues updated in a window, one search page per fetch (`jqlPrefix` narrows to a project).
   async function issuesPage(ctx: HostApi, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>, o: { jqlPrefix: string; extra: number }): Promise<Page> {
@@ -222,7 +210,7 @@ export function jira(o: JiraOptions = {}): SourceImpl {
     const p = searchPage(await call(ctx, "searchJiraIssuesUsingJql", { jql: `${o.jqlPrefix}updated >= -${w.minutes}m ORDER BY updated ASC`, fields: fieldsFor(ids), maxResults: PAGE, view: "full", ...(w.token ? { nextPageToken: w.token } : {}) }));
     // A history walk stops at its window's end: the live feed owns everything after it.
     const until = "until" in from ? Date.parse(from.until) : undefined;
-    const items = issueItems(p.issues.filter((i) => until === undefined || !(Date.parse(i.fields.updated ?? "") >= until)), site, ids, false);
+    const items = issueItems(p.issues.filter((i) => until === undefined || !(Date.parse(i.fields.updated ?? "") >= until)), site, ids);
     return p.next ? more(items, from, mode, pack(p.next, w.minutes), set) : done(items, mode, set);
   }
 
@@ -311,10 +299,8 @@ export function jira(o: JiraOptions = {}): SourceImpl {
     return done(items, "live", { asked: next });
   }
 
-  // The changelog queue, a batch a page: each batch re-reads its issues in full (rows written by an older sync lack resolution, parent and sprint; written as baseline, so no field change is logged),
-  // then each issue's changelog, then marks the issue read. A transient error skips that issue until the next pass, a permanent one (the issue is gone or hidden) marks it read.
+  // The changelog queue, a batch a page: each issue's changelog, then the issue marked read. The issue rows themselves are the issues scope's alone, so a batch never writes an older revision over a newer one. A transient error skips that issue until the next pass, a permanent one (the issue is gone or hidden) marks it read.
   async function changelogs(ctx: HostApi, from: FetchFrom, state: Record<string, Json>): Promise<Page> {
-    const site = await siteOf(ctx);
     const { ids, set } = await discoverFields(ctx, state, now().getTime());
     if (ids.failed) throw new Error("sprint and story-point fields not discovered; the changelog queue waits");
     const resumed = "page" in from && from.page !== undefined;
@@ -329,12 +315,6 @@ export function jira(o: JiraOptions = {}): SourceImpl {
       return done([], "live", set, ["skip"]);
     }
     const items: Item[] = [];
-    // Only the revision the queue holds is written here, silently; a newer one is the live sync's to log.
-    const held = new Map(batch.map((r) => [r.key, r.source_updated_at?.getTime() ?? null]));
-    for (const i of await searchAll(ctx, `key in (${batch.map((r) => `"${r.key}"`).join(",")})`, fieldsFor(ids), "full")) {
-      const at = held.get(i.key);
-      if (at === null || at === Date.parse(i.fields.updated ?? "")) items.push(...issueItems([i], site, ids, true));
-    }
     for (const r of batch) {
       try {
         items.push(...(await readChangelog(ctx, r.key, ids, r.first)));
@@ -366,6 +346,8 @@ export function jira(o: JiraOptions = {}): SourceImpl {
 
   // Issues updated in the last 30 days that Jira no longer returns are marked deleted (no delete signal). Deletes are rare: an empty or short answer (paging not followed, a permission change) must not tombstone the site.
   async function reconcile(ctx: HostApi): Promise<Page> {
+    // The rows we hold are read before Jira's keys are listed: an issue the issues scope adds meanwhile is not a candidate.
+    const ours = (await readOwn(ctx, "recent_issues", [new Date(now().getTime() - 28 * DAY).toISOString()])).map((r) => String(r.key));
     const live = new Set<string>();
     for (let next: string | undefined; ; ) {
       const p = searchKeys(await call(ctx, "searchJiraIssuesUsingJql", { jql: "updated >= -30d ORDER BY updated ASC", fields: ["updated"], maxResults: PAGE, view: "compact", ...(next ? { nextPageToken: next } : {}) }));
@@ -373,7 +355,6 @@ export function jira(o: JiraOptions = {}): SourceImpl {
       next = p.next;
       if (!next) break;
     }
-    const ours = (await readOwn(ctx, "recent_issues", [new Date(now().getTime() - 28 * DAY).toISOString()])).map((r) => String(r.key));
     const gone = ours.filter((k) => !live.has(k));
     if (ours.length && (!live.size || gone.length > Math.max(5, ours.length * 0.1))) throw new Error(`delete check refused: ${gone.length} of ${ours.length} recent issues missing from Jira's answer (${live.size} returned)`);
     return done(gone.map((key) => ({ at: stamp(), table: "issue", row: { key, deleted: true } })), "live");

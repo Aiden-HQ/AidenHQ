@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
+import { Kind, OperationTypeNode, parse, type DefinitionNode } from "graphql";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -68,52 +69,17 @@ function digestOf(dir: string): string | Refused {
   return walk(dir) ?? treeDigest(files);
 }
 
-// The top-level definitions of a GraphQL document, read by a lexer that knows strings, block strings and comments the
-// way the vendor's parser does: only query operations and fragments pass.
-function readOnlyQuery(doc: string): boolean {
-  let depth = 0;
-  let i = 0;
-  let expectDefinition = true;
-  while (i < doc.length) {
-    const c = doc.charAt(i);
-    if (c === "#") {
-      while (i < doc.length && doc.charAt(i) !== "\n" && doc.charAt(i) !== "\r") i++;
-    } else if (doc.startsWith('"""', i)) {
-      // A block string ends at the first unescaped triple quote (`\"""` is an escaped one).
-      let end = doc.indexOf('"""', i + 3);
-      while (end > 0 && doc.charAt(end - 1) === "\\") end = doc.indexOf('"""', end + 1);
-      if (end < 0) return false;
-      i = end + 3;
-    } else if (c === '"') {
-      i++;
-      while (i < doc.length && doc.charAt(i) !== '"') {
-        if (doc.charAt(i) === "\\") i++;
-        if (doc.charAt(i) === "\n") return false;
-        i++;
-      }
-      if (i >= doc.length) return false;
-      i++;
-    } else if (c === "{" || c === "(" || c === "[") {
-      if (depth === 0 && c === "{") expectDefinition = false;
-      depth++;
-      i++;
-    } else if (c === "}" || c === ")" || c === "]") {
-      depth--;
-      if (depth < 0) return false;
-      if (depth === 0 && c === "}") expectDefinition = true;
-      i++;
-    } else if (/[_A-Za-z]/.test(c)) {
-      let j = i;
-      while (j < doc.length && /[_0-9A-Za-z]/.test(doc.charAt(j))) j++;
-      const word = doc.slice(i, j);
-      if (depth === 0 && expectDefinition) {
-        if (word !== "query" && word !== "fragment") return false;
-        expectDefinition = false;
-      }
-      i = j;
-    } else i++;
+// Why a GraphQL document is not a read: every top-level definition must be a query operation or a fragment, never a
+// mutation, subscription or type-system definition.
+function notReadOnly(doc: string): string | undefined {
+  let definitions: readonly DefinitionNode[];
+  try {
+    definitions = parse(doc).definitions;
+  } catch (err) {
+    return `does not parse: ${err instanceof Error ? err.message : String(err)}`;
   }
-  return depth === 0;
+  const read = (d: DefinitionNode) => (d.kind === Kind.OPERATION_DEFINITION && d.operation === OperationTypeNode.QUERY) || d.kind === Kind.FRAGMENT_DEFINITION;
+  return definitions.every(read) ? undefined : "holds a mutation, subscription or type definition: writes go through a plan";
 }
 
 function graphqlOf(dir: string, m: Manifest): Map<string, string> | Refused {
@@ -124,7 +90,8 @@ function graphqlOf(dir: string, m: Manifest): Map<string, string> | Refused {
       const file = join(dir, "graphql", `${name}.graphql`);
       if (!existsSync(file)) return { refused: `graphql document ${name}: add graphql/${name}.graphql` };
       const doc = readFileSync(file, "utf8");
-      if (!readOnlyQuery(doc)) return { refused: `graphql document ${name} holds a mutation or subscription: writes go through a plan` };
+      const why = notReadOnly(doc);
+      if (why) return { refused: `graphql document ${name} ${why}` };
       out.set(name, doc);
     }
   }
@@ -134,9 +101,16 @@ function graphqlOf(dir: string, m: Manifest): Map<string, string> | Refused {
 // Official and local code is built in the kernel; third-party code is built inside its own sandbox (no network, its
 // source read-only, one writable staging folder), so a build-time macro reaches nothing. A bundle is cached under the
 // module's digest and the SDK and builder it was built with; only the kernel writes the cache.
+/** Why module code of this tier may not run under this sandbox, if it may not: the loader's and a live publish's one rule. */
+export function codeRefused(tier: Tier, sandbox: Sandbox | { unavailable: string }): string | undefined {
+  if ("unavailable" in sandbox) return `sandbox unavailable: ${sandbox.unavailable}`;
+  if (tier === "third-party" && !sandbox.untrustedOk) return "third-party module code runs only in the Linux sandbox";
+  return undefined;
+}
+
 async function bundleOf(m: { name: string; tier: Tier; dir: string; digest: string; entry: string }, b: Bundles, sandbox: Sandbox | { unavailable: string }): Promise<string | Refused> {
-  if ("unavailable" in sandbox) return { refused: `sandbox unavailable: ${sandbox.unavailable}` };
-  if (m.tier === "third-party" && !sandbox.untrustedOk) return { refused: "third-party module code runs only in the Linux sandbox" };
+  const refused = codeRefused(m.tier, sandbox);
+  if (refused || "unavailable" in sandbox) return { refused: refused ?? "sandbox unavailable" };
   const key = createHash("sha256").update(m.digest).update(readFileSync(b.sdk)).update(readFileSync(b.builder)).digest("hex").slice(0, 24);
   const out = join(b.out, `${m.name}-${key}.js`);
   if (existsSync(out)) return out;
@@ -204,10 +178,11 @@ function folders(dirs: ModuleDirs): { dir: string; tier: Tier; pin?: string; ref
   ];
 }
 
-const transportStatus = (t: Manifest["connections"] extends Record<string, infer C> | undefined ? C : never): "connected" | "needs_connect" => {
-  if (t.transport.kind === "worker") return "connected";
-  if ((t.transport.kind === "mcp" || t.transport.kind === "http") && t.transport.auth === "none") return "connected";
-  return "needs_connect";
+// A worker connection is served by the module's own code: declared without a worker, it stays visibly unavailable.
+const transportStatus = (m: LoadedModule, t: Connection): { status: "connected" | "needs_connect" | "problem"; problem: string | null } => {
+  if (t.transport.kind === "worker") return m.manifest.worker ? { status: "connected", problem: null } : { status: "problem", problem: `module ${m.name} has no worker yet: these tools are not implemented` };
+  if ((t.transport.kind === "mcp" || t.transport.kind === "http") && t.transport.auth === "none") return { status: "connected", problem: null };
+  return { status: "needs_connect", problem: null };
 };
 
 // One transaction per module revision: every check first (a connection, agent, setting, label or contribution another
@@ -232,6 +207,9 @@ export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModu
   }
 }
 
+// `core` (settings, settings/executor.ts) and `code` (the coding tools, sandbox/session.ts) are served by the core.
+const BUILT_IN_CONNECTIONS = new Set(["core", "code"]);
+
 // Revisions of one workspace publish one at a time: each seeds every module agent's grants.
 const lockDeclarations = (tx: Tx, ws: WorkspaceId) => tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
 
@@ -241,6 +219,9 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     // In name order, the order `reportModuleStatus` locks a module's rows in.
     const declared = Object.entries(m.manifest.connections ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     const names = declared.map(([n]) => n);
+    // The core's own connections (settings changes, the coding tools): no module publishes tools under their names.
+    const builtIn = names.find((n) => BUILT_IN_CONNECTIONS.has(n));
+    if (builtIn) return { refused: `connection ${builtIn} is the core's own` };
     const taken = await tx.query("select name, module from core.connections where workspace_id = $1 and name = any($2) and module <> $3", [ws, names, m.name]);
     if (taken.rows[0]) return { refused: `connection ${String(taken.rows[0].name)} belongs to module ${String(taken.rows[0].module)}` };
     await upsertModule(tx, ws, m.name, { tier: m.tier, digest: m.digest, why: null, later: m.later, services: m.manifest.services ?? {} });
@@ -248,16 +229,20 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     await tx.query(`select 1 from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [ws, names]);
     for (const [name, c] of declared) {
       // Ownership is the upsert's own condition, so a racing publisher of the same name loses here, not silently.
-      // A problem the loader set (a refusal, hanging) clears with a good revision; an owner's `disabled` stays.
+      // A problem the loader set (a refusal, hanging) clears with a good revision, and one this revision has replaces
+      // the state; an owner's `disabled` stays.
+      const state = transportStatus(m, c);
       const up = await tx.query(
-        `insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, $4, $5)
+        `insert into core.connections (workspace_id, name, module, transport, status, problem) values ($1, $2, $3, $4, $5, $6)
          on conflict (workspace_id, name) do update set transport = excluded.transport
          where core.connections.module = excluded.module
          returning (xmax = 0) as created, status`,
-        [ws, name, m.name, JSON.stringify(c.transport), transportStatus(c)],
+        [ws, name, m.name, JSON.stringify(c.transport), state.status, state.problem],
       );
       if (!up.rowCount) throw new Taken(name);
-      if (up.rows[0]?.status === "problem") await reportStatus(tx, ws, name, { status: transportStatus(c) });
+      // A problem the loader set (a refusal, hanging) clears with this revision's own status; one this revision has
+      // reports it, and an owner's `disabled` stays (reportStatus keeps it).
+      if (up.rows[0]?.status === "problem" || (state.status === "problem" && up.rows[0]?.created !== true)) await reportStatus(tx, ws, name, state.status === "problem" ? { status: "problem", problem: state.problem ?? "it failed its last check" } : { status: state.status });
       // A connection (re)created here starts ungranted: grants left from a module that gave the name up never carry over.
       if (up.rows[0]?.created === true) {
         await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [ws, name]);
@@ -300,7 +285,7 @@ async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Ti
 // A refused module keeps its row with the reason; its connections show the problem (an owner's `disabled` stays) and
 // its tools are retracted, so nothing still recorded reaches a module that no longer runs. A good revision writes them
 // again. The others load on.
-async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: Tier, why: string, digest = "") {
+export async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: Tier, why: string, digest = "") {
   await store.tx(async (tx) => {
     await upsertModule(tx, ws, name, { tier, digest, why, later: {}, services: {} });
     await reportModuleStatus(tx, ws, name, { status: "problem", problem: `module refused: ${why}` });

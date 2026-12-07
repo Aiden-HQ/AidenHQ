@@ -26,8 +26,11 @@ export function hubspotVendor() {
   const MODIFIED: Record<string, string> = { contacts: "lastmodifieddate" };
   const modOf = (type: string, r: Rec) => Date.parse(String(r.properties[MODIFIED[type] ?? "hs_lastmodifieddate"]));
   const withUrl = (rows: Rec[], type: string) => ({ results: rows, urlTemplate: `https://app.hubspot.com/contacts/1/${type}/{id}?utm=x` });
+  let tieRounds = 0;
   return {
     shortfall: false,
+    // The index counts every record at a bulk-edit time but serves only some of them on the first walk by id.
+    hideFirstRound: 0,
     answer(tool: string, args: Args): unknown {
       switch (tool) {
         case "search_crm_objects": {
@@ -42,7 +45,9 @@ export function hubspotVendor() {
           const rows = data[type] ?? [];
           const list = t?.operator === "GTE" ? rows.filter((r) => modOf(type, r) >= Number(t.value)).sort((a, b) => modOf(type, a) - modOf(type, b) || a.id - b.id) : rows.filter((r) => modOf(type, r) === Number(t?.value) && r.id > Number(byId?.value)).sort((a, b) => a.id - b.id);
           const total = list.length;
-          const got = list.slice(0, Number(args.limit));
+          if (t?.operator !== "GTE" && byId?.value === "0") tieRounds++;
+          const served = t?.operator !== "GTE" && tieRounds === 1 && this.hideFirstRound > 0 ? list.filter((r) => r.id >= 1000 + this.hideFirstRound) : list;
+          const got = served.slice(0, Number(args.limit));
           return { ...withUrl(got, type), total: this.shortfall ? total + 5 : total };
         }
         case "search_owners": {

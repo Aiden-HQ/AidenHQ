@@ -15,6 +15,9 @@ const COMMENT_READS = 100;
 // How the connector or Notion says a tool isn't in this connection (a workspace admin's selected list, or a grant).
 const UNAVAILABLE = /doesn't offer|does not offer|unknown tool|no such tool|tool .*not (found|available|enabled|listed)|not in this connection|isn't granted|not granted|is not offered|gone upstream|forbidden/i;
 
+// A page the connection can no longer read: not an outage, and not coming back by itself.
+const PERMANENT = /object_not_found|could not find|not found|no access|forbidden|restricted|archived/i;
+
 const PAGE: Table = {
   name: "page", key: ["page_id"],
   cols: { page_id: "text", type: "text", title: "text", url: "text", last_edited_at: "timestamptz", workspace: "text" },
@@ -110,7 +113,16 @@ export function notion(now: () => Date = () => new Date()): SourceImpl {
       for (const h of watched.values()) {
         items.push({ at: when(h.edited_at) ?? stamp, table: "page", row: { page_id: h.id, type: h.type, title: h.title, url: h.url, last_edited_at: when(h.edited_at), workspace: self.workspaceId } });
         if (!reads.has(h.id)) continue;
-        const text = commentsText(await call(ctx, "notion-get-comments", { page_id: h.id }));
+        // A page whose comments are permanently out of reach (gone, or no longer shared) is skipped; any other failure fails the pass.
+        const read = await call(ctx, "notion-get-comments", { page_id: h.id }).then(
+          (r) => ({ r }),
+          (e: unknown) => {
+            if (e instanceof Error && PERMANENT.test(e.message)) return undefined;
+            throw e;
+          },
+        );
+        if (!read) continue;
+        const text = commentsText(read.r);
         const sig = commentSignal(text, self.userId);
         // News only against a snapshot we already hold: a page first watched (opened for the first time) puts its history in the warehouse alone.
         // The event's id names this state of the comments, so a repeat is a duplicate the log drops.
