@@ -1,0 +1,131 @@
+<!doctype html>
+<!-- The Approval carry-forward page: an MCP Apps view (text/html;profile=mcp-app) the approval_carry connection serves as
+     ui://approval-carry/page. Its own parts only: the shared kit is inlined where the markers sit. It calls approval_carry_overview
+     (a read), approval_carry_dismiss (the owner's own press) and approval_carry_configure (it only proposes: the Board's Save applies it).
+     Pull request titles are never shown; reasons come from the module's own verdicts and are set as text, never as markup. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/*kit:css*/
+  .wrap { width: 100%; max-width: 1000px; display: grid; gap: 14px; }
+  .repo-card .top { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  .repo-card .name { font-weight: 600; font-size: 14.5px; overflow-wrap: anywhere; }
+  .repo-card .facts { display: flex; gap: 6px; flex-wrap: wrap; }
+  .pr { display: grid; gap: 6px; padding: 12px 20px; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .pr:first-of-type { border-top: 0; }
+  .pr .line { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+  .pr .num { font-weight: 600; }
+  .pr .why { color: var(--soft); font-size: 13px; overflow-wrap: anywhere; }
+  .state { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid currentColor; }
+  .state.pass { color: #0b7a4b; } .state.wait { color: #8a5a00; } .state.block { color: #b00020; } .state.none { color: var(--soft); }
+  @media (prefers-color-scheme: dark) { .state.pass { color: #5ad19a; } .state.wait { color: #f2b64b; } .state.block { color: #ff8a9b; } }
+  .pr > button { justify-self: start; }
+  .confirm { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r); background: color-mix(in srgb, var(--line) 10%, transparent); }
+  .confirm[hidden] { display: none; }
+  .confirm span { flex: 1 1 260px; font-size: 13px; }
+  .body { padding: 6px 20px 14px; display: grid; gap: 8px; }
+  .watch { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(160px, 260px) auto; gap: 8px 14px; align-items: center; padding: 8px 0; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .watch:first-child { border-top: 0; }
+  .seg { display: inline-grid; grid-auto-flow: column; padding: 3px; gap: 3px; border-radius: 8px; }
+  .seg button { height: 30px; padding: 0 10px; font-size: 13px; border-radius: 6px; }
+  .seg button[aria-checked=true] { background: color-mix(in srgb, var(--accent) 24%, var(--color-background-primary, Canvas)); border-color: var(--accent); font-weight: 600; }
+  .add { display: flex; gap: 8px; flex-wrap: wrap; }
+  .add input { flex: 1 1 240px; min-width: 0; height: 34px; }
+  .help { margin: 0; color: var(--soft); font-size: 13px; }
+  @media (max-width: 640px) { .repo-card .top, .pr, .body { padding-left: 14px; padding-right: 14px; } .watch { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="intro">Once a person approves a pull request, this check keeps that approval in force across the pushes that follow it (conflicts, renumbers, CI fixes) when an independent checker rates them as the same intent. It never approves first. A repository starts in observe: the check is posted for you to read and nothing is required or changed.</p>
+  <div id="rows"><div class="card"><div class="empty">Loading approval carry-forward…</div></div></div>
+  <div class="note" id="note" role="status"></div>
+</div>
+<script>
+/*kit:js*/
+  const MODES = ["observe", "enforce"];
+  let data = null;
+
+  function propose(change, what) {
+    tool("approval_carry_configure", change).then(
+      (out) => { const proposed = Array.isArray(out?._aidenhq?.settings_change) && out._aidenhq.settings_change.length > 0; say(proposed ? `${what}: Save in the bar above applies it.` : "That is how it is already.", false); },
+      (e) => say(e.message, true));
+  }
+
+  // The words a verdict shows: what it means for the pull request, from the module's own reason code.
+  function standing(v) {
+    if (!v) return ["none", "Not rated yet"];
+    if (v.reason === "ok") return ["pass", "Approval holds"];
+    if (v.reason === "pending") return ["wait", "Rating the change"];
+    if (v.reason === "outage") return ["wait", "Will be rated again"];
+    return ["block", "Needs a person"];
+  }
+
+  function dismissRow(pr, repo) {
+    const n = pr.verdict.uncovered.length;
+    const ask = h("div", { className: "confirm", hidden: true });
+    const go = h("button", { type: "button", className: "primary sm", textContent: "Dismiss" });
+    const no = h("button", { type: "button", className: "sm", textContent: "Cancel" });
+    ask.append(h("span", { textContent: `Dismiss ${n} approval${n > 1 ? "s" : ""} the check could not carry and ask the reviewer${n > 1 ? "s" : ""} to look again?` }), go, no);
+    const open = h("button", { type: "button", className: "sm", textContent: "Dismiss approvals…", ariaLabel: `Dismiss the approvals on #${pr.number}` });
+    open.addEventListener("click", () => { ask.hidden = false; open.hidden = true; go.focus(); });
+    no.addEventListener("click", () => { ask.hidden = true; open.hidden = false; open.focus(); });
+    go.addEventListener("click", async () => {
+      go.disabled = true;
+      try { await tool("approval_carry_dismiss", { repo, number: pr.number, head: pr.head }); say("Dismissal requested: the approvals are dismissed and the reviewers asked again within moments.", false); await load(); } catch (e) { say(e.message, true); go.disabled = false; }
+    });
+    return [open, ask];
+  }
+
+  function prRow(pr, r) {
+    const [kind, label] = standing(pr.verdict);
+    const canDismiss = r.mode === "enforce" && pr.verdict?.reason === "substantive" && pr.verdict.uncovered.length > 0;
+    return h("div", { className: "pr" },
+      h("div", { className: "line" }, h("span", { className: "num", textContent: `#${pr.number}` }), h("span", { className: `state ${kind}`, textContent: label })),
+      pr.verdict ? h("div", { className: "why", textContent: pr.verdict.title }) : null,
+      ...(canDismiss ? dismissRow(pr, r.repo) : []));
+  }
+
+  function repoCard(r) {
+    return h("div", { className: "card repo-card" },
+      h("div", { className: "top" }, h("div", { className: "name", textContent: r.repo }),
+        h("div", { className: "facts" }, h("span", { className: "chip", textContent: r.mode === "observe" ? "Observing: never blocks" : "Enforcing" }), h("span", { className: "chip", textContent: r.model }))),
+      r.prs.length ? h("div", {}, ...r.prs.map((pr) => prRow(pr, r))) : h("div", { className: "empty", textContent: "No open pull requests." }));
+  }
+
+  function seg(current, label, pick) {
+    const wrap = h("div", { className: "seg", role: "radiogroup", ariaLabel: label });
+    for (const v of MODES) { const b = h("button", { type: "button", role: "radio", ariaChecked: String(v === current), textContent: v }); b.addEventListener("click", () => pick(v)); wrap.append(b); }
+    return wrap;
+  }
+
+  function settings() {
+    const add = h("input", { type: "text", placeholder: "owner/name", ariaLabel: "Repository to enable", autocomplete: "off", spellcheck: false });
+    const go = h("button", { type: "button", className: "primary", textContent: "Enable in observe" });
+    go.addEventListener("click", () => { const repo = add.value.trim(); if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return say("Give the repository as owner/name.", true); propose({ repo, enabled: true, mode: "observe" }, `Observing ${repo}`); add.value = ""; });
+    return h("div", { className: "card" },
+      h("div", { className: "body" },
+        h("p", { className: "help", textContent: "Switch a repository to enforce only after the ruleset change in this module's guide: the check is then required, and a green check is what lets a person's approval carry." }),
+        ...data.repos.map((r) => {
+          const model = h("input", { type: "text", value: r.model, ariaLabel: `${r.repo} model`, autocomplete: "off", spellcheck: false });
+          model.addEventListener("change", () => { const m = model.value.trim(); if (m && m !== r.model) propose({ repo: r.repo, model: m }, `${r.repo} on ${m}`); });
+          const stop = h("button", { type: "button", className: "sm", textContent: "Stop", ariaLabel: `Stop approval carry-forward on ${r.repo}` });
+          stop.addEventListener("click", () => propose({ repo: r.repo, remove: true }, `Stopped ${r.repo}`));
+          return h("div", { className: "watch" }, h("div", {}, h("b", { textContent: r.repo })), seg(r.mode, `${r.repo} mode`, (m) => propose({ repo: r.repo, mode: m }, `${r.repo} in ${m}`)), model, stop);
+        }),
+        data.repos.length ? null : h("div", { className: "empty", textContent: "No repository is enabled yet." }),
+        h("div", { className: "add" }, add, go)));
+  }
+
+  function draw() {
+    const bad = data.problems.length ? h("div", { className: "card" }, h("div", { className: "body" }, h("b", { textContent: "The setting has errors" }), ...data.problems.map((e) => h("div", { className: "why", textContent: e })))) : null;
+    $("rows").replaceChildren(h("div", { className: "wrap" }, bad, ...data.repos.map(repoCard), settings()));
+  }
+
+  async function load() { data = await tool("approval_carry_overview", {}); draw(); }
+  start("approval-carry", async () => { try { await load(); } catch (e) { say(e.message, true); } });
+</script>
+</body>
+</html>

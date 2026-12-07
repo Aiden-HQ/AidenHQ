@@ -1,0 +1,136 @@
+protocol: 2
+name: approval-carry
+title: Approval carry-forward
+description: "Keeps a person's approval in force across the pushes that follow it (conflicts, renumbers, CI fixes, required threads) when an independent checker rates them as the same intent. Off until you enable a repository."
+license: MIT
+requires:
+  - github
+connections:
+  approval_carry:
+    transport: { kind: worker }
+    returns: untrusted
+    tools:
+      read:
+        - approval_carry_status
+        - approval_carry_report
+        # What Ship reads right before a merge or an enqueue: the stored verdict held to the pull request as it stands now.
+        - approval_carry_verify
+        # The board page's view: each enabled repository's open pull requests with their verdicts.
+        - approval_carry_overview
+      write:
+        # Dismisses the approvals the failing check could not carry and asks their reviewers again (enforce mode only).
+        - approval_carry_dismiss
+        # The owner's page proposes a change to the setting (the Board's Save applies it); no agent is granted it.
+        - approval_carry_configure
+      destructive: []
+    sends:
+      approval_carry_dismiss:
+        none: records a dismissal request in approval-carry's own store; its own subscriber dismisses through the checker App's gated write
+      approval_carry_configure:
+        none: changes approval-carry's own setting in the kernel's settings store; nothing leaves the workspace
+settings:
+  # repos: { "<owner/name>": { enabled, mode: observe | enforce, model } }. A newly enabled repo starts in observe: its check is
+  # posted under `aidenhq/approval-holds (observe)`, always neutral, and nothing is repaired or dismissed on it. `model` is any model
+  # id or role (default: code review's default model). Read by src/settings.ts.
+  approval_carry:
+    title: Approval carry-forward per repository
+    type: object
+    writers:
+      - owner
+    default:
+      repos: {}
+pages:
+  approval-carry:
+    title: Approval carry-forward
+    icon: reviews
+    order: 6
+    connection: approval_carry
+    view: ui://approval-carry/page
+    tools: [approval_carry_overview, approval_carry_dismiss, approval_carry_configure]
+    settings: [approval_carry]
+migrations: true
+worker:
+  entry: src/worker.ts
+# The checker posts as `approval-holds`, an agent no task is ever filed for: it reads no untrusted text (the judge reads the pull
+# request's words in its own box), and what it posts is rendered in code from the stored verdict. The connection is the github
+# module's App-only one, backed by the checker App.
+calls:
+  as: approval-holds
+  github_checker:
+    - checker_pr
+    - checker_base_at
+    - checker_open_prs
+    - checker_reviews
+    - checker_commits
+    - checker_threads
+    - checker_compare
+    - checker_check_run
+    - checker_request_reviewers
+    - checker_dismiss_review
+events:
+  kinds:
+    - approval_carry.dismiss_requested
+    - approval_carry.reevaluate_requested
+subscribes:
+  github:
+    handler: on_github
+    filter:
+      kind:
+        - pull_request.opened
+        - pull_request.synchronize
+        - pull_request.reopened
+        - pull_request.edited
+        - pull_request.closed
+        - pull_request_review.submitted
+        - pull_request_review.dismissed
+        - merge_group.checks_requested
+        - merge_group.closed
+        - github.resync
+      resource: "*"
+  # A judge check ended (its result is read from the kernel, verified and recorded).
+  core:
+    handler: on_core
+    filter:
+      kind:
+        - check.finished
+  # The module's own events, appended by its tools: a dismissal asked for, and a verdict found out of date.
+  approval_carry:
+    handler: on_own
+    filter:
+      kind:
+        - approval_carry.dismiss_requested
+        - approval_carry.reevaluate_requested
+# The judge: a credential-free box with a model token. It reads the PR's words (one uploaded file) and the two versions through
+# read-only tools and has no write tool. The trees are the approved commit (approved), the base commit the head contains
+# (base_merged) and the base commit the person reviewed against (approved_base); the head is the workspace.
+checks:
+  approval-carry-judge:
+    recipe: recipe
+    argv: [ node, /aidenhq-judge/judge.ts ]
+    timeout_min: 30
+    title: the approval checker
+    spec: { approved: sha, base_merged: sha, approved_base: sha, model: text, context: input }
+    model: true
+    result: true
+agents:
+  approval-holds:
+    name: Approval checker
+    title: Holds the module's own grants on the checker App's reads and writes; no task is ever filed for it.
+    description: The identity the approval carry-forward subscriber acts as to read pull requests, post the aidenhq/approval-holds check and dismiss approvals the check could not carry. It runs no loop and reads no untrusted text.
+    reports_to: chief-of-staff
+    connections:
+      # The github source's designated read: the kernel hands this module the feed's events only while its agent holds it.
+      github:
+        - github_issue_read
+      # Optional (`?`): the github module's App-only connection is granted while it is loaded.
+      github_checker?:
+        - checker_pr
+        - checker_base_at
+        - checker_open_prs
+        - checker_reviews
+        - checker_commits
+        - checker_threads
+        - checker_compare
+        - checker_check_run
+        - checker_request_reviewers
+        - checker_dismiss_review
