@@ -70,3 +70,5 @@ a.tl-task:hover { text-decoration: underline; }
 .agp-memory { display: grid; gap: var(--sp-2); margin: 0; padding: 0; list-style: none; }
 .agp-memory li { display: grid; gap: 2px; }
 .agp-memory-src { color: var(--muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+/* A description is prose, not a handbook file. */
+.agp-described .agp-text { font-family: inherit; font-size: var(--text-md); }
