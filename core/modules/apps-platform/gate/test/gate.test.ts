@@ -228,9 +228,9 @@ test("a pull request preview's host serves the preview with a token for it alone
   whoAnswer = { status: 200, body: { email: "o@x.test", name: "Owner", role: "member", app: "alpha-pr-7" } };
   const page = await hit({ host: "pr-7.alpha.example.com", headers: session });
   expect(page.status).toBe(200);
-  const token = String(seen[0]?.headers["x-aidenhq-identity"]);
-  expect((await verifyIdentity(token, "alpha-pr-7")).role).toBe("member");
-  await expect(verifyIdentity(token, "alpha")).rejects.toThrow();
+  const signed = String(seen[0]?.headers["x-aidenhq-identity"]);
+  expect((await verifyIdentity(signed, "alpha-pr-7")).role).toBe("member");
+  await expect(verifyIdentity(signed, "alpha")).rejects.toThrow();
   // The intake is the live app's, never a preview's: unreviewed code never files a request.
   const before = kernelSeen.filter((k) => k.path.startsWith("/v1/gate/app-request/")).length;
   expect((await hit({ host: "pr-7.alpha.example.com", method: "POST", path: "/.aidenhq/ask", headers: { ...session, "content-type": "application/json", origin: "https://pr-7.alpha.example.com" }, body: JSON.stringify({ text: "hi" }) })).status).toBe(404);
