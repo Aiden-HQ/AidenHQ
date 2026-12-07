@@ -27,6 +27,7 @@ export { declsOf, type BoardOpts } from "./board.ts";
 export { retireApps, type AppImages } from "./apps.ts";
 // The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
 export { launcherApps } from "../sandbox/index.ts";
+export { workerSourceCalls } from "./sources.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };
@@ -409,7 +410,8 @@ export async function startCore(
     // A summon reaction stays only where it is one of this start's kernel receipts; a new one joins at the next start.
     for (const l of await hostSources(host, schemaDeps, host.registry.ws, changed)) {
       const { summon, ...rest } = l;
-      const receipt = summon && reactionAllowed(host, l) && systemTools.some((t) => t.connection === l.connection && t.tool === summon.react);
+      // A reaction-less summon needs no receipt; a reaction must be one of this start's.
+      const receipt = summon && reactionAllowed(host, l) && (summon.react === undefined || systemTools.some((t) => t.connection === l.connection && t.tool === summon.react));
       sourceList.set(l.decl.name, receipt ? l : rest);
     }
   };

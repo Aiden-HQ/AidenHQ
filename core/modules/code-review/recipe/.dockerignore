@@ -1,0 +1,8 @@
+# Ignore file for the engineer computer's `code-review-recipe` build context (scripts/computers.ts COMPUTER_CONTEXTS): a named local
+# context reads `.dockerignore` from its root. It leaves out the same local artifacts scripts/computers.ts CONTEXT_SKIP leaves out of the
+# image's tag hash, so a tested checkout builds the same image as a clean one.
+node_modules
+dist
+.aidenhq
+test-results
+.git

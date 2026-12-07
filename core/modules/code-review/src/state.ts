@@ -1,0 +1,116 @@
+// Code review's rows, read as the rubric's facts and written as reviews finish. Every function takes one transaction.
+import { createHash } from "node:crypto";
+import type { HostApi } from "@aidenhq/core-sdk";
+import { label, tierOf, type Combo, type Entry, type Moment } from "./config.ts";
+import type { Facts, OpenFinding, Run } from "./rubric.ts";
+
+export type Tx = { query: HostApi["db"]["query"] };
+export type Ref = { repo: string; number: number };
+
+const text = (v: unknown): string => (typeof v === "string" ? v : "");
+const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** One review run's id: the same head, moment and combo give the same id, so a replayed event queues nothing twice. */
+export const runId = (r: Ref & { head: string; moment: Moment; kind: string }, c: Pick<Combo, "engine" | "model" | "effort"> & { mandatory?: boolean }) =>
+  `cr-${createHash("sha256").update(JSON.stringify([r.repo, r.number, r.head, r.moment, r.kind, label(c), c.mandatory === true])).digest("hex").slice(0, 16)}`;
+
+function runOf(r: Record<string, unknown>): Run {
+  const posted = r.posted === "pending" || r.posted === "posted" || r.posted === "refused" ? r.posted : null;
+  const status = r.status === "queued" || r.status === "running" || r.status === "done" || r.status === "failed" || r.status === "skipped" ? r.status : "failed";
+  return {
+    engine: r.engine === "codex" || r.engine === "claude-code" || r.engine === "codegenie" || r.engine === "codex-native" ? r.engine : "codex",
+    model: text(r.model), effort: text(r.effort), moment: r.moment === "push" ? "push" : "open", head: text(r.head), status, posted,
+    why: typeof r.why === "string" ? r.why : null, created: new Date(String(r.created_at)).getTime(),
+  };
+}
+
+/** A PR's on_push rounds over its whole life: its pushed heads with an automatic push review that finished. A head with a run still going never counts. */
+export async function pushRounds(tx: Tx, p: Ref): Promise<number> {
+  const { rows } = await tx.query(
+    `select count(*)::int as n from (
+       select head from runs where repo = $1 and number = $2 and kind = 'auto' and moment = 'push'
+       group by head having bool_and(status in ('done', 'failed')) and bool_or(status = 'done')) h`,
+    [p.repo, p.number],
+  );
+  return num(rows[0]?.n);
+}
+
+/** The pushed heads of a PR with an automatic push review queued, running or finished: the rounds spent or in flight. */
+export async function reservedRounds(tx: Tx, p: Ref): Promise<number> {
+  const { rows } = await tx.query("select count(distinct head)::int as n from runs where repo = $1 and number = $2 and kind = 'auto' and moment = 'push' and status <> 'skipped'", [p.repo, p.number]);
+  return num(rows[0]?.n);
+}
+
+/** The facts the rubric judges a PR head by. `entry` is the repo's config (undefined: not watched). */
+export async function factsFor(tx: Tx, entry: Entry | undefined, p: Ref, head: string, configErrors: string[] = []): Promise<Facts> {
+  if (!entry) return { watched: false, configErrors, head, rounds: 0, runs: [], open: [] };
+  const pr = (await tx.query("select head, tier, tier_head, tier_config from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
+  const t = pr && pr.tier_head === head && pr.tier_config === entry.hash ? tierOf(entry, text(pr.tier)) : undefined;
+  const runs = (await tx.query("select * from runs where repo = $1 and number = $2 and mandatory and kind <> 'oneoff'", [p.repo, p.number])).rows.map(runOf);
+  // A finding gates when an important one a mandatory, posted run found is still open.
+  const open: OpenFinding[] = (await tx.query(
+    `select f.id, f.title, f.path, f.line from findings f join runs r on r.id = f.run
+     where f.repo = $1 and f.number = $2 and f.outcome is null and f.severity = 'important' and r.mandatory and r.posted = 'posted'
+     order by f.id`,
+    [p.repo, p.number],
+  )).rows.map((r) => ({ id: text(r.id), title: text(r.title), path: text(r.path), line: num(r.line) }));
+  return { watched: true, seen: pr ? text(pr.head) : undefined, head, ...(t ? { tier: t } : {}), rounds: await pushRounds(tx, p), runs, open };
+}
+
+export type Finding = { id: string; severity: "important" | "nit" | "pre_existing"; path: string; line: number; title: string; why?: string; evidence?: string };
+
+const SEVERITIES = ["important", "nit", "pre_existing"] as const;
+const finding = (v: unknown): Finding | undefined => {
+  if (!isMap(v)) return undefined;
+  const severity = SEVERITIES.find((s) => s === v.severity);
+  if (!severity || typeof v.id !== "string" || typeof v.path !== "string" || typeof v.title !== "string") return undefined;
+  return { id: v.id, severity, path: v.path, line: typeof v.line === "number" ? v.line : 0, title: v.title.slice(0, 300), ...(typeof v.why === "string" ? { why: v.why.slice(0, 4000) } : {}), ...(typeof v.evidence === "string" ? { evidence: v.evidence.slice(0, 4000) } : {}) };
+};
+
+/** A finished review: the run is done and awaiting its post; its findings are filed (a finding still open stays one row, a closed one stays closed); the ones it says it saw fixed close. */
+export async function recordReview(tx: Tx, run: string, review: unknown): Promise<{ filed: number; fixed: number }> {
+  const r = (await tx.query("select repo, number, status from runs where id = $1 for update", [run])).rows[0];
+  if (!r) throw new Error(`no review run ${run}`);
+  if (r.status === "done") return { filed: 0, fixed: 0 };
+  if (!isMap(review) || !Array.isArray(review.findings)) throw new Error("a review result has a findings list");
+  const at = { repo: text(r.repo), number: num(r.number) };
+  const mandatory = (await tx.query("select mandatory from runs where id = $1", [run])).rows[0]?.mandatory === true;
+  let filed = 0;
+  for (const f of review.findings.flatMap((x) => finding(x) ?? [])) {
+    const n = await tx.query(
+      `insert into findings (repo, number, id, run, severity, path, line, title, why, evidence) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       on conflict (repo, number, id) do update set run = case when $11 then excluded.run else findings.run end, severity = case when $11 then excluded.severity else findings.severity end, path = case when $11 then excluded.path else findings.path end,
+         line = case when $11 then excluded.line else findings.line end where findings.outcome is null`,
+      [at.repo, at.number, f.id, run, f.severity, f.path, f.line, f.title, f.why ?? null, f.evidence ?? null, mandatory],
+    );
+    filed += n.rowCount;
+  }
+  const ids = Array.isArray(review.fixed) ? review.fixed.filter((x): x is string => typeof x === "string") : [];
+  // Only a mandatory recheck closes a finding by seeing it gone: an advisory review never lifts a blocker.
+  const closed = ids.length && mandatory ? await tx.query("update findings set outcome = 'fixed', outcome_at = now(), outcome_reason = 'the review found it gone at the head', outcome_by = 'review' where repo = $1 and number = $2 and id = any($3) and outcome is null", [at.repo, at.number, ids]) : { rowCount: 0 };
+  // A review that had to drop important findings (its verifier did not finish, or the result was cut to fit) did not finish: the
+  // gate waits on it as a failed run, never passes the head as clean.
+  const lost = isMap(review.withheld) ? num(review.withheld.important) || 0 : 0;
+  if (lost > 0) await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1", [run, `the review withheld ${lost} important finding${lost === 1 ? "" : "s"}: it did not finish`]);
+  else await tx.query("update runs set status = 'done', posted = 'pending', ended_at = now() where id = $1", [run]);
+  return { filed, fixed: closed.rowCount };
+}
+
+/** A run that could not finish (past its retries), with the reason the rubric shows. */
+export async function failRun(tx: Tx, run: string, why: string): Promise<void> {
+  const r = await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status in ('queued', 'running')", [run, why.slice(0, 500)]);
+  if (!r.rowCount) throw new Error(`review run ${run} isn't waiting for a result`);
+}
+
+/** What the post of a finished review came to: posted, or refused with the reason. */
+export async function settlePost(tx: Tx, run: string, state: "posted" | "refused", why?: string): Promise<void> {
+  const r = await tx.query("update runs set posted = $2, why = coalesce($3, why) where id = $1 and status = 'done' and posted = 'pending'", [run, state, why?.slice(0, 500) ?? null]);
+  if (!r.rowCount) throw new Error(`review run ${run} has no post waiting`);
+}
+
+/** The repo, PR number and head a run reviews (undefined for an unknown run). */
+export async function runHead(tx: Tx, run: string): Promise<(Ref & { head: string }) | undefined> {
+  const r = (await tx.query("select repo, number, head from runs where id = $1", [run])).rows[0];
+  return r ? { repo: text(r.repo), number: num(r.number), head: text(r.head) } : undefined;
+}

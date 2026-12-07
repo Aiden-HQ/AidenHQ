@@ -45,6 +45,7 @@ const Fields = z.looseObject({
   author: z.string().optional(),
   author_name: z.string().optional(),
   account: z.string().optional(),
+  data: z.looseObject({ agent_address: z.array(z.string()).optional() }).optional(),
 });
 type Fields = z.infer<typeof Fields>;
 
@@ -116,12 +117,20 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     conversation = rows.some((c) => c.conversation === flat && roots.includes(c.message)) ? flat : threaded;
     claims = rows.filter((c) => c.conversation === conversation);
   }
-  const r: Route = route({ released: false, attests, owner, summonable, echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster });
+  // Agents a mail's address already gave the ask to (its mailbox copy names them) are not summoned a second time by name.
+  const reached = attests ? (f.data?.agent_address ?? []) : [];
+  const r: Route = route({ released: false, attests, owner, summonable, echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster: roster.filter((t) => !reached.includes(t.key)) });
   if (r.route === "released") return;
   if (r.strip) await eventDisposition(tx, ws, e, "refused", "unattested: owner fields from a connection that does not attest were dropped", { connection });
   if (r.route === "echo") {
     await setRoute(tx, ws, e.position, "held");
     await eventDisposition(tx, ws, e, "echo", "the agent's own message came back");
+    return;
+  }
+  // The address event took the ask: a mailbox copy that summons nobody else is held, never handed to triage a second time.
+  if (r.route === "deliver" && reached.length) {
+    await setRoute(tx, ws, e.position, "held");
+    await eventDisposition(tx, ws, e, "held", "held: the agent's address already took this mail", { agents: reached });
     return;
   }
   for (const id of r.close) await tx.query("update core.summon_claims set state = 'closed' where workspace_id = $1 and id = $2", [ws, id]);
