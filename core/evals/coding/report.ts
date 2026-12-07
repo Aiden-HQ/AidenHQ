@@ -11,7 +11,7 @@ const median = (xs: readonly number[]) => {
 };
 const round = (n: number, p = 4) => Math.round(n * 10 ** p) / 10 ** p;
 
-export type ArmReport = { arm: string; items: number; passes: number; statuses: Record<string, number>; median_cost_usd: number; median_wall_s: number; total_cost_usd: number; relaunched: number; ungraded_votes: number };
+type ArmReport = { arm: string; items: number; passes: number; statuses: Record<string, number>; median_cost_usd: number; median_wall_s: number; total_cost_usd: number; relaunched: number; ungraded_votes: number };
 
 export function report(graded: readonly Graded[], items: readonly string[], tie = TIE) {
   const arms = [...new Set(graded.map((g) => g.arm))].sort();

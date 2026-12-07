@@ -18,7 +18,7 @@ import { until } from "../../test/until.ts";
 import { evalModels } from "../run.ts";
 import { SetFile, type Item } from "./build-set.ts";
 
-export type Arm = "codex" | "claude";
+type Arm = "codex" | "claude";
 export type ItemRun = {
   id: string;
   arm: Arm;
@@ -52,7 +52,7 @@ function cut(mirror: string, dir: string, item: Item): string {
   return `local/${name}`;
 }
 
-export async function runArm(o: { arm: Arm; items: Item[]; mirror: string; image: string; key: string; concurrency: number; timeoutMin: number; out: string }): Promise<ItemRun[]> {
+async function runArm(o: { arm: Arm; items: Item[]; mirror: string; image: string; key: string; concurrency: number; timeoutMin: number; out: string }): Promise<ItemRun[]> {
   const work = mkdtempSync(join(tmpdir(), "coding-eval-"));
   const state = join(work, "launcher");
   const repos = join(work, "repos", "local");
