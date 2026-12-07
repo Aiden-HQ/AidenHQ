@@ -1,7 +1,7 @@
 // The agent computers in the release kernel: the launcher's control address and key, the code host the install has (GitHub through the
 // App's vault files, plus the local bare repos), and the model price and key the box gateway uses. Absent a computer image in the
 // release, none of it is wired and `code_session` refuses `not_wired`.
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { codeHostFor, githubCodeHost, localCodeHost, type CodeHost, type GatewayDeps, type PublishFacts, type PushScope, type SessionHarness } from "../sandbox/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
@@ -101,8 +101,12 @@ export async function provisionInstanceRepo(localDir: string, repo: string | und
     if (code !== 0) throw new Error(`git ${args[0]} failed provisioning ${repo}: ${err.trim()}`);
     return out.trim();
   };
-  await git(["init", "--bare", "-q", "-b", "main", dir]);
-  const tree = await git(["--git-dir", dir, "mktree"], "");
-  const commit = await git(["--git-dir", dir, "commit-tree", tree, "-m", "instance repository"]);
-  await git(["--git-dir", dir, "update-ref", "refs/heads/main", commit]);
+  // Built beside its place and renamed in once it has its commit: an interrupted start leaves nothing the host would call reachable.
+  const building = `${dir}.building`;
+  rmSync(building, { recursive: true, force: true });
+  await git(["init", "--bare", "-q", "-b", "main", building]);
+  const tree = await git(["--git-dir", building, "mktree"], "");
+  const commit = await git(["--git-dir", building, "commit-tree", tree, "-m", "instance repository"]);
+  await git(["--git-dir", building, "update-ref", "refs/heads/main", commit]);
+  renameSync(building, dir);
 }

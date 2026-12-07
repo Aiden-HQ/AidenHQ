@@ -54,7 +54,9 @@ test("a fresh install's local instance repository is created once, with a commit
   const host = localCodeHost(local);
   expect(await host.reach("local/aidenhq-instance")).toBe(true);
   expect(await host.defaultBranch("local/aidenhq-instance")).toBe("main");
-  const head = Bun.spawnSync(["git", "--git-dir", join(local, "aidenhq-instance.git"), "rev-parse", "main"]).stdout.toString();
+  const rev = () => Bun.spawnSync(["git", "--git-dir", join(local, "aidenhq-instance.git"), "rev-parse", "--verify", "main^{commit}"]);
+  expect(rev().exitCode).toBe(0);
+  const head = rev().stdout.toString();
   await provisionInstanceRepo(local, "local/aidenhq-instance");
-  expect(Bun.spawnSync(["git", "--git-dir", join(local, "aidenhq-instance.git"), "rev-parse", "main"]).stdout.toString()).toBe(head);
+  expect(rev().stdout.toString()).toBe(head);
 });
