@@ -1,15 +1,20 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, normalize } from "node:path";
+import type { SkillIndex } from "../src/loop/index.ts";
 import type { TapeCall } from "./cases.ts";
-import { toolMap } from "./tool-map.ts";
+import { commands } from "./tool-map.ts";
 
 // The agent's shell in a replay (`--runtime codex`), ported from the agent-shell spike's replay shell (feat/agent-shell,
-// core/evals/shell-tape.ts). Nothing the legacy run recorded runs again: a command is answered with what the legacy run's shell
-// printed for the same command (white space aside), once per recording. A command the tape lacks may still run in the box when
-// it only reads the agent's own skill files or is plumbing (`date`, `echo`, `cd`): what the tool map already serves without a
-// recording. Anything else is `not_recorded`, a tape miss like any unrecorded read.
+// core/evals/shell-tape.ts). Nothing runs: a command is answered with what the legacy run's shell printed for the same command
+// (white space aside), once per recording. A read of the agent's own skill files (`cat`, `sed -n 'a,bp'`, `head -n`) is
+// answered from the skill index, as the box lays the skills out. Anything else is `not_recorded`, a tape miss like any
+// unrecorded read.
 
-type ShellAnswer = { how: "local"; local: true } | { how: "served" | "missed"; exit: number; output: string };
+type ShellAnswer = { how: "served" | "skill" | "missed"; exit: number; output: string };
 const same = (cmd: string) => cmd.replace(/\s+/g, " ").trim();
 const cmdOf = (args: unknown) => (typeof args === "object" && args !== null && "cmd" in args ? String(args.cmd) : "");
+export const NOT_RECORDED = "not_recorded: the replay has no recording of this command (a limit of the replay, not of the agent)\n";
+
 /** A recorded result as Codex's exec tool gave it (a header, then `Output:`): the command's own output and exit code, for the
  * new Codex to wrap in its own header. A recording without the header is all output. */
 export function recordedRun(result: string, error?: string): { exit: number; output: string } {
@@ -19,10 +24,34 @@ export function recordedRun(result: string, error?: string): { exit: number; out
   const code = /Process exited with code (-?\d+)/.exec(result.slice(0, at));
   return { exit: code ? Number(code[1]) : 0, output: result.slice(at + "Output:\n".length) };
 }
-export const NOT_RECORDED = "not_recorded: the replay has no recording of this command (a limit of the replay, not of the agent)\n";
 
-/** One case's shell: `tape` is read at each command, so a world serving case after case swaps it under the same shell. */
-export function tapeShell(o: { tape(): readonly TapeCall[]; miss(cmd: string): Promise<void> | void }) {
+const SKILL_FILE = /\/skills\/([^/]+)\/(.+)$/;
+/** One read of skill files, as one simple command: `cat f…`, `sed -n 'a,bp' f…` or `head -n N f…` (redirects aside). */
+export function skillRead(cmd: string, skills: SkillIndex): string | undefined {
+  const all = commands(cmd);
+  const [head = "", ...rest] = all.length === 1 ? (all[0] ?? []) : [];
+  let lines: [number, number] = [1, Number.POSITIVE_INFINITY];
+  let files = rest;
+  const range = /^(\d+),(\d+)p$/.exec(rest[1] ?? "");
+  if (head === "sed" && rest[0] === "-n" && range) [lines, files] = [[Number(range[1]), Number(range[2])], rest.slice(2)];
+  else if (head === "head" && rest[0] === "-n" && /^\d+$/.test(rest[1] ?? "")) [lines, files] = [[1, Number(rest[1])], rest.slice(2)];
+  else if (head !== "cat") return undefined;
+  if (!files.length || files.some((f) => f.startsWith("-"))) return undefined;
+  const texts = files.map((f) => {
+    const m = SKILL_FILE.exec(normalize(f));
+    const skill = m?.[1] ? skills.get(m[1]) : undefined;
+    if (!skill || !m?.[2]) return undefined;
+    const root = dirname(skill.file);
+    const file = normalize(join(root, m[2]));
+    return file.startsWith(`${root}/`) && existsSync(file) && statSync(file).isFile() ? readFileSync(file, "utf8") : undefined;
+  });
+  if (texts.some((t) => t === undefined)) return undefined;
+  const text = texts.join("");
+  return head === "cat" ? text : `${text.split("\n").slice(lines[0] - 1, lines[1]).join("\n")}\n`;
+}
+
+/** One world's shell: `tape` is read at each command, so a world serving case after case swaps it under the same shell. */
+export function tapeShell(o: { tape(): readonly TapeCall[]; skills(): SkillIndex; miss(cmd: string): Promise<void> | void }) {
   let used = new Set<number>();
   let tape: readonly TapeCall[] = [];
   return {
@@ -35,10 +64,8 @@ export function tapeShell(o: { tape(): readonly TapeCall[]; miss(cmd: string): P
         used.add(at);
         return { how: "served", ...recordedRun(hit.result ?? "", hit.error) };
       }
-      const m = toolMap("shell", { cmd });
-      if (m.kind === "none" || (m.kind === "core" && m.tool === "skill_read")) {
-        return { how: "local", local: true };
-      }
+      const own = skillRead(cmd, o.skills());
+      if (own !== undefined) return { how: "skill", exit: 0, output: own };
       await o.miss(cmd);
       return { how: "missed", exit: 1, output: NOT_RECORDED };
     },

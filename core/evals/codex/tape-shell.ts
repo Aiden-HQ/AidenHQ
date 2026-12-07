@@ -1,7 +1,7 @@
-// Codex's shell in the replay eval's box (Dockerfile): `bash -lc <command>` from Codex never runs here. The command goes to
-// the replay over the box's own MCP endpoint, which answers it from the legacy recordings (evals/shell-tape.ts) or says it may
-// run here (a read of the agent's own skill files, or plumbing). Anything not Codex's (another caller, another form) runs the
-// real shell. Argv: <real shell> <the shell's own arguments>.
+// Codex's shell in the replay eval's box (Dockerfile): `bash -lc <command>` from Codex never runs. The command goes to the
+// replay over the box's own MCP endpoint, which answers it from the legacy recordings or the agent's skill files
+// (evals/shell-tape.ts). Codex's shell in any other form is refused; a shell anything else starts (the runner's) is the real one.
+// Argv: <real shell> <the shell's own arguments>.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -32,7 +32,7 @@ if (cmd === undefined) {
 
 const spec = z.looseObject({ kernelUrl: z.string() }).parse(JSON.parse(readFileSync(join(process.env["AIDENHQ_OUT"] ?? "/aidenhq-out", "session.json"), "utf8")));
 const Answer = z.looseObject({ result: z.looseObject({ content: z.array(z.looseObject({ text: z.string().optional() })).optional() }).optional(), error: z.looseObject({ message: z.string().optional() }).optional() });
-const Verdict = z.object({ local: z.literal(true).optional(), exit: z.number().optional(), output: z.string().optional() });
+const Verdict = z.object({ exit: z.number(), output: z.string() });
 const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: TOOL, arguments: { cmd } } });
 const headers = { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" };
 
@@ -55,6 +55,5 @@ const verdict = ((): z.infer<typeof Verdict> => {
     return { exit: 1, output: `eval shell: ${text === undefined ? "the replay never answered" : text.slice(0, 300)}\n` };
   }
 })();
-if (verdict.local) runReal();
-process.stdout.write(verdict.output ?? "");
-process.exit(verdict.exit ?? 1);
+process.stdout.write(verdict.output);
+process.exit(verdict.exit);

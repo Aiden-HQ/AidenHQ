@@ -1,13 +1,13 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { LABEL } from "../launcher/protocol.ts";
 import type { SkillIndex } from "../src/loop/index.ts";
 import type { Models } from "../src/models/index.ts";
-import type { SandboxOpts } from "../src/runtime/computers.ts";
+import type { SandboxOpts } from "../src/runtime/index.ts";
 import { codeHostFor, localCodeHost } from "../src/sandbox/index.ts";
 
 // The Codex runtime in a replay (`--runtime codex`, ADR 0024): each case's world runs its agent as a Codex turn in a box on
@@ -50,6 +50,8 @@ export type CodexEval = { image: string; world(models: Models): Promise<CodexWor
 export function codexEval(o: { key: string; image?: string; log?: (msg: string, f?: Record<string, unknown>) => void }): CodexEval {
   const image = o.image ?? CODEX_IMAGE;
   if (spawnSync("docker", ["image", "inspect", image], { stdio: "ignore" }).status !== 0) throw new Error(`no image ${image}: build it with ${BUILD}`);
+  // A launcher retires every CI runner container it finds whose image is not its own: never beside an install's runners.
+  if (sh("docker", ["ps", "-aq", "--filter", `label=${LABEL.kind}=runner`]).trim()) throw new Error("this Docker runs AidenHQ CI runners: run the Codex replay on another one");
   const run = randomBytes(3).toString("hex");
   const name = `ahq-eval-${run}`;
   // A subnet no other network on this Docker holds: a few tries over random ones.
@@ -97,9 +99,16 @@ export function codexEval(o: { key: string; image?: string; log?: (msg: string, 
         },
         stdio: ["ignore", "ignore", err],
       });
+      closeSync(err);
       const deadline = Date.now() + 30_000;
       while (!(await fetch(`http://127.0.0.1:${controlPort}/health`).then((r) => r.ok, () => false))) {
-        if (Date.now() > deadline || proc.exitCode !== null) throw new Error(`the eval's launcher never answered (its log: ${join(state, "launcher.log")})`);
+        if (Date.now() > deadline || proc.exitCode !== null) {
+          proc.kill();
+          const log = spawnSync("tail", ["-c", "2000", join(state, "launcher.log")], { encoding: "utf8" }).stdout;
+          rmSync(data, { recursive: true, force: true });
+          rmSync(state, { recursive: true, force: true });
+          throw new Error(`the eval's launcher never answered: ${log.trim().slice(-500)}`);
+        }
         await Bun.sleep(200);
       }
       return {

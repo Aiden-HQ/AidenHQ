@@ -33,13 +33,14 @@ bun run eval --workload aiden --from 2026-12-05 --to 2026-12-07 --runtime codex 
   The judge still uses the cache.
 - Codex's shell is the image's tape shim (`codex/tape-shell.ts`): Codex runs every command as `bash -lc <command>`, and the shim
   sends it to the replay (`shell-tape.ts`, from the agent-shell spike), never to a real shell. A command the legacy run's shell
-  recorded gets that output and exit code, once per recording; one that only reads the agent's own skill files or is
-  plumbing (`date`, `cd`, `echo`) runs in the box; anything else answers `not_recorded` and counts as a tape miss. So legacy
-  shell work no longer leaves a case uncovered (a `gh` write still does), and the shell reaches no network. The shim's tool
-  is answered by the replay and never listed to Codex.
+  recorded gets that output and exit code, once per recording; a plain read of the agent's own skill files (`cat`,
+  `sed -n 'a,bp'`, `head -n`) is answered from the skill index; anything else answers `not_recorded` and counts as a tape
+  miss. So legacy shell work no longer leaves a case uncovered (a `gh` write still does), and no command runs or reaches the
+  network. The shim's tool is answered by the replay and never listed to Codex. Intake's batches stay on the loop.
+- A Docker that runs AidenHQ CI runners is refused: a launcher retires runner containers that are not its own.
 - The image's `/etc/codex/managed_config.toml` turns off Codex's hosted `web_search` (no tape serves it) and its shell
   snapshot, above the runner's flags.
-- The report adds `runtime: "codex"` and `codex`: the shell's answers (`served`, `local`, `missed`), the cases with a non-shell
+- The report adds `runtime: "codex"` and `codex`: the shell's answers (`served`, `skill`, `missed`), the cases with a non-shell
   miss, Codex's own time per tool call (from its session log), and the score on the cases the loop's run covers alone, to
   compare with a loop baseline.
 

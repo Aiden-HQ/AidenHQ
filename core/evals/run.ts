@@ -256,6 +256,8 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const files = o.files ?? defaultFiles(STORE_DIR, o.from, o.to);
   const store = await readStore(files);
   const codex = o.runtime === "codex";
+  // Intake's replay runs its batches in order on one task state; the Codex runtime replays one case per world.
+  if (codex && o.workload === "intake") throw new Error("--runtime codex replays agent jobs, not Intake's batches");
   const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR), { shell: codex });
   // The cases the loop's own run covers (no shell): the Codex run is also scored on these, to compare with a loop baseline.
   const loopCases = codex ? new Set(buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR)).cases.map((c) => c.id)) : undefined;
@@ -398,14 +400,16 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
         });
         const days = new Set(cases.filter((c) => verdicts.has(c.id)).map((c) => c.day)).size;
         const score = scoreAiden({ cases, runs: runs.filter((r) => !r.failed), verdicts, coverage: coverage.rate, days });
+        // The loop's cases alone, gated on their own coverage and days.
         const onLoop = loopCases && runs.filter((r) => !r.failed && loopCases.has(r.id));
+        const loopScore = onLoop && scoreAiden({ cases, runs: onLoop, verdicts, coverage: eligible ? onLoop.filter((r) => verdicts.has(r.id)).length / eligible : 0, days: new Set(cases.filter((c) => loopCases?.has(c.id) && verdicts.has(c.id)).map((c) => c.day)).size });
         return {
           ...base,
           window: { from: o.from, to: o.to, days },
           coverage,
           cost: costOf(runs),
           score,
-          ...(codex && onLoop ? { runtime: "codex" as const, codex: codexReport(runs, scoreAiden({ cases, runs: onLoop, verdicts, coverage: coverage.rate, days })) } : {}),
+          ...(loopScore ? { runtime: "codex" as const, codex: codexReport(runs, loopScore) } : {}),
         };
       } finally {
         m1.close();
@@ -422,11 +426,11 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
 
 /** The Codex run's own counts: its shell's answers, Codex's time per tool call, and its score on the loop's cases alone. */
 function codexReport(runs: readonly CaseRun[], loopSet: ReturnType<typeof scoreAiden>): NonNullable<Report["codex"]> {
-  const sum = (k: "served" | "local" | "missed") => runs.reduce((n, r) => n + (r.shell?.[k] ?? 0), 0);
+  const sum = (k: "served" | "skill" | "missed") => runs.reduce((n, r) => n + (r.shell?.[k] ?? 0), 0);
   const ms = runs.flatMap((r) => r.toolMs ?? []).sort((a, b) => a - b);
   const pct = (p: number) => ms[Math.min(ms.length - 1, Math.ceil((p / 100) * ms.length) - 1)] ?? 0;
   return {
-    shell: { served: sum("served"), local: sum("local"), missed: sum("missed"), cases_missed: runs.filter((r) => (r.shell?.missed ?? 0) > 0).length },
+    shell: { served: sum("served"), skill: sum("skill"), missed: sum("missed"), cases_missed: runs.filter((r) => (r.shell?.missed ?? 0) > 0).length },
     other_miss_cases: runs.filter((r) => r.misses.some((m) => m !== "shell")).length,
     tool_ms: { n: ms.length, p50: pct(50), p90: pct(90) },
     web_search: "disabled",
