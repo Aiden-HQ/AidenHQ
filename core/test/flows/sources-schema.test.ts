@@ -146,3 +146,18 @@ test("an app login reads only its declared sources' views", () =>
     }
   }));
 
+
+test("a view declared by table has the table's columns in order, then the host's, then tsv", () =>
+  inDb(async (w) => {
+    await w.apply(testDecl({ views: [{ name: "messages", table: "message" }, { name: "people", table: "users" }] }));
+    const columns = async (name: string) =>
+      (await w.db.owner.pool.query("select column_name from information_schema.columns where table_schema = 'src_test' and table_name = $1 order by ordinal_position", [name])).rows.map((r) => r.column_name);
+    const host = ["baseline", "first_seen_at", "ingested_at", "seq"];
+    expect(await columns("messages")).toEqual([...Object.keys(MESSAGE.cols), ...host, "tsv"]);
+    expect(await columns("people")).toEqual(["user_id", "handle", "is_bot", ...host]);
+  }));
+
+test("a view over a table the source does not declare is refused", () =>
+  inDb(async (w) => {
+    await expect(w.apply(testDecl({ views: [{ name: "ghosts", table: "ghost" }] }))).rejects.toThrow(/view ghosts: table ghost is not declared/);
+  }));

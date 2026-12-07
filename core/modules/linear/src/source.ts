@@ -35,16 +35,15 @@ const CYCLE: Table = {
   tracked: ["name", "starts_at", "ends_at"], scope: "team",
 };
 
-const common = "baseline, first_seen_at, ingested_at, seq";
 export const decl: SourceDecl = {
   name: "linear",
   // People are read by the apps platform's people matching; projects and cycles are the bulk-ingest toggle's.
   tables: [ISSUE, COMMENT, PROJECT, CYCLE, { ...USERS, requiredBy: PEOPLE }],
   views: [
-    { name: "issues", select: `SELECT issue_id, identifier, title, description, status, priority, assignee_id, assignee, creator_id, team, project, labels, created_at_src, source_updated_at, url, ${common}, tsv FROM src_linear.issue`, comment: "Linear issues updated in the last 30 days, then every change (list_issues). source_updated_at is Linear's; first_seen_at ours; baseline = from the first sync. assignee_id joins src_linear.users.user_id." },
-    { name: "comments", select: `SELECT comment_id, issue_id, identifier, team, author_id, author, body, created_at, url, ${common}, tsv FROM src_linear.comment`, comment: "Comments on the issues the owner is assigned or created (list_comments), not every issue." },
-    { name: "projects", select: `SELECT project_id, name, state, lead, target_date, url, source_updated_at, ${common} FROM src_linear.project`, comment: "Linear projects (list_projects)." },
-    { name: "cycles", select: `SELECT cycle_id, team, number, name, starts_at, ends_at, ${common} FROM src_linear.cycle`, comment: "Linear cycles per team (list_cycles)." },
+    { name: "issues", table: "issue", comment: "Linear issues updated in the last 30 days, then every change (list_issues). source_updated_at is Linear's; first_seen_at ours; baseline = from the first sync. assignee_id joins src_linear.users.user_id." },
+    { name: "comments", table: "comment", comment: "Comments on the issues the owner is assigned or created (list_comments), not every issue." },
+    { name: "projects", table: "project", comment: "Linear projects (list_projects)." },
+    { name: "cycles", table: "cycle", comment: "Linear cycles per team (list_cycles)." },
     { name: "changes", select: "SELECT seq, entity, entity_id, scope, field, old_value, new_value, url, observed_at, false AS baseline FROM src_linear.change", comment: "Field changes after the baseline: entity issue (title, status, assignee_id, priority, project; scope = team), project or cycle." },
   ],
   reads: { assignee_of: "SELECT issue_id, assignee_id FROM src_linear.issue WHERE workspace_id = $1 AND issue_id = ANY($2::text[])" },

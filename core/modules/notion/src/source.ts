@@ -29,14 +29,13 @@ const COMMENTS: Table = {
   tracked: ["comments_hash"], scope: "workspace", url: "url", search: ["comments_text"], requiredBy: FEATURE,
 };
 
-const common = "baseline, first_seen_at, ingested_at, seq";
 export const decl: SourceDecl = {
   name: "notion",
   // People are read by the apps platform's people matching; the pages themselves are the bulk-ingest toggle's.
   tables: [PAGE, COMMENTS, { ...USERS, requiredBy: PEOPLE }],
   views: [
-    { name: "pages", select: `SELECT page_id, type, title, url, last_edited_at, workspace, ${common}, tsv FROM src_notion.page`, comment: "Pages, database rows and databases (type) the owner edited or recently viewed, from notion-search and notion-list-recent-pages; not the whole workspace. last_edited_at is Notion's; first_seen_at ours; baseline = from the first sync." },
-    { name: "comments", select: `SELECT page_id, title, url, comments_hash, comments_text, mentions_me, owner_in, workspace, ${common}, tsv FROM src_notion.page_comments`, comment: "The latest text of each watched page's comments as notion-get-comments returned it (one row per page, not per comment); mentions_me = the owner is mentioned, owner_in = the owner wrote in a discussion on it. comments_hash changes with every new comment." },
+    { name: "pages", table: "page", comment: "Pages, database rows and databases (type) the owner edited or recently viewed, from notion-search and notion-list-recent-pages; not the whole workspace. last_edited_at is Notion's; first_seen_at ours; baseline = from the first sync." },
+    { name: "comments", table: "page_comments", comment: "The latest text of each watched page's comments as notion-get-comments returned it (one row per page, not per comment); mentions_me = the owner is mentioned, owner_in = the owner wrote in a discussion on it. comments_hash changes with every new comment." },
     { name: "changes", select: "SELECT seq, entity, entity_id, scope, field, old_value, new_value, url, observed_at, false AS baseline FROM src_notion.change", comment: "Field changes after the baseline: entity page (title, last_edited_at) or page_comments (comments_hash), scope = workspace id." },
   ],
   reads: { comments_hash_of: "SELECT page_id, comments_hash FROM src_notion.page_comments WHERE workspace_id = $1 AND page_id = ANY($2::text[])" },

@@ -43,8 +43,22 @@ export const Table = z.strictObject({
 });
 export type Table = z.infer<typeof Table>;
 
-export const ViewDecl = z.strictObject({ name: Ident, select: z.string().min(1), comment: z.string().optional() });
-export type ViewDecl = z.infer<typeof ViewDecl>;
+// A view is its own `select`, or `table`: one view over that table's columns, in their declared order, then the host's
+// columns (and `tsv` when the table is searchable). Only a view that joins, filters, renames or reorders writes a select.
+export const ViewDecl = z.union([
+  z.strictObject({ name: Ident, select: z.string().min(1), comment: z.string().optional() }),
+  z.strictObject({ name: Ident, table: Ident, comment: z.string().optional() }),
+]);
+export type ViewDecl = z.input<typeof ViewDecl>;
+export type ResolvedView = { name: string; select: string; comment?: string | undefined };
+
+const HOST_VIEW_COLUMNS = ["baseline", "first_seen_at", "ingested_at", "seq"];
+
+/** The `select` of the default view over a table. */
+export function tableViewSelect(source: string, t: Table): string {
+  const cols = [...Object.keys(t.cols), ...HOST_VIEW_COLUMNS, ...(t.search?.length ? ["tsv"] : [])];
+  return `SELECT ${cols.join(", ")} FROM src_${source}.${t.name}`;
+}
 
 // The static half of a source, fixed at load: what the kernel creates and how it schedules passes.
 export const SourceDecl = z.strictObject({
@@ -57,6 +71,17 @@ export const SourceDecl = z.strictObject({
   overlapMs: z.number().int().min(0).default(0),
   historyDays: z.number().int().min(0),
   everyMs: z.number().int().min(0),
+}).transform((d, ctx): Omit<typeof d, "views"> & { views: ResolvedView[] } => {
+  const views = d.views.map((v, i): ResolvedView => {
+    if ("select" in v) return v;
+    const t = d.tables.find((x) => x.name === v.table);
+    if (!t) {
+      ctx.addIssue({ code: "custom", path: ["views", i, "table"], message: `view ${v.name}: table ${v.table} is not declared` });
+      return { name: v.name, select: "" };
+    }
+    return { name: v.name, select: tableViewSelect(d.name, t), comment: v.comment };
+  });
+  return { ...d, views };
 });
 export type SourceDecl = z.input<typeof SourceDecl>;
 export type ParsedSourceDecl = z.infer<typeof SourceDecl>;
