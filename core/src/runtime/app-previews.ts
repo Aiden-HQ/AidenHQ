@@ -28,10 +28,16 @@ const POLL_MS = 2_000;
 // A preview waits out its whole build (the launcher's own limit is 30 minutes) before it starts.
 const BUILD_WAIT_MS = 35 * 60_000;
 const SHA = /^[0-9a-f]{40}$/;
+// The apps platform's identity gate on a new generation: its probes (75 s) and a renderer slot.
+const GATE_MS = 120_000;
 
-const Row = z.object({ name: z.string(), app: z.string(), pr: z.number(), sha: z.string(), state: z.enum(["deploying", "healthy", "failed", "removing"]), reason: z.string().nullable(), gen: z.number(), secrets: z.record(z.string(), z.string()) });
+const Row = z.object({ name: z.string(), app: z.string(), pr: z.number(), sha: z.string(), state: z.enum(["deploying", "healthy", "failed", "unknown", "removing"]), reason: z.string().nullable(), gen: z.number(), secrets: z.record(z.string(), z.string()) });
 type Row = z.infer<typeof Row>;
 type Parent = { app: string; repo: string; branch: string; host: string; decl: Decl };
+
+const Gate = z.object({ ok: z.boolean(), why: z.string().optional(), fault: z.literal(true).optional() });
+/** The identity gate couldn't be checked (a platform fault): the preview stops, and the same head is tried again. */
+class GateFault extends Error {}
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").slice(0, 300);
 
@@ -44,6 +50,7 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
   const declared = (m: LoadedModule) => m.manifest.apps_host === true;
   const add = <S extends z.ZodType>(name: string, args: S, run: (a: z.infer<S>) => Promise<unknown>) => host.registerHostFn(name, args, (_call, a) => run(args.parse(a)), declared);
   const q = d.store.pool;
+  host.registerOpNamespace("preview", z.literal("check"));
 
   // The apps that get previews now, each with where its code lives and its shared host (never a third-party module's: its
   // code builds nowhere on this server).
@@ -89,8 +96,18 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
   };
 
   // The outcome lands only while the row still asks for this head: a newer push or a removal goes round again.
-  const settle = (row: Row, set: { state: "healthy" | "failed"; reason?: string; address?: string }) =>
+  const settle = (row: Row, set: { state: "healthy" | "failed" | "unknown"; reason?: string; address?: string }) =>
     q.query("update core.app_previews set state = $4, reason = $5, address = $6, updated_at = now() where workspace_id = $1 and name = $2 and sha = $3 and state = 'deploying'", [d.ws, row.name, row.sha, set.state, set.reason ?? null, set.address ?? null]);
+
+  // A preview is served too: before it is routed, the apps platform's identity gate (legacy apps-mcp deploy.ts preview()) at
+  // the generation's own address. An answer that isn't a verdict fails closed, as a fault.
+  const identityGate = async (name: string, gen: number): Promise<z.infer<typeof Gate>> => {
+    const m = [...host.registry.modules.values()].find((x) => x.manifest.apps_host === true);
+    if (!m) return { ok: false, fault: true, why: "not checked: no apps platform is loaded" };
+    const r = await host.workers.invoke(m.name, "preview:check", { name, gen }, GATE_MS, { by: { module: m.name, agent: "deploy-check" } });
+    const v = "ok" in r ? Gate.safeParse(r.value) : undefined;
+    return v?.success ? v.data : { ok: false, fault: true, why: `not checked: ${"error" in r ? r.why : "the apps platform gave no verdict"}` };
+  };
 
   async function deploy(row: Row): Promise<void> {
     let started = 0;
@@ -135,6 +152,8 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
         s = await d.port.status(row.name).catch(() => null);
       }
       if (!proven(s) || !s?.address) throw new HostRefused(`it wasn't healthy after ${graceS}s (${s ? `${s.state}, restarts ${s.restarts}${s.oom ? ", out of memory" : ""}${s.exitCode !== null ? `, exit ${s.exitCode}` : ""}` : "no container"})`);
+      const gate = await identityGate(row.name, gen);
+      if (!gate.ok) throw gate.fault ? new GateFault(gate.why) : new HostRefused(gate.why ?? "its identity couldn't be confirmed");
       await settle(row, { state: "healthy", address: s.address });
       // The preview's earlier heads' images go; this one stays while it serves.
       await d.images.keep(row.name, [image]).catch((e: unknown) => console.error(`apps: removing preview ${row.name}'s old images failed`, e));
@@ -142,6 +161,8 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
       // A preview that didn't come up stops (its data kept until it is removed); nothing else waits on it.
       if (started) await d.port.stop(row.name, started).catch((err: unknown) => console.error(`apps: stopping preview ${row.name} failed`, err));
       // A build's own output stays off the pull request: the note says only that the head didn't build.
+      // A gate fault is not the head's: `unknown`, so the next pass tries the same head again (a `failed` head waits for a push).
+      if (e instanceof GateFault) return void (await settle(row, { state: "unknown", reason: e.message }));
       await settle(row, { state: "failed", reason: e instanceof BuildFailed ? "its image didn't build at this head" : e instanceof HostRefused ? e.message : `it couldn't be built or started (${message(e)})` });
     }
   }
@@ -157,7 +178,7 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
   // The apps that get previews: where their PRs come from (repository and deploy branch) and their shared host.
   add("apps.previewable", z.strictObject({}), async () => ({ apps: (await parents()).map(({ app, repo, branch, host: h }) => ({ app, repo, branch, host: h })) }));
   // The preview of one PR at its head, started in the background; the same head again changes nothing (a failed head waits
-  // for the next push). Answers its state.
+  // for the next push; an `unknown` one goes again). Answers its state.
   add("apps.preview_put", Pr.extend({ sha: z.string().regex(SHA) }), async (a) => {
     if (!(await parents(a.app)).length) throw new HostRefused(`app ${a.app} gets no previews: it must be shared, its code in a watched agents org repository, and previews on`);
     const name = previewName(a.app, a.pr);
@@ -165,7 +186,7 @@ export function bindPreviewHostFns(host: ModuleHost, d: AppsHost): void {
     const { rows } = await q.query(
       `insert into core.app_previews (workspace_id, name, app, pr, sha, state) values ($1, $2, $3, $4, $5, 'deploying')
        on conflict (workspace_id, name) do update set sha = excluded.sha, state = 'deploying', reason = null, updated_at = now()
-         where core.app_previews.state <> 'removing' and core.app_previews.sha <> excluded.sha
+         where core.app_previews.state <> 'removing' and (core.app_previews.sha <> excluded.sha or core.app_previews.state = 'unknown')
        returning state`,
       [d.ws, name, a.app, a.pr, a.sha],
     );

@@ -1,6 +1,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
 import { pendingDeploys } from "./pending.ts";
+import { checkApp, NoRenderer } from "./render.ts";
 
 // Pull request previews (ported from legacy apps-mcp previews.ts): the newest PER_APP open PRs of each app that gets previews
 // (the kernel says which: `apps.previewable`) run at their heads; every other preview goes. Only same-repository PRs into the
@@ -14,6 +15,7 @@ type Query = HostApi["db"]["query"];
 export type Effect = { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined };
 
 export const PER_APP = 3;
+const GATE_S = 75;
 const SHA = /^[0-9a-f]{40}$/;
 // A removal note sent and waiting on GitHub's word: `said` is gone:<sha>.
 const GONE = "gone:";
@@ -116,7 +118,7 @@ async function pass(q: Query, ctx: HostApi, position: string): Promise<Effect[]>
       console.error(`apps: preview ${n} not started`, e);
     }
     // The note follows what the kernel last reported for this head: its address once healthy, or why it failed.
-    const p = live.find((x) => x.name === n && x.sha === w.sha && (x.state === "healthy" || x.state === "failed"));
+    const p = live.find((x) => x.name === n && x.sha === w.sha && (x.state === "healthy" || x.state === "failed" || x.state === "unknown"));
     // Its address is part of what was said: a host the owner moved is said again.
     const key = p ? `${w.sha}:${p.state}:${digest(p.url ?? "")}` : undefined;
     const note = notes.get(n);
@@ -125,6 +127,26 @@ async function pass(q: Query, ctx: HostApi, position: string): Promise<Effect[]>
     await q("update previews set said = $2 where name = $1", [n, key]);
   }
   return out;
+}
+
+/**
+ * `preview:check`: the identity gate on a preview's new generation, before the kernel routes it (legacy apps-mcp deploy.ts
+ * preview()). `fault`: the platform couldn't run it, so the kernel tries the same head again; an install with no renderer has
+ * nothing to probe with, as legacy's had no identity probe.
+ */
+export async function previewCheck(input: unknown, ctx: HostApi): Promise<{ ok: boolean; why?: string; fault?: true }> {
+  const { name: preview, gen } = z.object({ name: z.string(), gen: z.number().int().positive() }).parse(input);
+  let checks: Awaited<ReturnType<typeof checkApp>>["checks"];
+  try {
+    ({ checks } = await checkApp(ctx, preview, GATE_S, true, Date.now() + GATE_S * 1000, gen));
+  } catch (e) {
+    if (e instanceof NoRenderer) return { ok: true };
+    return { ok: false, fault: true, why: `not checked: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}` };
+  }
+  const id = checks.find((c) => c.probe === "identity");
+  if (id?.ok) return { ok: true };
+  // No identity result: the generation stopped running before it could be probed.
+  return { ok: false, why: (id ?? checks[0])?.findings[0]?.what ?? "couldn't confirm the app refuses requests without the platform's sign-in" };
 }
 
 /** Each event once, by its position, with the effects its first delivery owed; `fn` runs for the batch's new ones. */

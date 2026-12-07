@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { appSchema, gateTable, identityKeys, myAppsFor, whoIs, type GateDeps } from "../../src/modhost/index.ts";
 import type { AppImages } from "../../src/runtime/index.ts";
+import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { z } from "zod";
@@ -52,7 +53,21 @@ afterEach(async () => {
   h = undefined;
 }, 30_000);
 
-async function previewWorld() {
+// The renderer, for the identity gate: `answer` is what a page check's probes got (by default every one refused).
+function fakeJobs() {
+  const runs: JobRun[] = [];
+  let answer: (job: JobRun, input: Record<string, unknown>) => unknown = (_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, pages: [] });
+  const jobs: JobPort = {
+    async run(job): Promise<JobOutcome> {
+      runs.push(job);
+      const out = await answer(job, JSON.parse(job.input));
+      return { exitCode: 0, timedOut: false, output: JSON.stringify(out), log: "" };
+    },
+  };
+  return { jobs, runs, answer: (f: typeof answer) => (answer = f) };
+}
+
+async function previewWorld(o: { render?: boolean } = {}) {
   const official = mkdtempSync(join(tmpdir(), "ahq-previews-"));
   cpSync(join(RUN, "official"), official, { recursive: true });
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
@@ -68,7 +83,9 @@ async function previewWorld() {
       return { image: digest(at ?? "a"), sha: at ?? sha("a") };
     },
   };
-  const w = await hostWorld({ livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, apps: { port: fake.port, images, agentsOrgs: () => ["Example-Org"], toolsUrl: "http://gate:3131/apps/v1" } });
+  const jobs = fakeJobs();
+  const render = o.render ? { jobs: jobs.jobs, renderImage: `example.test/computer@sha256:${"c".repeat(64)}` } : {};
+  const w = await hostWorld({ livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, apps: { port: fake.port, images, agentsOrgs: () => ["Example-Org"], toolsUrl: "http://gate:3131/apps/v1", ...render } });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");
@@ -100,7 +117,7 @@ async function previewWorld() {
     return names.every((x) => r.some((p) => p.name === x && (p.state === "healthy" || p.state === "failed"))) && r;
   });
   const gate = (settings: Record<string, unknown>): GateDeps => ({ store: w.core.store, ws: w.ws, vault: w.vault.vault, signin: () => "https://board.example.com", setting: (k) => settings[k], session: async () => undefined });
-  return { ...w, fake, built, held, setting, share, event, pr, resync, tick, take, invoke, rows, upNow, gate };
+  return { ...w, fake, jobs, built, held, setting, share, event, pr, resync, tick, take, invoke, rows, upNow, gate };
 }
 
 test("a shared app's newest three same-repository PRs into its branch preview at their heads, as the parent with the overrides", async () => {
@@ -265,3 +282,43 @@ test("a note carried from legacy waits for its repository's baseline, then rewri
   await outcome("delivered");
   expect((await a.db.owner.pool.query(`select name from "mod_apps-platform".previews`)).rows).toEqual([]);
 }, 60_000);
+
+test("a preview is routed only once it passes the identity gate: one serving without sign-in fails, one the platform couldn't check goes again", async () => {
+  const a = await previewWorld({ render: true });
+  h = a;
+  await a.share("dash", "dash.example.com");
+  await a.setting("app_previews", true);
+  await a.setting("github_repos", ["example-org/dash"]);
+  await a.resync();
+  // What each check saw: the preview's own generation, reached directly while the gate held no address for it.
+  const seen: { app: unknown; url: unknown; network: unknown; address: unknown }[] = [];
+  let faults = 1;
+  a.jobs.answer(async (job, input) => {
+    const [row] = await a.q("select address from core.app_previews where workspace_id = $1 and name = $2", [a.ws, input.app]);
+    seen.push({ app: input.app, url: input.url, network: job.network, address: row?.address });
+    if (input.app === "dash-pr-23" && faults-- > 0) throw new Error("the launcher refused the job");
+    return { probes: (input.probes as unknown[]).map((_p, i) => ({ status: input.app === "dash-pr-22" && i === 0 ? 200 : 401 })), quality: null, pages: [] };
+  });
+  await a.invoke("on_github", [21, 22, 23].map((x) => a.event("pull_request.opened", x, sha(String(x - 20)))));
+  const r = await a.upNow(["dash-pr-21", "dash-pr-22"]);
+
+  // Passed: routed at the address it was checked at.
+  const passed = seen.find((x) => x.app === "dash-pr-21");
+  expect(passed).toMatchObject({ network: { app: "dash-pr-21" }, address: null });
+  expect(r.find((x) => x.name === "dash-pr-21")).toMatchObject({ state: "healthy" });
+  expect(String(passed?.url)).toStartWith(`http://${r.find((x) => x.name === "dash-pr-21")?.address}`);
+
+  // Serves without the platform's sign-in: stopped, never routed, failed for this head.
+  expect(r.find((x) => x.name === "dash-pr-22")).toMatchObject({ state: "failed", address: null, reason: expect.stringContaining("answers without the platform's sign-in") });
+  expect(a.fake.stops).toContainEqual({ name: "dash-pr-22", gen: 1, remove: false });
+  expect((await gateTable(a.gate({ app_previews: true }))).apps["dash-pr-22"]?.address).toBeNull();
+
+  // Couldn't be checked: stopped and left `unknown`; the next pass tries the same head again, and it passes.
+  await until("dash-pr-23 unknown", async () => (await a.rows()).find((x) => x.name === "dash-pr-23" && x.state === "unknown"));
+  expect(a.fake.stops).toContainEqual({ name: "dash-pr-23", gen: 1, remove: false });
+  expect((await a.rows()).find((x) => x.name === "dash-pr-23")).toMatchObject({ address: null, reason: expect.stringContaining("not checked:") });
+  await until("dash-pr-23 healthy", async () => (await a.tick(), (await a.rows()).find((x) => x.name === "dash-pr-23" && x.state === "healthy")));
+  expect(a.fake.starts.filter((x) => x.name === "dash-pr-23").map((x) => [x.gen, x.spec.image])).toEqual([[1, digest(sha("3"))], [2, digest(sha("3"))]]);
+  // A failed head is not tried again.
+  expect(a.fake.starts.filter((x) => x.name === "dash-pr-22")).toHaveLength(1);
+}, 90_000);
