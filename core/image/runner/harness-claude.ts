@@ -7,7 +7,7 @@ import { saveSession, startProcess, type Harness, type HarnessOpts, type Harness
 const TOOLS = ["Task", "Bash", "Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep", "Skill", "ToolSearch", "TodoWrite"];
 // `user` is the config folder (CLAUDE_CONFIG_DIR, the agent's state), where its skills are installed and the only place Claude Code
 // lists them from. The repo's own .claude/settings.json (untrusted) stays unread; nothing in the folder sets permissions or tools.
-export const SETTING_SOURCES = "user";
+const SETTING_SOURCES = "user";
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 // The prompt goes on stdin as a stream-json user line (the protocol that also takes steering messages mid-turn, which
