@@ -457,7 +457,9 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
   if (row?.state !== "active" || row.head !== head || row.merge_asked !== head) return [];
   const e: Ev = { position: o.data.position, kind: "call.outcome", repo, author: "", text: "", bot: false, data: {} };
   const why = o.data.body.why.replace(refused, "").slice(0, 300);
-  return hold(q, e, n, row, { kind: "hold", hold: "stall", why: `GitHub refused the merge: ${why}`, quiet: true }, []);
+  // GitHub queues a PR that is part of a stack only through its async merge API, which it refuses to Ship: a person queues it.
+  const stacked = /part of a stack/i.test(why);
+  return hold(q, e, n, row, { kind: "hold", hold: "stall", why: stacked ? "it is part of a stack, which GitHub queues only through an API it doesn't let Ship use: a person queues it" : `GitHub refused the merge: ${why}`, quiet: true }, []);
 }
 
 export type Handlers = { on_ship?: (q: Query, ctx: HostApi, raw: unknown, cfg: Cfg) => Promise<Effect[]> };

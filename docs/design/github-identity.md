@@ -112,11 +112,12 @@ of each approval that write makes is recorded (`service/src/approvals.ts`), and 
 (`approvedAt` in the merge gate): a session box's App token can post a review as the same bot, and that is not ship's word.
 `github_pr_review` (an agent's tool) stays COMMENT-only.
 
-## Merges and async requests
+## Merges and the merge queue
 
-Ship merges and enqueues as before, as the chosen actor (the App where installed with contents write). GitHub's asynchronous
-merge requests store the actor key that made them and are read back as that identity, so a request that outlives one
-execution is never read as another.
+Ship merges as the chosen actor (the App where installed with contents write). It enters a merge queue through GraphQL's
+`enqueuePullRequest`, bound to the head by `expectedHeadOid`, as the owner's sign-in (GraphQL has no App route). GitHub's
+asynchronous merge API refuses a GitHub App ("Enqueuer is not authorized to merge"), so it is never used: a PR GitHub counts
+part of a stack, which only that API queues, is held for a person to queue.
 
 ## Commits
 

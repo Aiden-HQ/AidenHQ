@@ -715,3 +715,13 @@ test("a retargeted PR does not merge at its old head: the update's new head, or 
   await h.facts({ task: "t3", head: "h2" });
   expect(calls(await feed(h, event("pull_request.synchronize", { number: 84 })), "pr_merge")).toEqual([{ repo: REPO, number: 84, head: "h2", ask: expect.stringMatching(/^ship:/) }]);
 });
+
+test("a PR GitHub won't queue because it is part of a stack holds for a person, who queues it", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1" });
+  expect(await feed(h, event("pull_request.opened", { number: 85, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(85, "h1")]);
+  const held = await said(h, `merge:${REPO}#85@h1`, "pr_merge", "failed", 'the vendor refused the write: 200 {"errors":[{"message":"This pull request is part of a stack and must be enqueued using the asynchronous merge REST API."}]}');
+  expect(calls(held, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("a person queues it") })]);
+  expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("part of a stack") });
+});
