@@ -11,9 +11,9 @@ import { startCore } from "../src/runtime/index.ts";
 import { migrate, openStore } from "../src/store/index.ts";
 import { assign, comment, createAgent, createTask, enqueue, type W } from "../src/work/index.ts";
 import type { Executor, ToolPorts } from "../src/writes/index.ts";
-import type { EvalCase, TapeCall } from "./cases.ts";
-import type { ModuleTool } from "./schemas.ts";
-import { action, toolMap, writes } from "./tool-map.ts";
+import { createdBy, legacyNumber, sized, tapeTasks, taskAt, type EvalCase, type Store, type StoreRead, type TapeCall, type TaskSeen } from "./cases.ts";
+import type { ModuleTool, ShippedAgent } from "./schemas.ts";
+import { action, sideEffect, toolMap, writes } from "./tool-map.ts";
 
 // Tape replay: the real loop on a disposable Postgres through `startCore`, with connection reads served from the
 // recorded tape and connection writes recorded as outcomes, never sent. Core tools run for real on the replay's tasks.
@@ -85,6 +85,10 @@ function inferSchema(examples: readonly unknown[]): Record<string, unknown> {
 }
 
 export type Recorded = { connection: string; tool: string; args: unknown };
+/** A connection read the replay could not answer as recorded: the tape lacked it (`not_recorded`), or the recorded call failed. */
+export type Unanswered = { at: number; tool: string; why: string };
+/** A side effect (an external write, an owner ask) the agent made in a turn after a read came back unanswered: maybe only because of it, so it is for review. */
+export type Marked = { action: string; after: string[] };
 export type CaseRun = {
   id: string;
   final?: string;
@@ -101,6 +105,11 @@ export type CaseRun = {
   cached: number;
   fixed: boolean;
   failed?: string;
+  // Reads the replay could not answer, in order, and the side effects made after one.
+  unanswered: Unanswered[];
+  marked: Marked[];
+  // Legacy tasks the case names that no recording describes: made as stubs, so they exist.
+  stubs: number[];
 };
 
 type ReplayDeps = {
@@ -120,60 +129,18 @@ type ReplayDeps = {
   core?: readonly string[];
   // `{ openrouter: { model, effort } }`: the model under test, or the default role pick when unset.
   model?: { model: string; effort: string };
+  // The agent as its module ships it (handbook, instance rules, skills) and every module's prompts: what the replay runs.
+  // Unset (an agent no module defines), the recorded handbook and skills run.
+  shipped?: ShippedAgent;
+  prompts?: readonly { module: string; id: string; text: string; applies: Record<string, unknown>; first: boolean }[];
+  modules?: readonly string[];
+  // Every legacy task the store's runs read: the world as of each case.
+  tasks?: Store["tasks"];
   log(msg: string, fields?: Record<string, unknown>): void;
 };
 
 // A failed call's row may carry no token counts.
 const SpendRow = z.object({ step: z.string(), cost: z.number().nullable(), tokens: z.looseObject({ input: z.number().optional(), cached: z.number().optional() }).nullable() });
-
-const Legacy = z.looseObject({
-  identifier: z.string().optional(),
-  title: z.string().optional(),
-  assignee: z.string().optional(),
-  description: z.string().optional(),
-  state: z.union([z.string(), z.looseObject({ kind: z.string().optional() })]).optional(),
-  comments: z.array(z.looseObject({ body: z.string().optional() })).optional(),
-  tasks: z.array(z.looseObject({ identifier: z.string().optional(), title: z.string().optional(), assignee: z.string().optional(), state: z.unknown().optional() })).optional(),
-});
-const legacyNumber = (id: unknown) => {
-  const n = typeof id === "string" ? /^[A-Z]+-(\d+)$/.exec(id.trim())?.[1] : undefined;
-  return n ? Number(n) : undefined;
-};
-/** A legacy tool result's JSON, inside its untrusted-data fence when it has one. */
-const legacyJson = (result: string): unknown => {
-  try {
-    return JSON.parse(/<untrusted-data[^>]*>\s*([\s\S]*?)\s*<\/untrusted-data>/.exec(result)?.[1] ?? result);
-  } catch {
-    return undefined;
-  }
-};
-const doneState = (s: unknown) => (typeof s === "string" ? s : z.looseObject({ kind: z.string().optional() }).safeParse(s).data?.kind) === "done";
-
-/** The legacy tasks a tape read, from its own recorded results: number, title, body, assignee (an agent key), whether done, comment texts. */
-function* tapeTasks(tape: readonly TapeCall[]): Generator<{ number: number; fields: { title: string; body: string; done: boolean; assignee?: string; markers?: string[]; lines?: string[] } }> {
-  for (const c of tape) {
-    if (c.error || !c.result || !c.tool.startsWith("paperclip_tasks.task_")) continue;
-    const r = Legacy.safeParse(legacyJson(c.result));
-    if (!r.success) continue;
-    const arg = z.looseObject({ issue: z.unknown().optional(), task: z.unknown().optional() }).safeParse(c.args).data;
-    const tool = c.tool.slice("paperclip_tasks.".length);
-    if (tool === "task_get") {
-      const n = legacyNumber(r.data.identifier ?? arg?.issue ?? arg?.task);
-      if (n !== undefined) yield { number: n, fields: { title: r.data.title ?? "", body: r.data.description ?? "", done: doneState(r.data.state), ...(r.data.assignee ? { assignee: r.data.assignee } : {}) } };
-    } else if (tool === "task_comments") {
-      const n = legacyNumber(arg?.issue);
-      if (n !== undefined) yield { number: n, fields: { title: "", body: "", done: false, lines: (r.data.comments ?? []).flatMap((m) => (m.body ? [m.body] : [])) } };
-    } else if (tool === "task_list" || tool === "task_search") {
-      // A search by a source marker found these tasks under it.
-      const marker = z.looseObject({ query: z.string().optional(), marker: z.string().optional() }).safeParse(c.args).data;
-      const sought = [marker?.marker, marker?.query].find((m) => m?.startsWith("source:"));
-      for (const t of r.data.tasks ?? []) {
-        const n = legacyNumber(t.identifier);
-        if (n !== undefined) yield { number: n, fields: { ...(sought ? { markers: [sought] } : {}), title: t.title ?? "", body: "", done: doneState(t.state), ...(t.assignee ? { assignee: t.assignee } : {}) } };
-      }
-    }
-  }
-}
 
 // Reads the legacy agent made by a batch id the new core never hands out: served from the case's inline batch, never a tape miss.
 type Batch = NonNullable<EvalCase["inputs"][number]["items"]>;
@@ -195,10 +162,6 @@ const INLINE_READS: Record<string, (batch: Batch, q: Query) => Promise<string>> 
   },
 };
 
-// Arguments that size or format an answer, not what it is about: a read that differs only in them is the same read.
-const SIZING = new Set(["limit", "max_results", "num_results", "response_format", "format"]);
-const sized = (args: unknown): unknown =>
-  args && typeof args === "object" && !Array.isArray(args) ? Object.fromEntries(Object.entries(args).filter(([k]) => !SIZING.has(k))) : (args ?? null);
 // A read of who someone is (a person's profile, the owner's account) changes rarely and carries no messages: any recording
 // answers it. A chat's info is not one (its unread count and mute state change).
 const STATIC_READ = /(_profile|_owner|whoami)$/;
@@ -222,19 +185,6 @@ function latest(list: readonly StoreRead[] | undefined, at: number, tool: string
   return after.length && (noArgs(args) || STATIC_READ.test(tool)) ? after.reduce((a, b) => (b.at < a.at ? b : a)).result : undefined;
 }
 
-type StoreRead = { at: number; args: string; result: string };
-/** Every connection read in the store's tapes, by tool, with its record's time and its arguments but sizing. */
-export function storeReads(jobs: readonly { rec: { at: number; expected: { tape?: readonly TapeCall[] | undefined } } }[]): Map<string, StoreRead[]> {
-  const out = new Map<string, StoreRead[]>();
-  for (const { rec } of jobs)
-    for (const c of rec.expected.tape ?? []) {
-      const m = toolMap(c.tool, c.args);
-      if (m.kind !== "connection" || writes(m.tool) || c.error || c.result === undefined) continue;
-      const name = `${m.connection}.${m.tool}`;
-      out.set(name, [...(out.get(name) ?? []), { at: rec.at, args: canonicalJson(sized(c.args)), result: c.result }]);
-    }
-  return out;
-}
 
 /** A running replay world: one database, one core, one replayed agent, its standing or case tasks. */
 async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; clock: { at: number } }) {
@@ -254,7 +204,14 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   await owner.close();
   // The case being replayed: its tape serves reads, and its writes are recorded against it.
   // A recorded call serves once, in tape order: a repeated read gets the next recording, then is a miss.
-  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; misses: string[]; batch: Batch } = { tape: [], uses: new Map(), writes: [], misses: [], batch: [] };
+  // `turnsBefore`: for each unanswered read, the model turns that existed when it was answered (the turn that asked for it
+  // among them), so a later turn is told from one decided in the same step.
+  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; misses: string[]; unanswered: Unanswered[]; turnsBefore: Set<string>[]; started: Date; batch: Batch } = { tape: [], uses: new Map(), writes: [], misses: [], unanswered: [], turnsBefore: [], started: new Date(), batch: [] };
+  const unanswered = async (tool: string, why: string) => {
+    current.unanswered.push({ at: Date.now(), tool, why });
+    // Only this case's turns: those since it started.
+    current.turnsBefore.push(new Set((await q("select work_item || '/' || step as k from core.model_outputs where at >= $1", [current.started])).map((r) => String(r.k))));
+  };
   const served = (connection: string, tool: string, args: unknown, sizes: boolean) => {
     const want = canonicalJson(sized(args));
     const exactly = canonicalJson(args ?? null);
@@ -286,10 +243,13 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       if (inline !== undefined) return { kind: "ok", result: inline };
       const stored = hit ? undefined : latest(d.reads?.get(`${c.connection}.${c.tool}`), o.clock.at, c.tool, c.args);
       if (stored !== undefined) return { kind: "ok", result: stored };
+      const name = `${c.connection}.${c.tool}`;
       if (!hit) {
-        current.misses.push(`${c.connection}.${c.tool}`);
+        current.misses.push(name);
+        await unanswered(name, "not_recorded");
         return { kind: "failed", error: "not_recorded" };
       }
+      if (hit.error) await unanswered(name, "failed");
       return hit.error ? { kind: "failed", error: hit.error } : { kind: "ok", result: hit.result ?? "" };
     },
   };
@@ -305,7 +265,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => d.skills,
     facts: () => ({ ownerName: o.ownerName, timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [] }),
-    modules: () => [],
+    modules: () => [...(d.modules ?? [])],
     attests: () => false,
     // The render's clock is the recorded run's, so "now" in the context is the moment the case happened.
     now: () => new Date(o.clock.at),
@@ -347,6 +307,9 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     );
     await q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, $4) on conflict do nothing", [ws, agent, connection, tool]);
   }
+  // Every module's prompts, as the module host writes them: the shipped agent's run reads them with its handbook.
+  for (const p of d.prompts ?? [])
+    await q("insert into core.module_prompts (workspace_id, module, id, text, rev, applies, first) values ($1, $2, $3, $4, $5, $6, $7)", [ws, p.module, p.id, p.text, createHash("sha256").update(p.text).digest("hex"), JSON.stringify(p.applies), p.first]);
   if (d.core?.length) await q("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, 'core', tool from core.tools where workspace_id = $1 and connection = 'core' and tool = any($3) on conflict do nothing", [ws, agent, d.core]);
   // `settled`: nothing owed or running. `failed`: the last attempt failed and core parked its input (owed, never retried by
   // itself: the board shows it failed). `unsettled`: still running after QUIET_MS.
@@ -361,27 +324,59 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       await Bun.sleep(100);
     }
   };
-  // The tasks a tape read (`WOR-n` in `task_get`, `task_comments`, `task_list`, `task_search`), made from its own recorded
-  // answers under their legacy numbers, so the new run sees the world the legacy run saw. Assigned to the owner: seeding wakes no one.
-  // Legacy numbers already given to a task the tape read (or to the case's own task).
+  // The legacy tasks a case names (its prompt, its tape's arguments and answers) and those its tape read, under their legacy
+  // numbers, as the store last saw each at or before the case (its own tape's answers first): the new run sees the world
+  // the legacy run saw. A number no recording describes is a stub, so it exists. Assigned to the owner: seeding wakes no one.
+  // Legacy numbers already given to a task (or to the case's own task), and those made as stubs, still waiting for a recording.
   const legacy = new Set<number>();
-  const seed = async (tape: readonly TapeCall[]) => {
-    const found = new Map<number, { title: string; body: string; done: boolean; assignee?: string; markers: string[]; lines: string[] }>();
-    for (const t of tapeTasks(tape)) {
-      const old = found.get(t.number);
-      const assignee = t.fields.assignee ?? old?.assignee;
-      found.set(t.number, { title: t.fields.title || old?.title || "", body: t.fields.body || old?.body || "", done: t.fields.done || old?.done === true, ...(assignee ? { assignee } : {}), markers: [...new Set([...(old?.markers ?? []), ...(t.fields.markers ?? [])])], lines: [...(old?.lines ?? []), ...(t.fields.lines ?? [])] });
+  const stubbed = new Set<number>();
+  const seed = async (c: Pick<EvalCase, "tape" | "at" | "refs">): Promise<number[]> => {
+    const own = new Map<number, Omit<TaskSeen, "at">>();
+    // A task the recorded run created did not exist when it began: the new run starts without it.
+    const created = createdBy(c.tape);
+    for (const t of tapeTasks(c.tape)) {
+      if (created.has(t.number)) continue;
+      const old = own.get(t.number);
+      const done = t.done ?? old?.done;
+      const assignee = t.assignee !== undefined ? t.assignee : old?.assignee;
+      own.set(t.number, {
+        number: t.number,
+        title: t.title || old?.title || "",
+        body: t.body || old?.body || "",
+        ...(done !== undefined ? { done } : {}),
+        ...(assignee !== undefined ? { assignee } : {}),
+        markers: [...new Set([...(old?.markers ?? []), ...(t.markers ?? [])])],
+        lines: [...(old?.lines ?? []), ...(t.lines ?? [])],
+      });
     }
+    const stubs: number[] = [];
     const by: Actor = { kind: "user", user };
     const history: Actor = { kind: "connector", connection: "history", externalId: "history", attestedOwner: false };
-    for (const [number, f] of found) {
+    for (const number of [...new Set([...own.keys(), ...c.refs])]) {
+      const seen = d.tasks ? taskAt({ tasks: d.tasks }, number, c.at) : undefined;
+      const mine = own.get(number);
+      const f = { title: mine?.title || seen?.title || "", body: mine?.body || seen?.body || "", done: mine?.done ?? seen?.done ?? false, assignee: mine?.assignee !== undefined ? mine.assignee : seen?.assignee, markers: [...new Set([...(seen?.markers ?? []), ...(mine?.markers ?? [])])], lines: mine?.lines?.length ? mine.lines : (seen?.lines ?? []) };
       if (legacy.has(number)) {
         // Seeded by an earlier case: only what it lacked is filled in, never what the replay changed since.
         await q("update core.tasks set title = $3 where workspace_id = $1 and number = $2 and title = 'Task ' || $2 and $3 <> ''", [ws, number, f.title]);
         await q("update core.tasks set body = $3 where workspace_id = $1 and number = $2 and body = '' and $3 <> ''", [ws, number, f.body]);
+        // A stub now recorded, in part or whole: its markers, its state and its assignee as each recording shows them, where
+        // the replay left the stub's own. Each later recording fills in more.
+        if (stubbed.has(number) && (mine || seen)) {
+          const id = (await q("select id from core.tasks where workspace_id = $1 and number = $2", [ws, number]))[0]?.id;
+          if (!id) continue;
+          for (const m of f.markers) await q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, m, id]);
+          if (f.done) await q("update core.tasks set status = 'done' where id = $1 and status = 'open'", [id]);
+          const to = f.assignee ? (await q("select id from core.agents where key = $1", [f.assignee]))[0]?.id : undefined;
+          if (to) await q("update core.tasks set assignee_agent_id = $2, assignee_user_id = null where id = $1 and assignee_user_id = $3", [id, to, user]);
+        }
         continue;
       }
       legacy.add(number);
+      if (!mine && !seen) {
+        stubs.push(number);
+        stubbed.add(number);
+      }
       // A replay-made task holding the number steps aside: the number means the legacy task.
       await q("update core.tasks set number = (select max(number) + 1 from core.tasks where workspace_id = $1) where workspace_id = $1 and number = $2", [ws, number]);
       const id = await tx((x) => createTask(x, { title: f.title || `Task ${number}`, body: f.body, assignee: { user }, by, authority: "owner", ...(f.markers.length ? { markers: f.markers } : {}) }));
@@ -391,6 +386,12 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       const to = f.assignee ? (await q("select id from core.agents where key = $1", [f.assignee]))[0]?.id : undefined;
       if (to) await q("update core.tasks set assignee_agent_id = $2, assignee_user_id = null where id = $1", [id, to]);
     }
+    return stubs;
+  };
+  // The owner's profile as of the case: the `owner_profile` setting the core reads and `record_decision` changes.
+  const profile = async (text: string | undefined) => {
+    if (text === undefined) return;
+    await q("insert into core.settings (workspace_id, key, value) values ($1, 'owner_profile', $2) on conflict (workspace_id, key) do update set value = excluded.value", [ws, JSON.stringify(text.slice(0, 20_000))]);
   };
   return {
     ws,
@@ -403,6 +404,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     seed,
     legacy,
     current,
+    profile,
     // Settles one case: its tape in force while `fn` delivers its input, then what its attempts spent and said.
     // A replay that breaks (a harness fault, not the agent's) is that case's failure, never the whole run's.
     async run(c: EvalCase, task: TaskId, fn: () => Promise<void>): Promise<CaseRun> {
@@ -411,7 +413,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       } catch (e) {
         d.log("replay: the case broke", { case: c.id, err: String(e instanceof Error ? e.message : e).slice(0, 200) });
         replayed.armed = false;
-        return { id: c.id, writes: [], misses: [], attempts: [], ended: [], outputs: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, failed: "replay_error" };
+        return { id: c.id, writes: [], misses: [], attempts: [], ended: [], outputs: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, failed: "replay_error", unanswered: [], marked: [], stubs: [] };
       }
     },
     async close() {
@@ -424,9 +426,13 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     current.uses = new Map();
     current.writes = [];
     current.misses = [];
+    current.unanswered = [];
+    current.turnsBefore = [];
+    current.started = new Date();
     current.batch = c.inputs[0]?.items ?? [];
     o.clock.at = c.at;
-    await seed(c.tape);
+    const stubs = await seed(c);
+    await profile(c.profile);
     replayed.armed = true;
     const before = new Set((await q("select id from core.attempts where task_id = $1", [task])).map((r) => String(r.id)));
     await fn();
@@ -437,10 +443,19 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     const reply = (await q("select body from core.comments where task_id = $1 and author->>'attempt' = any($2) and kind = 'comment' order by at desc limit 1", [task, ids]))[0];
     const failed = attempts.find((r) => r.state === "failed");
     // What the model asked for, from its stored turns: the judge compares like with like.
-    const turns = await q("select m.output from core.model_outputs m join core.attempts a on a.work_item = m.work_item where a.id = any($1) order by m.at", [ids]);
+    const turns = await q("select m.output, m.work_item || '/' || m.step as k from core.model_outputs m join core.attempts a on a.work_item = m.work_item where a.id = any($1) order by m.at", [ids]);
+    const marked: Marked[] = [];
     const actions = turns.flatMap((t) => {
       const turn = Turn.safeParse(t.output);
-      return turn.success && turn.data.kind === "calls" ? turn.data.calls.map((k) => action(k.name.replace("__", "."), k.arguments)) : [];
+      if (!turn.success || turn.data.kind !== "calls") return [];
+      // A turn decided after a read came back unanswered: its side effects may be only because of that read.
+      const after = [...new Set(current.unanswered.filter((_u, i) => !current.turnsBefore[i]?.has(String(t.k))).map((u) => `${u.tool} (${u.why})`))];
+      return turn.data.calls.map((k) => {
+        const name = k.name.replace("__", ".");
+        const a = action(name, k.arguments);
+        if (after.length && sideEffect(name, k.arguments)) marked.push({ action: a, after });
+        return a;
+      });
     });
     return {
       id: c.id,
@@ -456,16 +471,21 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       input: spend.reduce((n, s) => n + (s.tokens?.input ?? 0), 0),
       cached: spend.reduce((n, s) => n + (s.tokens?.cached ?? 0), 0),
       fixed: spend.some((s) => s.step.startsWith("fix")),
+      unanswered: current.unanswered,
+      marked,
+      stubs,
       ...(failed ? { failed: String(failed.why ?? "failed").slice(0, 60) } : settled !== "settled" ? { failed: "unsettled" } : {}),
     };
   }
 }
 type World = Awaited<ReturnType<typeof world>>;
 
-async function seedAgent(w: World, c: Pick<EvalCase, "handbook" | "memory">, skills: SkillIndex, model?: { model: string; effort: string }) {
-  // Legacy skill names map to the module-qualified ids the index holds (`<module>.<name>`).
-  const ids = (c.handbook?.skills ?? []).flatMap((n) => [...skills.keys()].filter((id) => id.endsWith(`.${n}`)).slice(0, 1));
-  await w.q("update core.agents set handbook = $2, skills = $3, models = $4 where id = $1", [w.agent, c.handbook?.text ?? "", ids, model ? { openrouter: model } : {}]);
+async function seedAgent(w: World, c: Pick<EvalCase, "handbook" | "memory">, d: Pick<ReplayDeps, "skills" | "model" | "shipped">) {
+  const { skills, model, shipped } = d;
+  // The shipped agent: its module's handbook and skills (the ones the index holds). Else the recorded day's, whose legacy
+  // skill names map to the module-qualified ids the index holds (`<module>.<name>`).
+  const ids = shipped ? shipped.skills.filter((id) => skills.has(id)) : (c.handbook?.skills ?? []).flatMap((n) => [...skills.keys()].filter((id) => id.endsWith(`.${n}`)).slice(0, 1));
+  await w.q("update core.agents set handbook = $2, skills = $3, models = $4, module = $5 where id = $1", [w.agent, shipped ? shipped.handbook : (c.handbook?.text ?? ""), ids, model ? { openrouter: model } : {}, shipped?.module ?? null]);
   await w.q("delete from core.memory where agent_id = $1", [w.agent]);
   for (const f of c.memory) await w.q("insert into core.memory (workspace_id, agent_id, fact, src, day) values ($1, $2, $3, $4, $5)", [w.ws, w.agent, f.fact.slice(0, 500), f.src.slice(0, 300), f.date.slice(0, 10)]);
 }
@@ -529,13 +549,13 @@ export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], se
       // A batch still running after the quiet limit would read the next batch's tape: the rest of the window is not run.
       stopped ||= runs.at(-1)?.failed === "unsettled";
       if (stopped) {
-        runs.push({ id: c.id, writes: [], misses: [], attempts: [], ended: [], outputs: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, failed: "not_run" });
+        runs.push({ id: c.id, writes: [], misses: [], attempts: [], ended: [], outputs: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, failed: "not_run", unanswered: [], marked: [], stubs: [] });
         after[c.id] = [];
         alerts.push({ run: c.id, n: 0 });
         continue;
       }
       // Each batch runs on its own day's handbook, skills and memory.
-      await seedAgent(w, c, d.skills, d.model);
+      await seedAgent(w, c, d);
       const alerted = async () => Number((await w.q("select count(*)::int as n from events.log where kind = 'notice.owner' and body->>'kind' = 'alert'"))[0]?.n ?? 0);
       const before = await alerted();
       runs.push(
@@ -568,7 +588,7 @@ export type AidenReplay = CaseRun & { delegated: string[]; effects: string[] };
 export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenReplay> {
   const w = await world(d, c.agent, { ownerName: c.ownerName, clock: { at: c.at } });
   try {
-    await seedAgent(w, c, d.skills, d.model);
+    await seedAgent(w, c, d);
     const ownerActor: Actor = { kind: "user", user: w.user };
     // Seeded on the owner, so the history wakes no one; the agent's earlier replies are its own (a finished attempt).
     const task = await w.tx((x) => createTask(x, { title: c.task.title || "Task", body: c.task.body, assignee: { user: w.user }, by: ownerActor, authority: "owner" }));
@@ -585,8 +605,24 @@ export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenRepl
       const by: Actor = l.who === "owner" ? ownerActor : l.who === "self" ? { kind: "agent", agent: w.agent, attempt: history } : other;
       await w.tx((x) => comment(x, task, { body: l.text || "(empty)", by }));
     }
-    for (const n of c.inputs) await w.tx((x) => comment(x, task, { body: n.text ?? "", by: n.kind === "owner" ? ownerActor : other }));
-    const run = await w.run(c, task, () => w.tx((x) => assign(x, task, { to: { agent: w.agent }, by: ownerActor, authority: "owner" })).then(() => undefined));
+    // Words and notices are the task's newest comments; a module's notice comes from outside, like any connector's.
+    const notice: Actor = { kind: "connector", connection: "module", externalId: "notice", attestedOwner: false };
+    for (const n of c.inputs) {
+      if (n.kind === "owner" || n.kind === "agent" || n.kind === "notice") await w.tx((x) => comment(x, task, { body: n.text ?? "", by: n.kind === "owner" ? ownerActor : n.kind === "notice" ? notice : other }));
+    }
+    // Handed over as the core hands it: by the owner, a schedule's run, or the system for a module's task. Then what woke it
+    // as the core delivers it: the agent's own reminder coming due, or its blocker closing.
+    const by: Actor = c.trigger.kind === "schedule" ? { kind: "schedule", schedule: c.trigger.name } : c.trigger.kind === "module" ? { kind: "system" } : ownerActor;
+    const self: Actor = { kind: "agent", agent: w.agent, attempt: history };
+    const run = await w.run(c, task, () =>
+      w.tx(async (x) => {
+        await assign(x, task, { to: { agent: w.agent }, by, authority: "owner" });
+        for (const [i, n] of c.inputs.entries()) {
+          if (n.kind === "reminder") await enqueue(x, { agent: w.agent, task, key: `wake:${c.id}:${i}`, input: { sender: self, authority: "owner", body: { kind: "reminder", note: n.text ?? "" } } });
+          if (n.kind === "unblocked") await enqueue(x, { agent: w.agent, task, key: `unblocked:${c.id}:${i}`, input: { sender: { kind: "system" }, authority: "owner", body: { kind: "unblocked" } } });
+        }
+      }),
+    );
     const delegated = (await w.q("select g.key from core.tasks t join core.agents g on g.id = t.assignee_agent_id where t.parent_id = $1 or (t.id <> $1 and t.created_by->>'agent' = $2)", [task, w.agent])).map((r) =>
       String(r.key),
     );

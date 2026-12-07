@@ -252,14 +252,14 @@ function shellMap(cmd: string): Mapped {
 }
 
 // Legacy `task_wait` by what it waited for: a question (`for`) is `ask`, another task (`on.task`) `task_block`, a time (or
-// an older tape's string `on`, which legacy ran as a timer) `remind_at`. A wait on a pull request, issue or commit
-// (`on.ref`) is the github module's `github_wait`; a commit (`on.sha`) has no core tool.
+// an older tape's string `on`, which legacy ran as a timer) `remind_at`. A wait on a pull request or issue (`on.ref`) or on
+// a commit (`on.sha`, which the github module's wait takes as `repo` and `sha`) is the github module's `github_wait`.
 function taskWait(args: unknown): Mapped {
   const a = z.looseObject({ for: z.unknown().optional(), on: z.unknown().optional() }).safeParse(args).data;
   if (a?.for !== undefined) return { kind: "core", tool: "ask" };
   if (a?.on === undefined) return { kind: "core", tool: "remind_at" };
   if (typeof a.on === "string") return { kind: "core", tool: "remind_at" };
-  return z.looseObject({ task: z.unknown() }).safeParse(a.on).success ? { kind: "core", tool: "task_block" } : (z.looseObject({ ref: z.unknown() }).safeParse(a.on).success ? { kind: "connection", connection: GITHUB, tool: "github_wait" } : { kind: "unmapped", why: "paperclip_tasks.task_wait_on_github" });
+  return z.looseObject({ task: z.unknown() }).safeParse(a.on).success ? { kind: "core", tool: "task_block" } : (z.union([z.looseObject({ ref: z.unknown() }), z.looseObject({ sha: z.unknown() })]).safeParse(a.on).success ? { kind: "connection", connection: GITHUB, tool: "github_wait" } : { kind: "unmapped", why: "paperclip_tasks.task_wait_on_github" });
 }
 
 // Legacy `self_change` by what it changed: the owner profile is `record_decision`, the agent's own rules `self_change`; skills
@@ -311,11 +311,12 @@ export function effectful(tool: string, args: unknown): boolean {
 }
 
 /** One action as the judge reads it: the tool and its arguments, capped. */
-// A legacy call is named as the core tool it maps to (`paperclip_tasks.task_wait` is `core.remind_at`), so the judge compares
-// like with like rather than two names for one act.
+// A legacy call is named as the tool it maps to (`paperclip_tasks.task_wait` is `core.remind_at`, or `github.github_wait` on a
+// pull request), so the judge compares like with like rather than two names for one act.
 export const action = (tool: string, args: unknown) => {
   const m = toolMap(tool, args);
-  return `${m.kind === "core" ? `core.${m.tool}` : tool} ${(typeof args === "string" ? args : JSON.stringify(args ?? {})).slice(0, 300)}`;
+  const name = m.kind === "core" ? `core.${m.tool}` : m.kind === "connection" ? `${m.connection}.${m.tool}` : tool;
+  return `${name} ${(typeof args === "string" ? args : JSON.stringify(args ?? {})).slice(0, 300)}`;
 };
 
 /** Whether a tape is fully served in the new core: every call is mapped. Lists what is not, by legacy tool. */
@@ -325,4 +326,24 @@ export function coverage(tape: readonly { tool: string; args: unknown }[]): { co
     return m.kind === "unmapped" ? [m.why] : [];
   });
   return { complete: unmapped.length === 0, unmapped };
+}
+
+// The core tools that ask or tell the owner, or change what the agents know of them: a side effect as an external write is.
+const OWNER_ASKS = new Set(["notify", "ask", "app_request_from_owner", "record_decision", "change_settings"]);
+const argsOf = (args: unknown): unknown => {
+  if (typeof args !== "string") return args;
+  try {
+    return JSON.parse(args);
+  } catch {
+    return args;
+  }
+};
+/** Whether a call is a side effect worth review when it follows an unanswered read: an external write, or an ask of the owner (a task filed for them included). */
+export function sideEffect(tool: string, args: unknown): boolean {
+  const a = argsOf(args);
+  const m = toolMap(tool, a);
+  if (m.kind === "connection") return writes(m.tool);
+  if (m.kind !== "core") return false;
+  if (OWNER_ASKS.has(m.tool)) return true;
+  return m.tool === "task_create" && /"assignee"\s*:\s*(?:"owner"|\{\s*"user")/.test(JSON.stringify(a ?? {}));
 }

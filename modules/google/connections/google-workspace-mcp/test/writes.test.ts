@@ -551,17 +551,122 @@ describe("Gmail writes", () => {
     expect(g.calls.some((c) => c.method === "DELETE")).toBe(false);
   });
 
-  it("refuses when the thread already carries a reply the read did not see", async () => {
-    // A reply arrived after the read: the guard's thread resource has it, and it must not let a threads.modify reach that
-    // unseen reply.
+  it("untrashes a thread that gained a reply after the read, removing TRASH in one threads.modify", async () => {
+    // A trashed thread cannot gain a message (Gmail returns a replied thread to the Inbox), so a gained one never hides content
+    // from the restore: the read ids still bind it, and the write goes out.
     const g = google({
       ...search("m1", "m2"),
       [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] },
+      [`GET ${GM}/messages/m1`]: { id: "m1", threadId: "t1", labelIds: ["TRASH", "INBOX"] },
       [`POST ${GM}/threads/t1/modify`]: {},
     });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
 
-    await expect(ws.gmailUntrash("t1", ["m1"])).rejects.toThrow(/thread changed since you read it/);
+    expect(await ws.gmailUntrash("t1", ["m1"])).toMatchObject({ thread_id: "t1", untrashed: true });
+    const writes = g.calls.filter((c) => c.method === "POST");
+    expect(writes).toHaveLength(1);
+    expect(writes[0]!.url.pathname).toBe(`${GM}/threads/t1/modify`);
+    expect(writes[0]!.body).toEqual({ removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] });
+  });
+
+  it("untrashes a thread that lost a message, removing TRASH in one threads.modify", async () => {
+    // A message purged from Trash after the read is no reason to refuse the restore: the caller's remaining ids are all there.
+    const g = google({
+      ...search("m1", "m2"),
+      [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] },
+      [`GET ${GM}/messages/m1`]: { id: "m1", threadId: "t1", labelIds: ["TRASH"] },
+      [`POST ${GM}/threads/t1/modify`]: {},
+    });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    expect(await ws.gmailUntrash("t1", ["m1", "m2"])).toMatchObject({ thread_id: "t1", untrashed: true });
+    const writes = g.calls.filter((c) => c.method === "POST");
+    expect(writes).toHaveLength(1);
+    expect(writes[0]!.url.pathname).toBe(`${GM}/threads/t1/modify`);
+    expect(writes[0]!.body).toEqual({ removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] });
+  });
+
+  it("answers an untrash of a thread already out of Trash as success, with no threads.modify", async () => {
+    // Gmail returns a replied thread to the Inbox; untrashing it again must report the restore, not refuse it.
+    const g = google({
+      ...search("m1"),
+      [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] },
+      [`GET ${GM}/messages/m1`]: { id: "m1", threadId: "t1", labelIds: ["INBOX", "SENT"] },
+      [`POST ${GM}/threads/t1/modify`]: {},
+    });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    expect(await ws.gmailUntrash("t1", ["m1"])).toMatchObject({ thread_id: "t1", untrashed: true });
+    expect(g.calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("still writes an untrash when the thread left Trash but sits archived, outside the Inbox", async () => {
+    // Out of Trash is not the destination: an archived thread has neither label, and the restore must still add INBOX.
+    const g = google({
+      ...search("m1"),
+      [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] },
+      [`GET ${GM}/messages/m1`]: { id: "m1", threadId: "t1", labelIds: ["SENT"] },
+      [`POST ${GM}/threads/t1/modify`]: {},
+    });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    expect(await ws.gmailUntrash("t1", ["m1"])).toMatchObject({ thread_id: "t1", untrashed: true });
+    const writes = g.calls.filter((c) => c.method === "POST");
+    expect(writes.map((c) => c.url.pathname)).toEqual([`${GM}/threads/t1/modify`]);
+    expect(writes[0]!.body).toEqual({ removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] });
+  });
+
+  it("untrashes when a later batch still holds a message in Trash, though an earlier one is back in the Inbox", async () => {
+    // The Inbox in one batch does not prove the whole thread is out of Trash: every batch is read before the write is skipped.
+    const ids = Array.from({ length: 11 }, (_, i) => `m${i + 1}`);
+    const g = google({ [`GET ${GM}/messages`]: { messages: ids.map((id) => ({ id, threadId: "t1" })) }, [`GET ${GM}/threads/t1`]: { messages: ids.map((id) => ({ id })) }, [`POST ${GM}/threads/t1/modify`]: {} });
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.startsWith(`${GM}/messages/m`)) {
+        g.calls.push({ method: init?.method ?? "GET", url });
+        const idx = Number(url.pathname.split("m").at(-1));
+        return Response.json({ id: `m${idx}`, threadId: "t1", labelIds: idx === 11 ? ["TRASH"] : ["INBOX"] });
+      }
+      return g.impl(input as string, init);
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+
+    expect(await ws.gmailUntrash("t1", ids)).toMatchObject({ thread_id: "t1", untrashed: true });
+    const writes = g.calls.filter((c) => c.method === "POST");
+    expect(writes.map((c) => c.url.pathname)).toEqual([`${GM}/threads/t1/modify`]);
+  });
+
+  it("still writes an untrash when the caller passed only one page and a message outside it is in Trash", async () => {
+    // The write removes TRASH from the whole thread, so a page of the caller's ids that is all in the Inbox proves nothing while
+    // another message the thread still holds is in Trash: the skip needs the thread's whole live set, not the reviewed page.
+    const passed = Array.from({ length: 10 }, (_, i) => `m${i + 1}`);
+    const g = google({ [`GET ${GM}/messages`]: { messages: [...passed, "m11"].map((id) => ({ id, threadId: "t1" })) }, [`GET ${GM}/threads/t1`]: { messages: [...passed, { id: "m11" }] }, [`POST ${GM}/threads/t1/modify`]: {} });
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.startsWith(`${GM}/messages/m`)) {
+        g.calls.push({ method: init?.method ?? "GET", url });
+        return Response.json({ id: url.pathname.split("/").at(-1), threadId: "t1", labelIds: url.pathname.endsWith("m11") ? ["TRASH"] : ["INBOX"] });
+      }
+      return g.impl(input as string, init);
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+
+    expect(await ws.gmailUntrash("t1", passed)).toMatchObject({ thread_id: "t1", untrashed: true });
+    const writes = g.calls.filter((c) => c.method === "POST");
+    expect(writes.map((c) => c.url.pathname)).toEqual([`${GM}/threads/t1/modify`]);
+    expect(writes[0]!.body).toEqual({ removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] });
+  });
+
+  it("refuses an untrash when an id the caller read is gone from both id sources", async () => {
+    const g = google({
+      ...search("m1"),
+      [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] },
+      [`GET ${GM}/messages/m1`]: { id: "m1", threadId: "t1", labelIds: ["TRASH"] },
+      [`POST ${GM}/threads/t1/modify`]: {},
+    });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    await expect(ws.gmailUntrash("t1", ["m1", "m2"])).rejects.toThrow(/thread changed since you read it/);
     expect(g.calls.some((c) => c.method === "POST")).toBe(false);
   });
 
@@ -674,16 +779,63 @@ describe("Gmail writes", () => {
     expect(g.calls.some((c) => c.method === "POST")).toBe(true);
   });
 
-  it("refuses a restore of a thread that gained a message since it was read", async () => {
+  it("restores the messages the caller read even when the thread gained a reply since", async () => {
+    // The reply cannot lose content to a restore, and only the read ids are written, so it stays as it is.
     const g = google({
       ...search("m1", "m2"),
       [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] },
+      [`GET ${GM}/messages/m1`]: { id: "m1", threadId: "t1", labelIds: ["INBOX", "SENT"] },
       [`POST ${GM}/messages/m1/modify`]: {},
-      [`POST ${GM}/messages/m2/modify`]: {},
     });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
 
-    await expect(ws.gmailRestoreToInbox("t1", ["m1"])).rejects.toThrow(/thread changed since you read it/);
+    expect(await ws.gmailRestoreToInbox("t1", ["m1"])).toMatchObject({ thread_id: "t1", restored: true });
+    const writes = g.calls.filter((c) => c.method === "POST");
+    expect(writes.map((c) => c.url.pathname)).toEqual([`${GM}/messages/m1/modify`]);
+    expect(g.calls.some((c) => c.url.pathname === `${GM}/messages/m2/modify`)).toBe(false);
+  });
+
+  it("restores a thread that lost a message since it was read", async () => {
+    // A message purged from Trash after the read no longer blocks the restore of the ones the caller read.
+    let modified = false;
+    const g = google({ ...search("m1", "m2") });
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      if (url.pathname === `${GM}/threads/t1`) {
+        g.calls.push({ method, url });
+        return Response.json({ id: "t1", messages: [{ id: "m1" }] });
+      }
+      if (url.pathname === `${GM}/messages/m1/modify`) {
+        g.calls.push({ method, url, ...(init?.body ? { body: JSON.parse(String(init.body)) as Record<string, unknown> } : {}) });
+        modified = true;
+        return Response.json({});
+      }
+      if (url.pathname === `${GM}/messages/m1`) {
+        g.calls.push({ method, url });
+        return Response.json({ id: "m1", threadId: "t1", labelIds: modified ? ["INBOX", "SENT"] : ["SENT"] });
+      }
+      return g.impl(input as string, init);
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+
+    expect(await ws.gmailRestoreToInbox("t1", ["m1", "m2"])).toMatchObject({ thread_id: "t1", restored: true });
+    // Both read ids are tried; the gone m2 answers 404 and is skipped, and m1's own INBOX read-back is what proves the restore.
+    const writes = g.calls.filter((c) => c.method === "POST");
+    expect(writes.map((c) => c.url.pathname)).toEqual([`${GM}/messages/m1/modify`, `${GM}/messages/m2/modify`]);
+    expect(writes.map((c) => c.body)).toEqual([{ addLabelIds: ["INBOX"] }, { addLabelIds: ["INBOX"] }]);
+    expect(g.calls.some((c) => c.url.pathname === `${GM}/threads/t1/modify`)).toBe(false);
+  });
+
+  it("refuses a restore when an id the caller read is gone from both id sources", async () => {
+    const g = google({
+      ...search("m1"),
+      [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] },
+      [`POST ${GM}/messages/m1/modify`]: {},
+    });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    await expect(ws.gmailRestoreToInbox("t1", ["m1", "m2"])).rejects.toThrow(/thread changed since you read it/);
     expect(g.calls.some((c) => c.method === "POST")).toBe(false);
   });
 
@@ -784,15 +936,14 @@ describe("Gmail writes", () => {
     expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/messages/m1`);
   });
 
-  it("refuses a mark-read, archive, trash or untrash when the thread gained a message after it was read", async () => {
+  it("refuses a mark-read, archive or trash when the thread gained a message after it was read", async () => {
     const grown = { messages: [{ id: "m1" }, { id: "m2" }, { id: "m3" }] };
-    const g = google({ ...search("m1", "m2", "m3"), [`GET ${GM}/threads/t1`]: grown, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {}, [`POST ${GM}/threads/t1/untrash`]: {}, [`DELETE ${GM}/messages/m1`]: null });
+    const g = google({ ...search("m1", "m2", "m3"), [`GET ${GM}/threads/t1`]: grown, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/messages/m1`]: null });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
 
     await expect(ws.gmailMarkRead("t1", ["m1"], true)).rejects.toThrow(/thread changed since you read it/);
     await expect(ws.gmailArchive("t1", ["m1"])).rejects.toThrow(/thread changed since you read it/);
     await expect(ws.gmailTrash("t1", ["m1"], "trash")).rejects.toThrow(/thread changed since you read it/);
-    await expect(ws.gmailUntrash("t1", ["m1"])).rejects.toThrow(/thread changed since you read it/);
     await expect(ws.gmailTrash("t1", ["m1"], "permanent")).rejects.toThrow(/thread gained a message since you read it/);
     expect(g.calls.some((c) => c.method === "POST" || c.method === "DELETE")).toBe(false);
   });
@@ -1266,7 +1417,7 @@ describe("the write tools over MCP", () => {
       const tool = tools.find((t) => t.name === name)!;
       expect(tool).toBeDefined();
       expect(tool.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
-      // The ids read bind the call: the write refuses a thread that gained a message while the call waited, and the kernel answers an identical call within ten minutes with the record it already ran.
+      // The ids read bind the call: the write refuses a message that is gone (archive and trash, one that arrived), and the kernel answers an identical call within ten minutes with the record it already ran.
       expect((tool.inputSchema.properties as Record<string, unknown>).message_ids).toBeDefined();
       // A retry after a Gmail failure is a call of its own: the optional discriminator the kernel digest includes.
       expect((tool.inputSchema.properties as Record<string, unknown>).retry_of).toBeDefined();

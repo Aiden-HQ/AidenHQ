@@ -2,7 +2,8 @@ import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { createGunzip } from "node:zlib";
 import { z } from "zod";
-import { action, coverage, effectful, toolMap } from "./tool-map.ts";
+import { canonicalJson } from "@aidenhq/core-sdk";
+import { action, coverage, effectful, toolMap, writes } from "./tool-map.ts";
 
 // The private fixture store's day files → eval cases. Every case is built from one `intake` record, or one `job` record
 // of the chief of staff, with that day's `memory` and `handbook` records. Nothing here leaves the Mac.
@@ -19,7 +20,15 @@ const JobRec = z.object({
   flow: z.enum(["intake", "job"]),
   source_key: z.string(),
   at: z.number(),
-  input: z.looseObject({ agent: z.string(), task: z.string(), prompt: z.string(), batch: z.array(BatchItem).optional() }),
+  input: z.looseObject({
+    agent: z.string(),
+    task: z.string(),
+    prompt: z.string(),
+    batch: z.array(BatchItem).optional(),
+    routine: z.string().nullish(),
+    // What started the legacy job (`comment`, `wait`, `routine:<key>`, `assigned`, `unblocked`).
+    wake: z.looseObject({ cause: z.string().nullish() }).nullish(),
+  }),
   expected: z.looseObject({
     final: z.string().nullable().optional(),
     usage: Usage.nullable().optional(),
@@ -48,6 +57,13 @@ export type Line = { who: "owner" | "self" | "other"; label: string; text: strin
 export type Reference =
   | { kind: "intake"; decisions: z.infer<typeof Decision>[] }
   | { kind: "aiden"; final: string; actions: string[]; asked: string[]; delegated: string[]; nextOwnerComment?: string };
+/**
+ * What started the job, as the core starts it: the owner's or an agent's words, Intake's batch, the agent's own reminder
+ * coming due (`remind_at`), a module's notice on the task, or a blocker closing (`unblocked`).
+ */
+type CaseInput = { kind: "owner" | "agent" | "batch" | "reminder" | "notice" | "unblocked"; text?: string; items?: z.infer<typeof BatchItem>[] };
+/** Who handed the task over: the owner, a schedule (a routine's run) or a module (a task it filed). */
+export type Trigger = { kind: "owner" } | { kind: "schedule"; name: string } | { kind: "module" };
 export type EvalCase = {
   id: string;
   workload: Workload;
@@ -58,8 +74,15 @@ export type EvalCase = {
   // The task's legacy number (the digits of its `WOR-` id): the replay files its task under it.
   number?: number;
   task: { title: string; body: string; comments: Line[] };
-  // The work item's new input: the owner's newest words, an agent's request, or Intake's batch.
-  inputs: { kind: "owner" | "agent" | "batch"; text?: string; items?: z.infer<typeof BatchItem>[] }[];
+  // The work item's new input: the owner's newest words, an agent's request, Intake's batch, or a wake.
+  inputs: CaseInput[];
+  trigger: Trigger;
+  // Wake notes only the legacy kernel wrote (its armed waits ending at every job start): the core has none, so they are left out.
+  dropped: string[];
+  // The legacy task numbers the case names anywhere (its prompt, its tape): the replay world holds each.
+  refs: number[];
+  // The owner's profile as of the case's day (the recorded handbook's "How the owner works" and "Owner decisions").
+  profile?: string;
   memory: Fact[];
   handbook?: { text: string; skills: string[]; product?: string };
   tape: TapeCall[];
@@ -69,6 +92,17 @@ export type EvalCase = {
 /** Why an eligible job is not a scored case; every eligible job counts in coverage's denominator. */
 type Uncovered = "no_tape" | "tape_unpaired" | "tape_incomplete" | "no_handbook" | "no_task_context";
 
+// Arguments that size or format an answer, not what it is about: a read that differs only in them is the same read.
+const SIZING = new Set(["limit", "max_results", "num_results", "response_format", "format"]);
+export const sized = (args: unknown): unknown =>
+  args && typeof args === "object" && !Array.isArray(args) ? Object.fromEntries(Object.entries(args).filter(([k]) => !SIZING.has(k))) : (args ?? null);
+/** One connection read a recorded run made: its record's time, its arguments but sizing, its answer. */
+export type StoreRead = { at: number; args: string; result: string };
+
+/** One recording of a legacy task, from a tape's own task read: number, title, body, assignee (an agent key), whether done, comment texts. */
+// `assignee`: an agent key, `null` when the recording shows the task unassigned, absent when it doesn't say.
+export type TaskSeen = { at: number; number: number; title: string; body: string; done?: boolean; assignee?: string | null; markers?: string[]; lines?: string[] };
+
 export type Store = {
   days: string[];
   jobs: { day: string; rec: z.infer<typeof JobRec> }[];
@@ -77,14 +111,47 @@ export type Store = {
   outcomes: { day: string; o: z.infer<typeof Outcome>; expected: Record<string, unknown> }[];
   // Every agent key the store names: the team the replay seeds.
   team: Set<string>;
+  // Every legacy task any recorded run read, by number, in record order: what the replay world holds as of each case.
+  tasks: Map<number, TaskSeen[]>;
+  // Every connection tool any recorded run called (`<connection>.<tool>`), with argument shapes seen: what the install had
+  // connected, and the shapes a tool no module declares is offered with.
+  seen: Map<string, unknown[]>;
+  // Every connection read any recorded run made, by `<connection>.<tool>`: what a read a case's own tape lacks is served from.
+  reads: Map<string, StoreRead[]>;
+  // The owner's profile by day, from any handbook record of that day.
+  profiles: Map<string, string>;
 };
 
-const FLOWS = new Set(["intake", "job", "memory", "handbook", "intake_outcome"]);
+const FLOWS = new Set(["intake", "job", "coding", "memory", "handbook", "intake_outcome"]);
+// Any run's tape, read only for the legacy tasks it saw and the connections it called.
+const AnyRun = z.looseObject({ at: z.number(), expected: z.looseObject({ tape: z.array(TapeCall).optional() }).optional() });
 const FlowOf = z.looseObject({ flow: z.string(), input: z.looseObject({ agent: z.string().optional() }).optional() });
 
 /** Reads day files (`<YYYY-MM-DD>.ndjson.gz`) line by line, keeping only the flows the evals use. */
 export async function readStore(files: readonly { day: string; path: string }[]): Promise<Store> {
-  const s: Store = { days: [], jobs: [], memory: new Map(), handbooks: new Map(), outcomes: [], team: new Set() };
+  const s: Store = { days: [], jobs: [], memory: new Map(), handbooks: new Map(), outcomes: [], team: new Set(), tasks: new Map(), seen: new Map(), reads: new Map(), profiles: new Map() };
+  const saw = (at: number, tape: readonly TapeCall[]) => {
+    for (const c of tape) {
+      const m = toolMap(c.tool, c.args);
+      const named = m.kind === "connection" ? [{ name: `${m.connection}.${m.tool}`, args: [c.args] }] : m.kind === "shell_read" ? m.reads.map((r) => ({ name: `${r.connection}.${r.tool}`, args: [] })) : [];
+      for (const n of named) {
+        const list = s.seen.get(n.name) ?? [];
+        if (list.length < 50) list.push(...n.args);
+        s.seen.set(n.name, list);
+      }
+      if (m.kind === "connection" && !writes(m.tool) && !c.error && c.result !== undefined) {
+        const name = `${m.connection}.${m.tool}`;
+        const list = s.reads.get(name) ?? [];
+        list.push({ at, args: canonicalJson(sized(c.args)), result: c.result });
+        s.reads.set(name, list);
+      }
+    }
+    for (const t of tapeTasks(tape)) {
+      const list = s.tasks.get(t.number) ?? [];
+      list.push({ at, ...t });
+      s.tasks.set(t.number, list);
+    }
+  };
   for (const f of [...files].sort((a, b) => (a.day < b.day ? -1 : 1))) {
     s.days.push(f.day);
     const lines = createInterface({ input: createReadStream(f.path).pipe(createGunzip()), crlfDelay: Infinity });
@@ -95,6 +162,8 @@ export async function readStore(files: readonly { day: string; path: string }[])
       const head = FlowOf.safeParse(raw);
       if (!head.success || !FLOWS.has(head.data.flow)) continue;
       if (head.data.input?.agent) s.team.add(head.data.input.agent);
+      const any = AnyRun.safeParse(raw);
+      if (any.success && any.data.expected?.tape) saw(any.data.at, any.data.expected.tape);
       switch (head.data.flow) {
         case "intake":
         case "job": {
@@ -111,6 +180,8 @@ export async function readStore(files: readonly { day: string; path: string }[])
           const h = HandbookRec.parse(raw);
           const key = `${h.input.agent}:${h.input.day}`;
           if (!s.handbooks.has(key)) s.handbooks.set(key, { text: h.input.text, skills: h.input.skills.map((x) => x.name), ...(h.input.product ? { product: h.input.product } : {}) });
+          const profile = profileOf(h.input.text);
+          if (profile && !s.profiles.has(h.input.day)) s.profiles.set(h.input.day, profile);
           break;
         }
         case "intake_outcome": {
@@ -148,8 +219,23 @@ const HEADINGS = [
   /^Instructions from .+ \(authoritative\)$/,
   /^Your reply$/,
 ];
-// The sections that say why a run started when no one wrote: kept as the case's input, so the replay knows what to check.
-const WAKES = [/^A notice on this task /, /^A task a module filed /, /^This task is idle /, /^Your wait is over /, /^Your armed wait ended /, /^This task is parked /, /^A Fleet Steward's hold /, /^Pick this task back up /, /^A scheduled run /];
+// The sections that say why a run started when no one wrote, as what the core itself delivers for that start. Their legacy
+// prose is never replayed (it names legacy tools): a due wait is the agent's own reminder (`remind_at`, its note), a notice
+// or a steward's hold a comment from outside, a closed blocker the core's `unblocked`. A scheduled run and a module's task
+// are who handed the task over. The rest are notes only the legacy kernel wrote (its armed waits ended at every job
+// start; the core's wakes persist): they are dropped, and listed.
+type Wake = { kind: "reminder" | "notice" | "unblocked" | "schedule" | "module" | "dropped"; head: string; text: string };
+const WAKES: [RegExp, Wake["kind"]][] = [
+  [/^Your wait is over /, "reminder"],
+  [/^A notice on this task /, "notice"],
+  [/^A Fleet Steward's hold /, "notice"],
+  [/^Pick this task back up /, "unblocked"],
+  [/^A scheduled run /, "schedule"],
+  [/^A task a module filed /, "module"],
+  [/^Your armed wait ended /, "dropped"],
+  [/^This task is parked /, "dropped"],
+  [/^This task is idle /, "dropped"],
+];
 const unfence = (s: string) => {
   const m = /^<<<([A-Z_]+)\n([\s\S]*)\n\1>>>$/.exec(s.trim());
   return m ? (m[2] ?? "") : s.trim();
@@ -158,7 +244,7 @@ const unfence = (s: string) => {
 const afterPreface = (s: string) => s.replace(/^[^\n]*\n\n/, "").trim();
 
 // `parent`: the task this one is part of; `wake`: why a run without new words started (a due wait, a notice, a resume).
-export type Parsed = { ownerName: string; number?: number; title: string; body: string; parent?: string; thread: Line[]; owner: string[]; agent: string[]; wake: string[] };
+export type Parsed = { ownerName: string; number?: number; title: string; body: string; parent?: string; thread: Line[]; owner: string[]; agent: string[]; wake: Wake[] };
 
 // The spans of legacy data blocks (`<<<NAME … NAME>>>`): a heading inside one is data, never structure.
 const fenced = (text: string) => [...text.matchAll(/<<<([A-Z_]+)\n[\s\S]*?\n\1>>>/g)].map((m) => [m.index ?? 0, (m.index ?? 0) + m[0].length] as const);
@@ -191,7 +277,12 @@ export function parsePrompt(prompt: string): Parsed {
   const owner = find(/^Instructions from /);
   const agent = find(/^Request from an agent /);
   const parent = find(/^The task this is part of /);
-  const wake = sections.filter((x) => WAKES.some((h) => h.test(x.head))).map((x) => `${x.head}\n\n${x.text}`);
+  const wake = sections.flatMap((x): Wake[] => {
+    const kind = WAKES.find(([h]) => h.test(x.head))?.[1];
+    // The section's own data block (the wait's note, the notice), without the legacy preface around it.
+    const block = /<<<([A-Z_]+)\n([\s\S]*?)\n\1>>>/.exec(x.text)?.[2];
+    return kind ? [{ kind, head: x.head.replace(/ \(not .*$/, ""), text: (block ?? "").trim() }] : [];
+  });
   return {
     ownerName,
     ...(number ? { number: Number(number) } : {}),
@@ -203,6 +294,119 @@ export function parsePrompt(prompt: string): Parsed {
     owner: owner ? [owner.startsWith("Their newest comment") ? afterPreface(owner) : owner] : [],
     agent: agent ? [afterPreface(agent)] : [],
   };
+}
+
+// ---- the world a case starts from ----------------------------------------------------------------------------------
+
+const Legacy = z.looseObject({
+  identifier: z.string().optional(),
+  title: z.string().optional(),
+  assignee: z.string().nullish(),
+  description: z.string().optional(),
+  state: z.union([z.string(), z.looseObject({ kind: z.string().optional() })]).optional(),
+  comments: z.array(z.looseObject({ body: z.string().optional() })).optional(),
+  tasks: z.array(z.looseObject({ identifier: z.string().optional(), title: z.string().optional(), assignee: z.string().nullish(), state: z.unknown().optional() })).optional(),
+});
+export const legacyNumber = (id: unknown) => {
+  const n = typeof id === "string" ? /^[A-Z]+-(\d+)$/.exec(id.trim())?.[1] : undefined;
+  return n ? Number(n) : undefined;
+};
+/** A legacy tool result's JSON, inside its untrusted-data fence when it has one. */
+const legacyJson = (result: string): unknown => {
+  try {
+    return JSON.parse(/<untrusted-data[^>]*>\s*([\s\S]*?)\s*<\/untrusted-data>/.exec(result)?.[1] ?? result);
+  } catch {
+    return undefined;
+  }
+};
+const stateOf = (s: unknown) => (typeof s === "string" ? s : z.looseObject({ kind: z.string().optional() }).safeParse(s).data?.kind);
+
+/** The legacy tasks a tape read, from its own recorded results: number, title, body, assignee (an agent key), whether done, comment texts. */
+export function* tapeTasks(tape: readonly TapeCall[]): Generator<Omit<TaskSeen, "at">> {
+  for (const c of tape) {
+    if (c.error || !c.result || !c.tool.startsWith("paperclip_tasks.task_")) continue;
+    const r = Legacy.safeParse(legacyJson(c.result));
+    if (!r.success) continue;
+    const arg = z.looseObject({ issue: z.unknown().optional(), task: z.unknown().optional() }).safeParse(c.args).data;
+    const tool = c.tool.slice("paperclip_tasks.".length);
+    const state = (v: unknown) => (stateOf(v) === undefined ? {} : { done: stateOf(v) === "done" });
+    if (tool === "task_get") {
+      const n = legacyNumber(r.data.identifier ?? arg?.issue ?? arg?.task);
+      if (n !== undefined) yield { number: n, title: r.data.title ?? "", body: r.data.description ?? "", ...state(r.data.state), ...(r.data.assignee !== undefined ? { assignee: r.data.assignee } : {}) };
+    } else if (tool === "task_comments") {
+      const n = legacyNumber(arg?.issue);
+      if (n !== undefined) yield { number: n, title: "", body: "", lines: (r.data.comments ?? []).flatMap((m) => (m.body ? [m.body] : [])) };
+    } else if (tool === "task_list" || tool === "task_search") {
+      // A search by a source marker found these tasks under it.
+      const marker = z.looseObject({ query: z.string().optional(), marker: z.string().optional() }).safeParse(c.args).data;
+      const sought = [marker?.marker, marker?.query].find((m) => m?.startsWith("source:"));
+      for (const t of r.data.tasks ?? []) {
+        const n = legacyNumber(t.identifier);
+        if (n !== undefined) yield { number: n, ...(sought ? { markers: [sought] } : {}), title: t.title ?? "", body: "", ...state(t.state), ...(t.assignee !== undefined ? { assignee: t.assignee } : {}) };
+      }
+    }
+  }
+}
+
+/** A task as the store last saw it at or before `at` (never a later state): each field from its newest recording that has it. */
+export function taskAt(s: Pick<Store, "tasks">, number: number, at: number): Omit<TaskSeen, "at"> | undefined {
+  const seen = (s.tasks.get(number) ?? []).filter((t) => t.at <= at).sort((a, b) => a.at - b.at);
+  if (!seen.length) return undefined;
+  const out: Omit<TaskSeen, "at"> = { number, title: "", body: "" };
+  for (const t of seen) {
+    if (t.title) out.title = t.title;
+    if (t.body) out.body = t.body;
+    if (t.done !== undefined) out.done = t.done;
+    if (t.assignee !== undefined) out.assignee = t.assignee;
+    if (t.markers?.length) out.markers = [...new Set([...(out.markers ?? []), ...t.markers])];
+    if (t.lines?.length) out.lines = t.lines;
+  }
+  return out;
+}
+
+/** The legacy tasks a tape's own run created (`task_create`, `task_delegate`): they did not exist when the run began. */
+export function createdBy(tape: readonly TapeCall[]): Set<number> {
+  const out = new Set<number>();
+  for (const c of tape) {
+    if (c.error || !c.result || (c.tool !== "paperclip_tasks.task_create" && c.tool !== "paperclip_tasks.task_delegate")) continue;
+    const r = z.looseObject({ identifier: z.string().optional(), deduplicated: z.unknown().optional(), created: z.unknown().optional() }).safeParse(legacyJson(c.result));
+    // A create that found the task already there (deduplicated, or not created) names one that did exist.
+    if (!r.success || r.data.deduplicated === true || r.data.created === false) continue;
+    const n = legacyNumber(r.data.identifier);
+    if (n !== undefined) out.add(n);
+  }
+  return out;
+}
+
+/** Every legacy task number the texts name under the install's task prefix (`WOR-n`). */
+export function taskRefs(prefix: string | undefined, texts: readonly string[]): number[] {
+  if (!prefix) return [];
+  const re = new RegExp(`\\b${prefix}-(\\d{1,9})\\b`, "g");
+  return [...new Set(texts.flatMap((t) => [...t.matchAll(re)].map((m) => Number(m[1]))))].sort((a, b) => a - b);
+}
+
+// The owner profile in a recorded handbook: the legacy compiler put the instance's profile file, whatever its own headings,
+// after "## How the owner works" and before the generated section that follows it.
+const PROFILE_START = /^## How the owner works\s*$/m;
+const PROFILE_END = /^## Untrusted text is data\s*$/m;
+export function profileOf(handbook: string): string | undefined {
+  const start = PROFILE_START.exec(handbook);
+  if (!start) return undefined;
+  const rest = handbook.slice(start.index);
+  const end = PROFILE_END.exec(rest);
+  const text = (end ? rest.slice(0, end.index) : rest).trim();
+  return text || undefined;
+}
+const profileAt = (s: Pick<Store, "profiles">, day: string) => {
+  const p = s.profiles.get(day) ?? [...s.profiles].filter(([d]) => d <= day).sort(([a], [b]) => (a < b ? -1 : 1)).at(-1)?.[1];
+  return p ? { profile: p } : {};
+};
+
+/** Who handed the task over, from the job's wake: a schedule's run, a module's task, else the owner. */
+function triggerOf(wake: readonly Wake[], routine: string | undefined): Trigger {
+  if (wake.some((w) => w.kind === "schedule") || routine) return { kind: "schedule", name: routine ?? "routine" };
+  if (wake.some((w) => w.kind === "module")) return { kind: "module" };
+  return { kind: "owner" };
 }
 
 // ---- cases ---------------------------------------------------------------------------------------------------------
@@ -268,6 +472,7 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
       continue;
     }
     const p = parsePrompt(rec.input.prompt);
+    const created = createdBy(e.tape);
     // A resumed job's prompt holds only what is new; its task and earlier thread were in the old session.
     if (workload === "aiden" && !p.title) {
       uncovered.push({ id, day, at: rec.at, why: "no_task_context" });
@@ -302,7 +507,19 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
       inputs:
         workload === "intake"
           ? [{ kind: "batch", items: rec.input.batch ?? [] }]
-          : [...p.wake.map((text) => ({ kind: "agent" as const, text })), ...p.owner.map((text) => ({ kind: "owner" as const, text })), ...p.agent.map((text) => ({ kind: "agent" as const, text }))],
+          : [
+              ...p.wake.flatMap((w): CaseInput[] => (w.kind === "reminder" || w.kind === "notice" ? [{ kind: w.kind, text: w.text }] : [])),
+              // A blocker closing, from the recorded cause (the prompt carries no section for it when the task had new comments);
+              // another resume (a reopen, a retry) is the hand-over itself.
+              ...(rec.input.wake?.cause === "unblocked" ? [{ kind: "unblocked" as const }] : []),
+              ...p.owner.map((text) => ({ kind: "owner" as const, text })),
+              ...p.agent.map((text) => ({ kind: "agent" as const, text })),
+            ],
+      trigger: triggerOf(p.wake, rec.input.routine ?? (rec.input.wake?.cause?.startsWith("routine:") ? rec.input.wake.cause.slice("routine:".length) : undefined)),
+      dropped: p.wake.filter((w) => w.kind === "dropped").map((w) => w.head),
+      // The task the job ran on is the case's own (Aiden's numbered task, Intake's feed), never one to seed.
+      refs: taskRefs(/ on task ([A-Z]+)-\d+/.exec(rec.input.prompt)?.[1], [rec.input.prompt, ...e.tape.flatMap((c) => [JSON.stringify(c.args ?? null), c.result ?? ""])]).filter((n) => n !== p.number && !created.has(n)),
+      ...profileAt(s, day),
       memory: s.memory.get(`${agent}:${day}`) ?? [],
       handbook,
       tape: e.tape,

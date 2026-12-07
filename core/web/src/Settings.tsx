@@ -8,6 +8,7 @@ import { pushApi } from "./kernel-push";
 import { PhoneApp } from "./PhoneApp";
 import { QUERIES, useQuery } from "./queries";
 import { AutonomyPage, SpendPage } from "./SettingsAgents";
+import { settingsApi } from "./kernel-settings";
 import { SettingsCard, History, pick, type RowOpts } from "./SettingsForm";
 import { ADVANCED_SETTINGS, CATEGORIES, PAGE_SETTINGS, type Category } from "./settings-layout";
 import { Page, useSettingsRead, type SettingsHook } from "./settings-ui";
@@ -143,6 +144,7 @@ function Pane({ cat, settings, onSignIn }: { cat: Category; settings: SettingsHo
       return (
         <Page title="Updates" sub="Whether new releases install by themselves.">
           {card("updates", { auto_update: { sub: "New releases install overnight; turn it off to install when you choose.", labels: { on: "On", off: "Off" } } })}
+          {owner && <RefusedUpdateRow onSignIn={onSignIn} />}
           <p className="st-note">The running version and Update now come with the updater.</p>
           {history("updates")}
         </Page>
@@ -263,5 +265,49 @@ function NotificationsPage({ core, owner, onSignIn }: { core: SettingsHook; owne
         </>
       )}
     </Page>
+  );
+}
+
+/** The update the reviewer refused, with Retry: the loop re-runs that release through the review as the owner's own request. */
+function RefusedUpdateRow({ onSignIn }: { onSignIn: () => void }) {
+  const [refused, setRefused] = useState<{ release: string; manifestSha256: string; reason: string; at: string } | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    settingsApi.refusedUpdate().then(
+      (r) => live && setRefused(r),
+      (e) => (e instanceof SignInRequired ? onSignIn() : live && setError((e as Error).message)),
+    );
+    return () => void (live = false);
+  }, [onSignIn]);
+  if (refused === undefined && !error) return null;
+  if (!refused && !said && !error) return null;
+  const retry = async () => {
+    if (!refused) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await settingsApi.retryUpdate(refused.manifestSha256);
+      setSaid(r.said);
+      // The updater may not have started it (busy, refused again): read the refusal again, so Retry stays only while it stands.
+      setRefused(await settingsApi.refusedUpdate());
+    } catch (e) {
+      if (e instanceof SignInRequired) return onSignIn();
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="st-group">
+      <header className="st-group-head"><h2>Refused update</h2></header>
+      <div className="st-rows">
+        <FieldRow title={refused ? refused.release : "Update"} help={error ?? said ?? (refused ? `Refused: ${refused.reason}. Retry re-runs it as your own request; the reviewer still reads it.` : "The retry is running; this page updates when it is done.")}>
+          <Button onClick={() => void retry()} disabled={busy || !refused}>{busy ? "Retrying…" : "Retry"}</Button>
+        </FieldRow>
+      </div>
+    </section>
   );
 }

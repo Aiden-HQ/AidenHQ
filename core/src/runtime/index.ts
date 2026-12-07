@@ -82,6 +82,8 @@ type CoreDeps = {
   settings?: SettingsPorts;
   // Phase 7's updater, to which host settings are pushed; absent, host revisions wait.
   updater?: UpdaterClient;
+  // The update loop the owner's Update now and Retry ask (lifecycle `startUpdates`): absent, those tools refuse `not_wired`.
+  updates?: { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined> };
   // Off in a test that counts the pushes: the one-time push of the current host state at start.
   hostStartup?: boolean;
   // The reply A6/P4 posts on the task after the engine's last retry (the loop's, for a chat task).
@@ -161,6 +163,7 @@ export async function startCore(
   // A module's box op as a session's box asks it (box-ops.ts), the same function the box route calls.
   boxOp?: ReturnType<typeof bindBoxOps>;
   notices?: Notices;
+  updates?: { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined> };
   http?: Http;
   sources?: SourcesApi;
   subscriptions: SubscriptionsApi;
@@ -686,7 +689,7 @@ export async function startCore(
   // Q6: one poisoned or skipped event delivered again (an agent's input, or a module handler's run). Held until the
   // reopen row exists, so nothing is delivered while the kernel is gated.
   const replaySubscription = (ws: WorkspaceId, sub: string, position: bigint, by: Actor) => (writers ? writers.consumer.replay(ws, sub, position, by) : Promise.resolve(refuse("held", "the kernel is held until it reopens")));
-  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(deps.modules ? { vault: deps.modules.vault } : {}), ...(notices ? { notices } : {}), ...(sb && git ? { instanceBase: async () => { const repo = sb.publish?.instanceRepo(); return repo ? (await git.fetch(repo)).head : null; } } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), sources: { ...(sd ? { resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(sd, ws, source, account, scope) } : {}), replay: replaySubscription } }, deps.board) : undefined;
+  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(deps.modules ? { vault: deps.modules.vault } : {}), ...(notices ? { notices } : {}), ...(sb && git ? { instanceBase: async () => { const repo = sb.publish?.instanceRepo(); return repo ? (await git.fetch(repo)).head : null; } } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), sources: { ...(sd ? { resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(sd, ws, source, account, scope) } : {}), replay: replaySubscription } }, deps.updates ? { ...deps.board, updates: deps.updates } : deps.board) : undefined;
   if (http && sb && git && reconciler) {
     const routes = sandboxRoutes(store, {
       launcherKey: sb.launcher.key,
@@ -720,6 +723,7 @@ export async function startCore(
     ...(boxOp ? { boxOp } : {}),
     ...(runners ? { runners } : {}),
     ...(notices ? { notices } : {}),
+    ...(deps.updates ? { updates: deps.updates } : {}),
     ...(sd && listeners ? { sources: sourcesApi(sd, listeners) } : {}),
     ...(http ? { http } : {}),
     ...(code && reconciler

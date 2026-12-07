@@ -42,7 +42,7 @@ agents:
     web_search: disabled # reads untrusted transcripts, like Intake: no web out
     connections:
       # The meeting scan (skill meeting-notes): ops-mcp makes every vault write decision; its runs are webhook routines (tier0).
-      ops_mcp: [ obsidian_search, obsidian_read, obsidian_read_document_map, transcripts_scan, source_read, source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, source_mark_failed ]
+      ops_mcp: [ obsidian_search, obsidian_list, obsidian_read, obsidian_read_document_map, transcripts_scan, source_read, source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, source_mark_failed ]
       google_workspace: [ calendar_list_events, calendar_get_event, drive_read_file ]
       # drive_read_file: the Drive event source's `reads`, so the meeting-drive routine may read its events.
       # app_view: every crew agent; no web_view (web_search off). source_new/ack: published meetings (skill meeting-actions).
@@ -98,7 +98,7 @@ connections:
     url: http://ops-mcp:8080/mcp
     auth: ops_service_key
     tools:
-      read: [ source_read, obsidian_search, obsidian_read, obsidian_read_document_map, voice_note_read, knowledge_list, knowledge_index, knowledge_search, knowledge_read ]
+      read: [ source_read, obsidian_search, obsidian_list, obsidian_read, obsidian_read_document_map, voice_note_read, knowledge_list, knowledge_index, knowledge_search, knowledge_read ]
       write: [ transcripts_scan, source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, source_mark_failed, voice_note_add ]
 labels:
   - { name: meeting-action, color: "#2563eb" }

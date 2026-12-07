@@ -2,9 +2,9 @@
 // finds updates, has the installed reviewer read each one and asks the updater to run only an approved one. The updater never calls
 // the kernel; the kernel never runs a host command.
 import { z } from "zod";
-import { inNightWindow } from "../updater/index.ts";
+import { compareCore, inNightWindow } from "../updater/index.ts";
 import { HostResult, type HostConfig, type UpdaterClient } from "../settings/index.ts";
-import { reviewUpdate, type OwnerNotice, type Refusals, type UpdateReviewer } from "./review.ts";
+import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
 const Alert = z.object({ id: z.string(), text: z.string(), at: z.string() });
@@ -101,6 +101,8 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
   const refused = new Set<string>();
   let lastCheck = Number.NEGATIVE_INFINITY;
   const link = (running: string | null, kernel: string) => (running ? `https://github.com/Aiden-HQ/AidenHQ/compare/${running}...${kernel}` : `https://github.com/Aiden-HQ/AidenHQ/commit/${kernel}`);
+  // A refusal the running release already superseded is not offered again: retrying it would only be refused as a downgrade.
+  const current = (r: RefusedUpdate | undefined, s: UpdaterStatus) => (r && s.running && compareCore(r.release, s.running) <= 0 ? undefined : r);
 
   async function alerts(s: UpdaterStatus) {
     for (const a of s.alerts) {
@@ -113,21 +115,29 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     }
   }
 
-  async function consider(s: UpdaterStatus, now: boolean): Promise<string> {
-    const a = s.available;
+  async function consider(s: UpdaterStatus, now: boolean, retry?: RefusedUpdate, ownerAsked = false): Promise<string> {
+    const a = retry ?? s.available;
     if (!a) return "nothing available";
-    if (a.upgrade === "manual") return `${a.release} needs the installer: run it again`;
-    // A refusal is kept by digest in the database: a rejected release is never installed by forgetting.
-    if (refused.has(a.manifest_sha256) || (await d.refusals.has(a.manifest_sha256))) return `${a.release} was refused by the review`;
-    if (!now && !(d.autoUpdate() && inNightWindow(d.now(), d.timezone()))) return "waiting for the night window";
-    const verdict = await reviewUpdate(d.review, d.owner, { release: a.release, manifestSha256: a.manifest_sha256, compareUrl: link(s.running_kernel, a.kernel), running: { release: s.running ?? "none", kernel: s.running_kernel ?? "none" }, kernel: a.kernel, manifest: a.manifest }, d.refusals);
+    // A retry or Update now names the release itself, so its upgrade mode is not what stands: the owner asked for it. A manual
+    // release still needs the installer (the updater refuses it with origin "kernel"), so the owner is told that, not "started".
+    const asked = Boolean(retry) || ownerAsked;
+    if (!retry && "upgrade" in a && a.upgrade === "manual") return `${a.release} needs the installer: run it again`;
+    const digest = retry ? retry.manifestSha256 : (a as { manifest_sha256: string }).manifest_sha256; // as: not a retry, `a` is the updater's Available
+    const kernel = retry ? retry.kernel : (a as { kernel: string }).kernel; // as: not a retry, `a` is the updater's Available
+    // A refusal is kept by digest in the database: a rejected release is never installed by forgetting. The owner's Retry
+    // (or Update now) re-runs that refusal through the review with the owner's own attribution (never a bypass), and only that one.
+    if (!asked && (refused.has(digest) || (await d.refusals.has(digest)))) return `${a.release} was refused by the review`;
+    if (!now && !asked && !(d.autoUpdate() && inNightWindow(d.now(), d.timezone()))) return "waiting for the night window";
+    const verdict = await reviewUpdate(d.review, d.owner, { release: a.release, manifestSha256: digest, compareUrl: link(s.running_kernel, kernel), running: { release: s.running ?? "none", kernel: s.running_kernel ?? "none" }, kernel, ...(a.manifest ? { manifest: a.manifest } : {}), ...(asked ? { ownerRequested: true } : {}) }, d.refusals);
     if (verdict !== "approved") {
-      refused.add(a.manifest_sha256);
+      refused.add(digest);
       return `${a.release} was refused: ${verdict.refused}`;
     }
     // The owner may have turned automatic updates off, or the night ended, while the review ran: only "Update now" bypasses them.
-    if (!now && !(d.autoUpdate() && inNightWindow(d.now(), d.timezone()))) return "waiting for the night window";
-    const r = await d.client.update({ release: a.release, review: { manifest_sha256: a.manifest_sha256, verdict: "approved" } });
+    if (!now && !asked && !(d.autoUpdate() && inNightWindow(d.now(), d.timezone()))) return "waiting for the night window";
+    const r = await d.client.update({ release: a.release, review: { manifest_sha256: digest, verdict: "approved" } });
+    // The owner's request settled the refusal: Settings offers no Retry for a release the updater has started.
+    if ("started" in r) await d.refusals.clear?.(digest);
     return "started" in r ? `updating to ${r.started}` : `the updater did not start ${a.release}: ${r.refused}`;
   }
 
@@ -143,10 +153,31 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
         await consider(s, false);
       }
     },
-    /** Update now: check at once and take the newest approved update whatever the hour. */
+    /**
+     * Update now: check at once and take the newest approved update whatever the hour. A refused update that is still newer
+     * than what runs is the owner's own request again, so Update now re-runs that one (the exact release and manifest) rather
+     * than whatever is newest. A refusal the running release already superseded is not re-run: it would only be refused as a
+     * downgrade, and would keep Update now stuck on it.
+     */
     async updateNow(): Promise<string> {
       lastCheck = d.now().getTime();
-      return consider(await d.client.check(), true);
+      const refusedUpdate = await d.refusals.latest();
+      const s = await d.client.check();
+      return consider(s, true, current(refusedUpdate, s));
+    },
+    /**
+     * Retry a refused update: re-run that exact release and manifest through the review as the owner's own request, whatever
+     * the hour and even with auto-updates off. `manifestSha256` is the refusal the owner saw; a stale one (another refusal was
+     * recorded since) is refused rather than silently retrying the newer release. A failed (not refused) update has no retry.
+     */
+    async retryRefused(manifestSha256?: string): Promise<string> {
+      lastCheck = d.now().getTime();
+      const r = await d.refusals.latest();
+      if (!r) return "nothing was refused";
+      if (manifestSha256 && r.manifestSha256 !== manifestSha256) return "that refused update is no longer the newest; reload Settings › Updates and retry it again";
+      const s = await d.client.state();
+      if (!current(r, s)) return "nothing was refused";
+      return consider(s, true, r);
     },
   };
 }

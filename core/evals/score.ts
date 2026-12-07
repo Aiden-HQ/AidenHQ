@@ -248,7 +248,7 @@ export function scoreIntake(o: {
   return { ...s, verdict: failed.length ? "fail" : small ? "insufficient" : "pass", failed: small ? [...failed, "size"] : failed };
 }
 
-export type JudgeVerdict = { winner: "new" | "today" | "tie" };
+export type JudgeVerdict = { winner: "new" | "today" | "tie"; reason?: string };
 export type AidenScore = Verdict & { runs: number; wins: number; ties: number; losses: number; share: number; delegation: { today: number; matched: number; rate: number } };
 
 export function scoreAiden(o: { cases: readonly EvalCase[]; runs: readonly AidenReplay[]; verdicts: ReadonlyMap<string, JudgeVerdict>; coverage: number; days: number }): AidenScore {
