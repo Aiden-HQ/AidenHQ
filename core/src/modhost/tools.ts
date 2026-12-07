@@ -365,7 +365,7 @@ export function createToolHost(d: Deps): ToolHost {
       if (!need || !d.app) return { rendered: { requests } };
       let minted: { app: string } | undefined;
       try {
-        minted = await d.app.token(need.target, need.permissions);
+        minted = await d.app.token(need.target, need.permissions, { fresh: true });
       } catch (err) {
         return refuse("app_broken", `${c.connection}'s App can't be used, so nothing was filed (it is never sent as the owner instead): ${err instanceof Error ? err.message : String(err)}`);
       }

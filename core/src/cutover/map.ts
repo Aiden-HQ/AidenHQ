@@ -15,6 +15,9 @@ export const LEGACY_RELEASE: { name?: string; sha: string } = { sha: "" };
  */
 export const VAULT_NAMES: Record<string, string> = {
   openrouter_key: "openrouter_key",
+  // The GitHub App legacy's admin page made into the github module's vault dir: the new core's mint reads it at the root.
+  "modules/github/github-app/app_id": "github-app/app_id",
+  "modules/github/github-app/key.pem": "github-app/key.pem",
 };
 
 /** Who carries a legacy table across: a core import stage, a module's `legacy_import` (Task 7), or nobody, with why. */

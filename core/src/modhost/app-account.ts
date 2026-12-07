@@ -10,7 +10,8 @@ export const appAccount = (app: string) => `${APP_PREFIX}${app}`;
 export const appOf = (account: string | null | undefined): string | undefined => (account?.startsWith(APP_PREFIX) ? account.slice(APP_PREFIX.length) : undefined);
 type Level = "read" | "write";
 /** The kernel's App: a token for one target and these permissions with the App's id, undefined where it doesn't cover them, a throw when it is set up but unusable. */
-export type AppMint = { token(target: string, permissions: Record<string, Level>): Promise<{ token: string; app: string } | undefined>; forget(target: string): void };
+// `fresh`: a cached "not covered" is read again (a write about to be filed as the owner).
+export type AppMint = { token(target: string, permissions: Record<string, Level>, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>; forget(target: string): void };
 type AppNeed = { target: string; permissions: Record<string, Level> };
 
 const TARGET = /^(?!\.\.?\/)[A-Za-z0-9_.-]{1,100}\/(?!\.\.?$)[A-Za-z0-9_.-]{1,100}$/;

@@ -65,7 +65,8 @@ const OpenPulls = z.looseObject({
  * permissions asked, or undefined where the App is not set up, not installed there, or its installation has not accepted
  * one of them. It throws when the App is set up but unusable: a caller never sends as another identity instead.
  */
-export type AppMint = { token(repo: string, permissions: Record<string, "read" | "write">): Promise<{ token: string; app: string } | undefined>; forget(repo: string): void };
+// `fresh`: a cached "not covered" is read again, for a write about to be filed as the owner.
+export type AppMint = { token(repo: string, permissions: Record<string, "read" | "write">, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>; forget(repo: string): void };
 class NotSetUp extends Error {}
 
 // The App's id and key are read from the credential store on every mint (`github-app/app_id`, `github-app/key.pem`),
@@ -144,11 +145,16 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
   };
   const LEVEL: Record<string, number> = { read: 1, write: 2, admin: 3 };
   const app: AppMint = {
-    async token(repo, permissions) {
+    async token(repo, permissions, o = {}) {
       try {
         const c = creds();
-        const inst = await installation(repo, c);
-        if (inst.id === null || Object.entries(permissions).some(([p, l]) => (LEVEL[inst.permissions[p] ?? ""] ?? 0) < (LEVEL[l] ?? 3))) return undefined;
+        const covers = (i: { id: number | null; permissions: Record<string, string> }) => i.id !== null && Object.entries(permissions).every(([p, l]) => (LEVEL[i.permissions[p] ?? ""] ?? 0) >= (LEVEL[l] ?? 3));
+        let inst = await installation(repo, c);
+        if (!covers(inst) && o.fresh) {
+          forget(repo);
+          inst = await installation(repo, c);
+        }
+        if (!covers(inst)) return undefined;
         const t = await mint(repo, permissions, c);
         return t ? { token: t.token, app: c.id } : undefined;
       } catch (err) {

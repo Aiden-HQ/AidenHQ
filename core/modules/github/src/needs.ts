@@ -27,7 +27,8 @@ function words(body: string): string {
   return [b.data.message ?? "", ...each].join("; ").slice(0, 1000);
 }
 
-const sso = (org: string, url: string): Need => ({ key: `sso:${org.toLowerCase()}`, label: org, value: `GitHub: the ${org} organization needs you to authorize single sign-on for AidenHQ's sign-in`, hint: url });
+// The org's own SSO page, never the one-off authorization link GitHub's header carries: that expires within the hour.
+const sso = (org: string): Need => ({ key: `sso:${org.toLowerCase()}`, label: org, value: `GitHub: the ${org} organization needs you to authorize single sign-on for AidenHQ's sign-in`, hint: `https://github.com/orgs/${org}/sso` });
 
 /** The need GitHub's answer to a request on `path` names, if any. */
 export function needOf(path: string, r: Answer): Need | undefined {
@@ -37,10 +38,10 @@ export function needOf(path: string, r: Answer): Need | undefined {
   const url = /^required/i.test(header) ? /\burl=(https:\/\/\S+)/.exec(header)?.[1] : undefined;
   if (r.status === 403 && url) {
     const org = /\/orgs\/([^/]+)\/sso/.exec(url)?.[1] ?? ORG_OF.exec(path)?.[1];
-    if (org) return sso(org, url);
+    if (org) return sso(org);
   }
   const saml = r.status === 422 && path.startsWith("/search/issues") ? SAML_SEARCH.exec(said) : null;
-  if (saml?.[1]) return sso(saml[1], `https://github.com/orgs/${saml[1]}/sso`);
+  if (saml?.[1]) return sso(saml[1]);
   if (r.status === 403 && RESTRICTED.test(said)) {
     const org = /the [`'"]?([A-Za-z0-9-]+)[`'"]? organization/i.exec(said)?.[1] ?? ORG_OF.exec(path)?.[1];
     if (org) return { key: `restricted:${org.toLowerCase()}`, label: org, value: `GitHub: the ${org} organization restricts outside apps, so AidenHQ's sign-in can't reach it until its owners approve AidenHQ`, hint: "https://github.com/settings/applications" };

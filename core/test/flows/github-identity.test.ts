@@ -43,7 +43,7 @@ function answers(w: GithubWorld, o: { installed: Record<string, Record<string, s
 const status = (repo: string) => ({ repo, sha: SHA, context: "aidenhq/review", state: "success", description: "passed" });
 
 test("a write on a repo the App covers is filed and sent as the App, a read too; elsewhere the owner's sign-in", async () => {
-  const installed = { "acme/api": { statuses: "write", issues: "write", metadata: "read" } };
+  const installed: Record<string, Record<string, string>> = { "acme/api": { statuses: "write", issues: "write", metadata: "read" } };
   g = await githubWorld({ app: app({ installed }) });
   answers(g, { installed });
   expect(await g.call("github_commit_status", status("acme/api"))).toMatchObject({ kind: "ok" });
@@ -59,6 +59,10 @@ test("a write on a repo the App covers is filed and sent as the App, a read too;
     { repositories: ["api"], permissions: { issues: "read" } },
   ]);
   expect((await g.h.q("select tool, account from core.writes order by created_at")).map((w) => w.account)).toEqual(["app:12345", "default"]);
+  // Installed since its last lookup: the next write reads the installation again rather than file as the owner.
+  installed["other/web"] = { statuses: "write" };
+  expect(await g.call("github_commit_status", status("other/web"))).toMatchObject({ kind: "ok" });
+  expect(mutations(g).at(-1)?.headers.authorization).toBe(APP);
   // An issue the App opened is its own to refresh: GitHub names the App that made it.
   const w = g;
   const answer = w.vendor.state.answer;
@@ -122,7 +126,7 @@ test("an organization's single sign-on is one need, told once, cleared by the si
   const row = async () => (await g!.h.q("select status, lines from core.connections where name = $1", [CONN]))[0];
   const told = async () => (await g!.h.q("select body from events.log where workspace_id = $1 and kind = 'notice.owner' and source = 'connections'", [g!.h.ws])).map((e) => e.body);
   for (let i = 0; i < 2; i++) expect(await g.call("github_issue_read", { url: "corp/secret#3" })).toMatchObject({ kind: "failed" });
-  expect(await row()).toEqual({ status: "connected", lines: [expect.objectContaining({ key: "sso:corp", label: "corp", state: "warn", hint: "https://github.com/orgs/corp/sso?authorization_request=abc" })] });
+  expect(await row()).toEqual({ status: "connected", lines: [expect.objectContaining({ key: "sso:corp", label: "corp", state: "warn", hint: "https://github.com/orgs/corp/sso" })] });
   expect(await told()).toEqual([expect.objectContaining({ text: expect.stringContaining("the corp organization needs you to authorize single sign-on") })]);
   mode = "partial";
   await g.call("github_issue_read", { url: "corp/secret#3" });
