@@ -284,6 +284,12 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
     }
     case "filer_part": {
       await onePart(w, task, fx.agent);
+      const key = `owner-reply:${fx.comment ?? randomUUID()}`;
+      // The whole effect happens once per comment: a retried shell or a replay that reaches this again changes nothing.
+      if (!(await claimOnce(w, key, `owner-reply:${task}`, "owner_reply"))) return;
+      // The number lock before the part's row and the head, the order a part's own assignment and close take them: a part
+      // made below emits task.created, and a concurrent creation holding the number must never wait on a head taken here.
+      await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
       const parent = z.object({ number: z.coerce.number(), title: z.string() }).parse(
         (await w.tx.query("select number, title from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0],
       );
@@ -293,7 +299,6 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
         "select id from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled') order by number limit 1 for no key update",
         [w.ws, task, fx.agent],
       );
-      const key = `owner-reply:${fx.comment ?? randomUUID()}`;
       const part = TaskId.optional().parse(found.rows[0]?.id)
         ?? (await createTask(w, {
           title: parent.title.slice(0, 200),
@@ -305,6 +310,22 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
           quiet: true,
           effect: { key: `${key}:${task}`, item: `owner-reply:${task}` },
         }));
+      const words = z.object({ body: z.string(), operator: z.literal(true).optional() }).parse(fx.input.body);
+      // A part that asked the owner a question is suspended on their answer: the owner's words are that answer, so they
+      // resume its wait (a live run, or the detached wait's next input) instead of queueing behind the still-live run.
+      const { waiting } = await loadTask(w, part);
+      if (waiting?.kind === "reply" && waiting.requester.kind === "owner") {
+        await applyTask(w, part, {
+          kind: "comment",
+          ...(fx.comment ? { id: fx.comment } : {}),
+          from: fx.input.sender,
+          authority: fx.input.authority,
+          ownerPrincipal: true,
+          body: words.body,
+          ...(words.operator ? { operator: true } : {}),
+        });
+        return;
+      }
       // The words are the wake, so they are not posted as a comment on the part (which would wake it twice).
       await enqueue(w, { agent: fx.agent, task: part, key, input: fx.input, ...(fx.comment ? { comment: fx.comment } : {}) });
       return;
@@ -631,6 +652,9 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   const authority = await authorityFor(w, b.by);
   const role = b.by.kind === "user" ? await userRole(w, b.by.user) : undefined;
   const ownerPrincipal = isOwnerPrincipal(b.by, { userRole: () => role, attests: w.attests });
+  // The task lock comes before the event head's, the order every attempt transaction takes; it comes before the part's too,
+  // the order a parent's close takes them (the parent, then the children waiting on it).
+  await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
   // The owner's answer may make a filer's part. createTask takes the task-number lock and then the event head, so take
   // both before this comment's head (in the part-join order: the part lock, then the number), or a concurrent creation
   // holding the number would wait on the head this transaction holds. `created_by` never changes, so it decides safely here.
@@ -641,10 +665,15 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
     : undefined;
   if (filed?.kind === "agent" && filed.agent && !filed.assignee) {
     await onePart(w, task, filed.agent);
+    // Lock the filer's open part before the number and the head: a part's own assignment or close takes its row first,
+    // then the number, so waiting for the row after taking either would deadlock with it. A close or reassignment that
+    // ran first has retired its pending row, so the effect below sees the new state and makes a fresh part.
+    await w.tx.query(
+      "select 1 from core.tasks where workspace_id = $1 and parent_id = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled') order by number limit 1 for no key update",
+      [w.ws, task, filed.agent],
+    );
     await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
   }
-  // The task lock comes before the event head's, the order every attempt transaction takes.
-  await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
   // A key the owner types or pastes never becomes task or model content.
   const body = ownerPrincipal ? maskSecrets(b.body) : b.body;
   // Only a person's comment is relayed by their operator.
@@ -758,6 +787,10 @@ export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; a
   // come before the route row's, the order the rebalance takes them in.
   // The task's own lock first: its route and its assignee change under one lock, so a concurrent assignment never leaves a stale route.
   await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
+  // The task-number lock before any effect takes the event head, the order createTask takes them: a note follows this
+  // assignment in the same transaction (the Board's reassignment), and its owner-reply path may make a part, which takes
+  // the number lock too; holding the head while waiting for it would deadlock with a concurrent creation.
+  await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
   const ended = () => w.tx.query("delete from core.team_routes where workspace_id = $1 and task_id = $2", [w.ws, task]);
   if (!("agent" in b.to)) {
     await ended();

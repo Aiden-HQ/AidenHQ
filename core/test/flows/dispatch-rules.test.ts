@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { AgentId, AttemptId, TaskId, UserId } from "../../src/kinds/index.ts";
-import { assign, close, comment, createTask, taskStep, type TaskState } from "../../src/work/index.ts";
+import { applyTask, assign, close, comment, createTask, taskStep, waitOn, type TaskState } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 
 // The legacy dispatcher's two rules the core had lost: a task handed to its agent with no request is greeted instead of run, and
@@ -219,6 +219,46 @@ describe("dispatch rules (shells)", () => {
     expect(await w.q("select 1 from core.tasks where parent_id = $1", [task])).toHaveLength(1);
     expect((await w.q("select body from core.inputs where task_id = $1 and agent_id = $2", [part, a])).map((r) => (r.body as { body: string }).body)).toContain("Actually 03:00");
     await w.settled(part, 2);
+  });
+
+  test("the owner's answer on a part already waiting for them resumes its wait instead of queueing behind it", async () => {
+    w = await world();
+    const a = await w.agent("a");
+    const by = { kind: "agent" as const, agent: a, attempt: AttemptId.parse("run") };
+    const task = await w.tx((x) => createTask(x, { title: "Reboot the host", assignee: { user: w.ownerId }, by, authority: "owner" }));
+    await w.tx((x) => comment(x, task, { body: "Reboot at 02:00", by: w.owner }));
+    const part = TaskId.parse((await w.q("select id from core.tasks where parent_id = $1", [task]))[0]?.id);
+    await w.settled(part);
+    // The filer asks the owner a question on its part (as ask() does) and suspends on the answer.
+    await w.tx((x) => comment(x, part, { body: "which window?", by }));
+    await w.tx((x) => waitOn(x, part, { kind: "reply", run: "r-ask", wait: "o:reply:q", requester: { kind: "owner" } }));
+    await w.tx((x) => comment(x, task, { body: "02:00 works", by: w.owner }));
+    // The answer is the part's reply: its wait is satisfied with the owner's words, not queued as new input.
+    expect((await w.q("select status, waiting_on from core.tasks where id = $1", [part]))[0]).toEqual({ status: "open", waiting_on: null });
+    expect(await w.q("select payload from core.wait_results where wait = $1", ["o:reply:q"])).toEqual([{ payload: { body: "02:00 works", authority: "owner", sender: w.owner } }]);
+    // No second part for the filer, and no input owes the part the words as well.
+    expect(await w.q("select 1 from core.tasks where parent_id = $1 and assignee_agent_id = $2", [task, a])).toHaveLength(1);
+    expect(await w.q("select 1 from core.inputs where task_id = $1 and body->>'body' = $2", [part, "02:00 works"])).toEqual([]);
+  });
+
+  test("a replay of one owner comment wakes its filer once", async () => {
+    w = await world();
+    const a = await w.agent("a");
+    const by = { kind: "agent" as const, agent: a, attempt: AttemptId.parse("run") };
+    const task = await w.tx((x) => createTask(x, { title: "Reboot the host", assignee: { user: w.ownerId }, by, authority: "owner" }));
+    const id = await w.tx((x) => comment(x, task, { body: "Reboot at 02:00", by: w.owner }));
+    const part = TaskId.parse((await w.q("select id from core.tasks where parent_id = $1", [task]))[0]?.id);
+    const wake = (x: Parameters<Parameters<World["tx"]>[0]>[0]) =>
+      applyTask(x, task, { kind: "comment", id, from: w.owner, authority: "owner", ownerPrincipal: true, body: "Reboot at 02:00" });
+    await w.tx((x) => wake(x));
+    expect(await w.q("select 1 from core.inputs where task_id = $1", [part])).toHaveLength(1);
+    expect(await w.q("select 1 from core.tasks where parent_id = $1", [task])).toHaveLength(1);
+    // Two owner comments in at once take the part and number locks in one order: neither deadlocks, and one part remains.
+    await Promise.all([
+      w.tx((x) => comment(x, task, { body: "one", by: w.owner })),
+      w.tx((x) => comment(x, task, { body: "two", by: w.owner })),
+    ]);
+    expect(await w.q("select 1 from core.tasks where parent_id = $1", [task])).toHaveLength(1);
   });
 
   test("an agent's comment, and the owner's on a task with no filer, wake nobody new; a closed owner task only reopens", async () => {
