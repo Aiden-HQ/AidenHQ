@@ -29,6 +29,7 @@ export async function pairLink(_input: unknown, ctx: HostApi): Promise<{ link: s
   return { link: `https://slack.com/app_redirect?${new URLSearchParams({ app, team: bot.team, tab: "messages" })}`, label: handle ? `Open the DM with @${handle}` : "Open the bot's DM" };
 }
 
+const APP_VAULT_NAME = "slack_live_app_token";
 const Since = z.object({ since: z.string().refine((s) => !Number.isNaN(Date.parse(s))) });
 // A listen that holds the workspace's sockets renews its claim every half minute; a flag whose holder went quiet is stale.
 const HELD = `exists (select 1 from socket_holder h where h.beat_at > now() - interval '${HOLD_SECONDS} seconds')`;
@@ -45,7 +46,7 @@ export async function pairStalled(input: unknown, ctx: HostApi): Promise<{ obser
   );
   const token = typeof me === "string" ? `Slack doesn't accept the bot token (${me})` : `Slack accepts the bot token (@${str(me.user) ?? "the bot"}, workspace ${str(me.team_id) ?? "?"})`;
   // Socket Mode needs the app-level token.
-  const noAppToken = await ctx.http.fetch({ url: "https://slack.com/api/auth.test", secret: "slack_live_app_token" }).then(() => false, (err: unknown) => err instanceof Error && /is not set$/.test(err.message));
+  const noAppToken = await ctx.http.fetch({ url: "https://slack.com/api/auth.test", secret: APP_VAULT_NAME }).then(() => false, (err: unknown) => err instanceof Error && /is not set$/.test(err.message));
   const w = (await ctx.db.query(`select event_at > $1 as event, dm_at > $1 as dm, refused_at > $1 as refused, socket_up and ${HELD} as up, socket_problem from pair_watch`, [since])).rows[0] ?? {};
   const events = w.refused === true
     ? "The bot got a code that didn't work: make a new code and paste it alone, exactly as shown"
