@@ -6,17 +6,13 @@ import type { AgentPage } from "./kernel-agents";
 import { TONE } from "./Run";
 import { EmptyState, Section } from "./ui";
 import { StatusDot } from "./ui/StatusDot";
-import { clockOpts, stampOpts } from "./util";
+import { clockOpts, dayWords, stampOpts } from "./util";
 
 type RunRow = AgentPage["runs"][number];
 const OUTCOME: Record<string, string> = { running: "Running", done: "Done", failed: "Failed", refused: "Refused", superseded: "Stopped" };
 const TONES = { ...TONE, refused: "failed", superseded: "idle" } as const;
 
-const dayOf = (iso: string) => {
-  const d = new Date(iso), today = new Date();
-  const days = Math.round((new Date(today.toDateString()).getTime() - new Date(d.toDateString()).getTime()) / 864e5);
-  return days === 0 ? "Today" : days === 1 ? "Yesterday" : d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
-};
+const dayOf = dayWords;
 
 export function AgentActivity({ page }: { page: AgentPage }) {
   const info = "Each time this agent woke up: what it did, how it ended and what it cost.";

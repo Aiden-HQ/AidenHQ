@@ -1,9 +1,14 @@
 // First run: the page `/setup?token=` opens. Four screens, one primary action each: your account, your authenticator, the model key,
 // then "Say hello to Aiden". It talks only to /v1/firstrun/*, which the one-time token protects; a reload resumes at the first
-// unfinished step (the password is asked again, since it is never kept past this page).
+// unfinished step (the password is asked again, since it is never kept past this page). The step the owner reached past the
+// authenticator is kept for this tab, so a reload after scanning resumes at the model key, not at the QR code.
 import { useEffect, useState, type FormEvent } from "react";
 import qrcode from "qrcode-generator";
 import { Banner, Button, Field, Input, Stepper } from "./ui";
+
+// The only thing kept across a reload: that this tab got past the authenticator (never the password or the code), under a key of its own link.
+const reachedKey = (token: string) => `aidenhq.setup.model-key.${token.slice(0, 16)}`;
+const reached = (token: string) => sessionStorage.getItem(reachedKey(token)) === "1";
 
 const STEPS = ["Your account", "Your authenticator", "A model key", "Say hello"];
 type Step = 0 | 1 | 2;
@@ -82,7 +87,7 @@ export function FirstRun({ token }: { token: string }) {
           }
           // The name given at install starts the field; the owner can change it.
           if (body.name) setName(body.name);
-          setStep(body.step === "account" ? 0 : 1);
+          setStep(body.step === "account" ? 0 : reached(token) ? 2 : 1);
         });
     void ask(5).catch(() => setStep("gone"));
   }, [token]);
@@ -117,10 +122,12 @@ export function FirstRun({ token }: { token: string }) {
     if (!uri) return authenticator();
     if (!/^\d{6}$/.test(code)) return setError("Enter the 6 digits your authenticator shows.");
     setHaveCode(true);
+    sessionStorage.setItem(reachedKey(token), "1");
     setStep(2);
   });
   const finish = run(async () => {
-    const f = await post("/v1/firstrun/finish", { token, password, totp_code: code, openrouter_key: key });
+    // The install's timezone starts as the browser's: the board and chat then read one clock (Settings changes it).
+    const f = await post("/v1/firstrun/finish", { token, password, totp_code: code, openrouter_key: key, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
     if (!f.ok) {
       // A wrong code or password sends the owner back to the step that asked for it; the link stays valid.
       if (f.status === 401) {
@@ -129,6 +136,7 @@ export function FirstRun({ token }: { token: string }) {
       }
       return setError(f.status === 401 ? "That code or password was not right. Try the next code from your app." : why(f));
     }
+    sessionStorage.removeItem(reachedKey(token));
     location.assign("/#/");
   });
 

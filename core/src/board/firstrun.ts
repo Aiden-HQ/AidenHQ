@@ -2,12 +2,12 @@
 // state, decides who may finish: a crash anywhere resumes with the same token and the same pending owner.
 //   POST /v1/firstrun/account  { token, email, name, password }      the owner's account
 //   POST /v1/firstrun/totp     { token, password }                   the authenticator's secret, as an otpauth URI
-//   POST /v1/firstrun/finish   { token, password, totp_code, openrouter_key }   signs in, stores the key, closes the token
+//   POST /v1/firstrun/finish   { token, password, totp_code, openrouter_key, timezone? }   signs in, stores and checks the key, takes the browser's zone, closes the token
 //   GET  /v1/firstrun/state?token=                                   the first unfinished step, for a reload
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { Identity } from "../identity/index.ts";
-import { UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { UserId, validZone, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { refuse } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { setCookies } from "./auth-routes.ts";
@@ -59,6 +59,10 @@ export type FirstRunDeps = {
   vault: { put(name: string, value: string): void; get(name: string): string | undefined };
   /** OpenRouter accepts this key (false only when it rejects it; an unreachable service passes, so an offline install can finish). */
   verifyKey?(key: string): Promise<boolean>;
+  /** The key is in the vault: the model connection is checked and reported as Settings' Test does, so the one key the owner gave counts everywhere. */
+  keyKept?(): Promise<void>;
+  /** The install's timezone, taken from the owner's browser while the setting was never set (the board and chat read one zone). */
+  setTimezone?(owner: UserId, zone: string): Promise<void>;
   now?(): Date;
   /** The Board's fresh sign-in admission (the committed login policy), asked again at finish; absent, none. */
   admit?(ws: WorkspaceId): Promise<Refusal | undefined>;
@@ -82,7 +86,7 @@ const bodyOf = async <S extends z.ZodType>(req: Request, schema: S): Promise<z.i
 };
 const Account = z.strictObject({ token: z.string().min(16).max(200), email: z.email(), name: z.string().trim().min(1).max(200), password: z.string().min(1).max(1_000) });
 const Totp = z.strictObject({ token: z.string().min(16).max(200), password: z.string().min(1).max(1_000) });
-const Finish = z.strictObject({ token: z.string().min(16).max(200), password: z.string().min(1).max(1_000), totp_code: z.string().regex(/^\d{6}$/), openrouter_key: z.string().trim().min(8).max(500).optional() });
+const Finish = z.strictObject({ token: z.string().min(16).max(200), password: z.string().min(1).max(1_000), totp_code: z.string().regex(/^\d{6}$/), openrouter_key: z.string().trim().min(8).max(500).optional(), timezone: z.string().max(64).optional() });
 
 const USED = refuse("setup_link_used", "this setup link was already used or has expired: ask for a new one");
 const WRONG = refuse("invalid_credentials", "the email, password or code is wrong");
@@ -215,9 +219,12 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
         d.after?.("vault");
         await tx.query("update core.setup_tokens set consumed_at = now() where workspace_id = $1 and hash = $2", [d.ws, h]);
         cookie = s.cookie;
-        return { ok: true as const };
+        return { ok: true as const, owner: UserId.parse(o.id) };
       });
       if ("kind" in r) return no(r.code === "setup_link_used" ? 410 : r.code === "invalid_credentials" ? 401 : r.code === "rate_limited" ? 429 : r.code === "oidc_only" ? 403 : 422, r);
+      // Both after the token is spent and the owner is in: a failure here never undoes a finished first run.
+      if (b.openrouter_key !== undefined) await d.keyKept?.().catch((e: unknown) => console.error("first run: the model key's check failed:", e instanceof Error ? e.message : e));
+      if (b.timezone !== undefined && validZone(b.timezone)) await d.setTimezone?.(r.owner, b.timezone).catch((e: unknown) => console.error("first run: the timezone was not saved:", e instanceof Error ? e.message : e));
       return json(200, { ok: true }, setCookies(cookie));
     },
   };
