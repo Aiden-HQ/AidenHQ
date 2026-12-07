@@ -44,7 +44,28 @@ A timeout, no commits, a dirty tree, a failed harness or a failed declared check
   tie-break and both adapters stay.
 - Tuning (preamble, harness configuration) runs on the dev set only. The test set runs at most 3 times in total, each with a
   named configuration, and every run is reported.
-- Session deadline 25 minutes, 8 sessions at a time.
+- Session deadline 25 minutes. An item is submitted only when a session slot is free (12 at a time), so every item gets its
+  whole budget.
+
+## Results
+
+Test run 1 of at most 3 (24 items per arm; image `aidenhq-computer:912ae987836d`, Codex 0.166.0, Claude Code 2.1.330, both on
+`~deepseek/deepseek-flash-latest` at high effort; no configuration was tuned on the dev set):
+
+| | Codex | Claude Code |
+| --- | --- | --- |
+| Passes (of 24) | 8 | 7 |
+| Statuses | 22 unverified, 1 uncommitted, 1 timed out | 21 unverified, 2 stopped at the deadline, 1 no changes |
+| Median cost per job | $0.0472 | $0.0403 |
+| Median wall time | 375 s | 351 s |
+| Total cost | $1.49 | $1.52 |
+
+Passes by size tercile (small, mid, large): Codex 5, 3, 0; Claude Code 4, 3, 0. Item by item: both pass 5, only Codex 3, only
+Claude Code 2, neither 14. Three of 144 grader votes were unusable (the model returned nothing) and count against the item.
+
+Outcome of the rule: the passes are within 2, so the lower median cost decides: **Claude Code**, now the default
+(`openRouterHarness`). Passes did not decide, so both adapters stay. The difference between the arms is within the noise of
+24 items; the cost and time edge is what the rule rewards.
 
 ## Not measured here
 

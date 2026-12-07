@@ -55,8 +55,8 @@ export const CodeResult = z.object({
 });
 export type CodeResult = z.infer<typeof CodeResult>;
 
-// What the session runs: the harness, its model and effort, and the models it may call (Task 10 picks the harness by
-// eval). `provider` is where its calls go: OpenRouter until a plan provider's harness arm is measured (spike S8).
+// What the session runs: the harness, its model and effort, and the models it may call. `provider` is where its calls go:
+// OpenRouter until a plan provider's harness arm is measured (spike S8).
 export type SessionHarness = { harness: "codex" | "claude"; model: string; effort: string; models: string[]; provider: "openrouter" };
 export type SessionDeps = {
   store: Store;
@@ -76,10 +76,11 @@ export type SessionDeps = {
   now(): Date;
 };
 
-// Codex on the agent's own OpenRouter pick, else OpenRouter's default (DeepSeek Flash at high effort).
+// The harness the coding eval picked (`core/evals/coding/README.md`, ADR 0022) on the agent's own OpenRouter pick, else
+// OpenRouter's default (DeepSeek Flash at high effort).
 export function openRouterHarness(agent: { models: unknown }): SessionHarness {
   const pick = AgentModels.safeParse(agent.models).data?.openrouter ?? OPENROUTER_PICKS.default;
-  return { harness: "codex", model: pick.model, effort: pick.effort || "high", models: [pick.model], provider: "openrouter" };
+  return { harness: "claude", model: pick.model, effort: pick.effort || "high", models: [pick.model], provider: "openrouter" };
 }
 
 const SUMMARY_MAX = 4 * 1024;
