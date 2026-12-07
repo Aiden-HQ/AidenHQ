@@ -17,6 +17,8 @@ const CASES: [string, string, Route["kind"]][] = [
   ["team/hire?install=pr-digest", "agents/hire?install=pr-digest", "hire"],
   ["team/modules/maintainer/settings", "agents/modules/maintainer/settings", "module"],
   ["team/m/code-review/runs", "agents/m/code-review/runs", "page"],
+  ["reviews", "agents/m/code-review", "page"],
+  ["reviews/runs?repo=acme", "agents/m/code-review/runs?repo=acme", "page"],
   ["insight/costs?range=7d", "agents/costs?range=7d", "costs"],
   ["insight/flow/timeline", "agents/flow/timeline", "flow"],
   ["insight/decisions", "agents/decisions", "decisions"],

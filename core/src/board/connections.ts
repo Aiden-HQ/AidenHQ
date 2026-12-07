@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../events/index.ts";
-import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { reportStatus, STATUS_COLS, StatusRow as Row, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
 import type { ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
@@ -46,7 +46,8 @@ export type ConnectionsPort = { decls(ws: WorkspaceId): ConnectionDecl[]; organi
 /** Setup flows through 3a's `Workers.invoke(setup:<flow>.<step>)`. */
 export type SetupPort = {
   flows(ws: WorkspaceId, module: string): z.infer<typeof ConnectionSetupFlows>["flows"] | undefined;
-  run(ws: WorkspaceId, module: string, flow: string, step: string, input: Record<string, unknown>): Promise<{ ok: true; value: unknown } | Refusal>;
+  /** `press`: the owner's session and this press's own id, which keys an action's owner write so a retried press runs once. */
+  run(ws: WorkspaceId, module: string, flow: string, step: string, input: Record<string, unknown>, press: { user: UserId; request: string }): Promise<{ ok: true; value: unknown } | Refusal>;
 };
 /** A module's declared secret, written through 3a's credential store; a stored value is never read back. */
 /** An empty `value` clears the secret. */
@@ -171,7 +172,7 @@ export type ConnectionDeps = {
   store: Store;
   settings: Pick<Settings, "read" | "checkSecret" | "ownerSave">;
   /** 3a's sign-in for the module host's workspace; absent (no module host), a module connection refuses `not_wired`. */
-  signin?: Pick<Signin, "start" | "callback" | "check" | "disconnect" | "pairStatus" | "submit" | "cancel">;
+  signin?: Pick<Signin, "start" | "callback" | "check" | "device" | "disconnect" | "pairStatus" | "submit" | "cancel">;
   /** Code pairing for an attesting connection (the module host's). */
   pairing?: Pairing;
   connections: ConnectionsPort;
@@ -354,6 +355,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
         const r = await d.signin.callback(u.pathname, u.searchParams, id);
         return "kind" in r ? r : { state: "connected" as const, account: r.account };
       }
+      // A dialog on one account reads that account's device attempt: still waiting, or ended (expired or denied). A plain Test reads the connection.
+      const attempt = ctx.input.account === undefined ? undefined : await d.signin.device(id, ctx.input.account);
+      if (attempt?.state === "ended") return { state: "ended" as const, problem: attempt.why ?? "the sign-in ended before it finished" };
+      if (attempt?.state === "pending") return { state: "pending" as const };
       // The check records what it found on the row; the answer is the row, so a never-connected one isn't a problem.
       await d.signin.check(id);
       const { rows } = await store.pool.query("select status, problem from core.connections where workspace_id = $1 and name = $2", [ctx.ws, id]);
@@ -446,11 +451,12 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     input: ConnectionSetupStep,
     output: ConnectionSetupDone,
     async handle(ctx) {
-      if (!(await owner(ctx))) return noOwner;
+      const user = ctx.user;
+      if (!user || !(await owner(ctx))) return noOwner;
       if (!d.setup) return notWired("setup");
       const module = ctx.params.module ?? "";
       if (!d.setup.flows(ctx.ws, module)) return refuse("unknown_module", `no module ${module} with a setup`);
-      const r = await d.setup.run(ctx.ws, module, ctx.input.flow, ctx.input.step, ctx.input.input);
+      const r = await d.setup.run(ctx.ws, module, ctx.input.flow, ctx.input.step, ctx.input.input, { user, request: ctx.input.request ?? randomUUID() });
       return "ok" in r ? { result: r.value } : r;
     },
   });

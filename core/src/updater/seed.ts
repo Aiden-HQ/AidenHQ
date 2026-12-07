@@ -24,20 +24,7 @@ export function seedFiles(paths: Paths, openrouterKey?: string, o: { skip?: read
   }
   chmodSync(pg, 0o600);
   chmodSync(kernel, 0o600);
-  // The secrets the kernel cannot start without (Better Auth's signing secret and the agent-token key): made once, written in place, and
-  // never replaced (a cutover seeds `auth_secret` from the old install before the first start, so imported authenticators still decrypt).
-  mkdirSync(paths.secrets, { recursive: true });
-  for (const name of ["auth_secret", "agent_token_key"].filter((n) => !o.skip?.includes(n))) {
-    const file = join(paths.secrets, name);
-    if (existsSync(file) && statSync(file).size > 0) continue;
-    const fd = openSync(file, "w", 0o600);
-    try {
-      writeSync(fd, secret());
-    } finally {
-      closeSync(fd);
-    }
-    if (process.getuid?.() === 0) chownSync(file, UID, UID);
-  }
+  seedSecrets(paths, o.skip);
   if (openrouterKey) {
     const file = join(paths.secrets, "openrouter_key");
     // Never replaces a key already in the vault.
@@ -51,5 +38,24 @@ export function seedFiles(paths: Paths, openrouterKey?: string, o: { skip?: read
       }
       if (process.getuid?.() === 0) chownSync(file, UID, UID);
     }
+  }
+}
+
+/** The secrets the kernel cannot start without (Better Auth's signing secret, the agent-token key and the check receipts' key):
+ *  made once, written in place, and never replaced (a cutover seeds `auth_secret` from the old install before the first start,
+ *  so imported authenticators still decrypt). Every install runs it, and every upgrade for the keys a release may add (never
+ *  `auth_secret`, which a cutover writes itself), so such a key exists before the release starts. `skip`: keys another step writes. */
+export function seedSecrets(paths: Pick<Paths, "secrets">, skip: readonly string[] = []): void {
+  mkdirSync(paths.secrets, { recursive: true });
+  for (const name of ["auth_secret", "agent_token_key", "receipt_secret"].filter((n) => !skip.includes(n))) {
+    const file = join(paths.secrets, name);
+    if (existsSync(file) && statSync(file).size > 0) continue;
+    const fd = openSync(file, "w", 0o600);
+    try {
+      writeSync(fd, secret());
+    } finally {
+      closeSync(fd);
+    }
+    if (process.getuid?.() === 0) chownSync(file, UID, UID);
   }
 }

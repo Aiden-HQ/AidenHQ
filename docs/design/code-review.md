@@ -13,6 +13,15 @@ Rules that bind (owner and design):
 - An outside PR's text never steers the reviewer; a review box holds no credentials.
 - Spend is visible and limited by the install's spend limit (`spend_day_usd`, `spend_month_usd`); partial coverage is never presented as clean.
 
+
+**New core (phase 3b):** `core/modules/code-review/` has no state service. Its subscriber queues each owed run and starts it as
+the module's `code-review` check through the kernel's `checks.run` (the PR's merge base laid at `/aidenhq-out/base`, a model token
+for that check alone). On `check.finished` the module reads the check from the kernel, verifies its receipt against its recipe,
+the head and the result's bytes, then records the review; the PR reviewer is filed one task to post it, and `code_review_posted`
+settles only a review recorded that way, and posts the findings that run reported. The PR's title and description go to the
+reviewer as `intent` (data); a review that left part of the change unread passes the head as "code review passed, with partial
+coverage" (legacy). Incremental reviews, check inputs and kept files (deepsec's records) are not ported yet, so an audit refuses
+the engines that need them.
 ## Components
 
 | Part | What it does |

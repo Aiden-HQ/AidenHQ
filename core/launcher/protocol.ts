@@ -180,6 +180,10 @@ export const LaunchSpec = z.discriminatedUnion("kind", [
       head: sha.optional(),
       // An SBOM of every image a running container uses, and of this check's own, read-only at /aidenhq-images.
       images: z.literal(true).optional(),
+      // A model check's sandbox token: its only credential, which opens the box listener's model routes and nothing else.
+      token: z.string().min(1).optional(),
+      // The folder inside the workspace the recipe runs in.
+      cwd: z.string().regex(/^(?!.*(^|\/)\.\.(\/|$))[\w.-]+(\/[\w.-]+)*$/, "a folder inside the workspace").optional(),
     })
     .strict(),
   // `base`: an image of the launcher's Docker the Dockerfile builds `FROM base` (laid as an OCI layout: a build box reaches no registry).
@@ -281,6 +285,8 @@ export const SYFT_IMAGE = "anchore/syft:v1.57.1@sha256:03215d0e98b661d0ecbc8575d
 
 // The largest request a box may send through the launcher to the kernel (a model call's whole conversation).
 export const BOX_BODY_MAX = 32 * 1024 * 1024;
+// The most a run's context upload may be: the launcher refuses more, and the kernel never sends a check's that is.
+export const CONTEXT_MAX = 2 * 1024 ** 3;
 
 // Header names on the box route: the launcher's key proves the request came through the launcher.
 export const LAUNCHER_HEADER = "x-aidenhq-launcher";

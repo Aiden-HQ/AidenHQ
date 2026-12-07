@@ -110,8 +110,11 @@ checks:
   scan:
     recipe: recipe
     argv:
+      - aidenhq-sbom
       - bun
-      - /aidenhq-out/recipe/scan.ts
+      - /aidenhq-judge/scan.ts
+    # The launcher stages an SBOM of every running image beside the repo's (aidenhq-sbom writes the batch scan.ts reads).
+    images: true
     timeout_min: 180
     title: scan what runs for known vulnerabilities
     result: true
