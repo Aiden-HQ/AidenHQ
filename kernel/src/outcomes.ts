@@ -93,7 +93,7 @@ export function createPluginPost({ controlUrl, agentKey, postKey, timeoutMs = 30
 }
 export type PluginPost = ReturnType<typeof createPluginPost>;
 
-export function createOutcomes({ db, latency, plugin, once: shared, delegates, sawn, finish, snapshot, relay, facts, agentKey = (id) => id, listed, task, log = () => {} }: {
+export function createOutcomes({ db, latency, plugin, once: shared, delegates, sawn, finish, snapshot, relay, facts, agentKey = (id) => id, listed, task, selfFinished, log = () => {} }: {
   db: DatabaseSync; plugin: PluginPost;
   /** First-reply timing (latency.ts): a job's reply on its task. */
   latency?: Latency;
@@ -101,6 +101,8 @@ export function createOutcomes({ db, latency, plugin, once: shared, delegates, s
   once?: Once;
   /** A task as the control plane has it now (undefined when gone): a reply is not posted or relayed on a closed one. */
   task?: (id: string) => Promise<{ status?: string } | undefined>;
+  /** Whether this job's own `task_finish` closed its task `done` (jobs.ts self_finished): that reply is the run's answer. */
+  selfFinished?: (job: string) => boolean;
   /** Flow's fact log (facts.ts): task.commented for each comment an agent's outcome posts, and an agent's key for its actor. */
   facts?: Facts; agentKey?: (agent: string) => string;
   /** The ids of the agents an agent may hand a child task to (grants `delegate_to`). */
@@ -155,7 +157,10 @@ export function createOutcomes({ db, latency, plugin, once: shared, delegates, s
     if (req.kind === "reply" && task) {
       let now: { status?: string } | undefined;
       try { now = await task(job.task); } catch (e) { throw new OutcomeError(502, "unknown", `reading task ${job.task} before its reply failed (${(e as Error).message.slice(0, 200)}): try again`); }
-      if (!now || CLOSED.has(String(now.status))) {
+      // A `done` this job closed itself (its `task_finish`) takes the run's reply: that reply is the answer the run was finishing
+      // toward. Any other close, and any `cancelled`, still drops it: a run cannot cancel its own task through `task_finish`.
+      const ownFinish = now?.status === "done" && selfFinished?.(job.id) === true;
+      if (!now || (CLOSED.has(String(now.status)) && !ownFinish)) {
         log("reply not posted: its task is closed", { job: job.id, task: job.task, status: now?.status ?? "gone" });
         return { comment: null, status: now?.status ?? null };
       }

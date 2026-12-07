@@ -82,7 +82,7 @@ export function tapesOf(module: string): { tape: string; meta: Meta }[] {
 
 // Replays one tape: no vendor call leaves, and an unrecorded read fails naming it (`missed`, even when the source catches it).
 export async function replayTape(t: { tape: string; meta: Meta }, impl: (now: () => Date) => SourceImpl) {
-  const tape = openTape({ replay: t.tape });
+  const tape = openTape({ replay: t.tape, inOrder: true });
   const missed: string[] = [];
   const play = withToolTape(async (_c, tool) => {
     throw new Error(`a replay makes no live read (${tool})`);

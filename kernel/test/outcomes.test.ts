@@ -167,6 +167,32 @@ test("done needs the kernel's finish gate: refused without gated; the kernel sen
   assert.equal(r.status, "done");
 });
 
+test("a reply on a task the same job closed done is posted and relayed; another close still drops it", async (t) => {
+  const pc = await paperclip(t);
+  const relayed: string[] = [];
+  const status = { now: "done" };
+  const selfDone = new Set<string>([JOB.id]);
+  const o = kernelOf(pc.url, { relay: async (_j, body) => void relayed.push(body), task: async () => ({ status: status.now }), selfFinished: (id) => selfDone.has(id) });
+  // The run's own `task_finish` closed its task done: its reply is the answer it was finishing toward, so it posts and relays.
+  const own = await o.post(JOB, { kind: "reply", body: "Done: the report is attached." });
+  assert.ok(own.comment, "the reply is posted on the task the job finished");
+  assert.deepEqual(relayed, ["Done: the report is attached."], "and it reaches the owner's channel");
+  assert.ok(pc.comments[0].body.endsWith(tag(JOB.id, "reply")), "with the job's reply tag");
+  assert.equal(pc.comments[0].authorAgentId, AGENT);
+  // A done close by anyone else (no mark on this job) is still no place for a reply.
+  const other = { ...JOB, id: "j-0123456789abcde3" };
+  assert.equal((await o.post(other, { kind: "reply", body: "Closing note." })).comment, null);
+  assert.equal(pc.comments.length, 1, "nothing posted for the other close");
+  assert.equal(relayed.length, 1, "and nothing relayed");
+  assert.deepEqual(pc.seen().length, 1, "the plugin was never asked for the other close");
+  // Cancelled is never a self-finish: a run cannot cancel its own task through `task_finish`.
+  status.now = "cancelled";
+  selfDone.add(other.id);
+  assert.equal((await o.post(other, { kind: "reply", body: "Closing note." })).comment, null);
+  assert.equal(pc.comments.length, 1);
+  assert.equal(relayed.length, 1);
+});
+
 test("a reply on a closed task is neither posted nor relayed: the kernel reads the task before it writes", async (t) => {
   const pc = await paperclip(t);
   let relayed = 0;

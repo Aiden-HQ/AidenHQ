@@ -935,6 +935,16 @@ export class Workspace {
   }
 
   /**
+   * Restores many threads in one call, answering one result: every thread it restored, and every thread it could not with
+   * why. One thread that lost a message the caller read is reported there, never as a refusal of the whole batch, so a bulk
+   * restore neither stops the others nor asks the owner again per thread. A thread already back in the Inbox counts as done.
+   */
+  async gmailUntrashBatch(threads: { thread_id: string; message_ids: string[] }[]): Promise<{ untrashed: string[]; failed: { thread_id: string; reason: string }[] }> {
+    const { done, failed } = await this.restoreBatch(threads, { removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] });
+    return { untrashed: done, failed };
+  }
+
+  /**
    * Puts an archived thread back in the Inbox (the inverse of gmailArchive): adds INBOX only, leaving TRASH, its unread state and
    * every other label as they are. It changes exactly the messages the caller read, never a `threads.modify`: Gmail answers an
    * add-INBOX `threads.modify` on an archived thread with 200 while leaving it archived, so a per-message write is the one the
@@ -958,6 +968,76 @@ export class Workspace {
       if (labels.some((m) => (m?.labelIds ?? []).includes("INBOX"))) return { thread_id: threadId, restored: true };
     }
     throw new Error("Gmail did not put the thread back in the Inbox");
+  }
+
+  /**
+   * Restores many archived threads in one call, answering one result: every thread it put back in the Inbox, and every
+   * thread it could not with why. One thread that lost a message the caller read, or that Gmail left archived, is reported
+   * there, never as a refusal of the whole batch, so a bulk restore neither stops the others nor asks the owner again.
+   * A thread already back in the Inbox counts as done.
+   */
+  async gmailRestoreToInboxBatch(threads: { thread_id: string; message_ids: string[] }[]): Promise<{ restored: string[]; failed: { thread_id: string; reason: string }[] }> {
+    const { done, failed } = await this.restoreBatch(threads, { addLabelIds: ["INBOX"] });
+    return { restored: done, failed };
+  }
+
+  /**
+   * Restores a batch with Gmail's `messages.batchModify`, one request per chunk of whole threads rather than one
+   * `messages.modify` per message, so a permitted batch (50 threads, 1,000 ids) stays well inside the connection's timeout.
+   * Every entry is guarded before the first write, as the core does: a thread that lost a message the caller read refuses the
+   * whole batch, with nothing written, so a stale read never half-applies. After the write one message of each thread is read
+   * back; a thread whose message is not in the Inbox goes in `failed` with why, never a throw, and the rest keep their result.
+   */
+  private async restoreBatch(
+    threads: { thread_id: string; message_ids: string[] }[],
+    change: { addLabelIds?: string[]; removeLabelIds?: string[] },
+  ): Promise<{ done: string[]; failed: { thread_id: string; reason: string }[] }> {
+    // The guard runs over every entry first: if any thread lost a message the caller read, nothing is written.
+    const lost: { thread_id: string; reason: string }[] = [];
+    for (const t of threads) {
+      try {
+        await this.assertNoneMissing(t.thread_id, t.message_ids);
+      } catch (err) {
+        lost.push({ thread_id: t.thread_id, reason: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    if (lost.length) {
+      const why = lost.map((l) => `${l.thread_id}: ${l.reason}`).join("; ");
+      return {
+        done: [],
+        failed: threads.map((t) => lost.find((l) => l.thread_id === t.thread_id) ?? { thread_id: t.thread_id, reason: `nothing was restored: ${why}` }),
+      };
+    }
+    const done: string[] = [];
+    const failed: { thread_id: string; reason: string }[] = [];
+    // One `batchModify` per chunk of whole threads (Gmail takes at most 1,000 ids in a call, so chunks stay under 500).
+    const written = new Set<string>();
+    for (const chunk of batchChunks(threads, BATCH_MODIFY_IDS)) {
+      try {
+        await this.g.request("POST", `${GMAIL}/messages/batchModify`, {}, { ids: chunk.flatMap((t) => t.message_ids), ...change });
+        for (const t of chunk) written.add(t.thread_id);
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        for (const t of chunk) failed.push({ thread_id: t.thread_id, reason });
+      }
+    }
+    for (const t of threads) {
+      if (!written.has(t.thread_id)) continue;
+      const inInbox = await this.readBackInInbox(t.message_ids);
+      if (inInbox === true) done.push(t.thread_id);
+      else failed.push({ thread_id: t.thread_id, reason: inInbox === false ? "Gmail did not put the thread back in the Inbox" : "the thread's messages are gone" });
+    }
+    return { done, failed };
+  }
+
+  /** One message of a restored thread read back: in the Inbox is the thread back in it. A message gone since (404) is skipped for the next, a few at most. */
+  private async readBackInInbox(ids: string[]): Promise<boolean | undefined> {
+    for (const id of ids.slice(0, 3)) {
+      const m = await this.gmailMessage(id, "metadata");
+      if (!m) continue;
+      return (m.labelIds ?? []).includes("INBOX");
+    }
+    return undefined;
   }
 
   /**
@@ -1091,6 +1171,25 @@ const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
 const THREAD_REPLY_CHARS = 7_000;
 /** Metadata reads per request batch: enough to be quick, under Gmail's per-user concurrency limit on a long thread. */
 const THREAD_META_BATCH = 10;
+/** Gmail takes at most 1,000 ids in one `messages.batchModify`; each chunk of whole threads stays well under that. */
+const BATCH_MODIFY_IDS = 500;
+/** Whole threads per `messages.batchModify`: no thread is split across two requests, so a chunk either lands or is reported whole. */
+function batchChunks<T extends { message_ids: string[] }>(threads: T[], max: number): T[][] {
+  const out: T[][] = [];
+  let cur: T[] = [];
+  let ids = 0;
+  for (const t of threads) {
+    if (cur.length && ids + t.message_ids.length > max) {
+      out.push(cur);
+      cur = [];
+      ids = 0;
+    }
+    cur.push(t);
+    ids += t.message_ids.length;
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
 /** Thread id orders kept for the pages of a long read; a caller pages one thread at a time, so a few are plenty. */
 const THREAD_ORDER_CACHE = 8;
 /** A thread row's own header fields are bounded, so one row always fits a page beside the reply envelope and its cursor. */

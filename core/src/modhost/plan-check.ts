@@ -87,7 +87,8 @@ const Webpush = z.strictObject({
   urgency: z.enum(["low", "normal", "high"]).optional(),
   ttl_s: z.number().int().min(0).max(2_419_200).optional(),
 });
-export const Plan = z.union([z.strictObject({ requests: z.array(PlanRequest).min(1).max(10) }), z.strictObject({ webpush: Webpush })]);
+// A batch restore reads one thread back per entry: one write, then up to 50 GETs (Gmail's batch cap), so the plan holds at most 51 requests.
+export const Plan = z.union([z.strictObject({ requests: z.array(PlanRequest).min(1).max(51) }), z.strictObject({ webpush: Webpush })]);
 export type Plan = z.infer<typeof Plan>;
 
 /** What is stored as a write's `rendered` and what the executor sends: a plan's requests as the worker wrote them,
@@ -481,9 +482,12 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
   }
   if (verify.requests !== undefined && plan.requests.length !== verify.requests) return `the plan holds ${plan.requests.length} request(s), and the tool sends exactly ${verify.requests}`;
   const scoped = new Set([...recipients(verify), ...(verify.content ? [verify.content] : [])].filter((pt) => pt.route !== undefined && fieldAt(args, pt.arg) !== undefined));
+  const hasExpect = plan.requests.some((q) => q.expect !== undefined);
   for (const [i, req] of plan.requests.entries()) {
-    // A read-back is the last request: it proves what the requests before it wrote, so none of them is left out of its verdict.
-    if (req.expect !== undefined && (req.method !== "GET" || i !== 1 || plan.requests.length !== 2)) return `request ${i}: a read-back is the second request of a plan of exactly two: the one write it proves, then a GET`;
+    // A plan with read-backs is one write then GETs that each prove it wrote (a batch names one thread per read-back): a
+    // read-back is a GET after the write, and the plan holds no second write, so every fact a GET proves covers all of it.
+    if (hasExpect && i > 0 && req.method !== "GET") return `request ${i}: a plan with read-backs holds its one write, then GETs`;
+    if (req.expect !== undefined && (req.method !== "GET" || i === 0)) return `request ${i}: a read-back is a GET after the plan's one write, never the write itself`;
     if (openers.has(i)) continue;
     for (const ref of refsOf(req)) {
       const at = refIndex(ref);

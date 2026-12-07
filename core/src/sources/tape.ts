@@ -11,7 +11,9 @@ import { MASK, maskSecrets } from "./mask.ts";
 // request here; other seams wrap it the same way) names each call by a key, and a replay answers each key with its
 // recorded answers in order. Recording is read-only by construction: it only wraps the calls the source already makes.
 
-export type TapeMode = { record: string } | { replay: string };
+// `inOrder` (replay): a tool's first read also waits for every line recorded before its own first, so concurrent callers (a source's scopes) meet the
+// vendor in the order the recording did, not the order a faster replay lets them race into.
+export type TapeMode = { record: string } | { replay: string; inOrder?: boolean; waitMs?: number };
 export type Tape = {
   // `key` is the seam's own, already free of secrets (`requestKey` masks the URL structurally): it is written as given.
   // Records `live()`'s answer under `key`, or (replaying) answers with the next one recorded under it.
@@ -245,19 +247,55 @@ export function openTape(mode: TapeMode): Tape {
       },
     };
   }
-  const queue = new Map<string, Json[]>();
-  for (const l of readTape(mode.replay)) queue.set(l.key, [...(queue.get(l.key) ?? []), l.res]);
+  const lines = readTape(mode.replay).map((l) => ({ ...l, taken: false }));
+  const turns = new Set<() => void>();
+  const next = (key: string) => lines.findIndex((l) => !l.taken && l.key === key);
+  // What a call at `at` still waits for: only a tool's FIRST read is held, until every line recorded before that tool's first one
+  // was asked. Lines of one tool are never ordered among themselves (their arguments name them, and a queue's tie order is not
+  // recorded), so that one rule keeps a scope that reads what another stored from starting before the other did.
+  const before = (at: number) => {
+    const t = tool(lines[at]?.key ?? "");
+    if (lines.some((l) => l.taken && tool(l.key) === t)) return -1;
+    const first = lines.findIndex((l) => tool(l.key) === t);
+    return lines.findIndex((l, i) => i < first && !l.taken);
+  };
   return {
     subst: same,
     async call(key) {
-      const next = queue.get(key)?.shift();
-      if (next === undefined) throw new Error(`the tape has no recorded answer for ${key}`);
-      return next;
+      let at = next(key);
+      if (at < 0) throw new Error(`the tape has no recorded answer for ${key}`);
+      if (mode.inOrder) {
+        // Bounded: a recorded line the replay never asks for would hold every later call, so that fails loudly, naming it.
+        const limit = mode.waitMs ?? ORDER_WAIT_MS;
+        const deadline = Date.now() + limit;
+        while (before(at) >= 0) {
+          const left = deadline - Date.now();
+          const held = lines[before(at)]?.key;
+          if (left <= 0) throw new Error(`the tape replays in recorded order: ${key} waited ${limit} ms for ${held} to be asked first`);
+          await new Promise<void>((done) => {
+            const t = setTimeout(() => { turns.delete(wake); done(); }, left);
+            const wake = () => { clearTimeout(t); turns.delete(wake); done(); };
+            turns.add(wake);
+          });
+          // Another caller may have taken this line's turn while it waited: look again.
+          at = next(key);
+          if (at < 0) throw new Error(`the tape has no recorded answer for ${key}`);
+        }
+      }
+      const line = lines[at];
+      if (!line) throw new Error(`the tape has no recorded answer for ${key}`);
+      line.taken = true;
+      for (const wake of [...turns]) wake();
+      return line.res;
     },
-    unused: () => [...queue].flatMap(([k, rest]) => rest.map(() => k)),
+    unused: () => lines.filter((l) => !l.taken).map((l) => l.key),
     close: () => undefined,
   };
 }
+
+const ORDER_WAIT_MS = 20_000;
+// A tool read's key is `tool <connection>.<tool> args:<digest>`.
+const tool = (key: string) => key.replace(/ args:[0-9a-f]+$/, "");
 
 // The kernel's HTTP request, as the module host's network policy makes it: the seam below credential injection and
 // GraphQL expansion, so a tape holds the wire request a vendor saw and serves a ported module and the legacy one alike.
