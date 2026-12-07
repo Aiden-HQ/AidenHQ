@@ -153,7 +153,12 @@ describe("a one-shot's answer through the Docker socket proxy", () => {
 
   it("the identity helper's real argv returns a complete parseable answer on the same shape", async () => {
     const { dir, docker, close } = await rig();
-    const file = oneShotInput(dir, JSON.stringify({ ports: [], ips: [], probes: [], tls: false }), "identity");
+    // An empty proc root stands in for the container's pid namespace: the real helper runs with `--pid container:<id>`. With
+    // the host's /proc, CI's other uids' processes arrive as `denied` (one of them is CI's own user-agent), so the answer
+    // depends on the host, not on the answer file this test covers. The fixture keeps the answer exactly `{sockets:[],denied:[]}`.
+    const proc = join(dir, "proc");
+    mkdirSync(proc);
+    const file = oneShotInput(dir, JSON.stringify({ ports: [], ips: [], probes: [], tls: false, proc }), "identity");
     try {
       const out = await oneShotRun(docker, identityProbeArgs("fakeimg", ID, process.getuid?.() ?? 1000, file.path, file.answerMount), oneShotName("identity"), file.answer, { timeout: 60_000 });
       expect(JSON.parse(out)).toEqual({ sockets: [], denied: [] });
