@@ -231,8 +231,8 @@ function mapConnection(name: string, c: Obj, ctx: Ctx, signinFor: Obj | undefine
   if (c.model_as_caller !== undefined) f.note([...at, "model_as_caller"], "model_as_caller is retired with the phase 1 trust model", "nothing to do");
   const timeout = typeof c.tool_timeout_sec === "number" ? c.tool_timeout_sec : undefined;
   if (timeout !== undefined) {
-    conn.timeout_s = Math.min(timeout, 180);
-    if (timeout > 180) f.note([...at, "tool_timeout_sec"], `${timeout} s is over the 180 s limit: written as 180`, "split the long call into steps, or poll it from the tool");
+    conn.timeout_s = Math.min(timeout, 300);
+    if (timeout > 300) f.note([...at, "tool_timeout_sec"], `${timeout} s is over the 300 s limit: written as 300`, "split the long call into steps, or poll it from the tool");
   }
   const probes = entries(c.health_probes);
   const first = probes[0];
