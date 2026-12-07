@@ -1,11 +1,12 @@
 import { chmodSync, copyFileSync, existsSync, lchownSync, lstatSync, mkdirSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, type Stats } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { storeCensus } from "./census.ts";
 import { listed } from "./idmap.ts";
 import { legacyRelease } from "./check.ts";
 import { snapshot } from "./modules.ts";
 import { createTask } from "../work/index.ts";
+import { LEGACY_ARCHIVE, LOCAL_ARCHIVE } from "../kinds/index.ts";
 import type { ArchivedItem as Item, Counts, StepCtx } from "./step.ts";
 
 // `aidenhq import --archive`: what no official module owns (a local or third-party module's files, a store or table the map does
@@ -13,9 +14,6 @@ import type { ArchivedItem as Item, Counts, StepCtx } from "./step.ts";
 // stopping the cutover. The cutover verb runs it once legacy is stopped, as root, so every file is read whatever its owner and
 // keeps its owner, mode and times. A module's `legacy_import` may later import its data from there; nothing does yet.
 
-/** Under the core's data folder; local modules' data goes in `local-modules/<name>/data/` (the local-module port keeps its folder there too). */
-export const LEGACY_ARCHIVE = "legacy-archive";
-const LOCAL = "local-modules";
 
 /** One archived item: where it is under the archive folder, what legacy path it came from, its size and the module it probably belongs to. */
 export const ArchivedItem: z.ZodType<Item> = z.object({ path: z.string(), from: z.string(), size: z.number(), module: z.string().nullable(), tables: z.array(z.string()).optional() });
@@ -58,7 +56,7 @@ export function archiveLegacy(from: string, to: string): Item[] {
     mkdirSync(to, { recursive: true, mode: 0o700 });
     return storeCensus(from).archive.map((a) => {
       const module = moduleOf(a.rel);
-      const path = a.local && module ? join(LOCAL, module, "data") : a.rel.replace(/\/$/, "");
+      const path = a.local && module ? join(relative(LEGACY_ARCHIVE, LOCAL_ARCHIVE), module, "data") : a.rel.replace(/\/$/, "");
       const dest = join(to, path);
       // Without the folder's trailing `/`, so a module folder that is a link is copied as the link.
       const src = join(from, a.rel.replace(/\/$/, ""));

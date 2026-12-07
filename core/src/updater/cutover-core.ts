@@ -7,7 +7,8 @@ import { chownSync, closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSyn
 import { dirname, join } from "node:path";
 import { type CoreManifest, type UpdaterState } from "./decide.ts";
 import { z } from "zod";
-import { APP_HOST_ENV, type AppHostFacts, ArchiveOut, AppsPlanOut, LEGACY_ARCHIVE, CONNECTION_HOST_ENV, type ConnectionHostFacts, ConnectionsPlanOut, type Connections } from "./decide-cutover.ts";
+import { APP_HOST_ENV, type AppHostFacts, ArchiveOut, AppsPlanOut, CONNECTION_HOST_ENV, type ConnectionHostFacts, ConnectionsPlanOut, type Connections, LocalPortOut } from "./decide-cutover.ts";
+import { LEGACY_ARCHIVE, LOCAL_ARCHIVE } from "../kinds/index.ts";
 import { adapterVolume, HEADER, PROJECT, type Paths, UID } from "./compose.ts";
 import { adapterLine, adapterPlans } from "./adapters-plan.ts";
 import { type Exec, writeWhole } from "./host.ts";
@@ -23,6 +24,8 @@ export type CutoverPaths = {
   dir: string;
   /** The staged legacy root every held-kernel verb reads (`--from`). */
   staged: string;
+  /** The local modules' ported scratch copy (`import --local-modules --to`), legacy's owner's. */
+  local: string;
   next: string;
   /** Staged runner logs, kept across stagings (a file already copied whole is not copied again). */
   logs: string;
@@ -94,8 +97,15 @@ export interface CoreSide {
   readonly cutoverPaths: CutoverPaths;
   /** The operator's connections map, written where the importer reads it (again before each stage: a discard removes it). */
   connections(map: Connections): Promise<void>;
-  /** A fresh staged copy of what the import reads (`import --stage-copy` as legacy's owner), handed to the kernel's uid and swapped in. */
-  stage(release: CoreManifest): Promise<void>;
+  /** A fresh staged copy of what the import reads (`import --stage-copy` as legacy's owner), handed to the kernel's uid and swapped in;
+   * the local modules as the instance commit `instanceSha` holds them. */
+  stage(release: CoreManifest, instanceSha?: string): Promise<void>;
+  /** Legacy's local modules ported by the release's codemod (`import --local-modules`) as legacy's owner: into `dir`
+   * (`<dir>/modules/<name>/manifest.yaml`) when `keep`, else a throwaway copy (the dry run). Each module's state and line. */
+  localPort(release: CoreManifest, keep: boolean): Promise<{ dir: string; modules: LocalPortOut["modules"] }>;
+  /** After the commit point: each local module left off, its folder, its agents' memory and its apps' volume and secret names (never a
+   * value) kept in `<data>/legacy-archive/local-modules/<name>/`. Returns the folder. */
+  archiveLocal(m: { module: string; agents: string[]; apps: string[]; line: string }, facts: AppHostFacts): Promise<string>;
   /** Legacy's vault, as its owner archived it (`archive`), unpacked into the new vault's view for the tail stage; the archive goes. */
   legacyVault(archive: string): Promise<void>;
   /** The staged copies removed (and a vault archive an interrupted attempt left). */
@@ -124,7 +134,7 @@ export interface CoreSide {
 
 export function cutoverPaths(paths: Paths): CutoverPaths {
   const dir = join(paths.data, "cutover");
-  return { dir, staged: join(dir, "legacy"), next: join(dir, "legacy.next"), logs: join(dir, "runner-logs"), ddl: join(dir, "warehouse-ddl"), connections: join(dir, "connections.json"), vault: join(paths.secrets, "cutover-legacy"), archive: join(paths.run, "cutover-vault.tar"), archived: join(dir, "archived.json"), kept: join(paths.data, LEGACY_ARCHIVE) };
+  return { dir, local: join(dir, "local-port"), staged: join(dir, "legacy"), next: join(dir, "legacy.next"), logs: join(dir, "runner-logs"), ddl: join(dir, "warehouse-ddl"), connections: join(dir, "connections.json"), vault: join(paths.secrets, "cutover-legacy"), archive: join(paths.run, "cutover-vault.tar"), archived: join(dir, "archived.json"), kept: join(paths.data, LEGACY_ARCHIVE) };
 }
 
 /** The file in the core's data directory that names the cutover attempt that laid it out. */
@@ -223,6 +233,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
     }
     if (args[0] === "import" && args.includes("--check")) return oneShot(release, args, { ro: [P.connections], warehouse: true });
     if (args[0] === "import" && (args.includes("--apps") || args.includes("--connections-plan")) && !args.includes("--held")) return oneShot(release, args, { warehouse: false, env: extra });
+    if (args[0] === "import" && args.includes("--local-modules")) return oneShot(release, args, { warehouse: false, ...(args.includes("--to") ? { rw: [args[args.indexOf("--to") + 1] ?? ""] } : {}) });
     // Reopen step (2): a one-off container from the kernel's own definition, so a resumed reopening works whether or not the kernel
     // container is up (a crash in the route step can leave it stopped or gone); postgres is started first if it is down.
     if (args[0] === "accounts") return (await ok([...compose, "run", "--rm", "-T", "kernel", ...args], "aidenhq accounts --live")).out;
@@ -456,7 +467,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
     },
 
     // A fresh copy of what the import reads, made by the release image as legacy's owner, then handed to the kernel's uid and swapped in.
-    async stage(release) {
+    async stage(release, instanceSha) {
       const m = await d.legacy.mounts();
       mkdirSync(P.dir, { recursive: true, mode: 0o755 });
       rmSync(P.next, { recursive: true, force: true });
@@ -464,11 +475,39 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       mkdirSync(P.logs, { recursive: true, mode: 0o700 });
       await owner(P.next, m.uid, m.gid);
       await owner(P.logs, m.uid, m.gid);
-      await kernel(["import", "--stage-copy", "--from", m.root, "--to", P.next, "--logs-to", P.logs, ...(m.logs ? ["--runner-logs", m.logs] : []), ...(m.notes ? ["--notes-from", m.notes] : [])], release);
+      await kernel(["import", "--stage-copy", "--from", m.root, "--to", P.next, "--logs-to", P.logs, ...(m.logs ? ["--runner-logs", m.logs] : []), ...(m.notes ? ["--notes-from", m.notes] : []), ...(instanceSha ? ["--instance-sha", instanceSha] : [])], release);
       // The kernel reads them; `dir` itself stays root's.
       for (const p of [P.next, P.logs, P.ddl]) if (existsSync(p)) await owner(p, UID, UID);
       rmSync(P.staged, { recursive: true, force: true });
       renameSync(P.next, P.staged);
+    },
+
+    async localPort(release, keep) {
+      const m = await d.legacy.mounts();
+      if (!keep) return { dir: "", modules: LocalPortOut.parse(JSON.parse(await kernel(["import", "--local-modules", "--from", m.root], release))).modules };
+      mkdirSync(P.dir, { recursive: true, mode: 0o755 });
+      rmSync(P.local, { recursive: true, force: true });
+      mkdirSync(P.local, { recursive: true, mode: 0o700 });
+      await owner(P.local, m.uid, m.gid);
+      return { dir: P.local, modules: LocalPortOut.parse(JSON.parse(await kernel(["import", "--local-modules", "--from", m.root, "--to", P.local], release))).modules };
+    },
+
+    async archiveLocal(lm, facts) {
+      const m = await d.legacy.mounts();
+      const to = join(paths.data, LOCAL_ARCHIVE, lm.module);
+      mkdirSync(to, { recursive: true, mode: 0o700 });
+      if (m.instance && existsSync(join(m.instance, "modules", lm.module))) cpSync(join(m.instance, "modules", lm.module), join(to, "module"), { recursive: true, verbatimSymlinks: true });
+      const memory = join(m.data ?? join(m.root, "data"), "kernel", "memory", "agents");
+      for (const key of lm.agents) {
+        const file = join(memory, `${key}.json`);
+        // A plain file only (a link would carry the copy elsewhere); the key's form is the schema's (decide-cutover.ts).
+        if (!existsSync(file) || !lstatSync(file).isFile()) continue;
+        mkdirSync(join(to, "memory"), { recursive: true, mode: 0o700 });
+        cpSync(file, join(to, "memory", `${key}.json`));
+      }
+      const apps = lm.apps.map((app) => ({ app, volumes: facts.volumes.filter((v) => v.app === app).map((v) => v.name), secrets: facts.secrets.filter((s) => s.startsWith(`${app}/`)) }));
+      writeWhole(join(to, "archive.json"), `${JSON.stringify({ module: lm.module, why: lm.line, agents: lm.agents, apps, kept: "the volumes stay in Docker and the secrets in legacy's vault, as legacy left them" }, null, 2)}\n`, 0o600);
+      return to;
     },
 
     // Legacy's owner archived its vault (`archive`); unpacked into the new vault's view, the archive removed either way.

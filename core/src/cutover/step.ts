@@ -40,7 +40,10 @@ export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: Legacy
  */
 /** One item the cutover verb kept in the legacy archive (archive.ts): its path there, the legacy path, its size and probable module. */
 export type ArchivedItem = { path: string; from: string; size: number; module: string | null; tables?: string[] | undefined };
-export type ExtraCtx = { archived?: ArchivedItem[]; runnerLogs?: string; legacyVault?: string; vault?: { get(name: string): string | undefined; put(name: string, value: string): void }; credentials?: CredentialsPort; appHost?: AppHostFacts; ciRunners?: string };
+export type ExtraCtx = { archived?: ArchivedItem[]; runnerLogs?: string; legacyVault?: string; vault?: { get(name: string): string | undefined; put(name: string, value: string): void }; credentials?: CredentialsPort; appHost?: AppHostFacts; ciRunners?: string; localPins?: LocalPins };
+/** The held kernel's module host for the local modules: `place` puts one, from the staged instance copy at the pinned commit, in
+ * its pin store (modhost `placeLocal`); `load` has it converge on the saved pins once (the held kernel starts no module itself). */
+export type LocalPins = { place(name: string, from: { module: string; rules: string }): { dir: string; digest: string } | { refused: string }; load(): Promise<unknown> };
 /** What the host tells the import about legacy's apps (names only): `apps.ts` `AppHost`. */
 export type AppHostFacts = { secrets: string[]; volumes: { app: string; name: string; kind: "volume" | "dir"; target: string | null }[] };
 export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promise<Counts> };

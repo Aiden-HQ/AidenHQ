@@ -67,6 +67,7 @@ agents:
       apps?:
         - app_list
         - app_status
+        - app_check
         - app_view
         - web_view
         - warehouse_query

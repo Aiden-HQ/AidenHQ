@@ -3,7 +3,7 @@
 // repository the owner named), checks it is that commit, refuses symlinks, submodules and paths that leave the folder,
 // and extracts the tree. Nothing fetched is built or run here.
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix, relative } from "node:path";
 import { z } from "zod";
 import { errText, isMap, MarketplacePin, PIN_URL, type WorkspaceId } from "../kinds/index.ts";
@@ -382,6 +382,39 @@ export async function fetchLocal(f: FetchOpts, root: string, instance: Instance,
       if (!entry) continue;
       if (!/^100(644|755) blob /.test(entry)) return { refused: `${name}: agents/${key}.md is not a plain file` };
       writeFileSync(join(stage, "rules", `${key}.md`), await git(f, repo, ["cat-file", "blob", `${sha}:agents/${key}.md`]));
+    }
+    const digest = digestOf(stage);
+    const dest = join(parent, digest.slice("sha256:".length));
+    place(stage, dest);
+    return { dir: join(dest, "module"), digest };
+  } catch (e) {
+    return { refused: errText(e) };
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+/**
+ * A local module placed from files already at hand (the cutover's staged copy of the instance repository at the commit it
+ * pins): `module` is the module's `modules/<name>/` folder and `rules` the instance's `agents/` folder, both as they are at
+ * that commit. Laid out and digested exactly as `fetchLocal` lays out the same commit, so the pin it backs is the one a
+ * later fetch would produce.
+ */
+export function placeLocal(root: string, name: string, from: { module: string; rules: string }): { dir: string; digest: string } | Refused {
+  if (!NAME.test(name)) return { refused: `${JSON.stringify(name)} is not a module name` };
+  const parent = join(root, "local", name);
+  const stage = join(parent, `.stage-${process.pid}-${randomBytes(4).toString("hex")}`);
+  try {
+    mkdirSync(join(stage, "rules"), { recursive: true });
+    cpSync(from.module, join(stage, "module"), { recursive: true, verbatimSymlinks: true });
+    const bad = named(join(stage, "module"), name);
+    if (bad) return { refused: `${name}: ${bad}` };
+    const agents = manifestOf(join(stage, "module"))?.agents;
+    for (const key of isMap(agents) ? Object.keys(agents).filter((k) => AGENT_KEY.test(k)) : []) {
+      const file = join(from.rules, `${key}.md`);
+      if (!existsSync(file)) continue;
+      if (!lstatSync(file).isFile()) return { refused: `${name}: agents/${key}.md is not a plain file` };
+      cpSync(file, join(stage, "rules", `${key}.md`));
     }
     const digest = digestOf(stage);
     const dest = join(parent, digest.slice("sha256:".length));

@@ -7,6 +7,7 @@ import { jsonFiles, readOnlySqlite, sqliteFiles, withSqlite } from "./legacy.ts"
 import { DRAINED, JSON_STATE, STORE_PREFIXES, STORES } from "./map.ts";
 import { RUN_DAYS } from "./runs.ts";
 import { unownedModules } from "./census.ts";
+import { INSTANCE_REPO, INSTANCE_SHA } from "./local-modules.ts";
 import { ENV_REPO_SETTINGS, instanceDir, legacyEnv } from "./settings.ts";
 import { STORAGE } from "./tasks.ts";
 import { LEGACY_VAPID } from "./vault.ts";
@@ -34,7 +35,8 @@ function copy(from: string, to: string) {
   copyFileSync(from, to);
 }
 
-type CopyOpts = { from: string; to: string; logsFrom?: string; logsTo?: string; notesFrom?: string; now: Date };
+/** `instanceSha`: the instance commit the cutover verb pins the local modules at (local-modules.ts); their files are copied as they are there. */
+type CopyOpts = { from: string; to: string; logsFrom?: string; logsTo?: string; notesFrom?: string; now: Date; instanceSha?: string };
 
 const MEETINGS_STORE = "data/modules/meetings/ops-mcp/state.sqlite";
 /** Where the meetings importer reads the notes the owner edited by hand (map.ts `JSON_STATE`). */
@@ -83,6 +85,15 @@ type Staged = { stores: number; files: number; logs: number; notes: number };
 
 // The copy holds legacy's private stores: nothing in it is readable by anyone but its owner (the verb hands it to the kernel).
 // The mask is the copy's alone: left on, it would make every directory the process makes afterwards (a test worker's fixtures) 0700.
+/** The instance repository as owner/name, from its `origin` remote's address (`https://host/owner/name(.git)` or
+ * `git@host:owner/name(.git)`), when legacy's `.env` names none; undefined for a remote that is a local path. */
+function remoteRepo(instance: string): string | undefined {
+  const r = Bun.spawnSync(["git", "-C", instance, "remote", "get-url", "origin"], { stdin: "ignore" });
+  const url = r.exitCode === 0 ? r.stdout.toString().trim() : "";
+  const m = /^(?:[a-z+]+:\/\/[^/]+\/|[^@/\s]+@[^:/\s]+:)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(url);
+  return m ? `${m[1]}/${m[2]}` : undefined;
+}
+
 export async function stageCopy(o: CopyOpts): Promise<Staged> {
   const prior = process.umask(0o077);
   try {
@@ -131,11 +142,39 @@ async function copyStaged(o: CopyOpts): Promise<Staged> {
   }
   // The instance checkout's two files the settings step reads, under the copy's own `instance` folder.
   const instance = instanceDir(o.from);
+  // The local modules' pin: the commit they are staged at, and the repository when only the checkout's remote names it.
+  const local: string[] = [];
   if (instance) {
-    for (const f of ["instance.yaml", "apps.yaml"]) if (existsSync(join(instance, f))) copy(join(instance, f), join(o.to, "instance", f));
+    // apps.yaml declares local modules' apps: with a pinned commit it comes from that commit, beside the modules.
+    for (const f of o.instanceSha ? ["instance.yaml"] : ["instance.yaml", "apps.yaml"]) if (existsSync(join(instance, f))) copy(join(instance, f), join(o.to, "instance", f));
+    // Legacy's .env may name no instance repository: its checkout's origin remote does.
+    const remote = legacyEnv(o.from, INSTANCE_REPO) ? undefined : remoteRepo(instance);
+    if (remote) local.push(`${INSTANCE_REPO}=${remote}`);
+    // The local modules and the agents' instance rules exactly as the pinned commit holds them (never the working tree's edits).
+    if (o.instanceSha) {
+      if (!/^[0-9a-f]{40}$/.test(o.instanceSha)) throw new Error(`--instance-sha ${o.instanceSha} is not a 40-character sha`);
+      rmSync(join(o.to, "instance", "modules"), { recursive: true, force: true });
+      rmSync(join(o.to, "instance", "agents"), { recursive: true, force: true });
+      rmSync(join(o.to, "instance", "apps.yaml"), { force: true });
+      mkdirSync(join(o.to, "instance"), { recursive: true });
+      // A commit git can't read here (its objects out of reach) fails the copy: it is never staged as an instance without modules.
+      const commit = Bun.spawnSync(["git", "-C", instance, "cat-file", "-e", `${o.instanceSha}^{commit}`], { stdin: "ignore" });
+      if (commit.exitCode !== 0) throw new Error(`the instance checkout can't read commit ${o.instanceSha.slice(0, 12)}: ${commit.stderr.toString().trim().slice(0, 300)}`);
+      const paths = ["modules", "agents", "apps.yaml"].filter((p) => Bun.spawnSync(["git", "-C", instance, "cat-file", "-e", `${o.instanceSha}:${p}`]).exitCode === 0);
+      if (paths.length) {
+        const tar = Bun.spawnSync(["git", "-C", instance, "archive", "--format=tar", o.instanceSha, "--", ...paths]);
+        if (tar.exitCode !== 0) throw new Error(`reading the instance at ${o.instanceSha.slice(0, 12)} failed: ${tar.stderr.toString().trim().slice(0, 300)}`);
+        const x = Bun.spawnSync(["tar", "-x", "-C", join(o.to, "instance")], { stdin: tar.stdout });
+        if (x.exitCode !== 0) throw new Error(`unpacking the instance at ${o.instanceSha.slice(0, 12)} failed: ${x.stderr.toString().trim().slice(0, 300)}`);
+      }
+      local.push(`${INSTANCE_SHA}=${o.instanceSha}`);
+    } else {
+      // No commit to read them at (the checkout is not under git): as they are, so the import names each one it cannot pin.
+      for (const d of ["modules", "agents"]) if (existsSync(join(instance, d))) cpSync(join(instance, d), join(o.to, "instance", d), { recursive: true, verbatimSymlinks: true });
+    }
   }
   // The staged `.env` holds only what the import reads: the instance folder and the repositories legacy's kernel named (not secrets).
-  const env = [...(instance ? ["AIDENHQ_INSTANCE_DIR=instance"] : []), ...ENV_REPO_SETTINGS.flatMap(([, name]) => { const v = legacyEnv(o.from, name); return v ? [`${name}=${v}`] : []; })];
+  const env = [...(instance ? ["AIDENHQ_INSTANCE_DIR=instance"] : []), ...ENV_REPO_SETTINGS.flatMap(([, name]) => { const v = legacyEnv(o.from, name); return v ? [`${name}=${v}`] : []; }), ...local];
   rmSync(join(o.to, ".env"), { force: true });
   if (env.length) writeFileSync(join(o.to, ".env"), `${env.join("\n")}\n`);
   // The runner log of every job in the run-history window (a day more, so a job at the edge still finds its log). A log

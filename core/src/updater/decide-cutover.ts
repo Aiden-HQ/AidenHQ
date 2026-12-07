@@ -27,8 +27,6 @@ export type AppHostFacts = z.infer<typeof AppHostFacts>;
 /** `aidenhq import --apps`: each legacy app's line, and the one volume the verb copies into the app's new one. */
 export const AppsPlanOut = z.object({ apps: z.array(z.object({ app: z.string(), line: z.string(), copy: z.object({ name: z.string(), kind: z.enum(["volume", "dir"]) }).loose().nullable() }).loose()) });
 export type AppsPlanOut = z.infer<typeof AppsPlanOut>;
-/** Where the cutover keeps legacy data no official module owns, under the core's data folder (the kernel's `LEGACY_ARCHIVE`). */
-export const LEGACY_ARCHIVE = "legacy-archive";
 /** `import --archive`'s answer (the kernel's `ArchiveOut`): each item kept, by its path under the archive folder. */
 export const ArchiveOut = z.object({ archived: z.array(z.object({ path: z.string(), from: z.string(), size: z.number(), module: z.string().nullable(), tables: z.array(z.string()).optional() }).loose()) });
 export type ArchiveOut = z.infer<typeof ArchiveOut>;
@@ -43,6 +41,17 @@ export const CONNECTION_HOST_ENV = "AIDENHQ_LEGACY_CONNECTIONS";
 export const ConnectionsPlanOut = z.object({ connections: z.array(z.object({ connection: z.string(), carried: z.boolean(), line: z.string() })) });
 export type ConnectionsPlanOut = z.infer<typeof ConnectionsPlanOut>;
 
+// A module folder's name and an agent key (the manifest's own name form: no slash, no dot): the updater builds host paths from them.
+const MODULE_NAME = /^[a-z0-9][a-z0-9_-]*$/;
+const AGENT_KEY = MODULE_NAME;
+/** What the final import stage answered (`aidenhq import --stage final`): its report's listed items, the local modules it left off among them. */
+export const StageOut = z.object({ report: z.object({ listed: z.array(z.object({ kind: z.string(), ref: z.string() }).loose()) }).loose() }).loose();
+/** `aidenhq import --local-modules`: each local module of legacy's instance checkout, whether it ports clean, and its line. */
+export const LocalPortOut = z.object({
+  modules: z.array(z.object({ module: z.string().regex(MODULE_NAME), state: z.enum(["ported", "kept", "needs_agent"]), written: z.boolean(), apps: z.array(z.string()), agents: z.array(z.string().regex(AGENT_KEY)), line: z.string() }).loose()),
+});
+export type LocalPortOut = z.infer<typeof LocalPortOut>;
+
 export const Connections = z.record(z.string().min(1), z.strictObject({ source: z.string().min(1), account: z.string().min(1) }));
 export type Connections = z.infer<typeof Connections>;
 
@@ -55,6 +64,18 @@ export const CutoverState = z.object({
   manifestSha256: z.string().regex(/^[0-9a-f]{64}$/),
   /** When this attempt started: alert ids carry it, so a retry after a rollback is told again. */
   attempt: z.string(),
+  /** Legacy's local modules (recorded at `precopied`): the instance commit they are pinned at (null: the checkout is not under
+   * git), whether this attempt made it (only then is it pushed at `good`), each module's agents and apps, and the ones left off
+   * (by the port, then by the final import), which are archived at `good`. */
+  local: z
+    .object({
+      sha: z.string().nullable(),
+      made: z.boolean(),
+      modules: z.array(z.object({ module: z.string().regex(MODULE_NAME), agents: z.array(z.string().regex(AGENT_KEY)), apps: z.array(z.string()), line: z.string() })),
+      left: z.array(z.string()),
+    })
+    .nullable()
+    .default(null),
   /** What legacy ran at `checked`; a rollback restores exactly this set. */
   legacy: z.object({ units: z.array(LegacyUnit), containers: z.array(LegacyContainer) }).nullable(),
   /** Legacy jobs still running when the drain's bound passed: killed once the legacy kernel is stopped, imported as interrupted. */
@@ -72,7 +93,7 @@ export const CutoverState = z.object({
 export type CutoverState = z.infer<typeof CutoverState>;
 
 export type CutoverResult =
-  | { ok: true; legacy?: CutoverState["legacy"]; interrupted?: string[] }
+  | { ok: true; legacy?: CutoverState["legacy"]; interrupted?: string[]; local?: CutoverState["local"] }
   /** `marked`: a failed `installed` step had already written this attempt's mark on the core it laid out. */
   | { ok: false; why: string; marked?: boolean };
 
@@ -109,7 +130,7 @@ export function cutoverStep(s: CutoverState, r: CutoverResult): CutoverState {
   }
   // Once `installed` has laid the core out and marked it, it is this attempt's.
   const coreLeft = s.phase === "installed" ? s.attempt : s.coreLeft;
-  return { ...s, phase: FORWARD[s.phase], coreLeft, ...(r.legacy ? { legacy: r.legacy } : {}), ...(r.interrupted ? { interrupted: r.interrupted } : {}) };
+  return { ...s, phase: FORWARD[s.phase], coreLeft, ...(r.legacy ? { legacy: r.legacy } : {}), ...(r.interrupted ? { interrupted: r.interrupted } : {}), ...(r.local ? { local: r.local } : {}) };
 }
 
 export type Resume = { run: CutoverState } | { done: CutoverState } | { refused: string };

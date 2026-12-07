@@ -75,11 +75,15 @@ export function createApi(d: ApiDeps) {
     return {
       running: now?.release ?? null,
       running_kernel: now?.kernel ?? null,
+      // When the run that left this state began (the install of the running release, or the update now in flight), and why it failed.
+      started: s?.attempt ?? null,
+      why: s?.why ?? null,
       good: s && (s.phase === "good" || s.phase === "failed_forward") ? s.to.release : (s?.from?.release ?? null),
       previous: s?.from?.release ?? null,
       available: d.available(),
       config: lastConfig,
       phase: s ? (settled(s) ? s.phase : `${s.phase}`) : "none",
+      settled: s ? settled(s) : false,
       last_run: lastRun,
       disk: await d.disk(),
       alerts,

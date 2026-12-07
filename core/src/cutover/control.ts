@@ -18,7 +18,7 @@ import { importLegacy } from "./import.ts";
 import { CI_RUNNERS } from "./settings.ts";
 import { LEGACY_RELEASE } from "./map.ts";
 import { ArchiveOut } from "./archive.ts";
-import type { CredentialsPort, ImportReport, ModuleImports } from "./step.ts";
+import type { CredentialsPort, ImportReport, LocalPins, ModuleImports } from "./step.ts";
 
 // The held kernel's cutover control: `aidenhq import --stage …` and `aidenhq signin-check`, run beside the kernel in its own
 // container, ask the kernel process over a Unix socket in its private run directory, because only that process holds the
@@ -73,6 +73,8 @@ export type ControlDeps = {
   isOpen(): boolean;
   /** The module host's entries that carry legacy's sign-ins and keys, and probe them for verification. */
   credentials: CredentialsPort;
+  /** The module host's pin store, where the import places each local module it pins. */
+  localPins?: LocalPins;
   /** A loaded module's connection's live check; `serves` tells it apart from the kernel's own rows (the model providers). */
   /** `ownService`: the connection's address is its module's own service (self-hosted Primer), which starts once the new core is open. */
   signin: { check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>; serves(connection: string): boolean; ownService(connection: string): boolean };
@@ -112,6 +114,7 @@ export async function runStage(d: ControlDeps, r: ImportRequest): Promise<Import
       ...(r.appHost ? { appHost: r.appHost } : {}),
       ...(r.ciRunners ? { ciRunners: r.ciRunners } : {}),
       ...(r.archived ? { archived: ArchiveOut.parse(JSON.parse(readFileSync(r.archived, "utf8"))).archived } : {}),
+      ...(d.localPins ? { localPins: d.localPins } : {}),
     });
   } finally {
     if (copy) rmSync(copy, { recursive: true, force: true });
