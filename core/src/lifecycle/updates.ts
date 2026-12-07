@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
-import { append, recordNotice } from "../events/index.ts";
+import { append, fileHostAlert, recordNotice } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { modelCall, type Models } from "../models/index.ts";
@@ -39,8 +39,8 @@ function hostAlert(store: Store, ws: WorkspaceId, now: () => Date) {
   return {
     /** Answers whether a module subscribes to it (monitoring on): with none, nobody files the task and the owner is told instead. */
     async alert(id: string, text: string, core: boolean): Promise<boolean> {
+      await fileHostAlert(store, ws, { id, text, severity: core ? "critical" : "warning", at: now() });
       return store.tx(async (tx) => {
-        await append(tx, ws, { source: "core", sourceId: `host.alert:${id}`, kind: "host.alert", actor: { kind: "system" }, body: { id, text, severity: core ? "critical" : "warning", at: now().toISOString() } });
         return (await tx.query(`select 1 from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and state = 'active' and filter->>'connection' = 'core' and filter->'kind' @> '"host.alert"'::jsonb limit 1`, [ws])).rowCount === 1;
       });
     },

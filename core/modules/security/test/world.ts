@@ -16,7 +16,7 @@ const STUBS: Record<string, { manifest: string; skills?: string[]; agent?: strin
     tools: { read: [app_list, app_status, app_view, app_page_canary, app_api, web_view, warehouse_query, source_new, source_ack] }
 worker: { entry: src/main.ts }`,
   },
-  github: { manifest: "" },
+  github: { manifest: `settings:\n  github_fleet_org:\n    title: Fleet org\n    default: ""\n    read_by: [security]\n    writers: [owner]` },
   maintainer: { manifest: `connections:\n  maintainer:\n    transport: { kind: worker }\n    tools: { read: [maintainer_config] }\nworker: { entry: src/main.ts }` },
 };
 
