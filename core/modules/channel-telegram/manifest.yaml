@@ -7,6 +7,8 @@ requires:
   - board
 worker:
   entry: src/worker.ts
+legacy_import:
+  files: [data/modules/channel-telegram/telegram/telegram.sqlite]
 connections:
   telegram_bot:
     title: Telegram bot
