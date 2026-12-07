@@ -23,9 +23,11 @@ import type { SandboxOpts } from "./computers.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
+import { bindCodeHostFns, moduleFacts } from "./codehost.ts";
 
 export { declsOf, type BoardOpts } from "./board.ts";
 export { workerSourceCalls } from "./sources.ts";
+export { moduleFacts } from "./codehost.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };
@@ -188,6 +190,10 @@ export async function startCore(
   loadedHost = host;
   if (host) bindSettingsHostFns(host, settings, host.registry.ws);
   const sb = deps.sandbox;
+  // The holder tools every loaded module's `publish_scope` names, read live so an enabled or removed module counts at once.
+  const holderTools = sb?.publish?.holderTools ?? (() => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.manifest.publish_scope ? [m.manifest.publish_scope.holder_tool] : [])));
+  // Without the install's publish settings (the protected repos) no PR opens, as no push lands.
+  if (host) bindCodeHostFns(host, store, host.registry.ws, sb?.publish ? { ...sb.publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
   const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
   const now = deps.now ?? (() => new Date());
@@ -211,7 +217,7 @@ export async function startCore(
   const hostTools = host?.tools ?? deps.tools;
   const push =
     sb?.publish && git && launcher
-      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? openPrFacts(sb.codeHost), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish } })
+      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? moduleFacts(host, sb.codeHost) : openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, holderTools } })
       : undefined;
   const noCode = { kind: "refused" as const, code: "not_wired", why: "pushes need the computers launcher and the install's publish settings" };
   const tools: ToolPorts = {

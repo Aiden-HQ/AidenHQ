@@ -67,7 +67,7 @@ async function setup(o: { kernelWiring?: boolean; facts?: PublishFacts; codeHost
   const reviewed: unknown[] = [];
   const unlisted = new Set<string>();
   const scope = { listed: (repo: string) => repo.startsWith("local/") && !unlisted.has(repo), agentsOrgs: () => [] };
-  const publish = { instanceRepo: () => "local/instance", productRepo: () => undefined, platform: () => false, securityPrs: o.securityPrs ?? (() => undefined) };
+  const publish = { instanceRepo: () => "local/instance", productRepo: () => undefined, platform: () => false, securityPrs: o.securityPrs ?? (() => undefined), holderTools: () => ["security.finding_verdict"] };
   // The release kernel's own wiring: the same options `runKernel` builds from its environment (launcher address and key file, local code host
   // under the data dir, publish facts), instead of the literal ones.
   const keyFile = join(dir, "launcher-key");
@@ -237,7 +237,7 @@ test("publish rules refuse what legacy refuses", async () => {
 }, 60_000);
 
 test("an open PR inside the namespace needs a verified owner", async () => {
-  const pulls = (local: CodeHost): CodeHost => ({ ...local, openPulls: async () => [5] });
+  const pulls = (local: CodeHost): CodeHost => ({ ...local, openPulls: async () => [{ number: 5, repo: "local/demo" }] });
   const r = await setup({ codeHost: pulls });
   const p = await pusher(r);
   await session(r, { id: "sbx_pr", task: p.task, agent: p.agent, branch: `agent/${p.number}/topic` });

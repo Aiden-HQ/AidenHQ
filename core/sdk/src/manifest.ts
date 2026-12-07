@@ -91,8 +91,9 @@ const Transport = z.discriminatedUnion("kind", [
 // `each`: the value at `at` is a list of objects, read as the list of each one's value at `each` (Graph's
 // `toRecipients: [{ emailAddress: { address } }]` against a list of addresses).
 // `route`: the pointer holds only on requests on this `METHOD /path` pattern (a plan that also posts other requests, such as
-// GitHub's issue then its project board); a given argument must reach at least one such request.
-const Pointer = z.strictObject({ arg: text, at: text, each: text.optional(), route: Regex.optional() });
+// GitHub's issue then its project board); a given argument must reach at least one such request. `required` (a `member`
+// pointer): every request with a body carries the field, so a plan can't leave out what binds it (a merge's head commit).
+const Pointer = z.strictObject({ arg: text, at: text, each: text.optional(), route: Regex.optional(), required: z.literal(true).optional() });
 // `recipient` lists several pointers for a message with To, Cc and Bcc; `raw` names the JSON body field that carries a
 // `mime` message as base64url; `related` is a multipart/related upload ({ metadata, media } as base64); a `fixed` key
 // `?name` pins a query parameter.
@@ -122,6 +123,8 @@ const Verify = z.strictObject({
   .refine((v) => v.content?.clip === undefined || v.format === "webpush", { message: "content.clip fits a push payload's size limit: it applies to webpush only", path: ["content", "clip"] });
 
 // Exactly one of signs, none, refuse; a flat object keeps the error path on the tool.
+// `recheck`: right before the first request the kernel asks the module's `hook:args` again with the stored arguments; a
+// refusal or any change sends nothing (a merge whose PR changed while it waited for a decision).
 const Send = z
   .strictObject({
     signs: text.optional(),
@@ -134,6 +137,7 @@ const Send = z
     // The top-level fields of the vendor's answer the write keeps as its outcome; the rest (newly issued secrets) is
     // never stored.
     keep: z.array(text).min(1).optional(),
+    recheck: z.literal(true).optional(),
   })
   .superRefine((s, ctx) => {
     const set = (["signs", "none", "refuse"] as const).filter((k) => s[k] !== undefined);
@@ -193,6 +197,9 @@ const Connection = z
       .optional(),
   })
   .superRefine((c, ctx) => {
+    for (const [t, send] of Object.entries(c.sends)) {
+      if (send.recheck && c.transport.kind !== "http") ctx.addIssue({ code: "custom", path: ["sends", t, "recheck"], message: "recheck runs before an http plan is sent: only an http connection's tool can declare it" });
+    }
     const { read, write, destructive, named = [], review = {} } = c.tools;
     const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
     const lists = { read, write, destructive };
@@ -479,7 +486,14 @@ const App = z
 
 // Keys a later phase owns: accepted typed-loose until its owner replaces each with a strict schema.
 const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
-const laterShape = { pages: Later, teammate: Later, subscribes: Later, summon: Later, provides: Later };
+const laterShape = { pages: Later, teammate: Later, subscribes: Later, summon: Later };
+// What a module answers for the kernel (product-only): `publish_facts` is the op `codehost:facts`, who owns a branch's open
+// PRs, which the push gate reads; `review_gate` is the op `review:gate`, code review's verdict on a PR's head, which the
+// code host's merge rule reads.
+const Provides = z.array(z.enum(["publish_facts", "review_gate"])).min(1);
+// Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an
+// agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
+const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });
 // Keys the module ports (phase 3b) carry until their owners (the code host, the service placement, Flow) replace them.
 const portShape = { checks: Later, journeys: Later, codehost: Later, isolation: Later };
 const LATER_KEYS = Object.keys({ ...laterShape, ...portShape });
@@ -524,6 +538,8 @@ export const Manifest = z.strictObject({
   hub: z.literal(true).optional(),
   services: z.record(name, Service).optional(),
   apps: z.array(App).optional(),
+  provides: Provides.optional(),
+  publish_scope: PublishScope.optional(),
   ...laterShape,
   ...portShape,
 }).superRefine((m, ctx) => {
@@ -593,6 +609,7 @@ export const PRODUCT_ONLY = [
   "connections.<name>.channel",
   "connections.<name>.attests: true",
   "provides",
+  "publish_scope",
   "hub: true",
   "prompts and default_grants entries that reach other modules' agents (open: when.fields.module is the module's own name)",
 ] as const;
@@ -609,6 +626,7 @@ function productOnlyUses(m: Manifest): string[] {
     if (def.attests === true) out.push(`connections.${c}.attests: true`);
   }
   if (m.provides !== undefined) out.push("provides");
+  if (m.publish_scope !== undefined) out.push("publish_scope");
   if (m.hub) out.push("hub: true");
   const own = (e: unknown) => isMap(e) && isMap(e.when) && isMap(e.when.fields) && e.when.fields.module === m.name;
   for (const k of ["prompts", "default_grants"] as const) {
