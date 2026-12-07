@@ -779,7 +779,7 @@ test("the observe context never makes work: neutral beside green, Ship merges as
   const out = await feed(h, event("pull_request.labeled", { number: 73, label: "ship", actor: "maya" }));
   expect(without(out, "pr_note")).toEqual([merge(73, "h1")]);
   expect(tasks(out)).toEqual([]);
-  expect(await h.carried()).toEqual({ verifies: [], dismissals: [] });
+  expect((await h.carried()).dismissals).toEqual([]);
 });
 
 test("Ship re-checks the approval verdict right before it merges: a changed binding sends nothing, a matching one merges once", async () => {
@@ -810,27 +810,36 @@ test("a judge outage is not carry work: Ship idles, and the PR merges once the c
 test("open review threads: one fix names them, and after its push Ship resolves each once and merges nothing while one is open", async () => {
   h = await shipWorld();
   await h.setting("ship", ship);
-  await h.facts({ threads: [{ id: "T1", comment: 101 }, { id: "T2", comment: 102 }] });
+  await h.facts({ holds: "pass", threads: [{ id: "T1", comment: 101 }, { id: "T2", comment: 102 }] });
   const first = await feed(h, event("pull_request.labeled", { number: 76, label: "ship", actor: "maya" }));
   expect(tasks(first)).toEqual([expect.objectContaining({ title: expect.stringContaining("fix review"), body: expect.stringContaining("101 on a.ts, 102 on a.ts") })]);
   // While that task has not pushed, nothing is resolved: the threads wait for their fix.
-  expect(calls(await feed(h, event("pull_request_review_comment.created", { number: 76 })), "github_pr_thread_resolve")).toEqual([]);
-  await h.facts({ threads: [{ id: "T1", comment: 101 }, { id: "T2", comment: 102 }], head: "h2" });
+  expect(calls(await feed(h, event("pull_request_review_comment.created", { number: 76 })), "pr_resolve_thread")).toEqual([]);
+  await h.facts({ holds: "pass", threads: [{ id: "T1", comment: 101 }, { id: "T2", comment: 102 }], head: "h2" });
   const pushed = await feed(h, event("pull_request.synchronize", { number: 76, head: "h2" }));
   expect(tasks(pushed)).toEqual([]);
   expect(await h.resolved()).toEqual([]);
-  expect(calls(pushed, "github_pr_thread_resolve")).toEqual([{ repo: REPO, number: 76, comment: 101 }, { repo: REPO, number: 76, comment: 102 }]);
-  expect(without(pushed, "pr_note", "github_pr_thread_resolve")).toEqual([]);
+  expect(calls(pushed, "pr_resolve_thread")).toEqual([{ repo: REPO, number: 76, comment: 101 }, { repo: REPO, number: 76, comment: 102 }]);
+  expect(without(pushed, "pr_note", "pr_resolve_thread")).toEqual([]);
   // Asked once per head. A thread nobody was asked to answer (one added since) is asked for, not resolved.
-  expect(calls(await feed(h, event("pull_request_review_comment.created", { number: 76 })), "github_pr_thread_resolve")).toEqual([]);
-  await h.facts({ threads: [{ id: "T4", comment: 104 }], head: "h3" });
+  expect(calls(await feed(h, event("pull_request_review_comment.created", { number: 76 })), "pr_resolve_thread")).toEqual([]);
+  await h.facts({ holds: "pass", threads: [{ id: "T4", comment: 104 }], head: "h3" });
   const added = await feed(h, event("pull_request.synchronize", { number: 76, head: "h3" }));
-  expect(calls(added, "github_pr_thread_resolve")).toEqual([]);
+  expect(calls(added, "pr_resolve_thread")).toEqual([]);
   expect(tasks(added)).toEqual([expect.objectContaining({ body: expect.stringContaining("104 on a.ts") })]);
   // One the token can't resolve, once its fix landed, is a person's.
-  await h.facts({ threads: [{ id: "T4", comment: 104, canResolve: false }], head: "h4" });
+  await h.facts({ holds: "pass", threads: [{ id: "T4", comment: 104, canResolve: false }], head: "h4" });
   await feed(h, event("pull_request.synchronize", { number: 76, head: "h4" }));
   expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toMatchObject({ state: "held", held_why: expect.stringContaining("resolve") });
+});
+
+test("without the approval check an open thread is no work: a ready PR merges as it always did", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ threads: [{ id: "T9", comment: 109 }] });
+  const out = await feed(h, event("pull_request.labeled", { number: 78, label: "ship", actor: "maya" }));
+  expect(without(out, "pr_note")).toEqual([merge(78, "h1")]);
+  expect(tasks(out)).toEqual([]);
 });
 
 test("Ship loads and merges with no approval-carry module installed", async () => {

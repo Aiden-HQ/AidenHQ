@@ -15,10 +15,10 @@ const stubs = (): Record<string, { manifest: string; main?: string; agent?: stri
     transport: { kind: worker }
     tools:
       read: [pr_state, repo_permission, workflow_run, github_issue_read, branch_sweep, pr_repair_plan]
-      write: [pr_retarget, pr_update, pr_note, pr_assign]
-      destructive: [pr_merge, pr_close, github_issue_comment, pr_update_branch, pr_rerun, branch_delete, pr_apply_repair, github_pr_thread_resolve]
+      write: [pr_retarget, pr_update, pr_note, pr_assign, pr_resolve_thread]
+      destructive: [pr_merge, pr_close, github_issue_comment, pr_update_branch, pr_rerun, branch_delete, pr_apply_repair]
       # The real gated writes are checked by their own rule (an http tool's recheck); this worker stand-in only records the ask.
-      review: { github_pr_thread_resolve: none, pr_merge: none, pr_close: none, github_issue_comment: none, pr_update_branch: none, pr_rerun: none, branch_delete: none, pr_apply_repair: none }
+      review: { pr_merge: none, pr_close: none, github_issue_comment: none, pr_update_branch: none, pr_rerun: none, branch_delete: none, pr_apply_repair: none }
     sends:
       pr_merge: { none: "merges a reviewed PR" }
       pr_apply_repair: { none: "writes a repair's merge commit" }
@@ -31,7 +31,7 @@ const stubs = (): Record<string, { manifest: string; main?: string; agent?: stri
       pr_update: { none: "edits a pull request title" }
       pr_note: { none: "posts a status note" }
       pr_assign: { none: "assigns a person" }
-      github_pr_thread_resolve: { none: "resolves a review thread" }
+      pr_resolve_thread: { none: "resolves a review thread" }
 migrations: true
 worker: { entry: src/main.ts }`,
     main: `export default { tools: { github: {
@@ -53,7 +53,7 @@ worker: { entry: src/main.ts }`,
   branch_sweep: () => ({ branches: [{ branch: "agent/1/done", tip: "d".repeat(40), pr: 1 }] }),
   pr_repair_plan: async (_a, ctx) => { const f = (await ctx.db.query("select f from facts")).rows[0].f; return { state: f.state, head: f.head, fork: f.fork, base_ref: "main", base: "b".repeat(40), globs: ["gen/**"], commands: [{ dir: ".", cmd: "make generate" }] }; },
   pr_apply_repair: () => ({}),
-  github_pr_thread_resolve: async (a, ctx) => { await ctx.db.query("insert into resolves (args) values ($1)", [JSON.stringify(a)]); return {}; },
+  pr_resolve_thread: async (a, ctx) => { await ctx.db.query("insert into resolves (args) values ($1)", [JSON.stringify(a)]); return {}; },
   pr_merge: async (a, ctx) => { await ctx.db.query("insert into merges (args) values ($1)", [JSON.stringify(a)]); return { merged: true }; },
   github_issue_comment: () => ({}), pr_close: () => ({}), pr_update_branch: () => ({}), pr_rerun: () => ({}),
   branch_delete: () => ({}), pr_retarget: () => ({}), pr_update: () => ({}), pr_note: () => ({}), pr_assign: () => ({}),

@@ -147,6 +147,33 @@ test("a merge GitHub refuses holds the PR, said on it, and wakes nobody: the ope
   expect(sent(w, /\/pulls\/9\/merge$/)).toHaveLength(1);
 }, 240_000);
 
+test("an open thread a fix answered is resolved through the code host's reversible write once the approval check passes the head", async () => {
+  const w = await shipWorld(() => "SUCCESS");
+  const answer = w.vendor.state.answer;
+  const THREADS = { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: "T1", isResolved: false, isOutdated: false, viewerCanResolve: true, path: "a.ts", line: 1, comments: { nodes: [{ fullDatabaseId: "501", url: "u", body: "please fix", author: { __typename: "User", login: "zed" } }] } }] } } } } };
+  w.vendor.state.answer = (r, n) => {
+    if (path(r) === "/graphql") {
+      const q = String(json(r).query);
+      if (q.startsWith("mutation")) return { status: 200, body: { data: { resolveReviewThread: { thread: { id: "T1", isResolved: true } } } } };
+      if (q.includes("reviewThreads") && !q.includes("defaultBranchRef")) return { status: 200, body: q.includes("viewerCanResolve") ? THREADS : noComments };
+      // The merge state: the approval check is green on the head, and the thread is open.
+      const base = answer(r, n) as { status: number; body: { data: { repository: { pullRequest: Record<string, unknown> } } } };
+      const pr = base.body.data.repository.pullRequest as { commits: { nodes: { commit: { statusCheckRollup: { contexts: { nodes: unknown[] } } } }[] } };
+      pr.commits.nodes[0]?.commit.statusCheckRollup.contexts.nodes.push({ __typename: "CheckRun", databaseId: 11, name: "aidenhq/approval-holds", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" });
+      Object.assign(base.body.data.repository.pullRequest, { reviewThreads: THREADS.data.repository.pullRequest.reviewThreads });
+      return base;
+    }
+    return answer(r, n);
+  };
+  // A review fix at an earlier head was asked to answer thread 501 (its push landed: the head moved on).
+  await w.h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, threads, ended) values ('ship:fix:acme/api#14:old:g1:review', 'acme/api', 14, 'old', 1, '[501]', true)");
+  await feed(w, "pull_request.labeled", { number: 14, label: "ship", actor: "maya", head: HEAD });
+  const resolved = await until("the thread resolve", async () => sent(w, /\/graphql$/).find((r) => String(json(r).query).includes("resolveReviewThread")), 60_000);
+  expect(json(resolved).variables).toEqual({ thread: "T1" });
+  await until("the write delivered", async () => ((await w.h.q("select 1 from core.writes where tool = 'pr_resolve_thread' and state = 'delivered'")).length ? true : undefined), 30_000);
+  expect(await w.h.q("select tool, task_id from core.writes where tool = 'pr_resolve_thread'")).toEqual([{ tool: "pr_resolve_thread", task_id: null }]);
+}, 180_000);
+
 // Ship's tick, made due now (the kernel's own scheduler posts it), with its daily duties due again.
 const tickNow = async (w: GithubWorld) => {
   await w.h.db.owner.pool.query("update mod_ship.duties set at = now() - interval '2 days'");

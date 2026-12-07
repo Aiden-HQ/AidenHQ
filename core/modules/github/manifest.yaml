@@ -98,6 +98,8 @@ connections:
         # One marker note per PR, edited in place (Ship's status line), and an assignee: both undone by a later edit.
         - pr_note
         - pr_assign
+        # A review thread resolved by its root comment (Ship's, once the fix that answered it landed): reversible, no text.
+        - pr_resolve_thread
       destructive:
         - pr_merge
         # Ship's conflict repair: one merge commit of the head and the base's tip with the repair check's generated files.
@@ -292,6 +294,15 @@ connections:
             - POST /repos/[^/]+/[^/]+/issues/\d+/comments
           content: { arg: body, at: /body }
           only: { body: [body] }
+      pr_resolve_thread:
+        none: marks a review thread resolved; it carries no text
+        verify:
+          format: json
+          routes:
+            - POST /graphql
+          only: { body: [query, variables] }
+          fixed:
+            /query: "mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }"
       pr_assign:
         none: assigns a person to a pull request; it carries no text
         verify:

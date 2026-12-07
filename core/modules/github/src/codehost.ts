@@ -4,6 +4,7 @@ import { errorDetail, HttpError, parse, Refused, request, splitRepo, UNTRUSTED, 
 import { checksOf, decide, MergeState, UNCHECKED, type Path, type Review } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
 import { reviewCommentId, threads } from "./reads.ts";
+import { MUTATIONS } from "./writes.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
 import { sweepable, sweepView } from "./sweep.ts";
@@ -307,7 +308,7 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_state: read(
-    "A pull request as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for github_pr_thread_resolve, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
+    "A pull request as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
     z.object({ repo: repoArg, number, comments: commentsArg.optional() }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -464,6 +465,18 @@ export const codehostWrites: Record<string, Write> = {
       const d = decide(state, pr.headRefOid, Date.now(), "unchecked", await pathOf(gh, owner, name, state));
       if (d.do !== "wait" || !d.retarget) throw new Refused(`${owner}/${name}#${a.number} has nothing to retarget: ${d.do === "merge" ? "it is on the default branch" : d.why}`);
       return { ...a, repo: `${owner}/${name}`, base: d.retarget };
+    },
+  ),
+  pr_resolve_thread: write(
+    "Resolve a pull request's review thread by its root comment (pr_state's `open_threads`): a repo may require resolved threads to merge. Reversible, no text; refused where the token can't resolve it.",
+    z.object({ repo: repoArg, number, comment: z.number().int().min(1) }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const thread = (await threads({ owner, repo: name, number: a.number }, gh)).find((t) => t.comment === a.comment);
+      if (!thread) throw new Refused(`no review thread with the root comment ${a.comment} on ${owner}/${name}#${a.number}`);
+      if (thread.resolved) throw new Refused(`the thread of comment ${a.comment} is already resolved`);
+      if (!thread.canResolve) throw new Refused(`the thread of comment ${a.comment} is one this token can't resolve: a person resolves it`);
+      return { requests: [request("POST", "/graphql", { query: MUTATIONS.resolve, variables: { thread: thread.id } })] };
     },
   ),
   pr_close: write(

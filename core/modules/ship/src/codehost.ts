@@ -21,7 +21,7 @@ export const RETITLE = githubTool("pr_update");
 export const NOTE = githubTool("pr_note");
 export const ASSIGN = githubTool("pr_assign");
 /** Resolves a review thread by its root comment: reversible, carries no text. */
-export const RESOLVE_THREAD = githubTool("github_pr_thread_resolve");
+export const RESOLVE_THREAD = githubTool("pr_resolve_thread");
 const approvalCarry = <T extends string>(t: T) => ({ connection: "approval_carry", tool: t }) as const;
 /** The approval check's own tools (the approval-carry module, which Ship never requires): the one gated action, and the two reads. */
 export const DISMISS = approvalCarry("approval_carry_dismiss");
@@ -93,7 +93,7 @@ export type Facts = {
   member_comments: number;
   /** A person with write access approved: no optional update is made after it (each push cancels an approval a repo may count). */
   approved: boolean;
-  /** The review threads still open, each by the root comment `github_pr_thread_resolve` names. */
+  /** The review threads still open, each by the root comment `pr_resolve_thread` names. */
   threads: { id: string; comment: number; path: string; author: string; canResolve: boolean }[];
   /** The required approval check at the head: passing, failing, still running, or not posted (approval-carry is off here). */
   holds: "pass" | "fail" | "pending" | "absent";
@@ -131,7 +131,9 @@ function factsOf(s: z.infer<typeof State>): Facts {
     open_findings: s.open_findings,
     member_comments: s.member_comments,
     approved: s.approved,
-    threads: s.open_threads.map((t) => ({ id: t.id, comment: t.comment, path: t.path, author: t.author, canResolve: t.can_resolve })),
+    // Open threads are Ship's work only where the approval check is on (a person's approval stays in force, so the threads are what
+    // is left to a person): elsewhere Ship works as it always has.
+    threads: !holds ? [] : s.open_threads.map((t) => ({ id: t.id, comment: t.comment, path: t.path, author: t.author, canResolve: t.can_resolve })),
     holds: !holds ? "absent" : FAILED.has(holds.status.toLowerCase()) ? "fail" : DONE.has(holds.status.toLowerCase()) ? "pass" : "pending",
   };
 }
@@ -185,12 +187,15 @@ export async function carryWhy(ctx: HostApi, repo: string, number: number, head:
 }
 
 /**
- * Right before a merge or an enqueue: the approval check's stored verdict held to the PR as it stands now. Asked only where the
- * required check is on the head (Ship works without the module, and the observe check never gates); an answer that can't be had,
- * a refusal included, does not pass.
+ * Right before a merge or an enqueue: the approval check's stored verdict held to the PR as it stands now. The module says pass
+ * for a repo it is off or observing for; one that is not installed passes only where no check is on the head (`absentOk`); any other
+ * answer that can't be had, a refusal included, does not.
  */
-export async function carryVerify(ctx: HostApi, repo: string, number: number, head: string): Promise<{ pass: boolean; why: string }> {
+export async function carryVerify(ctx: HostApi, repo: string, number: number, head: string, o: { absentOk: boolean }): Promise<{ pass: boolean; why: string }> {
   const a = Answer.parse(await ctx.tools.call(VERIFY.connection, VERIFY.tool, { repo, number, head }));
+  // No approval check on this head and no module serving the tool (or none granted to Ship): Ship works without it. Where the check
+  // is on the head, a refusal is not a pass.
+  if (o.absentOk && a.kind === "refused" && (a.code === "unavailable" || a.code === "not_granted")) return { pass: true, why: "approval carry-forward is not installed" };
   if (a.kind !== "ok") return { pass: false, why: `the approval check could not be read: ${a.kind === "refused" ? a.why : a.kind === "failed" ? a.error : "no answer"}` };
   return z.object({ pass: z.boolean(), why: z.string() }).parse(a.result);
 }

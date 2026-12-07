@@ -40,9 +40,10 @@ export type SandboxOpts = {
 };
 
 // The install's GitHub Apps as connections' account `app` (the code host's own, and the checker's): wired whether or not computers run, so writes go as them too.
-export const installApps = (vault: ReturnType<typeof fileVault>): AppMints => ({
-  install: githubCodeHost((name) => vault.get(name)).app,
-  checker: githubCodeHost((name) => vault.get(name), { names: { id: "secrets/github/github_checker_app_id", key: "secrets/github/github_checker_app_key", label: "GitHub checker App" } }).app,
+// `api`: where GitHub lives (a test points it at its fake).
+export const installApps = (vault: ReturnType<typeof fileVault>, o: { api?: string } = {}): AppMints => ({
+  install: githubCodeHost((name) => vault.get(name), o).app,
+  checker: githubCodeHost((name) => vault.get(name), { ...o, names: { id: "secrets/github/github_checker_app_id", key: "secrets/github/github_checker_app_key", label: "GitHub checker App" } }).app,
 });
 
 export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>; models: Models; dataDir: string; agentsOrgs(): string[] }): SandboxOpts | undefined {

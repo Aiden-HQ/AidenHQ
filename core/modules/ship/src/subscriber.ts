@@ -287,6 +287,11 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   const taken = (await q("select head, ended, threads from fixes where repo = $1 and number = $2 and generation = $3 and threads <> '[]'::jsonb", [repo, n, r.generation])).rows;
   const ids = (rs: Record<string, unknown>[]) => rs.flatMap((x) => z.array(z.number()).catch([]).parse(x.threads));
   const here = taken.filter((x) => x.head === f.head);
+  // A passing check ends the retry: the next failure gets its own smaller retry first.
+  if (f.holds === "pass" && r.carry_head !== null) {
+    await q("update adoptions set carry_head = null where repo = $1 and number = $2", [repo, n]);
+    r = { ...r, carry_head: null };
+  }
   const partial = { carry, carryHead: r.carry_head, threads: { before: ids(taken.filter((x) => x.head !== f.head)), here: here.length ? { ids: ids(here), ended: here.every((x) => x.ended === true) } : null } };
   const wantedFixes = f.state === "open" ? wantedAll(s, leftover ? { ...f, dirty: true } : f, partial) : [];
   // A task asked at this head for any of what is wanted now: waited for, or ended with nothing pushed (a kind no task covers is asked for).
@@ -323,7 +328,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     // The retry did not carry the approval: dismiss what could not be carried and ask those reviewers again (the module's one gated
     // action), and hold for the person's fresh review. A new approval at this head resumes it (above).
     await q("update adoptions set held_for = 'reapprove' where repo = $1 and number = $2", [repo, n]);
-    return hold(q, e, n, r, { kind: "hold", hold: "stall", why: "the approval check could not carry the earlier approval to this head, so a person's fresh review is asked", quiet: true }, [...out, call(e.position, DISMISS, { repo: e.repo, number: n, head: f.head })]);
+    return hold(q, e, n, r, { kind: "hold", hold: "stall", why: "the approval check could not carry the earlier approval to this head, so a person's fresh review is asked", quiet: true }, [...out, call(e.position, DISMISS, { repo: e.repo, number: n, head: f.head })], { kind: "reapprove" });
   }
   if (d.kind === "resolve") {
     // Once per head: each open thread resolved by its root comment (a thread already resolved is gone from the list).
@@ -332,7 +337,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   if (d.kind === "merge") {
     // The approval check's stored verdict, held to the PR as it stands now, right before the merge or the enqueue is asked: an old
     // green check that no longer matches (a retarget, a dismissal, a changed setting) sends nothing. A repo the module is off for passes.
-    const verified = f.holds === "absent" ? { pass: true, why: "no approval check on this head" } : await carryVerify(ctx, e.repo, n, f.head).catch((err: unknown) => ({ pass: false, why: `the approval check could not be read: ${err instanceof Error ? err.message : String(err)}` }));
+    const verified = await carryVerify(ctx, e.repo, n, f.head, { absentOk: f.holds === "absent" }).catch((err: unknown) => ({ pass: false, why: `the approval check could not be read: ${err instanceof Error ? err.message : String(err)}` }));
     if (!verified.pass) return [...out, ...(await note(q, e, n, r, { kind: "idle", why: verified.why }))];
     // The code host's merge, bound to this head: its own merge rule (the gate this verdict came from) is checked again at
     // intent and right before sending, so Ship makes it as a module write with no agent and no review (`tools.gated`).
@@ -395,11 +400,11 @@ async function note(q: Query, e: Ev, n: number, r: Row, d: Decision | { kind: "s
 
 /** A hold tells someone: a fleet PR's own task hears it (not for a merge GitHub would not make: its agent's push would cancel
  *  an approval); a member's PR gets its author assigned; both get the status note on the PR. */
-async function hold(q: Query, e: Ev, n: number, r: Row, d: Extract<Decision, { kind: "hold" }>, out: Effect[]): Promise<Effect[]> {
+async function hold(q: Query, e: Ev, n: number, r: Row, d: Extract<Decision, { kind: "hold" }>, out: Effect[], said: Decision = d): Promise<Effect[]> {
   await q("update adoptions set state = 'held', held_why = $3, held_kind = $4 where repo = $1 and number = $2", [e.repo.toLowerCase(), n, d.why, d.hold]);
   if (r.task && !d.quiet) out.push({ position: e.position, kind: "comment", task: r.task, body: `Ship holds ${url(e.repo, n)}: ${d.why}. ${d.hold === "fork" ? "It needs a new hand-off." : "Push a new commit to it to resume."}` });
   else if (!r.task && r.author && !/\[bot\]$/i.test(r.author)) out.push(call(e.position, ASSIGN, { repo: e.repo, number: n, login: r.author }));
-  return [...out, ...(await note(q, e, n, r, d))];
+  return [...out, ...(await note(q, e, n, r, said))];
 }
 
 const CoreEv = z.object({ position: z.string(), kind: z.string(), taskId: z.string().optional(), body: z.object({ markers: z.array(z.string()).default([]) }).loose() });

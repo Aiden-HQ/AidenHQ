@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
+import { installApps } from "../../src/runtime/index.ts";
 import { githubCodeHost } from "../../src/sandbox/index.ts";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { CONN, githubWorld, type GithubWorld } from "../github-world.ts";
@@ -170,7 +171,7 @@ test("a checker connection's read goes as the checker App, never as the owner or
   expect(g.vendor.seen.find((r) => path(r) === "/repos/acme/api/pulls/7")?.headers.authorization).toBe(CHECKER);
 }, 60_000);
 
-test("a checker connection never falls back to the owner: a repo the App is not on, an App not set up, and a GraphQL request are refused", async () => {
+test("a checker connection never falls back to the owner: a repo the App is not on, and an App not set up, are refused", async () => {
   const installed = { "acme/api": { pull_requests: "read" } };
   g = await githubWorld({ checker: checkerApp({ installed }) });
   checkerAnswers(g, installed);
@@ -184,7 +185,7 @@ test("a checker connection never falls back to the owner: a repo the App is not 
   expect(g.vendor.seen.some((r) => r.headers.authorization === OWNER && path(r).startsWith("/repos/acme/api/pulls"))).toBe(false);
 }, 60_000);
 
-test("a checker write binds to the checker App when filed, and a replaced checker App refuses it", async () => {
+test("a checker write binds to the checker App when filed, and a repo it is not installed on is refused when filed", async () => {
   const installed = { "acme/api": { checks: "write", metadata: "read" } };
   g = await githubWorld({ checker: checkerApp({ installed }) });
   checkerAnswers(g, installed);
@@ -201,3 +202,15 @@ test("a checker write binds to the checker App when filed, and a replaced checke
   expect(await asChecker(g, "checker_check_run", { ...run, repo: "acme/web" })).toMatchObject({ kind: "refused", code: "app_required" });
   expect(mutations(g).length).toBe(before);
 }, 60_000);
+
+test("the checker App's id and key, pasted in the setup flow, are the ones the kernel mints from", async () => {
+  g = await githubWorld({});
+  const installed = { "acme/api": { checks: "write", metadata: "read" } };
+  checkerAnswers(g, installed);
+  expect(await g.h.host.saveSecret("github", "github_checker_app_id", "123456")).toEqual({ ok: true });
+  expect(await g.h.host.saveSecret("github", "github_checker_app_key", KEY)).toEqual({ ok: true });
+  const mints = installApps(g.h.vault.vault, { api: g.vendor.url });
+  expect(await mints.checker?.token("acme/api", { checks: "write" })).toEqual({ token: "checker-token", app: "123456" });
+  // The install's own App is not set up here, and is not the checker.
+  expect(await mints.install?.token("acme/api", { checks: "write" })).toBeUndefined();
+});
