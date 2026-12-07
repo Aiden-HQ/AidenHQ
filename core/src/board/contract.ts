@@ -24,6 +24,9 @@ export const BackupCodes = z.object({ codes: z.array(z.string()) });
 // `stale`: a reject clearing a stale or duplicate decision, which never counts as the owner's veto.
 export const DeviceDecision = z.object({ digest: z.string(), decision: z.enum(["approve", "reject"]), reason: z.string().max(2000).optional(), stale: z.boolean().optional() });
 export const Decided = z.object({ id: z.string(), state: z.enum(["approved", "rejected"]) });
+// The consent page's client: the name the app registered under (the app's own claim), null when it registered none.
+export const ConsentClientQuery = z.object({ client_id: z.string().min(1).max(2048) });
+export const ConsentClient = z.object({ name: z.string().nullable() });
 export const ConsentInput = z.object({ accept: z.boolean(), oauth_query: z.string() });
 // Enrolment: an account's first authenticator, before its first sign-in. Refused once one is confirmed.
 export const EnrollInput = Credentials;
