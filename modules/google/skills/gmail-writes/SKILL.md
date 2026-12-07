@@ -39,7 +39,7 @@ state and other labels stay). `gmail_trash` deletes it: `mode: "trash"` (the def
 Trash, where it stays recoverable for 30 days, and `mode: "permanent"` permanently deletes exactly the messages you read
 and passed as `message_ids`, with no way back; a reply that arrived after that read is not among them and stays in the
 thread. `gmail_untrash` restores a trashed thread to the Inbox exactly like un-trashing in Gmail: it removes TRASH and
-adds INBOX, leaving every other label as it is, and answers success for a thread already out of Trash.
+adds INBOX, leaving every other label as it is, and answers success for a thread already back in the Inbox.
 `gmail_restore_to_inbox` is the inverse of `gmail_archive`: it puts an archived thread back in the Inbox, adding INBOX and
 leaving TRASH, its unread state and every other label as they are. It is how a mistaken archive is undone. After the
 change it reads the thread's labels back and fails with "Gmail did not put the thread back in the Inbox" rather than

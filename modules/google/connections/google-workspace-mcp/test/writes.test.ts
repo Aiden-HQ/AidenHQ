@@ -600,6 +600,22 @@ describe("Gmail writes", () => {
     expect(g.calls.some((c) => c.method === "POST")).toBe(false);
   });
 
+  it("still writes an untrash when the thread left Trash but sits archived, outside the Inbox", async () => {
+    // Out of Trash is not the destination: an archived thread has neither label, and the restore must still add INBOX.
+    const g = google({
+      ...search("m1"),
+      [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] },
+      [`GET ${GM}/messages/m1`]: { id: "m1", threadId: "t1", labelIds: ["SENT"] },
+      [`POST ${GM}/threads/t1/modify`]: {},
+    });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    expect(await ws.gmailUntrash("t1", ["m1"])).toMatchObject({ thread_id: "t1", untrashed: true });
+    const writes = g.calls.filter((c) => c.method === "POST");
+    expect(writes.map((c) => c.url.pathname)).toEqual([`${GM}/threads/t1/modify`]);
+    expect(writes[0]!.body).toEqual({ removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] });
+  });
+
   it("refuses an untrash when an id the caller read is gone from both id sources", async () => {
     const g = google({
       ...search("m1"),

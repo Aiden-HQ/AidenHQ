@@ -887,18 +887,20 @@ export class Workspace {
   /**
    * Restores a trashed thread to the Inbox exactly like un-trashing in Gmail: removes TRASH and adds INBOX, leaving every other label
    * as it is. `messageIds` binds the action to the messages the caller read; only a message of theirs that is gone is refused, since a
-   * trashed thread cannot gain content a restore could lose. A thread already out of Trash on every message the caller read is success.
+   * trashed thread cannot gain content a restore could lose. A thread already back in the Inbox is success.
    */
   async gmailUntrash(threadId: string, messageIds: string[]): Promise<{ thread_id: string; untrashed: true }> {
     await this.assertNoneMissing(threadId, messageIds);
-    // An already-untrashed thread (Gmail returns a replied thread to the Inbox) needs no write: report the restore as done. Only a
-    // message whose labels were all read and none of which is TRASH proves that; an unreadable label keeps the write, not skips it.
-    let allOutOfTrash = true;
-    for (let i = 0; i < messageIds.length && allOutOfTrash; i += THREAD_META_BATCH) {
+    // A thread already back in the Inbox (Gmail returns a replied thread to it) needs no write: report the restore as done. Out of
+    // Trash alone is not enough, since an archived thread has neither label and still needs INBOX; an unreadable label keeps the write.
+    let outOfTrash = true;
+    let inInbox = false;
+    for (let i = 0; i < messageIds.length && outOfTrash && !inInbox; i += THREAD_META_BATCH) {
       const labels = await Promise.all(messageIds.slice(i, i + THREAD_META_BATCH).map((id) => this.gmailMessage(id, "metadata")));
-      allOutOfTrash = labels.every((m) => m?.labelIds !== undefined && !m.labelIds.includes("TRASH"));
+      outOfTrash = labels.every((m) => m?.labelIds !== undefined && !m.labelIds.includes("TRASH"));
+      inInbox = labels.some((m) => (m?.labelIds ?? []).includes("INBOX"));
     }
-    if (allOutOfTrash) return { thread_id: threadId, untrashed: true };
+    if (outOfTrash && inInbox) return { thread_id: threadId, untrashed: true };
     await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/modify`, {}, { removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] });
     return { thread_id: threadId, untrashed: true };
   }

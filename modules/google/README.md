@@ -31,7 +31,7 @@ yours to finish and carries none). `gmail_archive` takes a whole thread out of t
 permanently deleting exactly the messages you read and passed as `message_ids` (never the thread as a whole, so a reply
 that arrived meanwhile stays), with no way back; it answers the ids it deleted. `gmail_untrash` restores a trashed thread
 to the Inbox exactly like un-trashing in Gmail (removes TRASH, adds INBOX), leaving every other label as it is, and answers
-success for a thread already out of Trash.
+success for a thread already back in the Inbox.
 `gmail_restore_to_inbox` does the inverse of `gmail_archive`, putting an archived thread back in the Inbox (adds INBOX,
 TRASH and every other label untouched) and reading the labels back so it fails rather than report a restore Gmail did not
 make. Use them only when the owner asked to archive, delete or restore that thread, permanent only when he explicitly asked for a
