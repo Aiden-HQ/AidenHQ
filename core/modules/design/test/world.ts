@@ -3,6 +3,7 @@
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { SandboxOpts } from "../../../src/runtime/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
 const here = new URL("..", import.meta.url).pathname;
@@ -51,8 +52,8 @@ function root(): string {
   return dir;
 }
 
-export async function designWorld(): Promise<HostWorld> {
-  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000 });
+export async function designWorld(o: { code?: SandboxOpts } = {}): Promise<HostWorld> {
+  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, ...(o.code ? { code: o.code } : {}) });
   const refused = h.host.registry.refused.get("design");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("design")) throw new Error(`design did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   return h;

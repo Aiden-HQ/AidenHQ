@@ -1,5 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { codeHostFor, localCodeHost } from "../../../src/sandbox/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { designWorld } from "./world.ts";
 
@@ -112,6 +116,24 @@ test("design's agents hold only the tools they need", async () => {
   expect(await granted("ui-designer")).toEqual([]);
   expect(await granted("ui-reviewer")).toContain("design.design_run_finish");
   expect(await granted("ui-reviewer")).not.toContain("design.design_configure");
+});
+
+test("with computers wired, the UI Reviewer opens coding sessions from the first start", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-design-code-"));
+  h = await designWorld({
+    code: {
+      launcher: { url: "http://127.0.0.1:9", key: () => "launcher-key", boxUrl: "http://10.231.10.1:8200" },
+      codeHost: codeHostFor({ local: localCodeHost(join(dir, "local")) }),
+      dataDir: dir,
+      scope: { listed: () => false, agentsOrgs: () => [] },
+      price: () => "unlisted",
+      openrouterKey: () => undefined,
+      image: () => "aidenhq-computer:test",
+      backstopMs: 60_000,
+    },
+  });
+  const got = await rows(h, "select g.tool from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'ui-reviewer' and g.connection = 'code'");
+  expect(got.map((r) => r.tool)).toEqual(["code_session"]);
 });
 
 test("a pass's session gets its app's supplied login only while it runs that pass, and the login is stored nowhere", async () => {
