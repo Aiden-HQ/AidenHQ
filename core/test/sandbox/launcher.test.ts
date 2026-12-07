@@ -648,6 +648,13 @@ test("a killed run ends at once, and a new computer image replaces the idle box"
   await until("the quiet call to run", async () => calls().length === 1 || undefined, 30_000);
   expect(q.kill()).toBe(true);
   await until("the quiet call to end in the box", async () => calls().length === 0 || undefined, 30_000);
+  // A cancel the moment the run starts, before its pid file can exist, still ends it in the box.
+  const early = claudeClient().spawn({ op: "call", model: "sonnet", tools: false, maxOutput: 100 });
+  early.stdin.end(`${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: "WAIT" }] } })}\n`);
+  early.on("spawn", () => early.kill());
+  await new Promise((r) => early.on("close", r));
+  await Bun.sleep(3000);
+  await until("the early-cancelled call to end in the box", async () => calls().length === 0 || undefined, 30_000);
   const next = `aidenhq-sandbox-fake-app:${RUN}-claude`;
   execFileSync("docker", ["build", "-q", "-t", next, "-"], { input: `FROM ${IMAGE}\nLABEL v=claude\n` });
   appImages.push(next);

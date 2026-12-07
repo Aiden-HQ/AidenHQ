@@ -200,7 +200,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
   }
 
   // --- Claude: the unmodified `claude` binary logs in inside the box; only the account's address is kept here ---
-  type Login = { child: BoxProcess; out: string; at: number; exited: boolean; code: number | null; finish?: Promise<Connected | Refusal> };
+  type Login = { child: BoxProcess; out: string; at: number; started?: number; exited: boolean; code: number | null; finish?: Promise<Connected | Refusal> };
   const logins = new Map<WorkspaceId, Login>();
   const box = () => d.claude;
   // A status or logout: bounded, so a launcher that never answers ends it instead of holding the Board's request.
@@ -235,10 +235,15 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
     child.stderr.on("data", (x: Buffer) => { p.out = keep(p.out, x); });
     child.on("error", () => { p.exited = true; });
     child.on("exit", (code) => { p.exited = true; p.code = code; });
+    child.on("spawn", () => { p.started = d.now(); });
     // A login nobody finishes ends with its 10 minutes.
     setTimeout(() => { if (logins.get(ws) === p) { child.kill("SIGKILL"); logins.delete(ws); } }, PENDING_MS).unref();
-    const deadline = d.now() + (b.urlWaitMs ?? 30_000);
+    // The address comes within its wait of the run starting. The box may first start on a computer image it pulls: that
+    // gets most of the Connect route's 250 s, and a pull still going after it is there for the next Connect.
+    const urlWait = b.urlWaitMs ?? 30_000;
+    const startBy = d.now() + 200_000;
     for (;;) {
+      const deadline = p.started === undefined ? startBy : p.started + urlWait;
       const url = loginUrl(plain(p.out));
       if (url) return { url, paste: "code" };
       if (p.exited || d.now() > deadline) {

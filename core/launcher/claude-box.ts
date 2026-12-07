@@ -62,9 +62,10 @@ function claudeExec(r: ClaudeRun, box: string, pid: string): string[] {
     box, "sh", "-c", 'echo $$ > "$0" && exec timeout -k 10 "$@"', pid, String(LIFE_S[r.op]), ...claudeArgv(r),
   ];
 }
-/** Ends the run whose pid is in `pid` (if it still runs) and removes the file. */
-const endRun = (box: string, pid: string, kill: boolean) =>
-  docker(["exec", box, "sh", "-c", `${kill ? 'kill -TERM "$(cat "$0")" 2>/dev/null; ' : ""}rm -f "$0"`, pid], { timeoutMs: 30_000 });
+/** Removes a finished run's pid file. */
+const forget = (box: string, pid: string) => docker(["exec", box, "rm", "-f", pid], { timeoutMs: 30_000 });
+/** Signals the run whose pid is in `pid` (`timeout` passes it on to claude) and removes the file. */
+const signal = (box: string, pid: string) => docker(["exec", box, "sh", "-c", 'kill -TERM "$(cat "$0")" 2>/dev/null; rm -f "$0"', pid], { timeoutMs: 30_000 });
 
 // [type u8][length u32 BE][payload]
 const frame = (type: number, payload: Buffer) => {
@@ -201,16 +202,28 @@ export function claudeBox(d: Deps) {
       if (done) return;
       done = true;
       open--;
-      void endRun(box, pid, false);
+      void forget(box, pid);
       if (!socket.destroyed) socket.end(frame(FRAME.exit, Buffer.from(JSON.stringify({ code }))));
     };
     child.on("error", () => end(1));
     child.on("close", (code) => end(code));
     // The kernel never half-closes: its end is a cancelled call or a replaced login. The run ends in the box, then its
     // docker CLI.
+    // A cancel just after the run began may come before its pid file: it waits for the file (or the run's own end).
+    let cancelling = false;
     const cancel = () => {
-      if (done) return;
-      void endRun(box, pid, true).finally(() => child.kill("SIGKILL"));
+      if (done || cancelling) return;
+      cancelling = true;
+      void (async () => {
+        for (let i = 0; i < 60 && !done; i++) {
+          if ((await docker(["exec", box, "test", "-s", pid])).exitCode === 0) {
+            await signal(box, pid);
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        child.kill("SIGKILL");
+      })();
     };
     socket.on("end", cancel);
     socket.on("close", cancel);

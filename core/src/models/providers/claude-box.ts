@@ -43,6 +43,7 @@ class LauncherProcess extends EventEmitter implements BoxProcess {
   #open(sock: Duplex, head: Buffer) {
     if (this.#done) return void sock.destroy();
     this.#sock = sock;
+    this.emit("spawn");
     let buf: Buffer = Buffer.alloc(0);
     let exit: number | null | undefined;
     const read = (chunk: Buffer) => {

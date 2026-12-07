@@ -76,6 +76,8 @@ export interface BoxProcess {
   kill(signal?: NodeJS.Signals): boolean;
   on(event: "exit" | "close", listener: (code: number | null) => void): unknown;
   on(event: "error", listener: (e: Error) => void): unknown;
+  /** The run started (its box was up, or started first: a new computer image is pulled then). */
+  on(event: "spawn", listener: () => void): unknown;
   once(event: "exit", listener: (code: number | null) => void): unknown;
 }
 

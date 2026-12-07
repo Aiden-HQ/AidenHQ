@@ -12,6 +12,7 @@ import {
   type ModelPick,
   type Picks,
   type Provider,
+  type ProviderId,
   type Receipt,
   type Role,
   type Tokens,
@@ -81,8 +82,9 @@ export type Models = {
   resolveAgent(models: AgentModels, role: Role): ModelPick;
   /** Loads the active provider's price list now (start-up and tests). */
   refresh(): Promise<void>;
-  /** The active provider's models with their prices, for the role picker; `cold` until its list has loaded. */
-  catalog(): { provider: string; models: CatalogModel[] } | "cold";
+  /** The active provider's models with their prices, for the role picker, or the named provider's (an agent computer's
+   * gateway prices on OpenRouter whatever runs the agents); `cold` until its list has loaded. */
+  catalog(provider?: ProviderId): { provider: string; models: CatalogModel[] } | "cold";
   close(): void;
 };
 
@@ -319,10 +321,12 @@ export function createModels(o: ModelsOptions): Models {
     async refresh() {
       await current().prices.refresh();
     },
-    catalog() {
-      const { p, prices } = current();
+    catalog(provider) {
+      const id = provider ?? current().p.id;
+      const prices = caches.get(id);
+      if (!prices) throw new ModelError("refused", `no model provider ${id} is installed`);
       const list = prices.list();
-      return list === "cold" ? "cold" : { provider: p.id, models: list };
+      return list === "cold" ? "cold" : { provider: id, models: list };
     },
     close() {
       clearInterval(timer);

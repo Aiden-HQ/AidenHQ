@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { ModelError, ROLES, createChatGPT, createClaude, createModels, createOpenRouter, type Models, type Provider, type TurnRequest } from "../../src/models/index.ts";
 import { fakeBox, success } from "../fake-claude-box.ts";
 import { fakeServer, listed } from "../fake-openrouter.ts";
+import { until } from "../until.ts";
 
 const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
@@ -137,6 +138,20 @@ describe("models: ChatGPT and Claude providers", () => {
     const q = ports();
     expect(await kindOf(w.models, req("sonnet", "medium"), q.x)).toBe("transient");
     expect(q.log).toEqual([]);
+  });
+
+  test("an agent computer's gateway prices on OpenRouter while Claude runs the agents", async () => {
+    const w = world({ active: "claude" });
+    await w.models.refresh();
+    w.models.catalog("openrouter");
+    const or = await until("OpenRouter's list", async () => {
+      const c = w.models.catalog("openrouter");
+      return c === "cold" ? undefined : c;
+    });
+    expect(or.provider).toBe("openrouter");
+    expect(or.models.map((m) => m.id)).toContain("~deepseek/deepseek-flash-latest");
+    const own = w.models.catalog();
+    expect(own === "cold" ? own : own.provider).toBe("claude");
   });
 
   test("unset provider is OpenRouter", async () => {
