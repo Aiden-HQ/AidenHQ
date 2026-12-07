@@ -5,7 +5,7 @@
 // (`SettingRow`), so what a control is follows the setting's declaration.
 import { hasBounds, numberProblem } from "@aidenhq/sdk/number-setting";
 import { urlSettingProblem } from "@aidenhq/sdk/url-setting";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { SignInRequired } from "./kernel";
 import { useLiveSave } from "./live-save";
 import { settingsApi, type Change, type SettingRow } from "./kernel-settings";
@@ -133,7 +133,12 @@ function problemOf(r: SettingRow, o: RowOpts, next: unknown): string | null {
   // A page's own control keeps the values as text or maps it makes itself: only the declared pattern is checked here.
   if (isEntryList(r) && !o.control) return entryProblem(r, next);
   if (holdsValue(r, o) && !o.control) return null;
-  if (o.control) return [next].flat().some((x) => d?.pattern && typeof x === "string" && x !== "" && !new RegExp(d.pattern).test(x)) ? `a value like ${d?.pattern}` : null;
+  if (o.control) {
+    // The kernel's rule for an entry list (settings/decide.ts): each item is a name, or a map with its entry field, and matches the pattern.
+    const name = (x: unknown) => (d?.entry && x && typeof x === "object" && !Array.isArray(x) ? (x as Entry)[d.entry] : x);
+    const bad = [next].flat().some((x) => (d?.entry && typeof name(x) !== "string") || (d?.pattern !== undefined && typeof name(x) === "string" && !new RegExp(d.pattern).test(name(x) as string)));
+    return bad ? (d?.pattern ? `a value like ${d.pattern}` : "a value for each entry") : null;
+  }
   if (d?.type === "url") return next === null ? null : urlSettingProblem(next, d.host);
   if (isNumber(r)) return numberProblem(next, hasBounds(d) ? { min: d?.min, max: d?.max, whole: d?.whole, exclusiveMin: d?.exclusiveMin } : { min: 0 });
   const bad = [next].flat().find((x) => d?.pattern && typeof x === "string" && x !== "" && !new RegExp(d.pattern).test(x));
@@ -190,7 +195,9 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
   // The revision each touched row had when the owner first touched it: what Save is checked against.
   const bases = useRef<Record<string, number>>({});
   // The save, its receipt (Undo for 30 s) and a stale base's newer value are live-save's; `saved` keeps what the receipt says.
-  const live = useLiveSave(reload, onSignIn);
+  // The reload that follows a save is waited for at most 8 s: a stalled read leaves the card usable, with the receipt's Undo.
+  const settle = useCallback(() => Promise.race([Promise.resolve(reload()), new Promise((r) => setTimeout(r, 8_000))]), [reload]);
+  const live = useLiveSave(settle, onSignIn);
   const [settling, setSettling] = useState(false);
   const busy = live.busy || settling;
   const c = live.conflict;
