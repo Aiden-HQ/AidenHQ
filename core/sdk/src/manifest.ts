@@ -332,7 +332,14 @@ const Signin = z.strictObject({
 const SetupFlow = z.strictObject({
   id: name,
   label: text,
-  steps: z.array(z.strictObject({ id: name, kind: z.enum(["paste", "choose", "action", "wait"]), secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional(), /** An action's fixed arguments; the press's own input adds to them. */ args: z.record(z.string(), z.unknown()).optional() })).min(1),
+  steps: z.array(z.strictObject({
+    id: name,
+    kind: z.enum(["paste", "choose", "action", "wait"]),
+    // What the Board shows for the step: a heading and markdown instructions (where to click, what to copy). Text is data, never
+    // run: the host fills `{redirect_url}`, `{callback_note}` and `{scopes}` and marks a step's list items `{#id}`.
+    title: text.max(120).optional(),
+    text: z.string().min(1).max(6000).optional(),
+    secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional(), /** An action's fixed arguments; the press's own input adds to them. */ args: z.record(z.string(), z.unknown()).optional() })).min(1),
 });
 
 // `paused_by`: one of the module's own boolean settings; while it is true the kernel refuses the module's own writes, when they

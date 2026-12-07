@@ -215,17 +215,23 @@ description: A setup flow written by a test.
 worker: { entry: src/main.ts }
 connections:
   kit_api:
-    transport: { kind: mcp, url: "https://kit.example.test/mcp", auth: { oauth: { register: preregistered, client: { id_secret: kit_client_id }, scopes: { always: [] } } } }
+    transport: { kind: mcp, url: "https://kit.example.test/mcp", auth: { oauth: { register: preregistered, client: { id_secret: kit_client_id }, scopes: { always: ["kit.read", "kit.write"] } } } }
     tools: { read: [] }
   kit_bot:
     transport: { kind: http, base: "https://kit.example.test", auth: { header: authorization, secret: kit_bot_token, prefix: "Bearer " } }
     tools: { read: [] }
+signins:
+  - { id: kit, label: Kit, connection: kit_api, route: {}, missing: Kit is not connected., stopped: Kit stopped. }
 setup_flows:
   - id: app
     label: App
     steps:
       - { id: way, kind: choose, values: [own, org], op: "setup:app.way" }
-      - { id: kit_client_id, kind: paste, secret: kit_client_id }
+      - id: kit_client_id
+        kind: paste
+        secret: kit_client_id
+        title: Register the app
+        text: "1. {#client} Register this redirect: \`{redirect_url}\`, with the scopes {scopes}. When allowed, {callback_note}"
 `,
   );
   writeFileSync(join(root, "kit", "src", "main.ts"), `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ setup: { app: { way: (input) => ({ chose: input.way }) } } });\n`);
@@ -237,7 +243,21 @@ setup_flows:
   const post = (path: string, body: unknown) => fetch(`${http.url}${path}`, { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: JSON.stringify(body) });
 
   const flows = await fetch(`${http.url}/api/connections/setup/kit`, { headers: { cookie } });
-  expect(await flows.json()).toEqual({ module: "kit", flows: [{ id: "app", label: "App", steps: [{ id: "way", kind: "choose", values: ["own", "org"] }, { id: "kit_client_id", kind: "paste", secret: "kit_client_id" }] }] });
+  // The step's text arrives with the redirect address, the scopes and the callback note filled in; the sign-in's route rides beside it.
+  expect(await flows.json()).toEqual({
+    module: "kit",
+    redirect: { url: "http://localhost:3121/kit/callback", via: "loopback" },
+    flows: [
+      {
+        id: "app",
+        label: "App",
+        steps: [
+          { id: "way", kind: "choose", values: ["own", "org"] },
+          { id: "kit_client_id", kind: "paste", title: "Register the app", text: expect.stringMatching(/^1\. \{#client\} Register this redirect: `http:\/\/localhost:3121\/kit\/callback`, with the scopes `kit\.read`\n   `kit\.write`\. When allowed, the tab comes back to this board and connects by itself/), secret: "kit_client_id" },
+        ],
+      },
+    ],
+  });
   const chose = await post("/api/connections/setup/kit", { flow: "app", step: "way", input: { way: "own" } });
   expect(await chose.json()).toEqual({ result: { chose: "own" } });
   const pasted = await post("/api/connections/setup/kit", { flow: "app", step: "kit_client_id", input: { value: "client-from-setup" } });

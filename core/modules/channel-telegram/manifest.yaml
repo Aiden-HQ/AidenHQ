@@ -91,5 +91,14 @@ setup_flows:
       - id: telegram_notify_bot_token
         kind: paste
         secret: telegram_notify_bot_token
+        title: Make a bot with BotFather
+        text: |
+          1. In Telegram, open [BotFather](https://t.me/BotFather) (Telegram's official helper for making bots; the link opens it in the app) and tap **Start**.
+          2. Send `/newbot`.
+          3. Choose a name for your bot, for example *My Aiden*.
+          4. Choose a username. It must end in "bot", for example `my_aiden_bot`.
+          5. BotFather replies with a token: a long line of numbers, a colon and letters. Copy it, paste it below and press **Save**.
       - id: pair
         kind: wait
+        title: Start the chat
+        text: Open your new bot in Telegram and press **Start**. That chat becomes your chat with Aiden once the board shows it paired.

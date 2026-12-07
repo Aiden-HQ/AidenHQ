@@ -80,6 +80,12 @@ setup_flows:
     steps:
       - id: pair
         kind: wait
+        title: Link your account
+        text: |
+          1. Read this first. AidenHQ links to your own WhatsApp account the way WhatsApp Web does, but WhatsApp has no official way for it to do so, and WhatsApp may restrict accounts that use unofficial clients. AidenHQ reads, and sends only what you or your reviewed agents do, at human pace (agents' sends: 30 an hour at most), and never joins chats or messages people in bulk. The risk is not zero. Press **Connect** only if you accept it.
+          2. Press **Connect** on the WhatsApp connection (Settings, Connections). In WhatsApp open **Settings, Linked devices, Link a device** and scan the QR code. If this page is open on the phone itself, press **Link with phone number instead**, enter your number and type the 8-character code WhatsApp asks for.
+          3. AidenHQ creates a WhatsApp group called **Aiden** that holds only you. Notices from Aiden arrive there; decide approvals on the board.
+          4. AidenHQ shows in WhatsApp's Linked devices list, where you can end it any time. **Disconnect** here ends it too. If WhatsApp ends the link (it does when the phone hasn't opened WhatsApp for about 14 days), a notice tells you and the board offers Connect again.
 # The warehouse source: its code reads the connection's feed, and an agent holding one of `reads` may read its events.
 legacy_import:
   files: [data/modules/whatsapp/whatsapp-live/whatsapp-live.sqlite]
