@@ -1,3 +1,4 @@
+import { SERVICE_OWNER_SETTINGS } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { ModuleServiceSpec, serviceName, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -6,25 +7,31 @@ import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 // A module's own foreign-runtime containers (phase 3b Task 10; decisions.md 2026-12-06). The kernel only derives what
 // to place and forwards a module's calls to its own service; the updater places them (phase 7).
 
-const Declared = z.record(z.string(), z.object({ image: z.string(), port: z.number(), command: z.array(z.string()).optional(), env: z.record(z.string(), z.string()).optional(), volume: z.boolean().optional(), limits: z.object({ memory: z.string(), cpus: z.number(), pids: z.number().optional() }) }));
+const Declared = z.record(z.string(), z.object({ image: z.string(), port: z.number(), command: z.array(z.string()).optional(), env: z.record(z.string(), z.string()).optional(), when: z.record(z.string(), z.string()).optional(), volume: z.boolean().optional(), limits: z.object({ memory: z.string(), cpus: z.number(), pids: z.number().optional() }) }));
 const Row = z.object({ name: z.string(), tier: z.enum(["local", "third-party"]), services: Declared });
 const DEFAULT_PIDS = 512;
 
 // A `${settings.<key>}` reference in a service's environment.
 const settingRefs = () => /\$\{settings\.([A-Za-z0-9_.-]+)\}/g;
 
-/** The settings a module's declared services read in their environment: a change to one is pushed to the updater. */
+/** The core settings an official module's service may read besides its own (Primer seeds its owner by email). */
+export const SERVICE_CORE_SETTINGS = SERVICE_OWNER_SETTINGS;
+
+/** The settings a module's declared services read (in their environment, and the keys of a `when`): a change to one is pushed to the updater. */
 export function serviceSettings(services: unknown): string[] {
   const parsed = Declared.safeParse(services);
   if (!parsed.success) return [];
   const keys = new Set<string>();
-  for (const s of Object.values(parsed.data)) for (const v of Object.values(s.env ?? {})) for (const [, key = ""] of v.matchAll(settingRefs())) keys.add(key);
+  for (const s of Object.values(parsed.data)) {
+    for (const v of Object.values(s.env ?? {})) for (const [, key = ""] of v.matchAll(settingRefs())) keys.add(key);
+    for (const key of Object.keys(s.when ?? {})) keys.add(key);
+  }
   return [...keys].sort();
 }
 
 const megabytes = (memory: string) => Number(memory.slice(0, -1)) * (memory.endsWith("g") ? 1024 : 1);
-// A setting's value as the environment carries it: a string as is, anything else as JSON.
-const asEnv = (v: unknown) => (typeof v === "string" ? v : v === undefined || v === null ? "" : JSON.stringify(v));
+/** A setting's value as the environment carries it: a string as is, anything else as JSON. */
+export const asEnv = (v: unknown) => (typeof v === "string" ? v : v === undefined || v === null ? "" : JSON.stringify(v));
 
 /**
  * The host-apply body's `module_services`: every service of the named local and third-party modules that are loaded,
@@ -36,6 +43,10 @@ export async function moduleServices(tx: Tx, ws: WorkspaceId, modules: string[],
   const out: ModuleServiceSpec[] = [];
   for (const r of rows.map((x) => Row.parse(x))) {
     for (const [service, s] of Object.entries(r.services).sort(([a], [b]) => a.localeCompare(b))) {
+      // A service whose `when` does not hold for the module's settings is not placed.
+      let held = true;
+      for (const [key, want] of Object.entries(s.when ?? {})) if (asEnv(await setting(r.name, key)) !== want) held = false;
+      if (!held) continue;
       // Every referenced value first, then one substitution over the template: a value's text is never read as a pattern.
       const refs = settingRefs();
       const values = new Map<string, string>();
@@ -127,6 +138,17 @@ export function serviceFns(o: { urlOf(module: string, service: string, port: num
     }
   };
   return new Map([["services.call", { args: Call, declared: (m) => Object.keys(m.manifest.services ?? {}).length > 0, run }]]);
+}
+
+/**
+ * Whether `url` is one of `module`'s own declared services at the kernel's address for it (`http://<serviceName>:<port>/...`): the
+ * one place an MCP connection may use plain http and a private address. Derived from the module's own manifest, never another's.
+ */
+export function ownServiceUrl(module: string, services: Record<string, { port: number }> | undefined, url: string): boolean {
+  if (!URL.canParse(url)) return false;
+  const u = new URL(url);
+  if (u.protocol !== "http:" || u.username || u.password) return false;
+  return Object.entries(services ?? {}).some(([name, s]) => u.hostname === serviceName(module, name) && u.port === String(s.port));
 }
 
 /** The kernel's address for a module's service: its container on the module's network, which the kernel joins. */

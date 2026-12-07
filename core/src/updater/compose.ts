@@ -3,6 +3,7 @@
 // YAML, so the output has one stable shape and the updater needs no YAML library.
 import { z } from "zod";
 import type { CoreManifest } from "./decide.ts";
+import { isModuleServices, moduleServicesOf, renderModuleServices } from "./module-services.ts";
 
 export type Paths = { opt: string; data: string; secrets: string; dumps: string; run: string };
 export const Paths: Paths = {
@@ -90,14 +91,29 @@ const Foreign = z.strictObject({
 const VOLUME = /^([a-z][a-z0-9-]{0,40}):(\/[A-Za-z0-9._/-]*)(:ro)?$/;
 
 /** What `aidenhq provision` must create before `up`: the gate's files (a release with a gate image) and each enabled adapter's service. */
-export function provisionPlan(m: CoreManifest, foreignEnabled: string[]): { gate: boolean; adapters: string[] } {
+export function provisionPlan(m: CoreManifest, foreignEnabled: string[]): { gate: boolean; adapters: string[]; generated: string[]; empty: string[]; shared: string[]; identity: boolean } {
   // `service:pasted,pasted:generated,generated`: the pasted ones are the adapter's credential files (created empty until the owner pastes them), the generated ones keys it needs and the owner never types (a TDLib key).
   const adapters: string[] = [];
   for (const name of foreignEnabled) {
     const f = Foreign.safeParse(m.foreign[name]);
     if (f.success && f.data.adapter) adapters.push(`${f.data.adapter.service}:${f.data.adapter.secrets.join(",")}:${f.data.adapter.generated.join(",")}`);
   }
-  return { gate: Boolean(m.images.gate), adapters: adapters.sort() };
+  // A module's own services: the vault files they read that are made rather than pasted (random keys, or empty until a later step
+  // fills them), and the gate's public keys when one of them reads those.
+  const generated = new Set<string>();
+  const empty = new Set<string>();
+  const shared = new Set<string>();
+  for (const name of foreignEnabled.filter((n) => isModuleServices(m.foreign[n]))) {
+    const s = moduleServicesOf(m, name);
+    for (const f of s.generated) generated.add(f);
+    for (const f of s.empty) empty.add(f);
+    for (const svc of Object.values(s.services)) for (const e of svc.secrets ?? []) shared.add(e.split("=")[0] ?? "");
+  }
+  // The gate's public keys are made from its private key (and the gate's own files with them), never generated or left empty.
+  const identity = shared.delete("identity/keys.json");
+  generated.delete("identity/keys.json");
+  empty.delete("identity/keys.json");
+  return { gate: Boolean(m.images.gate) || identity, adapters: adapters.sort(), generated: [...generated].sort(), empty: [...empty].sort(), shared: [...shared].sort(), identity };
 }
 
 function foreignService(m: CoreManifest, name: string, paths: Paths, workspace: string | undefined): { service: Service; volumes: string[] } {
@@ -143,8 +159,8 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths): Service {
   return { image: m.images.caddy, restart: "unless-stopped", depends_on: ["kernel"], ports, volumes, networks: ["internal"], logging: log };
 }
 
-/** The compose file for one release and one exposure. `foreignEnabled` is what the kernel's `PUT /config` lists. */
-export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; foreignEnabled?: string[]; workspace?: string }, paths: Paths = Paths): string {
+/** The compose file for one release and one exposure. `foreignEnabled` and `foreignSettings` are what the kernel's `PUT /config` lists. */
+export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; foreignEnabled?: string[]; foreignSettings?: Record<string, Record<string, string>>; workspace?: string }, paths: Paths = Paths): string {
   const services: Record<string, Service> = {
     postgres: {
       image: m.images.postgres,
@@ -226,12 +242,25 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
     };
   }
   const named: Record<string, Record<string, never>> = {};
+  const networks: Record<string, Record<string, never>> = { internal: {} };
   for (const name of [...(o.foreignEnabled ?? [])].sort()) {
     if (name in services || RESERVED.has(name)) throw new Error(`foreign module ${name} would replace the release's own service ${name}`);
+    if (isModuleServices(m.foreign[name])) {
+      const r = renderModuleServices(m, name, o.foreignSettings?.[name] ?? {}, paths, log);
+      for (const [k, svc] of Object.entries(r.services)) {
+        if (k in services || RESERVED.has(k)) throw new Error(`foreign module ${name}'s service ${k} would replace the release's own service ${k}`);
+        services[k] = svc;
+      }
+      for (const v of r.volumes) named[v] = {};
+      // The kernel joins the module's network: its services answer there, and only there, to the address `services.call` derives.
+      networks[r.network] = {};
+      services.kernel = { ...services.kernel, networks: [...((services.kernel?.networks as string[] | undefined) ?? []), r.network] };
+      continue;
+    }
     const f = foreignService(m, name, paths, o.workspace);
     services[name] = f.service;
     for (const v of f.volumes) named[v] = {};
   }
-  const doc = { name: PROJECT, services, networks: { internal: {} }, ...(Object.keys(named).length ? { volumes: named } : {}) };
+  const doc = { name: PROJECT, services, networks, ...(Object.keys(named).length ? { volumes: named } : {}) };
   return `${HEADER}${JSON.stringify(doc, null, 2)}\n`;
 }

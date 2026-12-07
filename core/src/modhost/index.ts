@@ -24,7 +24,7 @@ import { codeRefused, KERNEL_DIGEST, loadModules, lockDeclarations, publishOrder
 import { marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
-import { defaultServiceUrl, serviceFns } from "./services.ts";
+import { defaultServiceUrl, ownServiceUrl, serviceFns } from "./services.ts";
 import { answerFns } from "./answers.ts";
 import { stagedFns } from "./staged.ts";
 import { pairing, pairingFns, type Pairing } from "./pairing.ts";
@@ -56,7 +56,7 @@ export { KERNEL_DIGEST, loadModules, notReadOnly, seedKernelModule, type PinnedD
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, THIRD_PARTY_HOSTS, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, devSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
 export { coincide, describeCron, isRefusal as isScheduleRefusal, parseSchedule } from "./schedule.ts";
-export { moduleServices, serviceSettings } from "./services.ts";
+export { asEnv, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
 export { mountSignin, type Signin } from "./signin.ts";
 export { PAIR_CODE_MS, type Pairing } from "./pairing.ts";
 export { exportTree, shareFns, type Exported, type Finding, type MarketplaceHeads, type RepoTrees, type Sensitive } from "./share.ts";
@@ -640,7 +640,9 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     credentials,
     target: (connection) => {
       const t = ownerConn(connection)?.manifest.connections?.[connection]?.transport;
-      return t?.kind === "mcp" ? { url: t.url, headers: t.headers ?? {}, credential: t.auth !== "none", timeoutMs: timeoutOf(connection) } : undefined;
+      if (t?.kind !== "mcp") return undefined;
+      const owner = ownerConn(connection);
+      return { url: t.url, headers: t.headers ?? {}, credential: t.auth !== "none", timeoutMs: timeoutOf(connection), ...(owner && ownServiceUrl(owner.name, owner.manifest.services, t.url) ? { own: true } : {}) };
     },
   });
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused

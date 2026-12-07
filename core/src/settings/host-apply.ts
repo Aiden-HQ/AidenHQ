@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import { Actor, Authority, HostConfig, HostResult, WorkspaceId } from "../kinds/index.ts";
-import { moduleServices } from "../modhost/index.ts";
+import { asEnv, moduleServices, SERVICE_CORE_SETTINGS } from "../modhost/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { SettingsPorts } from "./kinds.ts";
 import { ctxOf, HOST_KEYS, hostSubject, lockSubjects, save } from "./revisions.ts";
@@ -53,6 +53,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     // Each foreign-runtime module as of r too: its latest change at or before r that did not fail, else what the host ran
     // before the module's first change (never a later revision's `before`, which may be a failed switch), else its row now.
     const foreign: string[] = [];
+    const foreignSettings: Record<string, Record<string, string>> = {};
     const own: string[] = [];
     for (const m of ports.modules(ws).filter((x) => x.foreign)) {
       const key = `module:${m.name}`;
@@ -73,11 +74,17 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       const on = asOf.rows[0] || first?.rows[0] ? On.parse(was ?? {}).on : now$?.rows[0]?.enabled === true;
       if (on) (m.tier === "official" ? foreign : own).push(m.name);
     }
+    // An official module's services read their settings through the release's entries: each value as of r, as the environment carries it.
+    for (const m of ports.modules(ws).filter((x) => foreign.includes(x.name) && x.serviceSettings?.length)) {
+      const values: Record<string, string> = {};
+      for (const k of m.serviceSettings ?? []) if (ctx.catalog.decl(k)?.module === m.name || SERVICE_CORE_SETTINGS.includes(k)) values[k] = asEnv(await asOf(k));
+      foreignSettings[m.name] = values;
+    }
     foreign.sort();
     // A module's own service reads only settings the catalog gives that module, as of r.
     const services = await moduleServices(tx, ws, own, async (module, key) => (ctx.catalog.decl(key)?.module === module ? asOf(key) : undefined));
     const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
-    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure ?? null, ...opt("domain"), ...opt("board_hostname"), ...opt("deadman_url"), foreign_enabled: foreign, module_services: services });
+    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure ?? null, ...opt("domain"), ...opt("board_hostname"), ...opt("deadman_url"), foreign_enabled: foreign, foreign_settings: foreignSettings, module_services: services });
   }
 
   // What the host last ran for a subject: its latest change applied before r, else its value before the first change.

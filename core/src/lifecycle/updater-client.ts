@@ -44,9 +44,9 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
       return s.config ? { config: s.config } : {};
     },
     async config(body: HostConfig): Promise<HostResult> {
-      const { revision, auto_update, timezone, exposure, domain, board_hostname, deadman_url, foreign_enabled, module_services } = body;
+      const { revision, auto_update, timezone, exposure, domain, board_hostname, deadman_url, foreign_enabled, foreign_settings, module_services } = body;
       // Module services go as identifiers only: what they run is never named over the socket.
-      const r = await must("PUT", "/config", { revision, auto_update, timezone, exposure, domain, board_hostname, deadman_url, foreign_enabled, module_services: module_services.map((s) => ({ module: s.module, service: s.service })) });
+      const r = await must("PUT", "/config", { revision, auto_update, timezone, exposure, domain, board_hostname, deadman_url, foreign_enabled, foreign_settings, module_services: module_services.map((s) => ({ module: s.module, service: s.service })) });
       // Busy (an update is running): the revision stays pending and the next pass pushes it again.
       if (r.status === 409) throw new Error("the updater is busy with an update; the settings are pushed again at the next pass");
       const parsed = HostResult.safeParse(r.body);

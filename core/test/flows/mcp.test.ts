@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { createServer } from "node:net";
-import { createMcp, netPolicy } from "../../src/modhost/index.ts";
+import { serviceName } from "../../src/kinds/index.ts";
+import { createMcp, netPolicy, ownServiceUrl } from "../../src/modhost/index.ts";
 import { fakeMcp } from "../fakes/mcp-server.ts";
 
 // The kernel's MCP client at its seam: what a caller learns of each request, above all whether a write left.
@@ -115,3 +116,36 @@ test("every vendor answer is redacted of the credential this call sent, the shor
   expect(await mcp.request("c", "default", "tools/call", call("search"), { write: false })).toEqual({ kind: "ok", result: { content: [{ type: "text", text: "hello <redacted>" }], structuredContent: { "<redacted>": "<redacted>" } } });
   mcp.reset();
 }, 20_000);
+
+test("a module's own service is the one plain-http, private address a connection reaches, and only by the kernel's own derivation", async () => {
+  vendor = await fakeMcp({ tools: TOOLS });
+  const v = vendor;
+  v.state.answer = () => ({ result: v.text("found") });
+  // A service name on the module's network: `localhost` stands in for the container name Docker's DNS answers.
+  const url = `http://localhost:${v.port}/mcp`;
+  const make = (own: boolean, at = url) =>
+    createMcp({ net: netPolicy(), credentials: { headers: async () => ({ authorization: "Bearer primer_pat_test-not-real" }) }, target: () => ({ url: at, headers: {}, credential: true, timeoutMs: 5_000, ...(own ? { own: true } : {}) }) });
+  // Anything else: no credential over plain http, and no private address.
+  expect(await make(false).request("c", "default", "tools/call", call("search"), { write: false })).toMatchObject({ kind: "not_sent" });
+  const ownMcp = make(true);
+  expect(await ownMcp.request("c", "default", "tools/call", call("search"), { write: false })).toEqual({ kind: "ok", result: v.text("found") });
+  expect(v.calls.at(-1)?.authorization).toBe("Bearer primer_pat_test-not-real");
+  ownMcp.reset();
+  // An address literal is never a service name, so it stays refused even so.
+  const literal = make(true, `http://127.0.0.1:${v.port}/mcp`);
+  expect(await literal.request("c", "default", "tools/call", call("search"), { write: false })).not.toMatchObject({ kind: "ok" });
+  literal.reset();
+}, 20_000);
+
+test("only the connection's own module's declared service, at its port, over http, is its own service", () => {
+  const services = { "primer-server": { port: 3000 } };
+  const at = (host: string, scheme = "http") => `${scheme}://${host}/mcp`;
+  expect(ownServiceUrl("primer", services, at(`${serviceName("primer", "primer-server")}:3000`))).toBe(true);
+  expect(ownServiceUrl("primer", services, at(`${serviceName("primer", "primer-server")}:3001`))).toBe(false);
+  expect(ownServiceUrl("primer", services, at(`${serviceName("primer", "primer-server")}:3000`, "https"))).toBe(false);
+  expect(ownServiceUrl("primer", services, at(`u:p@${serviceName("primer", "primer-server")}:3000`))).toBe(false);
+  // Another module's service, or the same name under another module, is not this one's.
+  expect(ownServiceUrl("evil", services, at(`${serviceName("primer", "primer-server")}:3000`))).toBe(false);
+  expect(ownServiceUrl("primer", services, at(`${serviceName("monitoring", "grafana")}:3000`))).toBe(false);
+  expect(ownServiceUrl("primer", undefined, at(`${serviceName("primer", "primer-server")}:3000`))).toBe(false);
+});

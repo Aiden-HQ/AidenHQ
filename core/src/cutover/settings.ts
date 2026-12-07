@@ -46,6 +46,8 @@ export function legacyConnections(root: string, legacy: z.infer<typeof GrantsJso
   return new Set([...Object.keys(installed.mcp_servers ?? {}), ...Object.values(legacy.agents).flatMap((g) => Object.keys(g.tools))]);
 }
 /** Legacy `settings.edge` fields the new core keeps as settings of its own. */
+/** Legacy settings whose default the new core changed: an install that never set one ran legacy's default, which is carried. */
+export const LEGACY_DEFAULTS: Record<string, unknown> = { primer_mode: "self-host" };
 const EDGE_SETTINGS: Record<string, string> = { identity: "app_identity", team_domain: "access_team" };
 /** Why each other `edge` field is not carried. */
 const EDGE_DROPPED: Record<string, string> = {
@@ -163,7 +165,8 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   const dir = instanceDir(src.root);
   const instance = readInstance(src.root);
   const catalog = s.catalog(ws);
-  const legacySettings = instance?.settings ?? {};
+  // A legacy default the new core does not share is carried as the value legacy ran (its self-hosted Primer).
+  const legacySettings = { ...LEGACY_DEFAULTS, ...(instance?.settings ?? {}) };
   for (const [key, value] of Object.entries(legacySettings)) {
     if (key === "edge") continue;
     counts.legacy++;

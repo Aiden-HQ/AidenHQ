@@ -159,6 +159,7 @@ async function servicesWorld(host: { runsc: boolean }) {
     svc3: { worker: { image: `registry.example/tool@sha256:${"3".repeat(64)}`, port: 9000, limits: { memory: "512m", cpus: 1 } } },
   };
   await x.addModule(moduleFacts("voice", { foreign: true }));
+  await x.addModule(moduleFacts("mon", { foreign: true, settings: { mon_url: { title: "URL", type: "string", max: 100, default: "" }, mon_mode: { title: "Mode", type: "string", max: 20, default: "off" } }, serviceSettings: ["mon_mode", "mon_url", "owner_email", "timezone"] }));
   await x.addModule(moduleFacts("svc", { tier: "local", foreign: true, settings: { svc_greeting: { title: "Greeting", type: "string", max: 100, default: "hello" } }, serviceSettings: ["svc_greeting", "timezone"] }));
   await x.addModule(moduleFacts("svc3", { tier: "third-party", foreign: true }));
   for (const [name, s] of Object.entries(declared)) await x.q("update core.modules set services = $3 where workspace_id = $1 and name = $2", [x.ws, name, JSON.stringify(s)]);
@@ -208,4 +209,18 @@ test("a third-party service without runsc stays disabled with the fix, and a loc
     "svc3.worker": "disabled: install gVisor (runsc) to run this module's service; see the install guide",
   });
   expect(u.pushes.at(-1)?.module_services.map((s) => [s.module, s.tier])).toEqual([["svc", "local"], ["svc3", "third-party"]]);
+}, 60_000);
+
+test("an official module's services get the values of the settings they read: their own, and the owner's name and email", async () => {
+  const { u, turn, set } = await servicesWorld({ runsc: true });
+  await set("owner_email", "ada@example.com");
+  await turn("mon", true);
+  // The core's timezone is not the module's, so it is never sent; the owner's email is.
+  expect(u.pushes.at(-1)).toMatchObject({ foreign_enabled: ["mon"], foreign_settings: { mon: { mon_mode: "off", mon_url: "", owner_email: "ada@example.com" } } });
+  expect(Object.keys(u.pushes.at(-1)?.foreign_settings.mon ?? {})).not.toContain("timezone");
+  // A change to one is pushed, as of its revision.
+  await set("mon_mode", "on");
+  expect(u.pushes.at(-1)?.foreign_settings).toEqual({ mon: { mon_mode: "on", mon_url: "", owner_email: "ada@example.com" } });
+  await turn("mon", false);
+  expect(u.pushes.at(-1)).toMatchObject({ foreign_enabled: [], foreign_settings: {} });
 }, 60_000);

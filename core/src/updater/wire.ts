@@ -10,7 +10,7 @@ import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts
 import { applyConfig, configStore } from "./config.ts";
 import { applyExposure, chooseDefault, exposureStore, publicIPv4Problem, switchExposure, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { composeServices, createHealth, publicPing } from "./health.ts";
-import { dockerHost, exec } from "./host.ts";
+import { dockerHost, exec, type Foreign } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, verifyManifest, type ReleaseSource } from "./manifest.ts";
 import { EXIT_RESTART, Restart, archKey, replaceBinary } from "./run.ts";
@@ -53,11 +53,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const verifyExposure = (e: Exposure) => verifyRoute(e, probe(), { gate: shipsGate() });
 
   // The foreign set a settings push is applying: an exposure switch in the same push renders it too, never the old one.
-  let staged: string[] | undefined;
+  let staged: Foreign | undefined;
   const host = dockerHost({
     paths,
     exec,
-    state: async () => ({ exposure: expo.read(), launcher: true, foreignEnabled: staged ?? cfg.read().foreign_enabled }),
+    state: async () => ({ exposure: expo.read(), launcher: true, foreignEnabled: staged?.enabled ?? cfg.read().foreign_enabled, foreignSettings: staged?.settings ?? cfg.read().foreign_settings }),
     verifyRoute: async () => {
       const r = await verifyExposure(expo.read());
       return r.ok ? { ok: true } : { ok: false, hop: r.hop };
@@ -204,9 +204,9 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       ops,
       verify: verifyExposure,
       resolve,
-      foreign: async (enabled) => {
-        staged = enabled;
-        await host.rerender(expo.read(), enabled);
+      foreign: async (enabled, settings) => {
+        staged = { enabled, settings };
+        await host.rerender(expo.read(), staged);
         const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
         if (r.code !== 0) throw new Error(`starting the foreign modules failed: ${(r.err || r.out).trim().slice(0, 300)}`);
       },

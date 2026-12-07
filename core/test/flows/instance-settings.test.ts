@@ -201,7 +201,7 @@ test("the review is given the verified manifest", async () => {
 
 test("an accepted push whose answer can't be read stays pending; a refusal fails it", async () => {
   const answer = (status: number, body: unknown) => updaterClient(async () => ({ status, body }));
-  const push = { revision: "r1", auto_update: "off" as const, timezone: null, exposure: null, foreign_enabled: [], module_services: [] };
+  const push = { revision: "r1", auto_update: "off" as const, timezone: null, exposure: null, foreign_enabled: [], foreign_settings: {}, module_services: [] };
   await expect(answer(200, null).config(push)).rejects.toThrow("can't be read");
   expect(await answer(422, null).config(push)).toMatchObject({ revision: "r1", state: "failed" });
 });
