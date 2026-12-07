@@ -345,3 +345,21 @@ test("a summary written for a changed task joins its document, is found by its w
   expect((await s.find("zeppelin")).rows).toEqual([]);
   expect((await s.find("invoice")).rows.map((x) => x.id)).toEqual([t]);
 });
+
+test("a row indexed before summaries existed is summarised once they are on, and a bad answer costs its charge and backs off", async () => {
+  const state = { on: false, fail: false };
+  const m = summarizer(state);
+  const s = await setup({ embeddings: false, summaries: m.summaries });
+  const t = await s.task("Invoice reconciliation");
+  await s.indexer.pass();
+  await w.q("update core.task_search set base_hash = null where task_id = $1", [t]);
+  state.on = true;
+  await s.indexer.pass();
+  expect((await w.q("select summary is not null as has, base_hash is not null as hashed from core.task_search where task_id = $1", [t]))[0]).toEqual({ has: true, hashed: true });
+  // An answer that is no summary is paid for as the vendor charged it, and the row waits before the next try.
+  m.summaries.models.turn = async () => ({ value: { kind: "final", text: "not json", output: [] }, receipt: { model: "cheap/model", tokens: { input: 1, cached: 0, output: 1 }, costUsd: 0.5 } });
+  await w.tx((x) => comment(x, t, { body: "paid", by: w.owner }));
+  await s.indexer.pass();
+  expect((await w.q("select summary_tries from core.task_search where task_id = $1", [t]))[0]).toEqual({ summary_tries: 1 });
+  expect(Number((await w.q("select coalesce(sum(cost_usd), 0) as c from core.spend where component = 'search' and cost_usd >= 0.5"))[0].c)).toBeGreaterThanOrEqual(0.5);
+});
