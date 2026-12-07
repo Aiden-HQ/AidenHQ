@@ -27,23 +27,31 @@ function unwrap(value: string, depth = 0): string[] {
 }
 
 /** Whether `text` keeps one of `hidden`: a piece is a spelling of it whole (any length) or holds one of 4+ characters (a shorter
- * one is everywhere). A piece is the text, each name=value value it is (a query string, a form body) and everything it unwraps to. */
+ * one is everywhere). A piece is the text, each name=value value it is (a query string, a form body) and everything it unwraps to.
+ * A decoded `user:password` (Basic auth's credentials) is read too: a short password is matched as the part after the first colon,
+ * never as a substring, so it is found without letting unrelated text compose it. */
 export function hiddenMatcher(hidden: readonly string[], user = ""): (text: string) => boolean {
   const exact = new Set(hidden.flatMap((v) => spellings(v, user)));
   const forms = hidden.flatMap((v) => spellings(v, user).filter((x) => x.length >= 4));
-  const keeps = (piece: string) => unwrap(piece).some((x) => exact.has(x) || forms.some((f) => x.includes(f)));
+  const keeps = (piece: string) => unwrap(piece).some((x) => {
+    if (exact.has(x) || forms.some((f) => x.includes(f))) return true;
+    const colon = x.indexOf(":");
+    return colon > 0 && exact.has(x.slice(colon + 1));
+  });
   return (text) => [text, ...new URLSearchParams(text).values()].some(keeps);
 }
 
 /**
- * Whether the values, kept in order, spell out one of `hidden` across a few of them: a value gives a prefix, a suffix or its whole
- * text (never a slice out of the middle, so unrelated tokens do not compose a short password), a piece of two or more characters,
- * and unrelated entries between the pieces are skipped. Bounded by `budget` characters read; a sequence the reader cannot afford
+ * Whether the values, kept in order or in reverse order, spell out one of `hidden` across a few of them: a value gives a prefix,
+ * a suffix or its whole text (never a slice out of the middle, so unrelated tokens do not compose a short password), a piece of
+ * two or more characters, and unrelated entries between the pieces are skipped. A page may store the second half of a password
+ * before the first, so a sequence is read both ways. Bounded by `budget` characters read; a sequence the reader cannot afford
  * answers `true`, so the caller refuses rather than lets an unread one through.
  */
 export function reassembles(values: readonly string[], hidden: readonly string[], user = "", budget = 2_000_000): boolean {
   const spent = { left: budget };
-  return [...new Set(hidden.flatMap((v) => spellings(v, user)))].some((f) => spelledBy(f, values, spent) || spent.left <= 0);
+  const backwards = [...values].reverse();
+  return [...new Set(hidden.flatMap((v) => spellings(v, user)))].some((f) => spelledBy(f, values, spent) || spelledBy(f, backwards, spent) || spent.left <= 0);
 }
 
 function spelledBy(f: string, values: readonly string[], spent: { left: number }): boolean {

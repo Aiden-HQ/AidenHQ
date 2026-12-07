@@ -273,6 +273,10 @@ test("a pass's session signs in through the kernel, which hands its box only the
       { origins: [{ origin: "https://acme.example.com", localStorage: [{ name: "a", value: `k${PASSWORD.slice(0, 3)}` }, { name: "decoy", value: "x" }, { name: "b", value: PASSWORD.slice(3, 7) }, { name: "c", value: `${PASSWORD.slice(7)}k` }] }] },
       // A cookie first and then localStorage, the two joined the other way round.
       { origins: [{ origin: "https://acme.example.com", localStorage: [{ name: "rest", value: PASSWORD.slice(6) }] }], cookies: [{ name: "half", value: PASSWORD.slice(0, 6), domain: "acme.example.com", path: "/" }] },
+      // The suffix stored before the prefix, in localStorage and in cookies: neither entry on its own is the password, and only
+      // reading the sequence backwards reassembles it.
+      { origins: [{ origin: "https://acme.example.com", localStorage: [{ name: "b", value: PASSWORD.slice(5) }, { name: "a", value: PASSWORD.slice(0, 5) }] }] },
+      { cookies: [{ name: "p2", value: PASSWORD.slice(4), domain: "acme.example.com", path: "/" }, { name: "p1", value: PASSWORD.slice(0, 4), domain: "acme.example.com", path: "/" }] },
     ]) {
       reply = () => ({ output: signedInState(leak) });
       const r = await ask(pass, "acme");

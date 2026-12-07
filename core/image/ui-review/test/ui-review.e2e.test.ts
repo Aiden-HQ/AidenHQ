@@ -235,6 +235,9 @@ describe("signed in and guarded", chrome, () => {
     // The same-origin page's own POST with the login in Authorization: refused, and it fails the sign-in.
     const auth = loginCheck(own, password, { url: `${own}/collect`, method: "POST", headers: { Authorization: `Basic ${Buffer.from(`member:${password}`).toString("base64")}` } });
     assert.equal(auth.carried, true); assert.ok(!auth.why.includes(password));
+    // A password shorter than the 4+ substring rule, carried as Basic credentials: decoded, the part after the colon is the password.
+    const short = loginCheck(own, "abc", { url: `${own}/collect`, method: "POST", headers: { Authorization: `Basic ${Buffer.from("member:abc").toString("base64")}` } });
+    assert.equal(short.carried, true); assert.match(short.why, /Authorization header/); assert.ok(!short.why.includes("abc"));
     // A body Chrome didn't hand over, and an address that isn't one: both unreadable, so both carry the login and fail the sign-in.
     assert.deepEqual(loginCheck(own, password, { url: `${own}/collect`, method: "POST", hasPostData: true }), checks("in a request the check can't read", true));
     assert.deepEqual(loginCheck(own, password, { url: "not a URL", method: "POST" }), checks("in a request the check can't read", true));
