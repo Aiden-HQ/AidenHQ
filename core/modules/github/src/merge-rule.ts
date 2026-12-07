@@ -63,6 +63,7 @@ export const MergeState = z.looseObject({
           isInMergeQueue: z.boolean().optional(),
           mergeStateStatus: z.string().nullish(),
           reviewDecision: z.string().nullish(),
+          reviewRequests: z.looseObject({ totalCount: z.number() }).nullish(),
           mergeCommit: z.looseObject({ oid: z.string(), message: z.string() }).nullish(),
           labels: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ name: z.string() })) }).nullish(),
           latestOpinionatedReviews: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ state: z.string() })) }).nullish(),

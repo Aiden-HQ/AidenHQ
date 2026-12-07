@@ -41,7 +41,7 @@ worker: { entry: src/main.ts }`,
     const names = f.failingNames ?? Array.from({ length: f.checks.failing }, (_, i) => "ci" + i);
     const checks = f.checks.state === "red" ? names.map((name) => ({ name, status: "failure" })) : [{ name: "ci", status: f.checks.state === "pending" ? "in_progress" : "success" }];
     const ready = f.review.passed && f.checks.state === "green" && !f.retarget;
-    return { state: f.state.toUpperCase(), head: f.head, head_ref: f.headRef ?? "agent/1/x", title: f.title ?? "feat: a change", author: f.author ?? "zed", draft: f.draft, fork: f.fork, head_repo: f.fork ? "zed/api" : "acme/api", can_modify: f.canModify ?? false, labels: f.labels, merge_state: f.dirty ? "DIRTY" : f.behind ? "BEHIND" : null, task: f.task ?? null, checks, open_findings: f.review.open_findings, tier: f.tier ?? null, member_comments: f.member_comments, merge: ready ? { do: "merge" } : f.retarget ? { do: "wait", retarget: "main" } : { do: "wait" } };
+    return { state: f.state.toUpperCase(), head: f.head, head_ref: f.headRef ?? "agent/1/x", title: f.title ?? "feat: a change", author: f.author ?? "zed", draft: f.draft, fork: f.fork, head_repo: f.fork ? "zed/api" : "acme/api", can_modify: f.canModify ?? false, labels: f.labels, merge_state: f.dirty ? "DIRTY" : f.behind ? "BEHIND" : null, review_requested: f.reviewRequested ?? false, changes_requested: f.changesRequested ?? false, task: f.task ?? null, checks, open_findings: f.review.open_findings, tier: f.tier ?? null, member_comments: f.member_comments, merge: ready ? { do: "merge" } : f.retarget ? { do: "wait", retarget: "main" } : { do: "wait" } };
   },
   github_issue_read: () => ({}),
   repo_permission: (a) => ({ member: a.login === "maya" }),
@@ -64,7 +64,7 @@ worker: { entry: src/main.ts }`,
 /** The facts a test sets: the reduced shape the stand-in turns into pr_state. `failingNames` names the red checks. */
 type WorldFacts = {
   state: "open" | "closed" | "merged"; head: string; headRef: string; title?: string; author?: string; draft: boolean; fork: boolean; canModify?: boolean; labels: string[];
-  task: string | null; dirty: boolean; behind?: boolean; retarget?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[];
+  task: string | null; dirty: boolean; behind?: boolean; retarget?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[];
   tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; regenRun?: "none" | "running" | "done" | "failed";
 };
 const FACTS_OK: WorldFacts = { task: null, headRef: "agent/1/x", state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };

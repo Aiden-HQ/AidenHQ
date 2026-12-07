@@ -67,7 +67,7 @@ async function shipWorld(ci: (n: number) => string, o: { ship?: unknown; comment
     }
     if (/^\/repos\/acme\/api\/pulls\/\d+\/comments$/.test(p)) return { status: 200, body: [] };
     if (/^\/repos\/acme\/api\/pulls\/\d+$/.test(p)) return { status: 200, body: { state: "open", user: { login: "zed" }, head: { sha: HEAD, repo: { full_name: "acme/api" } } } };
-    if (p === "/repos/acme/api/actions/runs") return { status: 200, body: { workflow_runs: [{ id: 77, workflow_id: 1, status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD }] } };
+    if (p === "/repos/acme/api/actions/runs") return { status: 200, body: { workflow_runs: [{ id: 77, workflow_id: 1, event: "pull_request", status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD }] } };
     if (/^\/repos\/acme\/api\/pulls\/\d+\/merge$/.test(p) && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
     if (p.endsWith("/check-runs")) return { status: 200, body: { check_runs: [] } };
     if (p.endsWith("/rerun-failed-jobs")) return { status: 201, body: {} };
@@ -154,7 +154,8 @@ const tickNow = async (w: GithubWorld) => {
 };
 
 test("the tick nudges a quiet PR, then closes it through the gated pr_close with no agent run and no review; an author reply stops a close", async () => {
-  const w = await shipWorld(() => "SUCCESS", { ship: { defaults: "cautious", repos: { "acme/api": { quiet_pr_days: 7 } } }, comments: { 13: [{ id: 50, user: { login: "zed" }, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), body: "still on it" }] } });
+  // Both wait on their author (a red check).
+  const w = await shipWorld(() => "FAILURE", { ship: { defaults: "cautious", repos: { "acme/api": { quiet_pr_days: 7 } } }, comments: { 13: [{ id: 50, user: { login: "zed" }, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), body: "still on it" }] } });
   for (const n of [12, 13]) await feed(w, "pull_request.opened", { number: n, head: HEAD });
   await until("both PRs watched", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.watched")).rows.length === 2 ? true : undefined), 60_000);
   await w.h.db.owner.pool.query("update mod_ship.watched set activity = now() - interval '8 days'");
@@ -163,7 +164,7 @@ test("the tick nudges a quiet PR, then closes it through the gated pr_close with
   expect(String(json(nudge).body)).toMatch(/^<!-- aidenhq-ship-quiet -->\nThis pull request has been quiet for 8 days/);
   // Quiet as long again after the nudge: #12 is closed; #13's author wrote since its quiet spell began, so it stays open.
   await until("both nudges", async () => (w.posted[12]?.length && w.posted[13]?.length ? true : undefined), 60_000);
-  await w.h.db.owner.pool.query("update mod_ship.watched set nudged_at = now() - interval '8 days'");
+  await w.h.db.owner.pool.query("update mod_ship.watched set nudged_at = now() - interval '8 days', close_by = now() - interval '1 day'");
   const long = new Date(Date.now() - 8 * 86_400_000).toISOString();
   for (const c of [...(w.posted[12] ?? []), ...(w.posted[13] ?? [])]) Object.assign(c, { created_at: long, updated_at: long });
   await tickNow(w);

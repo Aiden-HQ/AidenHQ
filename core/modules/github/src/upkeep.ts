@@ -31,14 +31,30 @@ async function openAt(gh: GitHub, owner: string, name: string, n: number, at: st
   return pr;
 }
 
-const Run = z.looseObject({ id: z.number(), workflow_id: z.number(), status: z.string(), conclusion: z.string().nullish(), created_at: z.string(), head_sha: z.string(), path: z.string().optional() });
+const Run = z.looseObject({
+  id: z.number(),
+  workflow_id: z.number(),
+  event: z.string().default(""),
+  status: z.string(),
+  conclusion: z.string().nullish(),
+  created_at: z.string(),
+  head_sha: z.string(),
+  path: z.string().optional(),
+  pull_requests: z.array(z.looseObject({ number: z.number() })).default([]),
+});
 // A run that ended red, including one whose jobs never started (startup_failure); a cancelled run is superseded, not red.
 const RED = new Set(["failure", "timed_out", "startup_failure"]);
-/** The newest run of each workflow at the head that ended red. */
-async function redRuns(gh: GitHub, owner: string, name: string, at: string): Promise<number[]> {
+/** The PR's red runs at the head: the newest run of each workflow and trigger that ended red, among the runs GitHub ties to
+ *  the PR (its pull_request runs, or a push to its own branch); a push run of another branch at the same commit is not its. */
+async function redRuns(gh: GitHub, owner: string, name: string, n: number, at: string): Promise<number[]> {
   const all = z.object({ workflow_runs: z.array(Run) }).parse(await gh.get(`/repos/${owner}/${name}/actions/runs`, { head_sha: at, per_page: 100 })).workflow_runs;
-  const latest = new Map<number, z.infer<typeof Run>>();
-  for (const r of all) if (r.head_sha === at && (latest.get(r.workflow_id)?.created_at ?? "") < r.created_at) latest.set(r.workflow_id, r);
+  const latest = new Map<string, z.infer<typeof Run>>();
+  for (const r of all) {
+    if (r.head_sha !== at || !(r.event.startsWith("pull_request") || r.pull_requests.some((p) => p.number === n))) continue;
+    // Keyed by trigger too: a newer green push run of the same workflow never hides the PR run that is red.
+    const key = `${r.workflow_id}:${r.event}`;
+    if ((latest.get(key)?.created_at ?? "") < r.created_at) latest.set(key, r);
+  }
   return [...latest.values()].filter((r) => r.status === "completed" && RED.has(r.conclusion ?? "")).map((r) => r.id).sort((a, b) => a - b);
 }
 
@@ -93,9 +109,13 @@ export const upkeepWrites: Record<string, Write> = {
       // The install's publish scope, as for every write that changes a branch.
       await publishable(ctx, `${owner}/${name}`);
       const pr = await openAt(gh, owner, name, a.number, a.head);
-      // A fork's branch is its author's: updated only where they let maintainers push.
-      const same = (pr.head.repo?.full_name ?? "").toLowerCase() === `${owner}/${name}`.toLowerCase();
-      if (!same && pr.maintainer_can_modify !== true) throw new Refused(`${owner}/${name}#${a.number} is from a fork whose author doesn't let maintainers push: nothing was sent`);
+      // A fork's branch is its author's: updated only where they let maintainers push, and GitHub writes the merge commit
+      // there, so that repository must be in the install's publish scope as well.
+      const headRepo = pr.head.repo?.full_name;
+      if ((headRepo ?? "").toLowerCase() !== `${owner}/${name}`.toLowerCase()) {
+        if (!headRepo || pr.maintainer_can_modify !== true) throw new Refused(`${owner}/${name}#${a.number} is from a fork whose author doesn't let maintainers push: nothing was sent`);
+        await publishable(ctx, headRepo);
+      }
       return { ...a, repo: `${owner}/${name}` };
     },
   ),
@@ -122,7 +142,7 @@ export const upkeepWrites: Record<string, Write> = {
       const { owner, name } = splitRepo(a.repo);
       await publishable(ctx, `${owner}/${name}`);
       await openAt(gh, owner, name, a.number, a.head);
-      const red = await redRuns(gh, owner, name, a.head);
+      const red = await redRuns(gh, owner, name, a.number, a.head);
       const wedged = await wedgedJobs(gh, owner, name, a.head);
       // Right before sending, exactly the runs and jobs decided on must still be the ones to re-run: one GitHub re-ran since is not re-run twice.
       if (recheck && !(same(a.runs, red) && same(a.jobs, wedged))) throw new Refused(`${owner}/${name}#${a.number}'s red runs or wedged jobs changed since the re-run was decided: nothing was sent`);

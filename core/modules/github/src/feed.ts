@@ -38,6 +38,8 @@ export const RepoState = z.object({
 export type RepoState = z.infer<typeof RepoState>;
 
 const SETTLED_MS = 5 * 60_000;
+// The most open PRs a resync names (a few dozen bytes each).
+const RESYNC_OPEN = 1_000;
 const YOUNG_MS = 10 * 60_000;
 export const PAGES_MAX = 10;
 // How late GitHub may list an item after its creation and the feed still announce it (seen: over an hour for a new issue).
@@ -405,7 +407,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   for (const k of Object.keys(rs.pages)) if (!used.has(k)) delete rs.pages[k];
   for (const [k, at] of Object.entries(rs.sent)) if (t - at > KEEP_SENT_MS) delete rs.sent[k];
 
-  if (first) out.push({ resource: repo, id: `${repo}:resync:${isoZ(t)}`, kind: "github.resync" });
+  // The baseline's open PRs ride on the resync (none is announced as opened), so a reader starts what each needs from now.
+  if (first) out.push({ resource: repo, id: `${repo}:resync:${isoZ(t)}`, kind: "github.resync", data: { open: Object.values(rs.prs).slice(0, RESYNC_OPEN).map((p) => ({ number: p.n, author: p.author, draft: p.draft })) } });
   rs.okAt = t;
   return { state: rs, events: out, first, ...(loss ? { loss } : {}) };
 }

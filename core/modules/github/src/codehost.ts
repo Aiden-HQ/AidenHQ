@@ -230,6 +230,7 @@ const updateInput = z.object({
   title: z.string().min(1).max(256).optional(),
   body: z.string().min(1).max(60_000).optional().describe("The PR's whole new description: it replaces the old one"),
   base: branchArg.optional(),
+  if_title: z.string().max(1024).optional().describe("The title the change was decided on: nothing is sent once the PR's title differs"),
 });
 const mergeInput = z.object({
   repo: repoArg,
@@ -308,7 +309,7 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_state: read(
-    "A pull request as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, the task that opened it (`task`, null for a PR no task opened), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
+    "A pull request as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, the task that opened it (`task`, null for a PR no task opened), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
     z.object({ repo: repoArg, number, comments: commentsArg.optional() }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -338,6 +339,8 @@ export const codehostReads: Record<string, Read> = {
         can_modify: pr.maintainerCanModify ?? false,
         labels: (pr.labels?.nodes ?? []).map((l) => l.name),
         merge_state: pr.mergeStateStatus ?? null,
+        review_requested: (pr.reviewRequests?.totalCount ?? 0) > 0,
+        changes_requested: pr.reviewDecision === "CHANGES_REQUESTED" || (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "CHANGES_REQUESTED"),
         checks: checksOf(pr),
         open_findings: seen.findings,
         tier: seen.tier,
@@ -384,11 +387,16 @@ export const codehostWrites: Record<string, Write> = {
       await checkText(ctx, `${owner}/${name}`, a);
       return { requests: [request("PATCH", `/repos/${owner}/${name}/pulls/${a.number}`, { ...(a.title === undefined ? {} : { title: a.title }), ...(a.body === undefined ? {} : { body: a.body }), ...(a.base === undefined ? {} : { base: a.base }) })] };
     },
-    async (a, { ctx }, recheck) => {
+    async (a, { gh, ctx }, recheck) => {
       const { owner, name } = splitRepo(a.repo);
       const repo = `${owner}/${name}`;
       await publishable(ctx, repo);
-      // Right before sending only the scope is asked again: ownership and text were settled at intent.
+      // A change decided on the PR's title (a module's own title fix) waits on nobody's edit: once a person changed it, it stays.
+      if (a.if_title !== undefined) {
+        const now = z.looseObject({ title: z.string() }).parse(await gh.get(`/repos/${owner}/${name}/pulls/${a.number}`)).title;
+        if (now !== a.if_title) throw new Refused(`${repo}#${a.number}'s title changed since this edit was decided: nothing was sent`);
+      }
+      // Right before sending the scope and the title are asked again: ownership and text were settled at intent.
       if (recheck) return a;
       // A task changes only a PR it opened (recorded when GitHub confirmed it), never someone else's.
       const task = ctx.call.ref?.task;

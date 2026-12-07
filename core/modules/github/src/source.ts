@@ -66,9 +66,10 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
         return await read(scope, { gh, from, mode, state, now: now() });
       } catch (err) {
         // Nothing was read: an empty page at the same place with the wait, so the scope sleeps to the reset and no pass fails.
+        // `unread`: it says nothing of GitHub, so a scope waiting on an authorization keeps waiting.
         if (err instanceof Yield && "since" in from) {
           const high = mode === "live" ? isoZ(Date.parse(from.since) + OVERLAP_MS) : "until" in from ? sec(from.until) : sec(from.since);
-          return { page: { items: [], next: { kind: "time", high, ...(from.page ? { page: from.page } : {}) }, done: false, retryAfterMs: Math.max(1, err.resetAt - now()) } };
+          return { page: { items: [], next: { kind: "time", high, ...(from.page ? { page: from.page } : {}) }, done: false, retryAfterMs: Math.max(1, err.resetAt - now()), unread: true } };
         }
         if (err instanceof Yield) return { rateLimited: { retryAfterMs: Math.max(1, err.resetAt - now()) } };
         if (err instanceof RateLimited) return { rateLimited: err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs } };

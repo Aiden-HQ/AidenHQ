@@ -355,8 +355,14 @@ test("a PR's state shows what a merge would do now, and whether it comes from a 
     kind: "ok",
     result: { state: "OPEN", head: HEAD, head_ref: "fix", fork: true, draft: false, checks: [{ name: "ci", status: "PENDING" }], merge: { do: "wait", why: "checks are still running on its head" } },
   });
+  // A review asked of someone, and a reviewer's changes requested: what the quiet duty reads as whose move it is.
+  const asked = mergeState();
+  Object.assign(asked.data.repository.pullRequest, { reviewRequests: { totalCount: 1 }, reviewDecision: "CHANGES_REQUESTED" });
+  g.vendor.state.answer = () => ({ status: 200, body: asked });
+  expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { review_requested: true, changes_requested: true } });
   // With no code review module on, a green PR has no verdict to merge on.
   g.vendor.state.answer = () => ({ status: 200, body: mergeState() });
+  expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { review_requested: false, changes_requested: false } });
   expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: expect.stringContaining("no code review module is on") } } });
 }, 60_000);
 
@@ -422,6 +428,16 @@ test("a task updates only a PR it opened", async () => {
   const other = await callIn(w, "pr_update", () => ({ repo: "acme/api", number: 7, title: "Taken over" }));
   expect(other.result).toMatchObject({ kind: "refused", why: expect.stringContaining("isn't a pull request this task opened") });
   expect(sent(w).filter((r) => r.method === "PATCH")).toHaveLength(1);
+}, 60_000);
+
+test("a title edit bound to the title it was decided on is sent only while that is still the PR's title", async () => {
+  g = await githubWorld({ publish: {} });
+  const w = g;
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" && r.method === "GET" ? { status: 200, body: { title: "fix: the login page, by hand" } } : { status: 200, body: {} });
+  expect(await w.call("pr_update", { repo: "acme/api", number: 7, title: "fix: the login page", if_title: "Fix the login page" })).toMatchObject({ kind: "refused", why: expect.stringContaining("title changed") });
+  // Still the title it was decided on: the check passes (here the task's own-PR rule decides next).
+  expect(await w.call("pr_update", { repo: "acme/api", number: 7, title: "fix: tidy", if_title: "fix: the login page, by hand" })).toMatchObject({ kind: "refused", why: expect.stringContaining("isn't a pull request this task opened") });
+  expect(sent(w)).toHaveLength(0);
 }, 60_000);
 
 test("a branch deletion whose repo left the install's scope while it waited sends nothing", async () => {
