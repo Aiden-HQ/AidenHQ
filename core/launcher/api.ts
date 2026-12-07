@@ -148,33 +148,39 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     rmSync(next, { recursive: true, force: true });
     mkdirSync(work, { recursive: true });
-    const lines: string[] = [];
-    if (mine.exitCode !== 0) lines.push(`-\t${own}\t${oneLine(mine.stderr, "docker image inspect failed")}`);
-    let n = 0;
-    for (const [ref, img] of seen.values()) {
-      if (job.cancelled) break;
-      const file = `${String(++n).padStart(3, "0")}.json`, name = `aidenhq-sbom-${id}-${n}`;
-      const save = await docker(["save", "-o", join(work, "image.tar"), img], { timeoutMs: 30 * 60_000 });
-      const scan = save.exitCode === 0
-        ? await docker([
-            "run", "--rm", "--name", name, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "--memory", "6144m", "--cpus", "2", "--pids-limit", "1024",
-            "-e", "SYFT_CHECK_FOR_APP_UPDATE=false", "-e", "TMPDIR=/work", "-e", "XDG_CACHE_HOME=/work", "-v", `${work}:/work`, SYFT_IMAGE,
-            "scan", "docker-archive:/work/image.tar", "--source-name", `image:${ref}`, "-q", "-o", "syft-json=/work/sbom.json",
-          ], { timeoutMs: 30 * 60_000 })
-        : save;
-      // A scan cut off at its limit leaves its container behind otherwise.
-      if (scan.timedOut) await docker(["rm", "-f", name]);
-      const sbom = scan.exitCode === 0 ? stripConfig(join(work, "sbom.json"), join(next, file)) : false;
-      lines.push(sbom ? `${file}\t${ref}\t` : `-\t${ref}\t${oneLine(scan.stderr, "the image could not be inventoried")}`);
+    // Whatever stays in the temp folder (a failure, a removal) is deleted; a published one has been renamed away.
+    try {
+      const lines: string[] = [];
+      if (mine.exitCode !== 0) lines.push(`-\t${own}\t${oneLine(mine.stderr, "docker image inspect failed")}`);
+      let n = 0;
+      for (const [ref, img] of seen.values()) {
+        if (job.cancelled) break;
+        const file = `${String(++n).padStart(3, "0")}.json`, name = `aidenhq-sbom-${id}-${n}`;
+        const save = await docker(["save", "-o", join(work, "image.tar"), img], { timeoutMs: 30 * 60_000 });
+        if (job.cancelled) break;
+        const scan = save.exitCode === 0
+          ? await docker([
+              "run", "--rm", "--name", name, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "--memory", "6144m", "--cpus", "2", "--pids-limit", "1024",
+              "-e", "SYFT_CHECK_FOR_APP_UPDATE=false", "-e", "TMPDIR=/work", "-e", "XDG_CACHE_HOME=/work", "-v", `${work}:/work`, SYFT_IMAGE,
+              "scan", "docker-archive:/work/image.tar", "--source-name", `image:${ref}`, "-q", "-o", "syft-json=/work/sbom.json",
+            ], { timeoutMs: 30 * 60_000 })
+          : save;
+        // A scan cut off at its limit leaves its container behind otherwise.
+        if (scan.timedOut) await docker(["rm", "-f", name]);
+        const sbom = scan.exitCode === 0 ? stripConfig(join(work, "sbom.json"), join(next, file)) : false;
+        lines.push(sbom ? `${file}\t${ref}\t` : `-\t${ref}\t${oneLine(scan.stderr, "the image could not be inventoried")}`);
+        rmSync(work, { recursive: true, force: true });
+        mkdirSync(work);
+      }
       rmSync(work, { recursive: true, force: true });
-      mkdirSync(work);
+      if (job.cancelled) return;
+      if (ps.exitCode === 0 && pairs.exitCode === 0 && mine.exitCode === 0) writeFileSync(join(next, "complete"), "");
+      writeFileSync(join(next, "index.tsv"), lines.map((l) => `${l}\n`).join(""));
+      rmSync(dir, { recursive: true, force: true });
+      renameSync(next, dir);
+    } finally {
+      rmSync(next, { recursive: true, force: true });
     }
-    rmSync(work, { recursive: true, force: true });
-    if (job.cancelled) return void rmSync(next, { recursive: true, force: true });
-    if (ps.exitCode === 0 && pairs.exitCode === 0 && mine.exitCode === 0) writeFileSync(join(next, "complete"), "");
-    writeFileSync(join(next, "index.tsv"), lines.map((l) => `${l}\n`).join(""));
-    rmSync(dir, { recursive: true, force: true });
-    renameSync(next, dir);
   }
 
   // A build's base, saved from Docker and unpacked as the OCI layout BuildKit reads (`index.json` last means staged).
@@ -182,19 +188,29 @@ export function controlServer(cfg: Config, runtime: string) {
     const dir = baseDir(cfg.state, id), next = `${dir}.next`;
     rmSync(next, { recursive: true, force: true });
     mkdirSync(next, { recursive: true });
+    try {
+      await saveBase(image, next, job);
+      // Published only if the run was not removed meanwhile.
+      if (job.cancelled) return;
+      rmSync(dir, { recursive: true, force: true });
+      renameSync(next, dir);
+    } finally {
+      rmSync(next, { recursive: true, force: true });
+    }
+  }
+  async function saveBase(image: string, next: string, job: { cancelled: boolean }) {
     // A base no session has pulled yet (a fresh install, a new computer image) is fetched here, the way a launch would.
     if ((await docker(["image", "inspect", image])).exitCode !== 0) {
       const p = await docker(["pull", image], { timeoutMs: RUN_MS });
       if (p.exitCode !== 0) throw new Error(`docker pull ${image}: ${p.stderr.trim()}`);
     }
+    if (job.cancelled) return;
     const save = await docker(["save", "-o", join(next, "base.tar"), image], { timeoutMs: 30 * 60_000 });
     if (save.exitCode !== 0) throw new Error(`docker save ${image}: ${save.stderr.trim()}`);
+    if (job.cancelled) return;
     const x = await exec("tar", ["-xf", join(next, "base.tar"), "-C", next, "--no-same-owner"], { timeoutMs: 10 * 60_000 });
     rmSync(join(next, "base.tar"), { force: true });
     if (x.exitCode !== 0) throw new Error(`unpacking ${image}: ${x.stderr.trim()}`);
-    if (job.cancelled) return void rmSync(next, { recursive: true, force: true });
-    rmSync(dir, { recursive: true, force: true });
-    renameSync(next, dir);
   }
   const baseDigest = (id: string) => z.object({ manifests: z.array(z.object({ digest: z.string() })).min(1) }).parse(JSON.parse(readFileSync(join(baseDir(cfg.state, id), "index.json"), "utf8"))).manifests[0]?.digest ?? "";
 

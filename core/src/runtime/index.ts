@@ -389,12 +389,12 @@ export async function startCore(
   const queueAccountSync = async (sources: LoadedSource[], tag: string) => {
     if (!host) return;
     const ws = host.registry.ws;
-    await store
-      .tx(async (tx) => {
-        for (const c of new Set(sources.map((l) => l.connection))) await spawnAccountsSync(started.engine, tx, ws, c, `${tag}:${c}`);
-      })
-      .catch((err: unknown) => console.error("sources: the account sync could not be queued", err));
+    await store.tx(async (tx) => {
+      for (const c of new Set(sources.map((l) => l.connection))) await spawnAccountsSync(started.engine, tx, ws, c, `${tag}:${c}`);
+    });
   };
+  // The webhook routes of the sources loaded since start-up; set where the routes mount.
+  let mountNewWebhooks: (() => void) | undefined;
   // A module the owner turned on or off: its subscriptions follow, and its sources where a source runner runs.
   const modulesChanged = async (changed: string[]) => {
     if (!host) return;
@@ -418,7 +418,9 @@ export async function startCore(
     // What start-up does for every source, for the ones just added: built-ins connect, sign-ins get their account sync.
     if (sd) {
       await connectBuiltinSources(host, sd, host.registry.ws, added);
+      // A failure here fails the pass: module convergence retries the module.
       await queueAccountSync(added, `enable:${crypto.randomUUID()}`);
+      mountNewWebhooks?.();
     }
   };
   const router = startRouter({
@@ -436,7 +438,7 @@ export async function startCore(
     // kernel ran), as retried runs.
     if (sd && host) {
       const ws = host.registry.ws;
-      void queueAccountSync(sd.loaded(), `start:${crypto.randomUUID()}`);
+      void queueAccountSync(sd.loaded(), `start:${crypto.randomUUID()}`).catch((err: unknown) => console.error("sources: the start-up account sync could not be queued", err));
     }
     const scheduler = startScheduler(store, work, {
       reconcile: async () => {
@@ -533,7 +535,7 @@ export async function startCore(
   const listeners = gatedListeners?.listeners;
   if (sd && runSources && listeners && reader) {
     if (host) bindSourceHostFns(host, { ...sd, ws: runSources.ws, holder: listeners.holder, reader });
-    if (http) mountWebhooks(http, { ...sd, ws: runSources.ws, vault: runSources.vault });
+    if (http) mountNewWebhooks = mountWebhooks(http, { ...sd, ws: runSources.ws, vault: runSources.vault });
   }
   const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(sd ? { sources: { resync: (ws, source, account, scope) => resync(sd, ws, source, account, scope) } } : {}) }, deps.board) : undefined;
   if (http && sb && git && reconciler) {

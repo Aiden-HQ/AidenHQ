@@ -9,7 +9,9 @@ let h: HostWorld | undefined;
 const extra: { close(): Promise<void> }[] = [];
 afterEach(async () => {
   for (const c of extra.splice(0)) await c.close();
-  await h?.close();
+  // The test closes the first kernel itself, so the world's own close fails on it; its database still goes.
+  const world = h;
+  await world?.close().catch(() => world.db.drop());
   h = undefined;
 });
 
@@ -26,15 +28,19 @@ test("a built-in source enabled live connects under local and ingests with no re
   };
   await save(w.core, false);
   await until("the module stops", async () => !w.host.registry.modules.has("pusher"));
+  // Only the restarted kernel runs from here on.
+  await w.core.close();
   const second = await w.restart();
   extra.push(second);
+  const q = async (sql: string) => (await second.store.pool.query(sql)).rows;
   // The next start finds it off. Its first run's `local` account is forgotten, so only a live enable can connect it again.
-  await w.q("delete from core.source_accounts where source = 'pushed'");
+  await q("delete from core.source_accounts where source = 'pushed'");
 
   await save(second, true);
-  await until("the source is connected under local", async () => (await w.q("select account from core.source_accounts where source = 'pushed'")).length === 1);
+  await until("the source is connected under local", async () => (await q("select account from core.source_accounts where source = 'pushed'")).length === 1);
   await until("its first push commits", async () => {
-    await second.sources?.keep();
-    return (await w.q("select ts from src_pushed.message")).length === 1;
+    if (!second.sources) throw new Error("the restarted kernel has no source runner");
+    await second.sources.keep();
+    return (await q("select ts from src_pushed.message")).length === 1;
   });
 }, 60_000);
