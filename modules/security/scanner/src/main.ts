@@ -34,7 +34,7 @@ const GRYPE_ENV = { ...process.env, GRYPE_DB_AUTO_UPDATE: "false", GRYPE_CHECK_F
 for (const k of ["GRYPE_DB_CACHE_DIR", "TMPDIR"]) if (process.env[k]) mkdirSync(process.env[k]!, { recursive: true });
 
 async function readBatch(): Promise<Batch> {
-  // One generation read through one handle (readSbomBatch): the host swaps current/ between passes.
+  // One generation read through handles readSbomBatch pins (its directory and each SBOM file): the host swaps current/ and deletes the replaced batch between passes.
   return readSbomBatch(SBOM);
 }
 

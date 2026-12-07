@@ -610,7 +610,8 @@ for src in "$apps"/*/src; do
   scan "app:$app" "$commit" -v "$real:/src:ro" -- dir:/src --exclude '**/node_modules/**'
 done
 
-# Swap the finished batch in (the scanner reads current/; a scan mid-swap skips a target until next time). A pass where no
+# Swap the finished batch in (the scanner reads current/; a scan that overlaps the swap holds its own handle on every SBOM
+# file it opened, so the delete below frees the room without taking a target the pass has not scanned yet). A pass where no
 # target scanned is not an inventory: swapping it would retire the last good batch for an error-only one, so it keeps the
 # previous batch (as keep_previous does). A target that needed room may already have moved current/ aside; that batch is put
 # back first, so the pass that scanned nothing still leaves the last good batch the scanner read in place.
