@@ -53,9 +53,9 @@ function root(): string {
 }
 
 async function botWorld(): Promise<HostWorld> {
-  const x = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, review: async () => ({ decision: "escalate", reason: "it sends mail" }) });
+  const x = await hostWorld({ dirs: { official: root() }, livenessMs: 30_000, review: async () => ({ decision: "escalate", reason: "it sends mail" }) });
   if (x.host.registry.refused.size || !x.host.registry.modules.has("channel-telegram")) throw new Error(`channel-telegram did not load: ${JSON.stringify([...x.host.registry.refused])}`);
-  // The source's schema is made by the sources reconcile that follows the load: an account can't be inserted before it.
+  // The source loads when the world starts, through its worker's first answer: a loaded machine's slow spawn must not read as a dead worker (the source would stay unloaded), hence the long liveness above.
   await until("the bot's source", async () => (await x.q("select 1 from core.source_schemas where workspace_id = $1 and source = 'telegram_bot'", [x.ws]))[0], 60_000);
   await x.db.owner.tx(async (tx) => {
     await tx.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'telegram_bot'", [x.ws]);
