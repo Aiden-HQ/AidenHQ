@@ -1,0 +1,80 @@
+import { afterEach, expect, test } from "bun:test";
+import { cpSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { netPolicy } from "../../../src/modhost/index.ts";
+import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import { declsOf } from "../../../src/runtime/board.ts";
+import { noteEvent } from "../src/pair.ts";
+
+// The owner pairs with the bot by sending it a code in a DM. The setup page gets the link that opens that DM (no code in it), and,
+// once a code has gone a minute unused, what the module can see of why: the bot token, the socket, what reached the bot.
+let h: HostWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+});
+
+const reply = (v: unknown) => ({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(v)) });
+
+test("the pairing link opens the bot's DM without the code, and a stalled code says what was seen", async () => {
+  const official = mkdtempSync(join(tmpdir(), "ahq-slack-pair-"));
+  cpSync(new URL("..", import.meta.url).pathname, join(official, "slack"), { recursive: true, filter: (from) => !from.includes("/slack/test") });
+  const net = {
+    ...netPolicy(),
+    request: async (url: URL, o: { headers: Record<string, string> }) => {
+      if (url.hostname !== "slack.com") throw new Error(`no fake for ${url.hostname}`);
+      if (url.pathname === "/api/auth.test") return reply(o.headers["authorization"] === "Bearer xoxb-bot-token" ? { ok: true, team_id: "T1", user_id: "UBOT", user: "aiden", bot_id: "B1" } : { ok: false, error: "invalid_auth" });
+      if (url.pathname === "/api/bots.info") return reply({ ok: true, bot: { app_id: "A1" } });
+      return reply({ ok: true, channels: [], response_metadata: { next_cursor: "" } });
+    },
+  };
+  h = await hostWorld({ dirs: { official }, net });
+  expect((await h.q("select state, why from core.modules where name = 'slack'"))[0]).toMatchObject({ state: "loaded" });
+  expect(await h.host.pairing.status("slack")).toEqual({ paired: false });
+  // The bot's tile waits for the pairing; the sign-in tile (an owner who only reads Slack) never does.
+  const decls = declsOf(h.host.registry.modules.values(), undefined);
+  expect(decls.find((d) => d.name === "slack_bot")?.pairs).toBe("slack");
+  expect(decls.find((d) => d.name === "slack")?.pairs).toBeUndefined();
+
+  // No bot token saved: the code still comes, for the owner to send by hand.
+  const bare = await h.host.pairing.mint("slack");
+  if (!("expires_at" in bare)) throw new Error(bare.why);
+  expect(bare.link).toBeUndefined();
+
+  h.vault.put("secrets/slack/slack_live_bot_token", "xoxb-bot-token");
+  const minted = await h.host.pairing.mint("slack");
+  if (!("expires_at" in minted)) throw new Error(minted.why);
+  expect(minted.link).toBe("https://slack.com/app_redirect?app=A1&team=T1&tab=messages");
+  expect(minted.link_label).toBe("Open the DM with @aiden");
+  expect(minted.link).not.toContain(minted.code);
+  // A fresh code is not stalled.
+  expect(await h.host.pairing.status("slack")).toEqual({ paired: false });
+
+  // A minute on, nothing has reached the bot.
+  await h.db.owner.pool.query("update core.pairing_codes set expires_at = expires_at - interval '2 minutes' where connection = 'slack' and used_at is null");
+  const status = await h.host.pairing.status("slack");
+  if ("kind" in status) throw new Error(status.why);
+  expect(status.stalled?.observed).toEqual([
+    "Slack accepts the bot token (@aiden, workspace T1)",
+    "The socket to Slack is not connected",
+    "No Slack event has reached the bot since the code was shown",
+  ]);
+
+  // Slack events reached it, but no DM; then a DM; the bot never receives what was in them.
+  const watch = { db: { query: async (sql: string, p?: unknown[]) => {
+        const r = await h!.db.owner.pool.query(sql.replace("pair_watch", "mod_slack.pair_watch"), p);
+        return { rows: r.rows, rowCount: r.rowCount ?? 0 };
+      } } };
+  await noteEvent(watch, { event: { type: "app_mention", channel_type: "channel" } });
+  const seen = async () => {
+    const s = await h!.host.pairing.status("slack");
+    return "stalled" in s ? s.stalled?.observed.at(-1) : undefined;
+  };
+  expect(await seen()).toBe("Slack events reached the bot since the code was shown, but none was a DM");
+  await noteEvent(watch, { event: { type: "message", channel_type: "im", text: "secret words" } });
+  expect(await seen()).toBe("A DM reached the bot since the code was shown");
+  await h.db.owner.pool.query("update mod_slack.pair_watch set refused_at = now()");
+  expect(await seen()).toBe("The bot got a code that didn't work: make a new code and paste it alone, exactly as shown");
+  expect(JSON.stringify((await h.db.owner.pool.query("select * from mod_slack.pair_watch")).rows)).not.toContain("secret words");
+}, 60_000);

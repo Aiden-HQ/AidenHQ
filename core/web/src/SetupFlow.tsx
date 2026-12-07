@@ -45,7 +45,7 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
   const body = !flows || !tile ? (
     <p className="setup-hint" role="status">{error || tiles.error ? `Couldn't load setup: ${error || tiles.error}` : flows === null ? "This module has no setup." : "Loading…"}</p>
   ) : (
-    <Ways module={module} flows={flows} onDone={onDone} onSignIn={onSignIn} done={mine?.setup?.done === true} unpaired={mine?.view.action?.label === "Finish pairing"} inline={inline} />
+    <Ways module={module} flows={flows} onDone={onDone} onSignIn={onSignIn} done={mine?.setup?.done === true} pairing={[...tile.tiles, ...tile.added].find((t) => t.module === module && t.pairing)?.pairing} inline={inline} />
   );
   if (inline) return body;
   return (
@@ -59,9 +59,9 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
   );
 }
 
-function Ways({ module, flows, done, unpaired, inline, onDone, onSignIn }: { module: string; flows: Flow[]; done: boolean; unpaired: boolean; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
-  // A link or an error that names a step (`?step=audience`) opens the way whose instructions hold it.
-  const [way, setWay] = useState((flows.find((f) => f.id === requestedFlow()) ?? flows.find((f) => f.steps.some((s) => names(s, requestedStep()))) ?? flows[0])?.id ?? "");
+function Ways({ module, flows, done, pairing, inline, onDone, onSignIn }: { module: string; flows: Flow[]; done: boolean; pairing?: { paired: boolean }; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
+  // A link or an error that names a step (`?step=audience`) opens the way whose instructions hold it; "Finish pairing" opens the way that pairs.
+  const [way, setWay] = useState((flows.find((f) => f.id === requestedFlow()) ?? flows.find((f) => f.steps.some((s) => names(s, requestedStep()))) ?? (pairing?.paired === false ? flows.find((f) => f.steps.some((s) => s.pairs)) : undefined) ?? flows[0])?.id ?? "");
   const flow = flows.find((f) => f.id === way) ?? flows[0];
   // A recovery link inside the page (`?step=audience`) keeps this page mounted: it switches to the way holding the step and shows it.
   const [, jumped] = useState(0);
@@ -76,8 +76,8 @@ function Ways({ module, flows, done, unpaired, inline, onDone, onSignIn }: { mod
     addEventListener("hashchange", go);
     return () => removeEventListener("hashchange", go);
   }, [flows, way]);
-  // Saved but not paired (the tile says "Finish pairing"): the page opens at the pairing step, not at the token prompt.
-  const [finished, setFinished] = useState<Record<string, number>>(() => (unpaired ? Object.fromEntries(flows.map((f) => [f.id, Math.max(0, f.steps.findIndex((s) => s.pairs))])) : {}));
+  // The connection works (its token is saved), so the page opens at the pairing step, not at the token prompt: to finish pairing, or to pair again.
+  const [finished, setFinished] = useState<Record<string, number>>(() => (pairing ? Object.fromEntries(flows.map((f) => [f.id, Math.max(0, f.steps.findIndex((s) => s.pairs))])) : {}));
   const n = finished[way] ?? 0;
   if (!flow) return <p className="setup-hint">This module has no setup.</p>;
   const complete = done || n >= flow.steps.length;
@@ -176,7 +176,7 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
           <Button variant="primary" disabled={busy || (step.ask ?? []).some((name) => !asked[name]?.trim())} onClick={() => void run(Object.fromEntries((step.ask ?? []).map((name) => [name, asked[name]?.trim() ?? ""])))}>{words(step.id)}</Button>
         </>
       )}
-      {state === "open" && step.kind === "wait" && step.pairs && <OwnerPairing connection={step.pairs} onDone={onDone} />}
+      {(state === "open" || state === "done") && step.kind === "wait" && step.pairs && <OwnerPairing connection={step.pairs} check={step.check} onDone={onDone} />}
       {state === "open" && step.kind === "wait" && !step.pairs && <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Waiting for the sign-in. <a href="#/connections">Connect it in Connections</a> if it hasn't started.</p>}
       {state === "open" && step.kind !== "paste" && error && <Banner tone="danger">{error}</Banner>}
     </Step>
@@ -184,17 +184,25 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
 }
 
 /**
- * A wait step that pairs the owner's own account (`pairs`): a code is minted as the step opens, shown with the link that sends it
- * (and its QR code, for a phone), and the step ends once the pairing lands. The code works once and for 15 minutes; an expired one is
- * replaced by a button. A pairing that was there before this code only counts when it changed.
+ * A wait step that pairs the owner's own account (`pairs`). Not paired yet: a code is minted as the step opens, shown with the link that
+ * opens the chat (and its QR code, for a phone), and the step ends once the pairing lands. Already paired: "Paired." and "Pair again",
+ * for a pairing that was lost or made on the wrong chat. The code works once and for 15 minutes; an expired one is replaced by a
+ * button. A pairing that was there before a code only counts when it changed. After a minute without a pairing the kernel says so
+ * (`stalled`), and the page shows what the connection saw and what the step says to check.
  */
-function OwnerPairing({ connection, onDone }: { connection: string; onDone: () => void }) {
-  const [pair, setPair] = useState<{ code: string; link?: string; ends: number; command?: string; before?: string } | null>(null);
+function OwnerPairing({ connection, check, onDone }: { connection: string; check?: string[]; onDone: () => void }) {
+  const [pair, setPair] = useState<{ code: string; link?: string; label?: string; ends: number; command?: string; before?: string } | null>(null);
+  // `undefined` until read; then when the owner last paired, or `null` for never.
+  const [pairedAt, setPairedAt] = useState<string | null | undefined>(undefined);
+  const [stalled, setStalled] = useState<string[] | null>(null);
   const [expired, setExpired] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   // Each mint retires the one before it: only the newest answer may show its code.
   const latest = useRef(0);
+  // The parent makes a new `onDone` each render; the effects below must not start over for it.
+  const finish = useRef(onDone);
+  finish.current = onDone;
   const mint = useCallback(async () => {
     const mine = ++latest.current;
     setBusy(true);
@@ -204,27 +212,50 @@ function OwnerPairing({ connection, onDone }: { connection: string; onDone: () =
       const r = await connectionsApi.ownerPairMint(connection);
       if (mine !== latest.current) return;
       setExpired(false);
-      setPair({ code: r.code, ...(r.link ? { link: r.link } : {}), ...(r.command ? { command: r.command } : {}), ends: Date.parse(r.expires_at), ...(before ? { before } : {}) });
+      setStalled(null);
+      setPair({ code: r.code, ...(r.link ? { link: r.link } : {}), ...(r.link_label ? { label: r.link_label } : {}), ...(r.command ? { command: r.command } : {}), ends: Date.parse(r.expires_at), ...(before ? { before } : {}) });
     } catch (e) {
       setError(message(e));
     } finally {
       setBusy(false);
     }
   }, [connection]);
-  useEffect(() => void mint(), [mint]);
+  // As the step opens: paired already, it stays so until "Pair again"; otherwise the code is minted.
+  useEffect(() => {
+    let live = true;
+    connectionsApi.ownerPaired(connection).then(
+      (r) => {
+        if (!live) return;
+        setPairedAt(r.paired ? (r.paired_at ?? "") : null);
+        if (r.paired) finish.current();
+        else void mint();
+      },
+      (e) => live && setError(message(e)),
+    );
+    return () => void (live = false);
+  }, [connection, mint]);
   useEffect(() => {
     if (!pair || expired) return;
     const look = () =>
       void connectionsApi.ownerPaired(connection).then(
-        (r) => r.paired && r.paired_at !== pair.before && onDone(),
+        (r) => {
+          if (r.paired && r.paired_at !== pair.before) {
+            latest.current++;
+            setPair(null);
+            setStalled(null);
+            setPairedAt(r.paired_at ?? "");
+            finish.current();
+          } else setStalled(r.stalled ? r.stalled.observed : null);
+        },
         () => {},
       );
     // The code is dead at its end: stop showing it, and let one last look show a pairing made right at the end.
     const last = setTimeout(() => (setExpired(true), look()), Math.max(0, pair.ends - Date.now()));
     const t = setInterval(look, 2000);
     return () => (clearInterval(t), clearTimeout(last));
-  }, [pair, expired, connection, onDone]);
+  }, [pair, expired, connection]);
   if (error) return <><Banner tone="danger">{error}</Banner><Button disabled={busy} onClick={() => void mint()}>Try again</Button></>;
+  if (!pair && pairedAt !== null && pairedAt !== undefined) return <div className="setup-actions setup-paired"><p className="setup-ok-line">Paired.</p><Button disabled={busy} onClick={() => void mint()}>Pair again</Button></div>;
   if (!pair) return <p className="setup-hint" role="status">Getting your pairing code…</p>;
   if (expired) return <div className="setup-actions"><p className="setup-hint">That code expired.</p><Button variant="primary" disabled={busy} onClick={() => void mint()}>Get a new code</Button></div>;
   return (
@@ -233,8 +264,8 @@ function OwnerPairing({ connection, onDone }: { connection: string; onDone: () =
         <div className="setup-pair-link">
           <QrCode text={pair.link} label="Scan to open the pairing link on your phone" />
           <div>
-            <p className="setup-hint">Scan it with your phone's camera, or open the link here.</p>
-            <a className="btn primary" href={pair.link} target="_blank" rel="noreferrer">Open the link</a>
+            <p className="setup-hint">{pair.label ? "Or scan this with your phone." : "Scan it with your phone's camera, or open the link here."}</p>
+            <a className="btn primary" href={pair.link} target="_blank" rel="noreferrer">{pair.label ?? "Open the link"}</a>
           </div>
         </div>
       ) : (
@@ -242,6 +273,18 @@ function OwnerPairing({ connection, onDone }: { connection: string; onDone: () =
       )}
       <div className="setup-code">{pair.link ? pair.code : (pair.command ?? pair.code)}</div>
       <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Waiting for you to pair. The code works once, for 15 minutes.</p>
+      {stalled && (stalled.length > 0 || (check?.length ?? 0) > 0) && (
+        <div className="setup-stalled" role="status">
+          <p className="setup-hint">Nothing has paired yet.{stalled.length > 0 && " What we see:"}</p>
+          {stalled.length > 0 && <ul>{stalled.map((l) => <li key={l}>{l}</li>)}</ul>}
+          {check && check.length > 0 && (
+            <>
+              <p className="setup-hint">What to check (we can't see these):</p>
+              <ul>{check.map((l) => <li key={l}>{l}</li>)}</ul>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

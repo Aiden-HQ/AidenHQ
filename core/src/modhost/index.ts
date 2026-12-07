@@ -835,12 +835,12 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       store,
       ws: o.ws,
       registry,
-      // The connection's own read tool, run as the owner's page reads run: it answers the address that opens the pairing, less the code.
-      linkBase: async (connection, tool) => {
+      // The connection's own read tool, run as the owner's page reads run: `tool` of the connection, or `connection.tool` of another of its module.
+      read: async (connection, ref, args) => {
+        const [own, tool] = ref.includes(".") ? ref.split(".") : [connection, ref];
         const m = registry.ownerOf(connection);
-        const r = await toolHost.readFor(undefined, { connection, tool, args: {} }, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined);
-        const got = r.kind === "ok" ? z.object({ link: z.string() }).safeParse(r.result) : undefined;
-        return got?.success ? got.data.link : undefined;
+        const r = await toolHost.readFor(undefined, { connection: own ?? connection, tool: tool ?? ref, args }, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined);
+        return r.kind === "ok" ? r.result : undefined;
       },
     }),
     review: (inner) => async (r) => {

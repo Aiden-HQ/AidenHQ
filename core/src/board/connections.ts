@@ -39,8 +39,8 @@ export type ConnectionDecl = {
   internal?: boolean;
   signin?: SigninDecl;
   setup?: { flow: string; done: boolean };
-  /** A setup step pairs the owner's own account on it (`pairs`): connected is not finished until that pairing lands. */
-  pairs?: boolean;
+  /** A setup step pairs the owner's own account on it: connected is not finished until the pairing lands on this attesting connection. */
+  pairs?: string;
 };
 import type { Organisation } from "../settings/index.ts";
 export type { Organisation };
@@ -261,7 +261,9 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     const view = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, decl ?? {});
     const held = access.get(j.name);
     // With the organisation's read-only app in place there is no access to change: it is a plain Reconnect. A grant that records its scopes starts the picker from them.
-    const unpaired = decl?.pairs === true && !paired.has(j.name) && (view.state === "connected" || view.state === "unchecked");
+    const working = view.state === "connected" || view.state === "unchecked";
+    const pairing = decl?.pairs !== undefined && working ? { paired: paired.has(decl.pairs) } : undefined;
+    const unpaired = pairing?.paired === false;
     const shown: ConnectionStateView = unpaired
       ? { state: "needs_setup", label: "Not paired yet", why: "Open the link on your phone to finish.", action: { kind: "setup", label: "Finish pairing", href: `#/connections/setup/${decl?.module ?? ""}` } }
       : held?.readOnly && view.action?.label === "Change access" ? { ...view, action: { ...view.action, label: "Reconnect" } } : view;
@@ -280,6 +282,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       lastOkAt: j.row.last_ok_at?.toISOString() ?? null,
       signin: decl?.signin ? { id: decl.signin.id, mode: decl.signin.mode, offer: decl.signin.offer ?? false, phone: decl.signin.phone ?? false, groups, granted: held?.granted ?? {}, readOnly: held?.readOnly === true, many: decl.many === true } : null,
       setup: decl?.setup ?? null,
+      ...(pairing ? { pairing } : {}),
       bulkIngest: j.bulk,
       usedBy: users.get(j.name) ?? [],
     };

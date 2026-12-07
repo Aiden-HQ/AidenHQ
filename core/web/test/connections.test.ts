@@ -442,3 +442,42 @@ describe("Connect asks what the product may do", () => {
     expect(calls.find((c) => c.path === "/api/connections/outlook/connect")?.body).not.toHaveProperty("groups");
   });
 });
+
+describe("the pairing step of a setup flow", () => {
+  const flows = { module: "slack", flows: [{ id: "bot", label: "Bot", steps: [{ id: "slack_live_bot_token", kind: "paste", secret: "slack_live_bot_token", title: "Bot token" }, { id: "pair", kind: "wait", pairs: "slack", title: "Pair with the bot", check: ["A workspace admin has approved the install"] }] }] };
+  const tiles = (pairing: { paired: boolean }) => ({ ...list, tiles: [tile("slack", { state: "connected", label: "Connected" }, { pairing })] });
+  const code = { code: "c0de-c0de", expires_at: new Date(Date.now() + 900_000).toISOString(), link: "https://slack.com/app_redirect?app=A1&team=T1&tab=messages", link_label: "Open the DM with @aiden" };
+
+  it("a paired owner sees Paired and Pair again at the pairing step, and a new code only when asked", async () => {
+    const { el, calls } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => tiles({ paired: true }),
+      "GET /api/connections/setup/slack": () => flows,
+      "GET /api/connections/slack/owner-pairing": () => ({ paired: true, paired_at: "2026-12-01T00:00:00.000Z" }),
+      "POST /api/connections/slack/owner-pairing": () => code,
+    });
+    expect(el.textContent).toContain("Paired.");
+    expect(el.querySelector("input")).toBeNull();
+    expect(calls.some((c) => c.method === "POST" && c.path.endsWith("/owner-pairing"))).toBe(false);
+    await act(async () => button(el, "Pair again").click());
+    await settle();
+    expect(calls.filter((c) => c.method === "POST" && c.path.endsWith("/owner-pairing"))).toHaveLength(1);
+    expect(el.textContent).toContain("c0de-c0de");
+    // The link opens the DM and carries no code: the owner sends the code as the message.
+    expect(el.querySelector<HTMLAnchorElement>("a.btn.primary")?.textContent).toBe("Open the DM with @aiden");
+  });
+
+  it("a code unused after a minute shows what the module saw and what to check", async () => {
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => tiles({ paired: false }),
+      "GET /api/connections/setup/slack": () => flows,
+      "GET /api/connections/slack/owner-pairing": () => ({ paired: false, stalled: { observed: ["The socket to Slack is not connected"] } }),
+      "POST /api/connections/slack/owner-pairing": () => code,
+    });
+    expect(el.textContent).toContain("c0de-c0de");
+    expect(el.querySelector(".setup-stalled")).toBeNull();
+    await act(async () => void (await new Promise((r) => setTimeout(r, 2200))));
+    const hints = el.querySelector(".setup-stalled")?.textContent ?? "";
+    expect(hints).toContain("The socket to Slack is not connected");
+    expect(hints).toContain("A workspace admin has approved the install");
+  });
+});
