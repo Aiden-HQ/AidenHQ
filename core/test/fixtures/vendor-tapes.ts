@@ -1,9 +1,10 @@
 import type { SourceImpl } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { openTape, withToolTape, type ToolRead } from "../../src/sources/index.ts";
+import type { Output } from "./compare-mappers.ts";
 import { sourceWorld } from "./source-world.ts";
 
 // A ported source run on its vendor's REAL answers, read through the legacy instance's connection
@@ -91,6 +92,42 @@ export async function replayTape(t: { tape: string; meta: Meta }, impl: (now: ()
       missed.push(tool);
       throw err;
     });
-  const summary = await tapeRun({ module: t.meta.module, connection: t.meta.connection, impl, tools, at: new Date(t.meta.at), historyDays: t.meta.historyDays, settings: t.meta.settings });
+  const summary = await tapeRun({ module: t.meta.module, connection: t.meta.connection, impl, tools, at: new Date(t.meta.at), historyDays: t.meta.historyDays, settings: t.meta.settings, settleMs: 15 * 60_000 });
   return { summary, unused: tape.unused(), missed };
+}
+
+// A source that reads vendor HTTP (scripts/record-source-tape.ts): its tape (`<instant>.ndjson.gz`) is the kernel's requests,
+// replayed through the real module host; the `.json` beside it says how the recording ran and what it wrote.
+const OutputSummary = z.object({ tables: z.record(z.string(), z.object({ rows: z.number(), keys: z.string() })), events: z.object({ count: z.number(), distinct: z.number(), ids: z.string() }) });
+const HttpMeta = z.object({
+  module: z.string(), requires: z.array(z.string()), source: z.string(), account: z.string(), now: z.string(),
+  settings: z.record(z.string(), z.json()), passes: z.number(), gapMs: z.number(), summary: OutputSummary, kinds: z.record(z.string(), z.number()).default({}),
+});
+export type HttpMeta = z.infer<typeof HttpMeta>;
+
+export function outputSummary(o: Output): z.infer<typeof OutputSummary> {
+  const tables = Object.fromEntries(Object.entries(o.tables).map(([t, v]) => [t, { rows: v.rows.length, keys: digest(v.rows.map((r) => JSON.stringify(v.key.map((k) => r[k])))) }]));
+  return { tables, events: { count: o.events.length, distinct: new Set(o.events).size, ids: digest(o.events) } };
+}
+
+// Every recorded HTTP tape of every source. A recording from before summaries (its `.json` holds no `summary`) can't be checked:
+// it is named and skipped, to be recorded again.
+export function httpTapes(): { tape: string; meta: HttpMeta }[] {
+  const root = TAPES;
+  if (!root || !existsSync(root)) return [];
+  // A source's folder may be a link to a private store: its target decides.
+  return readdirSync(root)
+    .filter((d) => statSync(join(root, d)).isDirectory())
+    .flatMap((d) =>
+      readdirSync(join(root, d))
+        .filter((f) => f.endsWith(".ndjson.gz") && !f.endsWith(".tools.ndjson.gz") && existsSync(join(root, d, `${f}.json`)))
+        .flatMap((f) => {
+          const raw: unknown = JSON.parse(readFileSync(join(root, d, `${f}.json`), "utf8"));
+          if (typeof raw !== "object" || raw === null || !("summary" in raw)) {
+            console.warn(`vendor tapes: ${d}/${f} predates replay summaries; record it again`);
+            return [];
+          }
+          return [{ tape: join(root, d, f), meta: HttpMeta.parse(raw) }];
+        }),
+    );
 }

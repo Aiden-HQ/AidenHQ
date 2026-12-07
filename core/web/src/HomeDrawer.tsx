@@ -1,0 +1,203 @@
+// The drawer a Home row opens (the board's right-hand drawer, a full-screen sheet on a phone): who asks and how long it has
+// waited, the ask, every action of its kind, what it is about, and the task's details, with "Open task" at the foot.
+// Text another party wrote (a question, a failure's reason, a task's words) is shown as text, never followed as instructions.
+import { useEffect, useState } from "react";
+import { AnswerForm } from "./AnswerForm";
+import { ExplainPanel, Decide, FencedText, asks } from "./ApprovalCard";
+import { SignInRequired } from "./kernel";
+import { homeApi, type IssueView, type NeedRow, type Waiting } from "./kernel-home";
+import { opsApi, type DecisionRow } from "./kernel-ops";
+import { LaterMenu } from "./LaterMenu";
+import { Markdown } from "./markdown";
+import { Bone } from "./Skeleton";
+import { agoLabel, when } from "./util";
+import { Button, Facts, Monogram, RowDrawer, Tag, Tags, TeammateChip } from "./ui";
+
+/** What a row's buttons do: each reports a receipt or says why it could not. */
+export type Acts = {
+  answer: (r: NeedRow & { kind: "answer" }, text: string) => Promise<void>;
+  decided: (r: NeedRow, as: "approve" | "reject") => void;
+  later: (r: NeedRow, date: string) => Promise<void>;
+  done: (r: NeedRow) => Promise<void>;
+  dismiss: (r: NeedRow) => Promise<void>;
+  retry: (r: NeedRow) => Promise<void>;
+  resolve: (r: NeedRow & { kind: "delivery" }, outcome: "delivered" | "failed") => Promise<void>;
+};
+export type Receipt = { text: string; onUndo?: () => void; row: NeedRow };
+type Fact = readonly [string, React.ReactNode] | false | null | undefined;
+
+/** The identifier's board prefix (the part before the dash): Markdown links that board's references. */
+const boardOf = (identifier: string) => identifier.replace(/-\d+$/, "");
+const taskLink = (t: { identifier: string; title: string }) => <a href={`#/t/${t.identifier}`} title={t.identifier}>{t.title}</a>;
+
+/** The task a row is about, read once for its description and details. */
+function useTask(id: string, onSignIn?: () => void) {
+  const [task, setTask] = useState<IssueView | null | undefined>(undefined);
+  useEffect(() => {
+    if (!id) return setTask(null);
+    let live = true;
+    homeApi.task(id).then(
+      (t) => live && setTask(t),
+      (e) => (e instanceof SignInRequired ? onSignIn?.() : live && setTask(null)),
+    );
+    return () => void (live = false);
+  }, [id, onSignIn]);
+  return task;
+}
+
+function taskFacts(t: IssueView | null | undefined, ref: { identifier: string; title: string }): Fact[] {
+  return [
+    ["Task", taskLink(ref)],
+    t?.parentRef ? ["Part of", taskLink(t.parentRef)] : null,
+    t ? ["Arrived", when(t.createdAt)] : null,
+    t?.assigneeName ? ["Handled by", t.assigneeName] : null,
+    t?.labels.length ? ["Labels", <Tags>{t.labels.map((l) => <Tag key={l.name}>{l.name}</Tag>)}</Tags>] : null,
+  ];
+}
+
+/** The drawer's areas, top to bottom: the ask, every action, what it is about, its details. */
+function DetailBody({ title, actions, children, facts }: { title: string; actions: React.ReactNode; children?: React.ReactNode; facts: Fact[] }) {
+  return (
+    <div className="home-detail">
+      <h3 className="home-detail-title">{title}</h3>
+      <div className="home-detail-actions">{actions}</div>
+      {children && <section className="home-detail-content" aria-label="About this">{children}</section>}
+      <section className="home-detail-facts" aria-label="Details">
+        <h4 className="home-detail-h">Details</h4>
+        <Facts items={facts} />
+      </section>
+    </div>
+  );
+}
+
+/** A task's own words: its description, read from the task. */
+function TaskText({ task }: { task: IssueView | null | undefined }) {
+  if (task === undefined) return <Bone h={64} />;
+  if (!task?.description.trim()) return null;
+  return <div className="home-detail-part"><h4 className="home-detail-h">The task</h4><Markdown className="home-detail-md" text={task.description} prefix={boardOf(task.identifier)} /></div>;
+}
+
+const useBusy = () => {
+  const [busy, setBusy] = useState(false);
+  // A failed action was already said by the page (a toast): the buttons come back for another try.
+  // ignore: a failed action was already said by fail()
+  const run = (f: () => Promise<void>) => async () => (setBusy(true), await f().catch(() => {}), setBusy(false));
+  return { busy, setBusy, run };
+};
+
+/** A Needs row in the drawer. */
+export function RowDetail({ row, timezone, onClose, onSignIn, receipt, acts }: { row: NeedRow; timezone: string; onClose: () => void; onSignIn: () => void; receipt?: Receipt; acts: Acts }) {
+  const { busy, setBusy, run } = useBusy();
+  // The digest of the full request the explanation shows: Approve waits for it.
+  const [shown, setShown] = useState<string | null>(null);
+  const task = useTask(row.task?.id ?? "", onSignIn);
+  const later = <LaterMenu timezone={timezone} className="btn quiet" disabled={busy} onPick={(d) => run(() => acts.later(row, d))()} />;
+  const age = agoLabel(row.since);
+  const asked = row.kind === "answer" ? `Asked ${age}` : row.kind === "approval" ? `Filed ${age}` : row.kind === "failed" ? `Failed ${age}` : `Waiting ${age}`;
+  const head = (
+    <>
+      {row.agent ? <TeammateChip agent={{ key: row.agent.key, name: row.agent.name }} size={32} href={`#/agents/t/${row.agent.key}`} job={false} /> : <span className="ui-mate"><Monogram name={row.task?.title ?? "Task"} size={32} /><span className="ui-mate-text"><b>Waiting for you</b></span></span>}
+      <span className="home-drawer-age">{asked}</span>
+    </>
+  );
+  const actions = receipt ? (
+    <p className="home-done" role="status">
+      {receipt.text}
+      {receipt.onUndo && <Button size="sm" variant="quiet" onClick={receipt.onUndo}>Undo</Button>}
+    </p>
+  ) : row.kind === "answer" ? (
+    <div className="home-detail-answer">
+      <AnswerForm key={`${row.id}:${row.wait}:${row.since}`} questions={row.questions} askedAbove onAnswer={(t) => (setBusy(true), acts.answer(row, t).finally(() => setBusy(false)))} />
+      {later}
+    </div>
+  ) : row.kind === "approval" ? (
+    <>
+      <Decide d={row.decision} shown={shown} hold={busy} onBusy={setBusy} onDecided={(d) => acts.decided(row, d)} onSignIn={onSignIn} />
+      {later}
+    </>
+  ) : row.kind === "open" ? (
+    <>
+      <Button variant="primary" disabled={busy} onClick={run(() => acts.done(row))}>Done</Button>
+      {later}
+      <Button variant="quiet" disabled={busy} title="Close it as cancelled: it stays in history" onClick={run(() => acts.dismiss(row))}>Dismiss</Button>
+    </>
+  ) : row.kind === "failed" ? (
+    <>
+      <Button variant="primary" disabled={busy} title="Run the failed work again" onClick={run(() => acts.retry(row))}>Retry</Button>
+      {later}
+    </>
+  ) : (
+    <>
+      <Button variant="primary" disabled={busy} onClick={run(() => acts.resolve(row, "delivered"))}>It arrived</Button>
+      <Button disabled={busy} onClick={run(() => acts.resolve(row, "failed"))}>It didn't arrive</Button>
+      {later}
+    </>
+  );
+  const title = row.kind === "approval" ? `Approve ${asks(row.decision)}?` : (row.task?.title ?? "");
+  return (
+    <RowDrawer rowId={`${row.kind}:${row.id}`} onClose={onClose} head={head} foot={row.task && <a className="home-drawer-open" href={`#/t/${row.task.identifier}`}>Open task <span aria-hidden>→</span></a>}>
+      <DetailBody title={title} actions={actions} facts={row.task ? taskFacts(task, row.task) : [["Task", "Not tied to a task"]]}>
+        {row.kind === "answer" && row.question.text && <div className="home-detail-part"><h4 className="home-detail-h">The question</h4><FencedText f={row.question} /></div>}
+        {row.kind === "failed" && row.why && <div className="home-detail-part"><h4 className="home-detail-h">What went wrong</h4><FencedText f={row.why} /></div>}
+        {row.kind === "delivery" && <p className="home-muted">It was sent on your behalf and nobody has confirmed it arrived.</p>}
+        {row.kind === "approval" && <ExplainPanel write={row.decision.id} onSignIn={onSignIn} onShown={setShown} />}
+        {row.kind !== "approval" && <TaskText task={task} />}
+      </DetailBody>
+    </RowDrawer>
+  );
+}
+
+/** A You're waiting on row in the drawer: what is owed, Done, Later and Dismiss, its task's details. */
+export function WaitingDetail({ w, timezone, onClose, onSignIn, close, later }: { w: Waiting; timezone: string; onClose: () => void; onSignIn: () => void; close: (w: Waiting, as: "done" | "cancelled") => void; later: (w: Waiting, date: string) => void }) {
+  const task = useTask(w.task.id, onSignIn);
+  const head = (
+    <>
+      <span className="ui-mate"><Monogram name={w.task.title} size={32} /><span className="ui-mate-text"><b>You're waiting on</b></span></span>
+      <span className="home-drawer-age">{w.quietDays >= 1 ? `Quiet for ${w.quietDays} ${w.quietDays === 1 ? "day" : "days"}` : `Open ${w.ageDays} ${w.ageDays === 1 ? "day" : "days"}`}</span>
+    </>
+  );
+  // Each action closes the drawer: the row leaves the card at once (and comes back with an error if refused).
+  const act = (f: () => void) => () => (f(), onClose());
+  return (
+    <RowDrawer rowId={`waiting:${w.id}`} onClose={onClose} head={head} foot={<a className="home-drawer-open" href={`#/t/${w.task.identifier}`}>Open task <span aria-hidden>→</span></a>}>
+      <DetailBody
+        title={w.task.title}
+        actions={
+          <>
+            <Button variant="primary" title="It arrived: close it" onClick={act(() => close(w, "done"))}>Done</Button>
+            <LaterMenu timezone={timezone} className="btn quiet" onPick={(d) => act(() => later(w, d))()} />
+            <Button variant="quiet" title="No longer waiting on it: cancel the task" onClick={act(() => close(w, "cancelled"))}>Dismiss</Button>
+          </>
+        }
+        facts={taskFacts(task, w.task)}
+      >
+        <TaskText task={task} />
+      </DetailBody>
+    </RowDrawer>
+  );
+}
+
+/** A card that is not in Needs you's newest rows (#/approvals/<id>): read alone, whatever its age, with its outcome, and decided here
+ * when it still waits on the owner (its own read, not Home's ten). */
+export function CardAlone({ write, onClose, onSignIn }: { write: string; onClose: () => void; onSignIn: () => void }) {
+  const [shown, setShown] = useState<string | null>(null);
+  const [row, setRow] = useState<DecisionRow | null>(null);
+  useEffect(() => {
+    let live = true;
+    opsApi.decisions(200, true).then(
+      (r) => live && setRow(r.rows.find((x) => x.id === write) ?? null),
+      // ignore: without the pending list the card is read-only; the explanation says why on its own
+      () => {},
+    );
+    return () => void (live = false);
+  }, [write]);
+  return (
+    <RowDrawer rowId={`card:${write}`} onClose={onClose} head={<span className="home-drawer-who"><b>Approval</b></span>} foot={<a className="home-drawer-open" href="#/agents/decisions">All decisions <span aria-hidden>→</span></a>}>
+      <div className="home-detail">
+        {row && <div className="home-detail-actions"><Decide d={row} shown={shown} onDecided={onClose} onSignIn={onSignIn} /></div>}
+        <ExplainPanel write={write} onSignIn={onSignIn} onShown={setShown} />
+      </div>
+    </RowDrawer>
+  );
+}
+
