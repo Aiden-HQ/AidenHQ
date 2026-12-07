@@ -463,7 +463,11 @@ setup_flows:
       - id: update_app
         kind: action
         op: setup:slack_config.update_app
+        title: Update your Slack app
+        text: Paste your Slack app's ID (its Basic Information page, App ID, starting with A). AidenHQ adds the current sign-in address and scopes to it. Needs a fresh **Slack config token** (from Make your Slack app).
+        ask: [app_id]
         args:
+          part: basic
           board_url: "{signin_url}"
   - id: slack-bot
     label: Aiden's Slack bot

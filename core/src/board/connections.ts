@@ -39,6 +39,8 @@ export type ConnectionDecl = {
   internal?: boolean;
   signin?: SigninDecl;
   setup?: { flow: string; done: boolean };
+  /** A setup step pairs the owner's own account on it (`pairs`): connected is not finished until that pairing lands. */
+  pairs?: boolean;
 };
 import type { Organisation } from "../settings/index.ts";
 export type { Organisation };
@@ -254,12 +256,15 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     return out;
   }
 
-  const tile = (j: Joined & { bulk: boolean }, users: Map<string, ConnectionTile["usedBy"]>, access: Map<string, { readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string }>): ConnectionTile => {
+  const tile = (j: Joined & { bulk: boolean }, users: Map<string, ConnectionTile["usedBy"]>, access: Map<string, { readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string }>, paired: Set<string>): ConnectionTile => {
     const decl = j.decl;
     const view = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, decl ?? {});
     const held = access.get(j.name);
     // With the organisation's read-only app in place there is no access to change: it is a plain Reconnect. A grant that records its scopes starts the picker from them.
-    const shown = held?.readOnly && view.action?.label === "Change access" ? { ...view, action: { ...view.action, label: "Reconnect" } } : view;
+    const unpaired = decl?.pairs === true && !paired.has(j.name) && (view.state === "connected" || view.state === "unchecked");
+    const shown: ConnectionStateView = unpaired
+      ? { state: "needs_setup", label: "Not paired yet", why: "Open the link on your phone to finish.", action: { kind: "setup", label: "Finish pairing", href: `#/connections/setup/${decl?.module ?? ""}` } }
+      : held?.readOnly && view.action?.label === "Change access" ? { ...view, action: { ...view.action, label: "Reconnect" } } : view;
     const start = held?.defaultAccount ? held.granted?.[held.defaultAccount] : undefined;
     const groups = (decl?.signin?.groups ?? []).map((g) => (start ? { ...g, on: start.includes(g.id) } : g));
     return {
@@ -290,6 +295,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const ds = decls(ctx.ws);
       const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
       const users = await usedBy(ctx.ws);
+      const paired = new Set((await store.pool.query("select connection from core.connection_owners where workspace_id = $1", [ctx.ws])).rows.map((r) => String(r.connection)));
       const defs = new Map((await (d.added?.list() ?? Promise.resolve([]))).map((r) => [r.name, r]));
       const mine = rows.filter((j) => !isProvider(j.name) && listed(j.decl, j.row.status));
       const active = await activeProvider(d.settings, ctx.ws);
@@ -300,11 +306,11 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const picked = z.string().catch("").parse(chosen?.value);
       const domain = z.string().catch("").parse(email?.value).split("@")[1]?.toLowerCase() ?? "";
       return {
-        tiles: mine.filter((j) => !j.decl?.added).map((j) => tile(j, users, access)),
+        tiles: mine.filter((j) => !j.decl?.added).map((j) => tile(j, users, access, paired)),
         added: mine.flatMap((j) => {
           const r = defs.get(j.name);
           if (!j.decl?.added || !r) return [];
-          return [{ ...tile(j, users, access), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, testPath: r.testPath ?? null, revision: r.revision } }];
+          return [{ ...tile(j, users, access, paired), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, testPath: r.testPath ?? null, revision: r.revision } }];
         }),
         organisations: orgs.map((o) => ({ id: o.id, name: o.name, domains: o.domains, connections: [...new Set(o.clients.map((c) => c.module))] })),
         organisation: {

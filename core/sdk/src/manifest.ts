@@ -370,6 +370,8 @@ const SetupFlow = z.strictObject({
     text: z.string().min(1).max(6000).optional(),
     // A wait step with `pairs: <attesting connection>` shows that connection's owner pairing: a code to send from the owner's own account (with `pair_link`, its link and QR code); the step ends when the pairing lands.
     pairs: text.optional(),
+    // An action's inputs the owner types before pressing it (each sent as the press's input under that name).
+    ask: z.array(name).max(4).optional(),
     secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional(), /** An action's fixed arguments; the press's own input adds to them. A string `{signin_url}` becomes the board's sign-in address (dropped when the board has no https address). */ args: z.record(z.string(), z.unknown()).optional() })).min(1),
 });
 

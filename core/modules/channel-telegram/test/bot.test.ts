@@ -10,6 +10,7 @@ import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
 import { chat } from "../src/chat.ts";
 import { FILE_FAILED, FILE_TOO_BIG, IMAGE_FORMAT, NOT_HEARD, VOICE_OFF } from "../src/media.ts";
+import { declsOf } from "../../../src/runtime/board.ts";
 import { botLink } from "../src/pair.ts";
 import { listen, type ListenHost } from "../src/updates.ts";
 
@@ -317,4 +318,11 @@ test("the board's pairing shows whether the owner is paired, and the module answ
   expect(await ask('{"ok":true,"result":{"username":"my_aiden_bot"}}')).toEqual({ link: "https://t.me/my_aiden_bot?start=" });
   expect(seen).toEqual(["cred https://api.telegram.org/bot<token>/getMe"]);
   await expect(ask('{"ok":false}')).rejects.toThrow("getMe failed");
+}, 60_000);
+
+test("a connected bot that is not paired yet is still offered its setup", async () => {
+  h = await botWorld();
+  const x = h;
+  const decl = declsOf(x.host.registry.modules.values(), undefined).find((d) => d.name === "telegram_bot");
+  expect(decl?.pairs).toBe(true);
 }, 60_000);

@@ -41,10 +41,10 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
     );
     return () => void (live = false);
   }, [module, onSignIn]);
-  const body = !flows ? (
+  const body = !flows || !tile ? (
     <p className="setup-hint" role="status">{error ? `Couldn't load setup: ${error}` : flows === null ? "This module has no setup." : "Loading…"}</p>
   ) : (
-    <Ways module={module} flows={flows} onDone={onDone} onSignIn={onSignIn} done={mine?.setup?.done === true} inline={inline} />
+    <Ways module={module} flows={flows} onDone={onDone} onSignIn={onSignIn} done={mine?.setup?.done === true} unpaired={mine?.view.action?.label === "Finish pairing"} inline={inline} />
   );
   if (inline) return body;
   return (
@@ -58,7 +58,7 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
   );
 }
 
-function Ways({ module, flows, done, inline, onDone, onSignIn }: { module: string; flows: Flow[]; done: boolean; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
+function Ways({ module, flows, done, unpaired, inline, onDone, onSignIn }: { module: string; flows: Flow[]; done: boolean; unpaired: boolean; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
   // A link or an error that names a step (`?step=audience`) opens the way whose instructions hold it.
   const [way, setWay] = useState((flows.find((f) => f.id === requestedFlow()) ?? flows.find((f) => f.steps.some((s) => names(s, requestedStep()))) ?? flows[0])?.id ?? "");
   const flow = flows.find((f) => f.id === way) ?? flows[0];
@@ -75,7 +75,8 @@ function Ways({ module, flows, done, inline, onDone, onSignIn }: { module: strin
     addEventListener("hashchange", go);
     return () => removeEventListener("hashchange", go);
   }, [flows, way]);
-  const [finished, setFinished] = useState<Record<string, number>>({});
+  // Saved but not paired (the tile says "Finish pairing"): the page opens at the pairing step, not at the token prompt.
+  const [finished, setFinished] = useState<Record<string, number>>(() => (unpaired ? Object.fromEntries(flows.map((f) => [f.id, Math.max(0, f.steps.findIndex((s) => s.pairs))])) : {}));
   const n = finished[way] ?? 0;
   if (!flow) return <p className="setup-hint">This module has no setup.</p>;
   const complete = done || n >= flow.steps.length;
@@ -111,6 +112,7 @@ function Step({ n, title, state, children }: { n: number; title: string; state: 
 
 function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: string; flow: string; step: StepDecl; n: number; state: "open" | "done" | "wait"; onDone: () => void; onSignIn: () => void }) {
   const [value, setValue] = useState("");
+  const [asked, setAsked] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // This action press's own id: the kernel runs a press once however often it is sent.
@@ -163,7 +165,16 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
           ))}
         </div>
       )}
-      {state === "open" && step.kind === "action" && <Button variant="primary" disabled={busy} onClick={() => void run()}>{words(step.id)}</Button>}
+      {state === "open" && step.kind === "action" && (
+        <>
+          {(step.ask ?? []).map((name) => (
+            <Field key={name} label={words(name)}>
+              {(id, d) => <Input id={id} aria-describedby={d} autoComplete="off" value={asked[name] ?? ""} onChange={(e) => setAsked((a) => ({ ...a, [name]: e.target.value }))} />}
+            </Field>
+          ))}
+          <Button variant="primary" disabled={busy || (step.ask ?? []).some((name) => !asked[name]?.trim())} onClick={() => void run(Object.fromEntries((step.ask ?? []).map((name) => [name, asked[name]?.trim() ?? ""])))}>{words(step.id)}</Button>
+        </>
+      )}
       {state === "open" && step.kind === "wait" && step.pairs && <OwnerPairing connection={step.pairs} onDone={onDone} />}
       {state === "open" && step.kind === "wait" && !step.pairs && <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Waiting for the sign-in. <a href="#/connections">Connect it in Connections</a> if it hasn't started.</p>}
       {state === "open" && step.kind !== "paste" && error && <Banner tone="danger">{error}</Banner>}
