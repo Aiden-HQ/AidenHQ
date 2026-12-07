@@ -63,8 +63,6 @@ const DIGEST_BYTES = 2_200;
 const LINE_MAX = 300;
 /** The kinds that wait for the digest; a decision, an alert and a scheduled report go at once. */
 const ROUTINE: readonly NoticeKind[] = ["done", "info"];
-/** The `channels` setting's default (owner-channel's notify_transports), when it holds no list. */
-const DEFAULT_CHANNELS = ["slack", "channel-telegram", "channel-push", "whatsapp"];
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const Row = z.object({ id: z.string(), kind: z.enum(NOTICE_KINDS), prefer: z.string().nullable(), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), at: z.number(), attempts: z.number(), decision_id: z.string().nullable() });
@@ -111,7 +109,8 @@ const Cursor = z.coerce.bigint();
 /** The order to try: the channel the owner last wrote from, then the owner's channel setting, among the connected
  *  channels; silent ones go last for what needs the owner now. */
 function channelOrder(setting: unknown, connected: Channel[], kind: NoticeKind, last?: string | null): Channel[] {
-  const listed = Array.isArray(setting) && setting.every((x) => typeof x === "string") ? setting : DEFAULT_CHANNELS;
+  // The settings view reads an unsaved list as the setting's own default (CORE_SETTINGS.channels), and saves only valid lists.
+  const listed = z.array(z.string()).parse(setting);
   const order = last && listed.includes(last) ? [last, ...listed.filter((m) => m !== last)] : listed;
   const to = order.flatMap((m) => connected.filter((c) => c.module === m));
   return kind === "decision" || kind === "alert" ? [...to.filter((c) => !c.silent), ...to.filter((c) => c.silent)] : to;
