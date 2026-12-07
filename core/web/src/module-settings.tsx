@@ -6,7 +6,7 @@ import { SettingsCard, type RowOpts } from "./SettingsForm";
 import { effective } from "./settings-format";
 import { useSettingsRead } from "./settings-ui";
 import { SkeletonLines } from "./Skeleton";
-import { EmptyState } from "./ui";
+import { Button, EmptyState, Input } from "./ui";
 import "./settings.css";
 
 const text = (v: unknown) => JSON.stringify(v ?? null, null, 2);
@@ -43,17 +43,40 @@ function Json({ label, value, set }: { label: string; value: unknown; set: (v: u
   );
 }
 
-/** A row the card would show read-only: its map or list of maps. */
-const isMap = (r: SettingRow) => {
+/** A list of text items: one field each, Remove, then Add. */
+function EntryList({ label, entry, items, set }: { label: string; entry: string; items: string[]; set: (v: unknown) => void }) {
+  return (
+    <div className="mset-list">
+      {items.map((x, i) => (
+        <div key={i} className="mset-entry">
+          <Input aria-label={`${label}: ${entry} ${i + 1}`} value={x} onChange={(e) => set(items.map((y, j) => (j === i ? e.target.value : y)))} />
+          <Button size="sm" variant="quiet" onClick={() => set(items.filter((_, j) => j !== i))}>Remove</Button>
+        </div>
+      ))}
+      <Button size="sm" onClick={() => set([...items, ""])}>Add {entry}</Button>
+    </div>
+  );
+}
+
+/** The editor for a row the card can't edit, by its declared type (or the one its value implies): a list of text as items, a map or a
+ * list of maps as JSON. Undefined for every other row, which the card edits itself. */
+function editorFor(r: SettingRow): RowOpts | undefined {
+  const d = r.decl!;
   const v = effective(r);
-  return r.decl?.type === "object" || (v !== null && typeof v === "object" && (!Array.isArray(v) || v.some((x) => x && typeof x === "object")));
-};
+  const list = d.type === "array" || Array.isArray(v);
+  if (!list && d.type !== "object" && !(v !== null && typeof v === "object")) return undefined;
+  if (list && d.values?.length) return undefined;
+  const items = Array.isArray(v) ? v : [];
+  if (list && d.entry && items.every((x) => typeof x === "string"))
+    return { wide: true, control: (x, set) => <EntryList label={d.title} entry={d.entry!} items={(Array.isArray(x) ? x : []) as string[]} set={set} /> };
+  return { wide: true, control: (x, set) => <Json label={d.title} value={x ?? (list ? [] : {})} set={set} /> };
+}
 
 export function ModuleSettings({ scope, onSignIn }: { scope: string; onSignIn: () => void }) {
   const { data, error, reload } = useSettingsRead(scope, onSignIn);
   const rows = useMemo(() => (data?.rows ?? []).filter((r) => r.decl && r.active && !r.decl.install), [data]);
   const opts = useMemo(
-    () => Object.fromEntries(rows.filter(isMap).map((r) => [r.key, { wide: true, control: (v, set) => <Json label={r.decl!.title} value={v} set={set} /> } satisfies RowOpts])),
+    () => Object.fromEntries(rows.flatMap((r) => { const o = editorFor(r); return o ? [[r.key, o] as const] : []; })),
     [rows],
   );
   if (error && !data) return <EmptyState><strong>Couldn't load the settings.</strong> {error}</EmptyState>;

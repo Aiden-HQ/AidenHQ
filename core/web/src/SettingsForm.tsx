@@ -40,6 +40,8 @@ const firstSentence = (doc?: string) => {
   const m = /^(.{20,160}?[.:;])(\s|$)/.exec(t);
   return m ? m[1]!.replace(/[:;]$/, ".") : t.length > 160 ? `${t.slice(0, 157)}…` : t;
 };
+/** The value that landed elsewhere: a map or list whole (its summary could read the same as the draft), anything else in words. */
+const theirsText = (v: unknown, choices?: readonly unknown[], labels?: Record<string, string>) => (v && typeof v === "object" ? JSON.stringify(v) : valueText(v, choices, labels));
 const words = (v: unknown) => String(v).replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 
 const textOf = (v: unknown) => (Array.isArray(v) ? v.join(", ") : v === null || v === undefined ? "" : String(v));
@@ -185,6 +187,8 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   // The revision each touched row had when the owner first touched it: what Save is checked against.
   const bases = useRef<Record<string, number>>({});
+  const latest = useRef(draft);
+  latest.current = draft;
   // The save, its receipt (Undo for 30 s) and a stale base's newer value are live-save's; `saved` keeps what the receipt says.
   const live = useLiveSave(reload, onSignIn);
   const { busy } = live;
@@ -217,7 +221,9 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
   async function save() {
     const lines = edits.map(({ r, next }) => line(r, next));
     const changes: Change[] = edits.map(({ r, next }) => ({ subject: r.subject, value: next, base: bases.current[r.key] ?? r.rev }));
-    if (await live.save(changes)) (drop(edits.map(({ r }) => r.key)), setSaved(lines));
+    const sent = { ...draft };
+    // The reload inside the save runs with the controls unlocked: only a draft still equal to what was sent is cleared.
+    if (await live.save(changes)) (drop(edits.filter(({ r }) => same(latest.current[r.key], sent[r.key])).map(({ r }) => r.key)), setSaved(lines));
   }
   const useTheirs = () => {
     if (!stale) return;
@@ -256,7 +262,7 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
               {help}
               {o.below}
               {note && <span className="st-set-note bad">{note}</span>}
-              {stale?.subject === r.key && <span className="st-set-note" role="status">Changed elsewhere: {valueText(stale.value, r.decl?.values, o.labels)}.</span>}
+              {stale?.subject === r.key && <span className="st-set-note" role="status">Changed elsewhere: {theirsText(stale.value, r.decl?.values, o.labels)}.</span>}
               {host && <span className={`st-set-note${r.host === "failed" ? " bad" : ""}`} role="status">{host}</span>}
             </>
           }
@@ -291,7 +297,7 @@ export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead
             {stale ? (
               <>
                 <Button variant="quiet" onClick={keepMine} disabled={busy}>Keep mine</Button>
-                <Button variant="primary" onClick={useTheirs} disabled={busy}>Use {valueText(stale.value, theirs?.decl?.values, theirs ? optsOf(theirs).labels : undefined)}</Button>
+                <Button variant="primary" onClick={useTheirs} disabled={busy}>{stale.value && typeof stale.value === "object" ? "Use theirs" : `Use ${valueText(stale.value, theirs?.decl?.values, theirs ? optsOf(theirs).labels : undefined)}`}</Button>
               </>
             ) : (
               <>

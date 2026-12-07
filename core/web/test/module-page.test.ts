@@ -422,6 +422,18 @@ describe("module settings", () => {
     expect((el.querySelector("input") as HTMLInputElement).value).toBe("7");
   });
 
+  it("edits an unset list as items and sends a list", async () => {
+    const list = { rows: [{ subject: { kind: "setting", key: "topics" }, key: "setting:topics", value: null, default: null, rev: 2, overridden: false, active: true, decl: { title: "Topics", type: "array", entry: "topic" } }], revisions: [] };
+    const sent = kernel((p, m) => (p.startsWith("/api/settings?") ? list : p === "/api/settings" && m === "POST" ? { revision: "rev-9", rev: {} } : undefined));
+    const el = await mount(createElement(ModuleSettings, { scope: "acme", onSignIn: () => {} }));
+    await settle();
+    await act(async () => button(el, "Add topic").click());
+    await type(el, "a, b");
+    await act(async () => button(el, "Save").click());
+    await settle();
+    expect(sent.find((s) => s.method === "POST")!.body.changes[0].value).toEqual(["a, b"]);
+  });
+
   it("shows a host setting as applying, and waiting when no updater is running", async () => {
     kernel((p) => (p.startsWith("/api/settings?") ? { rows: [{ ...rows({ apply: "host" }).rows[0], host: "waiting_updater" }], revisions: [] } : undefined));
     const el = await mount(createElement(ModuleSettings, { scope: "acme", onSignIn: () => {} }));

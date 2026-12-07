@@ -8,7 +8,6 @@ import { agentsApi } from "./kernel-agents";
 import { modulesApi } from "./kernel-modules";
 import { HttpStatusError } from "./kernel";
 import { connectionsApi } from "./kernel-connections";
-import { opsApi } from "./kernel-ops";
 
 /** The address after `#/`: its path decoded, its query (after the first `?`) left encoded for URLSearchParams to read (an encoded `&` or `?` in a value stays in it); a malformed escape stays raw. */
 export function hashPath(): string {
@@ -52,8 +51,6 @@ export const QUERIES = {
     if (e instanceof HttpStatusError && e.status === 404) return { pages: [] };
     throw e;
   })),
-  // Tasks › Scheduled: one row per schedule. Memory only.
-  schedules: q("schedules", opsApi.schedules, false),
   // The roster the chat reads: who `@` offers (agents with a chat). Memory only.
   chatAgents: q("chat.agents", chatApi.agents, false),
 };

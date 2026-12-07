@@ -24,26 +24,26 @@ const message = (e: unknown) =>
   e instanceof HttpStatusError && e.code === "stale_base" ? "This schedule changed elsewhere. It now shows the latest." : e instanceof Error ? e.message : String(e);
 
 export function ScheduledView({ onSignIn }: { onSignIn: () => void }) {
-  const q = useQuery(QUERIES.schedules, onSignIn);
+  const q = useQuery(QUERIES.board, onSignIn);
   useEvents(["tasks", "settings"], q.reload);
   const header = <PageHeader title="Scheduled" sub="Everything that runs on its own. Times are in each schedule's time zone." actions={<a className="btn" href="#/agents/library">Browse the library</a>} />;
   const loading = <div className="sched-rows">{[0, 1, 2].map((i) => <div key={i} className="sched-row"><SkeletonLines lines={2} /></div>)}</div>;
   return (
     <QueryPage q={q} what="what's scheduled" label="Scheduled" className="mods lib" header={header} skeleton={loading}>
-      {({ rows }) =>
+      {({ schedules: rows }) =>
         rows.length === 0 ? (
           <EmptyState action={<a className="btn primary" href="#/agents/library">Browse the library</a>}>
             <strong>Nothing is scheduled yet.</strong> Install a recipe, or ask Aiden in your own words: "Every weekday at 9, list my overdue tasks."
           </EmptyState>
         ) : (
-          <div className="sched-rows">{rows.map((r) => <ScheduleRow key={r.id} r={r} reload={q.reload} onSignIn={onSignIn} />)}</div>
+          <div className="sched-rows">{rows.map((r) => <ScheduleRow key={r.id} r={r} stale={q.stale} reload={q.reload} onSignIn={onSignIn} />)}</div>
         )
       }
     </QueryPage>
   );
 }
 
-function ScheduleRow({ r, reload, onSignIn }: { r: ScheduledRow; reload: () => Promise<void>; onSignIn: () => void }) {
+function ScheduleRow({ r, stale, reload, onSignIn }: { r: ScheduledRow; stale: boolean; reload: () => Promise<void>; onSignIn: () => void }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [problem, setProblem] = useState("");
@@ -108,7 +108,7 @@ function ScheduleRow({ r, reload, onSignIn }: { r: ScheduledRow; reload: () => P
         {r.lastRunAt ? <span className="sched-last-at" title="The last time this schedule came due. A paused schedule skips its slots.">Last due {agoLabel(r.lastRunAt)}</span> : <span className="none">Hasn't come due yet</span>}
       </div>
       <div className="sched-actions">
-        <button className="btn sm" disabled={busy || r.paused} onClick={() => void run()}>Run now</button>
+        <button className="btn sm" disabled={busy || r.paused || stale} onClick={() => void run()}>Run now</button>
         <button className="btn sm" disabled={busy} onClick={() => (setText(""), setBase(r.revs.cron), setEditing(!editing))}>Change time</button>
         <button className="btn sm" disabled={busy} onClick={() => void pause()}>{r.paused ? "Resume" : "Pause"}</button>
       </div>
