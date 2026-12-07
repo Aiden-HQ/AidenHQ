@@ -181,6 +181,8 @@ test("the app-session relay needs its header, reaches only the gate, and keeps a
     g.gate.relay(extra, `http://127.0.0.1:${fakeGate.port}`);
     const relay = (path: string, headers: Record<string, string> = {}) => fetch(`${g.url}${path}`, { headers });
     expect((await relay("/mcp/apps/alpha/x")).status).toBe(401);
+    // A box's session never goes this way: only through the box relay.
+    expect((await relay("/mcp/apps/alpha/x", { "x-aidenhq-app-session": `ahqb_${"b".repeat(43)}` })).status).toBe(401);
     const ok = await relay("/mcp/apps/alpha/x/y?z=1", { "x-aidenhq-app-session": "ahqs_t", "x-aidenhq-gate": "forged" });
     expect(ok.status).toBe(200);
     expect(ok.headers.get("content-security-policy")).toBe("sandbox");

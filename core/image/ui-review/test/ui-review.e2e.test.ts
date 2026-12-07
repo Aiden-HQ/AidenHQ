@@ -171,7 +171,7 @@ describe("signed in and guarded", chrome, () => {
     const bad = JSON.parse(readFileSync(result, "utf8")) as { error?: string };
     assert.match(bad.error ?? "", /refused|didn't go through/); assert.ok(!JSON.stringify(bad).includes("not-the-password"));
     // A form that would post the password to another origin, or put it in an address, is stopped before it sends.
-    for (const [page, why] of [["/login-elsewhere", /to http:\/\/api\.localhost/], ["/login-get", /in an address/]] as const) {
+    for (const [page, why] of [["/login-elsewhere", /to http:\/\/api\.localhost/], ["/login-get", /in an address/], ["/login-hop", /to http:\/\/api\.localhost/]] as const) {
       writeFileSync(input, JSON.stringify({ login_url: fx(page), username: SIGN_IN.user, password: SIGN_IN.password }));
       assert.equal((await login("job", { in: input, result })).code, 0);
       const r = JSON.parse(readFileSync(result, "utf8")) as { error?: string };
@@ -581,7 +581,7 @@ test("ui-review put and get move a run's files through the job tools, a big one 
     assert.equal(await run(["put", "--run", "r-1", join(dir, "queue.json"), join(dir, "clip.webm"), `${join(dir, "a.png")}=fix-1-before-a.png`]), 0);
     const puts = t.calls.filter((c) => c.op === "evidence-put");
     assert.deepEqual(puts.map((c) => (c.body.files as unknown[]).length), [1, 2], "the recording goes in a call of its own");
-    assert.ok(puts.every((c) => c.bytes <= 8 * 1024 * 1024 && c.body.run === "r-1"));
+    assert.ok(puts.every((c) => c.bytes <= 12 * 1024 * 1024 && c.body.run === "r-1"));
     assert.ok(store.has("fix-1-before-a.png"));
     const back = tmp();
     assert.equal(await run(["get", "--run", "r-1", "--out", back, "queue.json"]), 0);
@@ -592,6 +592,9 @@ test("ui-review put and get move a run's files through the job tools, a big one 
     // design_evidence_put takes at most 50 files a call, however small.
     const many = Array.from({ length: 51 }, (_, i) => { const f = join(dir, `s${i}.png`); writeFileSync(f, "x"); return f; });
     assert.deepEqual(batches("r-1", many).map((b) => b.length), [50, 1]);
+    // A 7 MB recording fits: 8 MB is the file's own bytes, its Base64 request may be larger.
+    writeFileSync(join(dir, "big.webm"), Buffer.alloc(7 * 1024 * 1024, 3));
+    assert.deepEqual(batches("r-1", [join(dir, "big.webm")]).map((b) => b.length), [1]);
   } finally { t.close(); }
 });
 

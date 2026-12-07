@@ -146,7 +146,8 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown> |
 const no = (status: number, msg: string, extra: Omit<Refusal, "status" | "msg"> = {}): Decision => ({ refuse: { status, msg, ...extra } });
 export type Log = (o: Record<string, unknown>) => void;
 
-export type GateDeps = { kernel: Kernel; signer: () => Signer; pool: Pool; log?: Log; front?: (token: string, aud: string, f: FrontDoor) => Promise<string> };
+// `secret`: the gate secret, which the kernel's box relay sends with a box's session (`ahqb_`); absent, no box session passes.
+export type GateDeps = { kernel: Kernel; signer: () => Signer; pool: Pool; secret?: () => string; log?: Log; front?: (token: string, aud: string, f: FrontDoor) => Promise<string> };
 
 /** The visitor door (:3130). */
 export function createGate(d: GateDeps): Server {
@@ -243,6 +244,9 @@ export function createGate(d: GateDeps): Server {
   async function appSession(req: IncomingMessage, t: Table, app: string, r: { norm: URL; raw: string; read: boolean; upgrade: boolean }): Promise<Decision> {
     const presented = req.headers[APP_SESSION_HEADER];
     if (typeof presented !== "string" || !APP_SESSION_SHAPE.test(presented)) return no(401, "unauthorized: no app session");
+    // A box's session comes only through the kernel's box relay, which proves itself with the gate secret.
+    const kernelSent = typeof req.headers[GATE_HEADER] === "string" && !!d.secret && safeEqual(String(req.headers[GATE_HEADER]), d.secret());
+    if (presented.startsWith("ahqb_") && !kernelSent) return no(401, "unauthorized: no app session");
     const s = await d.kernel.appSession({ token: presented, app });
     if (!s) return no(401, "unauthorized: this app session has ended: call app_session again");
     if (under(r.norm, r.raw, "auth") || under(r.norm, r.raw, "aidenhq")) return no(404, "not found");

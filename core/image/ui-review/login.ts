@@ -68,12 +68,19 @@ async function signIn(page: PwPage, url: string, user: string, password: string,
   // The password goes only to the login's own origin, in a request body: a form posting it elsewhere, or putting it in an
   // address (a GET form, a redirect), is stopped before it leaves.
   const spelled = [password, encodeURIComponent(password), new URLSearchParams({ p: password }).toString().slice(2)].filter((v) => v.length >= 4);
+  // Every page of the context (a popup too); a request carrying it is sent from here, one hop at a time, so a 307/308 that would
+  // carry the body elsewhere is stopped as well.
   let leaked = "";
-  await page.route("**/*", (route) => {
+  const stop = (why: string) => { leaked ||= why; };
+  await page.context().route("**/*", async (route) => {
     const r = route.request(), at = r.url(), body = r.postData() ?? "";
     const inUrl = spelled.some((v) => at.includes(v)), inBody = spelled.some((v) => body.includes(v));
-    if (inUrl || (inBody && new URL(at).origin !== own)) { leaked ||= inUrl ? "in an address" : `to ${new URL(at).origin}`; return route.abort(); }
-    return route.continue();
+    if (inUrl || (inBody && new URL(at).origin !== own)) { stop(inUrl ? "in an address" : `to ${new URL(at).origin}`); return route.abort(); }
+    if (!inBody) return route.continue();
+    const res = await route.fetch({ maxRedirects: 0 });
+    const next = [307, 308].includes(res.status()) ? res.headers()["location"] : undefined;
+    if (next && new URL(next, at).origin !== own) { stop(`to ${new URL(next, at).origin}`); return route.abort(); }
+    return route.fulfill({ response: res });
   });
   await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
   await ready(page);
@@ -113,7 +120,7 @@ type Login = Omit<SessionMeta, "rung" | "again">;
 async function signedIn(fn: (page: PwPage) => Promise<Login>, rung: Rung, mode: Mode = "any", initial?: StorageState): Promise<{ state: StorageState; login: Login }> {
   const b = await launch({ mode });
   try {
-    const ctx = await b.browser.newContext({ viewport: { width: 1512, height: 900 }, ...(initial ? { storageState: initial as never } : {}) });
+    const ctx = await b.browser.newContext({ viewport: { width: 1512, height: 900 }, serviceWorkers: "block", ...(initial ? { storageState: initial as never } : {}) });
     const page = await ctx.newPage();
     let login: Login;
     try { login = await fn(page); } catch (e) { throw e instanceof LoginError ? e : new LoginError(`the ${rung} sign-in failed in the browser`); }

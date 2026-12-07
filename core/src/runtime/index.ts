@@ -7,7 +7,7 @@ import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { resultText, type HostPorts } from "../loop/index.ts";
 import { refuse, WorkspaceId, type Actor, type AttemptRef, type Refusal, type SandboxId } from "../kinds/index.ts";
-import { appSources, appUrl, asText, createGate, identityKeys, mountAppCalls, mountSetup, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { appSources, appUrl, asText, createGate, gateSecret, identityKeys, mountAppCalls, mountSetup, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
@@ -251,7 +251,7 @@ export async function startCore(
   const boxPort = deps.sandbox ? new URL(deps.sandbox.launcher.boxUrl).port : "";
   const appSessions =
     host && deps.modules
-      ? boxAppSessions({ store, vault: deps.modules.vault, limits, gateUrl: deps.appsGate?.url ?? "http://gate:3130", origin: (app) => `http://${app}.app-session.localhost${boxPort ? `:${boxPort}` : ""}` })
+      ? boxAppSessions({ store, vault: deps.modules.vault, limits, gateSecret: () => gateSecret(deps.modules!.vault), gateUrl: deps.appsGate?.url ?? "http://gate:3130", origin: (app) => `http://${app}.app-session.localhost${boxPort ? `:${boxPort}` : ""}` })
       : undefined;
   const boxOp =
     host && deps.modules

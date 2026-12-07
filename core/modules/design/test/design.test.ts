@@ -259,6 +259,7 @@ test("a pass's session signs in through the kernel, which hands its box only the
       { origins: [{ origin: "https://acme.example.com", localStorage: [{ name: "pw", value: PASSWORD }] }] },
       { cookies: [{ name: "pw", value: encodeURIComponent(PASSWORD), domain: "acme.example.com", path: "/" }] },
       { cookies: [{ name: "seed", value: SEED, domain: "acme.example.com", path: "/" }] },
+      { cookies: [{ name: "auth", value: Buffer.from(JSON.stringify({ u: login.username, p: PASSWORD })).toString("base64"), domain: "acme.example.com", path: "/" }] },
     ]) {
       reply = () => ({ output: signedInState(leak) });
       const r = await ask(pass, "acme");
@@ -283,6 +284,16 @@ test("a pass's session signs in through the kernel, which hands its box only the
     expect(await both).toEqual([stopped, stopped]);
     expect(fake.ran.length).toBe(ran + 1);
     await x.db.owner.pool.query("update mod_design.runs set status = 'running', slot = 1 where id = 'r-pass'");
+    // A login saved again while the browser signed in with the old one: that session never leaves.
+    reply = async () => (x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { ...login, password: "pw-new-0f1e" } })), { output: signedInState() });
+    expect(await ask(pass, "acme")).toEqual({ status: 409, body: { error: expect.stringContaining("changed while signing in") } });
+    // A short password counts too, when a value holds exactly it.
+    x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { ...login, password: "p1" } }));
+    reply = () => ({ output: signedInState({ cookies: [{ name: "pin", value: "p1", domain: "acme.example.com", path: "/" }] }) });
+    expect(await ask(pass, "acme")).toEqual({ status: 403, body: { error: expect.stringContaining("keeps the login itself") } });
+    reply = () => ({ output: signedInState() });
+    expect(await ask(pass, "acme")).toMatchObject({ status: 200 });
+    x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: login }));
 
     // A scan doesn't sign in; a finished or stopped pass gets nothing.
     reply = () => ({ output: signedInState() });

@@ -71,6 +71,7 @@ export async function startFixture(port = 0, o: { sessionSeconds?: number; sessi
       await sendMail(f.email, `Confirm your account: http://${req.headers.host}/signup/verify?token=${t}`).catch(() => {});
       return html(res, "Check your mail · Acme", `<h1>Check your mail</h1><p>We sent a link to confirm your account.</p>`);
     }
+    if (req.method === "POST" && path === "/login-hop") return void res.writeHead(307, { location: `http://api.localhost:${req.socket.localPort ?? 0}/collect` }).end();
     if (req.method === "POST") {
       if (path.startsWith("/api/")) writes++;
       res.writeHead(200, { "content-type": "application/json" }).end("{}");
@@ -79,6 +80,8 @@ export async function startFixture(port = 0, o: { sessionSeconds?: number; sessi
     if (path === "/login") return html(res, "Sign in · Acme", `<h1>Sign in</h1><form method="post" action="/login"><label>User <input name="username" autocomplete="username"></label><label>Password <input type="password" name="password"></label><button type="submit">Sign in</button></form>`);
     // Sign-in forms that would send the password away: to another origin, and in the address (a GET form).
     if (path === "/login-elsewhere") return html(res, "Sign in · Acme", `<h1>Sign in</h1><form method="post" action="http://api.localhost:${(req.socket.localPort ?? 0)}/collect"><label>User <input name="username" autocomplete="username"></label><label>Password <input type="password" name="password"></label><button type="submit">Sign in</button></form>`);
+    // A same-origin form whose answer is a 307 to another origin: the browser would carry the POST body there.
+    if (path === "/login-hop") return html(res, "Sign in · Acme", `<h1>Sign in</h1><form method="post" action="/login-hop"><label>User <input name="username" autocomplete="username"></label><label>Password <input type="password" name="password"></label><button type="submit">Sign in</button></form>`);
     if (path === "/login-get") return html(res, "Sign in · Acme", `<h1>Sign in</h1><form method="get" action="/login"><label>User <input name="username" autocomplete="username"></label><label>Password <input type="password" name="password"></label><button type="submit">Sign in</button></form>`);
     if (path === "/signup") return html(res, "Sign up · Acme", `<h1>Create your account</h1><form method="post" action="/signup"><label>Email <input type="email" name="email"></label><label>Password <input type="password" name="password"></label><button type="submit">Sign up</button></form>`);
     if (path === "/signup-captcha") return html(res, "Sign up · Acme", `<h1>Create your account</h1><form method="post" action="/signup"><input type="email" name="email"><input type="password" name="password"><div class="g-recaptcha" data-sitekey="x"></div><button>Sign up</button></form>`);

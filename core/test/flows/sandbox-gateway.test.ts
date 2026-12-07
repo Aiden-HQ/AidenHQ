@@ -118,7 +118,7 @@ async function world(o: { spec?: Partial<SessionSpec>; codeHost?: CodeHost; list
   // The gate (the only one that reaches an app's network) as the relay sees it: set by a test, else unreachable.
   const gate = { url: "http://127.0.0.1:9" };
   const clock = { skew: 0 };
-  const sessions = boxAppSessions({ now: () => Date.now() + clock.skew, store: db.store, vault: { get: (k) => keys.get(k), put: (k, v) => void keys.set(k, v) }, limits: async () => limits, origin: (app) => `http://${app}.app-session.localhost:8200`, get gateUrl() { return gate.url; } });
+  const sessions = boxAppSessions({ now: () => Date.now() + clock.skew, gateSecret: () => "gate-secret", store: db.store, vault: { get: (k) => keys.get(k), put: (k, v) => void keys.set(k, v) }, limits: async () => limits, origin: (app) => `http://${app}.app-session.localhost:8200`, get gateUrl() { return gate.url; } });
   const http: Http = startHttp({ port: 0 });
   cleanup.push(() => http.stop());
   for (const r of sandboxRoutes(db.store, {
@@ -573,6 +573,7 @@ test("a box's app session browses its app read-only through the gate, as the att
     port: 0,
     hostname: "127.0.0.1",
     fetch: async (req) => {
+      if (req.headers.get("x-aidenhq-gate") !== "gate-secret") return new Response("unauthorized", { status: 401 });
       const token = req.headers.get("x-aidenhq-app-session");
       const host = req.headers.get("host");
       const s = token && host ? await w.sessions.check(token, host.replace(/\.app-session\.internal$/, "")) : undefined;

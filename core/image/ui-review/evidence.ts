@@ -4,7 +4,9 @@ import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { boxOp } from "./box.ts";
 
+/** The most file bytes one design_evidence_put stores, and the most a request may carry (the box op's own limit, less room). */
 export const PUT_MAX = 8 * 1024 * 1024;
+const REQUEST_MAX = 12 * 1024 * 1024 - 64 * 1024;
 /** The most files design_evidence_put takes in one call. */
 const PUT_FILES = 50;
 export const NAME = /^[\w-][\w.-]{0,119}\.(png|jpg|webp|json|md|diff|webm)$/;
@@ -13,19 +15,20 @@ const ENVELOPE = 4096;
 type File = { name: string; data: string };
 export const putBytes = (run: string, files: File[]) => Buffer.byteLength(JSON.stringify({ run, files })) + ENVELOPE;
 
-/** The calls a put makes: arguments grouped so each request stays within 8 MB and 50 files, a .webm alone. A file that can't fit one call is refused before anything is sent. */
+/** The calls a put makes: arguments grouped so each stores at most 8 MB in 50 files within a 12 MB request, a .webm alone. A file that can't fit one call is refused before anything is sent. */
 export function batches(run: string, args: string[]): File[][] {
   const out: File[][] = [];
-  let cur: File[] = [];
+  let cur: File[] = [], bytes = 0;
   for (const a of args) {
     const at = a.lastIndexOf("="), path = at > 0 ? a.slice(0, at) : a, name = at > 0 ? a.slice(at + 1) : basename(a);
     if (!NAME.test(name)) throw new Error(`${name}: names are letters, digits, . _ -, ending .png .jpg .webp .json .md .diff or .webm`);
-    if (statSync(path).size > PUT_MAX) throw new Error(`${path} is over 8 MB`);
+    const size = statSync(path).size;
+    if (size > PUT_MAX) throw new Error(`${path} is over 8 MB`);
     const f = { name, data: readFileSync(path).toString("base64") };
-    if (putBytes(run, [f]) > PUT_MAX) throw new Error(`${path}: its call would be over 8 MB`);
+    if (putBytes(run, [f]) > REQUEST_MAX) throw new Error(`${path}: its call would be over 12 MB`);
     if (name.endsWith(".webm")) { out.push([f]); continue; }
-    if (cur.length && (cur.length >= PUT_FILES || putBytes(run, [...cur, f]) > PUT_MAX)) { out.push(cur); cur = []; }
-    cur.push(f);
+    if (cur.length && (cur.length >= PUT_FILES || bytes + size > PUT_MAX || putBytes(run, [...cur, f]) > REQUEST_MAX)) { out.push(cur); cur = []; bytes = 0; }
+    cur.push(f); bytes += size;
   }
   if (cur.length) out.push(cur);
   return out;

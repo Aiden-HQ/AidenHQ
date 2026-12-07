@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { AttemptRef, SandboxId } from "../kinds/index.ts";
-import type { Vault } from "../modhost/index.ts";
+import { GATE_HEADER, type Vault } from "../modhost/index.ts";
 import { authorize, type LimitsOf } from "../policy/index.ts";
 import { sandboxCaller } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -31,14 +31,14 @@ const GRANTS = [
 
 /** The module's own word that this attempt's box may still have the session (box-ops.ts asks its box op again). */
 export type Recheck = () => Promise<boolean>;
-type Bound = { ref: AttemptRef; sandbox: SandboxId; gen: number; agentKey: string; app: string; until: number; recheck: Recheck; checked: number };
+type Bound = { ref: AttemptRef; sandbox: SandboxId; gen: number; agentKey: string; app: string; until: number; recheck: Recheck; checked: number; asking?: Promise<boolean> };
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const signedOut = () => new Response(`${SIGNED_OUT}\n`, { status: 401, headers: { "content-type": "text/plain", "cache-control": "no-store" } });
 
 export type BoxAppSessions = ReturnType<typeof boxAppSessions>;
 
 /** `origin(app)`: where the box's Chrome opens the app (the box listener's port); `gateUrl`: the gate's visitor door. */
-export function boxAppSessions(d: { store: Store; vault: Pick<Vault, "get" | "put">; limits: LimitsOf; origin: (app: string) => string; gateUrl: string; now?: () => number }) {
+export function boxAppSessions(d: { store: Store; vault: Pick<Vault, "get" | "put">; limits: LimitsOf; origin: (app: string) => string; gateUrl: string; gateSecret: () => string; now?: () => number }) {
   const now = d.now ?? Date.now;
   const live = new Map<string, Bound>();
   const sign = agentSigner(d.vault, now);
@@ -50,6 +50,17 @@ export function boxAppSessions(d: { store: Store; vault: Pick<Vault, "get" | "pu
     );
     return rows[0] ? { address: typeof rows[0].address === "string" ? rows[0].address : null } : undefined;
   };
+
+  // One question to the module at a time per session: a page's parallel requests wait for the same answer.
+  const again = (b: Bound) =>
+    (b.asking ??= b
+      .recheck()
+      .catch(() => false)
+      .then((ok) => {
+        if (ok) b.checked = now();
+        return ok;
+      })
+      .finally(() => delete b.asking));
 
   /** The binding behind `token` for `app` while every check holds; a failed check ends it. */
   async function bound(token: string, app: string): Promise<Bound | undefined> {
@@ -65,7 +76,7 @@ export function boxAppSessions(d: { store: Store; vault: Pick<Vault, "get" | "pu
         for (const g of GRANTS) if ((await authorize(tx, b.ref, g, limits)).kind === "refused") return false;
         return true;
       })) &&
-      (now() - b.checked < RECHECK_MS || ((await b.recheck().catch(() => false)) && ((b.checked = now()), true)));
+      (now() - b.checked < RECHECK_MS || (await again(b)));
     if (!ok) live.delete(key);
     return ok ? b : undefined;
   }
@@ -79,7 +90,8 @@ export function boxAppSessions(d: { store: Store; vault: Pick<Vault, "get" | "pu
       const { rows } = await q("select key from core.agents where workspace_id = $1 and id = $2", [ref.ws, ref.agent]);
       const agentKey = rows[0] ? String(rows[0].key) : "";
       if (!agentKey) return { refused: "this session acts for no agent" };
-      for (const [k, b] of live) if (b.until <= now()) live.delete(k);
+      // One live session per attempt and app: a new sign-in replaces the last one, and the expired go.
+      for (const [k, b] of live) if (b.until <= now() || (b.ref.attempt === ref.attempt && b.app === app)) live.delete(k);
       const token = `ahqb_${randomBytes(32).toString("base64url")}`;
       const until = now() + TTL_MS;
       live.set(sha256(token), { ref, sandbox: box.sandbox, gen: box.gen, agentKey, app, until, recheck, checked: now() });
@@ -112,6 +124,8 @@ export function boxAppSessions(d: { store: Store; vault: Pick<Vault, "get" | "pu
       if (kept.length) headers.set("cookie", kept.join("; "));
       headers.set("host", `${app}.app-session.internal`);
       headers.set("x-aidenhq-app-session", token);
+      // The gate takes a box's session only from the kernel.
+      headers.set(GATE_HEADER, d.gateSecret());
       // A long answer (an event stream) ends when the session does: checked again every half minute, cut at its hour.
       const stop = new AbortController();
       const watch = setInterval(() => (stop.signal.aborted ? done() : void bound(token, app).then((b) => b || stop.abort(), () => stop.abort())), RECHECK_MS);

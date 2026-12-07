@@ -67,7 +67,7 @@ beforeAll(async () => {
   });
   // Each test reads the table and who-answers afresh: the client's clock moves past its caches between tests.
   const k = kernelClient({ url: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, now: () => clock });
-  visitorDoor = createGate({ kernel: k, signer: () => sign, pool, log: () => undefined });
+  visitorDoor = createGate({ kernel: k, signer: () => sign, pool, secret: () => SECRET, log: () => undefined });
   gatePort = await listen(visitorDoor, "::");
   appDoor = createAppDoor({ kernel: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, pool });
   doorPort = await listen(appDoor, "::");
@@ -273,13 +273,17 @@ test("an app session reaches one app as one role", async () => {
 
 test("a box's app session reads one app as the identity the kernel signed, and never writes", async () => {
   const host = "alpha.app-session.internal";
-  const box = { "x-aidenhq-app-session": `ahqb_${"a".repeat(43)}` };
+  // Only from the kernel's box relay, which sends the gate secret.
+  expect((await hit({ host, path: "/x", headers: { "x-aidenhq-app-session": `ahqb_${"a".repeat(43)}` } })).status).toBe(401);
+  expect((await hit({ host, path: "/x", headers: { "x-aidenhq-app-session": `ahqb_${"a".repeat(43)}`, "x-aidenhq-gate": "wrong" } })).status).toBe(401);
+  const box = { "x-aidenhq-app-session": `ahqb_${"a".repeat(43)}`, "x-aidenhq-gate": SECRET };
   const ok = await hit({ host, path: "/x", headers: box });
   expect(ok.status).toBe(200);
   expect(seen[0]?.headers.host).toBe("alpha.app-session.localhost:8200");
   expect(seen[0]?.headers["x-forwarded-proto"]).toBe("http");
   expect(seen[0]?.headers["x-aidenhq-identity"]).toBe("kernel.signed.identity");
   expect(seen[0]?.headers["x-aidenhq-app-session"]).toBeUndefined();
+  expect(seen[0]?.headers["x-aidenhq-gate"]).toBeUndefined();
   expect((await hit({ host, path: "/x", method: "POST", headers: { ...box, origin: "http://alpha.app-session.localhost:8200" } })).status).toBe(405);
   expect((await hit({ host: "beta.app-session.internal", headers: box })).status).toBe(401);
   expect(seen).toHaveLength(1);

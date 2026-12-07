@@ -229,7 +229,8 @@ export function createGate(d: GateDeps) {
         const app = params.app ?? "";
         if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(app)) return hidden();
         // The header is the credential: without it nothing is relayed (a browser can't add it cross-origin without a preflight).
-        if (!req.headers.get("x-aidenhq-app-session")) return new Response("unauthorized: no app session\n", { status: 401 });
+        // The owner's own sessions only: a box's (`ahqb_`) reaches the gate through the box relay alone.
+        if (!req.headers.get("x-aidenhq-app-session")?.startsWith("ahqs_")) return new Response("unauthorized: no app session\n", { status: 401 });
         const u = new URL(req.url);
         const to = new URL(`${gate}/${(params["*"] ?? "").replace(/^\/+/, "")}${u.search}`);
         if (to.origin !== gate) return hidden();
