@@ -27,23 +27,31 @@ const who = (r: unknown) => {
 const utc = (t: unknown) => (text(at(t, "dateTime")) ? `${text(at(t, "dateTime")).replace(/\.\d+$/, "")}Z` : undefined);
 const address = (a: unknown) => text(at(a, "emailAddress", "address")).toLowerCase();
 function invitees(list: unknown[]) {
-  // A room (type resource) stays in attendees, so an update that copies the lists keeps it booked.
+  // Rooms (type resource) are their own list, so an update that copies the three lists keeps each one's type.
   const people = list.filter((a) => address(a));
+  const typed = (t: string) => people.filter((a) => (at(a, "type") ?? "required") === t).map(address);
   return {
-    attendees: people.filter((a) => at(a, "type") !== "optional").map(address),
-    optional_attendees: people.filter((a) => at(a, "type") === "optional").map(address),
+    attendees: typed("required"),
+    optional_attendees: typed("optional"),
+    rooms: typed("resource"),
     responses: people.map((a) => ({ who: who(a), response: at(a, "status", "response") })),
   };
+}
+// A long description pages: an agent that replaces it must have read all of it first.
+const DESCRIPTION_MAX = 4000;
+function description(all: string, offset: number) {
+  const part = all.slice(offset, offset + DESCRIPTION_MAX);
+  return { description: part, ...(offset + part.length < all.length ? { next_description_offset: offset + part.length } : {}) };
 }
 function event(e: Dict, full = false) {
   return {
     id: e.id, subject: text(e.subject), start: utc(e.start), end: utc(e.end), all_day: Boolean(e.isAllDay), cancelled: Boolean(e.isCancelled),
     location: text(at(e, "location", "displayName")) || undefined, organizer: who(e.organizer), is_organizer: Boolean(e.isOrganizer), my_response: at(e, "responseStatus", "response"),
     show_as: e.showAs, online_join_url: at(e, "onlineMeeting", "joinUrl") ?? undefined,
-    // The invitees as calendar_update_event takes them (two address lists), and each one's answer.
+    // The invitees as calendar_update_event takes them (three address lists), and each one's answer.
     ...invitees(Array.isArray(e.attendees) ? e.attendees : []),
     etag: e["@odata.etag"], link: e.webLink,
-    ...(full ? { description: text(at(e, "body", "content")).slice(0, 4000) } : { preview: text(e.bodyPreview).slice(0, 200) }),
+    ...(full ? description(text(at(e, "body", "content")), 0) : { preview: text(e.bodyPreview).slice(0, 200) }),
   };
 }
 function message(m: Dict, body: number) {
@@ -164,9 +172,12 @@ export const reads: Record<string, Read> = {
     (a, g) => list(g, "calendar_list_events", /^\/v1\.0\/me\/calendarView$/, `/me/calendarView?startDateTime=${encodeURIComponent(a.start)}&endDateTime=${encodeURIComponent(a.end)}&$top=${a.max_results}&$orderby=start/dateTime&$select=${EVENT}`, a.cursor, (e) => event(e)),
   ),
   calendar_get_event: read(
-    "One Outlook calendar event by id, with its description and etag (what calendar_update_event's etag takes).",
-    z.object({ id }),
-    async (a, g) => event(await g.get(Item, `/me/events/${encodeURIComponent(a.id)}?$select=${EVENT},body`), true),
+    "One Outlook calendar event by id, with its description and etag (what calendar_update_event's etag takes). A long description says next_description_offset: pass it as description_offset for the rest, and read all of it before replacing it.",
+    z.object({ id, description_offset: z.number().int().min(0).optional() }),
+    async (a, g) => {
+      const e = await g.get(Item, `/me/events/${encodeURIComponent(a.id)}?$select=${EVENT},body`);
+      return a.description_offset ? { id: e.id, etag: e["@odata.etag"], ...description(text(at(e, "body", "content")), a.description_offset) } : event(e, true);
+    },
   ),
   onedrive_search: read(
     "Search the owner's OneDrive (names and content).",

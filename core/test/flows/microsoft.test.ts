@@ -65,7 +65,7 @@ test("a new mail goes out in one sendMail call, signed, to exactly the given rec
   expect(path(sent)).toBe("/v1.0/me/sendMail");
   const body = json(sent) as { message: { body: { content: string }; toRecipients: unknown; ccRecipients?: unknown; subject: string }; saveToSentItems: boolean };
   expect(body.message.toRecipients).toEqual([{ emailAddress: { address: "ann@example.test" } }]);
-  expect(body.message).not.toHaveProperty("ccRecipients");
+  expect(body.message.ccRecipients).toEqual([]);
   expect(body.message.subject).toBe("Plan");
   expect(body.message.body.content.trimEnd()).toBe(`See you at five.\n\n${SIGNATURE}`);
   expect(body.saveToSentItems).toBe(true);
@@ -118,6 +118,22 @@ test("a calendar change is bound to the etag given, an online meeting's descript
   // A version changed meanwhile is Graph's 412: nothing applied, a definite failure rather than an unknown send.
   m.vendor.state.answer = (r) => (r.method === "GET" ? { status: 200, body: { isOnlineMeeting: false, "@odata.etag": 'W/"e-9"' } } : { status: 412, body: { error: { code: "ErrorIrresolvableConflict" } } });
   expect(await m.call("calendar_update_event", { id: "ev1", description: "Newer agenda" })).not.toMatchObject({ kind: "ok" });
+}, 60_000);
+
+test("an event read keeps rooms as their own list and pages a long description; an invitee change keeps the room a room", async () => {
+  m = await microsoftWorld();
+  const agenda = `${"a".repeat(4000)}TAIL`;
+  m.vendor.state.answer = (r) =>
+    r.method === "GET"
+      ? { status: 200, body: { id: "ev1", "@odata.etag": 'W/"e-1"', subject: "Sync", body: { content: agenda }, attendees: [{ emailAddress: { address: "ann@example.test" }, type: "required" }, { emailAddress: { address: "room-4@example.test" }, type: "resource" }, { emailAddress: { address: "bo@example.test" }, type: "optional" }] } }
+      : { status: 200, body: { id: "ev1" } };
+  const first = await m.call("calendar_get_event", { id: "ev1" });
+  expect(first).toMatchObject({ kind: "ok", result: { attendees: ["ann@example.test"], optional_attendees: ["bo@example.test"], rooms: ["room-4@example.test"], next_description_offset: 4000 } });
+  expect(await m.call("calendar_get_event", { id: "ev1", description_offset: 4000 })).toMatchObject({ kind: "ok", result: { description: "TAIL", etag: 'W/"e-1"' } });
+  expect(await m.call("calendar_update_event", { id: "ev1", attendees: ["ann@example.test", "cy@example.test"], optional_attendees: ["bo@example.test"] })).toMatchObject({ kind: "refused" });
+  expect(await m.call("calendar_update_event", { id: "ev1", etag: 'W/"e-1"', attendees: ["ann@example.test", "cy@example.test"], optional_attendees: ["bo@example.test"], rooms: ["room-4@example.test"] })).toMatchObject({ kind: "ok" });
+  const [patch] = writes(m);
+  expect((json(patch) as { attendees: unknown[] }).attendees).toContainEqual({ emailAddress: { address: "room-4@example.test" }, type: "resource" });
 }, 60_000);
 
 test("an invite answer signs its comment and always tells the organiser", async () => {

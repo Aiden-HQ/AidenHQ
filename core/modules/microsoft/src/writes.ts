@@ -12,9 +12,10 @@ const id = z.string().min(1).max(400);
 const time = z.string().max(40).refine((s) => /(Z|[+-]\d\d:\d\d)$/.test(s) && !Number.isNaN(Date.parse(s)), "an ISO 8601 instant with Z or an offset");
 const utc = (s: string) => ({ dateTime: new Date(s).toISOString().replace(/\.\d+Z$/, ""), timeZone: "UTC" });
 const recipients = (list: string[] | undefined) => (list ?? []).map((address) => ({ emailAddress: { address } }));
-const attendees = (required: string[] | undefined, optional: string[] | undefined) => [
+const attendees = (required: string[] | undefined, optional: string[] | undefined, rooms: string[] | undefined) => [
   ...(required ?? []).map((address) => ({ emailAddress: { address }, type: "required" })),
   ...(optional ?? []).map((address) => ({ emailAddress: { address }, type: "optional" })),
+  ...(rooms ?? []).map((address) => ({ emailAddress: { address }, type: "resource" })),
 ];
 
 const compose = z.object({
@@ -26,12 +27,12 @@ const compose = z.object({
 });
 type Compose = z.infer<typeof compose>;
 // The recipients are always the call's own `to` and `cc`, a reply's too, so what the reviewer approves is who receives it:
-// a reply-all always names its Cc (empty when none), since Graph fills an omitted one from the original message.
+// the Cc is always named (empty when none), since Graph's reply-all fills an omitted one from the original message.
 const message = (a: Compose, header: boolean) => ({
   ...(a.reply_to ? {} : { subject: a.subject ?? "" }),
   body: { contentType: "Text", content: a.body },
   toRecipients: recipients(a.to),
-  ...(a.cc || a.reply_to ? { ccRecipients: recipients(a.cc) } : {}),
+  ccRecipients: recipients(a.cc),
   ...(header ? { internetMessageHeaders: [{ name: AGENT_HEADER, value: "1" }] } : {}),
 });
 
@@ -61,8 +62,8 @@ export const writes: Record<string, Write> = {
     }),
   ),
   calendar_create_event: write(
-    "Create an event on the owner's Outlook calendar (attendees and optional_attendees get invitations). request_key makes a retry create it once.",
-    z.object({ subject: z.string().min(1).max(500), start: time, end: time, attendees: emails.optional(), optional_attendees: emails.optional(), description: z.string().min(1).max(9000).optional(), location: z.string().max(500).optional(), online_meeting: z.boolean().optional(), request_key: z.string().max(200).optional() }),
+    "Create an event on the owner's Outlook calendar (attendees and optional_attendees get invitations; rooms are booked). request_key makes a retry create it once.",
+    z.object({ subject: z.string().min(1).max(500), start: time, end: time, attendees: emails.optional(), optional_attendees: emails.optional(), rooms: emails.optional(), description: z.string().min(1).max(9000).optional(), location: z.string().max(500).optional(), online_meeting: z.boolean().optional(), request_key: z.string().max(200).optional() }),
     (a) => ({
       requests: [
         request("POST", "/me/events", {
@@ -70,7 +71,7 @@ export const writes: Record<string, Write> = {
             subject: a.subject, start: utc(a.start), end: utc(a.end),
             ...(a.description !== undefined ? { body: { contentType: "Text", content: a.description } } : {}),
             ...(a.location ? { location: { displayName: a.location } } : {}),
-            attendees: attendees(a.attendees, a.optional_attendees),
+            attendees: attendees(a.attendees, a.optional_attendees, a.rooms),
             ...(a.online_meeting ? { isOnlineMeeting: true, onlineMeetingProvider: "teamsForBusiness" } : {}),
             ...(a.request_key ? { transactionId: a.request_key } : {}),
           },
@@ -79,10 +80,11 @@ export const writes: Record<string, Write> = {
     }),
   ),
   calendar_update_event: write(
-    "Change an Outlook event: any of subject, start, end, attendees and optional_attendees (both, together replacing the list), description, location. Pass the etag calendar_get_event gave to refuse a change made meanwhile.",
-    z.object({ id, etag: z.string().max(200).optional(), subject: z.string().min(1).max(500).optional(), start: time.optional(), end: time.optional(), attendees: emails.optional(), optional_attendees: emails.optional(), description: z.string().min(1).max(9000).optional(), location: z.string().max(500).optional() }),
+    "Change an Outlook event: any of subject, start, end, attendees, optional_attendees and rooms (all three, together replacing the invitees), description, location. Pass the etag calendar_get_event gave to refuse a change made meanwhile.",
+    z.object({ id, etag: z.string().max(200).optional(), subject: z.string().min(1).max(500).optional(), start: time.optional(), end: time.optional(), attendees: emails.optional(), optional_attendees: emails.optional(), rooms: emails.optional(), description: z.string().min(1).max(9000).optional(), location: z.string().max(500).optional() }),
     async (a, g) => {
-      if ((a.attendees === undefined) !== (a.optional_attendees === undefined)) throw new Refused("attendees and optional_attendees replace the invitees together: pass both (an empty list for none)");
+      const lists = [a.attendees, a.optional_attendees, a.rooms].filter((l) => l !== undefined).length;
+      if (lists !== 0 && lists !== 3) throw new Refused("attendees, optional_attendees and rooms replace the invitees together: pass all three (an empty list for none)");
       // The description of an online meeting holds the join details. The change is bound to the version checked here, so an
       // event made a meeting meanwhile is refused rather than overwritten.
       let etag = a.etag;
@@ -97,7 +99,7 @@ export const writes: Record<string, Write> = {
         ...(a.end !== undefined ? { end: utc(a.end) } : {}),
         ...(a.description !== undefined ? { body: { contentType: "Text", content: a.description } } : {}),
         ...(a.location !== undefined ? { location: { displayName: a.location } } : {}),
-        ...(a.attendees !== undefined ? { attendees: attendees(a.attendees, a.optional_attendees) } : {}),
+        ...(a.attendees !== undefined ? { attendees: attendees(a.attendees, a.optional_attendees, a.rooms) } : {}),
       };
       if (!Object.keys(body).length) throw new Refused("nothing to change: pass at least one field");
       return { requests: [request("PATCH", `/me/events/${encodeURIComponent(a.id)}`, { body, ...(etag ? { headers: { "if-match": etag } } : {}) })] };

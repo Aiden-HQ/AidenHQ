@@ -280,10 +280,12 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
       continue;
     }
     if (fieldAt(args, pt.arg) === undefined) {
-      // An optional recipient list left out sends to no one there: the request holds none at its place.
+      // An optional recipient list left out sends to no one there: the request says so with an empty list at its place, since
+      // a vendor may fill an omitted one in (Graph's reply-all copies the original's Cc).
       if (name === "recipient" && pt.each !== undefined) {
         const held = pointerGet(d.doc, pt.at);
-        if (held === undefined || (Array.isArray(held) && held.length === 0)) continue;
+        if (Array.isArray(held) && held.length === 0) continue;
+        if (held === undefined) return `${name}: the agent gave no ${pt.arg}, so the request must hold an empty list at ${pt.at}`;
       }
       return `${name}: the tool has no argument ${pt.arg}`;
     }
