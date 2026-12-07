@@ -2,6 +2,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { WorkDeps } from "../work/index.ts";
+import type { Writes } from "../writes/index.ts";
 import type { LegacySources } from "./legacy.ts";
 
 // The shape every import step shares, apart from the entry so the steps and the entry import it without a cycle.
@@ -29,5 +30,5 @@ export type ImportReport = { stage: Stage; counts: Record<string, Counts>; liste
  * routing stage spawns) and `connections` (each event connection's source and account, which legacy events do not carry)
  * are what the cutover verb passes for the event stages; a stage that needs one stops by name without it.
  */
-export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: LegacySources; stage: Stage; now(): Date; dumpSchema: DumpSchema; settings: Settings; ownerEmail?: string; work?: WorkDeps; modules?: ModuleImports; connections?: Record<string, { source: string; account: string }> };
+export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: LegacySources; stage: Stage; now(): Date; dumpSchema: DumpSchema; settings: Settings; ownerEmail?: string; work?: WorkDeps; writes?: Writes; modules?: ModuleImports; connections?: Record<string, { source: string; account: string }> };
 export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promise<Counts> };

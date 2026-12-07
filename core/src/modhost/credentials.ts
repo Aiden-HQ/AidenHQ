@@ -115,10 +115,12 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     return t.endpoint === b.endpoint && t.resource === b.resource && t.tenant === b.tenant && t.auth === b.auth;
   };
 
-  // Every connection that signs with this one's credentials reports the same status.
+  // Every connection that signs with this one's credentials reports the same status. All their rows are locked first,
+  // in `reportModuleStatus`'s order, so no report holds one row while waiting on the event head for another.
   const setStatus = async (connection: string, status: "connected" | "needs_connect", tx?: Tx, o: { forget?: true } = {}) => {
     const report = async (t: Tx) => {
-      for (const c of [...borrowers(lender(connection))].sort()) await reportStatus(t, d.ws, c, { status, ...o });
+      const { rows } = await t.query(`select name from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [d.ws, borrowers(lender(connection))]);
+      for (const r of rows) await reportStatus(t, d.ws, z.string().parse(r.name), { status, ...o });
     };
     await (tx ? report(tx) : d.store.tx(report));
   };
@@ -212,6 +214,10 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (cred.kind === "bearer") return { authorization: `Bearer ${cred.value}` };
       if (cred.kind === "header" && typeof auth === "object" && "header" in auth) return { [auth.header]: `${auth.prefix ?? ""}${cred.value}` };
       return undefined;
+    },
+    async pathToken(b) {
+      const cred = await get(b.connection, b.account);
+      return cred?.kind === "path_token" ? cred.value : undefined;
     },
     async put(borrower, account, token, still) {
       const connection = lender(borrower);

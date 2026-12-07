@@ -1,7 +1,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { recordNotice, type OwnerNotice } from "../events/index.ts";
+import { read as readEvents, recordNotice, type OwnerNotice } from "../events/index.ts";
 import type { AttemptRef, Authority, Refusal, WorkspaceId } from "../kinds/index.ts";
 import { authorize, authorizeAgent, holds, type LimitsOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
@@ -15,11 +15,12 @@ import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, writeHome, type Seed } from "./declarations.ts";
-import { codeRefused, loadModules, refuseModule, publishModule, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { codeRefused, KERNEL_DIGEST, loadModules, publishOrder, readNamed, refuseModule, publishModule, retractModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
+import { pairing, pairingFns, type Pairing } from "./pairing.ts";
 import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
 import { reportModuleStatus, reportStatus } from "./status.ts";
@@ -42,6 +43,7 @@ export { bwrapSandbox, detectSandbox, devSandbox, type Sandbox } from "./sandbox
 export { describeCron, isRefusal as isScheduleRefusal, minGapOf, MIN_GAP_MINUTES, parseSchedule } from "./schedule.ts";
 export { moduleServices, serviceSettings } from "./services.ts";
 export { mountSignin, type Signin } from "./signin.ts";
+export { PAIR_CODE_MS, type Pairing } from "./pairing.ts";
 export { exportTree, MODULE_LIMITS, shareFns, type Exported, type Finding, type MarketplaceHeads, type RepoTrees, type Sensitive } from "./share.ts";
 export { reportModuleStatus, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
 export { oversized } from "./tools.ts";
@@ -93,6 +95,9 @@ export type ModuleHost = {
   skills(): SkillIndex;
   // Publishes one module revision's rows (the loader's entry on `module.changed`) against the loaded modules.
   publish(m: LoadedModule): Promise<{ ok: true } | { refused: string }>;
+  // Converges the running modules on their rows after a `module` revision: the modules it started or stopped, and
+  // whether any failed and waits to be tried again.
+  converge(): Promise<{ changed: string[]; retry: boolean }>;
   workers: Workers;
   // The sandbox module code runs in, with the bwrap form its probe chose, or why none could start.
   sandbox: string;
@@ -105,6 +110,11 @@ export type ModuleHost = {
   settingsChanged(): Promise<void>;
   credentials: CredentialStore;
   signin: Signin;
+  // The account an adapter connection is linked as, which its sources follow: `[account]` while linked, `[]` once unlinked, undefined
+  // when the connection is not an adapter's or its state is unknown (a failing health read changes nothing).
+  pairedAccounts(connection: string): Promise<string[] | undefined>;
+  // Code pairing: the owner's identity on an attesting connection (pairing.ts).
+  pairing: Pairing;
   // The runtime's review hook, with each destructive tool's declared `review` applied first.
   review(inner: ReviewHook): ReviewHook;
   registerHostFn(name: string, args: z.ZodType, run: (call: LiveCall, args: unknown) => Promise<unknown>, declared: HostFn["declared"]): void;
@@ -219,16 +229,22 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       return [];
     }
   };
-  const pinned: PinnedDir[] = o.pins
-    ? await pinnedRoots(store, o.ws, { ...o.pins, marketplaces: await marketplaces() })
-    : (await store.pool.query("select name, tier from core.modules where workspace_id = $1 and enabled and source is not null order by name", [o.ws])).rows.map((r) => ({
-        name: String(r.name),
-        tier: r.tier === "local" ? ("local" as const) : ("third-party" as const),
-        refused: "its pinned source can't be fetched: this install has no module fetch configured",
-      }));
-  const registry = await loadModules(store, o.ws, { ...o.dirs, pinned: [...pinned, ...(o.dirs.pinned ?? [])] }, {
+  const pinnedNow = async (): Promise<PinnedDir[]> =>
+    o.pins
+      ? await pinnedRoots(store, o.ws, { ...o.pins, marketplaces: await marketplaces() })
+      : (await store.pool.query("select name, tier from core.modules where workspace_id = $1 and enabled and source is not null order by name", [o.ws])).rows.map((r) => ({
+          name: String(r.name),
+          tier: r.tier === "local" ? ("local" as const) : ("third-party" as const),
+          refused: "its pinned source can't be fetched: this install has no module fetch configured",
+        }));
+  // Where modules are read from now: the folders, with every enabled module's saved pin ahead of them.
+  const dirsNow = async (): Promise<ModuleDirs> => ({ ...o.dirs, pinned: [...(await pinnedNow()), ...(o.dirs.pinned ?? [])] });
+  const bundles = { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname };
+  // Where the event log stood before the load: a module revision from here on is applied live (`converge`).
+  const headBefore = z.coerce.bigint().parse((await store.pool.query("select coalesce((select position from events.heads where workspace_id = $1), 0) as p", [o.ws])).rows[0]?.p);
+  const registry = await loadModules(store, o.ws, await dirsNow(), {
     settings: o.settings ?? declared,
-    bundles: { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname },
+    bundles,
     sandbox,
     decl,
     prepare: async (m) => {
@@ -283,6 +299,105 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     });
     publishing = run.catch(() => undefined);
     return run;
+  };
+  // A module turned off: nothing recorded reaches it any more, as for a module off at start, and its code leaves its
+  // worker (the rest of that worker keeps serving). Leaving the registry last, so a failed step is redone on a retry.
+  const unpublish = (m: LoadedModule) => {
+    const run = publishing.then(async () => {
+      await store.tx((tx) => retractModule(tx, o.ws, m.name));
+      const rest = new Map([...registry.modules].filter(([n]) => n !== m.name));
+      await settleDeclarations(store, o.ws, rest, decl.seed);
+      const { bundle: _code, ...bare } = m;
+      const code = await workers.stage(bare);
+      if ("refused" in code) throw new Error(`modhost: stopping module ${m.name}'s code failed: ${code.refused}`);
+      code.commit();
+      registry.modules.delete(m.name);
+      skills = skillIndex();
+      await apps.reconcile();
+    });
+    publishing = run.catch(() => undefined);
+    return run;
+  };
+  // The owner's on/off and pin (`module.changed`, which every `module` revision appends): the host reads those events
+  // from where it stood before its load and converges each named module on its row now. A module turned on, or pinned
+  // elsewhere, is read again as a load reads it and published (several in the loader's order); one refused keeps its
+  // reason on its row, and a refused new pin leaves the running revision as it was. A module with a foreign runtime
+  // (`services`) changes at the next start, beside its container. Answers the modules it started or stopped; one that
+  // failed is tried again on the next pass.
+  const ModRow = z.object({ tier: z.enum(["official", "local", "third-party"]), enabled: z.boolean(), source: z.unknown() });
+  let cursor = headBefore;
+  const retry = new Set<string>();
+  let converging: Promise<unknown> = Promise.resolve();
+  const converge = () => {
+    const run = converging.then(async () => {
+      const names = new Set(retry);
+      retry.clear();
+      for (;;) {
+        const page = await store.tx((tx) => readEvents(tx, o.ws, cursor, { kinds: ["module.changed"], limit: 500 }));
+        // Revisions pruned before they were read: every module is checked against its row.
+        if (page.gap) {
+          for (const r of (await store.pool.query("select name from core.modules where workspace_id = $1", [o.ws])).rows) names.add(String(r.name));
+          if (page.prunedThrough > cursor) cursor = page.prunedThrough;
+        }
+        for (const e of page.rows) {
+          const m = z.object({ module: z.string() }).safeParse(e.body);
+          if (m.success) names.add(m.data.module);
+          cursor = e.position;
+        }
+        if (page.rows.length < 500) break;
+      }
+      const changed: string[] = [];
+      const starting: LoadedModule[] = [];
+      for (const name of [...names].sort()) {
+        try {
+          const got = (await store.pool.query("select tier, enabled, source, digest from core.modules where workspace_id = $1 and name = $2", [o.ws, name])).rows[0];
+          // The kernel's own row (the model providers) is no module folder: never started, stopped or refused here.
+          if (got?.digest === KERNEL_DIGEST) continue;
+          const row = ModRow.safeParse(got);
+          const live = registry.modules.get(name);
+          if (live?.manifest.services) continue;
+          if (!row.success || !row.data.enabled) {
+            if (live) {
+              await unpublish(live);
+              changed.push(name);
+            }
+            continue;
+          }
+          const found = await readNamed(store, o.ws, await dirsNow(), name, { bundles, sandbox });
+          if (found?.module?.manifest.services) continue;
+          // The tree its saved pin resolves to now decides: the same digest is the revision already running.
+          if (found?.module && !found.why) {
+            if (found.module.digest !== live?.digest) starting.push(found.module);
+          }
+          else await refused(name, found?.tier ?? row.data.tier, found?.why ?? "no module folder or pinned source holds it", found?.digest);
+        } catch (err) {
+          retry.add(name);
+          console.error(`modhost: module ${name} did not converge on its row; it is tried again`, err);
+        }
+      }
+      for (const m of publishOrder(starting)) {
+        try {
+          const res = await publish(m);
+          if ("refused" in res) await refused(m.name, m.tier, res.refused, m.digest);
+          else {
+            registry.refused.delete(m.name);
+            changed.push(m.name);
+          }
+        } catch (err) {
+          retry.add(m.name);
+          console.error(`modhost: module ${m.name} did not start; it is tried again`, err);
+        }
+      }
+      return { changed, retry: retry.size > 0 };
+    });
+    converging = run.catch(() => undefined);
+    return run;
+  };
+  // A module that can't start: a running one keeps its revision, one not running records why on its row.
+  const refused = async (name: string, tier: LoadedModule["tier"], why: string, digest?: string) => {
+    if (registry.modules.has(name)) return console.error(`modhost: module ${name}'s new source is refused, its running revision stays: ${why}`);
+    registry.refused.set(name, why);
+    await refuseModule(store, o.ws, name, tier, why, digest);
   };
   const fns = new Map<string, HostFn>();
   const ops = opNamespaces();
@@ -369,6 +484,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   })) fns.set(k, f);
   for (const [k, f] of shareFns({ store, ws: o.ws, vault: o.vault, ...(o.repos ? { repos: o.repos } : {}), ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}) })) fns.set(k, f);
   for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl })) fns.set(k, f);
+  for (const [k, f] of Object.entries(pairingFns({ store, ws: o.ws, registry }))) fns.set(k, f);
   // The entries other modules contribute to one of the calling module's own points.
   fns.set("points.read", {
     args: z.object({ point: z.string() }),
@@ -466,6 +582,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     loaded: () => [...registry.modules.keys()].sort(),
     skills: () => skills,
     publish,
+    converge,
     workers,
     sandbox: "unavailable" in sandbox ? `unavailable: ${sandbox.unavailable}` : sandbox.describe(),
     tools: toolHost.ports,
@@ -478,6 +595,16 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
     credentials: creds,
     signin,
+    async pairedAccounts(connection) {
+      if (registry.ownerOf(connection)?.manifest.connections?.[connection]?.transport.kind !== "adapter") return undefined;
+      const { rows } = await store.pool.query("select status, account from core.connections where workspace_id = $1 and name = $2", [o.ws, connection]);
+      const r = z.object({ status: z.string(), account: z.string().nullable() }).safeParse(rows[0]);
+      if (!r.success) return undefined;
+      if (r.data.status === "connected" && r.data.account) return [r.data.account];
+      // Only an explicit disconnect forgets the account: a connection a recovering module put back to needs_connect keeps it, and its link stands.
+      return r.data.status === "needs_connect" && r.data.account === null ? [] : undefined;
+    },
+    pairing: pairing({ store, ws: o.ws, registry }),
     review: (inner) => async (r) => {
       // This host's workspace only; a write it can't find there goes to the owner, the strictest rule.
       const { rows } = await store.pool.query(

@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
   allowedKeysOf,
+  declaredPages,
+  type AnyRoute,
   boardRoutes,
   buildIdOf,
   connectionRoutes,
@@ -55,6 +57,8 @@ export type BoardOpts = {
   // The models' catalog (`models.catalog`) for the role picker; absent, its route refuses `not_wired`.
   models?: ModelsPort;
   pingMs?: number;
+  // More routes on the Board's gate (first run, today), beside sign-in's and the live streams.
+  routes?: (p: Parts & { ws: WorkspaceId }) => AnyRoute[];
 };
 
 type Parts = {
@@ -132,10 +136,10 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   const search: SearchPorts = { model: o.search?.model ?? EMBEDDING_MODEL, ...(o.search?.embed ? { embed: o.search.embed } : {}), billing: p.billing };
   const indexer = startSearchIndexer(store, search);
   const m = p.modules;
-  // Pages wait on the manifest's strict `pages` schema (a key later phases own): none are offered yet.
+  // The pages of the modules running now: a module turned off leaves the registry, and its pages with it.
   const pages: PagesPort = m
     ? {
-        pages: () => [],
+        pages: () => declaredPages(m.registry.modules.values()),
         invoke: (module, op, input, ms) => m.workers.invoke(module, op, input, ms),
         read: (connection, tool, args) => m.readOwner({ connection, tool, args }),
         registerOpNamespace: (prefix, schema) => m.registerOpNamespace(prefix, schema),
@@ -156,7 +160,8 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       work: p.work,
       ports: {
         search,
-        status: connectionStatusPort(store),
+        // Reach is set by a connected owner channel: a loaded module's connection that declares `channel`.
+        status: connectionStatusPort(store, settings, { reach: () => (m ? [...m.registry.modules.values()].flatMap((x) => Object.entries(x.manifest.connections ?? {}).flatMap(([n, c]) => (c.channel ? [n] : []))) : []) }),
         afterSetup: {
           async runAfterSetup(tx, ws) {
             await runAfterSetup({ ...p.work, tx, ws });
@@ -178,11 +183,12 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     ...connectionRoutes({
       store,
       settings,
-      ...(m ? { signin: m.signin } : {}),
+      ...(m ? { signin: m.signin, pairing: m.pairing } : {}),
       connections: { decls: () => (m ? declsOf(m.registry, https) : []) },
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider } : {}),
     }),
+    ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),
   ];
   const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library) });

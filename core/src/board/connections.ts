@@ -4,12 +4,12 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import { STATUS_COLS, StatusRow as Row, type Signin, type Status } from "../modhost/index.ts";
+import { STATUS_COLS, StatusRow as Row, type Pairing, type Signin, type Status } from "../modhost/index.ts";
 import type { ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
-import { Connections, ConnectInput, ConnectStarted, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTestInput, ConnectionTested, Disconnected, IngestInput, Ok, PairState, PairSubmit, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
+import { Connections, ConnectInput, ConnectStarted, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTestInput, ConnectionTested, Disconnected, IngestInput, Ok, PairCode, PairState, PairSubmit, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
 import type { StatusFacts, StatusPort } from "./ports.ts";
 import { NoInput, route, type Ctx, type Route } from "./route.ts";
 
@@ -104,16 +104,20 @@ async function joined(tx: Tx, ws: WorkspaceId, decls: ConnectionDecl[]): Promise
   return rows.map((r) => ({ name: z.string().parse(r.name), row: Row.parse(r), bulk: z.boolean().parse(r.bulk_ingest), decl: decls.find((d) => d.name === r.name) }));
 }
 
+// The provider the `model_provider` setting selects to run the agents.
+const activeProvider = async (settings: Pick<Settings, "read">, ws: WorkspaceId) => z.string().catch("openrouter").parse((await settings.read(ws, [{ kind: "setting", key: "model_provider" }]))[0]?.value);
+
 /**
- * Home's Get started facts read from the connection rows: the model is ready when any model provider is connected, the
- * sources are the connected connections, and reach is the connected ones among `reach` (the owner-channel connections).
+ * Home's Get started facts read from the connection rows: the model is ready when the selected model provider is
+ * connected, the sources are the connected connections, and reach is the connected ones among `reach` (the
+ * owner-channel connections).
  */
-export function connectionStatusPort(store: Store, o: { reach?: (ws: WorkspaceId) => string[] } = {}): StatusPort {
+export function connectionStatusPort(store: Store, settings: Pick<Settings, "read">, o: { reach?: (ws: WorkspaceId) => string[] } = {}): StatusPort {
   return {
     async facts(ws): Promise<StatusFacts> {
       const { rows } = await store.pool.query("select name, status from core.connections where workspace_id = $1", [ws]);
       const on = rows.filter((r) => r.status === "connected").map((r) => z.string().parse(r.name));
-      const model = PROVIDER_CONNECTIONS.some((p) => on.includes(p));
+      const model = on.includes(await activeProvider(settings, ws));
       const transports = (o.reach?.(ws) ?? []).filter((n) => on.includes(n));
       return { model: { ready: model, state: model ? "ready" : "auth" }, reach: { set: transports.length > 0, transports }, connected: on.filter((n) => !isProvider(n)) };
     },
@@ -125,6 +129,8 @@ export type ConnectionDeps = {
   settings: Pick<Settings, "read" | "checkSecret">;
   /** 3a's sign-in for the module host's workspace; absent (no module host), a module connection refuses `not_wired`. */
   signin?: Pick<Signin, "start" | "check" | "disconnect" | "pairStatus" | "submit" | "cancel">;
+  /** Code pairing for an attesting connection (the module host's). */
+  pairing?: Pairing;
   connections: ConnectionsPort;
   /** The AI-model providers' labels and terms (phase 2's `Provider.terms`), in the order shown. */
   providers: ProviderInfo[];
@@ -180,7 +186,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const ds = decls(ctx.ws);
       const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
       const mine = rows.filter((j) => !isProvider(j.name));
-      const active = z.string().catch("openrouter").parse((await d.settings.read(ctx.ws, [{ kind: "setting", key: "model_provider" }]))[0]?.value);
+      const active = await activeProvider(d.settings, ctx.ws);
       return {
         tiles: mine.filter((j) => !j.decl?.added).map(tile),
         added: mine.filter((j) => j.decl?.added).map(tile),
@@ -391,5 +397,18 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  return [list, banner, flows, step, secret, signins, connect, disconnect, test, pairState, pairSubmit, pairCancel, ingest];
+  // A one-time code the owner sends from their own account, so the connection's module learns which identity is theirs.
+  const pair = route({
+    method: "POST",
+    path: "/api/connections/:id/owner-pairing",
+    auth: "session",
+    input: NoInput,
+    output: PairCode,
+    async handle(ctx) {
+      if (!(await owner(ctx))) return noOwner;
+      return d.pairing ? d.pairing.mint(ctx.params.id ?? "") : notWired("pairing");
+    },
+  });
+
+  return [list, banner, flows, step, secret, signins, connect, disconnect, test, pairState, pairSubmit, pairCancel, ingest, pair];
 }

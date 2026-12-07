@@ -591,15 +591,19 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
 }
 
 // A skill names the tools its steps call (`tools:` in its frontmatter): an agent listing it must reach each one.
-async function checkSkillTools({ tx, ws }: Load, key: string, a: AgentDecl, skills: SkillIndex) {
+// A tool of an optional connection (`name?`) whose provider is in this load but not published yet is checked no sooner than
+// that provider could record it, so the order modules publish in (a hard cycle can force it) never refuses the agent.
+async function checkSkillTools({ tx, ws, all, admitted }: Load, key: string, a: AgentDecl, skills: SkillIndex) {
   if (!a.skills?.length) return;
   const { rows } = await tx.query("select g.connection || '.' || g.tool as t from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id where g.workspace_id = $1 and a.key = $2", [ws, key]);
   const reach = new Set(rows.map((r) => String(r.t)));
+  const awaited = (conn: string) =>
+    Object.hasOwn(a.connections ?? {}, `${conn}?`) && [...all.values()].some((x) => !admitted.has(x.name) && x.manifest.connections !== undefined && Object.hasOwn(x.manifest.connections, conn));
   for (const id of a.skills) {
     const file = skills.get(id)?.file;
     if (!file) continue;
     for (const t of skillTools(id, file)) {
-      if (t.startsWith("core.") || reach.has(t)) continue;
+      if (t.startsWith("core.") || reach.has(t) || awaited(t.split(".")[0] ?? "")) continue;
       refuse(`agent ${key} lists skill ${id}, which calls ${t}: grant ${key} that tool under connections, or drop the skill`);
     }
   }
