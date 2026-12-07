@@ -2,6 +2,7 @@
   "bundle": [
     "agent-builder",
     "ai-reviewer",
+    "apps-platform",
     "aria",
     "board",
     "channel-push",
