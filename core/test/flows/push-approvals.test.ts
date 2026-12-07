@@ -291,10 +291,15 @@ test("quoting a notification stands for its text: a request shown whole is decid
   await b.pushed(dec);
   await b.pushed(long);
   const deps: TapDeps = { decide: b.h.core.writes.decide, covers: async () => true };
-  const tap = (d: { id: string; digest: string }, answer: "approve" | "reject") => b.h.tx((t) => tapFromChannel(t.tx, t.ws, deps, "push", { answer, decision: d.id, digest: d.digest, quoted: true }));
+  // The notification's own message id, as the channel's send answered with it (the push fixture's answer holds none: a stand-in id is recorded).
+  await b.h.q("update core.writes set outcome = jsonb_build_object('message_id', 'M-' || n.decision_id::text) from core.notices n where core.writes.id = n.write_id and n.decision_id = any($1)", [[dec.id, long.id]]);
+  const tap = (d: { id: string; digest: string }, answer: "approve" | "reject", quote = `M-${d.id}`) => b.h.tx((t) => tapFromChannel(t.tx, t.ws, deps, "push", { answer, decision: d.id, digest: d.digest, quoted: { at: "/message_id", id: quote } }));
   expect(await tap(long, "approve")).toContain("too long");
   expect((await b.h.q("select state from core.decisions where id = $1", [long.id]))[0]?.state).toBe("pending");
   expect(await tap({ id: dec.id, digest: "00".repeat(32) }, "approve")).toContain("changed since it was shown");
+  // A quote of some other message is no decision on this one.
+  expect(await tap(dec, "approve", `M-${long.id}`)).toContain("not the notification of this request");
+  expect((await b.h.q("select state from core.decisions where id = $1", [dec.id]))[0]?.state).toBe("pending");
   expect(await tap(dec, "reject")).toStartWith("Rejected");
   expect((await b.h.q("select state, via from core.decisions where id = $1", [dec.id]))[0]).toEqual({ state: "rejected", via: "channel" });
 }, 240_000);

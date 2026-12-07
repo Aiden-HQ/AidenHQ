@@ -9,7 +9,7 @@ type Effect =
   | { kind: "reply"; position: string; agent: string; body: string }
   | { kind: "reply"; position: string; task: string; wait?: string; body: string }
   | { kind: "stop"; position: string; agent: string }
-  | { kind: "decide"; position: string; answer: "approve" | "reject"; decision: string; digest: string; quoted: true };
+  | { kind: "decide"; position: string; answer: "approve" | "reject"; decision: string; digest: string; quoted: { at: string; id: string } };
 
 const AIDEN = "chief-of-staff";
 const CONNECTION = "whatsapp_account";
@@ -39,7 +39,7 @@ export async function chat(events: Delivered[], ctx: Pick<HostApi, "host">): Pro
       const verdict = YES.test(text) ? "approve" : NO.test(text) ? "reject" : undefined;
       const decision = isMap(note.decision) && typeof note.decision.id === "string" && typeof note.decision.digest === "string" ? note.decision : undefined;
       if (verdict && decision) {
-        out.push({ kind: "decide", position: e.position, answer: verdict, decision: String(decision.id), digest: String(decision.digest), quoted: true });
+        out.push({ kind: "decide", position: e.position, answer: verdict, decision: String(decision.id), digest: String(decision.digest), quoted: { at: "/message_id", id: quoted } });
         continue;
       }
       if (typeof note.task === "string") {

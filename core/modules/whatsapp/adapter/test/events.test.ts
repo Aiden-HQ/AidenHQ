@@ -152,6 +152,10 @@ test("what the owner writes in the Aiden group is their message to Aiden, once; 
   expect(s.handle(message(GROUP, { id: "O1", from_me: true, text: "what is on today?" }))).toBe(false);
   expect(s.handle(message(GROUP, { id: "O2", from_me: true, text: "yes", quoted_id: "N1" }))).toBe(true);
   expect(s.handle(message(GROUP, { id: "O3", from_me: false, text: "someone else" }))).toBe(false);
+  // A forwarded line is someone else's words, and a notice's echo is ignored however often it is delivered.
+  const forwarded = message(GROUP, { id: "F1", from_me: true, text: "forwarded words" });
+  expect(s.handle({ ...forwarded, data: { ...forwarded.data, forwarded: true } })).toBe(false);
+  expect(s.handle(message(GROUP, { id: "N1", from_me: true, text: "Aiden: a notice" }))).toBe(false);
   expect(s.handle(message(GROUP, { id: "O4", from_me: true, text: "" }))).toBe(false);
   s.handle({ event: "history", data: { messages: [message(GROUP, { id: "H1", from_me: true, text: "old" }).data], progress: 50 } });
   expect(updates(s)).toMatchObject([

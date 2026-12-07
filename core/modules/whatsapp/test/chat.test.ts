@@ -32,8 +32,8 @@ test("a line quoting one of Aiden's messages goes to that message's task, with t
 test("quoting a request and writing yes or no decides that request; any other words go to its task", async () => {
   const ID = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
   const note = { task: TASK, decision: { id: ID, digest: "ab".repeat(32) } };
-  expect(await chat([line("Yes", { quoted: "N1" })] as never, ctx(note))).toEqual([{ kind: "decide", position: "7", answer: "approve", decision: ID, digest: "ab".repeat(32), quoted: true }]);
-  expect(await chat([line("no.", { quoted: "N1" })] as never, ctx(note))).toEqual([{ kind: "decide", position: "7", answer: "reject", decision: ID, digest: "ab".repeat(32), quoted: true }]);
+  expect(await chat([line("Yes", { quoted: "N1" })] as never, ctx(note))).toEqual([{ kind: "decide", position: "7", answer: "approve", decision: ID, digest: "ab".repeat(32), quoted: { at: "/message_id", id: "N1" } }]);
+  expect(await chat([line("no.", { quoted: "N1" })] as never, ctx(note))).toEqual([{ kind: "decide", position: "7", answer: "reject", decision: ID, digest: "ab".repeat(32), quoted: { at: "/message_id", id: "N1" } }]);
   // Words beyond a plain yes or no are the owner's message to the task, never a decision.
   expect(await chat([line("yes but only for staging", { quoted: "N1" })] as never, ctx(note))).toEqual([{ kind: "reply", position: "7", task: TASK, body: "yes but only for staging" }]);
   // A yes to a message that carries no waiting decision is just a message.

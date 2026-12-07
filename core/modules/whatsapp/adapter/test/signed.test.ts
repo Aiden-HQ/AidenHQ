@@ -129,7 +129,7 @@ test("each signed text tool needs the signature, the others only the authorizati
     ["whatsapp_edit_own", { chat_id: CHAT, message_id: "MINE", text: `x\n\n${SIG}` }],
     ["whatsapp_react", { chat_id: CHAT, message_id: "MINE", emoji: "👍" }],
     ["whatsapp_delete_own", { chat_id: CHAT, message_id: "MINE" }],
-    ["send_notice", { text: "approval needed" }], // a notice to the owner carries no signature
+    ["send_notice", { text: "approval needed", kind: "decision", task: "t1", questions: ["Yes", "No"], decision: { write: "w", id: "d" } }], // a notice to the owner carries no signature
   ];
   let n = 0;
   for (const [name, args] of cases) expect((await call(c, name, args, w.sign(name, args, { effectKey: `k${n++}` }))).outcome, name).toBe("delivered");

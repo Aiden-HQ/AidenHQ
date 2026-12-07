@@ -108,18 +108,20 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
    * to Aiden.
    */
   function ownerMessage(d: Msg, chat: string, history: boolean): boolean {
-    if (history || d.reaction || d.is_revoke || d.is_edit || !d.from_me) return false;
+    // A forwarded line is someone else's words, never the owner's instruction.
+    if (history || d.reaction || d.is_revoke || d.is_edit || !d.from_me || d.forwarded) return false;
     const text = typeof d.text === "string" ? d.text.trim() : "";
     if (!text) return false;
-    // Each notice the adapter sends records its id: its echo comes back as the owner's own message from this device.
-    if (store.getKv(`notice:${d.id}`)) {
-      store.setKv(`notice:${d.id}`, "");
-      return false;
-    }
-    if (store.getKv(`owner:${d.id}`)) return false;
-    store.setKv(`owner:${d.id}`, "1");
-    feed.push({ kind: "owner_message", chat, message_id: d.id, at: new Date(secs(d.ts) * 1000).toISOString(), text, reply_to_message_id: d.quoted_id || null });
-    return true;
+    // Each text the adapter sends into the group records its id, and keeps it: its echo (and any redelivery of it) comes back as a
+    // message the owner's own account wrote.
+    if (store.getKv(`notice:${d.id}`)) return false;
+    // Seen and queued together, so a crash between them loses neither the dedupe nor the message.
+    return store.tx(() => {
+      if (store.getKv(`owner:${d.id}`)) return false;
+      store.setKv(`owner:${d.id}`, "1");
+      feed.push({ kind: "owner_message", chat, message_id: d.id, at: new Date(secs(d.ts) * 1000).toISOString(), text, reply_to_message_id: d.quoted_id || null });
+      return true;
+    });
   }
 
   function message(d: Msg, history = false): boolean {

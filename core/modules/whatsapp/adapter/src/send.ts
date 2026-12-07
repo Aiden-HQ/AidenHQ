@@ -13,7 +13,7 @@ import { WaError, type WaClient } from "./wa.js";
 /** Each write tool's action. `whatsapp_forward` has none: an agent's forward is refused before dispatch (the manifest declares `refuse`). */
 export const ACTIONS = { whatsapp_send: "send", whatsapp_reply: "reply", whatsapp_react: "react", whatsapp_edit_own: "edit", whatsapp_delete_own: "delete", send_notice: "notice" } as const;
 export type Action = (typeof ACTIONS)[keyof typeof ACTIONS];
-export type WriteArgs = { chat_id?: string; text?: string; reply_to_message_id?: string; message_id?: string; emoji?: string };
+export type WriteArgs = { chat_id?: string; text?: string; questions?: string[]; reply_to_message_id?: string; message_id?: string; emoji?: string };
 
 const NOT_CONNECTED = "WhatsApp isn't connected: pair it from its setup page";
 const PREFIX = "Aiden: ";
@@ -103,7 +103,7 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
         try {
           // Its echo comes back as a message the owner's account wrote: recorded so the feed never takes it for the owner's own words.
           d.store.setKv(`notice:${mid}`, "1");
-          await wa.call("send", { chat: target.chat, id: mid, text: `${PREFIX}${renderWhatsapp(a.text ?? "")}` });
+          await wa.call("send", { chat: target.chat, id: mid, text: `${PREFIX}${renderWhatsapp([a.text ?? "", ...(a.questions ?? []).map((q, i) => `${i + 1}. ${q}`)].join("\n"))}` });
           return { outcome: "delivered", result: { message_id: mid } };
         } catch (e) {
           return outcomeOf(e, "the notice");
@@ -137,6 +137,8 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
             const quoted = action === "reply" ? a.reply_to_message_id : undefined;
             const quotedSender = quoted ? stored(chat, quoted)?.sender : undefined;
             d.agentSends?.add(`${chat}:${mid}`);
+            // A send into the Aiden group is the adapter's own text: its echo is never the owner's message to Aiden.
+            if (chat === d.store.getKv("aiden_chat")) d.store.setKv(`notice:${mid}`, "1");
             try {
               await wa.call("send", { chat, id: mid, text: rendered, ...(quoted ? { quoted, ...(quotedSender ? { quoted_sender: quotedSender } : {}) } : {}) });
               // Kept now, so the message can be read, edited or deleted at once, and queued for the source in the same transaction (a crash between
