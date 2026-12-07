@@ -36,7 +36,7 @@ connections:
       kind: mcp
       url: ${settings.mcp_grafana_url}
       auth: none
-    guide: "Metrics and dashboards: the host's disk, memory and containers, and the fleet's queue, spend and approvals (Prometheus through Grafana). `query_prometheus` for a PromQL query, `list_prometheus_metric_names` to find series, `search_dashboards` and `get_dashboard_panel_queries` for the panels' queries."
+    guide: "Metrics and dashboards: the host's disk, memory and containers (Prometheus through Grafana). `query_prometheus` for a PromQL query, `list_prometheus_metric_names` to find series, `search_dashboards` and `get_dashboard_panel_queries` for the panels' queries."
     tools:
       read:
         - query_prometheus

@@ -86,3 +86,12 @@ and adds each as a sign-in beside the compiled `board.signins`, on `/connections
 `/connections/<name>/callback` (`services/board/src/listed-connections.ts`), through the kernel's `/v1/signin/<name>`. The
 redirect is `register` without an own client and `preregistered` with one.
 
+
+## Fits what you've connected (owner, 2026-12-08)
+
+Connections shows up to three modules that fit what is connected, each with **Turn on** (the `module` setting, with Undo):
+`GET /api/library/suggestions`. They come from the official catalogue only, the folder the product ships
+(`ModuleDirs.official`, which the host reads for manifests because an off module is not loaded): never a marketplace listing, so a
+third-party or local module is never offered. A module qualifies when it is off, declares required `needs` (a module or one of its
+connections; `name?` is optional) and each of those modules is on with a connected connection. Legacy offered the same set once
+each in a chat message; here the section stays until the module is on, and nothing is recorded as offered.

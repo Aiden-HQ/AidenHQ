@@ -13,6 +13,8 @@ type Ok = Of<typeof C.Ok>;
 
 export const modulesApi = {
   list: () => kernel.get<ModulesList>("/api/modules"),
+  /** The official modules that fit what is connected now (at most three): the Connections door offers them with Turn on. */
+  suggestions: () => kernel.get<Of<typeof C.LibrarySuggestions>>("/api/library/suggestions"),
   /** The saved sources, each with its revision (the `base` of a save) and the enabled modules that run from it. Changing one is a save of the `marketplace` subject (settings API). */
   marketplaces: () => kernel.get<Of<typeof C.Marketplaces>>("/api/marketplaces"),
   /** A branch or tag of a source's repository (blank: its default branch) as the commit it names now, and that commit's date. Answers 422 `invalid` (a bad address) or `fetch_refused` (it couldn't be read). */

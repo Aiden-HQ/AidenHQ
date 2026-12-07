@@ -123,7 +123,7 @@ Every listener is loopback or in-network. Grafana is published on `127.0.0.1:313
 `tailscale serve`; `scripts/host-serve.ts` allows it next to Paperclip and the board (trusted services that sign people in;
 never an app). Grafana: admin user `admin`, password in the vault (`grafana_admin_password`, made by compile), anonymous access
 and sign-up off, update checks and plugin installs off. The datasource and the dashboards (Node Exporter Full, stock from
-rfmoz/grafana-dashboards, Apache-2.0; Containers and Fleet, ours) are provisioned from git and cannot be edited in the UI.
+rfmoz/grafana-dashboards, Apache-2.0; Containers, ours) are provisioned from git and cannot be edited in the UI. There is no fleet dashboard (owner, 2026-12-08): jobs, spend, Steward incidents and cards are the board's, not Grafana's.
 
 `monitoring_token` (made by compile) is the one token Prometheus scrapes with and Alertmanager posts with; it opens only the
 board's two monitoring routes. The board's internal token opens neither. `scripts/verify-security.sh` checks the ports,

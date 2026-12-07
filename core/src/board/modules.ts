@@ -3,16 +3,18 @@
 // module from the `module.changed` event, never from here.
 import { z } from "zod";
 import { errText, PIN_URL, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
-import { browse, fetchListed, KERNEL_DIGEST, listedAt, marketplacesOf, resolveRef, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
+import { browse, fetchListed, KERNEL_DIGEST, listedAt, marketplacesOf, resolveRef, suggestions, type Facts, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
 import { urlProblem, type Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
-import { LibraryInstall, MarketplaceResolve, MarketplaceResolved, ModuleRow, ModulesList, ModuleToggle, ModuleUpdate, SettingsSaved } from "./contract.ts";
+import { LibraryInstall, LibrarySuggestions, MarketplaceResolve, MarketplaceResolved, ModuleRow, ModulesList, ModuleToggle, ModuleUpdate, SettingsSaved } from "./contract.ts";
 import { NoInput, route, type Route } from "./route.ts";
 
 /** The module host as these routes read it, and the owner's marketplace list as their settings hold it (phase 3b's `marketplace` kind). */
 export type LibraryPort = {
   registry(ws: WorkspaceId): Registry | undefined;
   marketplaces(ws: WorkspaceId): Promise<unknown>;
+  /** The official catalogue's manifests, for the suggestions. */
+  catalogue(): Facts[];
   /** The open advisories against installed modules (the module library's last check); none when it isn't running. */
   advisories?(ws: WorkspaceId): Promise<unknown>;
 };
@@ -90,6 +92,24 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         if (typeof mkts === "string") return { modules, library: [], problems: [`marketplaces: ${mkts}`] };
         const { listings, problems } = await browse(d.fetch, mkts, new Set(mods.map((m) => m.name)));
         return { modules, library: listings, problems };
+      },
+    }),
+    route({
+      method: "GET",
+      path: "/api/library/suggestions",
+      auth: "session",
+      input: NoInput,
+      output: LibrarySuggestions,
+      // Official modules only (the registry's tier, not a marketplace): the off ones whose needs are all connected now.
+      async handle(ctx) {
+        if (!ctx.user) return noOwner;
+        const { rows } = await d.store.pool.query(
+          "select m.name, m.enabled, exists (select 1 from core.connections c where c.workspace_id = m.workspace_id and c.module = m.name and c.status = 'connected') as connected from core.modules m where m.workspace_id = $1 and m.digest <> $2 and m.state = 'loaded'",
+          [ctx.ws, KERNEL_DIGEST],
+        );
+        const facts = rows.map((r) => z.object({ name: z.string(), enabled: z.boolean(), connected: z.boolean() }).parse(r));
+        const on = new Set(facts.filter((f) => f.enabled).map((f) => f.name));
+        return { suggestions: suggestions(d.modules.catalogue(), on, new Set(facts.filter((f) => f.enabled && f.connected).map((f) => f.name))) };
       },
     }),
     route({
