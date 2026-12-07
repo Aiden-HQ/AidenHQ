@@ -29,6 +29,8 @@ export const LEGACY_SECRET = "legacy-auth-secret-0123456789abcdefghijklmno";
 export const TOTP_SECRET = "abcdefghijklmnopqrstuvwxyz012345";
 export const CONN = "attesting";
 export const ACCT = "acct";
+export const VAPID = "data/modules/channel-push/push/vapid.json";
+export const VAPID_PAIR = { publicKey: "BLegacyPublicKey", privateKey: "legacy-private-key" };
 const at = "2026-11-01T10:00:00.000Z";
 
 export type Imported = Awaited<ReturnType<typeof importedWorld>>;
@@ -100,6 +102,18 @@ export async function importedWorld() {
   mini.insert(LANE, "lane_wakes", { agent: "engineer", due_at: Date.now() + 3_600_000, note: "check back", conversation: "c", task: null, created_at: Date.now() });
   mini.insert(PUSH, "device", { id: "d1", endpoint: "https://push.example.test/d1", p256dh: "k", auth: "a", label: "phone", created: at });
   mini.insert(SLACK, "pair_owner", { id: 1, user_id: "USLACK", channel: "D1", paired_at: Date.now() });
+  // Run history: one finished job in the window with its runner log, one older than the window.
+  const logs = mkdtempSync(join(tmpdir(), "runner-logs-"));
+  const item = (n: number, item: Record<string, unknown>) => JSON.stringify({ method: "item/completed", params: { item: { id: `i${n}`, completedAtMs: Date.now() - 3_600_000 + n, ...item } } });
+  writeFileSync(join(logs, "WOR-1-1.log"), ["# header", item(1, { type: "agentMessage", text: "looking" }), item(2, { type: "mcpToolCall", server: "chat", tool: "send", arguments: { text: "hi" }, result: { content: [{ type: "text", text: "sent" }] } }), ""].join("\n"));
+  const job = (id: string, at: number, log: string) => ({ id, module: "dispatch", agent: pc.eng, task: pc.issue, engine: "codex-openrouter", pid: 1, log, dir: "/x", at, jobcaps: "[]", observing: 0, live_input: 0, state: "done", exit: 0, final: "done it", ended: at + 1000 });
+  mini.insert(KERNEL, "jobs", job("j-recent", Date.now() - 3_600_000, "/home/legacy/.local/state/aidenhq-runner/logs/WOR-1-1.log"));
+  mini.insert(KERNEL, "jobs", job("j-old", Date.now() - 40 * 86_400_000, "/home/legacy/.local/state/aidenhq-runner/logs/WOR-1-0.log"));
+  // Legacy's vault (a copy, as the cutover hands it over) and channel-push's VAPID pair.
+  const legacyVault = mkdtempSync(join(tmpdir(), "legacy-vault-"));
+  writeFileSync(join(legacyVault, "openrouter_key"), "sk-or-legacy\n");
+  writeFileSync(join(legacyVault, "github_token"), "ghp-legacy\n");
+  file(VAPID, JSON.stringify(VAPID_PAIR));
   mini.insert(INTAKE, "pending", { id: "p1", conv: "slack:C1:1.0", refs: "[]", bytes: 1, low: 0, state: "offered", at: Date.now() });
 
   // The module host: every store goes to a module that declares it; Intake reports its offered item as an owed obligation
@@ -121,6 +135,8 @@ export async function importedWorld() {
     }),
   };
   const src = { root: mini.root, pcSchema: "cutover_pc", warehouseUrl: legacy.url };
+  const vault = memVault();
+  vault.put("auth_secret", LEGACY_SECRET);
   const stage = (s: "pre" | "final" | "tail") =>
     importLegacy(w.core.store, w.db.owner, src, s, {
       now: () => new Date(),
@@ -131,6 +147,9 @@ export async function importedWorld() {
       writes: w.core.writes,
       modules,
       connections: { [CONN]: { source: "test", account: ACCT } },
+      runnerLogs: logs,
+      vault,
+      ...(s === "tail" ? { legacyVault } : {}),
     });
   await stage("pre");
   await stage("final");
@@ -138,10 +157,9 @@ export async function importedWorld() {
 
   // A connected account whose token the vault holds.
   await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'watcher', 'official', 'd', 'loaded') on conflict do nothing", [w.ws]);
+  await w.q("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth) values ($1, 'd1', 'https://push.example.test/d1', 'k', 'a')", [w.ws]);
   await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'chat', 'watcher', '{}', 'connected')", [w.ws]);
   await w.q("insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, 'chat', 'me', true)", [w.ws]);
-  const vault = memVault();
-  vault.put("auth_secret", LEGACY_SECRET);
   vault.put(`${connectionDir(w.ws, "chat")}/me.json`, JSON.stringify({ access_token: "tok", refresh_token: "r" }));
   void opened;
   return {
@@ -153,6 +171,8 @@ export async function importedWorld() {
     legacy,
     q: w.q,
     owner: w.db.owner,
+    // What the import stages were given, for a test that runs one again (the cutover's control).
+    deps: { modules, logs, legacyVault, connections: { [CONN]: { source: "test", account: ACCT } } },
     async close() {
       mini.close();
       await w.close();

@@ -44,19 +44,7 @@ describe("projects, markers, memory and Board state", () => {
       const label = randomUUID();
       await tx.query("insert into cutover_pc.labels (id, name, color) values ($1, 'bug', 'red')", [label]);
       await tx.query("insert into cutover_pc.issue_labels (issue_id, label_id) values ($1, $2), ($3, $2)", [issues.mine, label, issues.gone]);
-      const company = randomUUID();
-      await tx.query("insert into cutover_pc.companies (id, name, status, issue_prefix) values ($1, 'work', 'active', 'WOR')", [company]);
-      for (const [n, id] of [[7, issues.theirs], [8, issues.gone]] as const)
-        await tx.query(
-          `insert into cutover_pc.issues (id, company_id, issue_number, identifier, title, description, status, created_at, updated_at)
-           values ($1, $2, $3, $4, 't', '', 'todo', now(), now())`,
-          [id, company, n, `WOR-${n}`],
-        );
     });
-    // The legacy Steward's snoozes of brief lines, by task identifier: one live, one expired, one of an unimported task.
-    const steward = join(mini.root, "data/modules/fleet-steward/steward");
-    mkdirSync(steward, { recursive: true });
-    writeFileSync(join(steward, "state.json"), JSON.stringify({ followup_snoozes: JSON.stringify({ "WOR-7": "2026-12-30T00:00:00.000Z", "WOR-8": "2026-12-30T00:00:00.000Z", "WOR-9": "2026-12-01T00:00:00.000Z" }), detector: "{}" }));
     mini.insert("data/kernel/kernel.db", "project_repos", { company: "c", repo: "aiden-hq/aidenhq", project: "AidenHQ", product: 1 });
     mini.insert("data/kernel/kernel.db", "project_repos", { company: "c", repo: "aiden-hq/aidenhq-distro", project: "AidenHQ", product: 0 });
     mini.insert("data/modules/intake/intake/intake.db", "markers", { conv: "slack:C1:1.0", task: issues.mine, at: 1, open: 1 });
@@ -102,21 +90,11 @@ describe("projects, markers, memory and Board state", () => {
       { id: tasks.theirs, bucket: null, bucket_rank: null, labels: [] },
     ]);
     expect(await q("select task_id, at from core.task_reads")).toEqual([{ task_id: tasks.mine, at: new Date("2026-12-05T10:00:00Z") }]);
-    expect(await q("select ref, until from core.snoozes order by until")).toEqual([
-      { ref: `task:${tasks.mine}`, until: new Date("2026-12-20T00:00:00Z") },
-      { ref: `task:${tasks.theirs}`, until: new Date("2026-12-30T00:00:00Z") },
-    ]);
+    expect(await q("select ref from core.snoozes")).toEqual([{ ref: `task:${tasks.mine}` }]);
     expect(await q("select count(*)::int n from events.log")).toEqual([{ n: 0 }]);
 
     const before = await q("select (select count(*) from core.memory) m, (select count(*) from core.task_markers) k, (select count(*) from core.labels) l, (select count(*) from core.projects) p");
     await final();
     expect(await q("select (select count(*) from core.memory) m, (select count(*) from core.task_markers) k, (select count(*) from core.labels) l, (select count(*) from core.projects) p")).toEqual(before);
-  });
-
-  test("an unreadable Steward state is listed and leaves the rest of the Board import standing", async () => {
-    writeFileSync(join(mini.root, "data/modules/fleet-steward/steward/state.json"), "{not json");
-    const report = await final();
-    expect(report.listed.filter((l) => l.kind === "brief_snoozes").map((l) => l.ref)).toEqual(["data/modules/fleet-steward/steward/state.json"]);
-    expect(await q("select ref from core.snoozes where ref = $1", [`task:${tasks.mine}`])).toHaveLength(1);
   });
 });

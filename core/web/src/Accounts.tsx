@@ -1,241 +1,319 @@
-// Settings › You › Accounts and devices: who is signed in, the password, the people with accounts (and adding a member), new
-// backup codes, the browsers and agent sessions that hold a session, and the Claude apps the owner allowed. Roles and invite
-// links come with the team version, and app admins with the apps platform.
-import { useCallback, useEffect, useState } from "react";
+// Board accounts: the Accounts page (people and your own signed-in browsers), and the pointer to the kernel's sign-in pages.
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { SignInRequired, accountsApi, api, type Account, type AppAdmins, type AuthSession, type McpClient, type Session } from "./api";
 import { clearCache } from "./cache";
-import { HttpStatusError, SignInRequired, type C, type Of } from "./kernel";
-import { accountApi, type McpClient, type Person, type SessionRow } from "./kernel-account";
-import { Page, Group } from "./settings-ui";
 import { SkeletonLines } from "./Skeleton";
-import { agoLabel } from "./util";
-import { Banner, Button, Input, Tag } from "./ui";
+import { agoLabel, clockOpts } from "./util";
+import { StatusDot, Tag, type StatusTone } from "./ui";
 
-type Session = Of<typeof C.SessionView>;
+function Screen({ title, sub, children }: { title: string; sub?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="auth-screen">
+      <img src="/icon.png" alt="" />
+      <h1>{title}</h1>
+      {sub && <p className="muted">{sub}</p>}
+      {children}
+    </div>
+  );
+}
 
-const whose = (s: SessionRow) => (s.agent ? `Agent ${s.agent}` : "Browser");
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-export function AccountsView({ session, onSignIn }: { session: Session; onSignIn: () => void }) {
-  const [sessions, setSessions] = useState<SessionRow[] | null>(null);
-  const [apps, setApps] = useState<McpClient[] | null>(null);
-  const [error, setError] = useState("");
-  const [codes, setCodes] = useState<string[] | null>(null);
-  const [asking, setAsking] = useState(false);
-  const [password, setPassword] = useState("");
+/** A form that shows its own busy state and error. */
+function useSubmit(run: () => Promise<void>) {
   const [busy, setBusy] = useState(false);
-  const [people, setPeople] = useState<Person[] | null>(null);
-  const [changing, setChanging] = useState<{ current: string; next: string } | null>(null);
-  const [adding, setAdding] = useState<{ email: string; name: string; password: string } | null>(null);
-  const [inviting, setInviting] = useState<{ email: string; made: { link: string; expires: string } | null } | null>(null);
-  const [copied, setCopied] = useState(false);
-  const [notice, setNotice] = useState("");
-  const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e))), [onSignIn]);
+  const [error, setError] = useState("");
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await run();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, error, submit };
+}
+
+/**
+ * Where the gate sent a signed-out visitor to sign in (`#/sign-in?next=/auth/app-handoff?…`): that handoff on this origin, as the
+ * browser itself resolves it, else undefined. Nothing else is followed.
+ */
+export function appNext(hash: string, origin: string): string | undefined {
+  const m = /^#\/sign-in\?next=([^&]+)$/.exec(hash);
+  if (!m?.[1]) return undefined;
+  try {
+    const u = new URL(decodeURIComponent(m[1]), origin);
+    return u.origin === origin && u.pathname === "/auth/app-handoff" ? `${u.pathname}${u.search}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Signing in, enrolling an authenticator and claiming a link happen on the kernel's admin pages; /auth/start then has the
+ * kernel hand this board its own session (and sends the browser to sign in there first when it isn't).
+ */
+export function SignInScreen() {
+  // The page a link opened (a card's #/approvals/<id>) rides through the sign-in, and the board lands on it (kernel-auth.ts).
+  const to = location.hash.length > 2 ? `?to=${encodeURIComponent(location.hash)}` : "";
+  const href = `/auth/start${to}`;
+  // No page to click through: the browser goes straight to the sign-in. One that just came back signed out (a sign-in that
+  // didn't finish) shows the button instead, so the two never loop.
+  const [stalled] = useState(() => {
+    try {
+      // An explicit sign-out (in any tab of this browser) leaves the kernel's session alive: it takes a click to sign in again.
+      if (localStorage.getItem(SIGNED_OUT)) return true;
+      const last = Number(sessionStorage.getItem(SIGN_IN_AT) ?? 0);
+      if (Math.abs(Date.now() - last) < 15_000) return true;
+      sessionStorage.setItem(SIGN_IN_AT, String(Date.now()));
+    } catch {
+      /* ignore: no storage: it redirects, and the kernel's page says what went wrong */
+    }
+    return false;
+  });
+  useEffect(() => {
+    if (!stalled) location.replace(href);
+  }, [stalled, href]);
+  return (
+    <Screen title="Sign in" sub={stalled ? "Admins sign in on the AidenHQ sign-in page, then come back here." : "Taking you to the sign-in page…"}>
+      {stalled && <a className="btn primary" href={href} onClick={() => { try { localStorage.removeItem(SIGNED_OUT); } catch { /* ignore: nothing kept */ } }}>Sign in</a>}
+    </Screen>
+  );
+}
+const SIGN_IN_AT = "aidenhq.signin.at";
+const SIGNED_OUT = "aidenhq.signed-out";
+
+const browserOf = (ua: string | null) => {
+  if (!ua) return "A browser";
+  const b = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "A browser";
+  const os = /iPhone|iPad/.test(ua) ? "iPhone or iPad" : /Android/.test(ua) ? "Android" : /Mac OS|Macintosh/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";
+  return os ? `${b} on ${os}` : b;
+};
+
+function statusOf(a: Account): { label: string; tone: StatusTone } {
+  if (a.disabled) return { label: "Disabled", tone: "idle" };
+  if (a.lockedUntil) return { label: `Sign-ins paused until ${new Date(a.lockedUntil).toLocaleTimeString(undefined, { ...clockOpts() })}`, tone: "needs" };
+  if (a.role === "admin" && !a.twoFactorEnabled) return { label: "No authenticator yet", tone: "idle" };
+  return { label: "Active", tone: "ok" };
+}
+
+/** People with accounts (admins: the board; users: shared apps only), and this account's signed-in browsers. */
+export function AccountsView({ session, onSignIn }: { session: Session; onSignIn: () => void }) {
+  const [accounts, setAccounts] = useState<Account[] | null>(null);
+  const [sessions, setSessions] = useState<AuthSession[]>([]);
+  const [claudeApps, setClaudeApps] = useState<McpClient[]>([]);
+  const [error, setError] = useState("");
+  const [link, setLink] = useState<{ email: string; url: string | null } | null>(null);
+  const [email, setEmail] = useState("");
+  const [name, setName] = useState("");
+  const [role, setRole] = useState<"admin" | "user">("user");
+  const [appAdmins, setAppAdmins] = useState<AppAdmins[]>([]);
+  const [adminEmail, setAdminEmail] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     try {
-      const [s, a, p] = await Promise.all([accountApi.sessions(), accountApi.mcpClients(), accountApi.people()]);
+      const [a, s, apps, claude] = await Promise.all([accountsApi.list(), accountsApi.sessions(), accountsApi.appAdmins(), accountsApi.mcpClients()]);
+      setAccounts(a.accounts);
+      setAppAdmins(apps.apps);
       setSessions(s.sessions);
-      setApps(a.clients);
-      setPeople(p.people);
+      setClaudeApps(claude.grants);
       setError("");
     } catch (e) {
-      fail(e);
+      if (e instanceof SignInRequired) onSignIn();
+      else setError((e as Error).message);
     }
-  }, [fail]);
+  }, [onSignIn]);
   useEffect(() => void load(), [load]);
 
-  const act = (run: () => Promise<unknown>) => () => void run().then(load, fail);
-  const signOut = () =>
-    // The session ends only once the kernel confirmed it: a failed sign-out says so here, and the button retries.
-    void accountApi.signOut().then(
-      () => (clearCache(), location.reload()),
-      (e: Error) => setError(`Sign-out didn't finish: ${e.message}. Try again.`),
-    );
-  const makeCodes = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      setCodes((await accountApi.backupCodes(password)).codes);
-      setAsking(false);
-      setPassword("");
-    } catch (e) {
-      // A wrong password is the form's answer, not a lost session.
-      setError(e instanceof SignInRequired ? "The password is wrong." : e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const changePassword = async () => {
-    if (!changing) return;
-    setBusy(true);
-    setError("");
-    try {
-      await accountApi.changePassword({ current: changing.current, password: changing.next });
-      setChanging(null);
-      setNotice("Password changed. Your other sessions were signed out.");
-      void load();
-    } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(e instanceof HttpStatusError && e.code === "wrong_password" ? "Your current password is wrong." : message(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const addPerson = async () => {
-    if (!adding) return;
-    setBusy(true);
-    setError("");
-    try {
-      await accountApi.addPerson({ email: adding.email.trim(), name: adding.name.trim(), password: adding.password });
-      setNotice(`${adding.name.trim() || adding.email.trim()} was added as a member.`);
-      setAdding(null);
-      await load();
-    } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(message(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const invite = async () => {
-    if (!inviting) return;
-    setBusy(true);
-    setError("");
-    try {
-      setInviting({ ...inviting, made: await accountApi.invite(inviting.email.trim()) });
-      setCopied(false);
-    } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(message(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const company = session.login === "oidc";
+  const act = (run: () => Promise<unknown>) => () => void run().then(load, (e: Error) => setError(e.message));
+  const invite = useSubmit(async () => {
+    const r = await accountsApi.invite(email, name, role);
+    setLink({ email: r.account.email, url: r.url });
+    setEmail("");
+    setName("");
+    await load();
+  });
+  const newLink = (a: Account) => act(async () => setLink({ email: a.email, url: (await accountsApi.newLink(a.id)).url }));
+  const copy = (text: string) => void navigator.clipboard?.writeText(text);
 
   return (
-    <Page title="Accounts and devices" sub={<>Signed in as {session.name}{session.role === "owner" ? " (owner)" : ""}.</>} tools={<Button onClick={signOut}>Sign out</Button>}>
-      {error && <Banner tone="danger">{error}</Banner>}
+    <main className="page wide">
+      <header className="page-head">
+        <div>
+          <h1>Accounts</h1>
+          <p className="page-sub">
+            Signed in as {session.account?.email}
+            {session.account?.owner ? " (owner)" : ""}.{" "}
+            <a className="link-btn" href={`${session.adminUrl ?? ""}/auth/password`}>
+              Password
+            </a>{" "}
+            <button
+              className="link-btn"
+              onClick={() =>
+                // The session ends only once the kernel confirmed it: a failed sign-out says so here, leaving the button to retry.
+                void api.signOut().then(
+                  () => (clearCache(), (() => { try { localStorage.setItem(SIGNED_OUT, "1"); } catch { /* ignore: the kernel session stays: the button is one click */ } })(), location.reload()),
+                  (e: Error) => setError(`Sign-out didn't finish: ${e.message}. Try again.`),
+                )
+              }
+            >
+              Sign out of the board
+            </button>
+          </p>
+        </div>
+      </header>
+      {error && <div className="offline">{error}</div>}
 
-      {notice && <Banner action={<Button variant="quiet" size="sm" onClick={() => setNotice("")}>Dismiss</Button>}>{notice}</Banner>}
-
-      {!company && (
-        <Group title="Password">
-          <div className="st-card st-pad">
-            {changing ? (
-              <form className="st-inline" onSubmit={(e) => (e.preventDefault(), void changePassword())}>
-                <Input type="password" autoComplete="current-password" aria-label="Current password" placeholder="Current password" value={changing.current} onChange={(e) => setChanging({ ...changing, current: e.target.value })} />
-                <Input type="password" autoComplete="new-password" aria-label="New password" placeholder="New password" value={changing.next} onChange={(e) => setChanging({ ...changing, next: e.target.value })} />
-                <Button type="submit" variant="primary" disabled={busy || !changing.current || !changing.next}>{busy ? "Changing…" : "Change password"}</Button>
-                <Button variant="quiet" onClick={() => setChanging(null)}>Cancel</Button>
-              </form>
-            ) : (
-              <>
-                <p className="st-hint">Changing it signs your other browsers out.</p>
-                <div className="st-inline"><Button onClick={() => (setNotice(""), setChanging({ current: "", next: "" }))}>Change password</Button></div>
-              </>
-            )}
+      <section className="accounts-section">
+        <h2>Add someone</h2>
+        <p className="muted small">Admins sign in to this board (with an authenticator). Users only open the shared apps they aren't blocked from (each app's admins set roles on its Access page, linked from My apps). You get a one-time link (72 hours) to pass on yourself; nothing is emailed.</p>
+        <form className="invite-form" onSubmit={(e) => void invite.submit(e)}>
+          <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required aria-label="Email" />
+          <input placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} aria-label="Name" />
+          <div className="seg" role="radiogroup" aria-label="Role">
+            {(["user", "admin"] as const).map((r) => (
+              <button key={r} type="button" role="radio" aria-checked={role === r} className={role === r ? "on" : ""} onClick={() => setRole(r)}>
+                {r === "admin" ? "Admin" : "User"}
+              </button>
+            ))}
           </div>
-        </Group>
-      )}
-
-      <Group title="People" count={people?.length}>
-        <div className="st-card">
-          {!people ? <div className="st-pad"><SkeletonLines lines={2} /></div> : people.map((p) => (
-            <div key={p.id} className="st-device">
-              <span className="st-device-name">{p.name || p.email}</span>
-              <Tag>{p.role === "owner" ? "Owner" : "Member"}</Tag>
-              {p.disabled && <Tag>Off</Tag>}
-              <span className="muted">{p.email}</span>
-              {p.role !== "owner" && <Button variant="quiet" size="sm" onClick={act(() => accountApi.setDisabled(p.id, !p.disabled))}>{p.disabled ? "Turn on" : "Turn off"}</Button>}
-            </div>
-          ))}
-        {!company && (
-          <div className="st-pad">
-            <p className="st-hint">A member signs in with a password and an authenticator: set their password here, or send an invitation link and they choose their own. They can't open the Board yet.</p>
-            {adding ? (
-              <form className="st-inline" onSubmit={(e) => (e.preventDefault(), void addPerson())}>
-                <Input type="email" autoComplete="off" aria-label="Member's email" placeholder="Email" value={adding.email} onChange={(e) => setAdding({ ...adding, email: e.target.value })} />
-                <Input aria-label="Member's name" placeholder="Name" value={adding.name} onChange={(e) => setAdding({ ...adding, name: e.target.value })} />
-                <Input type="password" autoComplete="new-password" aria-label="Member's password" placeholder="Their password" value={adding.password} onChange={(e) => setAdding({ ...adding, password: e.target.value })} />
-                <Button type="submit" variant="primary" disabled={busy || !adding.email.trim() || !adding.name.trim() || !adding.password}>{busy ? "Adding…" : "Add member"}</Button>
-                <Button variant="quiet" onClick={() => setAdding(null)}>Cancel</Button>
-              </form>
+          <button className="btn primary" disabled={invite.busy}>
+            {invite.busy ? "Adding…" : "Add"}
+          </button>
+        </form>
+        {invite.error && <p className="auth-error">{invite.error}</p>}
+        {link && (
+          <div className="alert ok link-box">
+            {link.url ? (
+              <>
+                <span>
+                  Link for <b>{link.email}</b> (works once, for 72 hours; any older link stops working):
+                </span>
+                <code>{link.url}</code>
+                <button className="btn" onClick={() => copy(link.url!)}>
+                  Copy
+                </button>
+              </>
             ) : (
-              <div className="st-inline"><Button onClick={() => (setNotice(""), setAdding({ email: "", name: "", password: "" }))}>Add a member</Button></div>
-            )}
-            {inviting ? (
-              <form className="st-inline" onSubmit={(e) => (e.preventDefault(), void invite())}>
-                <Input type="email" autoComplete="off" aria-label="Invite's email" placeholder="Email to invite" value={inviting.email} onChange={(e) => setInviting({ email: e.target.value, made: null })} />
-                <Button type="submit" variant="primary" disabled={busy || !inviting.email.trim()}>{busy ? "Making…" : inviting.made ? "New link" : "Make a link"}</Button>
-                <Button variant="quiet" onClick={() => setInviting(null)}>Close</Button>
-                {inviting.made && (
-                  <>
-                    <Input readOnly aria-label="Invitation link" value={inviting.made.link} onFocus={(e) => e.currentTarget.select()} />
-                    <Button onClick={() => void navigator.clipboard?.writeText(inviting.made!.link).then(() => setCopied(true), () => undefined)}>{copied ? "Copied" : "Copy link"}</Button>
-                    <span className="st-hint">Works once, for {inviting.email.trim()}, until {new Date(inviting.made.expires).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}.</span>
-                  </>
-                )}
-              </form>
-            ) : (
-              <div className="st-inline"><Button onClick={() => (setNotice(""), setInviting({ email: "", made: null }))}>Invite by link</Button></div>
+              <span>
+                <b>{link.email}</b> signs in to shared apps through your Cloudflare Access login: no link needed.
+              </span>
             )}
           </div>
         )}
-        </div>
-      </Group>
+      </section>
 
-      {!company && (
-        <Group title="Backup codes">
-          <div className="st-card st-pad">
-            <p className="st-hint">Single-use codes that sign you in if you lose your authenticator. Making new ones stops the old ones working.</p>
-            {codes ? (
-              <>
-                <ul className="st-codes" aria-label="Backup codes">{codes.map((c) => <li key={c}><code>{c}</code></li>)}</ul>
-                <div className="st-inline">
-                  <Button onClick={() => void navigator.clipboard?.writeText(codes.join("\n"))}>Copy all</Button>
-                  <Button variant="quiet" onClick={() => setCodes(null)}>Done</Button>
-                </div>
-                <p className="st-hint warn">Keep them somewhere safe: they are not shown again.</p>
-              </>
-            ) : asking ? (
-              <form className="st-inline" onSubmit={(e) => (e.preventDefault(), void makeCodes())}>
-                <Input type="password" autoComplete="current-password" aria-label="Your password" placeholder="Your password" value={password} onChange={(e) => setPassword(e.target.value)} />
-                <Button type="submit" variant="primary" disabled={busy || !password}>{busy ? "Making…" : "Make new codes"}</Button>
-                <Button variant="quiet" onClick={() => (setAsking(false), setPassword(""))}>Cancel</Button>
-              </form>
-            ) : (
-              <div className="st-inline"><Button onClick={() => setAsking(true)}>Make new backup codes</Button></div>
-            )}
+      <section className="accounts-section">
+        <h2>People</h2>
+        {!accounts ? (
+          !error && <SkeletonLines lines={4} />
+        ) : (
+          <div className="account-list">
+            {accounts.map((a) => {
+              const st = statusOf(a);
+              return (
+                <article key={a.id} className={`account-row${a.disabled ? " off" : ""}`}>
+                  <div className="account-who">
+                    <b>{a.name || a.email}</b>
+                    <span className="muted small">{a.email}</span>
+                  </div>
+                  <Tag>{a.owner ? "Owner" : a.role === "admin" ? "Admin" : "User"}</Tag>
+                  <StatusDot tone={st.tone}>{st.label}</StatusDot>
+                  <span className="spacer" />
+                  {!a.owner && (
+                    <div className="account-actions">
+                      <button className="btn" onClick={act(() => accountsApi.setRole(a.id, a.role === "admin" ? "user" : "admin"))}>
+                        {a.role === "admin" ? "Make user" : "Make admin"}
+                      </button>
+                      <button className="btn" onClick={newLink(a)} title="A new one-time link; older links stop working">
+                        New link
+                      </button>
+                      <button className="btn" onClick={act(() => accountsApi.setDisabled(a.id, !(a.disabled)))}>
+                        {a.disabled ? "Enable" : "Disable"}
+                      </button>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
           </div>
-        </Group>
+        )}
+      </section>
+
+      {appAdmins.length > 0 && (
+        <section className="accounts-section">
+          <h2>App admins</h2>
+          <p className="muted small">Each shared app's admins set who may open it (roles and its default) on its Access page, and can name other admins of that app. Admins here are admins of every app.</p>
+          <div className="account-list">
+            {appAdmins.map((a) => (
+              <article key={a.app} className="account-row">
+                <div className="account-who">
+                  <b>{a.app}</b>
+                  <span className="muted small">
+                    default {a.default} ·{" "}
+                    <a href={`https://${a.host}/.aidenhq/access`} target="_blank" rel="noreferrer">
+                      Access page
+                    </a>
+                  </span>
+                </div>
+                {a.admins.map((e) => (
+                  <span key={e} className="ui-tag">
+                    {e}{" "}
+                    <button className="link-btn" title="Remove as admin" onClick={act(() => accountsApi.setAppAdmin(a.app, e, false))}>
+                      ×
+                    </button>
+                  </span>
+                ))}
+                <span className="spacer" />
+                <form
+                  className="invite-form"
+                  onSubmit={(ev) => {
+                    ev.preventDefault();
+                    act(() => accountsApi.setAppAdmin(a.app, adminEmail[a.app] ?? "", true).then(() => setAdminEmail({ ...adminEmail, [a.app]: "" })))();
+                  }}
+                >
+                  <input type="email" placeholder="Admin's email" value={adminEmail[a.app] ?? ""} onChange={(ev) => setAdminEmail({ ...adminEmail, [a.app]: ev.target.value })} required aria-label={`New admin of ${a.app}`} />
+                  <button className="btn">Add admin</button>
+                </form>
+              </article>
+            ))}
+          </div>
+        </section>
       )}
 
-      <Group title="Signed-in browsers and agents">
-        <div className="st-card">
-          {!sessions ? <div className="st-pad"><SkeletonLines lines={3} /></div> : sessions.length === 0 ? <p className="st-empty">No other sessions.</p> : sessions.map((s) => (
-            <div key={s.id} className="st-device">
-              <span className="st-device-name">{whose(s)}</span>
-              <Tag>{s.agent ? "Agent" : s.current ? "This browser" : "You"}</Tag>
-              <span className="muted">active {agoLabel(s.seen)} · signed in {agoLabel(s.created)}</span>
-              {/* This browser ends from the page's own Sign out, which also clears what it holds. */}
-              {!s.current && <Button variant="quiet" size="sm" onClick={act(() => accountApi.revokeSession(s.id))}>Sign out</Button>}
-            </div>
-          ))}
-        </div>
-      </Group>
+      <section className="accounts-section">
+        <h2>Your signed-in browsers</h2>
+        {sessions.map((s) => (
+          <div key={s.id} className="device">
+            <span>{browserOf(s.userAgent)}</span>
+            <span className="muted small">{s.current ? "this browser" : `active ${agoLabel(s.updatedAt)}`}</span>
+            <span className="spacer" />
+            {!s.current && (
+              <button className="btn" onClick={act(() => accountsApi.revokeSession(s.id))}>
+                Sign out
+              </button>
+            )}
+          </div>
+        ))}
+      </section>
 
-      <Group title="Connected Claude apps">
-        <div className="st-card">
-          {!apps ? <div className="st-pad"><SkeletonLines lines={2} /></div> : apps.length === 0 ? <p className="st-empty">None yet. Add this board's /mcp address to your Claude (Settings › System › Board access) and sign in.</p> : apps.map((c) => (
-            <div key={c.id} className="st-device">
-              <span className="st-device-name">{c.name || c.client}</span>
-              <span className="muted">{c.lastUsed ? `used ${agoLabel(c.lastUsed)}` : "not used yet"}</span>
-              <Button variant="quiet" size="sm" onClick={act(() => accountApi.revokeMcpClient(c.id))}>Revoke</Button>
-            </div>
-          ))}
-        </div>
-      </Group>
-    </Page>
+      <section className="accounts-section">
+        <h2>Connected Claude apps</h2>
+        {claudeApps.length === 0 && <p className="muted small">None yet. Add this board's /mcp address to your Claude and sign in.</p>}
+        {claudeApps.map((c) => (
+          <div key={c.id} className="device">
+            <span>{c.client}</span>
+            <span className="muted small">{c.lastUsed ? `used ${agoLabel(c.lastUsed)}` : "not used yet"}</span>
+            <span className="spacer" />
+            <button className="btn" onClick={act(() => accountsApi.revokeMcpClient(c.id))}>
+              Revoke
+            </button>
+          </div>
+        ))}
+      </section>
+    </main>
   );
 }

@@ -1,4 +1,4 @@
-import { callNow, sourceOps, type SourceImpl } from "@aidenhq/core-sdk";
+import { sourceOps, type SourceImpl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import type { ModuleHost } from "../../src/modhost/index.ts";
 import { workerSourceCalls } from "../../src/runtime/index.ts";
@@ -11,8 +11,7 @@ test("the host's start, scopes and fetch requests parse in the SDK's source ops"
     decl: { name: "feed" } as SourceImpl["decl"],
     scopes: async (account) => (seen.push(`scopes ${account}`), []),
     start: async (at, since) => (seen.push(`start ${at.scope} ${since === "now" ? "now" : "date"}`), { kind: "time", high: "2026-12-07T00:00:00.000Z" }),
-    // A source clocked by `callNow` reads the kernel's now inside the call.
-    fetch: async (at, _from, mode) => (seen.push(`fetch ${at.scope} ${mode} ${callNow().toISOString()}`), { items: [], next: { token: "t" } } as never),
+    fetch: async (at, _from, mode) => (seen.push(`fetch ${at.scope} ${mode}`), { items: [], next: { token: "t" } } as never),
   };
   const ops = sourceOps({ feed: impl });
   const host = {
@@ -24,6 +23,6 @@ test("the host's start, scopes and fetch requests parse in the SDK's source ops"
   const kernelNow = new Date("2026-12-07T01:02:03.000Z");
   await calls.start(src, "acct", "s1", "now", 1000, kernelNow);
   await calls.start(src, "acct", "s1", new Date("2026-11-01T00:00:00Z"), 1000, kernelNow);
-  await calls.fetch(src, "acct", "s1", { since: "2026-11-01T00:00:00Z" }, "history", {}, 1000, kernelNow);
-  expect(seen).toEqual(["scopes acct", "start s1 now", "start s1 date", `fetch s1 history ${kernelNow.toISOString()}`]);
+  await calls.fetch(src, "acct", "s1", { since: "2026-11-01T00:00:00Z" }, "history", {}, 1000);
+  expect(seen).toEqual(["scopes acct", "start s1 now", "start s1 date", "fetch s1 history"]);
 });

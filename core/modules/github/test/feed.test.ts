@@ -1,7 +1,6 @@
-import { z, type HostApi, type Page } from "@aidenhq/core-sdk";
+import type { Page } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { sourceOp } from "../src/source-op.ts";
 import { githubSource } from "../src/source.ts";
 import { config, fakeGithub, pr, scopeDriver } from "./fake-github.ts";
 import { REPO, STEPS, at } from "./scenario.ts";
@@ -111,16 +110,4 @@ test("the feed's events match the legacy feed's on three reads of one repo", asy
     const got = events(await s.scope.pass()).map((e) => ({ ...e }));
     expect(got.map(norm)).toEqual((golden[i] ?? []).map(norm));
   }
-});
-
-test("a feed read is timed by the kernel's now, not the worker's clock, so a replay names its events as the recording did", async () => {
-  const gh = fakeGithub();
-  gh.quietRepo("o/r", { pulls: [pr(1)] });
-  gh.head("o/r", "b".repeat(40), 1);
-  gh.head("o/r", "a".repeat(40), 0);
-  const ctx = { http: { fetch: gh.http }, host: async () => ({ github_repos: { value: ["o/r"], rev: 0 } }) } as unknown as HostApi;
-  const now = "2026-12-01T12:00:00.000Z";
-  const r = z.object({ page: z.object({ items: z.array(z.object({ at: z.string() })), state: z.object({ set: z.object({ feed: z.object({ gen: z.string() }) }) }) }) }).parse(await sourceOp("github.fetch", { account: "a", scope: "feed:o/r", from: { token: "" }, mode: "live", state: {}, now }, ctx));
-  expect(r.page.state.set.feed.gen).toBe(Date.parse(now).toString(36));
-  expect(r.page.items.map((i) => i.at)).toEqual([now]);
 });

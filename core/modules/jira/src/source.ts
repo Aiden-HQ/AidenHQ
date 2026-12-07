@@ -4,7 +4,7 @@
 // (the queue of issues whose changelog was not read at their current `updated`), `user_emails`, `reconcile` (weekly: issues Jira no longer
 // returns), `confluence`, and one-time `history:<project>` walks. No LLM: ingest is code. Confluence page summaries are not ingest; their
 // columns are declared and left to the summaries routine.
-import { callNow, capText, readOwn, readSetting, readTool, USERS, z, HOUR_MS, DAY_MS, type FetchFrom, type HostApi, type Item, type Json, type Page, type Row, type ScopeDecl, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
+import { capText, readOwn, readSetting, readTool, USERS, z, HOUR_MS, DAY_MS, type FetchFrom, type HostApi, type Item, type Json, type Page, type Row, type ScopeDecl, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
 import { ChangelogPage, changeRows, confluencePage, fieldsFor, iso, siteCloudId, fieldsKey, issueRow, learnFields, listOf, MINUTE, pageRow, peopleOf, searchKeys, searchPage, toolData, type FieldIds, type Issue } from "./map.ts";
 
 const CONNECTION = "jira";
@@ -171,7 +171,7 @@ const unpack = (page: string | undefined) => (page === undefined ? undefined : P
 type JiraOptions = { now?: () => Date; paceMs?: number };
 
 export function jira(o: JiraOptions = {}): SourceImpl {
-  const now = o.now ?? callNow;
+  const now = o.now ?? (() => new Date());
   const pace = o.paceMs ?? 200;
   const stamp = () => now().toISOString();
 

@@ -13,10 +13,6 @@ requires:
 # Its agent is the fleet's settler: a question or failure nobody nearer answers comes to it (core work/requester.ts), and the
 # monitoring alerts are filed for it while it is on.
 provides: [fleet_ops]
-# The legacy Steward's state.json: read once at cutover, each record reported with why it needs no carrying.
-legacy_import:
-  files: [data/modules/fleet-steward/steward/state.json]
-worker: { entry: src/worker.ts }
 agents:
   fleet-steward:
     name: Fleet Steward

@@ -2,7 +2,7 @@
 // connector's OAuth token is bound to the MCP address. No Notion tool lists "changed since", so each pass re-reads the pages the owner touches
 // (edited by them, recently viewed) and their comments, and what is unchanged is a no-op row. News is only what involves the owner: a comment
 // that mentions them or sits in a discussion they wrote in, against a comments snapshot we already hold.
-import { callNow, capText, readOwn, readTool, ShapeError, toolObject, USERS, z, type HostApi, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
+import { capText, readOwn, readTool, ShapeError, toolObject, USERS, z, type HostApi, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
 import { commentSignal, commentsText, parseHits, parseSelf, parseUsers, type CommentSignal, type Hit, type Self } from "./map.ts";
 
 const CONNECTION = "notion";
@@ -63,7 +63,7 @@ export function commentsEvent(self: Self, page: { id: string; title: string | nu
 const when = (v: string | null) => (v && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : null);
 const call = (ctx: HostApi, tool: string, args: Record<string, unknown>) => readTool(ctx, CONNECTION, tool, args);
 
-export function notion(now: () => Date = callNow): SourceImpl {
+export function notion(now: () => Date = () => new Date()): SourceImpl {
   return {
     decl,
     async scopes() {

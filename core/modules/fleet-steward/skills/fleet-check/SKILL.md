@@ -62,14 +62,6 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   `paused_routines` shows now) and close the hold.
 - `missed_routines` (a schedule overdue 15 minutes): one is a product bug (slug `schedule-missed`); never pause it for that.
 - `paused_routines`: a pause is yours only when an open task carries `fleet-steward:paused:<key>` (`task_search`); a pause the owner or the chief of staff made stays theirs.
-  One with `paused_rev` 0 and no hold was paused before this install moved to the new core, so nobody here owns it: take it
-  on once (file your hold naming "paused before the move" and the check that releases it: its cause fixed, or the chief of
-  staff saying it stays paused), so no routine stays paused forgotten.
-- `failing_sources` (a connected source whose last 3 passes failed, or that lost its place: `needs_resync`): the runner
-  already repairs a bad cursor, so what is left is a judgement. Read `last_error`: a refused or expired credential, or
-  `needs_resync` (the owner's Resync on the Board's Sources page restarts it), goes to the chief of staff once, naming the
-  source and account, since reconnecting is the owner's; a vendor outage gets a `remind_at` check; anything else is a
-  product bug.
 - An alert ("Alert (…)" task): name the rule and container, never the label text. Read the series with `prometheus_query` or
   `alerts` when you hold them; route the repair to the Engineer (host or module code), an app's owner, or a product bug.
   Close the alert task once the alert has cleared and the repair is filed. A critical alert already told the owner: say nothing more to them.

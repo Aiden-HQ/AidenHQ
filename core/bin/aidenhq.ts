@@ -13,15 +13,25 @@
 //   verify --from <legacy root> [--pc-schema s] [--warehouse-url u]   check the imported core against the frozen legacy stores
 //                               (the warehouse URL defaults to AIDENHQ_LEGACY_WAREHOUSE_URL); prints the report JSON,
 //                               writes it to cutover.report, exits 0 only when every check passes
+//   import --check --from <legacy root> --connections <file> [--owner e]   the importer's verdict on a legacy install, read only
+//   import --stage-copy --from <legacy root> --to <dir> [--runner-logs <dir> --logs-to <dir>]   copy what the import reads
+//                               (run as legacy's own user)
+//   import --stage pre|final|tail --from <staged root> [--pc-schema s] [--ddl d] [--runner-logs d] [--connections f]
+//          [--owner e] [--legacy-vault d]   one import stage, run by the held kernel (asked over its cutover socket)
+//   import --report --post      the import report to the owner channel, once
+//   accounts --live             every imported source account live (the cutover's commit point)
+//   signin-check                each connection's live sign-in check, run by the kernel; failures are named to the owner
+//   (the legacy warehouse URL of `import` and `verify` is AIDENHQ_LEGACY_WAREHOUSE_URL, never argv)
 //   launcher                    the sandbox launcher (the compose service `launcher`)
 import { loadConfig } from "../src/config/index.ts";
 import { migrationsDir, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink } from "../src/lifecycle/index.ts";
-import { verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
+import { accountsLive, askKernel, checkLegacy, CONTROL_SOCKET, ImportRequest, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
+import { join } from "node:path";
 import { bwrapSandbox, fileVault } from "../src/modhost/index.ts";
 import { openStore } from "../src/store/index.ts";
 
 const [cmd, ...args] = process.argv.slice(2);
-const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u] | launcher";
+const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u] | import (--check | --stage-copy | --stage <s> | --report --post) … | accounts --live | signin-check | launcher";
 const flag = (name: string) => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
@@ -104,6 +114,56 @@ switch (cmd) {
     }
     break;
   }
+  case "import": {
+    const from = flag("--from");
+    const warehouseUrl = process.env.AIDENHQ_LEGACY_WAREHOUSE_URL;
+    if (args.includes("--report")) {
+      if (!args.includes("--post")) throw new Error(usage);
+      const owner = openStore(loadConfig(process.env), { role: "owner" });
+      try {
+        console.log(await postReport(owner));
+      } finally {
+        await owner.close();
+      }
+    } else if (args.includes("--check")) {
+      const connections = flag("--connections");
+      if (!from || !warehouseUrl || !connections) throw new Error(`import --check needs --from, --connections and AIDENHQ_LEGACY_WAREHOUSE_URL\n${usage}`);
+      const owner = flag("--owner");
+      const problems = await checkLegacy({ root: from, pcSchema: "cutover_pc", warehouseUrl }, { connections: readConnections(connections), now: new Date(), ...(owner ? { owner } : {}) });
+      for (const p of problems) console.error(p);
+      console.log(JSON.stringify({ ok: problems.length === 0, problems }));
+      process.exitCode = problems.length ? 1 : 0;
+    } else if (args.includes("--stage-copy")) {
+      const to = flag("--to");
+      if (!from || !to) throw new Error(usage);
+      const logsFrom = flag("--runner-logs");
+      const logsTo = flag("--logs-to");
+      console.log(JSON.stringify(await stageCopy({ from, to, now: new Date(), ...(logsFrom && logsTo ? { logsFrom, logsTo } : {}) })));
+    } else {
+      if (!warehouseUrl) throw new Error(`import needs AIDENHQ_LEGACY_WAREHOUSE_URL\n${usage}`);
+      const opt = (name: string) => flag(name);
+      const req = ImportRequest.parse({
+        stage: flag("--stage"), from, warehouseUrl, pcSchema: opt("--pc-schema") ?? "cutover_pc",
+        ddl: opt("--ddl"), runnerLogs: opt("--runner-logs"), connections: opt("--connections"), legacyVault: opt("--legacy-vault"), owner: opt("--owner"),
+      });
+      const out = await askKernel(join(process.env.AIDENHQ_RUN_DIR ?? "/run/kernel", CONTROL_SOCKET), "/import", req);
+      console.log(JSON.stringify(out));
+    }
+    break;
+  }
+  case "accounts": {
+    if (!args.includes("--live")) throw new Error(usage);
+    const owner = openStore(loadConfig(process.env), { role: "owner" });
+    try {
+      console.log(`${await accountsLive(owner)} accounts live`);
+    } finally {
+      await owner.close();
+    }
+    break;
+  }
+  case "signin-check":
+    console.log(JSON.stringify(await askKernel(join(process.env.AIDENHQ_RUN_DIR ?? "/run/kernel", CONTROL_SOCKET), "/signin-check", {})));
+    break;
   case "launcher":
     await import("../launcher/main.ts");
     break;

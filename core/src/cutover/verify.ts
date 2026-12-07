@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { symmetricDecrypt } from "better-auth/crypto";
 import pg from "pg";
@@ -12,6 +13,8 @@ import { DROP_REASONS } from "./map.ts";
 import { companies } from "./tasks.ts";
 import { GrantsJson, legacyConnections, readJson, renamed } from "./settings.ts";
 import { warehouseDiff } from "./warehouse.ts";
+import { runProblems } from "./runs.ts";
+import { LEGACY_VAPID, Vapid } from "./vault.ts";
 
 // Verification (plan Task 8): the checks that run against the quiesced legacy stores, before the core opens. Each check
 // is one function returning the problems it found, each naming its row; a check that throws fails by name too, so nothing
@@ -29,7 +32,7 @@ const PUSH = "data/modules/channel-push/push/push.sqlite";
 const PAIRING = "data/modules/slack/slack-live/slack-live.sqlite";
 // The steps whose counts are one legacy row to one imported or dropped row. The others report effects (a grant saved, a
 // setting kept as the manifest has it, a module's counts) whose drops are listed in the report instead.
-const ROW_FOR_ROW = ["pre.warehouse", "final.identity", "final.agents", "final.tasks", "tail.events", "tail.routing", "tail.readers", "tail.scopes", "tail.warehouse"];
+const ROW_FOR_ROW = ["pre.warehouse", "final.identity", "final.agents", "final.tasks", "tail.events", "tail.routing", "tail.readers", "tail.scopes", "tail.warehouse", "tail.runs"];
 const MAX_LISTED = 20;
 
 type Ctx = { store: Store; ws: WorkspaceId; src: LegacySources; deps: VerifyDeps; rows<T>(schema: z.ZodType<T>, sql: string, params?: unknown[]): Promise<T[]> };
@@ -283,10 +286,28 @@ const credentials: Check = async (c) => {
     if (!token?.success) problems.push(`${a.a}/${a.b}: ${raw ? "its credential does not parse" : "no credential in the vault"}`);
     else if (token.data.expires_at !== undefined && token.data.expires_at <= now && !canRefresh(token.data)) problems.push(`${a.a}/${a.b}: its credential expired and cannot be refreshed`);
   }
+  // Every carried phone subscribed with legacy's VAPID key pair: the vault holds that same pair, or every push is refused.
+  const legacyVapid = join(c.src.root, LEGACY_VAPID);
+  if (existsSync(legacyVapid)) {
+    const want = z.object({ publicKey: z.string(), privateKey: z.string() }).parse(JSON.parse(readFileSync(legacyVapid, "utf8")));
+    const raw = vault.get("vapid.json");
+    const have = (() => {
+      try {
+        return raw ? Vapid.safeParse(JSON.parse(raw)) : undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+    if (!have?.success) problems.push(`web push: ${raw ? "the vault's vapid.json does not parse" : "no vapid.json in the vault"}`);
+    else if (have.data.publicKey !== want.publicKey || have.data.privateKey !== want.privateKey) problems.push("web push: the vault's VAPID key pair is not legacy's, so every carried phone's pushes would be refused");
+  }
   return problems;
 };
 
-const CHECKS: [string, Check][] = [["counts", counts], ["references", references], ["permissions", permissions], ["history", history], ["obligations", obligations], ["offsets", offsets], ["warehouse", warehouse], ["credentials", credentials]];
+// Every finished legacy run in the window is an attempt (or listed as not carried), and none of them is still running.
+const runs: Check = async (c) => runProblems(c.store, c.ws, c.src.root);
+
+const CHECKS: [string, Check][] = [["counts", counts], ["references", references], ["permissions", permissions], ["history", history], ["obligations", obligations], ["offsets", offsets], ["warehouse", warehouse], ["credentials", credentials], ["runs", runs]];
 
 /**
  * Runs every check against the imported core and the frozen legacy stores. `store` is the owner store: the checks read

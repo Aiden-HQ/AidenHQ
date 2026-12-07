@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { act, createElement, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { LaterMenu } from "../src/LaterMenu";
+import { SnoozeMenu } from "../src/components";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -24,7 +24,7 @@ const mount = async (onPick: (d: string) => void) => {
   const box = document.createElement("div");
   document.body.append(box);
   root = createRoot(box);
-  await act(async () => root!.render(createElement(LaterMenu, { timezone: "UTC", onPick })));
+  await act(async () => root!.render(createElement(SnoozeMenu, { timezone: "UTC", onPick })));
   return box;
 };
 

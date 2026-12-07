@@ -1,7 +1,0 @@
-/* The sign-in and consent pages (SignIn.tsx), on the board's auth screen. */
-.auth-form { display: grid; gap: 12px; width: min(100%, 340px); text-align: left; margin-top: 8px; }
-.auth-form .btn { justify-self: stretch; }
-.auth-form .link-btn { justify-self: center; font-size: var(--text-sm); }
-.auth-error { margin: 0; color: var(--bad-text); font-size: var(--text-base); }
-.auth-scopes { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
-.auth-actions { display: flex; gap: 8px; margin-top: 12px; }

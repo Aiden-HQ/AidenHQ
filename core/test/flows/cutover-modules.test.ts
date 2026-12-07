@@ -153,7 +153,7 @@ describe("cutover module imports", () => {
     expect((await census(s.ctx.src, { declares: () => [INTAKE] })).unclassified.filter((u) => u.table.startsWith("legacy_import:"))).toEqual([]);
   });
 
-  test("a module's JSON state file is census-checked and staged as it is for the module that declares it", async () => {
+  test("a module's JSON state file is census-checked, staged as it is, and a retired one is dropped", async () => {
     const s = await setup(RESULT);
     const { mkdirSync, writeFileSync, readFileSync } = await import("node:fs");
     const put = (rel: string, text: string) => {
@@ -163,26 +163,24 @@ describe("cutover module imports", () => {
     put("data/modules/ship/ship/state.json", '{"records":{}}');
     put("data/modules/fleet-steward/steward/state.json", "{}");
     put("data/modules/other/other/state.json", "{}");
-    const STEWARD = "data/modules/fleet-steward/steward/state.json";
-    const found = await census(s.ctx.src, { declares: (m) => (m === "intake" ? [INTAKE] : m === "fleet-steward" ? [STEWARD] : undefined) });
-    // Ship owns its file and declares nothing; the Steward declares its own; an unmapped one is named.
+    const found = await census(s.ctx.src, { declares: (m) => (m === "intake" ? [INTAKE] : undefined) });
+    // Ship owns its file and declares nothing; the Steward's is retired by design; an unmapped one is named.
     expect(found.unclassified).toContainEqual({ store: "data/modules/ship/ship/state.json", table: "legacy_import:ship: owed by the Ship port" });
     expect(found.unclassified).toContainEqual({ store: "data/modules/other/other/state.json", table: "*" });
     expect(found.unclassified.filter((u) => u.store.includes("fleet-steward"))).toEqual([]);
     const staged: string[] = [];
     s.ctx.modules = {
       ...s.ctx.modules!,
-      files: (m) => (m === "intake" ? [INTAKE] : m === "ship" ? ["data/modules/ship/ship/state.json"] : m === "fleet-steward" ? [STEWARD] : undefined),
+      files: (m) => (m === "intake" ? [INTAKE] : m === "ship" ? ["data/modules/ship/ship/state.json"] : undefined),
       stage: () => ({ dir: s.dir, at: "/legacy" }),
       invoke: async (module, input) => {
         if (module === "ship") staged.push(readFileSync(join(s.dir, module, "data/modules/ship/ship/state.json"), "utf8"));
-        if (module === "fleet-steward") staged.push(readFileSync(join(s.dir, module, STEWARD), "utf8"));
         void input;
         return { ok: true, value: { counts: {} } };
       },
     };
     await importModuleStores(s.ctx);
-    expect(staged.sort()).toEqual(['{"records":{}}', "{}"]);
+    expect(staged).toEqual(['{"records":{}}']);
   });
 
   test("ship and maintainer state owed by their port is a named stop, and the import lists it without throwing", async () => {

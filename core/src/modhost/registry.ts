@@ -72,7 +72,7 @@ function digestOf(dir: string): string | Refused {
 
 // Why a GraphQL document is not a read: every top-level definition must be a query operation or a fragment, never a
 // mutation, subscription or type-system definition.
-export function notReadOnly(doc: string): string | undefined {
+function notReadOnly(doc: string): string | undefined {
   let definitions: readonly DefinitionNode[];
   try {
     definitions = parse(doc).definitions;

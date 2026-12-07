@@ -1,4 +1,0 @@
-/* "Saved · Undo" beside a live-saved control (live-save.tsx). */
-.live-note { font-size: var(--text-sm); color: var(--muted); white-space: nowrap; }
-.live-note .link-btn { font-size: inherit; }
-.live-bad { color: var(--bad-text); white-space: normal; }

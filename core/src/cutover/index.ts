@@ -17,8 +17,11 @@ import { readerPositions, sourceScopes } from "./cursors.ts";
 import { importModuleStores } from "./modules.ts";
 import { importPairings } from "./pairings.ts";
 import { eventsTail, routingTail } from "./events.ts";
+import { importRuns } from "./runs.ts";
+import { importVault } from "./vault.ts";
+import type { ExtraCtx } from "./step.ts";
 
-export { census, type Census, type Owed, type Unclassified } from "./census.ts";
+export { census, owedIn, type Census, type Owed, type Unclassified } from "./census.ts";
 export { checkRelease, pickOwner, taskStatus, type LegacyAccount } from "./decide.ts";
 export { LEGACY_RELEASE, STORES, TOOL_RENAMES, type Fate } from "./map.ts";
 export type { LegacySources } from "./legacy.ts";
@@ -29,10 +32,16 @@ export { importBody } from "./resume.ts";
 export { importObligations } from "./effects.ts";
 export { eventsTail, routingTail } from "./events.ts";
 export { readerPositions, sourceScopes } from "./cursors.ts";
-export { importModuleStores, legacyImportOp, registerLegacyImport } from "./modules.ts";
+export { hostImports, importModuleStores, legacyImportOp, registerLegacyImport } from "./modules.ts";
+export { askKernel, CONTROL_SOCKET, ImportRequest, runStage, serveCutover, signinCheck, type ControlDeps } from "./control.ts";
+export { stageCopy } from "./copy.ts";
+export { accountsLive, postReport } from "./finish.ts";
 export type { ModuleImports } from "./step.ts";
 export { importSourceState, type SourceScopeState, type SourceState } from "./cursors.ts";
 export { translateOffset, type SeqMap } from "./decide.ts";
+export { checkLegacy, Connections, eventConnections, legacyRelease, readConnections } from "./check.ts";
+export { importRuns, JOB_STATES, RUN_DAYS, runCutoff, transcript } from "./runs.ts";
+export { importVault, LEGACY_VAPID } from "./vault.ts";
 export { verifyImport, writeVerifyReport, type VerifyCheck, type VerifyDeps, type VerifyReport } from "./verify.ts";
 
 
@@ -56,6 +65,8 @@ const STEPS: ImportStep[] = [
   { name: "markers", stage: "final", run: importMarkers },
   { name: "memory", stage: "final", run: importMemoryFiles },
   { name: "board", stage: "final", run: importBoard },
+  // Run history: the bulk while legacy is frozen, the runs that finished since at the tail.
+  { name: "runs", stage: "final", run: importRuns },
   { name: "warehouse", stage: "tail", run: (ctx) => warehouseTail(ctx, ctx.dumpSchema) },
   // The event tail, then what reads it: claims and their lines, reader offsets, approved scopes; then the owed work.
   { name: "events", stage: "tail", run: eventsTail },
@@ -63,6 +74,8 @@ const STEPS: ImportStep[] = [
   { name: "readers", stage: "tail", run: readerPositions },
   { name: "scopes", stage: "tail", run: sourceScopes },
   { name: "modules", stage: "tail", run: importModuleStores },
+  { name: "runs", stage: "tail", run: importRuns },
+  { name: "vault", stage: "tail", run: importVault },
   { name: "obligations", stage: "tail", run: importObligations },
 ];
 
@@ -74,7 +87,7 @@ const Listed = z.object({ kind: z.string(), ref: z.string(), why: z.string() });
  * again changes nothing; `pre` runs while legacy is live and reads only the warehouse, `final` and `tail` read the
  * stopped state (plan Decision 4).
  */
-export async function importLegacy(store: Store, owner: Store, src: LegacySources, stage: Stage, o: { now(): Date; settings: Settings; dumpSchema?: DumpSchema; ownerEmail?: string; only?: string[]; work?: WorkDeps; writes?: Writes; modules?: ModuleImports; connections?: Record<string, { source: string; account: string }> }): Promise<ImportReport> {
+export async function importLegacy(store: Store, owner: Store, src: LegacySources, stage: Stage, o: { now(): Date; settings: Settings; dumpSchema?: DumpSchema; ownerEmail?: string; only?: string[]; work?: WorkDeps; writes?: Writes; modules?: ModuleImports; connections?: Record<string, { source: string; account: string }> } & ExtraCtx): Promise<ImportReport> {
   const ws = await owner.tx(async (tx) => {
     const { rows } = await tx.query("select id from core.workspaces");
     if (rows.length !== 1) throw new Error(`the import needs exactly one workspace, found ${rows.length}`);
@@ -84,7 +97,7 @@ export async function importLegacy(store: Store, owner: Store, src: LegacySource
   const counts: Record<string, Counts> = {};
   // `only` re-runs named steps (after a fix to one of them); every step is idempotent, so the rest stay as they were.
   for (const step of STEPS.filter((s) => s.stage === stage && (!o.only || o.only.includes(s.name))))
-    counts[step.name] = await step.run({ store, owner, ws, src, stage, now: o.now, dumpSchema: o.dumpSchema ?? pgDumpSchema, settings: o.settings, ...(o.ownerEmail === undefined ? {} : { ownerEmail: o.ownerEmail }), ...(o.work ? { work: o.work } : {}), ...(o.writes ? { writes: o.writes } : {}), ...(o.modules ? { modules: o.modules } : {}), ...(o.connections ? { connections: o.connections } : {}) });
+    counts[step.name] = await step.run({ store, owner, ws, src, stage, now: o.now, dumpSchema: o.dumpSchema ?? pgDumpSchema, settings: o.settings, ...(o.ownerEmail === undefined ? {} : { ownerEmail: o.ownerEmail }), ...(o.work ? { work: o.work } : {}), ...(o.writes ? { writes: o.writes } : {}), ...(o.modules ? { modules: o.modules } : {}), ...(o.connections ? { connections: o.connections } : {}), ...(o.runnerLogs ? { runnerLogs: o.runnerLogs } : {}), ...(o.legacyVault ? { legacyVault: o.legacyVault } : {}), ...(o.vault ? { vault: o.vault } : {}) });
   return owner.tx(async (tx) => {
     await tx.query("update cutover.runs set ended_at = now(), counts = $3 where workspace_id = $1 and id = $2", [ws, run, JSON.stringify(counts)]);
     const listed = (await tx.query("select kind, ref, why from cutover.report where workspace_id = $1 and stage = $2 and kind <> 'verify' order by kind, ref", [ws, stage])).rows.map((r) => Listed.parse(r));

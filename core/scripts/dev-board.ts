@@ -1,78 +1,36 @@
-// `bun run dev:board [--state fresh|empty|full] [--slow <ms>]`: the Board web on a real kernel, for working on the UI.
-// It starts the core with the Board on its one listener over a fresh database (Postgres at DATABASE_URL, else `bun run db`'s),
-// seeds neutral fixtures (scripts/seed-board.ts), signs the owner in, and starts Vite on :5173, or BOARD_PORT (the printed URL), which proxies
-// the kernel's paths with that session. Agents run scripted bodies, so nothing calls a model. Ctrl-C stops everything and drops
-// the database.
+// `bun run dev:board [--state fresh|empty|full] [--slow <ms>]`: the Board web on fixtures, for working on the UI.
+// The API is web/dev/mock-api.ts, a neutral fixture server, so the UI runs without a kernel. Starts the mock on :3128 (not the kernel's admin port) and
+// Vite on :5173 (the printed URL), and stops both on exit.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { base32 } from "@better-auth/utils/base32";
-import { createOTP } from "@better-auth/utils/otp";
-import { hostWorld } from "../test/modhost-world.ts";
-import { devModulesDir } from "./dev-modules.ts";
-import { seedBoard, STATES } from "./seed-board.ts";
 
 const web = fileURLToPath(new URL("../web/", import.meta.url));
 const args = process.argv.slice(2);
 const flag = (name: string) => { const i = args.indexOf(`--${name}`); return i < 0 ? undefined : args[i + 1]; };
-const state = STATES.find((s) => s === (flag("state") ?? "full")) ?? (console.error("--state is fresh, empty or full"), process.exit(2));
+const state = flag("state") ?? "full";
 const slow = flag("slow");
-const kernelPort = Number(process.env.KERNEL_PORT ?? 3128);
-const vitePort = Number(process.env.BOARD_PORT ?? 5173);
-const VITE = `http://localhost:${vitePort}`;
-const randomPassword = () => randomBytes(24).toString("base64url");
+const mockPort = process.env.MOCK_PORT ?? "3128";
+if (!["fresh", "empty", "full"].includes(state)) { console.error("--state is fresh, empty or full"); process.exit(2); }
 if (slow !== undefined && !/^\d+$/.test(slow)) { console.error("--slow is a number of milliseconds"); process.exit(2); }
 
-if (!process.env.DATABASE_URL && spawnSync("docker", ["compose", "-f", "compose.dev.yaml", "up", "-d", "--wait"], { cwd: fileURLToPath(new URL("..", import.meta.url)), stdio: "inherit" }).status !== 0) process.exit(1);
 if (!existsSync(`${web}node_modules`) && spawnSync("bun", ["install", "--frozen-lockfile", "--ignore-scripts"], { cwd: web, stdio: "inherit" }).status !== 0) process.exit(1);
 
-// The board's public origin is Vite's, so the kernel's same-origin check accepts the proxied writes.
-// The real module host over the official modules (core/modules, scripts/dev-modules.ts), so Agents, Connections and Hire show what an install shows.
-// Nothing connects: credentials resolve to none, so every connection stays not connected unless the seed marks it.
-const w = await hostWorld({ withBoard: { listen: { port: kernelPort, hostname: "127.0.0.1" }, origin: VITE }, dirs: { official: devModulesDir() } });
-// From here every exit, a failed start or Ctrl-C mid-seed included, closes the world and drops its database.
 const children: ChildProcess[] = [];
-let stopping = false;
-const scripted = new AbortController(); // ends the seeded scripted bodies so closing the world can drain
-const hang = () => new Promise<never>(() => undefined);
-const stop = async (code = 0): Promise<never> => {
-  if (stopping) return hang(); // already exiting
-  stopping = true;
-  for (const c of children) c.kill("SIGTERM");
-  scripted.abort();
-  await w.close().catch(() => undefined);
-  return process.exit(code);
-};
-process.on("SIGINT", () => void stop());
-process.on("SIGTERM", () => void stop());
+const stop = () => { for (const c of children) c.kill("SIGTERM"); };
+process.on("SIGINT", () => { stop(); process.exit(0); });
+process.on("SIGTERM", () => { stop(); process.exit(0); });
+process.on("exit", stop);
 
-async function start() {
-  const http = w.core.http;
-  if (!http) throw new Error("the board option starts the listener");
-  // The fixture's owner has no password: Alex signs up and signs in for real.
-  await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
-  if (typeof (await w.core.identity.signUp(w.ws, owner, "owner")) !== "string") throw new Error("sign-up failed");
-  const enrolled = await w.core.identity.enrollTotp(owner);
-  if (!("uri" in enrolled)) throw new Error(enrolled.why);
-  const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
-  const signed = await fetch(`${http.url}/api/sign-in`, { method: "POST", headers: { "content-type": "application/json", origin: VITE }, body: JSON.stringify({ ...owner, totp }) });
-  if (!signed.ok) throw new Error(`sign-in answered ${signed.status}: ${await signed.text()}`);
-  const cookie = signed.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
-  const post = async (path: string, body: unknown) => {
-    const r = await fetch(`${http.url}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: VITE, cookie }, body: JSON.stringify(body) });
-    if (!r.ok) throw new Error(`${path} answered ${r.status}: ${await r.text()}`);
-    return r.json();
-  };
-  await seedBoard(w, state, post, scripted.signal);
-  return { url: http.url, cookie };
+const mock = spawn("node", ["dev/mock-api.ts"], { cwd: web, stdio: "inherit", env: { ...process.env, PORT: mockPort } });
+const vite = spawn("bun", ["run", "dev"], { cwd: web, stdio: "inherit", env: { ...process.env, MOCK_PORT: mockPort } });
+children.push(mock, vite);
+for (const c of children) c.on("exit", (code) => { stop(); process.exit(code ?? 1); });
+
+// The mock keeps its state in memory: a query on /__mock sets it (see the header of web/dev/mock-api.ts).
+const query = [state === "fresh" ? "welcome=1&gs=fresh" : state === "empty" ? "empty=1" : "", slow ? `slow=${slow}` : ""].filter(Boolean).join("&");
+for (let i = 0; i < 50; i++) {
+  try { if ((await fetch(`http://127.0.0.1:${mockPort}/__mock?${query}`)).ok) break; } catch { /* the mock is still starting */ }
+  await new Promise((r) => setTimeout(r, 200));
 }
-// A fresh password each run: the fixture owner is local, but a credential in source is still a credential.
-const owner = { email: "alex@example.com", name: "Alex", password: randomPassword() };
-const { url, cookie } = await start().catch((e: unknown) => (console.error(e), stop(1)));
-if (stopping) await hang();
-
-const vite = spawn("bun", ["run", "dev"], { cwd: web, stdio: "inherit", env: { ...process.env, BOARD_PORT: String(vitePort), KERNEL_URL: url, BOARD_COOKIE: cookie, ...(slow ? { BOARD_SLOW_MS: slow } : {}) } });
-children.push(vite);
-vite.on("exit", (code) => void stop(code ?? 1));
-console.log(`board dev (${state}${slow ? `, ${slow} ms` : ""}): ${VITE} (kernel ${url}, signed in as ${owner.email})`);
+console.log(`board dev (${state}${slow ? `, ${slow} ms` : ""}): http://localhost:5173`);

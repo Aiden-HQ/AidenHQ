@@ -1,9 +1,8 @@
 // A teammate as the owner meets it: its face and "Name · Job" (a hidden agent shows its name only). A link when given href.
-import type { C, Of } from "../kernel";
+import type { RosterAgent, RosterTeammate } from "../types";
 
-type RosterAgent = Of<typeof C.RosterAgent>;
-/** What the chip reads: a roster entry, or Home's FaceRef shaped as one ({key, name}). */
-type ChipAgent = Pick<RosterAgent, "name"> & { key?: string; id?: string; state?: RosterAgent["state"]; teammate?: { job: string; face: { kit: unknown } | null } | null };
+/** What the chip reads: a roster entry, or Home's FaceRef shaped as one ({key, name, teammate: {job, face}}). */
+type ChipAgent = Pick<RosterAgent, "name"> & { key?: string; id?: string; state?: RosterAgent["state"]; teammate?: Pick<RosterTeammate, "job" | "face"> };
 import { Face, faceProps } from "./Face";
 import type { FaceState } from "./face-kit";
 

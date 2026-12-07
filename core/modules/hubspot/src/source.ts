@@ -2,7 +2,7 @@
 // connection's own read tools (the module's own connection), never HubSpot's API. One scope per object type (activities: per type), plus `reference`
 // (owners, pipelines and stages) and `owner_emails`. Records modified since the cursor are upserted by HubSpot id, a search page a fetch. HubSpot sends
 // no delete signal and returns no associations. No LLM: ingest is code.
-import { callNow, readOwn, readSetting, readTool, USERS, z, HOUR_MS, type FetchFrom, type HostApi, type Item, type Json, type Page, type ScopeDecl, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
+import { readOwn, readSetting, readTool, USERS, z, HOUR_MS, type FetchFrom, type HostApi, type Item, type Json, type Page, type ScopeDecl, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
 import { ACTIVITY_TYPES, activityRow, companyRow, contactRow, dealRow, isoOf, OBJECTS, ownersArgs, parseOwners, parsePipelines, parseSearch, SEARCH_LIMIT, searchArgs, SETTING_OBJECTS, tieArgs, toolJson, type CrmRecord, type Search } from "./map.ts";
 
 const CONNECTION = "hubspot";
@@ -129,7 +129,7 @@ const MIN_LIMIT = 10;
 const TIE_RETRIES = 3;
 
 export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
-  const now = o.now ?? callNow;
+  const now = o.now ?? (() => new Date());
   const stamp = () => now().toISOString();
 
   // A search that lists fewer than a page while its own `total` says more matched is an index still publishing a bulk edit: the page fails, the cursor holds,

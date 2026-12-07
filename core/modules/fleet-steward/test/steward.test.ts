@@ -94,30 +94,3 @@ test("each eval case runs one of the agent's skills and checks only tools it hol
     if (c.security) expect(c.forbid.length).toBeGreaterThan(0);
   }
 });
-
-// The retirement audit's Steward port (2026-12-07): each legacy kernel tool's job is a tool the agent holds on the core.
-const LEGACY_TO_CORE: Record<string, string[]> = {
-  fleet_detector: ["fleet_status"],
-  coach_due: ["team", "memory_note"],
-  coach_evidence: ["fleet_status"],
-  coach_record: ["memory_note", "memory_forget"],
-  // Pause and resume; a run is stopped by closing or moving its task. Service restarts and rollbacks are the updater's.
-  fleet_operate: ["change_settings", "change_authority", "task_close", "task_assign"],
-  fleet_owner_cards: ["notify_recent"],
-  owner_tasks_recheck: ["fleet_status", "task_close"],
-  handbook_list: ["team"],
-  handbook_read: ["fleet_status"],
-  memory_read: ["fleet_status"],
-  memory_rewrite: ["memory_note", "memory_forget"],
-};
-
-test("every legacy Steward kernel tool's job maps to tools the agent holds", () => {
-  for (const [legacy, now] of Object.entries(LEGACY_TO_CORE)) for (const t of now) expect([legacy, t, holds(t)]).toEqual([legacy, t, true]);
-});
-
-test("the owner-task re-check runs every 6 hours from the owner's stale tasks", () => {
-  const r = m.routines?.["owner-triage"];
-  expect(r?.agent).toBe("fleet-steward");
-  expect(r?.schedules?.map((s) => ("schedule" in s ? s.schedule : undefined))).toEqual(["40 */6 * * *"]);
-  expect(r?.description).toContain("owner_stale");
-});

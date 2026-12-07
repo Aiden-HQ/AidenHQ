@@ -1,0 +1,54 @@
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { census, checkLegacy, importLegacy, transcript } from "../../src/cutover/index.ts";
+import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
+import { importedWorld, KERNEL, type Imported } from "../cutover-world.ts";
+
+setDefaultTimeout(60_000);
+
+let open: Imported | undefined;
+afterEach(async () => {
+  await open?.close();
+  open = undefined;
+});
+
+describe("run history and the vault map", () => {
+  test("a finished run in the window imports as a finished attempt with its transcript, once; an older one is dropped", async () => {
+    open = await importedWorld();
+    const attempts = await open.q("select id, state, authority, work_item from core.attempts where id like 'import-run-%'");
+    expect(attempts).toEqual([{ id: "import-run-j-recent", state: "done", authority: "external", work_item: "import-run-j-recent" }]);
+    const outputs = await open.q("select output from core.model_outputs where work_item = 'import-run-j-recent' order by at, step");
+    expect(outputs.map((o) => (o.output as { type: string }).type)).toEqual(["agentMessage", "mcpToolCall", "final"]);
+    expect(outputs[1]?.output).toMatchObject({ kind: "imported", tool: "chat.send", text: "sent" });
+    // History never acts: the item is ended, nothing is queued for it, no event was appended for it.
+    expect(await open.q("select state, ended_at is not null as ended from core.work_items where id = 'import-run-j-recent'")).toEqual([{ state: "done", ended: true }]);
+    // A tail run again changes nothing.
+    await importLegacy(open.w.core.store, open.owner, open.src, "tail", { now: () => new Date(), settings: createSettings(open.w.core.store, NO_MODULES), only: ["runs"] });
+    expect(await open.q("select count(*)::int as n from core.model_outputs where work_item = 'import-run-j-recent'")).toEqual([{ n: 3 }]);
+  });
+
+  test("the vault map carries what the new core reads by name and lists the rest", async () => {
+    open = await importedWorld();
+    expect(open.vault.get("openrouter_key")).toBe("sk-or-legacy");
+    expect(await open.q("select ref, why from cutover.report where kind = 'vault'")).toEqual([{ ref: "github_token", why: "not carried: connect it again after the cutover" }]);
+  });
+
+  test("a job state the import has no mapping for stops the census", async () => {
+    open = await importedWorld();
+    open.mini.exec(KERNEL, "update jobs set state = 'zombie' where id = 'j-old'");
+    expect((await census(open.src)).unclassified).toContainEqual({ store: KERNEL, table: "jobs.state:zombie" });
+  });
+
+  test("the check names an unset release, an unmapped connection and a wrong owner", async () => {
+    open = await importedWorld();
+    const problems = await checkLegacy(open.src, { owner: "someone@example.test", connections: {}, now: new Date() });
+    expect(problems).toContainEqual(expect.stringContaining("release: LEGACY_RELEASE is not set"));
+    expect(problems).toContainEqual("connections: no source and account for legacy connection attesting");
+    expect(problems).toContainEqual(expect.stringContaining("owner: --owner someone@example.test is not the legacy owner"));
+  });
+
+  test("a codex log's items become outputs; another log keeps its tail", () => {
+    const line = JSON.stringify({ method: "item/completed", params: { item: { type: "commandExecution", id: "c", command: "ls", aggregatedOutput: "a\n", exitCode: 0, completedAtMs: 5 } } });
+    expect(transcript(`# x\n${line}\n{"broken`)).toEqual([{ at: 5, output: { kind: "imported", type: "commandExecution", command: "ls", exitCode: 0, text: "a\n" } }]);
+    expect(transcript("plain opencode output")).toEqual([{ at: null, output: { kind: "imported", type: "log", text: "plain opencode output" } }]);
+  });
+});

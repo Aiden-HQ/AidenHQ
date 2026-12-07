@@ -1,205 +1,127 @@
-// Settings › Agents › Model and provider: the one provider every agent, chat and reviewer runs on (each provider with its
-// terms, its sign-in state and its Connect), and the model each role runs on for that provider. Choosing the provider and the
-// picks are settings: the card keeps a draft, saves once and can Undo. Signing in, reconnecting and the OpenRouter key act at
-// once, on this page, not on a Connections tile. Each provider keeps its own picks.
-import { useCallback, useEffect, useState } from "react";
-import { useEvents } from "./events";
-import { SignInRequired, type C, type Of } from "./kernel";
-import { providerApi, providerName, type ProviderTile, type Started } from "./kernel-provider";
-import { SettingsCard, History, pick } from "./SettingsForm";
-import { Group, Page, type SettingsHook } from "./settings-ui";
-import { Banner, Button, Input, ModelPicker, StatusDot, Tag, type StatusTone } from "./ui";
+// Settings → Model provider: the one provider every agent, chat and reviewer runs on, its state, the three models on it (agents and
+// chat, reviews and checks, the advisor: one picker each, one Save) and the way to another provider. Saving writes through the kernel's
+// model step (the one write path for picks); switching is the kernel's model step too (/setup/model?switch=1): it signs in the
+// target, lists what changes and does the switch, so the board holds no switch logic.
+import { useEffect, useState } from "react";
+import { SignInRequired, admin, api, type Session } from "./api";
+import { Group, Page } from "./settings-ui";
 import { useModelCatalog } from "./useModelCatalog";
+import { Banner, Button, Card, Disclosure, LinkButton, ModelPicker, StatusDot, type StatusTone } from "./ui";
+import type { ModelProviderView } from "./legacy/settings-provider";
 import "./model-provider.css";
 
-type Connections = Of<typeof C.Connections>;
-type Picks = Record<string, Partial<Record<string, string>>>;
-
-const TONE: Record<string, StatusTone> = { connected: "ok", needs_reconnect: "needs", problem: "failed", not_connected: "idle", needs_setup: "idle", disabled: "idle" };
+const STATE: Record<ModelProviderView["state"], { tone: StatusTone; word: string }> = {
+  ready: { tone: "ok", word: "Connected" },
+  quota: { tone: "needs", word: "Plan limit reached" },
+  auth: { tone: "failed", word: "Sign-in lost" },
+  switching: { tone: "busy", word: "Switching" },
+};
 const ROLES = [
-  ["default", "Agents", "Day-to-day work."],
-  ["chat", "Aiden's chat", "Replies in chat."],
-  ["checker", "Reviews and checks", "Reviews and grades finished work."],
-  ["advisor", "Advisor", "Asked for the hardest questions."],
+  { key: "default", label: "Agents and chat", help: "Day-to-day work and replies." },
+  { key: "checker", label: "Reviews and checks", help: "Reviews and grades finished work." },
+  { key: "advisor", label: "Advisor", help: "Asked for the hardest questions." },
 ] as const;
+type Role = (typeof ROLES)[number]["key"];
+type Picks = Record<Role, string>;
+const picksOf = (v: ModelProviderView | null): Picks => ({ default: v?.picks?.default.model ?? "", checker: v?.picks?.checker.model ?? "", advisor: v?.picks?.advisor.model ?? "" });
 
-/** What the sign-in of one provider is doing right now, beside its row. */
-type Flow = { id: string } & ({ kind: "paste"; url: string } | { kind: "device"; code: string; verifyUrl: string } | { kind: "key" });
+export function ModelProviderPage({ session, onSignIn }: { session: Session | null; onSignIn: () => void }) {
+  const [v, setV] = useState<ModelProviderView | null>(null);
+  const [err, setErr] = useState("");
+  const switching = v?.state === "switching";
+  const connected = v?.ready !== false;
+  useEffect(() => {
+    let live = true, t: ReturnType<typeof setTimeout>;
+    const load = () => api.modelProvider().then((r) => { if (live) (setV(r), setErr("")); }).catch((e) => { if (e instanceof SignInRequired) onSignIn(); else if (live) setErr((e as Error).message); }).finally(() => { if (live) t = setTimeout(load, switching ? 3000 : 30_000); });
+    load();
+    return () => { live = false; clearTimeout(t); };
+  }, [switching, onSignIn]);
 
-function ProviderChoice({ value, set, tiles, owner, refresh, onSignIn }: { value: string; set: (v: unknown) => void; tiles: ProviderTile[]; owner: boolean; refresh: () => unknown; onSignIn: () => void }) {
-  const [flow, setFlow] = useState<Flow | null>(null);
-  const [text, setText] = useState("");
-  const [note, setNote] = useState("");
+  const owner = Boolean(session?.account?.owner);
+  const setup = `${admin.url}/setup/model?switch=1`;
+  const s = v ? (!connected ? { tone: "idle" as StatusTone, word: "Not connected" } : STATE[v.state]) : undefined;
+  const [catalog, refreshCatalog] = useModelCatalog(v?.provider);
+  // What the owner picked and has not saved yet; reset to the saved picks whenever the provider's own read changes them.
+  const saved = picksOf(v);
+  // Only the roles the owner edited are kept and sent: a role changed elsewhere meanwhile is not rolled back by this Save.
+  const [draft, setDraft] = useState<Partial<Picks>>({});
+  const picks: Picks = { ...saved, ...draft };
+  const edited = ROLES.filter((r) => draft[r.key] !== undefined && draft[r.key] !== saved[r.key]);
+  const dirty = edited.length > 0;
   const [busy, setBusy] = useState(false);
-  const fail = (e: unknown) => (e instanceof SignInRequired ? onSignIn() : setNote(e instanceof Error ? e.message : String(e)));
-  const run = async (f: () => Promise<unknown>) => {
+  const [note, setNote] = useState("");
+  const save = async () => {
     setBusy(true);
     setNote("");
     try {
-      await f();
-    } catch (e) {
-      fail(e);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const start = (t: ProviderTile) =>
-    run(async () => {
-      if (t.id === "openrouter") return setFlow({ id: t.id, kind: "key" });
-      const s: Started = await providerApi.connect(t.id);
-      if ("device" in s) setFlow({ id: t.id, kind: "device", code: s.device.code, verifyUrl: s.device.verifyUrl });
-      else if ("url" in s && s.paste) setFlow({ id: t.id, kind: "paste", url: s.url });
-      else if ("url" in s) location.assign(s.url);
-    });
-  const finish = (t: ProviderTile, code?: string) =>
-    run(async () => {
-      const r = await providerApi.test(t.id, code);
-      if (r.state === "connected" || r.status === "connected") (setFlow(null), setText(""), await refresh());
-      else setNote(r.problem ?? "Not signed in yet.");
-    });
-  const saveKey = (t: ProviderTile) => run(async () => { await providerApi.saveKey(t.id, text.trim()); setText(""); setFlow(null); await refresh(); });
-
-  // A device login finishes on the provider's side: check it every few seconds while its code is shown.
-  const device = flow?.kind === "device" ? flow : null;
-  const deviceTile = tiles.find((t) => t.id === device?.id);
-  useEffect(() => {
-    if (!device || !deviceTile) return;
-    const t = setInterval(() => void providerApi.test(deviceTile.id).then((r) => (r.state === "connected" || r.status === "connected") && (setFlow(null), void refresh()), () => {}), 3_000);
-    return () => clearInterval(t);
-  }, [device, deviceTile, refresh]);
-
-  // With nothing connected the banner holds the page's one primary Connect (the first provider's); the rows' are secondary.
-  const none = !tiles.some((t) => t.view.state === "connected");
-  const first = tiles[0];
-  return (
-    <>
-    {none && (
-      <Banner tone="warn" action={first && owner ? <Button size="sm" variant="primary" disabled={busy || !!flow} onClick={() => void start(first)}>{first.view.action?.label ?? "Connect"}</Button> : undefined}>
-        {!first ? <>No model provider is available on this server yet. <a href="#/connections">Add a provider key in Connections</a>.</> : !owner ? "No model is connected yet. Ask the owner to connect one." : "No model is connected yet. Connect one, then choose it."}
-      </Banner>
-    )}
-    <ul className="mp-providers" aria-label="Model provider">
-      {tiles.map((t) => {
-        const connected = t.view.state === "connected";
-        const mine = flow?.id === t.id ? flow : null;
-        return (
-          <li key={t.id} className={`mp-provider${value === t.id ? " on" : ""}`}>
-            <div className="mp-provider-main">
-              <span className="mp-name">{t.label}</span>
-              <StatusDot tone={TONE[t.view.state] ?? "idle"}>{t.view.label}</StatusDot>
-              {t.account && <span className="mp-account">{t.account}</span>}
-              <span className="mp-terms">{t.terms}</span>
-              {t.view.why && !connected && <span className="mp-why">{t.view.why}</span>}
-            </div>
-            <div className="mp-provider-act">
-              {value === t.id ? <Tag tone="ok">In use</Tag> : connected && <Button size="sm" disabled={!owner} onClick={() => set(t.id)} aria-label={`Use ${t.label}`}>Use {t.label}</Button>}
-              {!connected && owner && !mine && <Button size="sm" variant={none ? undefined : "primary"} disabled={busy} onClick={() => void start(t)}>{t.view.action?.label ?? "Connect"}</Button>}
-              {connected && owner && t.view.action?.kind === "reconnect" && !mine && <Button size="sm" variant="quiet" disabled={busy} onClick={() => void start(t)}>{t.view.action.label}</Button>}
-              {connected && owner && t.id !== "openrouter" && value !== t.id && <Button size="sm" variant="quiet" disabled={busy} onClick={() => void run(async () => { await providerApi.disconnect(t.id); await refresh(); })}>Disconnect</Button>}
-              {connected && owner && t.id === "openrouter" && !mine && <Button size="sm" variant="quiet" onClick={() => setFlow({ id: t.id, kind: "key" })}>Change key</Button>}
-            </div>
-            {mine?.kind === "key" && (
-              <form className="mp-flow" onSubmit={(e) => (e.preventDefault(), text.trim() && void saveKey(t))}>
-                <Input type="password" autoComplete="off" aria-label="OpenRouter key" placeholder="sk-or-…" value={text} onChange={(e) => setText(e.target.value)} />
-                <Button type="submit" variant="primary" disabled={busy || !text.trim()}>Save key</Button>
-                <Button variant="quiet" onClick={() => (setFlow(null), setText(""))}>Cancel</Button>
-              </form>
-            )}
-            {mine?.kind === "paste" && (
-              <form className="mp-flow" onSubmit={(e) => (e.preventDefault(), text.trim() && void finish(t, text.trim()))}>
-                <a className="btn" href={mine.url} target="_blank" rel="noreferrer">Open sign-in</a>
-                <Input autoComplete="off" aria-label="Code from the sign-in page" placeholder="Paste the code it shows" value={text} onChange={(e) => setText(e.target.value)} />
-                <Button type="submit" variant="primary" disabled={busy || !text.trim()}>Finish</Button>
-                <Button variant="quiet" onClick={() => (setFlow(null), setText(""))}>Cancel</Button>
-              </form>
-            )}
-            {mine?.kind === "device" && (
-              <div className="mp-flow">
-                <span>Enter <code className="mp-code">{mine.code}</code> at</span>
-                <a href={mine.verifyUrl} target="_blank" rel="noreferrer">{new URL(mine.verifyUrl).host}</a>
-                <Button variant="quiet" onClick={() => setFlow(null)}>Cancel</Button>
-              </div>
-            )}
-          </li>
-        );
-      })}
-      {note && <li className="mp-note" role="alert">{note}</li>}
-    </ul>
-    </>
-  );
-}
-
-/** The role picks of the active provider: one model id per role, empty meaning the provider's own default. */
-function PicksControl({ value, set, provider, suggestions }: { value: unknown; set: (v: unknown) => void; provider: string; suggestions: string[] }) {
-  const all: Picks = value && typeof value === "object" && !Array.isArray(value) ? (value as Picks) : {};
-  const mine = all[provider] ?? {};
-  const write = (role: string, model: string) => {
-    const next = { ...mine, [role]: model };
-    if (!model.trim()) delete next[role];
-    // Every other provider's picks ride along untouched.
-    const out = { ...all, [provider]: next };
-    if (!Object.keys(next).length) delete out[provider];
-    set(out);
-  };
-  const [catalog, refresh] = useModelCatalog(provider);
-  return (
-    <div className="mp-picks">
-      {ROLES.map(([role, label, help]) => (
-        <div key={role} className="ui-field">
-          <span className="ui-field-label">{label}</span>
-          <ModelPicker label={`${label} model`} value={mine[role] ?? ""} onChange={(m) => write(role, m)} catalog={catalog} recommended={suggestions} none="The provider's default" onOpen={refresh} />
-          <span className="ui-field-help">{help}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-export function ModelProviderPage({ owner, models, settings: { data, error, reload }, onSignIn }: { owner: boolean; /** Model ids worth offering (the agents' own). */ models: string[]; settings: SettingsHook; onSignIn: () => void }) {
-  const [conns, setConns] = useState<Connections | null>(null);
-  const [cerr, setCerr] = useState("");
-  const readConns = useCallback(async () => {
-    try {
-      setConns(await providerApi.read());
-      setCerr("");
+      setV(await api.setModelPicks(Object.fromEntries(edited.map((r) => [r.key, draft[r.key]!]))));
+      setDraft({});
+      setNote("Saved.");
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
-      else setCerr(e instanceof Error ? e.message : String(e));
+      else setErr((e as Error).message);
     }
-  }, [onSignIn]);
-  useEffect(() => void readConns(), [readConns]);
-  useEvents(["connections"], readConns);
-
-  const rows = data?.rows ?? [];
-  const provider = pick(rows, ["model_provider"]);
-  const picks = pick(rows, ["model_picks"]);
-  const active = String(provider[0]?.value ?? conns?.model.active ?? "openrouter");
-  const tiles = conns?.model.providers ?? [];
+    setBusy(false);
+  };
+  const recommendedFor = (role: Role) => [...new Set([v?.suggested?.[role], picks[role]].filter((x): x is string => Boolean(x)))];
   return (
-    <Page title="Model and provider" sub="Everything runs on one provider at a time: agents, Aiden's chat, reviewers and graders.">
-      {(error || cerr) && <Banner tone="danger">Couldn't load this page: {error || cerr}.</Banner>}
+    <Page title="Model provider" sub="Everything runs on one provider at a time: agents, Aiden's chat, reviewers and graders.">
+      {err && <Banner tone="danger">{err}</Banner>}
+      {v && !connected && <Banner tone="warn" action={owner && admin.url ? <LinkButton size="sm" variant="primary" href={`${admin.url}/setup/model`}>Connect a model</LinkButton> : undefined}>No model is connected yet. Connect one, then choose the models here.</Banner>}
+      {v?.state === "quota" && <Banner tone="warn">Your model usage or credit limit is reached. Model calls are paused; add credit or raise the limit, or wait for it to reset. Parked work resumes by itself.</Banner>}
+      {v?.state === "auth" && <Banner tone="danger" action={owner && admin.url ? <LinkButton size="sm" href={`${admin.url}/setup/model?provider=${encodeURIComponent(v.provider)}&again=1`}>Reconnect</LinkButton> : undefined}>The sign-in expired or was revoked. Model calls are paused until you reconnect.</Banner>}
+      {v?.switch.state === "failed" && <Banner tone="warn">The last switch to {v.switch.to} didn't finish: {(v.switch.blocked ?? []).join(" ")}</Banner>}
+      {v?.embeddings === false && <p className="mp-note">This provider serves no embeddings, so task search is keyword-only.</p>}
       <Group title="Provider">
-        {data && conns ? (
-          <SettingsCard
-            rows={provider}
-            reload={() => Promise.all([reload(), readConns()])}
-            onSignIn={onSignIn}
-            opts={{ model_provider: { wide: true, sub: "Only a connected provider can run the agents.", control: (v, set) => <ProviderChoice value={String(v ?? active)} set={set} tiles={tiles} owner={owner} refresh={() => Promise.all([reload(), readConns()])} onSignIn={onSignIn} /> } }}
-          />
-        ) : <p className="muted">Loading…</p>}
+        <Card>
+          {!v ? <p className="muted">Loading…</p> : (
+            <>
+              <div className="mp-head">
+                <span className="mp-prov"><b>{v.label}</b>{s && <StatusDot tone={s.tone}>{s.word}</StatusDot>}</span>
+                {v.account && <span className="mp-account">{v.account}</span>}
+              </div>
+              {switching ? (
+                <p className="muted">Switching to {v.switch.to}. New work waits while running work finishes; this page updates by itself.</p>
+              ) : !owner ? (
+                <p className="muted">Only the owner can switch the provider.</p>
+              ) : v.others.length === 0 ? (
+                <p className="muted">No other provider is available on this install.</p>
+              ) : (
+                <Disclosure summary="Change provider">
+                  <ul className="mp-list" aria-label="Switch provider">
+                    {v.others.map((o) => (
+                      <li key={o.id}>
+                        <span className="mp-name">{o.label}</span>
+                        <LinkButton size="sm" href={`${setup}&provider=${encodeURIComponent(o.id)}`}>Switch to {o.label}</LinkButton>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mp-note">Running work finishes first. Files, task and chat history, wakes and schedules stay; each agent's conversation starts fresh from its task.</p>
+                </Disclosure>
+              )}
+            </>
+          )}
+        </Card>
       </Group>
-      {/* Picks are for a provider that can run: none listed, none to pick for. */}
-      {(!conns || tiles.length > 0) && <Group title={`Models on ${providerName(active, tiles)}`}>
-        {data ? (
-          <SettingsCard
-            rows={picks}
-            reload={reload}
-            onSignIn={onSignIn}
-            opts={{ model_picks: { wide: true, sub: "Each provider keeps its own picks.", control: (v, set) => <PicksControl value={v} set={set} provider={active} suggestions={models} /> } }}
-          />
-        ) : <p className="muted">Loading…</p>}
-      </Group>}
-      {data && <History rows={[...provider, ...picks]} revisions={data.revisions} reload={reload} onSignIn={onSignIn} />}
+      <Group title="Models">
+        <Card>
+          {!v ? <p className="muted">Loading…</p> : (
+            <form className="mp-form" onSubmit={(e) => (e.preventDefault(), dirty && void save())}>
+              {ROLES.map((r) => (
+                <div key={r.key} className="ui-field">
+                  <span className="ui-field-label">{r.label}</span>
+                  <ModelPicker label={r.label} value={picks[r.key]} catalog={catalog} recommended={recommendedFor(r.key)} suggested={v?.suggested?.[r.key] ? [v.suggested[r.key]!] : []} accepts={{ tools: true }} disabled={!owner || !connected || switching || busy} onOpen={refreshCatalog} onChange={(m) => (setNote(""), setDraft({ ...draft, [r.key]: m }))} />
+                  <span className="ui-field-help">{r.help}</span>
+                </div>
+              ))}
+              <div className="mp-save">
+                <Button type="submit" variant="primary" className="press" disabled={!dirty || busy}>{busy ? "Saving…" : "Save changes"}</Button>
+                {!owner ? <span className="mp-note">Only the owner changes the models.</span> : note ? <span className="mp-note" role="status">{note}</span> : null}
+              </div>
+            </form>
+          )}
+        </Card>
+      </Group>
     </Page>
   );
 }

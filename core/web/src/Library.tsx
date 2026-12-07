@@ -1,184 +1,444 @@
-// Agents › Library (#/agents/library): the modules the owner's marketplaces list that aren't installed. Install adds one at the commit
-// the marketplace pins, turned on, as a settings revision (Undo on the receipt); what it needs is connected on the Connections door.
-// `?entry=<name>` opens that listing's dialog (Aiden's suggestions link there).
-import { useEffect, useMemo, useState } from "react";
-import { useEvents } from "./events";
-import { HttpStatusError, SignInRequired } from "./kernel";
-import { modulesApi, type Listing, type MarketplaceRow } from "./kernel-modules";
-import { SavedReceipt, useLiveSave } from "./live-save";
-import { QUERIES, useQuery } from "./queries";
-import { titleOf } from "./shared/library-title";
+// The Library (#/fleet/library): every recipe and module an instance can add, from one catalog, with what each reads and
+// can do shown before the install. `?entry=<id>` opens that entry's dialog (Aiden's suggestions and aidenhq.ai link there).
+// The permission list is the kernel's plan (GET /api/library/plan); the board renders it and decides nothing.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { HttpStatusError, SignInRequired, api } from "./api";
+import { useFlows } from "./SetupButton";
 import { SkeletonLines } from "./Skeleton";
-import { Banner, Button, Dialog, EmptyState, Input, Page, PageHeader, Section, Tag, Tile, TileGrid } from "./ui";
+import { titleOf } from "./shared/library-title";
+import { isRefusal, nextRuns, parseSchedule } from "@aidenhq/sdk/schedule";
+import { clockFormat } from "./time-format";
+import { runTime } from "./util";
+import type { AuthorityLine, BrowseModule, LibraryNeed, LibraryPlan, LibrarySetting, LibraryTier } from "./types";
+import { Banner, Dialog, EmptyState, Field, Input, PageHeader, Section, Segmented, Tag, hueClass, safeHref, type TagTone } from "./ui";
+import { Monogram } from "./ui/Tile";
+import { ChangesScope, usePoll } from "./settings-ui";
+import { SOURCES_ID, Sources } from "./Sources";
+import { cap } from "./format";
+import "./settings.css";
 import "./modules.css";
 import "./library.css";
 
 export { titleOf };
-const isEntry = (l: Listing, key: string) => l.name === key || `${l.name}@${l.marketplace}` === key;
-const market = (m: string) => (m === "aidenhq" ? "AidenHQ" : titleOf(m));
+type Show = "all" | "recipe" | "module";
+type TierFilter = "any" | LibraryTier;
+type Install = NonNullable<BrowseModule["install"]>;
+const SHOW = [["all", "All"], ["recipe", "Recipes"], ["module", "Modules"]] as const;
+const TIERS: readonly (readonly [TierFilter, string])[] = [["any", "Any tier"], ["official", "Official"], ["verified", "Verified"], ["community", "Community"], ["unlisted", "Unlisted"]];
+/** The outcome groups a recipe names, in the order the page shows them. */
+const GROUPS: Record<NonNullable<BrowseModule["group"]>, string> = {
+  "start-your-day": "Start your day",
+  code: "Stay on top of code",
+  "follow-ups": "Never drop a follow-up",
+  meetings: "Prepare for meetings",
+  week: "Keep your week on track",
+};
+const TIER_TONE: Record<LibraryTier, TagTone> = { official: "ok", verified: "accent", community: "needs", unlisted: "failed", local: "neutral" };
+const TIER_WORD: Record<LibraryTier, string> = { official: "Official", verified: "Verified", community: "Community", unlisted: "Unlisted", local: "Yours" };
+/** Not checked by a person at AidenHQ: the dialog warns first. */
+const UNCHECKED: LibraryTier[] = ["community", "unlisted"];
+
+/** What the owner calls a connection: its setup flow's title, else the module's name. */
+function useNeedTitle() {
+  const flows = useFlows();
+  return useCallback((n: LibraryNeed) => n.title ?? flows?.find((f) => f.module === n.module)?.title ?? titleOf(n.module), [flows]);
+}
+/** The entry a link names: its id, or `name@marketplace`. */
+const isEntry = (m: BrowseModule, key: string) => m.id === key || `${m.name}@${m.marketplace}` === key;
+const unmet = (m: BrowseModule) => (m.needs ?? []).filter((n) => !n.optional && !n.connected);
+/** Where Connect sends the owner, and the way back to this entry's dialog: a need that is off is turned on from its own entry first. */
+const connectHref = (n: LibraryNeed, entry: string) => (n.installed === false ? `#/fleet/library?entry=${encodeURIComponent(n.entry ?? n.module)}` : `#/setup/${n.module}?return=library:${encodeURIComponent(entry)}`);
+const connectWord = (n: LibraryNeed) => (n.installed === false ? "Install" : "Connect");
+/** The recipe's schedule as the owner reads it. */
+/** The recipe's schedule as the shared parser reads it (kernel/sdk/src/schedule.ts): its words, runs a day and first run. */
+const whenOf = (m: BrowseModule): { words: string; perDay: number; first?: string } | undefined => {
+  const p = m.schedule ? parseSchedule(m.schedule, clockFormat()) : undefined;
+  if (!p || isRefusal(p)) return undefined;
+  // The first run is found in the zone it runs in, and shown in the viewer's own.
+  const next = m.timezone ? nextRuns(p.crons, m.timezone, new Date(), 1)[0] : undefined;
+  return { words: cap(p.words), perDay: p.perDay, ...(next ? { first: runTime(next.toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone) } : {}) };
+};
+
+const STAGE_WORD: Record<Install["state"], string> = { review: "In review", applying: "Applying", active: "Active", failed: "Install failed" };
+const STAGE_TONE: Record<Install["state"], "working" | "failed" | "done"> = { review: "working", applying: "working", active: "done", failed: "failed" };
+/** An install under way or stopped: Active only once the entry reads as installed (the routines are on). */
+const stageOf = (m: BrowseModule, local?: Install): Install | undefined => {
+  const i = m.install ?? local;
+  return i && (i.state !== "active" || m.installed) ? i : i && { ...i, state: "applying" };
+};
 
 export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?: string }) {
-  const q = useQuery(QUERIES.modules, onSignIn);
-  const sources = useQuery(QUERIES.marketplaces, onSignIn);
-  const reload = () => Promise.all([q.reload(), sources.reload()]);
-  useEvents(["settings"], reload);
-  // The install, and a source's add, move or removal, are settings revisions: the receipt's Undo takes them back.
-  const live = useLiveSave(reload, onSignIn);
-  const [search, setSearch] = useState("");
+  const [rows, setRows] = useState<BrowseModule[] | null>(null);
+  const [error, setError] = useState("");
+  const [show, setShow] = useState<Show>("all");
+  const [tier, setTier] = useState<TierFilter>("any");
+  const [q, setQ] = useState("");
   const [open, setOpen] = useState<string | null>(entry ?? null);
-  const [installing, setInstalling] = useState(false);
-  const [problem, setProblem] = useState("");
-  useEffect(() => setOpen(entry ?? null), [entry]);
-  const listings = q.data?.library;
-  const needle = search.trim().toLowerCase();
-  const shown = useMemo(() => (listings ?? []).filter((l) => !needle || `${l.name} ${l.title} ${l.description}`.toLowerCase().includes(needle)), [listings, needle]);
-  const target = open && listings ? listings.find((l) => isEntry(l, open)) : undefined;
-  const header = <PageHeader title="Library" sub="Modules your marketplaces list. Each is added at the commit its marketplace pins, and you connect what it needs afterwards." />;
-  if (!listings)
+  const [local, setLocal] = useState<Record<string, Install>>({});
+  // Entries whose install is being filed right now: the press is past, the POST has not answered. The card reads as
+  // installing from that press, not only once `onFiled` has an identifier (a dialog closed mid-POST would otherwise
+  // leave an enabled Install behind for the whole request).
+  const [filing, setFiling] = useState<Record<string, boolean>>({});
+  // Why the last filing failed, so a dialog reopened after the request settled still says it.
+  const [failure, setFailure] = useState<Record<string, string>>({});
+  const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)), [onSignIn]);
+  const load = useCallback(() => void api.browse("", "").then((r) => (setRows(r.modules), setError("")), fail), [fail]);
+  useEffect(load, [load]);
+  // A link's entry opens its dialog, and again when the link changes.
+  // Coming back from Connect (the link's entry changes) reads the catalog again: the connection is up now.
+  useEffect(() => (setOpen(entry ?? null), load()), [entry, load]);
+  // Setup opens over this page: the dialog steps aside so the setup's controls work.
+  useEffect(() => {
+    const away = () => {
+      if (location.hash.startsWith("#/setup/")) return setOpen(null);
+      // Back from setup, even to the same entry: read the connections again and reopen its dialog.
+      if (location.hash.startsWith("#/fleet/library")) (load(), setOpen(new URLSearchParams(location.hash.split("?")[1] ?? "").get("entry")));
+    };
+    window.addEventListener("hashchange", away);
+    return () => window.removeEventListener("hashchange", away);
+  }, [load]);
+  // A link to the Sources (`?at=sources`, the Modules page's update banner) scrolls to them once the page is there.
+  useEffect(() => {
+    if (rows && location.hash.includes("at=sources")) document.getElementById(SOURCES_ID)?.scrollIntoView({ block: "start" });
+  }, [rows]);
+  const stages = useMemo(() => new Map((rows ?? []).map((m) => [m.id, stageOf(m, local[m.id])] as const)), [rows, local]);
+  // While an install is under way the page follows it.
+  const busy = [...stages.values()].some((s) => s && STAGE_TONE[s.state] === "working");
+  usePoll(() => busy && load(), 4_000);
+
+  const needle = q.trim().toLowerCase();
+  const match = (m: BrowseModule) =>
+    (show === "all" || m.kind === show) &&
+    (tier === "any" || m.tier === tier) &&
+    (!needle || `${m.name} ${titleOf(m.name)} ${m.description} ${m.sample ?? ""} ${m.author ?? ""} ${m.group ? GROUPS[m.group] ?? "" : ""}`.toLowerCase().includes(needle));
+  const shown = (rows ?? []).filter(match);
+  // Installed modules live under Modules; an installed recipe stays here, with its state.
+  const recipes = shown.filter((m) => m.kind === "recipe");
+  const ready = recipes.filter((m) => !m.installed && !stages.get(m.id) && unmet(m).length === 0);
+  const rest = recipes.filter((m) => !ready.includes(m));
+  const modules = shown.filter((m) => m.kind === "module" && !m.installed);
+  const order = Object.keys(GROUPS) as (keyof typeof GROUPS)[];
+  const grouped = [...order.map((g) => [GROUPS[g], rest.filter((m) => m.group === g)] as const), ["More recipes", rest.filter((m) => !m.group || !(m.group in GROUPS))] as const].filter(([, l]) => l.length);
+  const target = open ? (rows ?? []).find((m) => isEntry(m, open)) : undefined;
+
+  const card = (m: BrowseModule) => <LibraryCard key={m.id} m={m} stage={stages.get(m.id)} filing={Boolean(filing[m.id])} onOpen={() => setOpen(m.id)} />;
+  const header = <PageHeader title="Library" sub="Recipes and modules you can add in one click. Each one lists what it reads and what it can do before you install it." />;
+  if (!rows)
     return (
-      <Page className="mods lib" label="Library">
+      <main className="mods page wide lib">
         {header}
-        {q.error ? <EmptyState action={<button className="btn" onClick={() => void q.reload()}>Try again</button>}><strong>Couldn't load the library.</strong> {q.error}</EmptyState> : <SkeletonLines lines={6} />}
-      </Page>
+        {error ? (
+          <EmptyState action={<button className="btn" onClick={load}>Try again</button>}>
+            <strong>Couldn't load the library.</strong> {error}
+          </EmptyState>
+        ) : (
+          <div className="ui-tiles">{[0, 1, 2, 3, 4, 5].map((i) => <div key={i} className="ui-tile mods-skeleton"><SkeletonLines lines={4} /></div>)}</div>
+        )}
+      </main>
     );
-  const install = async (l: Listing) => {
-    setInstalling(true);
-    setProblem("");
-    try {
-      const r = await modulesApi.install(l.marketplace, l.name);
-      live.adopt(r.revision);
-      setOpen(null);
-      await q.reload();
-    } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setProblem(e instanceof HttpStatusError ? e.body.why : (e as Error).message);
-    } finally {
-      setInstalling(false);
-    }
-  };
   return (
-    <Page className="mods lib" label="Library">
+    <main className="mods page wide lib">
       {header}
-      {q.data?.problems.map((p) => <Banner key={p} tone="warn">{p}</Banner>)}
       <div className="mods-bar">
-        <input className="mods-search" type="search" placeholder="Search the library" aria-label="Search the library" value={search} onChange={(e) => setSearch(e.target.value)} />
-        <SavedReceipt live={live} />
+        <Segmented<Show> label="Show" value={show} onChange={setShow} options={SHOW} />
+        <select className="ui-select lib-tier" aria-label="Tier" value={tier} onChange={(e) => setTier(e.target.value as TierFilter)}>
+          {TIERS.map(([v, name]) => <option key={v} value={v}>{name}</option>)}
+        </select>
+        <input className="mods-search" type="search" placeholder="Search the library" aria-label="Search the library" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
-      {shown.length ? (
-        <Section title="Available to add" count={shown.length}>
-          <TileGrid>
-            {shown.map((l) => (
-              <Tile key={`${l.marketplace}/${l.name}`} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} name={l.title} title={l.title} foot={`${market(l.marketplace)} marketplace`} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>Install</Button>}>
-                {l.description}
-              </Tile>
-            ))}
-          </TileGrid>
+      {open && !target && <Banner tone="warn" action={<button className="btn" onClick={() => setOpen(null)}>Dismiss</button>}>The library has no entry called <b>{open}</b>. It may have been removed from the index.</Banner>}
+      {ready.length > 0 && (
+        <Section title="Ready to use" count={ready.length} hint="Everything these need is already connected.">
+          <div className="ui-tiles">{ready.map(card)}</div>
         </Section>
-      ) : (
-        <EmptyState action={<a className="btn" href="#/agents/modules">Back to Modules</a>}>{needle ? <><strong>Nothing matches "{search.trim()}".</strong></> : <><strong>Everything listed is installed.</strong> New listings show here when a marketplace adds one.</>}</EmptyState>
       )}
-      <Sources rows={sources.data?.marketplaces} error={sources.error} live={live} onSignIn={onSignIn} />
-      <Dialog
-        open={target !== undefined}
-        onClose={() => (setOpen(null), setProblem(""), location.hash.includes("entry=") && location.replace("#/agents/library"))}
-        title={target ? `Install ${target.title}` : "Install"}
-        actions={target && (
-          <>
-            <Button variant="quiet" onClick={() => setOpen(null)}>Cancel</Button>
-            <Button variant="primary" disabled={installing} onClick={() => void install(target)}>{installing ? "Installing…" : "Install and turn on"}</Button>
-          </>
-        )}
-      >
-        {target && (
-          <div className="lib-dialog">
-            <p>{target.description}</p>
-            <p className="mod-none">From the {market(target.marketplace)} marketplace. Its agents start with the permissions its manifest asks for; nothing is connected until you connect it. You can undo the install for 30 seconds.</p>
-            {problem && <Banner tone="danger">{problem}</Banner>}
-          </div>
-        )}
-      </Dialog>
-    </Page>
+      {grouped.map(([g, list]) => (
+        <Section key={g} title={g} count={list.length}>
+          <div className="ui-tiles">{list.map(card)}</div>
+        </Section>
+      ))}
+      {modules.length > 0 && (
+        <Section title="Modules" count={modules.length} hint="Agents, connections and apps. Installed ones are under Team, Modules.">
+          <div className="ui-tiles">{modules.map(card)}</div>
+        </Section>
+      )}
+      {recipes.length + modules.length === 0 && (
+        <EmptyState action={needle || tier !== "any" || show !== "all" ? <button className="btn" onClick={() => (setQ(""), setTier("any"), setShow("all"))}>Clear filters</button> : undefined}>
+          {needle || tier !== "any" || show !== "all" ? <><strong>Nothing matches.</strong> Try another word, or clear the filters.</> : <><strong>The library is empty.</strong> It fills from the index your instance reads; it may not have been fetched yet.</>}
+        </EmptyState>
+      )}
+      <ChangesScope onSignIn={onSignIn}>
+        <Sources onSignIn={onSignIn} />
+      </ChangesScope>
+      {target && (
+        <InstallDialog
+          key={target.id}
+          m={target}
+          stage={stages.get(target.id)}
+          onClose={() => (setOpen(null), location.hash.includes("entry=") && history.replaceState(null, "", "#/fleet/library"))}
+          filing={Boolean(filing[target.id])}
+          onFiled={(identifier) => (setLocal((l) => ({ ...l, [target.id]: { state: "review", identifier } })), load())}
+          failure={failure[target.id]}
+          onFiling={(on, why = "") => (setFiling((f) => ({ ...f, [target.id]: on })), setFailure((n) => ({ ...n, [target.id]: why })))}
+          onSignIn={onSignIn}
+        />
+      )}
+    </main>
   );
 }
 
-const NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
-type Live = ReturnType<typeof useLiveSave>;
-type Draft = { name: string; url: string; ref: string };
+function NeedChips({ m }: { m: BrowseModule }) {
+  const title = useNeedTitle();
+  const needs = m.needs ?? [];
+  if (!needs.length) return <span className="lib-needs-none">Needs nothing connected</span>;
+  return (
+    <span className="lib-needs">
+      {needs.map((n) => (
+        <Tag key={n.module} tone={n.connected ? "ok" : n.optional ? "neutral" : "needs"} title={n.connected ? `${title(n)} is connected` : n.optional ? `${title(n)} is optional and not connected` : `${title(n)} is not connected yet`}>
+          <span aria-hidden>{n.connected ? "✓" : n.optional ? "+" : "!"}</span> {title(n)}{n.optional ? " (optional)" : ""}
+        </Tag>
+      ))}
+    </span>
+  );
+}
 
-/**
- * Where modules come from. AidenHQ, your own modules and the Library update with AidenHQ; each source you add is held at the commit
- * its branch or tag names when you add it (the board looks that up: nobody pastes a hash) and moves only when you move it. Each add, move and removal is a saved revision (Undo on the receipt above); a
- * source an enabled module runs from stays until that module is turned off.
- */
-function Sources({ rows, error, live, onSignIn }: { rows: MarketplaceRow[] | undefined; error: string; live: Live; onSignIn: () => void }) {
-  // `adding` is the new source's form; `moving` the name of the source whose commit is being changed.
-  const [adding, setAdding] = useState<Draft | null>(null);
-  const [moving, setMoving] = useState<{ name: string; ref: string } | null>(null);
+function LibraryCard({ m, stage, filing, onOpen }: { m: BrowseModule; stage?: Install; filing: boolean; onOpen: () => void }) {
+  const title = useNeedTitle();
+  const missing = unmet(m);
+  // Filing wins over an earlier attempt's failed stage: a retry under way must not read as an enabled "Install failed".
+  const action = filing ? (
+    <button className="btn lib-stage working" disabled>Installing…</button>
+  ) : stage ? (
+    <button className={`btn lib-stage ${STAGE_TONE[stage.state]}`} onClick={onOpen}>{STAGE_WORD[stage.state]}</button>
+  ) : m.installed ? (
+    <a className="btn" href={m.kind === "recipe" ? "#/tasks/scheduled" : `#/team/modules/${m.id}`}>{m.kind === "recipe" ? "Scheduled" : "Open"}</a>
+  ) : missing.length ? (
+    <a className="btn" href={connectHref(missing[0]!, m.id)}>{connectWord(missing[0]!)} {title(missing[0]!)} first</a>
+  ) : (
+    <button className="btn primary" onClick={onOpen}>Install</button>
+  );
+  return (
+    <article className={`ui-tile lib-card ${hueClass(m.name)}`}>
+      <div className="ui-tile-head">
+        <Monogram name={m.name} />
+        <h3 className="ui-tile-title"><button type="button" onClick={onOpen}>{titleOf(m.name)}</button></h3>
+        <Tag tone={TIER_TONE[m.tier]}>{TIER_WORD[m.tier]}</Tag>
+      </div>
+      <p className="ui-tile-desc">{m.description}</p>
+      {m.sample && <blockquote className="lib-sample" aria-label="A sample of what you would receive">{m.sample}</blockquote>}
+      {m.kind === "recipe" && <NeedChips m={m} />}
+      {m.kind === "recipe" && whenOf(m) && <span className="lib-card-when">{whenOf(m)!.words}</span>}
+      <div className="ui-tile-foot">
+        <span className="ui-tile-foot-text">{m.author ? `by ${m.author}` : m.tier === "official" ? "by AidenHQ" : m.marketplace}</span>
+        <span className="ui-tile-action">
+          {action}
+        </span>
+      </div>
+    </article>
+  );
+}
+
+const CLASS_WORD: Record<AuthorityLine["class"], string> = { serious: "Serious", notable: "Reads private data", plain: "Plain" };
+const ICON: Record<AuthorityLine["class"], string> = {
+  serious: "M8 2 14.5 13.5h-13zM8 6.5v3.2M8 11.6v.1",
+  notable: "M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8zM8 9.7a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4z",
+  plain: "m3.5 8.5 3 3 6-7",
+};
+const PlanIcon = ({ c }: { c: AuthorityLine["class"] }) => (
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={ICON[c]} /></svg>
+);
+/** The source at the pinned commit (a GitHub repository), for a person to read before they trust it; none for AidenHQ's own. */
+function sourceLink(t: Ready["tuple"]): string | undefined {
+  const repo = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(t.url)?.[1];
+  return repo && /^[0-9a-f]{40}$/.test(t.sha) ? `https://github.com/${repo}/tree/${t.sha}/${t.path}`.replace(/\/$/, "") : undefined;
+}
+
+type Ready = Exclude<LibraryPlan, { needsSettings: true }>;
+/** `asked`: the kernel needs the entry's settings before it can plan; `sent`: the settings the shown plan was read with. */
+type PlanState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "asked"; settings: LibraryPlan["settingsNeeded"] } | { kind: "ready"; plan: Ready; sent: string };
+
+function InstallDialog({ m, stage: shown, filing, failure, onClose, onFiled, onFiling, onSignIn }: { m: BrowseModule; stage?: Install; filing: boolean; failure?: string; onClose: () => void; onFiled: (identifier: string) => void; onFiling: (filing: boolean, failure?: string) => void; onSignIn: () => void }) {
+  const title = useNeedTitle();
+  // After a failed install the owner can try again: a fresh plan, read and confirmed again.
+  const [retrying, setRetrying] = useState(false);
+  // An installed marketplace module whose services build from its source is planned again: an update to the source its
+  // marketplace lists now. Its finished install is over; an update under way shows where it stands.
+  const resave = m.installed && Boolean(m.builds?.length);
+  // A filing under way wins over an earlier attempt's failed stage: the dialog says it is installing, not that an
+  // attempt failed, and cannot press Install again (a second press would only be deduped by the server).
+  const stage = filing ? undefined : retrying || (resave && shown?.state === "active") ? undefined : shown;
+  const installing = filing;
+  const [state, setState] = useState<PlanState>({ kind: "loading" });
+  const [ticked, setTicked] = useState(false);
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
-  const [looking, setLooking] = useState(false);
-  const save = async (name: string, value: { url: string; sha: string } | null, base: number) => live.save([{ subject: { kind: "marketplace", name }, value, base }]);
-  // The commit comes from the kernel: a branch or tag (blank: the default branch) resolved at the moment of the save.
-  const pin = async (url: string, ref: string, then: (sha: string) => Promise<boolean>) => {
-    setLooking(true);
+  const [moved, setMoved] = useState(false);
+  const plan = useRef(0);
+  // Each value as its setting declares it: a list from comma-separated text, a number, or the text.
+  const kinds = useRef<Record<string, LibrarySetting["type"]>>({});
+  const typed = (v: Record<string, string>): Record<string, string | number | string[]> =>
+    Object.fromEntries(Object.entries(v).map(([k, x]) => [k, x.trim()] as const).filter(([, x]) => x).map(([k, x]) => [k, kinds.current[k] === "list" ? x.split(",").map((s) => s.trim()).filter(Boolean) : kinds.current[k] === "number" && Number.isFinite(Number(x)) ? Number(x) : x]));
+  // The plan is read with the settings typed so far; the install sends exactly those (the kernel plans again with them).
+  const read = useCallback((v: Record<string, string> = {}) => {
+    const mine = ++plan.current;
+    const sent = typed(v);
+    setState({ kind: "loading" });
+    api.libraryPlan(m.id, Object.keys(sent).length ? sent : undefined).then(
+      (p) => {
+        if (mine !== plan.current) return;
+        for (const s of p.settingsNeeded) kinds.current[s.key] = s.type;
+        setState(p.needsSettings ? { kind: "asked", settings: p.settingsNeeded } : { kind: "ready", plan: p, sent: JSON.stringify(sent) });
+      },
+      (e) => (e instanceof SignInRequired ? onSignIn() : mine === plan.current && setState({ kind: "error", message: (e as Error).message })),
+    );
+  }, [m.id, onSignIn]);
+  // An install under way or done needs no plan: the dialog shows where it stands.
+  useEffect(() => (stage || (m.installed && !resave) ? void 0 : read()), [read, stage, m.installed, resave]);
+
+  const lines = state.kind === "ready" ? state.plan.authority.lines : [];
+  const firstSerious = lines.find((l) => l.class === "serious");
+  const unchecked = UNCHECKED.includes(m.tier);
+  const needsBox = unchecked && Boolean(firstSerious);
+  const missing = unmet(m);
+  const settings = state.kind === "ready" ? state.plan.settingsNeeded : state.kind === "asked" ? state.settings : [];
+  const filled = settings.every((s) => !s.required || [typed({ [s.key]: values[s.key] ?? "" })[s.key] ?? []].flat().length > 0);
+  // Settings typed or changed since the plan was read: plan again before installing.
+  const stale = state.kind === "asked" || (state.kind === "ready" && JSON.stringify(typed(values)) !== state.sent);
+  const ready = (state.kind === "ready" || state.kind === "asked") && missing.length === 0 && filled && (stale || !needsBox || ticked) && !busy;
+  const source = state.kind === "ready" ? sourceLink(state.plan.tuple) : undefined;
+  const install = async () => {
+    if (filing) return;
+    if (stale) return (setTicked(false), read(values));
+    if (state.kind !== "ready") return;
+    setBusy(true);
     setProblem("");
+    setMoved(false);
+    // The card behind the dialog reads as installing from this press: closing the dialog must not leave an enabled Install
+    // for the whole request.
+    onFiling(true);
+    let why = "";
     try {
-      const { sha } = await modulesApi.resolveMarketplace(url, ref.trim() || undefined);
-      return await then(sha);
+      const sent = JSON.parse(state.sent) as Record<string, unknown>;
+      const { change } = await api.libraryInstall(m.id, state.plan.digest, Object.keys(sent).length ? sent : undefined);
+      (onFiled(change.identifier), setRetrying(false));
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
-      else setProblem(e instanceof HttpStatusError ? e.body.why : (e as Error).message);
-      return false;
+      // 409: the plan or the pinned commit moved after the owner looked, so what they approved is no longer what installs.
+      // Read it again with the settings the owner sent.
+      else if (e instanceof HttpStatusError && e.status === 409) (setMoved(true), setTicked(false), read(values));
+      else (setProblem((e as Error).message), (why = (e as Error).message));
     } finally {
-      setLooking(false);
+      setBusy(false);
+      onFiling(false, why);
     }
   };
-  const add = async () => {
-    if (adding && (await pin(adding.url.trim(), adding.ref, (sha) => save(adding.name.trim(), { url: adding.url.trim(), sha }, 0)))) setAdding(null);
-  };
-  const move = async (m: MarketplaceRow) => {
-    if (moving && (await pin(m.url, moving.ref, (sha) => save(m.name, { url: m.url, sha }, m.rev)))) setMoving(null);
-  };
-  const valid = adding && NAME.test(adding.name.trim()) && /^https:\/\/\S/.test(adding.url.trim());
+  const when = whenOf(m);
   return (
-    <section className="lib-sources" aria-labelledby="library-sources-h">
-      <h2 id="library-sources-h">Sources</h2>
-      <p className="lib-sources-built">AidenHQ, your modules and the Library update with AidenHQ. Each source you add is read at the commit its branch or tag names when you add it, and moves only when you move it.</p>
-      {error && !rows && <Banner tone="danger">Couldn't load the sources: {error}</Banner>}
-      {problem && <Banner tone="danger">{problem}</Banner>}
-      {rows && (rows.length ? (
-        <div className="st-card">
-          {rows.map((m) => (
-            <div key={m.name} className="st-device">
-              <span className="st-device-name">{market(m.name)}</span>
-              <span className="muted">{m.url.replace(/^https:\/\//, "")} at <code>{m.sha.slice(0, 10)}</code></span>
-              {m.usedBy.length > 0 && <Tag>In use by {m.usedBy.join(", ")}</Tag>}
-              {moving?.name === m.name ? (
-                <form className="st-inline" onSubmit={(e) => (e.preventDefault(), void move(m))}>
-                  <Input aria-label={`Branch or tag for ${market(m.name)}`} placeholder="Branch or tag (blank: default branch)" spellCheck={false} value={moving.ref} onChange={(e) => setMoving({ name: m.name, ref: e.target.value })} />
-                  <Button type="submit" variant="primary" size="sm" disabled={live.busy || looking}>{looking ? "Looking up…" : "Move"}</Button>
-                  <Button variant="quiet" size="sm" onClick={() => setMoving(null)}>Cancel</Button>
-                </form>
-              ) : (
-                <>
-                  <Button variant="quiet" size="sm" onClick={() => (setProblem(""), setMoving({ name: m.name, ref: "" }))}>Move</Button>
-                  <Button variant="quiet" size="sm" disabled={live.busy} onClick={() => void save(m.name, null, m.rev)}>Remove</Button>
-                </>
-              )}
-            </div>
-          ))}
+    <Dialog open onClose={onClose} title={`${resave && !stage ? "Update " : m.installed || stage ? "" : "Install "}${titleOf(m.name)}`} wide actions={<Footer m={m} stage={stage} installing={installing} resave={resave} onRetry={shown?.state === "failed" && !retrying ? () => setRetrying(true) : undefined} busy={busy} ready={ready} stale={stale} missing={missing[0]} title={title} onClose={onClose} install={install} />}>
+      <div className="lib-dialog">
+        <div className="lib-dialog-meta">
+          <Tag tone={TIER_TONE[m.tier]}>{TIER_WORD[m.tier]}</Tag>
+          <span>{m.author ? `by ${m.author}` : m.tier === "official" ? "by AidenHQ" : m.marketplace}</span>
+          {m.kind === "recipe" && <Tag>Recipe</Tag>}
         </div>
-      ) : <p className="mod-none">No source added yet.</p>)}
-      {adding ? (
-        <form className="st-inline" onSubmit={(e) => (e.preventDefault(), void add())}>
-          <Input aria-label="Source name" placeholder="Name (lowercase)" spellCheck={false} value={adding.name} onChange={(e) => setAdding({ ...adding, name: e.target.value })} />
-          <Input type="url" aria-label="Source address" placeholder="https://github.com/org/repo" spellCheck={false} value={adding.url} onChange={(e) => setAdding({ ...adding, url: e.target.value })} />
-          <Input aria-label="Source branch or tag" placeholder="Branch or tag (blank: default branch)" spellCheck={false} value={adding.ref} onChange={(e) => setAdding({ ...adding, ref: e.target.value })} />
-          <Button type="submit" variant="primary" disabled={live.busy || looking || !valid}>{looking ? "Looking up…" : "Add source"}</Button>
-          <Button variant="quiet" onClick={() => setAdding(null)}>Cancel</Button>
-        </form>
-      ) : (
-        <div className="st-inline"><Button onClick={() => (setProblem(""), setAdding({ name: "", url: "", ref: "" }))}>Add a source</Button></div>
+        {unchecked && (
+          <Banner tone={m.tier === "unlisted" ? "danger" : "warn"} action={source ? <a className="btn" href={safeHref(source)} target="_blank" rel="noreferrer noopener">See the code</a> : undefined}>
+            <b>Not checked by a person at AidenHQ{m.tier === "community" ? " (Community: AI-audited)" : ""}.</b> It can do everything listed below with your accounts. Install only if you trust {m.author ?? "its author"}.
+          </Banner>
+        )}
+        {moved && <Banner tone="warn">This changed while you were reading. The plan below is the new one; read it again before you install.</Banner>}
+        <p className="lib-dialog-desc">{m.description}</p>
+        {m.sample && <blockquote className="lib-sample">{m.sample}</blockquote>}
+        {m.kind === "recipe" && <div className="lib-dialog-needs"><b>Needs</b><NeedChips m={m} /></div>}
+        {stage ? (
+          <Progress stage={stage} />
+        ) : installing ? (
+          <div className="st-progress" role="status">
+            <p className="st-progress-line">Installing… The install keeps going if you close this.</p>
+          </div>
+        ) : m.installed && !resave ? (
+          <p className="lib-installed">Installed. {m.kind === "recipe" ? <>It is on your <a href="#/tasks/scheduled">Scheduled</a> page.</> : <>Manage it under <a href={`#/team/modules/${m.id}`}>Team, Modules</a>.</>}</p>
+        ) : state.kind === "loading" ? (
+          <div className="lib-plan-loading"><SkeletonLines lines={4} /></div>
+        ) : state.kind === "error" ? (
+          <Banner tone="danger" action={<button className="btn" onClick={() => read(values)}>Try again</button>}>Couldn't read what this would change: {state.message}</Banner>
+        ) : (
+          <>
+            {state.kind === "ready" && <section aria-label="What it can do">
+              <h3 className="lib-h">What it can do</h3>
+              <ul className="lib-plan">
+                {lines.map((l, i) => (
+                  <li key={i} className={`lib-line ${l.class}`}>
+                    <PlanIcon c={l.class} />
+                    <span className="lib-line-text">{l.text}</span>
+                    <span className="lib-line-class">{CLASS_WORD[l.class]}</span>
+                  </li>
+                ))}
+                {!lines.length && <li className="lib-line plain"><PlanIcon c="plain" /><span className="lib-line-text">Nothing beyond its own settings.</span></li>}
+              </ul>
+            </section>}
+            {m.kind === "recipe" && (
+              <section aria-label="When it runs">
+                <h3 className="lib-h">When it runs</h3>
+                <p className="lib-when">{when ? <>{when.words}: {when.perDay === 1 ? "1 run" : `${when.perDay} runs`} on each day it runs{when.first ? `, the first ${when.first}` : ""}. Each run counts against your AI spend limit. </> : null}Results arrive as a message from Aiden.</p>
+              </section>
+            )}
+            {settings.length > 0 && (
+              <section aria-label="Settings" className="lib-settings">
+                {settings.map((s) => (
+                  <Field key={s.key} label={s.title} help={s.help}>
+                    {(id, by) => <Input id={id} aria-describedby={by} required={s.required} value={values[s.key] ?? ""} onChange={(e) => setValues({ ...values, [s.key]: e.target.value })} />}
+                  </Field>
+                ))}
+              </section>
+            )}
+            {missing.length > 0 && <Banner tone="warn">{connectWord(missing[0]!)} {missing.map(title).join(" and ")} first: this reads from {missing.length > 1 ? "them" : "it"}.</Banner>}
+            {needsBox && firstSerious && (
+              <label className="lib-understand">
+                <input type="checkbox" checked={ticked} onChange={(e) => setTicked(e.target.checked)} />
+                <span>I understand this {m.kind} {firstSerious.text.charAt(0).toLowerCase()}{firstSerious.text.slice(1).replace(/\.$/, "")}.</span>
+              </label>
+            )}
+            {(problem || failure) && <p className="st-error" role="alert">{problem || failure}</p>}
+          </>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+function Footer({ m, stage, installing, resave, onRetry, busy, ready, stale, missing, title, onClose, install }: { m: BrowseModule; stage?: Install; installing: boolean; resave: boolean; onRetry?: () => void; busy: boolean; ready: boolean; stale: boolean; missing?: LibraryNeed; title: (n: LibraryNeed) => string; onClose: () => void; install: () => void }) {
+  if (stage || installing || (m.installed && !resave)) return <>{onRetry && <button className="btn" onClick={onRetry}>Try again</button>}<button className="btn primary" autoFocus onClick={onClose}>{installing || (stage && STAGE_TONE[stage.state] === "working") ? "Close: it keeps going" : "Done"}</button></>;
+  return (
+    <>
+      <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
+      {missing ? <a className="btn primary" href={connectHref(missing, m.id)}>{connectWord(missing)} {title(missing)} first</a> : <button className="btn primary" disabled={!ready} onClick={() => void install()}>{busy ? (resave ? "Updating…" : "Installing…") : stale ? "Continue" : resave ? "Update" : "Install"}</button>}
+    </>
+  );
+}
+
+const STEPS = ["In review", "Applying", "Active"] as const;
+function Progress({ stage }: { stage: Install }) {
+  const at = stage.state === "active" ? 2 : stage.state === "applying" ? 1 : 0;
+  const stopped = stage.state === "failed";
+  return (
+    <div className={`st-progress${stopped ? " stopped" : ""}`} role="status">
+      {!stopped && (
+        <ol className="st-steps" aria-label="Progress">
+          {STEPS.map((s, i) => (
+            <li key={s} className={i < at || (i === at && at === 2) ? "done" : i === at ? "now" : ""}>
+              <span className="st-step-dot" aria-hidden />
+              {s}
+            </li>
+          ))}
+        </ol>
       )}
-    </section>
+      <p className="st-progress-line">
+        {stage.state === "review" ? "The AI reviewer is checking the exact change. You'll be asked only if it adds something new." : stage.state === "applying" ? "Approved: the host is applying it." : stage.state === "active" ? "Installed and running." : "The install failed: nothing changed."}{" "}
+        <a href={`#/t/${stage.identifier}`} className="st-link muted">{stage.identifier}</a>
+      </p>
+      {stage.error && <pre className="st-progress-detail">{stage.error}</pre>}
+    </div>
   );
 }

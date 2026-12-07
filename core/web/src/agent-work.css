@@ -1,7 +1,7 @@
-/* Tasks' tools (TaskTools.tsx): the page's tabs and filter chips.
+/* Tasks' tools (TaskTools.tsx): the page's tabs, saved boards and filter chips.
    Tokens only; radius 5/8/10/14, never a pill; dense; fluid. */
 
-/* ------------------------------------------------------------ tools: layout switch, filter bar */
+/* ------------------------------------------------------------ tools: layout switch, saved boards, filter bar */
 .page-tools.tt-tools, .tt-tools { flex-direction: column; align-items: stretch; gap: 10px; }
 .tt-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .tt-tools .spacer { flex: 1; }
@@ -94,7 +94,3 @@ p.search-note { margin: 0; white-space: normal; }
 .more-done:focus-visible { outline: none; box-shadow: var(--ring); }
 @media (prefers-reduced-motion: reduce) { .search-busy { animation-duration: 2.4s; } }
 .tt-n { margin-left: 6px; color: var(--faint); font-size: var(--text-2xs); font-weight: 600; font-variant-numeric: tabular-nums; }
-
-/* A subscription that fell behind (Agents.tsx): what happened, and its one Resync. */
-.attn-behind { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; padding: 8px 12px; font-size: var(--text-base); }
-.attn-behind > span:nth-child(2) { flex: 1 1 18rem; min-width: 0; color: var(--muted); }

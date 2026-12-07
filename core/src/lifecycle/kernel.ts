@@ -11,6 +11,7 @@ import { activeFromSettings, createChatGPT, createModels, createOpenRouter } fro
 import type { SettingsView } from "../settings/index.ts";
 import { computersOpts, launcherApps, startCore } from "../runtime/index.ts";
 import { migrate, openStore, type Store } from "../store/index.ts";
+import { CONTROL_SOCKET, hostImports, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
@@ -171,12 +172,23 @@ export async function runKernel(env: Env): Promise<void> {
   });
   if (!core.http) throw new Error("kernel: the listener did not start");
   mountLifecycle(core.http, lifecycle, { install: ws });
+  // The cutover's control (an import stage, the sign-in check), for `aidenhq` run in this container only.
+  const cutoverOwner = openStore(cfg, { role: "owner" });
+  const host = core.modules;
+  const control = host
+    ? serveCutover(join(runDir, CONTROL_SOCKET), {
+        ws, store: core.store, owner: cutoverOwner, settings: core.settings, writes: core.writes, modules: hostImports(host), vault, signin: host.signin,
+        work: { engine: core.engine, now: () => new Date(), attests: host.registry.attests }, isOpen: () => lifecycle.isOpen(), now: () => new Date(),
+      })
+    : undefined;
   lifecycle.markPrepared();
   console.error(`kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
   let updates: { stop(): void } | undefined;
   if (updater) void lifecycle.whenOpen().then(() => void (updates = startUpdates({ store: core.store, ws, models, billing: core.billing, view: core.view, client: updater })));
   process.on("SIGTERM", () => {
     updates?.stop();
+    control?.stop();
+    void cutoverOwner.close();
     models.close();
     void drain(core).then(() => lifecycle.close()).then(() => process.exit(0));
   });

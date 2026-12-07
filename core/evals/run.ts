@@ -92,7 +92,7 @@ export async function evalModels(o: Pick<EvalOptions, "key" | "upstream" | "cach
   return models;
 }
 
-export async function pool<T, R>(items: readonly T[], n: number, fn: (t: T) => Promise<R>): Promise<R[]> {
+async function pool<T, R>(items: readonly T[], n: number, fn: (t: T) => Promise<R>): Promise<R[]> {
   const out: R[] = [];
   // One iterator shared by the workers: each takes the next item when it is free.
   const it = items.entries();

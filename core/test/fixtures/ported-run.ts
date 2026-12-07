@@ -1,11 +1,11 @@
-import { DeclResult, SourceDecl, type Json } from "@aidenhq/core-sdk";
+import { DeclResult, SourceDecl } from "@aidenhq/core-sdk";
 import { cpSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 import { netPolicy, type NetPolicy } from "../../src/modhost/index.ts";
-import { openTape, schemaOf, withTape, type Tape, type TapeMode } from "../../src/sources/index.ts";
+import { openTape, schemaOf, withTape, type TapeMode } from "../../src/sources/index.ts";
 import { dropModuleRoles } from "../harness.ts";
 import { hostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -30,32 +30,16 @@ export type RunOpts = {
   timeoutMs?: number;
   // The vendor a recording reaches (a test's fake); default: the network, under the host's policy.
   vendor?: NetPolicy["request"];
-  // The module's settings as the install holds them (what the source covers).
-  settings?: Record<string, Json>;
-  // Passes after the first: each moves the clock just past the latest scope due (by at least `gapMs`) and waits for every
-  // scope to poll again. A recording also waits `gapMs` of real time first, so the vendor has news to tell.
-  passes?: number;
-  gapMs?: number;
 };
 
 // Runs the source until every scope is live and polled once, then returns what it wrote and the tape's unused answers.
-export async function runPorted(o: RunOpts): Promise<{ output: Output; unused: string[]; missed: string[]; kinds: Record<string, number> }> {
+export async function runPorted(o: RunOpts): Promise<{ output: Output; unused: string[] }> {
   const official = mkdtempSync(join(tmpdir(), "ahq-port-"));
   for (const d of [o.dir, ...(o.requires ?? [])]) cpSync(d, join(official, basename(d)), { recursive: true });
   const manifest = z.object({ name: z.string(), sources: z.record(z.string(), z.object({ connection: z.string() })) }).parse(parse(readFileSync(join(o.dir, "manifest.yaml"), "utf8")));
   const connection = manifest.sources[o.source]?.connection;
   if (!connection) throw new Error(`module ${manifest.name} declares no source ${o.source}`);
-  const opened = openTape(o.tape);
-  // Requests a replay's tape had no answer for, even those the source caught and went on from.
-  const missed: string[] = [];
-  const tape: Tape = {
-    ...opened,
-    call: (key, req, live, keep) =>
-      opened.call(key, req, live, keep).catch((err: unknown) => {
-        if ("replay" in o.tape) missed.push(key);
-        throw err;
-      }),
-  };
+  const tape = openTape(o.tape);
   const base = netPolicy();
   const h = await hostWorld({
     dirs: { official },
@@ -77,41 +61,23 @@ export async function runPorted(o: RunOpts): Promise<{ output: Output; unused: s
     await h.db.owner.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = $2", [h.ws, connection]);
     // The account is signed in, as a sign-in would leave it, so the kernel's account sync keeps it connected.
     await h.db.owner.pool.query("insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, $2, $3, true) on conflict do nothing", [h.ws, connection, o.account]);
-    for (const [key, value] of Object.entries(o.settings ?? {})) await h.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, $2, $3)", [h.ws, key, JSON.stringify(value)]);
     const r = await api.connect(h.ws, o.source, o.account);
     if (r) throw new Error(`connect ${o.source}/${o.account}: ${r.why}`);
-    const scopes = () => h.q("select state, live_run, polled_at, last_error, runs, next_at from core.source_scopes where source = $1 and account = $2 order by scope", [o.source, o.account]);
-    // A time column as the driver reads it (a Date), to the millisecond.
-    const ms = (v: unknown) => (v instanceof Date ? v.getTime() : Date.parse(String(v)));
-    // Every scope live and idle, and each recurring one (`since`: the scopes due again) polled at or after `at`.
-    const passed = (at: number, since: Set<number> = new Set()) =>
-      until(
-        `every ${o.source} scope finished a pass`,
-        async () => {
-          const rows = await scopes();
-          const failed = rows.find((s) => s.last_error !== null);
-          if (failed) throw new Error(`a ${o.source} pass failed: ${String(failed.last_error)}`);
-          const fresh = (s: Record<string, unknown>, i: number) => s.polled_at !== null && (!since.has(i) || ms(s.polled_at) >= at);
-          return rows.length > 0 && rows.every((s, i) => s.state === "live" && s.live_run === null && fresh(s, i)) && rows;
-        },
-        o.timeoutMs ?? 60_000,
-      );
-    let rows = await passed(o.now.getTime());
-    for (let n = 1; n < (o.passes ?? 1); n++) {
-      if ("record" in o.tape && o.gapMs) await Bun.sleep(o.gapMs);
-      const t: number = h.clock.frozenAt ?? Date.now();
-      const due = rows.flatMap((s) => (s.next_at === null ? [] : [ms(s.next_at) - t + 1000]));
-      const next = t + Math.max(o.gapMs ?? 0, ...due);
-      h.clock.frozenAt = next;
-      rows = await passed(next, new Set(rows.flatMap((s, i) => (s.next_at === null ? [] : [i]))));
-    }
+    await until(
+      `every ${o.source} scope finished a pass`,
+      async () => {
+        const rows = await h.q("select state, live_run, polled_at, last_error from core.source_scopes where source = $1 and account = $2", [o.source, o.account]);
+        const failed = rows.find((s) => s.last_error !== null);
+        if (failed) throw new Error(`a ${o.source} pass failed: ${String(failed.last_error)}`);
+        return rows.length > 0 && rows.every((s) => s.state === "live" && s.live_run === null && s.polled_at !== null);
+      },
+      o.timeoutMs ?? 60_000,
+    );
     const tables = await tableRows(h.db.owner.pool, schemaOf(o.source), decl.tables.map((t) => ({ name: t.name, key: t.key })), h.ws);
     const output = { tables, events: await portedEvents(h.db.owner.pool, h.ws, connection) };
-    // How many events of each kind it wrote: what a tape exercised, without its text.
-    const kinds = Object.fromEntries((await h.q("select kind, count(*)::int as n from events.log where workspace_id = $1 and source = $2 group by kind order by kind", [h.ws, connection])).map((r) => [String(r.kind), Number(r.n)]));
     // Written only after a full pass: a failed recording never replaces a good tape.
     tape.close();
-    return { output, unused: tape.unused(), missed, kinds };
+    return { output, unused: tape.unused() };
   } finally {
     await h.close();
     await dropModuleRoles(h.db.url);

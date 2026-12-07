@@ -3,19 +3,18 @@
 // the seed (the agent's key, so a rename never changes it); a module that ships an image gets the same ring and dot over
 // it. Motion is CSS (ui.css .ui-face*), so reduced motion stills it. The label carries the state: never colour alone.
 import { useState, type CSSProperties } from "react";
-import { faceKitProblem } from "@aidenhq/sdk/face-kit";
+import type { RosterFace } from "../types";
 import { ACCESSORY, BODY, EXPRESSION, HAIR, blinkSeconds, kitFromSeed, type FaceKit, type FaceState } from "./face-kit";
 
 const WORDS: Record<FaceState, string> = { idle: "idle", working: "working", needs: "needs you" };
 const DOT: Record<FaceState, string> = { idle: "var(--low)", working: "var(--working)", needs: "var(--warn)" };
 const fill = (c: string): CSSProperties => ({ fill: c });
 
-/** A module's face spec (an image `src` or a face-kit `kit`) as Face's props; a kit that doesn't check out draws from the seed. */
-export function faceProps(face: { src?: string; kit?: unknown } | null | undefined): { src?: string; kit?: FaceKit } {
-  if (face?.src) return { src: face.src };
-  return face && isKit(face.kit) ? { kit: face.kit } : {};
+/** A roster face (`{src}` | `{kit}` | null) as Face's props. */
+export function faceProps(face: RosterFace | null | undefined): { src?: string; kit?: FaceKit } {
+  if (!face) return {};
+  return "src" in face ? { src: face.src } : { kit: face.kit };
 }
-const isKit = (v: unknown): v is FaceKit => !faceKitProblem(v);
 
 export function Face({ seed, src, kit, state = "idle", size = 32, label }: { seed: string; src?: string | null; kit?: FaceKit | null; state?: FaceState; size?: number; label: string }) {
   const [broken, setBroken] = useState<string | null>(null);

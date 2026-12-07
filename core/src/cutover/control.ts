@@ -1,0 +1,141 @@
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+import { recordNotice } from "../events/index.ts";
+import type { WorkspaceId } from "../kinds/index.ts";
+import type { Settings } from "../settings/index.ts";
+import type { Store } from "../store/index.ts";
+import type { WorkDeps } from "../work/index.ts";
+import type { Writes } from "../writes/index.ts";
+import { readConnections } from "./check.ts";
+import { importLegacy } from "./index.ts";
+import type { ImportReport, ModuleImports } from "./step.ts";
+
+// The held kernel's cutover control: `aidenhq import --stage …` and `aidenhq signin-check`, run beside the kernel in its own
+// container, ask the kernel process over a Unix socket in its private run directory, because only that process holds the
+// engine, the writes and the module workers an import stage needs. Stages run one at a time, in arrival order: a resumed
+// cutover's repeat of a stage waits for the one still running, then runs again (every stage is idempotent).
+
+export const CONTROL_SOCKET = "cutover.sock";
+
+export const ImportRequest = z.object({
+  stage: z.enum(["pre", "final", "tail"]),
+  from: z.string().min(1),
+  pcSchema: z.string().default("cutover_pc"),
+  warehouseUrl: z.string().min(1),
+  ddl: z.string().optional(),
+  runnerLogs: z.string().optional(),
+  connections: z.string().optional(),
+  legacyVault: z.string().optional(),
+  owner: z.string().optional(),
+});
+export type ImportRequest = z.infer<typeof ImportRequest>;
+
+export type ControlDeps = {
+  ws: WorkspaceId;
+  store: Store;
+  owner: Store;
+  settings: Settings;
+  work: WorkDeps;
+  writes: Writes;
+  modules: ModuleImports;
+  vault: { get(name: string): string | undefined; put(name: string, value: string): void };
+  isOpen(): boolean;
+  signin: { check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }> };
+  now(): Date;
+};
+
+/** One import stage as the kernel runs it; the copy of legacy's vault is removed whatever the stage's outcome. */
+export async function runStage(d: ControlDeps, r: ImportRequest): Promise<ImportReport> {
+  try {
+    if (d.isOpen()) throw new Error("the kernel is open: an import runs only while the new core is held");
+    if (r.stage === "tail" && !r.legacyVault) throw new Error("the tail stage needs --legacy-vault");
+    const ddl = r.ddl;
+    return await importLegacy(d.store, d.owner, { root: r.from, pcSchema: r.pcSchema, warehouseUrl: r.warehouseUrl }, r.stage, {
+      now: d.now,
+      settings: d.settings,
+      // The DDL of each legacy app schema, dumped by the cutover verb with the legacy warehouse's own pg_dump.
+      dumpSchema: async (_url, schema) => {
+        const file = ddl ? join(ddl, `${schema}.sql`) : undefined;
+        if (!file || !existsSync(file)) throw new Error(`no DDL dump of legacy schema ${schema} was given to the import`);
+        return readFileSync(file, "utf8");
+      },
+      ...(r.owner ? { ownerEmail: r.owner } : {}),
+      work: d.work,
+      writes: d.writes,
+      modules: d.modules,
+      ...(r.connections ? { connections: readConnections(r.connections) } : {}),
+      ...(r.runnerLogs ? { runnerLogs: r.runnerLogs } : {}),
+      ...(r.legacyVault ? { legacyVault: r.legacyVault } : {}),
+      vault: d.vault,
+    });
+  } finally {
+    if (r.legacyVault) rmSync(r.legacyVault, { recursive: true, force: true });
+  }
+}
+
+/** Every connection's live sign-in check; each failure is marked by the check itself and named to the owner in one notice. */
+export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin">): Promise<{ connection: string; problem: string }[]> {
+  const { rows } = await d.store.pool.query("select name from core.connections where workspace_id = $1 order by name", [d.ws]);
+  const failed: { connection: string; problem: string }[] = [];
+  for (const name of rows.map((r) => String(r.name))) {
+    const r = await d.signin.check(name);
+    if (!r.ok) failed.push({ connection: name, problem: r.problem });
+  }
+  if (failed.length)
+    await d.store.tx((tx) =>
+      recordNotice(tx, d.ws, {
+        source: "import",
+        key: "signin-check",
+        actor: { kind: "system" },
+        notice: { kind: "alert", text: `After the move to the new core, ${failed.length === 1 ? "one connection needs" : `${failed.length} connections need`} connecting again in Settings → Connections: ${failed.map((f) => f.connection).join(", ")}.` },
+      }),
+    );
+  return failed;
+}
+
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Serves the control on `path` (a socket only the kernel's own user reaches). */
+export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
+  rmSync(path, { force: true });
+  let chain: Promise<unknown> = Promise.resolve();
+  const serial = <T>(f: () => Promise<T>): Promise<T> => {
+    const next = chain.then(f, f);
+    chain = next.catch(() => undefined);
+    return next;
+  };
+  // A stage runs for minutes with nothing said on the connection: no idle timeout (Bun applies its 10 s one to a Unix socket
+  // too, though its types offer the option only for TCP).
+  const options = {
+    unix: path,
+    idleTimeout: 0,
+    async fetch(req: Request) {
+      const url = new URL(req.url);
+      if (req.method !== "POST") return json(405, { error: "POST only" });
+      try {
+        if (url.pathname === "/import") {
+          const r = ImportRequest.parse(await req.json());
+          return json(200, { ok: true, report: await serial(() => runStage(d, r)) });
+        }
+        if (url.pathname === "/signin-check") return json(200, { ok: true, failed: await serial(() => signinCheck(d)) });
+        return json(404, { error: "no such control" });
+      } catch (e) {
+        return json(500, { ok: false, error: why(e) });
+      }
+    },
+  };
+  // as: the same options, with the idle timeout Bun reads on a Unix socket though its types omit it.
+  const server = Bun.serve(options as unknown as Parameters<typeof Bun.serve>[0]);
+  return { stop: () => void server.stop(true) };
+}
+
+/** The CLI's side: one control request to the held kernel, waiting as long as the stage takes. */
+export async function askKernel(path: string, control: "/import" | "/signin-check", body: unknown): Promise<unknown> {
+  // as: Bun's own fetch options (a Unix socket, no timeout), which the DOM type does not name.
+  const res = await fetch(`http://kernel${control}`, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" }, unix: path, timeout: false } as RequestInit);
+  const out = z.object({ ok: z.boolean().optional(), error: z.string().optional() }).loose().parse(await res.json());
+  if (!res.ok || out.ok !== true) throw new Error(out.error ?? `the kernel answered ${res.status}`);
+  return out;
+}

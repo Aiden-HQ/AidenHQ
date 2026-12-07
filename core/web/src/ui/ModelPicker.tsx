@@ -67,7 +67,7 @@ export function ModelPicker({ value, onChange, catalog, recommended, suggested, 
       onPick={onChange}
       onOpen={() => (setOlder(false), onOpen?.())}
       disabled={disabled}
-      empty={unavailable ? "The model list isn't available right now." : query ? `No model matches "${query}".` : "No models to show."}
+      empty={unavailable ? "OpenRouter's model list isn't available." : query ? `No model matches "${query}".` : "No models to show."}
       footer={
         <>
           <span>{unavailable ? "Showing the recommended models" : !own && catalog === null ? "Loading the model list…" : `${count} model${count === 1 ? "" : "s"}`}</span>

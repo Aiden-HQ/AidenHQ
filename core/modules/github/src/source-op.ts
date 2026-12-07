@@ -22,13 +22,12 @@ const From = z.union([
   z.strictObject({ token: z.string(), repair: z.strictObject({ since: z.string(), page: z.string().exactOptional() }) }),
   z.strictObject({ token: z.string(), page: z.string().exactOptional() }),
 ]);
-const Fetch = Scoped.extend({ from: From, mode: z.enum(["live", "history"]), state: z.record(z.string(), z.unknown()), now: z.string().optional() });
+const Fetch = Scoped.extend({ from: From, mode: z.enum(["live", "history"]), state: z.record(z.string(), z.unknown()) });
 
 export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Promise<unknown> {
   const op = rest.slice(rest.indexOf(".") + 1);
-  // "now" is the kernel's (a start's live_since, a fetch's read time), so a replay at another time asks what its tape holds and
-  // names its events as the recording did.
-  const kernelNow = op === "start" ? Start.parse(input).now : op === "fetch" ? Fetch.parse(input).now : undefined;
+  // "now" is the kernel's (the scope's live_since), so a replay at another time asks what its tape holds.
+  const kernelNow = op === "start" ? Start.parse(input).now : undefined;
   const source = githubSource({ http: (req) => ctx.http.fetch(req), now: () => (kernelNow ? Date.parse(kernelNow) : Date.now()), config: configOf(ctx), warn: (m) => process.stderr.write(`${m}\n`) });
   if (op === "decl") return { decl: source.decl, listen: false };
   if (op === "scopes") return source.scopes(z.object({ account: z.string() }).parse(input).account);

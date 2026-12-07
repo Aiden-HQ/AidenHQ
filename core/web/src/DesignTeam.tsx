@@ -3,7 +3,7 @@
 // (stepper, option cards), disclosure, key caps and the motion classes. Fixture text only.
 import { useId, useState } from "react";
 import { Button, Card, DecisionRow, DetailPane, DigestList, Disclosure, Face, Kbd, OptionCard, Section, SectionCard, SidePanel, Stepper, Tag, TeammateChip, type FaceKit, type FaceState } from "./ui";
-import type { RosterAgent } from "./kernel-agents";
+import type { RosterAgent } from "./types";
 
 type Mate = [key: string, name: string, job: string, kit: FaceKit];
 const k = (hair: FaceKit["hair"], accessory: FaceKit["accessory"], body: FaceKit["body"], skin: number, hair_color: number, palette: number): FaceKit => ({ hair, accessory, body, skin, hair_color, palette });
@@ -26,8 +26,9 @@ const by = (name: string) => ROSTER.find((m) => m[1] === name)!;
 
 function agent([key, name, job, kit]: Mate, state: RosterAgent["state"] = "idle", hidden = false): RosterAgent {
   return {
-    id: `id-${key}`, key, name, model: "", reportsTo: null, state, running: state === "working" ? 1 : 0, queued: 0, workingSince: null, maxParallel: 1,
-    schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: !hidden, teammate: hidden ? null : { job, sample: "", staff: [], face: { kit: { ...kit } } }, revs: { enabled: 0, max_parallel: 0, models: 0 },
+    id: `id-${key}`, key, name, title: null, system: false, department: { id: "general", name: "General", order: 0 }, model: null, reportsTo: null,
+    state, running: state === "working" ? 1 : 0, queued: 0, workingSince: null, schedules: [], lastRunAt: null, lastRunStatus: null,
+    ...(hidden ? {} : { teammate: { job, sample: "", staff: [], controls: [], face: { kit } } }),
   };
 }
 const face = (name: string, size = 36, state: FaceState = "idle") => {

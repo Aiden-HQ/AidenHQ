@@ -1,6 +1,6 @@
 // Types the web reads from the legacy board server's task-truth.ts, copied once so core/web imports nothing outside core/.
 // Each later task replaces these with the Board contract's types (core/src/board/contract.ts) as it ports the components.
-import type { Deliverable, GradeState } from "./grading";
+import type { GradeState, Deliverable } from "./grading";
 
 export interface GradeShown {
   /** none: no rubric row (nothing is shown); unavailable: the module can't be read; open: checked after close. */

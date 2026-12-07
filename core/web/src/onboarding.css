@@ -1,0 +1,40 @@
+/* The one setup sequence (TeammateSetup.tsx: Home's Get started, hiring) and what its first look found; also the hiring page's
+   labels and quotes. Layout only. The parts (cards, buttons, tags, faces, stepper) come from the kit (ui/ui.css) and its tokens. */
+
+/* ------------------------------------------------------------ the page */
+.wl-label { font-size: var(--text-2xs); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); }
+.wl-quote { margin: 0; padding: 10px 12px; border-radius: var(--radius-md); background: var(--surface-2); border: 1px solid var(--border); font-size: var(--text-base); line-height: 1.5; color: var(--text); }
+/* What the trial found. */
+.wl-found { display: grid; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--surface); }
+.wl-found-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 9px 12px; color: var(--text); text-decoration: none; font-size: var(--text-md); transition: background-color var(--fast) var(--ease); }
+.wl-found-row + .wl-found-row { border-top: 1px solid var(--border); }
+.wl-found-row:hover { background: var(--hover); }
+.wl-found-row:focus-visible { outline: none; box-shadow: inset var(--ring); }
+.wl-found-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.wl-empty { margin: 0; font-size: var(--text-md); color: var(--muted); }
+/* ------------------------------------------------------------ TeammateSetup: one line per stage */
+.tms { display: grid; gap: 0; min-width: 0; }
+.tms-line { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 12px; padding: 10px 0; position: relative; }
+.tms-line + .tms-line::before { content: ""; position: absolute; left: 12.5px; top: -10px; height: 20px; width: 1px; background: var(--border); }
+.tms-mark { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; border: 1.5px solid var(--border-strong); background: var(--surface); color: var(--faint); font-size: var(--text-xs); font-weight: 700; font-variant-numeric: tabular-nums; transition: background-color var(--medium) var(--ease-out), border-color var(--medium) var(--ease-out), color var(--medium) var(--ease-out); }
+.tms-line.now .tms-mark { border-color: var(--accent); color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); animation: tms-pulse 1.6s var(--ease) infinite; }
+.tms-line.done .tms-mark { background: var(--working); border-color: var(--working); color: var(--on-solid); }
+.tms-line.failed .tms-mark { background: var(--urgent); border-color: var(--urgent); color: var(--on-solid); }
+.tms-line.skipped .tms-mark { border-style: dashed; }
+@keyframes tms-pulse { 50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent-soft) 40%, transparent); } }
+.tms-body { display: grid; gap: 10px; min-width: 0; padding-top: 3px; }
+.tms-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; margin: 0; font-size: var(--text-body); font-weight: 600; }
+.tms-line.wait .tms-title { color: var(--muted); font-weight: 500; }
+.tms-meta { font-size: var(--text-sm); font-weight: 500; color: var(--faint); }
+.tms-hint { margin: 0; font-size: var(--text-md); line-height: 1.5; color: var(--muted); }
+.tms-link { margin-right: 10px; font-weight: 600; }
+.tms-actions { display: flex; gap: 8px; }
+.tms-error { margin: 0; font-size: var(--text-sm); color: var(--bad-text); }
+.tms-trial { display: grid; gap: 8px; max-width: 36rem; }
+.tms-name { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px; }
+.tms-name .ui-field { flex: 1; min-width: min(100%, 14rem); max-width: 22rem; }
+/* A setup flow inside a stage: its own stages stack in the space there is. */
+.setup-inline { display: grid; gap: var(--stack); max-width: none; container-type: inline-size; }
+.setup-inline .setup-grid { grid-template-columns: minmax(0, 1fr); }
+/* Two columns only when the flow's own container fits both (the hiring pane is narrower than the viewport). */
+@container (min-width: 640px) { .setup-inline .setup-grid { grid-template-columns: minmax(0, 3fr) minmax(320px, 2fr); } }

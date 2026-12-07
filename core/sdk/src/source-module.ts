@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import type { HostApi, Json, ModuleDef } from "./module.ts";
 import { Envelope, JsonSchema, type FetchFrom, type FetchResult, type Page, type ScopeDecl, type SourceDecl, type StartResult, type Table, type WebhookResult } from "./source.ts";
@@ -6,8 +5,7 @@ import { Envelope, JsonSchema, type FetchFrom, type FetchResult, type Page, type
 // What a module's source implements, and the one adapter that serves it as the `source` ops the kernel invokes. A
 // source maps vendor answers to items; the kernel owns cursors, history, the store and events.
 
-// `now`: the kernel's clock for a `start` and a `fetch` (the runner sends it, so a first cursor and the time scope `live_since` agree,
-// and a replay reads at the time its tape was recorded).
+// `now`: the kernel's clock for a `start` (the runner sends it, so a first cursor and the time scope `live_since` agree).
 export type SourceScope = { account: string; scope: string; now?: Date };
 
 export type SourceImpl = {
@@ -47,7 +45,7 @@ const From = z.union([
   z.strictObject({ token: z.string(), repair: z.strictObject({ since: z.string(), page: z.string().exactOptional() }) }),
   z.strictObject({ token: z.string(), page: z.string().exactOptional() }),
 ]);
-const Fetch = Scoped.extend({ from: From, mode: z.enum(["live", "history"]), state: z.record(z.string(), JsonSchema).default({}), now: z.iso.datetime({ offset: true }).exactOptional() });
+const Fetch = Scoped.extend({ from: From, mode: z.enum(["live", "history"]), state: z.record(z.string(), JsonSchema).default({}) });
 
 const REJECTED_TOKEN = /(invalid|expired|unknown|malformed|bad)[^.]{0,30}(cursor|page ?token|continuation)|(cursor|page ?token|continuation)[^.]{0,30}(invalid|expired|not (valid|recognized)|malformed)/i;
 
@@ -55,11 +53,6 @@ const nameOf = (rest: string) => {
   const dot = rest.indexOf(".");
   return dot > 0 ? { source: rest.slice(0, dot), op: rest.slice(dot + 1) } : { source: rest, op: "" };
 };
-
-// The kernel's `now` for the source call in progress (its `start` or `fetch`), else the wall clock: a source built with
-// `now: callNow` times what it reads as the kernel does, so a replay at another time asks what its tape holds.
-const kernelNow = new AsyncLocalStorage<Date>();
-export const callNow = (): Date => kernelNow.getStore() ?? new Date();
 
 // The `source` op namespace of one module: `source:<name>.<op>` for the module's sources.
 export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<ModuleDef["ops"]>["source"] {
@@ -74,14 +67,12 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
         return impl.scopes(Account.parse(input).account, ctx);
       case "start": {
         const a = Start.parse(input);
-        const start = () => impl.start({ account: a.account, scope: a.scope, ...(a.now === undefined ? {} : { now: new Date(a.now) }) }, a.since === "now" ? "now" : new Date(a.since), ctx);
-        return a.now === undefined ? start() : kernelNow.run(new Date(a.now), start);
+        return impl.start({ account: a.account, scope: a.scope, ...(a.now === undefined ? {} : { now: new Date(a.now) }) }, a.since === "now" ? "now" : new Date(a.since), ctx);
       }
       case "fetch": {
         const a = Fetch.parse(input);
         try {
-          const fetch = () => impl.fetch({ account: a.account, scope: a.scope, ...(a.now === undefined ? {} : { now: new Date(a.now) }) }, a.from, a.mode, a.state, ctx);
-          return { page: await (a.now === undefined ? fetch() : kernelNow.run(new Date(a.now), fetch)) } satisfies FetchResult;
+          return { page: await impl.fetch(a, a.from, a.mode, a.state, ctx) } satisfies FetchResult;
         } catch (err) {
           // A vendor that refuses the page token it handed out is a dead cursor, as the runner repairs it; any other failure retries.
           if ("page" in a.from && a.from.page !== undefined && err instanceof Error && REJECTED_TOKEN.test(err.message)) return { cursorInvalid: true } satisfies FetchResult;

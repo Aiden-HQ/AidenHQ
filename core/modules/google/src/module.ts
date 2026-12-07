@@ -1,4 +1,4 @@
-import { callNow, defineModule, readSetting, sourceOps, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
+import { defineModule, readSetting, sourceOps, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
 import { calendarReads } from "./calendar.ts";
 import { client, Refused, type Api } from "./client.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
@@ -45,8 +45,8 @@ export function google(api: Api): ModuleDef {
   const describe = (t: { description: string; input: z.ZodType }) => ({ description: t.description, input_schema: z.toJSONSchema(t.input, { io: "input", unrepresentable: "any" }) });
   // The two sources this connection feeds the runner: the mailbox's events and Drive's changes. The agent addresses are the owner's live setting.
   const sources = sourceOps({
-    gmail: gmailSource({ now: callNow, api, addresses: async (ctx) => parseAddresses(await readSetting(ctx, "google_agent_addresses")) }),
-    docs: docsSource({ now: callNow, api }),
+    gmail: gmailSource({ now: () => new Date(), api, addresses: async (ctx) => parseAddresses(await readSetting(ctx, "google_agent_addresses")) }),
+    docs: docsSource({ now: () => new Date(), api }),
   });
   return defineModule({
     ops: { source: sources },

@@ -2,8 +2,7 @@
 // What it is, how it signs in, Test, which tools are on and how each is treated, who uses it, Save. Aiden's chat link opens it
 // prefilled (name, kind, url, header, guide); a secret never rides in a link. Docs: docs/design/connections-simple.md.
 import { useEffect, useState } from "react";
-import { SignInRequired } from "./kernel";
-import { COMING, LISTED_READY, listedApi } from "./kernel-listed";
+import { SignInRequired, api } from "./api";
 import { ToolsEditor, WhoUses, defaultGrants, type ToolRow } from "./ListedParts";
 import type { AgentChoice, DraftAuth, Grants, ListedConnection, SaveBody, ToolClass } from "./legacy/listed-connections";
 import { Banner, Button, Disclosure, Field, Input, Segmented, Switch } from "./ui";
@@ -73,7 +72,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
   const [problem, setProblem] = useState("");
 
   useEffect(() => {
-    listedApi.list().then(
+    api.listedConnections().then(
       (d) => {
         setAgents(d.agents);
         setTaken(d.connections);
@@ -100,7 +99,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
     setBusy("test");
     setNote(null);
     setProblem("");
-    listedApi.test({ ...draft, ...(kind === "http" ? { test_path: testPath.trim() } : {}) }).then(
+    api.testConnection({ ...draft, ...(kind === "http" ? { test_path: testPath.trim() } : {}) }).then(
       (r) => {
         if (r.signin) return setNote({ ok: true, signin: true, text: "This service asks you to sign in first. Save it, press Connect, and its tools appear for you to confirm." });
         // A vendor's status and body stay readable on a failure: an expired key (401) reads differently from an unreachable host.
@@ -135,7 +134,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
       grants: cleanGrants(grants ?? {}, list, kind),
       ...(kind === "http" ? { guide: guideOf(purpose, docs), review_all: reviewAll } : {}),
     };
-    listedApi.save(body).then(
+    api.saveConnection(body).then(
       () => onDone(name, mode === "oauth"),
       (e) => (e instanceof SignInRequired ? onSignIn() : setProblem((e as Error).message)),
     ).finally(() => setBusy(""));
@@ -146,7 +145,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
   return (
     <Page title="Add connection" sub="Connect any MCP server or web API. Agents get its tools on their next job.">
       <div className="lc-form">
-        {!LISTED_READY && <Banner>{COMING}. You can fill this in; saving and testing open with the update.</Banner>}
+        {!ready && <Banner tone="warn">The kernel isn't ready to keep connections yet. You can fill this in, but saving waits.</Banner>}
         {problem && <Banner tone="danger">{problem}</Banner>}
 
         <section className="lc-step">
@@ -192,7 +191,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
             </Field>
           )}
           <div className="lc-row">
-            {LISTED_READY ? <Button onClick={test} disabled={!canTest}>{busy === "test" ? "Testing…" : "Test"}</Button> : <span className="lc-muted">{COMING}</span>}
+            <Button onClick={test} disabled={!canTest}>{busy === "test" ? "Testing…" : "Test"}</Button>
             {kind === "mcp" && mode === "oauth" && !note && <span className="lc-muted">Sign-in comes after you save, so Test may only confirm the address.</span>}
           </div>
           {note && <Banner tone={note.ok ? "info" : "danger"}>{note.text}</Banner>}
@@ -227,7 +226,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
         </section>
 
         <div className="lc-actions">
-          {LISTED_READY ? <Button variant="primary" onClick={save} disabled={!canSave}>{busy === "save" ? "Saving…" : "Save"}</Button> : <span className="lc-muted">{COMING}</span>}
+          <Button variant="primary" onClick={save} disabled={!canSave}>{busy === "save" ? "Saving…" : "Save"}</Button>
           <Button variant="quiet" onClick={onCancel}>Cancel</Button>
           {why && <span className="lc-muted">{why}</span>}
         </div>

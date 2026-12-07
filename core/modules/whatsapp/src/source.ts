@@ -2,7 +2,7 @@
 // committed, which the adapter also takes as the acknowledgement). WhatsApp keeps no server-side history: the last 30 days arrive once, as the
 // link-time history sync, through the same queue (marked `history`), so this source has no history walk of its own. Session notices (a halt
 // WhatsApp caused) are raised first on every read.
-import { callNow, feedPage, parseFeed, raiseNotices, readOwn, USERS, type Cursor, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
+import { feedPage, parseFeed, raiseNotices, readOwn, USERS, type Cursor, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
 import { items, Update } from "./map.ts";
 
 const CONNECTION = "whatsapp_account";
@@ -49,7 +49,7 @@ export const decl: SourceDecl = {
   everyMs: 30_000,
 };
 
-export function whatsapp(now: () => Date = callNow): SourceImpl {
+export function whatsapp(now: () => Date = () => new Date()): SourceImpl {
   return {
     decl,
     async scopes() {

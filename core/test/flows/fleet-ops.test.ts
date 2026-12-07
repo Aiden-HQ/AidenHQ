@@ -161,7 +161,7 @@ test("with the Fleet Steward off, the alert goes to Aiden", async () => {
   expect((await alertTask()).assignee_agent_id).toBe(aiden);
 }, 30_000);
 
-test("fleet_status names a routine whose schedule stopped, a paused routine, an agent whose last 3 runs failed and a failing source", async () => {
+test("fleet_status names a routine whose schedule stopped, a paused routine and an agent whose last 3 runs failed", async () => {
   w = await world();
   const b = await w.agent("b");
   const sched = (key: string, paused: boolean, due: string) =>
@@ -177,22 +177,7 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
     const t = await w.task(b, { title });
     await until("the run fails", async () => (await w?.q("select 1 from core.attempts where task_id = $1 and state = 'failed'", [t]))?.length === 1);
   }
-  // Connected sources: one failing its last 3 passes, one that lost its place, one healthy and one failing but disconnected.
-  await w.q("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'slack', 'slack', 'src_slack_fleet_test')", [w.ws]);
-  for (const [account, gone] of [["a1", false], ["a2", true]] as const)
-    await w.q("insert into core.source_accounts (workspace_id, source, account, live_since, disconnected_at) values ($1, 'slack', $2, now(), $3)", [w.ws, account, gone ? new Date() : null]);
-  const scope = (account: string, name: string, state: string, fails: number) =>
-    w?.q(
-      `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, fails, last_error)
-       values ($1, 'slack', $2, $3, $4, 'keep', '{}', now(), 0, 60000, $5, $6)`,
-      [w.ws, account, name, state, fails, fails ? "401 invalid_auth" : null],
-    );
-  await scope("a1", "messages", "live", 3);
-  await scope("a1", "channels", "needs_resync", 0);
-  await scope("a1", "users", "live", 0);
-  await scope("a2", "messages", "live", 5);
   const s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(Date.now() + 30 * 60_000)));
-  expect(s.failing_sources.items.map((f) => `${f.account}/${f.scope} ${f.state} ${f.last_error ?? ""}`.trim())).toEqual(["a1/channels needs_resync", "a1/messages live 401 invalid_auth"]);
   expect(s.missed_routines.items.map((r) => r.routine)).toEqual(["m.late"]);
   expect(s.paused_routines).toEqual({ items: [{ routine: "m.held", agent: "b", schedule: expect.any(String), paused_rev: 0 }], more: false });
   expect(s.failing_agents).toEqual({ items: [{ name: "b", last_why: expect.stringContaining("the vendor refused the key") }], more: false });
