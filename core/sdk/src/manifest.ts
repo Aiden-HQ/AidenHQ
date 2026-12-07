@@ -526,7 +526,7 @@ const Entry = z.looseObject({ id: name });
 // Core settings a service may read besides its module's own (the kernel fills them for official modules only).
 export const SERVICE_OWNER_SETTINGS: readonly string[] = ["owner_name", "owner_email"];
 /** `${settings.door_url}` in a service's environment: where the module door serves a `share` service, filled by the updater from the install's exposure (never a setting). */
-export const SERVICE_DOOR_SETTING = "door_url";
+const SERVICE_DOOR_SETTING = "door_url";
 /** A service's `when` may test `connected_<connection>`: "true" while that connection (any module's) is connected, else "false", as the host reads it
  * at each push. A service that only serves a connection (Whisper for the Telegram bot's voice notes) runs only while one exists. */
 export const CONNECTED_KEY = /^connected_([a-z][a-z0-9_]{0,40})$/;
