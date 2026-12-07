@@ -149,3 +149,24 @@ export const WAREHOUSE_IGNORED = ["public"] as const;
  * dropped (Task 4, "imported grants never widen").
  */
 export const TOOL_RENAMES: Record<string, string> = {};
+
+/**
+ * The reasons a row-for-row import step (identity, agents, tasks, events, routing, readers, scopes, warehouse) may drop a
+ * legacy row. Each is a decision; verification fails any other, so a new reason is reviewed here first.
+ */
+export const DROP_REASONS: readonly string[] = ["archived company", "not carried", "backfill", "outside approved scope", "no_table"];
+
+/** The modules a legacy store's tables go to: per module the tables it owns, or `all` for a store a module owns whole. */
+export function moduleOwners(store: string): { module: string; tables: string[] | "all" }[] {
+  const tables = STORES[store];
+  if (tables) {
+    const by = new Map<string, string[]>();
+    for (const [table, fate] of Object.entries(tables)) if (fate.fate === "module") by.set(fate.module, [...(by.get(fate.module) ?? []), table]);
+    return [...by].map(([module, t]) => ({ module, tables: t }));
+  }
+  const whole = STORE_PREFIXES.find((p) => store.startsWith(p.prefix))?.fate;
+  return whole?.fate === "module" ? [{ module: whole.module, tables: "all" }] : [];
+}
+
+/** Whether a module's declared legacy files cover a store: the exact path, or a directory entry (`dir/`) for stores named by the install. */
+export const declares = (files: readonly string[] | undefined, store: string): boolean => (files ?? []).some((f) => f === store || (f.endsWith("/") && store.startsWith(f)));

@@ -10,6 +10,7 @@ import { adapterClient, type AdapterCall, type AdapterClient } from "../../src/m
 import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { grant } from "../../src/work/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
+import { until } from "../until.ts";
 
 let h: HostWorld | undefined;
 afterEach(async () => {
@@ -21,13 +22,35 @@ afterEach(async () => {
 function pairModule(): string {
   const root = mkdtempSync(join(tmpdir(), "ahq-pair-"));
   const dir = join(root, "pairvendor");
-  mkdirSync(dir);
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(
+    join(dir, "src", "main.ts"),
+    `import { defineModule } from "@aidenhq/core-sdk";
+const decl = { name: "paired", tables: [{ name: "item", key: ["id"], cols: { id: "text" }, requiredBy: ["pairvendor"] }], cursor: "time", overlapMs: 0, historyDays: 0, everyMs: 60_000 };
+export default defineModule({
+  ops: {
+    source: async (rest, _input, ctx) => {
+      const op = rest.slice(rest.indexOf(".") + 1);
+      if (op === "decl") return { decl };
+      if (op === "scopes") return [{ scope: "all", retire: "keep", requiredBy: ["pairvendor"] }];
+      if (op === "start") return { kind: "time", high: new Date().toISOString() };
+      if (op === "fetch") await ctx.notify("The session ended.", { key: "session:1", kind: "alert" });
+      if (op === "fetch") return { page: { items: [], done: true, next: { kind: "time", high: new Date().toISOString() } } };
+      throw new Error("no op " + op);
+    },
+  },
+});
+`,
+  );
   writeFileSync(
     join(dir, "manifest.yaml"),
     `protocol: 2
 name: pairvendor
 title: Pairing vendor
 description: Connections linked by an adapter's pairing.
+worker: { entry: src/main.ts }
+sources:
+  paired: { connection: pair_tg }
 connections:
   pair_tg: { transport: { kind: adapter, service: tg-live }, health: { tool: owner }, tools: { read: [owner] } }
   pair_wa: { transport: { kind: adapter, service: wa-live }, health: { tool: owner }, tools: { read: [owner] } }
@@ -120,7 +143,7 @@ async function setup() {
   });
   const routes = connectionRoutes({
     store: w.core.store,
-    settings: { read: (ws, x) => w.core.settings.read(ws, x), checkSecret: async () => undefined },
+    settings: { read: (ws, x) => w.core.settings.read(ws, x), checkSecret: async () => undefined, ownerSave: (...a) => w.core.settings.ownerSave(...a) },
     signin: w.host.signin,
     connections: { decls: () => [decl("pair_tg", "pair-tg", false), decl("pair_wa", "pair-wa", true)] },
     providers: [],
@@ -257,4 +280,28 @@ test("a declared read of an adapter connection goes through the authenticated ad
   expect(out).toMatchObject({ kind: "ok" });
   expect(JSON.stringify(out)).toContain("telegram:42");
   expect(fake.log.filter((l) => l.tool === "owner")).toHaveLength(1);
+});
+
+test("a link starts the chat source's account and an unlink stops it", async () => {
+  const { w, fake, call } = await setup();
+  const accounts = () => w.q("select account, disconnected_at is null as on from core.source_accounts where workspace_id = $1 and source = 'paired' order by account", [w.ws]);
+  await w.core.pass();
+  expect(await accounts()).toEqual([]);
+  await call("POST", CONNECT, { id: "pair_tg" });
+  fake.s.tg.step = "linked";
+  await call("GET", PAIR, { id: "pair_tg" });
+  await until("the linked account's source is connected", async () => {
+    await w.core.pass();
+    const a = await accounts();
+    return a.length ? a : undefined;
+  });
+  expect(await accounts()).toEqual([{ account: "telegram:42", on: true }]);
+  // The source run told the owner, once under its key however many passes ran, with no attempt to tell it on.
+  await until("the notice was recorded", async () => ((await w.q("select actor, body from events.log where workspace_id = $1 and kind = 'notice.owner' and source = 'pairvendor'", [w.ws])).length ? true : undefined));
+  expect(await w.q("select source_id, body->>'text' as text from events.log where workspace_id = $1 and kind = 'notice.owner'", [w.ws])).toEqual([{ source_id: "source-notice:session:1", text: "The session ended." }]);
+  await call("POST", "/api/connections/:id/disconnect", { id: "pair_tg" });
+  await until("the unlinked account's source is stopped", async () => {
+    await w.core.pass();
+    return (await accounts())[0]?.on === false ? true : undefined;
+  });
 });

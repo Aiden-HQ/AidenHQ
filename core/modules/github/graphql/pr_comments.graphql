@@ -1,0 +1,9 @@
+# The conversation comments of one pull request past the first page of pr_window, a hundred at a time.
+query PrComments($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      comments(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id createdAt author { login __typename } } }
+    }
+  }
+  rateLimit { cost remaining }
+}

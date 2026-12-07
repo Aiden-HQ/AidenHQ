@@ -1,0 +1,38 @@
+protocol: 2
+name: tasks
+title: Tasks
+description: How agents hand work on, look before they create, and triage the owner's tasks, and how they write into chats.
+# Declaration only. Task tools are core's own (task_create, task_comment, task_assign, task_list, task_get, task_search,
+# task_close, team): nothing here serves a tool.
+prompts:
+  - id: chat-writing
+    file: prompts/chat-writing.md
+    when:
+      tools_any:
+        - core.notify
+        - slack.slack_send_message
+        - slack.slack_send_message_draft
+        - slack.slack_schedule_message
+        - telegram_account.telegram_send
+        - telegram_account.telegram_reply
+        - telegram_account.telegram_save_draft
+        - whatsapp_account.whatsapp_send
+        - whatsapp_account.whatsapp_reply
+        - google_workspace.gmail_send
+        - google_workspace.gmail_draft
+  - id: secret-links
+    file: prompts/secret-links.md
+    when:
+      tools_any:
+        - core.task_comment
+        - core.notify
+        - slack.slack_send_message
+        - slack.slack_send_message_draft
+        - slack.slack_schedule_message
+        - telegram_account.telegram_send
+        - telegram_account.telegram_reply
+        - telegram_account.telegram_save_draft
+        - whatsapp_account.whatsapp_send
+        - whatsapp_account.whatsapp_reply
+        - google_workspace.gmail_send
+        - google_workspace.gmail_draft

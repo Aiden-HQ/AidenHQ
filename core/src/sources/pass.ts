@@ -393,14 +393,25 @@ export async function reconcileAll(deps: SourcesDeps): Promise<void> {
 // `signedIn` is undefined for a connection that signs nobody in (no credentials), whose accounts come from `connect`.
 // A connect that fails is undone and the sync throws, so the run that asked for it is retried.
 export type SignedIn = (connection: string) => Promise<string[] | undefined>;
+const syncing = new Map<string, Promise<void>>();
 export async function syncAccounts(deps: SourcesDeps, ws: WorkspaceId, signedIn: SignedIn, only?: string): Promise<void> {
   const failed: string[] = [];
   for (const src of deps.loaded().filter((l) => only === undefined || l.connection === only)) {
-    // One sync per source at a time, so an older one never disconnects an account a newer sign-in brought back.
-    await deps.store.tx(async (tx) => {
-      await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`core.source-accounts:${ws}:${src.decl.name}`]);
-      failed.push(...(await syncSource(deps, ws, src, signedIn)));
-    });
+    // One sync per source at a time, so an older one never disconnects an account a newer sign-in brought back. Queued in
+    // process (the kernel holding the lease runs them all), never by holding a pooled connection across the sync's own
+    // queries and vendor calls.
+    const key = `${ws}:${src.decl.name}`;
+    const run = (syncing.get(key) ?? Promise.resolve()).then(() => syncSource(deps, ws, src, signedIn));
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    syncing.set(key, settled);
+    try {
+      failed.push(...(await run));
+    } finally {
+      if (syncing.get(key) === settled) syncing.delete(key);
+    }
   }
   if (failed.length) throw new Error(`sources: account sync failed for ${failed.join("; ")}`);
 }

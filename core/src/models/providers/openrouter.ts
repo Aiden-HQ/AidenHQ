@@ -3,6 +3,8 @@ import { OpenRouterModels, openRouterModel } from "../prices.ts";
 import type { CatalogModel, Classified, Picks, Provider, RequestBody, SecretPort } from "../types.ts";
 
 export const OPENROUTER = "https://openrouter.ai/api/v1";
+/** The vault secret holding the pasted OpenRouter key. */
+export const OPENROUTER_KEY = "openrouter_key";
 // One upstream answers DeepSeek Flash's tool calls with `arguments: {}` often enough to break every parameterized tool
 // (49 of 60 sampled empty calls came from it; 0 of 60 normal ones): never route a call there.
 export const IGNORED_UPSTREAMS = ["sail-research"] as const;
@@ -79,10 +81,11 @@ const Generation = z.looseObject({ data: z.looseObject({ total_cost: z.number().
 
 export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): Provider {
   const upstream = o.upstream ?? OPENROUTER;
-  const key = () => o.secret.secret("openrouter_key") ?? "";
+  const key = () => o.secret.secret(OPENROUTER_KEY) ?? "";
   return {
     id: "openrouter",
     terms: "Zero data retention on every call.",
+    key: { secret: OPENROUTER_KEY },
     boundsOutput: true,
     picks: () => OPENROUTER_PICKS,
     async prices(): Promise<CatalogModel[]> {

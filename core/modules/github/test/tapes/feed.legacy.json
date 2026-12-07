@@ -1,0 +1,244 @@
+[
+ [
+  {
+   "resource": "o/r",
+   "id": "o/r:resync:2026-12-01T12:00:00Z",
+   "kind": "github.resync"
+  }
+ ],
+ [
+  {
+   "resource": "o/r",
+   "author": "dev",
+   "bot": false,
+   "url": "https://github.com/o/r/pull/2",
+   "text": "PR 2\n\n",
+   "id": "o/r#2:opened",
+   "kind": "pull_request.opened",
+   "data": {
+    "number": 2,
+    "head": "2222222222222222222222222222222222222222",
+    "base": "cccccccccccccccccccccccccccccccccccccccc",
+    "base_ref": "main",
+    "head_ref": "branch-2",
+    "draft": true,
+    "fork": false,
+    "author_kind": "owner"
+   }
+  },
+  {
+   "resource": "o/r",
+   "author": "dev",
+   "bot": false,
+   "url": "https://github.com/o/r/pull/3",
+   "text": "PR 3\n\n",
+   "id": "o/r#3:opened",
+   "kind": "pull_request.opened",
+   "data": {
+    "number": 3,
+    "head": "3333333333333333333333333333333333333333",
+    "base": "cccccccccccccccccccccccccccccccccccccccc",
+    "base_ref": "main",
+    "head_ref": "branch-3",
+    "draft": false,
+    "fork": false,
+    "author_kind": "owner"
+   }
+  },
+  {
+   "id": "o/r#7:opened",
+   "kind": "issues.opened",
+   "author": "ext",
+   "bot": false,
+   "url": "https://github.com/o/r/issues/7",
+   "text": "Bug\n\nIt breaks",
+   "labels": [
+    "bug"
+   ],
+   "data": {
+    "number": 7,
+    "author_kind": "outside",
+    "member": false,
+    "created_at": "2026-12-01T12:00:20Z",
+    "labels": [
+     "bug"
+    ],
+    "state": "open"
+   },
+   "resource": "o/r"
+  },
+  {
+   "id": "ev:801",
+   "author": "ext",
+   "bot": false,
+   "url": "https://github.com/o/r/issues/7",
+   "kind": "issues.labeled",
+   "data": {
+    "number": 7,
+    "label": "bug",
+    "actor": "ext"
+   },
+   "resource": "o/r"
+  },
+  {
+   "resource": "o/r",
+   "id": "comment:901",
+   "kind": "issue_comment.created",
+   "author": "ext",
+   "bot": false,
+   "url": "https://github.com/o/r/issues/7#issuecomment-901",
+   "text": "hello",
+   "data": {
+    "number": 7,
+    "pr": false,
+    "author_kind": "outside",
+    "created_at": "2026-12-01T12:00:40Z"
+   }
+  },
+  {
+   "resource": "o/r",
+   "id": "review_comment:951",
+   "kind": "pull_request_review_comment.created",
+   "author": "ext",
+   "bot": false,
+   "url": "https://github.com/o/r/pull/1#r951",
+   "text": "nit",
+   "data": {
+    "number": 1,
+    "in_reply_to": 950,
+    "author_kind": "outside"
+   }
+  },
+  {
+   "id": "o/r:push:f5843ce2.1",
+   "kind": "push",
+   "data": {
+    "ref": "refs/heads/main",
+    "before": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "after": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+   },
+   "resource": "o/r"
+  },
+  {
+   "id": "check:61",
+   "kind": "check_run.completed",
+   "data": {
+    "head": "1111111111111111111111111111111111111111",
+    "name": "build",
+    "conclusion": "success",
+    "prs": [
+     1
+    ]
+   },
+   "resource": "o/r"
+  },
+  {
+   "resource": "o/r",
+   "id": "status:71",
+   "kind": "status",
+   "data": {
+    "head": "1111111111111111111111111111111111111111",
+    "context": "ci/legacy",
+    "state": "success",
+    "prs": [
+     1
+    ]
+   }
+  },
+  {
+   "resource": "o/r",
+   "id": "review:81",
+   "kind": "pull_request_review.submitted",
+   "author": "lead",
+   "bot": false,
+   "url": "https://github.com/o/r/pull/1#review-81",
+   "data": {
+    "number": 1,
+    "state": "APPROVED",
+    "head": "1111111111111111111111111111111111111111"
+   }
+  }
+ ],
+ [
+  {
+   "resource": "o/r",
+   "author": "dev",
+   "bot": false,
+   "url": "https://github.com/o/r/pull/1",
+   "text": "PR 1 renamed",
+   "id": "o/r#1:head:f5843ce2.1",
+   "kind": "pull_request.synchronize",
+   "data": {
+    "number": 1,
+    "head": "9999999999999999999999999999999999999999",
+    "base": "cccccccccccccccccccccccccccccccccccccccc",
+    "base_ref": "main",
+    "head_ref": "branch-1",
+    "draft": false,
+    "fork": false,
+    "author_kind": "owner",
+    "before": "1111111111111111111111111111111111111111"
+   }
+  },
+  {
+   "resource": "o/r",
+   "author": "dev",
+   "bot": false,
+   "url": "https://github.com/o/r/pull/1",
+   "text": "PR 1 renamed",
+   "id": "o/r#1:title:f5843ce2.1",
+   "kind": "pull_request.edited",
+   "data": {
+    "number": 1,
+    "head": "9999999999999999999999999999999999999999",
+    "base": "cccccccccccccccccccccccccccccccccccccccc",
+    "base_ref": "main",
+    "head_ref": "branch-1",
+    "draft": false,
+    "fork": false,
+    "author_kind": "owner"
+   }
+  },
+  {
+   "resource": "o/r",
+   "author": "dev",
+   "bot": false,
+   "url": "https://github.com/o/r/pull/2",
+   "text": "PR 2",
+   "id": "o/r#2:draft:f5843ce2.1",
+   "kind": "pull_request.ready_for_review",
+   "data": {
+    "number": 2,
+    "head": "2222222222222222222222222222222222222222",
+    "base": "cccccccccccccccccccccccccccccccccccccccc",
+    "base_ref": "main",
+    "head_ref": "branch-2",
+    "draft": false,
+    "fork": false,
+    "author_kind": "owner"
+   }
+  },
+  {
+   "resource": "o/r",
+   "author": "dev",
+   "bot": false,
+   "url": "https://github.com/o/r/pull/3",
+   "text": "PR 3",
+   "id": "o/r#3:merged:ffffffffffffffffffffffffffffffffffffffff",
+   "kind": "pull_request.closed",
+   "data": {
+    "number": 3,
+    "head": "3333333333333333333333333333333333333333",
+    "base": "cccccccccccccccccccccccccccccccccccccccc",
+    "base_ref": "main",
+    "head_ref": "branch-3",
+    "draft": false,
+    "fork": false,
+    "author_kind": "owner",
+    "merged": true,
+    "merge_sha": "ffffffffffffffffffffffffffffffffffffffff",
+    "closed_at": "2026-12-01T12:01:40Z"
+   }
+  }
+ ]
+]

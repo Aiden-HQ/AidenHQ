@@ -140,6 +140,15 @@ connections:
         none: grants a person access to a document; it carries no message text
       primer_purge_personal_records:
         none: deletes a person's records on the owner's request; it sends no message
+worker:
+  entry: src/worker.ts
+sources:
+  primer:
+    connection: primer
+    reads:
+      - primer_get_document
+      - primer_get_comments
+      - primer_get_document_comments
 settings:
   primer_mcp_url:
     title: Primer MCP address

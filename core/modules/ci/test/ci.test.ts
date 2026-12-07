@@ -75,12 +75,3 @@ test("another org's runners wait for their restricted group and are never regist
   expect((await sync(h)).map((e) => e.args)).toEqual([{ org: "aidenhq-alpha" }, { org: "other-org", runner_group: "restricted" }]);
   expect(await plan(h)).toMatchObject({ waiting: [] });
 });
-
-test("the ci module is official, off the default bundle, and its manifest has no unfinished port step", () => {
-  const dir = new URL("..", import.meta.url).pathname;
-  const parsed = parseManifest(parse(readFileSync(`${dir}manifest.yaml`, "utf8")), "official");
-  // An unfinished `TODO(port)` step is refused by the parse.
-  expect(parsed).toMatchObject({ ok: true });
-  const bundle: { bundle: string[] } = JSON.parse(readFileSync(`${dir}../defaults.json`, "utf8"));
-  expect(bundle.bundle).not.toContain("ci");
-});

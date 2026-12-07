@@ -110,7 +110,7 @@ test("a build and a verdict-only check finish on their first exit", () => {
   const b = run(row({ kind: "build" }), [{ kind: "observed", view: view(1, "exited"), result: build }]);
   expect(b.effects).toContainEqual({ kind: "exited", result: build });
   expect(b.effects.some((e) => e.kind === "relaunch")).toBe(false);
-  const check = { exitCode: 0, timedOut: false, verdict: { ok: true }, result: null, log: "" };
+  const check = { exitCode: 0, timedOut: false, verdict: '{"ok":true}', result: null, log: "" };
   const c = run(row({ kind: "check" }), [{ kind: "observed", view: view(1, "exited"), result: check }]);
   expect(c.effects).toContainEqual({ kind: "exited", result: check });
   expect(c.effects.some((e) => e.kind === "relaunch")).toBe(false);

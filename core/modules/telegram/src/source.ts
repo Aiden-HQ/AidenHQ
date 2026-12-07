@@ -1,7 +1,7 @@
 // src_telegram: the owner's own Telegram account, read through the adapter's `telegram_updates` feed (a token cursor: the last seq the kernel
 // committed, which the adapter also takes as the acknowledgement) and, for the first backfill, its `telegram_history` walk (the position travels in
 // the history cursor's page). Reads touch no read state. Session notices (a sign-out Telegram made) are raised first on every read.
-import { feedPage, RateLimited, raiseNotices, readOwn, readSetting, readTool, toolObject, USERS, z, type Cursor, type HostApi, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
+import { feedPage, parseFeed, RateLimited, raiseNotices, readOwn, readSetting, readTool, toolObject, USERS, z, type Cursor, type HostApi, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
 import { items, stores, Update, type Muted } from "./map.ts";
 
 const CONNECTION = "telegram_account";
@@ -57,12 +57,16 @@ const setting = async (ctx: HostApi): Promise<Muted> => z.enum(["tagged", "all"]
 // One page's items: a chat's row only once per page, as the updates of one chat come in runs.
 async function mapAll(ctx: HostApi, raw: unknown[], o: { muted: Muted; at: string }): Promise<Item[]> {
   const sent = new Map<string, string>();
-  const updates = await Promise.all(raw.map(async (r) => {
-    const u = Update.parse(r);
-    if (u.kind !== "delete" || stores(u.chat, o.muted)) return u;
-    const held = new Set((await readOwn(ctx, "held", [u.chat.id, u.message_ids])).map((x) => String(x.message_id)));
-    return { ...u, message_ids: u.message_ids.filter((id) => held.has(id)) };
-  }));
+  // Rows a page writes are not visible to a read of the warehouse until it commits: a delete sees what this page stored before it too.
+  const pending = new Set<string>();
+  const updates: Update[] = [];
+  for (const u of parseFeed(raw, Update, "telegram_updates")) {
+    if (u.kind === "message" && stores(u.chat, o.muted)) pending.add(`${u.chat.id}:${u.message_id}`);
+    if (u.kind === "delete" && !stores(u.chat, o.muted)) {
+      const held = new Set((await readOwn(ctx, "held", [u.chat.id, u.message_ids])).map((x) => String(x.message_id)));
+      updates.push({ ...u, message_ids: u.message_ids.filter((id) => held.has(id) || pending.has(`${u.chat.id}:${id}`)) });
+    } else updates.push(u);
+  }
   return updates.flatMap((u) => items(u, o)).filter((i) => {
     if (i.table !== "chat") return true;
     const was = sent.get(String(i.row?.chat_id));

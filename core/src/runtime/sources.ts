@@ -1,6 +1,7 @@
 import { DeclResult, Envelope, opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
+import { registerLegacyImport } from "../cutover/index.ts";
 import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { applySchema, connectAccount, push, sourceReader, type LoadedSource, type PushDeps, type SchemaDeps, type SourceCalls, type SourcesDeps, type SourceWebhook } from "../sources/index.ts";
 
@@ -24,6 +25,7 @@ export function loadedSource(
 
 export function registerSourceOps(host: ModuleHost): void {
   host.registerOpNamespace("source", z.string().regex(new RegExp(`^[a-z][a-z0-9_]{0,39}\\.(${SOURCE_OPS.join("|")})$`)));
+  registerLegacyImport(host);
   host.registerOpNamespace("subscriber", z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9_-]*$/));
 }
 
@@ -58,9 +60,10 @@ export function workerSourceCalls(host: ModuleHost): SourceCalls {
 
 // Every source a loaded module declares, read through its `decl` op (untrusted: `applySchema` validates it) and applied.
 // A module whose declaration is refused is logged and left out; the rest load.
-export async function hostSources(host: ModuleHost, schema: SchemaDeps, ws: WorkspaceId): Promise<LoadedSource[]> {
+export async function hostSources(host: ModuleHost, schema: SchemaDeps, ws: WorkspaceId, only?: string[]): Promise<LoadedSource[]> {
   const out: LoadedSource[] = [];
   for (const m of host.registry.modules.values()) {
+    if (only && !only.includes(m.name)) continue;
     for (const [name, entry] of Object.entries(m.manifest.sources ?? {})) {
       try {
         const r = DeclResult.parse(ok(`source ${name}.decl`, await host.workers.invoke(m.name, `source:${name}.decl`, {}, DECL_MS)));
@@ -81,8 +84,8 @@ const BUILTIN_ACCOUNT = "local";
 
 // A source whose connection is the module's own worker connection has nothing to sign in to: it is connected under
 // `local` when its module loads, once. A row already there (connected, or disconnected by the owner) is left as it is.
-export async function connectBuiltinSources(host: ModuleHost, d: SourcesDeps, ws: WorkspaceId): Promise<void> {
-  for (const src of d.loaded()) {
+export async function connectBuiltinSources(host: ModuleHost, d: SourcesDeps, ws: WorkspaceId, only: LoadedSource[] = d.loaded()): Promise<void> {
+  for (const src of only) {
     const kind = host.registry.modules.get(src.module)?.manifest.connections?.[src.connection]?.transport.kind;
     if (kind !== "worker") continue;
     const held = await d.store.pool.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3", [ws, src.decl.name, BUILTIN_ACCOUNT]);

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -72,8 +72,13 @@ const kernel = stubKernel();
 const state = mkdtempSync(join(tmpdir(), "ahq-launcher-"));
 let kernelPort = 0, controlPort = 0, boxPort = 0, hostIp = "", proc: ReturnType<typeof Bun.spawn> | undefined;
 
+// The launcher's `docker`, with one seam: while the HOLD file exists a `docker save` waits (and says so in HOLD.held), so a
+// test can act on the launcher in the middle of a staging job.
+const HOLD = join(state, "hold");
+const shim = join(state, "bin");
 const env = () => ({
   ...process.env,
+  PATH: `${shim}:${process.env.PATH ?? ""}`,
   LAUNCHER_STATE: state,
   LAUNCHER_KEY_FILE: join(state, "key"),
   KERNEL_URL: `http://127.0.0.1:${kernelPort}`,
@@ -147,6 +152,8 @@ const tarOf = (dir: string) => {
 };
 
 beforeAll(async () => {
+  mkdirSync(shim);
+  writeFileSync(join(shim, "docker"), `#!/bin/sh\nif [ "$1" = save ] && [ -e "${HOLD}" ]; then : > "${HOLD}.held"; while [ -e "${HOLD}" ]; do sleep 0.1; done; fi\nexec ${sh("which", ["docker"]).trim()} "$@"\n`, { mode: 0o755 });
   [kernelPort, controlPort, boxPort] = [await freePort(), await freePort(), await freePort()];
   writeFileSync(join(state, "key"), KEY);
   if (linux) sh("sudo", ["-n", "bash", join(core, "launcher/computer-net.sh")]);
@@ -350,18 +357,43 @@ test("a check writes its verdict", async () => {
   const ctx = mkdtempSync(join(tmpdir(), "ahq-ctx-"));
   mkdirSync(join(ctx, "ws"));
   writeFileSync(join(ctx, "ws", "verdict.in"), '{"pass":true}');
+  writeFileSync(join(ctx, "ws", "result.in"), '\uFEFF{"ok":true}');
   expect((await api(`/runs/${id}/context`, { method: "PUT", body: tarOf(ctx) })).status).toBe(200);
-  const script = "cp /workspace/verdict.in /aidenhq-out/verdict.json && ! touch /workspace/new";
+  const script = "cp /workspace/verdict.in /aidenhq-out/verdict.json && cp /workspace/result.in /aidenhq-out/result.json && ! touch /workspace/new";
   expect((await put(id, check(["sh", "-c", script], { readOnly: true }))).status).toBe(200);
   expect(await exited(id)).toMatchObject({ exitCode: 0, hasResult: true });
   const r = await resultOf(id);
-  expect(r.result).toMatchObject({ exitCode: 0, timedOut: false, verdict: { pass: true } });
+  expect(r.result).toMatchObject({ exitCode: 0, timedOut: false, verdict: '{"pass":true}', result: '\uFEFF{"ok":true}' });
   expect(await (await file(id, "verdict.json")).json()).toEqual({ pass: true });
   rmSync(ctx, { recursive: true, force: true });
 });
 
+test("removing a run stops its staging job: nothing is published and no temp folder is left", async () => {
+  const id = `${RUN}s`;
+  const build = PutRun.parse({ gen: 1, spec: { kind: "build", builder: "unused", tag: `t-${RUN}`, timeoutMs: 60_000, base: IMAGE } });
+  const [base, next] = ["base", "base.next"].map((d) => join(state, "runs", id, d));
+  writeFileSync(HOLD, "");
+  // The first launch starts staging the base and answers busy; the job stops at its `docker save`.
+  expect((await put(id, build)).status).toBe(503);
+  await until("the job reaches docker save", async () => existsSync(`${HOLD}.held`));
+  expect((await api(`/runs/${id}?gen=1&remove=1`, { method: "DELETE" })).status).toBe(200);
+  // Released after the removal, the job ends without publishing and takes its temp folder with it.
+  rmSync(HOLD);
+  await until("the job ends", async () => !existsSync(next as string));
+  expect(existsSync(base as string)).toBe(false);
+  await api(`/runs/${id}?gen=1&purge=1`, { method: "DELETE" });
+}, 60_000);
+
 test("a check past its time limit is killed, and a context with a link is refused", async () => {
   const id = `${RUN}k`;
+  // A check runs only on a snapshot it was sent: without one it is refused, never run on an empty tree.
+  const bare = await api(`/runs/${RUN}n`, { method: "PUT", body: JSON.stringify(check(["true"], { readOnly: true })) });
+  expect(bare.status).toBe(409);
+  // An empty snapshot here.
+  const snap = mkdtempSync(join(tmpdir(), "ahq-snap-"));
+  mkdirSync(join(snap, "ws"));
+  expect((await api(`/runs/${id}/context`, { method: "PUT", body: tarOf(snap) })).status).toBe(200);
+  rmSync(snap, { recursive: true, force: true });
   await put(id, check(["sleep", "600"], { readOnly: true, timeoutMs: 1000 }));
   await exited(id);
   expect((await resultOf(id)).result).toMatchObject({ timedOut: true, exitCode: null });
