@@ -17,7 +17,7 @@ const ASKED_MS = HOUR;
 const MISSED_MS = 15 * 60_000;
 /** A source scope whose last this many passes failed in a row. */
 const SOURCE_FAILS = 3;
-/** The owner's open tasks untouched this long are rechecked against their sources. */
+/** The owner's open tasks untouched this long (and not snoozed on Home) are rechecked against their sources. */
 const OWNER_STALE_MS = 48 * HOUR;
 /** The last this many ended runs all failed: an agent or a routine that keeps failing. */
 const FAILS = 3;
@@ -101,8 +101,9 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       Owner,
       `select t.number, ${title}, t.updated_at as since from core.tasks t join core.users u on u.workspace_id = t.workspace_id and u.id = t.assignee_user_id
        where t.workspace_id = $1 and u.role = 'owner' and t.status in ('open', 'waiting_owner') and t.merged_into is null and t.updated_at < $2 and t.number > $3
+         and not exists (select 1 from core.snoozes z where z.workspace_id = t.workspace_id and z.user_id = u.id and z.ref = 'task:' || t.id::text and z.until > $4)
        order by t.number`,
-      [ws, before(OWNER_STALE_MS), ownerAfter],
+      [ws, before(OWNER_STALE_MS), ownerAfter, now],
     ),
     // Ended runs only: a superseded or refused run is the core's own doing, never the agent's failure.
     failing_agents: await list(

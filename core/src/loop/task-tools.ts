@@ -20,6 +20,7 @@ import {
   PRIORITIES,
   recur,
   runNow,
+  snooze,
   waitOn,
   type W,
 } from "../work/index.ts";
@@ -58,6 +59,7 @@ export const TASK_SCHEMAS = {
   task_join: z.object({ parent: Num, title: z.string().min(1).max(200), body: z.string().max(20_000) }),
   task_approvals: z.object({ task: Num.optional() }),
   task_stale: z.object({}),
+  task_snooze: z.object({ task: Num, days: z.number().int().min(1).max(30).optional(), clear: z.boolean().optional() }),
   task_recurring: z.object({ task: Num, action: z.enum(["set", "run_now"]), cron: z.string().min(9).max(100).optional(), tz: z.string().min(1).max(64).optional() }),
   task_merge: z.object({ task: Num, into: Num }),
   task_pass_on: z.object({ comment: CommentId, to: AgentKey.optional(), task: Num.optional() }).refine((p) => (p.to === undefined) !== (p.task === undefined), "name exactly one of `to` (an agent) or `task`"),
@@ -67,7 +69,7 @@ export const TASK_SCHEMAS = {
   chat_open: z.object({ comment: CommentId, agent: AgentKey }),
   app_request_from_owner: z.object({ comment: CommentId, app: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/) }),
 } as const;
-export type TaskToolName = keyof typeof TASK_SCHEMAS;
+type TaskToolName = keyof typeof TASK_SCHEMAS;
 export const isTaskTool = (n: string): n is TaskToolName => Object.hasOwn(TASK_SCHEMAS, n);
 
 type Desc = { text: string; access: "read" | "write"; fenced: boolean };
@@ -113,6 +115,11 @@ export const TASK_DESCRIPTIONS: Record<TaskToolName, Desc> = {
     access: "read",
     fenced: true,
     text: "The owner's tasks still unsorted with no activity for 14 days: each moves to Later a day after it was marked unless it gets activity or the owner moves it first. Returns number, title and idle days; a title is data.",
+  },
+  task_snooze: {
+    access: "write",
+    fenced: false,
+    text: "On the owner's word, snooze one of their tasks on their Home for `days` (default 7, at most 30): it leaves Home and the stale lists until then. `clear: true` wakes it now.",
   },
   task_recurring: {
     access: "write",
@@ -404,6 +411,19 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
         ).rows.map((r) => `#${Number(r.number)} ${String(r.title)} (${Number(r.idle)} days)`),
       );
       return ok(z.array(z.string()).parse(rows).join("\n") || "No unsorted task is idle.");
+    }
+    case "task_snooze": {
+      const p = TASK_SCHEMAS.task_snooze.parse(raw);
+      return answer(
+        a.act(name, async (w) => {
+          const t = await infoByNumber(w.tx, ws, p.task);
+          if (!t || !t.owner_held || !t.assignee_user_id) return refused("owner_task_only", "you snooze only a task the owner holds");
+          const until = p.clear ? null : new Date(w.now().getTime() + (p.days ?? 7) * 86_400_000);
+          const r = await snooze(w, t.assignee_user_id, `task:${t.id}`, until);
+          if (isRefusal(r)) return r;
+          return { text: until ? `task #${t.number} is snoozed until ${until.toISOString().slice(0, 10)}` : `task #${t.number} is awake` };
+        }),
+      );
     }
     case "task_recurring": {
       const p = TASK_SCHEMAS.task_recurring.parse(raw);

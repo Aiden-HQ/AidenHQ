@@ -315,3 +315,20 @@ test("words older than two hours never act now", async () => {
   const r = await run(l, aiden, () => l.tx((x) => comment(x, chat, { body: "go", by: l.owner })).then(() => chat), ["chat_open", { comment: old, agent: "architect" }]);
   expect(r.out[0]).toContain("too_old");
 }, 30_000);
+
+test("the daily brief's Still open: fleet_status lists the owner's idle tasks, task_snooze snoozes one on Home and it leaves the list", async () => {
+  w = await loopWorld();
+  const l = w;
+  const aiden = await l.agent("chief-of-staff");
+  await grantCore(l, aiden, "fleet_status", "task_snooze");
+  const idle = await ownerTask(l, "Reply to the auditor");
+  await l.q("update core.tasks set updated_at = now() - interval '3 days' where id = $1", [idle]);
+  const n = await numberOf(l, idle);
+  const agents = await agentTask(l, await l.agent("other"));
+  const r = await run(l, aiden, () => agentTask(l, aiden, { title: "brief" }), ["fleet_status", {}], ["task_snooze", { task: n, days: 7 }], ["fleet_status", {}], ["task_snooze", { task: await numberOf(l, agents) }]);
+  expect(r.out[0]).toContain("Reply to the auditor");
+  expect(r.out[1]).toContain(`task #${n} is snoozed until`);
+  expect(await l.q("select ref from core.snoozes where user_id = $1", [l.ownerId])).toEqual([{ ref: `task:${idle}` }]);
+  expect(r.out[2]).not.toContain("Reply to the auditor");
+  expect(r.out[3]).toContain("owner_task_only");
+}, 30_000);

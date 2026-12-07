@@ -76,6 +76,7 @@ agents:
         - chat_open
         - app_request_from_owner
         - task_stale
+        - task_snooze
         - task_pass_on
     max_parallel: 2
     teammate:
@@ -252,8 +253,6 @@ agents:
         - task_recurring
         - task_merge
         - task_pass_on
-        - change_settings
-        - change_authority
     max_parallel: 3
     teammate:
       job: Researcher

@@ -10,6 +10,7 @@ export const GRANTED_TOOLS: ReadonlySet<string> = new Set([
   "chat_open",
   "app_request_from_owner",
   "task_stale",
+  "task_snooze",
   "task_recurring",
   "task_merge",
   "task_pass_on",
