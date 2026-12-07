@@ -5,18 +5,24 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const FILE = "claude-check-canary-file", SKILL = "claude-check-canary-skill";
+const FILE = "claude-check-canary-file", SKILL = "claude-check-canary-skill", PROMPT = "Summarise @";
 const bodies: string[] = [];
+const fail = (why: string): never => {
+  console.error(`claude-check: ${why}`);
+  process.exit(1);
+};
 const recorder = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
   async fetch(req) {
-    bodies.push(await req.text());
+    const body = await req.text();
+    if (req.method === "POST" && new URL(req.url).pathname === "/v1/messages" && body.includes(PROMPT)) bodies.push(body);
     return Response.json({ type: "error", error: { type: "authentication_error", message: "build check" } }, { status: 401 });
   },
 });
 
-// One prompt naming a planted file, in a config folder that also holds a skill; what reached the model, as text.
+// One prompt naming a planted file, in a config folder that also holds a skill; the model calls that carried it, as text.
+// `env` is the flag under test and the sign-in: a plan's OAuth token (the claude box) or a gateway bearer (a workload).
 async function sent(env: Record<string, string>, args: string[]): Promise<string> {
   const home = mkdtempSync("/tmp/claude-check-");
   writeFileSync(join(home, ".credentials.json"), FILE);
@@ -25,31 +31,31 @@ async function sent(env: Record<string, string>, args: string[]): Promise<string
   bodies.length = 0;
   const p = Bun.spawn(["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", "sonnet", ...args], {
     cwd: home,
-    env: { PATH: process.env.PATH ?? "", HOME: home, CLAUDE_CONFIG_DIR: home, ANTHROPIC_BASE_URL: `http://127.0.0.1:${recorder.port}`, ANTHROPIC_AUTH_TOKEN: "check", CLAUDE_CODE_MAX_RETRIES: "0", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", IS_SANDBOX: "1", ...env },
+    env: { PATH: process.env.PATH ?? "", HOME: home, CLAUDE_CONFIG_DIR: home, ANTHROPIC_BASE_URL: `http://127.0.0.1:${recorder.port}`, CLAUDE_CODE_MAX_RETRIES: "0", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", IS_SANDBOX: "1", ...env },
     stdin: "pipe",
     stdout: "ignore",
     stderr: "ignore",
   });
-  p.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: `Summarise @${join(home, ".credentials.json")}` } })}\n`);
+  p.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: `${PROMPT}${join(home, ".credentials.json")}` } })}\n`);
   await p.stdin.end();
-  const timer = setTimeout(() => p.kill("SIGKILL"), 60_000);
+  let late = false;
+  const timer = setTimeout(() => ((late = true), p.kill("SIGKILL")), 60_000);
   await p.exited;
   clearTimeout(timer);
   rmSync(home, { recursive: true, force: true });
-  if (bodies.length === 0) throw new Error("claude made no model call");
+  if (late) fail("claude did not finish within a minute");
+  if (bodies.length === 0) fail("claude sent no model call with the prompt");
   return bodies.join("\n");
 }
 
-const fail = (why: string) => {
-  console.error(`claude-check: ${why}`);
-  process.exit(1);
-};
+const box = ["--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands"];
 const workload = ["--tools", "Bash,Read,Skill", "--strict-mcp-config", "--setting-sources", "user", "--permission-mode", "bypassPermissions"];
-// Without a flag the file goes in: the check can tell.
-if (!(await sent({}, workload)).includes(FILE)) fail("an @path was not attached even without a flag: this check no longer measures anything");
-const box = await sent({ CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" }, ["--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands"]);
-if (box.includes(FILE)) fail("CLAUDE_CODE_DISABLE_ATTACHMENTS no longer keeps an @path out of the claude box's calls");
-const work = await sent({ CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" }, workload);
+const plan = { CLAUDE_CODE_OAUTH_TOKEN: "check" }, gateway = { ANTHROPIC_AUTH_TOKEN: "check" };
+// Without the flag the file goes in, in each setup: the check can tell.
+if (!(await sent(plan, box)).includes(FILE)) fail("the claude box attached no @path even without its flag: this check no longer measures anything");
+if (!(await sent(gateway, workload)).includes(FILE)) fail("a workload attached no @path even without its flag: this check no longer measures anything");
+if ((await sent({ ...plan, CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" }, box)).includes(FILE)) fail("CLAUDE_CODE_DISABLE_ATTACHMENTS no longer keeps an @path out of the claude box's calls");
+const work = await sent({ ...gateway, CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" }, workload);
 if (work.includes(FILE)) fail("CLAUDE_CODE_DISABLE_FILE_MENTIONS no longer keeps an @path out of a call");
 if (!work.includes(SKILL)) fail("CLAUDE_CODE_DISABLE_FILE_MENTIONS drops the skill list");
 void recorder.stop(true);
