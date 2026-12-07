@@ -502,6 +502,9 @@ const Entry = z.looseObject({ id: name });
 // kernel places it (official modules through the release's foreign runtimes, others through module_services).
 // Core settings a service may read besides its module's own (the kernel fills them for official modules only).
 export const SERVICE_OWNER_SETTINGS: readonly string[] = ["owner_name", "owner_email"];
+/** A service's `when` may test `connected_<connection>`: "true" while that connection (any module's) is connected, else "false", as the host reads it
+ * at each push. A service that only serves a connection (Whisper for the Telegram bot's voice notes) runs only while one exists. */
+export const CONNECTED_KEY = /^connected_([a-z][a-z0-9_]{0,40})$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SECRET_NAME = /(^|_)(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIALS?)(_|$)/i;
 const Service = z.strictObject({
@@ -766,7 +769,7 @@ export const Manifest = z.strictObject({
         if (!m.settings || !Object.hasOwn(m.settings, key)) fail(["services", svc, "env", k], `\${settings.${key}} names no setting of this module: declare it under settings, or write the value`);
       }
     }
-    for (const key of Object.keys(def.when ?? {})) if (!m.settings || !Object.hasOwn(m.settings, key)) fail(["services", svc, "when", key], `${key} names no setting of this module`);
+    for (const key of Object.keys(def.when ?? {})) if (!CONNECTED_KEY.test(key) && (!m.settings || !Object.hasOwn(m.settings, key))) fail(["services", svc, "when", key], `${key} names no setting of this module`);
   }
   for (const [c, def] of Object.entries(m.connections ?? {})) {
     const t = def.transport;
@@ -875,6 +878,10 @@ function tierErrors(m: Manifest, tier: Tier): string[] {
   const errors: string[] = [];
   if (tier !== "official") {
     for (const use of productOnlyUses(m)) errors.push(`${use} is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it`);
+  }
+  // The connection's state is the release's own to read: only an official module's services are placed from it.
+  if (tier !== "official") {
+    for (const [svc, def] of Object.entries(m.services ?? {})) for (const key of Object.keys(def.when ?? {})) if (CONNECTED_KEY.test(key)) errors.push(`services.${svc}.when.${key}: a condition on a connection is open to official modules only: use one of this module's own settings`);
   }
   if (tier === "third-party") {
     if (m.agent_skills !== undefined) errors.push("agent_skills is not open to third-party modules: a skill steers an agent, so only the owner's own and official modules add them to other agents");

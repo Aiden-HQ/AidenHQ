@@ -129,20 +129,27 @@ export async function install(d: InstallDeps, f: InstallFlags): Promise<number> 
   if (failed) {
     d.say(`${mode} could not be verified: ${failed}`);
     if (f.oneClick) return 1;
+    // Never quiet: whatever the route step ends with is an alert in `aidenhq-updater status` and on the board, said as soon as the board's route is known.
+    const told = (text: string) => d.store.alert(`${manifest.release}:install:${Date.now()}:route`, text);
+    const now = () => `the board is on ${live.mode === "local" ? "local only (reach it over an SSH tunnel)" : live.mode}. Run the installer again with --exposure ${mode} to retry.`;
     // The board stays on the route that verified: the restored previous one, else local (switched to and verified, never assumed).
-    if (!route.ok) {
+    if (route.ok) await told(`${mode} could not be set up (${failed}): ${now()}`);
+    else {
       const home: Exposure = { mode: "local", lan: false };
       const r = await d.exposure.switch(live, home).catch((e: unknown) => ({ ok: false as const, hop: errText(e) }));
       if (!r.ok) {
         d.say(`putting the board back on local failed too (${r.hop}): run the installer again to repair access`);
+        await told(`${mode} could not be set up (${failed}), and the board could not be put back on local (${r.hop}): run the installer again to repair access.`);
         return 1;
       }
       live = home;
-      route = await d.exposure.verify(live);
+      await told(`${mode} could not be set up (${failed}): ${now()}`);
+      route = await d.exposure.verify(live).catch((e: unknown) => ({ ok: false as const, hop: errText(e) }));
     }
   }
   if (!route.ok) {
     d.say(`no route could be verified: ${route.hop}`);
+    await d.store.alert(`${manifest.release}:install:${Date.now()}:no-route`, `No route could be verified (${route.hop}): run the installer again to repair access.`);
     return 1;
   }
   const url = route.url;

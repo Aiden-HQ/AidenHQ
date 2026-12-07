@@ -65,7 +65,7 @@ export { KERNEL_DIGEST, loadModules, notReadOnly, seedKernelModule } from "./reg
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
 export { consentOf, type Consent, type ConsentLine } from "./consent.ts";
-export { asEnv, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
+export { asEnv, connectedValue, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
 export { mountSignin, signins, type Signin } from "./signin.ts";
 export { type Pairing } from "./pairing.ts";
 export { shareFns, type Finding, type MarketplaceHeads, type RepoTrees } from "./share.ts";

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import { Actor, Authority, HostConfig, HostResult, WorkspaceId } from "../kinds/index.ts";
-import { asEnv, moduleServices, SERVICE_CORE_SETTINGS } from "../modhost/index.ts";
+import { asEnv, connectedValue, moduleServices, SERVICE_CORE_SETTINGS } from "../modhost/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { SettingsPorts } from "./kinds.ts";
 import { ctxOf, HOST_KEYS, hostSubject, lockSubjects, save } from "./revisions.ts";
@@ -31,8 +31,10 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   let closed = false;
   // The updater has been told the current state once since this kernel started.
   let started = false;
-  // The app hostnames the updater last took (null: not yet since this kernel started, so the startup push carries them).
-  let lastHosts: string | null = null;
+  // What the host state that follows no settings revision (app hostnames, the foreign modules and their derived values) was when the updater last took
+  // it (null: not yet since this kernel started, so the startup push carries it).
+  let lastSent: string | null = null;
+  const signature = (b: HostConfig) => JSON.stringify([b.app_hosts ?? [], b.foreign_enabled, b.foreign_env, b.module_services]);
 
   const changesOf = async (tx: Tx, ws: WorkspaceId, id: string) =>
     (await tx.query("select subject_key, subject, after, rev from core.revision_changes where workspace_id = $1 and revision_id = $2", [ws, id])).rows.map((r) => ChangeRow.parse(r)).filter((c) => hostSubject(c.subject, ws, ports));
@@ -94,7 +96,12 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     // settings their manifest reads, its own and the owner's name and email, by key, in the same channel.
     for (const m of ports.modules(ws).filter((x) => x.tier === "official" && foreign.includes(x.name) && !x.adapterEnv && x.serviceSettings?.length)) {
       const values: Record<string, string> = {};
-      for (const k of m.serviceSettings ?? []) if (ctx.catalog.decl(k)?.module === m.name || SERVICE_CORE_SETTINGS.includes(k)) values[k] = asEnv(await asOf(k));
+      for (const k of m.serviceSettings ?? []) {
+        if (ctx.catalog.decl(k)?.module === m.name || SERVICE_CORE_SETTINGS.includes(k)) values[k] = asEnv(await asOf(k));
+        // A service that serves a connection runs only while it is connected (Whisper for the Telegram bot's voice notes).
+        const served = await connectedValue(tx, ws, k);
+        if (served !== undefined) values[k] = served;
+      }
       foreignEnv[m.name] = values;
     }
     // A module's own service reads only settings the catalog gives that module, as of r.
@@ -185,7 +192,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const b = await store.tx((tx) => body(tx, Pending.parse({ workspace_id: row.workspace_id, id: "startup", seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null })));
     const res = HostResult.safeParse(await updater.config(b));
     started = res.success && res.data.state === "applied";
-    if (started) lastHosts = JSON.stringify(b.app_hosts ?? []);
+    if (started) lastSent = signature(b);
     if (!started) console.error("settings: the updater did not take the startup state; it is pushed again at the next pass");
   }
 
@@ -226,21 +233,22 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
         return;
       }
       await settle(r, res.data);
-      if (res.data.state === "applied") lastHosts = JSON.stringify(b.app_hosts ?? []);
+      if (res.data.state === "applied") lastSent = signature(b);
     }
   }
 
   // With nothing pending: an app shared at another hostname (a Board change that is no settings revision) is a change of the
-  // tunnel's routes, pushed as the current state; the updater changes nothing that is the same.
+  // tunnel's routes, and a connection coming or going changes which services run; both are pushed as the current state; the updater
+  // changes nothing that is the same.
   async function syncHosts(): Promise<void> {
-    if (!updater || !started || lastHosts === null) return;
+    if (!updater || !started || lastSent === null) return;
     const row = (await store.pool.query("select w.id as workspace_id, coalesce((select max(seq) from core.revisions v where v.workspace_id = w.id), 0) as seq from core.workspaces w order by w.created_at limit 1")).rows[0];
     if (!row) return;
     const b = await store.tx((tx) => body(tx, Pending.parse({ workspace_id: row.workspace_id, id: `hosts:${Date.now()}`, seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null })));
-    if (JSON.stringify(b.app_hosts ?? []) === lastHosts) return;
+    if (signature(b) === lastSent) return;
     const res = HostResult.safeParse(await updater.config(b));
-    if (res.success && res.data.state === "applied") lastHosts = JSON.stringify(b.app_hosts ?? []);
-    else console.error(`settings: the updater did not take the app hostnames (${res.success ? (res.data.detail ?? "failed") : "malformed"}); they are pushed again at the next pass`);
+    if (res.success && res.data.state === "applied") lastSent = signature(b);
+    else console.error(`settings: the updater did not take the host state (${res.success ? (res.data.detail ?? "failed") : "malformed"}); it is pushed again at the next pass`);
   }
 
   // One pass at a time; an unreachable updater leaves revisions pending for the next pass.

@@ -8,7 +8,7 @@ import { fakeHost, manifest, memFs } from "./world.ts";
 const SHA = "a".repeat(64);
 const FLAGS: InstallFlags = { exposure: "local", oneClick: false, dryRun: false, uninstall: false };
 
-function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean } = {}) {
+function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean; localFail?: boolean } = {}) {
   const log: string[] = [];
   const out: string[] = [];
   const fs = memFs([]);
@@ -28,7 +28,7 @@ function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean }
       facts: async () => ({ tailnet: null, publicIPv4: "203.0.113.7" }),
       resolve: async (mode, domain) => (mode === "public" ? { mode: "public", ip: "203.0.113.7" } : mode === "cloudflare" ? { mode: "cloudflare", domain: domain ?? "x.test" } : { mode: "local", lan: false }),
       switch: async (_prev, next) => (log.push(`switch ${next.mode}`), o.routeFail && next.mode !== "local" ? { ok: false, hop: o.routeFail, restored: true } : ((live = next), { ok: true, url: "x", notes: [] })),
-      verify: async (e) => (e.mode === "public" ? { ok: true, url: "https://203.0.113.7", notes: [] } : { ok: true, url: "http://localhost:3121", notes: [] }),
+      verify: async (e) => (o.localFail && e.mode === "local" ? { ok: false, hop: "local: the kernel does not answer" } : e.mode === "public" ? { ok: true, url: "https://203.0.113.7", notes: [] } : { ok: true, url: "http://localhost:3121", notes: [] }),
     },
     kernel: async (args) => (log.push(`kernel ${args.join(" ")}`), "/setup?token=abc"),
     down: async () => void log.push("down"),
@@ -68,8 +68,17 @@ test("a failed public route ends in local, names the hop and exits 0; --one-clic
   // The restored route is what is reported, and it was verified.
   expect(w.out).toContain("AIDENHQ_BOARD_URL=http://localhost:3121");
   expect(w.out.some((l) => l.startsWith("AIDENHQ_SETUP_URL=https://"))).toBe(false);
+  // Never quiet: `aidenhq-updater status` carries an alert that names the hop and how to retry.
+  const alerts = await w.store.alerts();
+  expect(alerts.filter((a) => a.text.includes("no certificate for 203.0.113.7") && a.text.includes("--exposure public"))).toHaveLength(1);
   const one = world({ routeFail: "public: down" });
   expect(await install(one.deps, { ...FLAGS, exposure: "public", oneClick: true, setupTokenHash: "b".repeat(64) })).toBe(1);
+});
+
+test("a fallback that cannot be verified either exits 1 and leaves an alert that says so", async () => {
+  const w = world({ routeFail: "public: no certificate", localFail: true });
+  expect(await install(w.deps, { ...FLAGS, exposure: "public" })).toBe(1);
+  expect((await w.store.alerts()).some((a) => a.text.includes("No route could be verified") && a.text.includes("local: the kernel does not answer"))).toBe(true);
 });
 
 test("the setup link is bound to AIDENHQ_OWNER_EMAIL; one-click stores the supplied hash, prints the preset and no token", async () => {

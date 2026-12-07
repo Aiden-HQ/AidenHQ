@@ -56,6 +56,8 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
     "update core.connections set status = $3, problem = $4, account = $5, lines = $6, accounts = $7, connected_at = $8, last_ok_at = $9, unbound = $10 where workspace_id = $1 and name = $2",
     [ws, connection, next.status, next.problem, next.account, next.lines && JSON.stringify(next.lines), next.accounts && JSON.stringify(next.accounts), connectedAt, lastOk, s.unbound === true],
   );
+  // A connection coming or going wakes the host apply: a service that serves it (Whisper for the Telegram bot) is placed or removed at once.
+  if ((next.status === "connected") !== (was.status === "connected")) await tx.query("select pg_notify('core_settings', $1)", [ws]);
   if (changed) await append(tx, ws, { source: "connections", sourceId: `${connection}:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection, module: z.string().parse(got.rows[0].module), status: next.status } });
   return { changed };
 }
