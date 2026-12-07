@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { declares as covers, EVENT_RELEASES, importStop, JSON_STATE, moduleOwners, READER, REQUESTER_KINDS, STORE_PREFIXES, STORES, WAREHOUSE_IGNORED, WAREHOUSE_SCHEMAS } from "./map.ts";
 import { JOB_STATES } from "./runs.ts";
-import { openSqlite, readOnlyPg, sqliteFiles, stateFiles, type LegacySources, type Sqlite } from "./legacy.ts";
+import { openSqlite, readOnlyPg, jsonFiles, sqliteFiles, type LegacySources, type Sqlite } from "./legacy.ts";
 
 export type Unclassified = { store: string; table: string };
 export type Owed = { store: string; state: string; count: number };
@@ -91,12 +91,14 @@ function undeclared(dbs: Map<string, Sqlite>, declares?: (module: string) => rea
   );
 }
 
-// A `state.json` the map does not name, and a JSON state file handed to a module must be declared like a store.
+// A JSON file the map does not name (by path, or by a folder it drops or hands over whole), and a JSON state file handed to a
+// module must be declared like a store.
 function jsonCensus(root: string, declares?: (module: string) => readonly string[] | undefined): Unclassified[] {
-  const files = stateFiles(root).filter((f) => !STORE_PREFIXES.some((p) => f.startsWith(p.prefix)));
+  const files = jsonFiles(root);
+  const named = files.filter((f) => f in JSON_STATE);
   return [
-    ...files.filter((f) => !(f in JSON_STATE)).map((store) => ({ store, table: "*" })),
-    ...(declares ? files.flatMap((store) => moduleOwners(store).filter((o) => !covers(declares(o.module), store)).map((o) => ({ store, table: importStop(o.module) }))) : []),
+    ...files.filter((f) => !(f in JSON_STATE) && !STORE_PREFIXES.some((p) => f.startsWith(p.prefix))).map((store) => ({ store, table: "*" })),
+    ...(declares ? named.flatMap((store) => moduleOwners(store).filter((o) => !covers(declares(o.module), store)).map((o) => ({ store, table: importStop(o.module) }))) : []),
   ];
 }
 
@@ -148,13 +150,19 @@ async function warehouseCensus(url: string): Promise<Unclassified[]> {
  * every warehouse schema, and diffs them against the map; and counts every owed state, for verification to compare.
  */
 export async function census(src: LegacySources, o: { declares?(module: string): readonly string[] | undefined } = {}): Promise<Census> {
+  const stores = storeCensus(src.root, o);
+  return { unclassified: [...stores.unclassified, ...(await warehouseCensus(src.warehouseUrl))], obligations: stores.obligations };
+}
+
+/** The census of the legacy root's files alone (every SQLite store and state file), without the warehouse. */
+export function storeCensus(root: string, o: { declares?(module: string): readonly string[] | undefined } = {}): Census {
   const dbs = new Map<string, Sqlite>();
   try {
-    for (const rel of sqliteFiles(src.root)) {
-      const db = openSqlite(src.root, rel);
+    for (const rel of sqliteFiles(root)) {
+      const db = openSqlite(root, rel);
       if (db) dbs.set(rel, db);
     }
-    const unclassified = [...[...dbs.values()].flatMap(sqliteCensus), ...undeclared(dbs, o.declares), ...jsonCensus(src.root, o.declares), ...valueCensus(dbs), ...(await warehouseCensus(src.warehouseUrl))];
+    const unclassified = [...[...dbs.values()].flatMap(sqliteCensus), ...undeclared(dbs, o.declares), ...jsonCensus(root, o.declares), ...valueCensus(dbs)];
     return { unclassified, obligations: owedCounts(dbs) };
   } finally {
     for (const db of dbs.values()) db.close();

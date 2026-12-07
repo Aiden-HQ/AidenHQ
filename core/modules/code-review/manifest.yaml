@@ -78,6 +78,9 @@ pages:
     tools: [code_review_overview, code_review_findings, code_review_configure, code_review_dismiss, code_review_catalog, code_review_available]
     settings: [code_review]
 migrations: true
+# The cutover carries the legacy engine's store: the open PRs with their tier, runs and findings (src/legacy-import.ts).
+legacy_import:
+  files: [data/modules/code-review/reviews/code-review.sqlite]
 worker:
   entry: src/worker.ts
 # The subscriber reads a PR's changed files, sets commit statuses and posts each recorded review as `review-status`, an agent no

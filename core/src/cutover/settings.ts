@@ -65,6 +65,9 @@ const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
   // { email, apps } in both: the identity app_page_canary signs in as, and the shared apps it may open.
   test_user: ["test_user", (v) => v],
 };
+/** Host settings the cutover verb does not carry, saved like any setting (the host follows the saved value): legacy read
+ * `auto_update` as on unless it was "off". */
+const HOST_CARRIED: Record<string, (v: unknown) => unknown> = { timezone: (v) => v, auto_update: (v) => (v === "off" ? "off" : "on") };
 /** Why each other `edge` field is not carried. */
 const EDGE_DROPPED: Record<string, string> = {
   tunnel_id: "legacy's own Cloudflare tunnel for shared apps: the new core runs a tunnel only in its cloudflare exposure, linked by the owner",
@@ -209,7 +212,7 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
     if (legacyKey === "edge") continue;
     const key = SETTING_RENAMES[legacyKey] ?? legacyKey;
     counts.legacy++;
-    if (HOST_KEYS.some((h) => h === key)) {
+    if (HOST_KEYS.some((h) => h === key) && !(key in HOST_CARRIED)) {
       list("setting", key, "a host setting: the cutover verb carries the host's own configuration", "host");
       continue;
     }
@@ -217,7 +220,7 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
       list("setting", key, "no module declares this setting in the new core: not carried", "unknown_key");
       continue;
     }
-    const r = await saveIfDiffers(ctx, { kind: "setting", key }, value);
+    const r = await saveIfDiffers(ctx, { kind: "setting", key }, HOST_CARRIED[key]?.(value) ?? value);
     if (r === "saved") counts.imported++;
     else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
   }

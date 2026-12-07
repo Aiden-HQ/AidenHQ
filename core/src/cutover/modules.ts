@@ -4,9 +4,9 @@ import { dirname, join } from "node:path";
 import { Cursor } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { KIND, listed } from "./idmap.ts";
-import { readOnlySqlite, sqliteFiles, stateFiles } from "./legacy.ts";
+import { jsonFiles, readOnlySqlite, sqliteFiles } from "./legacy.ts";
 import { importSourceState, type SourceScopeState } from "./cursors.ts";
-import { declares, importStop, moduleOwners, OWED_BY_PORT } from "./map.ts";
+import { declares, importStop, JSON_STATE, moduleOwners, OWED_BY_PORT } from "./map.ts";
 import { enqueueRoutineWork } from "../work/index.ts";
 import type { Counts, ModuleImports, StepCtx } from "./step.ts";
 
@@ -106,7 +106,7 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
   const counts: Counts = { legacy: 0, imported: 0, dropped: {} };
   // Each module's tables, by store, from every SQLite store the install has.
   const owned = new Map<string, { rel: string; tables: string[] | "all" }[]>();
-  for (const rel of [...sqliteFiles(ctx.src.root), ...stateFiles(ctx.src.root)])
+  for (const rel of [...sqliteFiles(ctx.src.root), ...jsonFiles(ctx.src.root).filter((f) => f in JSON_STATE)])
     for (const o of moduleOwners(rel)) owned.set(o.module, [...(owned.get(o.module) ?? []), { rel, tables: o.tables }]);
   if (!owned.size) return counts;
   const port = ctx.modules;

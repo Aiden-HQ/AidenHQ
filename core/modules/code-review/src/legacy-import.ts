@@ -1,0 +1,137 @@
+// Code review's cutover import: the legacy engine's store (code-review.sqlite) holds every PR it watched, its review runs and
+// their findings. What the gate reads on a PR still open is carried, so the cutover neither reviews a head again nor loses an
+// answer: the PR's row with the tier legacy read at its head, its runs (the opening review, the push rounds spent) and every
+// finding with its outcome (a closed one stays closed when a later review reports it again). A closed PR is history.
+import { legacyImport, z, type LegacyResult } from "@aidenhq/core-sdk";
+
+export const CODE_REVIEW_DB = "data/modules/code-review/reviews/code-review.sqlite";
+
+const ENGINES = new Set(["codex", "claude-code", "codegenie", "codex-native"]);
+const KINDS = new Set(["auto", "command", "oneoff"]);
+const TIERS = new Set(["skip", "trivial", "standard", "sensitive"]);
+const SHA = /^[0-9a-f]{40}$/;
+
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const opt = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
+const iso = (v: unknown): string | null => (typeof v === "number" && Number.isFinite(v) ? new Date(v).toISOString() : typeof v === "string" && v ? v : null);
+const Obj = z.record(z.string(), z.unknown()).catch({});
+const json = (v: unknown): Record<string, unknown> => {
+  try {
+    return Obj.parse(JSON.parse(str(v)));
+  } catch {
+    return {};
+  }
+};
+
+type Run = { id: string; status: "queued" | "done" | "failed"; posted: "posted" | "refused" | null; kind: string };
+
+/**
+ * A legacy run as the core records it, or why it is not carried. A skipped run is not carried: the core counts any opening run as
+ * the PR's opening review, where legacy counted only a finished one, so a skipped one would stand for a review that never ran. A
+ * run still to do, or done but not yet posted, is queued again at the PR's head (the core posts only a review it recorded from a
+ * verified receipt, as its migration 0003 does for its own); at an older head it is not carried (the head's own review replaces it).
+ */
+function runOf(r: Record<string, unknown>, head: string): Run | { skip: string } {
+  const id = str(r.id);
+  if (!KINDS.has(str(r.kind))) return { skip: `kind ${str(r.kind)}` };
+  if (!ENGINES.has(str(r.engine))) return { skip: `engine ${str(r.engine)}` };
+  const status = str(r.status), posted = str(r.posted);
+  if (status === "skipped") return { skip: "skipped" };
+  const again = status === "queued" || status === "running" || (status === "done" && posted !== "posted" && posted !== "carried" && posted !== "refused");
+  if (again) return str(r.head) === head ? { id, status: "queued", posted: null, kind: str(r.kind) } : { skip: "unfinished at an older head" };
+  if (status === "done") return { id, status: "done", posted: posted === "refused" ? "refused" : "posted", kind: posted === "carried" ? "carried" : str(r.kind) };
+  if (status === "failed") return { id, status: "failed", posted: posted === "refused" ? "refused" : null, kind: str(r.kind) };
+  return { skip: `status ${status}` };
+}
+
+export default legacyImport("code-review", async (run) => {
+  const src = run.store(CODE_REVIEW_DB);
+  if (!src) return { counts: {} };
+  const counts = { prs: 0, runs: 0, findings: 0 };
+  const skipped: Record<string, number> = {};
+  const prs = src.rows("select * from prs where open = 1");
+  const agent = (by: string) => {
+    const m = /^agent:(.+)$/.exec(by);
+    const id = m?.[1] ? run.idmap.agents[m[1]] : undefined;
+    return id ? `agent:${id}` : by;
+  };
+  await run.db.tx(async (q) => {
+    for (const p of prs) {
+      const repo = str(p.repo).toLowerCase(), number = Number(p.number), head = str(p.head);
+      // The inputs legacy classified the head with: the tier stands at that head under the same rules' hash (the core hashes the
+      // repo class and rules alike), else the core reads it again on the PR's next event.
+      const cls = json(p.cls);
+      const tier = TIERS.has(str(p.tier)) && str(cls.head) === head ? str(p.tier) : null;
+      const added = await q.query(
+        `insert into prs (repo, number, head, base_ref, draft, fork, author, association, own, open, merged, tier, tier_rule, tier_why, tier_head, tier_config, base_sha, intent, updated_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, false, true, false, $9, $10, $11, $12, $13, $14, $15, coalesce($16::timestamptz, now())) on conflict (repo, number) do nothing`,
+        [repo, number, head, str(cls.ref), Number(p.draft) === 1, Number(p.fork) === 1, str(p.author), str(cls.association), tier, tier ? (p.rule ?? null) : null, tier ? opt(p.why) : null, tier ? head : null, tier ? opt(cls.config) : null, SHA.test(str(p.base)) ? str(p.base) : null, opt(p.title), iso(p.updated)],
+      );
+      counts.prs += added.rowCount;
+      const carried = new Set<string>();
+      for (const r of src.rows("select * from runs where repo = ? and number = ? and target = 'pr' order by created", str(p.repo), number)) {
+        const m = runOf(r, head);
+        if ("skip" in m) {
+          skipped[m.skip] = (skipped[m.skip] ?? 0) + 1;
+          continue;
+        }
+        // Partial coverage is said with the run, as the core keeps it (legacy `complete` = 0, its words in the review's coverage).
+        const coverage = Number(r.complete) === 0 && m.status === "done" ? json(src.rows("select json from reviews where run = ?", m.id)[0]?.json).coverage : undefined;
+        const partial = coverage === undefined ? null : str(Obj.parse(coverage).incomplete) || "part of the change was not read";
+        const n = await q.query(
+          `insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why, posted, partial, created_at, started_at, ended_at)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) on conflict (id) do nothing`,
+          [m.id, repo, number, str(r.head), str(r.moment) === "push" ? "push" : "open", m.kind, str(r.engine), str(r.model), str(r.effort), Number(r.mandatory) === 1, m.status, m.status === "queued" ? null : opt(r.why)?.slice(0, 500) ?? null, m.posted, partial?.slice(0, 500) ?? null, iso(r.created) ?? new Date(0).toISOString(), m.status === "queued" ? null : iso(r.started), m.status === "queued" ? null : iso(r.ended)],
+        );
+        counts.runs += n.rowCount;
+        carried.add(m.id);
+      }
+      // One finding per id, from the run legacy's gate read it by: a mandatory, posted run's report first (an important one first),
+      // then the newest. Open while any of its reports is open (legacy's own reading); else the outcome and the answer it closed with.
+      const rows = src.rows(
+        `select f.*, x.mandatory, x.posted, f.rowid as seq from findings f join runs x on x.id = f.run where f.repo = ? and f.number = ?
+         order by f.id, (x.mandatory = 1 and x.posted = 'posted') desc, case f.severity when 'important' then 0 when 'nit' then 1 else 2 end, f.rowid desc`,
+        str(p.repo), number,
+      );
+      const byId = new Map<string, Record<string, unknown>[]>();
+      for (const f of rows) if (carried.has(str(f.run))) byId.set(str(f.id), [...(byId.get(str(f.id)) ?? []), f]);
+      for (const [id, all] of byId) {
+        const f = all[0];
+        if (!f) continue;
+        const open = all.some((x) => x.outcome !== "fixed" && x.outcome !== "dismissed");
+        const outcome = open ? null : str(f.outcome);
+        // The answer: the claim it was closed with ("disputed: …"), else the newest disposition's words; who gave it.
+        const said = src.rows("select state, reason, by, at from dispositions where repo = ? and number = ? and finding = ? order by at desc limit 1", str(p.repo), number, id)[0];
+        const claim = all.map((x) => opt(x.claim)).find((c) => c !== null) ?? null;
+        const reason = outcome ? (claim ?? (said ? `${str(said.state)}: ${str(said.reason)}` : null)) : null;
+        const n = await q.query(
+          `insert into findings (repo, number, id, run, severity, path, line, title, why, evidence, outcome, outcome_reason, outcome_by, outcome_at)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) on conflict (repo, number, id) do nothing`,
+          [repo, number, id, str(f.run), ["important", "nit", "pre_existing"].includes(str(f.severity)) ? str(f.severity) : "nit", str(f.path), Number(f.line) || 0, str(f.title).slice(0, 300), opt(f.why), opt(f.evidence), outcome, reason?.slice(0, 1500) ?? null, outcome && said ? agent(str(said.by)).slice(0, 100) : null, outcome ? iso(f.outcome_at) : null],
+        );
+        counts.findings += n.rowCount;
+      }
+    }
+  });
+  const count = (sql: string) => Number(src.rows(sql)[0]?.n ?? 0);
+  const dropped: NonNullable<LegacyResult["dropped"]> = [
+    { table: "prs, runs, findings, reviews, dispositions, comments, covered", why: "closed pull requests: history; a PR reopened after the cutover is reviewed afresh" },
+    { table: "runs (target tree), batches, area_seen, setups, askers", why: "repository reviews (audits) and their one-off reports: history; a new audit reads the repository whole" },
+    { table: "reviews, dispositions", why: "each review's report and each answer's log on an open PR: the core keeps the findings with their outcome and the answer they closed with" },
+    { table: "statuses", why: "the aidenhq/review status legacy last wrote per commit: GitHub keeps it, and the core writes a head's status again from its own verdict on the PR's next event" },
+    { table: "prs.patch_head, prs.mode, prs.focus, prs.handled, prs.noted, prs.ack", why: "the legacy engine's own bookkeeping (tier comment, acknowledgements, rebase fingerprint): a push that only merges the base right after the cutover is reviewed as a push" },
+    { table: "seen, cursors, due, comments, cutoffs", why: "comment and feed bookkeeping: the core reads `aiden review` from the event log, and a backlog PR open at a repo's first look is reviewed like any PR on its next push" },
+    { table: "replies", why: "legacy's queued GitHub replies to answered findings: the core posts each answer's reply as its own signed post" },
+    { table: "judges", why: "unused" },
+  ];
+  for (const [why, n] of Object.entries(skipped)) dropped.push({ table: "runs", why: `${n} run(s) on open PRs not carried (${why})` });
+  const unsent = count("select count(*) n from statuses where want is not null and (sent is null or sent <> want)");
+  if (unsent) dropped.push({ table: "statuses", why: `${unsent} status write(s) legacy had not sent: the core writes each on its PR's next event` });
+  const replies = count("select count(*) n from replies");
+  if (replies) dropped.push({ table: "replies", why: `${replies} reply(ies) to answered findings not yet posted on GitHub` });
+  const due = count("select count(*) n from due");
+  if (due) dropped.push({ table: "due", why: `${due} \`aiden review\` comment(s) not yet handled: say it again on the PR` });
+  const asked = count("select count(*) n from askers where text is not null and (sent is null or sent <> pending)");
+  if (asked) dropped.push({ table: "askers", why: `${asked} one-off review summary(ies) not yet sent to their asker` });
+  return { counts, dropped };
+});

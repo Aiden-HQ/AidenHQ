@@ -73,6 +73,9 @@ settings:
     default:
       apps: []
 migrations: true
+# The cutover carries the legacy service's runs and issue notes (src/legacy-import.ts).
+legacy_import:
+  files: [data/modules/design/evidence/design.sqlite]
 events:
   kinds:
     - design.pass
