@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
-import { append, recordNotice } from "../events/index.ts";
+import { append, fileHostAlert, recordNotice } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { modelCall, type Models } from "../models/index.ts";
@@ -32,11 +32,6 @@ export function ownerNotice(store: Store, ws: WorkspaceId): OwnerNotice {
       await store.tx((tx) => recordNotice(tx, ws, { source: "core", key: `notice:${id}`, actor: { kind: "system" }, notice: { kind: "alert", text } }));
     },
   };
-}
-
-/** The `host.alert` event (its source id is the alert's, so a repeat is a no-op): what monitoring files a task from. */
-export async function fileHostAlert(store: Store, ws: WorkspaceId, a: { id: string; text: string; severity: "warning" | "critical"; at: Date }): Promise<void> {
-  await store.tx((tx) => append(tx, ws, { source: "core", sourceId: `host.alert:${a.id}`, kind: "host.alert", actor: { kind: "system" }, body: { id: a.id, text: a.text, severity: a.severity, at: a.at.toISOString() } }));
 }
 
 /** A stopped service as the kernel's own event, once per episode (its source id is the alert's): monitoring files the task. */

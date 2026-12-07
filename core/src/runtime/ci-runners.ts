@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { fileHostAlert } from "../lifecycle/updates.ts";
+import { fileHostAlert } from "../events/index.ts";
 import { reportNeed, type ModuleHost } from "../modhost/index.ts";
 import { mintRunnerToken, RunnerPlan, startRunners, type LauncherClient } from "../sandbox/index.ts";
 import type { SettingsView } from "../settings/index.ts";

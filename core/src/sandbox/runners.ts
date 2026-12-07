@@ -124,7 +124,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     const b = { delay, next: now + delay, since: fresh ? now : was.since, told: fresh ? false : was.told, last: now };
     backoff.set(key, b);
     console.error(`runners: ${slot}: ${why}; the next attempt waits ${delay / 1000}s`);
-    if (kind === "scope" || now - b.since >= TELL_AFTER_MS) await alertOrg(org, b.since, kind === "scope" ? `the owner's GitHub sign-in cannot manage ${org}'s runners (admin:org)` : why.slice(0, 150));
+    if (kind === "scope" || now - b.since >= TELL_AFTER_MS || alerts.has(org.toLowerCase())) await alertOrg(org, b.since, kind === "scope" ? `the owner's GitHub sign-in cannot manage ${org}'s runners (admin:org)` : why.slice(0, 150));
     if (kind === "scope" || (!b.told && now - b.since >= TELL_AFTER_MS)) {
       b.told = true;
       await raise(org, kind === "scope" ? { label: `CI runners for ${org}`, value: `Reconnect GitHub and allow it to manage ${org}'s runners (admin:org); you must be an owner of ${org}.` } : { label: `CI runners for ${org}`, value: `No runner has stayed up for ten minutes: ${why.slice(0, 150)}` });
@@ -195,6 +195,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       else started.set(w.id, d.now());
     }
     const asked = new Set(want.map((w) => w.org.toLowerCase()));
+    for (const key of [...alerts.keys()]) if (!asked.has(key)) alerts.delete(key);
     for (const org of [...raised.keys()]) if (!asked.has(org) && !refused.some((r) => r.org.toLowerCase() === org)) await raise(org, null);
   }
 
