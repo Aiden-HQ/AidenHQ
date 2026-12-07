@@ -25,6 +25,8 @@ export const homeApi = {
   seen: (position: string) => kernel.post("/api/home/seen", { position }),
   /** Skip (or take back the skip of) the teammate or reach step; the model step can't be skipped. */
   skipStep: (step: "teammate" | "reach", skipped: boolean) => kernel.post("/api/get-started/skip", { step, skipped }),
+  /** Hide (or bring back) all Tips, or dismiss one by its id. */
+  tips: (body: { hidden: boolean } | { dismiss: string }) => kernel.post("/api/get-started/tips", body),
   /** Finish setup: what is left is skipped. */
   finishGetStarted: () => kernel.post("/api/get-started"),
   decide: (decision: string, digest: string, as: "approve" | "reject", reason?: string) =>

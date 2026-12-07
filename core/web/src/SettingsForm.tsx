@@ -175,8 +175,10 @@ function Control({ r, o, value, set, disabled, invalid, agents }: { r: SettingRo
         spellCheck={false}
         aria-label={name}
         aria-invalid={invalid || undefined}
-        placeholder={o.placeholder ?? (Array.isArray(effective(r)) ? "comma, separated" : "")}
+        placeholder={o.placeholder ?? r.suggestion ?? (Array.isArray(effective(r)) ? "comma, separated" : "")}
       />
+      {/* An address guessed from the owner's email domain: one press fills it, and the save is still the owner's. */}
+      {r.suggestion && String(value ?? "") === "" && !disabled && <button type="button" className="link-btn st-suggest" onClick={() => set(r.suggestion)}>Use {r.suggestion}</button>}
     </span>
   );
 }
