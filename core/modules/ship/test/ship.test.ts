@@ -716,14 +716,21 @@ test("a retargeted PR does not merge at its old head: the update's new head, or 
   expect(calls(await feed(h, event("pull_request.synchronize", { number: 84 })), "pr_merge")).toEqual([{ repo: REPO, number: 84, head: "h2", ask: expect.stringMatching(/^ship:/) }]);
 });
 
-test("a PR GitHub won't queue because it is part of a stack holds for a person, who queues it", async () => {
+test("a PR GitHub won't queue as part of a stack is asked again through the stack API, and held for a person only if that is refused too", async () => {
   h = await shipWorld();
   await h.setting("ship", ship);
   await h.facts({ task: "t1" });
   expect(await feed(h, event("pull_request.opened", { number: 85, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(85, "h1")]);
-  const held = await said(h, `merge:${REPO}#85@h1`, "pr_merge", "failed", 'the vendor refused the write: 200 {"errors":[{"message":"This pull request is part of a stack and must be enqueued using the asynchronous merge REST API."}]}');
-  expect(calls(held, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("a person queues it") })]);
-  expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("part of a stack") });
+  const refusal = 'the vendor refused the write: 200 {"errors":[{"message":"This pull request is part of a stack and must be enqueued using the asynchronous merge REST API."}]}';
+  const again = await said(h, `merge:${REPO}#85@h1`, "pr_merge", "failed", refusal);
+  // The same head, once more with `stack`: the code host sends it through the async merge API as the owner. No hold, no note.
+  expect(calls(again, "pr_merge")).toEqual([{ repo: REPO, number: 85, head: "h1", stack: true, ask: expect.stringMatching(/^ship:/) }]);
+  expect(calls(again, "pr_note")).toEqual([]);
+  expect((await rows(h, "select state from mod_ship.adoptions"))[0]).toEqual({ state: "active" });
+  // GitHub refused that too: a person queues it, in GitHub's words.
+  const held = await said(h, `merge-stack:${REPO}#85@h1`, "pr_merge", "failed", 'the vendor refused the write: 403 {"message":"Enqueuer is not authorized to merge"}');
+  expect(calls(held, "pr_merge")).toEqual([]);
+  expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_why: expect.stringContaining("Enqueuer is not authorized") });
 });
 
 // Approval carry-forward: Ship's side. The approval-carry module is a stand-in that answers the verdict reads and records the dismissal.

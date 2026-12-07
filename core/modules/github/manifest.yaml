@@ -55,7 +55,8 @@ connections:
       routes:
         - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/merge", permission: contents }
         - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/update-branch", permission: [contents, pull_requests] }
-        - { path: "/repos/[^/]+/[^/]+/pulls(?:/.*)?", permission: pull_requests }
+        # Not the async merge API: GitHub refuses an App there ("Enqueuer is not authorized to merge"), so the owner's sign-in sends it.
+        - { path: "/repos/[^/]+/[^/]+/pulls(?:/(?!\\d+/merge-async$).*)?", permission: pull_requests }
         - { path: "/repos/[^/]+/[^/]+/(?:issues|labels|milestones)(?:/.*)?", permission: issues }
         - { path: "/repos/[^/]+/[^/]+/(?:commits/[^/]+/)?check-(?:runs|suites)(?:/.*)?", permission: checks }
         - { path: "/repos/[^/]+/[^/]+/(?:statuses/[^/]+|commits/[^/]+/status(?:es)?)", permission: statuses }
@@ -226,15 +227,19 @@ connections:
           routes:
             - PUT /repos/[^/]+/[^/]+/pulls/\d+/merge
             - POST /graphql
+            # A PR GitHub counts part of a stack (pr_merge's `stack`): queued through the async merge API at the head, as the owner.
+            - { route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async", when: { arg: stack, in: [true] } }
           member:
             - { arg: head, at: /sha, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge" }
             - { arg: method, at: /merge_method, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge" }
             - { arg: mark, at: /commit_message, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge" }
             - { arg: head, at: /variables/head, required: true, route: "POST /graphql" }
             - { arg: pr_id, at: /variables/pr, required: true, route: "POST /graphql" }
-          only: { body: [sha, merge_method, commit_message, query, variables] }
+            - { arg: head, at: /sha, required: true, route: "PUT /repos/[^/]+/[^/]+/pulls/\\d+/merge-async" }
+          only: { body: [sha, merge_method, commit_message, merge_action, query, variables] }
           allowed:
             /sha: ["[0-9a-f]{40}"]
+            /merge_action: [merge_queue]
             /merge_method: [squash, merge, rebase]
             /commit_message: ["AidenHQ-Merge: [0-9a-f-]{36}"]
             /query: ["mutation\\(\\$pr: ID!, \\$head: GitObjectID!\\) \\{ enqueuePullRequest\\(input: \\{ pullRequestId: \\$pr, expectedHeadOid: \\$head \\}\\) \\{ mergeQueueEntry \\{ id \\} \\} \\}"]

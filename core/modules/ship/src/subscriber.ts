@@ -446,10 +446,10 @@ export async function again(q: Query, ctx: HostApi, position: string, pr: { repo
   return round(q, ctx, e, pr.number, s, cfg, row);
 }
 
-const mergeRef = (repo: string, n: number, head: string) => `merge:${repo.toLowerCase()}#${n}@${head}`;
+const mergeRef = (repo: string, n: number, head: string, stack = false) => `merge${stack ? "-stack" : ""}:${repo.toLowerCase()}#${n}@${head}`;
 const askRef = (kind: "update" | "unwedge", repo: string, n: number, head: string) => `${kind}:${repo.toLowerCase()}#${n}@${head}`;
 const AskRef = /^(update|unwedge):([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
-const MergeRef = /^merge:([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
+const MergeRef = /^merge(-stack)?:([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
 /** Ship's repair commit at a head, so its outcome finds its repair row. */
 const repairRef = (repo: string, n: number, head: string) => `repair:${repo.toLowerCase()}#${n}@${head}`;
 const RepairRef = /^repair:([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
@@ -499,14 +499,16 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
   if (o.data.body.tool !== MERGE.tool || o.data.body.outcome !== "failed" || !refused.test(o.data.body.why)) return [];
   const m = MergeRef.exec(o.data.body.ref);
   if (!m) return [];
-  const [repo, n, head] = [m[1]!, Number(m[2]), m[3]!];
+  const [asStack, repo, n, head] = [m[1] !== undefined, m[2]!, Number(m[3]), m[4]!];
   const row = await adoption(q, repo.toLowerCase(), n);
   if (row?.state !== "active" || row.head !== head || row.merge_asked !== head) return [];
   const e: Ev = { position: o.data.position, kind: "call.outcome", repo, author: "", text: "", bot: false, data: {} };
   const why = o.data.body.why.replace(refused, "").slice(0, 300);
-  // GitHub queues a PR that is part of a stack only through its async merge API, which it refuses to Ship: a person queues it.
+  // GitHub queues a PR that is part of a stack only through its async merge API: asked once more that way, as the owner's sign-in
+  // (the way legacy queued stacks). If that is refused too, a person queues it.
   const stacked = /part of a stack/i.test(why);
-  return hold(q, e, n, row, { kind: "hold", hold: "stall", why: stacked ? "it is part of a stack, which GitHub queues only through an API it doesn't let Ship use: a person queues it" : `GitHub refused the merge: ${why}`, quiet: true }, []);
+  if (stacked && !asStack) return [call(o.data.position, MERGE, { repo, number: n, head, stack: true, ask: `ship:${o.data.position}` }, mergeRef(repo, n, head, true))];
+  return hold(q, e, n, row, { kind: "hold", hold: "stall", why: stacked ? `it is part of a stack, and GitHub refused to queue it through its stack API too (${why.slice(0, 120)}): a person queues it` : `GitHub refused the merge: ${why}`, quiet: true }, []);
 }
 
 export type Handlers = { on_ship?: (q: Query, ctx: HostApi, raw: unknown, cfg: Cfg) => Promise<Effect[]> };
