@@ -22,9 +22,16 @@ export function manifestOf(yaml: string): Manifest {
   return p.manifest;
 }
 
-export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault: TestVault; manifests: Manifest[]; probe?: (connection: string) => { kind: "ok" | "skipped" | "failed"; why?: string } }): Promise<CredentialsPort & { probes: string[] }> {
+export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault: TestVault; manifests: Manifest[]; settings?: Map<string, unknown>; probe?: (connection: string) => { kind: "ok" | "skipped" | "failed"; why?: string } }): Promise<CredentialsPort & { probes: string[] }> {
   const modules = new Map(d.manifests.map((m) => [m.name, { manifest: m }]));
-  const ownerOf = (c: string) => [...modules.values()].find((m) => m.manifest.connections?.[c]);
+  // The registry's view: an MCP address's `${settings.x}` replaced by the setting's value, as the kernel's loader does.
+  const sub = (m: Manifest): Manifest => ({
+    ...m,
+    connections: Object.fromEntries(
+      Object.entries(m.connections ?? {}).map(([n, c]) => [n, c.transport.kind === "mcp" ? { ...c, transport: { ...c.transport, url: c.transport.url.replace(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g, (all, k: string) => String(d.settings?.get(k) ?? all)) } } : c]),
+    ),
+  });
+  const ownerOf = (c: string) => [...modules.values()].map((m) => ({ manifest: sub(m.manifest) })).find((m) => m.manifest.connections?.[c]);
   // as: the credential store reads only `ownerOf` of the registry and never the network for a save.
   const creds = credentialStore({ store: d.store, ws: d.ws, vault: d.vault, registry: { ownerOf, modules } as unknown as Registry, net: {} as NetPolicy });
   for (const m of d.manifests) {

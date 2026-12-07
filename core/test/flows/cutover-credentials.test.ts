@@ -166,6 +166,27 @@ describe("carrying legacy's sign-ins", () => {
     await importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings: createSettings(i.w.core.store, NO_MODULES), only: ["credentials"], legacyVault: dir, vault: i.vault, credentials: port });
     expect(await i.q("select ref, why from cutover.report where kind = 'connection'")).toEqual([{ ref: "modules/connections/notion/token.json", why: "modules/connections/notion/token.json is not JSON" }]);
   });
+
+  test("a connection whose address is an unset setting takes it from legacy's vault file of that name", async () => {
+    open = await importedWorld();
+    const i = open;
+    const dir = mkdtempSync(join(tmpdir(), "legacy-vault-"));
+    mkdirSync(join(dir, "modules/connections/glean"), { recursive: true });
+    writeFileSync(join(dir, "modules/connections/glean/token.json"), token());
+    writeFileSync(join(dir, "glean_mcp_url"), "https://co.glean.example/mcp/default\n");
+    const values = new Map<string, unknown>();
+    // The settings as the step uses them: read the current value, save a change (the kernel's view then follows it).
+    // as: the two calls `saveIfDiffers` makes, over a map the port's registry reads.
+    const settings = {
+      read: async (_ws: unknown, subjects: { key: string }[]) => subjects.map((x) => ({ value: values.get(x.key) ?? "", rev: 0 })),
+      save: async (_ws: unknown, b: { changes: { subject: { key: string }; value: unknown }[] }) => (b.changes.forEach((c) => values.set(c.subject.key, c.value)), {}),
+    } as unknown as ReturnType<typeof createSettings>;
+    const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [GLEAN], settings: values });
+    await importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings, only: ["credentials"], legacyVault: dir, vault: i.vault, credentials: port });
+    expect(values.get("glean_mcp_url")).toBe("https://co.glean.example/mcp/default");
+    expect(tokenOf(i, "glean", "default")).toMatchObject({ endpoint: "https://co.glean.example/mcp/default", resource: "https://co.glean.example/mcp/default" });
+    expect(await i.q("select ref from cutover.report where kind = 'connection'")).toEqual([]);
+  });
 });
 
 describe("verifying the carried sign-ins", () => {
