@@ -131,7 +131,7 @@ jobs:
 
   # core's flow tests on real Postgres 18 (core/compose.dev.yaml, the one image pin), only when the plan selected the `core`
   # suite. Runs PR code with no token or secret, like `suites`. Two tiers. A pull request (and a merge train) runs the fast tier:
-  # every test file whose measured time in core/test/timings.json is 5 s or less (the one list of what is slow; refresh it with
+  # every test file whose measured time in core/test/timings.json is 3 s or less (the one list of what is slow; refresh it with
   # `cd core && bun run test --update-timings --timings test/timings.json`), in two legs. A push to main and the nightly run
   # (ref main) run everything: the same files in three legs, the restart tests, and the bench. Test files of a leg run four at a
   # time, each on its own database cloned from the migrated template (core/test/harness.ts). The aggregate waits on every leg.
@@ -174,9 +174,9 @@ jobs:
           docker compose -f core/compose.dev.yaml up -d --wait
       - run: |
           cd core
-          # the fast tier: package.json's `test` files (found, as bun would) minus those timings.json measures over 5 s
+          # the fast tier: package.json's `test` files (found, as bun would) minus those timings.json measures over 3 s
           fast() {
-            jq -r '.files | to_entries[] | select(.value > 5000) | "./" + .key' test/timings.json | sort > "$RUNNER_TEMP/slow"
+            jq -r '.files | to_entries[] | select(.value > 3000) | "./" + .key' test/timings.json | sort > "$RUNNER_TEMP/slow"
             find ./test/flows ./test/updater ./modules -name '*.test.ts' -not -path '*/node_modules/*' | sort | grep -vxFf "$RUNNER_TEMP/slow"
           }
           case "$LEG" in
