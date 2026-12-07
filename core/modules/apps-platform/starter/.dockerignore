@@ -1,0 +1,11 @@
+# Ignore file for the agent computer's `app-starter` build context (scripts/computers.ts COMPUTER_CONTEXTS): a named local
+# context reads `.dockerignore` from its root, and it must leave out a contributor's local build artifacts (`node_modules`,
+# `dist`) and a local run's output, so the image carries the pinned source and a tested checkout builds it no differently
+# from a clean one (scripts/computers.ts CONTEXT_SKIP hashes the same files). `test/` and `e2e/` stay: the image's starter
+# ships them, and the starter's own app build keeps them too. That build (`modules/apps-platform/starter/Dockerfile`) also
+# reads this file: its `Dockerfile.dockerignore` takes precedence when present, as before.
+node_modules
+dist
+.aidenhq
+test-results
+.git

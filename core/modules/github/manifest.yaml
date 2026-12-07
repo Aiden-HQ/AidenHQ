@@ -48,6 +48,20 @@ connections:
             optional:
               ci:
                 - admin:org
+    # The install's GitHub App writes and reads a repository where it is installed with the permission the route needs; the
+    # owner's sign-in does the rest (GraphQL, searches, organizations). docs/design/github-identity.md.
+    app:
+      target: /repos/([^/]+/[^/]+)(?:/.*)?
+      routes:
+        - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/merge", permission: contents }
+        - { path: "/repos/[^/]+/[^/]+/pulls(?:/.*)?", permission: pull_requests }
+        - { path: "/repos/[^/]+/[^/]+/(?:issues|labels|milestones)(?:/.*)?", permission: issues }
+        - { path: "/repos/[^/]+/[^/]+/(?:commits/[^/]+/)?check-(?:runs|suites)(?:/.*)?", permission: checks }
+        - { path: "/repos/[^/]+/[^/]+/(?:statuses/[^/]+|commits/[^/]+/status(?:es)?)", permission: statuses }
+        - { path: "/repos/[^/]+/[^/]+/actions(?:/.*)?", permission: actions }
+        - { path: "/repos/[^/]+/[^/]+/(?:contents|git|commits|compare|readme|tags|releases)(?:/.*)?", permission: contents }
+        - { path: "/repos/[^/]+/[^/]+/branches(?:/[^/]+)?", permission: contents }
+        - { path: "/repos/[^/]+/[^/]+(?:/collaborators/[^/]+/permission)?", permission: metadata }
     guide: "AidenHQ's GitHub tools: live issue and PR state, reviews, checks, a failed job's log, organization Projects (v2) boards (roadmaps, status, iterations: `github_project_read`). For code, commits, releases and search use github_official; Glean's `code_search` finds code across repos. Read GitHub through your `github_*` tools, or `gh` where your session has it (both authenticated); anonymous calls share a small per-server budget."
     health:
       tool: github_whoami

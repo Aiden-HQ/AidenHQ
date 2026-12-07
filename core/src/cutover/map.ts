@@ -15,6 +15,9 @@ export const LEGACY_RELEASE: { name?: string; sha: string } = { sha: "" };
  */
 export const VAULT_NAMES: Record<string, string> = {
   openrouter_key: "openrouter_key",
+  // The GitHub App legacy's admin page made into the github module's vault dir: the new core's mint reads it at the root.
+  "modules/github/github-app/app_id": "github-app/app_id",
+  "modules/github/github-app/key.pem": "github-app/key.pem",
 };
 
 /** Who carries a legacy table across: a core import stage, a module's `legacy_import` (Task 7), or nobody, with why. */
@@ -65,7 +68,7 @@ export const STORES: Record<string, Record<string, Fate>> = {
     channel_kv: drop("the old channel layer's own bookkeeping (offsets, last-seen markers); the new channels keep theirs"),
     // A message still queued is owed to the owner: carried as an owner notice (importObligations).
     channel_outbox: imp("obligations"),
-    team_routes: { fate: "retired", why: "the routing tuner that read it is retired (2026-12-06)" },
+    team_routes: { fate: "retired", why: "routing reads load and continuity from the tasks themselves; the routing tuner that read it is retired (2026-12-06)" },
     calls: imp("spend"),
     spend_day: imp("spend"),
     spend_task: imp("spend"),

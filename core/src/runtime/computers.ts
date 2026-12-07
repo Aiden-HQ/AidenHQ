@@ -14,6 +14,8 @@ type Env = Record<string, string | undefined>;
 export type SandboxOpts = {
   launcher: { url: string; key(): string; boxUrl: string };
   codeHost: CodeHost;
+  // The bare repos of org `local` (the local code host's), whose change requests a module declaring `local_repos` serves.
+  localRepos?: string;
   // The kernel's git cache lives here.
   dataDir: string;
   // The repos sessions may reach (the agents orgs, the product repo, the Maintainer's and Ship's listed repos, `local/*`;
@@ -37,6 +39,9 @@ export type SandboxOpts = {
   prebuildEveryMs?: number;
 };
 
+// The install's GitHub App as connections' account `app`: wired whether or not computers run, so writes go as it too.
+export const installApp = (vault: ReturnType<typeof fileVault>) => githubCodeHost((name) => vault.get(name)).app;
+
 export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>; models: Models; dataDir: string; agentsOrgs(): string[] }): SandboxOpts | undefined {
   const image = env.AIDENHQ_COMPUTER_IMAGE;
   const url = env.AIDENHQ_LAUNCHER_URL;
@@ -46,8 +51,10 @@ export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>
   return {
     launcher: { url, boxUrl, key: () => readFileSync(keyFile, "utf8").trim() },
     codeHost: codeHostFor({ local: localCodeHost(join(o.dataDir, "codehost-local")), github: githubCodeHost((name) => o.vault.get(name)) }),
+    localRepos: join(o.dataDir, "codehost-local"),
     dataDir: o.dataDir,
-    scope: { listed: (repo) => repo.startsWith("local/") || o.agentsOrgs().some((org) => repo.startsWith(`${org}/`)), agentsOrgs: o.agentsOrgs },
+    // Never the instance repo, wherever it lives (legacy `reach`): it changes only through apply.
+    scope: { listed: (repo) => repo.toLowerCase() !== env.AIDENHQ_INSTANCE_REPO?.toLowerCase() && (repo.startsWith("local/") || o.agentsOrgs().some((org) => repo.startsWith(`${org}/`))), agentsOrgs: o.agentsOrgs },
     price: (model) => {
       const c = o.models.catalog();
       return c === "cold" ? "cold" : (c.models.find((m) => m.id === model) ?? "unlisted");

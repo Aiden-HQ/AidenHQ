@@ -171,6 +171,8 @@ async function main() {
   seedHome(env.HOME);
   const agent = spec.agent;
   env.AIDENHQ_AGENT_NAME = agent;
+  // `gh` with no -R reads the session's repo (image/bin/gh); a local repository has no GitHub.
+  if (!spec.repo.startsWith("local/")) env.GH_REPO ??= spec.repo;
   env.GIT_AUTHOR_NAME ??= `AidenHQ ${agent}`;
   env.GIT_COMMITTER_NAME ??= env.GIT_AUTHOR_NAME;
   env.GIT_AUTHOR_EMAIL ??= "noreply@aidenhq.ai";

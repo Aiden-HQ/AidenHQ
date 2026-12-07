@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { pgDumpSchema, TASK_STEPS, type StepCtx } from "../../src/cutover/index.ts";
+import { pgDumpSchema, TASK_STEPS, teamsFinal, type StepCtx } from "../../src/cutover/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { comment } from "../../src/work/index.ts";
@@ -141,6 +141,14 @@ describe("cutover tasks", () => {
     expect(await s.w.q("select 1 from core.task_markers where task_id = $1", [task.id])).toHaveLength(1);
   });
 
+  test("a legacy app task keeps the marker the apps platform's import finds it by", async () => {
+    const s = await setup();
+    await issue(s, { n: 10, status: "backlog", agent: s.pc.eng, description: "App: dash\n\n<!-- source:app-task:dash -->" });
+    await run(s);
+    const task = await taskByNumber(s, 10);
+    expect((await s.w.q("select marker from core.task_markers where task_id = $1", [task.id])).map((r) => r.marker)).toEqual(["app-task:dash"]);
+  });
+
   test("import is idempotent", async () => {
     const s = await setup();
     const t = await issue(s, { n: 3, status: "todo", agent: s.pc.eng });
@@ -228,6 +236,37 @@ describe("cutover tasks", () => {
       { kind: "agent", ref: "old-scout" },
       { kind: "task", ref: "WOR-12" },
     ]);
+  });
+
+  test("a team's members keep their open tasks, and an open task on the team goes to a member", async () => {
+    const s = await setup();
+    await s.w.q("update core.agents set module = 'engineering' where id = $1", [s.core.eng]);
+    // An earlier import left Amara a plain, disabled agent: the team adopts her row.
+    const amara = await s.w.agent("amara");
+    await s.w.q("update core.agents set enabled = false where id = $1", [amara]);
+    const kenji = randomUUID();
+    const write = (rel: string, text: string) => {
+      mkdirSync(dirname(join(s.mini.root, rel)), { recursive: true });
+      writeFileSync(join(s.mini.root, rel), text);
+    };
+    write(".env", `AIDENHQ_INSTANCE_DIR=${join(s.mini.root, "instance")}\n`);
+    write("instance/instance.yaml", "teams:\n  engineering:\n    template: engineering.engineer\n    defaults: { max_parallel: 4 }\n    members:\n      kenji: { name: Kenji }\n      amara: { name: Amara }\n");
+    write("config/grants/grants.json", JSON.stringify({ agents: { [s.pc.chief]: { key: "chief-of-staff" }, [s.pc.eng]: { key: "engineer", team: { name: "engineering", members: ["kenji", "amara"] } }, [kenji]: { key: "kenji", member_of: "engineer" } } }));
+    await s.w.db.owner.tx((tx) => tx.query("insert into cutover_pc.agents (id, company_id, name, status, metadata, created_at) values ($1, $2, 'Kenji', 'idle', '{}', now())", [kenji, s.pc.work]));
+    await issue(s, { n: 20, status: "todo", agent: kenji });
+    await issue(s, { n: 21, status: "done", agent: kenji });
+    await issue(s, { n: 22, status: "todo", agent: s.pc.eng });
+
+    expect(await teamsFinal(s.ctx)).toEqual({ legacy: 1, imported: 1, dropped: {} });
+    await run(s);
+    const [k] = await s.w.q("select id, enabled, module, template from core.agents where workspace_id = $1 and key = 'kenji'", [s.w.ws]);
+    expect([k.enabled, k.module, k.template]).toEqual([true, "engineering", "engineer"]);
+    expect((await taskByNumber(s, 20)).assignee_agent_id).toBe(k.id);
+    expect((await taskByNumber(s, 21)).assignee_agent_id).toBe(k.id);
+    // Kenji holds an open task, so the team's own goes to Amara, whose row is now an enabled member.
+    expect((await taskByNumber(s, 22)).assignee_agent_id).toBe(amara);
+    expect((await s.w.q("select enabled, template from core.agents where id = $1", [amara]))[0]).toEqual({ enabled: true, template: "engineer" });
+    expect(await s.w.q("select ref from cutover.report where workspace_id = $1 and kind = 'agent'", [s.w.ws])).toEqual([{ ref: "old-scout" }]);
   });
 
   test("chats keep their agent and settled state, and an open one is held by its agent", async () => {

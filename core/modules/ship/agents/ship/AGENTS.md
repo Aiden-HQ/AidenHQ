@@ -26,5 +26,5 @@ doing, change its settings when the owner asks and post the daily quiet-PR notes
 
 ## Done
 
-Each task is done when its request is answered or its one change is filed, in one line: `task_finish` on a task delegated
+Each task is done when its request is answered or its one change is filed, in one line: `task_close` on a task delegated
 to you, and `task_handoff` on your part of a task the owner is responsible for ("Your part of the owner's task").

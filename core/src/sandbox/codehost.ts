@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { z } from "zod";
 
 // Where a session's repos come from: the install's GitHub App (the kernel's own mint, ported from legacy
-// `codehost.ts` appToken and `github-app.ts`), or the bare repos of org `local` for installs without GitHub. No token
-// ever leaves the kernel: bundles and pushes are made here, never in a box.
+// `codehost.ts` appToken and `github-app.ts`), or the bare repos of org `local` for installs without GitHub. Bundles and
+// pushes are made here, never in a box; a box's `gh` is handed only a read token (`pulls`), per call, by the kernel's `/sandbox/git-token`.
 export type CodeHost = {
   reach(repo: string): Promise<boolean>;
   defaultBranch(repo: string): Promise<string>;
@@ -29,7 +29,7 @@ const PERMISSIONS: Record<Access, Record<string, string>> = {
 };
 
 // `owner/repo`, each part a name GitHub accepts: no `..`, no leading dash or dot.
-const PART = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
+const PART = /^(?!\.\.?$)[A-Za-z0-9_.-]{1,100}$/;
 export function repoParts(repo: string): [string, string] {
   const [owner, name, ...rest] = repo.split("/");
   if (rest.length || !owner || !name || !PART.test(owner) || !PART.test(name) || name.endsWith(".git")) throw new Error(`not a repository: ${repo.slice(0, 200)}`);
@@ -49,7 +49,7 @@ function appJwt(appId: string, key: string, now: number): string {
   return `${body}.${createSign("RSA-SHA256").update(body).sign(key, "base64url")}`;
 }
 
-const Installation = z.looseObject({ id: z.number().int() });
+const Installation = z.looseObject({ id: z.number().int(), permissions: z.record(z.string(), z.string()).optional() });
 const Token = z.looseObject({ token: z.string().min(1), expires_at: z.string() });
 const Repo = z.looseObject({ default_branch: z.string().min(1) });
 const OPEN_PULLS = `query($owner: String!, $name: String!, $ref: String!) {
@@ -60,18 +60,28 @@ const OpenPulls = z.looseObject({
   errors: z.array(z.unknown()).optional(),
 });
 
+/**
+ * The App as a connection's account `app` (the module host's `AppMint`): a token narrowed to one repository and the
+ * permissions asked, or undefined where the App is not set up, not installed there, or its installation has not accepted
+ * one of them. It throws when the App is set up but unusable: a caller never sends as another identity instead.
+ */
+// `fresh`: a cached "not covered" is read again, for a write about to be filed as the owner.
+export type AppMint = { token(repo: string, permissions: Record<string, "read" | "write">, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>; forget(repo: string): void };
+class NotSetUp extends Error {}
+
 // The App's id and key are read from the credential store on every mint (`github-app/app_id`, `github-app/key.pem`),
 // so a new App works without a restart. The key is used only to sign here and is never logged.
-export function githubCodeHost(secret: (name: string) => string | undefined, o: { fetchImpl?: typeof fetch; now?: () => number; api?: string } = {}): CodeHost {
+export function githubCodeHost(secret: (name: string) => string | undefined, o: { fetchImpl?: typeof fetch; now?: () => number; api?: string } = {}): CodeHost & { app: AppMint } {
   const fetchImpl = o.fetchImpl ?? fetch;
   const now = o.now ?? Date.now;
   const api = o.api ?? API;
-  const installs = new Map<string, { id: number | null; at: number }>();
+  const installs = new Map<string, { id: number | null; permissions: Record<string, string>; at: number }>();
   const tokens = new Map<string, { token: string; expiresAt: Date }>();
   const creds = () => {
     const id = secret("github-app/app_id")?.trim();
     const key = secret("github-app/key.pem");
-    if (!id || !/^[0-9]{1,12}$/.test(id) || !key?.includes("PRIVATE KEY")) throw new Error("the GitHub App is not set up: its id or key is missing");
+    if (!id && !key) throw new NotSetUp("the GitHub App is not set up: its id or key is missing");
+    if (!id || !/^[0-9]{1,12}$/.test(id) || !key?.includes("PRIVATE KEY")) throw new Error("the GitHub App's id or key in the vault is not usable");
     return { id, key };
   };
   const call = async (method: string, path: string, auth: string, body?: unknown) => {
@@ -84,37 +94,79 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     const json: unknown = await res.json().catch(() => ({}));
     return { status: res.status, json };
   };
-  const installation = async (repo: string): Promise<number | null> => {
+  // One App's credentials for a lookup and its mint, so a token is never labelled with an App that didn't make it.
+  type Creds = ReturnType<typeof creds>;
+  const installation = async (repo: string, c: Creds = creds()): Promise<{ id: number | null; permissions: Record<string, string> }> => {
     const [owner, name] = repoParts(repo);
     // Keyed by the App too, so a replaced App takes effect without a restart.
-    const c = creds();
     const k = `${c.id}:${repo.toLowerCase()}`;
     const hit = installs.get(k);
-    if (hit && now() - hit.at < LOOKUP_MS) return hit.id;
+    if (hit && now() - hit.at < LOOKUP_MS) return hit;
     const r = await call("GET", `/repos/${owner}/${name}/installation`, appJwt(c.id, c.key, now()));
     if (r.status !== 200 && r.status !== 404) throw new Error(`the GitHub App could not look up ${repo}'s installation (GitHub said ${r.status})`);
-    const id = r.status === 200 ? Installation.parse(r.json).id : null;
-    installs.set(k, { id, at: now() });
-    return id;
+    const got = r.status === 200 ? Installation.parse(r.json) : undefined;
+    const found = { id: got?.id ?? null, permissions: got?.permissions ?? {}, at: now() };
+    installs.set(k, found);
+    return found;
   };
-  const token = async (repo: string, access: Access) => {
+  // A token narrowed to this one repository and these permissions; undefined where the installation is gone or GitHub
+  // says it does not grant them (the cached lookup is dropped, so the next one reads it again).
+  const mint = async (repo: string, permissions: Record<string, string>, c: Creds = creds()): Promise<{ token: string; expiresAt: Date } | undefined> => {
     const [, name] = repoParts(repo);
-    const k = `${creds().id}:${repo.toLowerCase()}:${access}`;
+    const id = (await installation(repo, c)).id;
+    if (id === null) return undefined;
+    const k = `${c.id}:${repo.toLowerCase()}:${JSON.stringify(Object.entries(permissions).sort())}`;
     const hit = tokens.get(k);
     if (hit && hit.expiresAt.getTime() - now() > TOKEN_SLACK_MS) return hit;
-    const id = await installation(repo);
-    if (id === null) throw new Error(`the GitHub App is not installed on ${repo}`);
-    const c = creds();
-    // Narrowed to this one repository and to its contents only.
-    const r = await call("POST", `/app/installations/${id}/access_tokens`, appJwt(c.id, c.key, now()), { repositories: [name], permissions: PERMISSIONS[access] });
-    if (r.status !== 201) throw new Error(`the GitHub App could not mint a token for ${repo} (GitHub said ${r.status})`);
+    const r = await call("POST", `/app/installations/${id}/access_tokens`, appJwt(c.id, c.key, now()), { repositories: [name], permissions });
+    // A gone installation is a definite no; any other refusal (a 422 may be abuse protection) says nothing about coverage.
+    if (r.status === 404) {
+      forget(repo);
+      return undefined;
+    }
+    if (r.status !== 201) {
+      forget(repo);
+      throw new Error(`the GitHub App could not mint a token for ${repo} (GitHub said ${r.status})`);
+    }
     const t = Token.parse(r.json);
     const minted = { token: t.token, expiresAt: new Date(Date.parse(t.expires_at) || now() + 3_600_000) };
     tokens.set(k, minted);
     return minted;
   };
+  const forget = (repo: string) => {
+    const r = repo.toLowerCase();
+    for (const k of installs.keys()) if (k.endsWith(`:${r}`)) installs.delete(k);
+    for (const k of tokens.keys()) if (k.split(":")[1] === r) tokens.delete(k);
+  };
+  const token = async (repo: string, access: Access) => {
+    const t = await mint(repo, PERMISSIONS[access]);
+    if (!t) throw new Error(`the GitHub App is not installed on ${repo}, or its installation has not accepted ${Object.keys(PERMISSIONS[access]).join(" and ")}`);
+    return t;
+  };
+  const LEVEL: Record<string, number> = { read: 1, write: 2, admin: 3 };
+  const app: AppMint = {
+    async token(repo, permissions, o = {}) {
+      try {
+        const c = creds();
+        const covers = (i: { id: number | null; permissions: Record<string, string> }) => i.id !== null && Object.entries(permissions).every(([p, l]) => (LEVEL[i.permissions[p] ?? ""] ?? 0) >= (LEVEL[l] ?? 3));
+        let inst = await installation(repo, c);
+        if (!covers(inst) && o.fresh) {
+          forget(repo);
+          inst = await installation(repo, c);
+        }
+        if (!covers(inst)) return undefined;
+        const t = await mint(repo, permissions, c);
+        return t ? { token: t.token, app: c.id } : undefined;
+      } catch (err) {
+        if (err instanceof NotSetUp) return undefined;
+        throw err;
+      }
+    },
+    forget,
+  };
   return {
-    reach: async (repo) => (await installation(repo)) !== null,
+    app,
+    reach: async (repo) => (await installation(repo)).id !== null,
     token,
     async defaultBranch(repo) {
       const [owner, name] = repoParts(repo);

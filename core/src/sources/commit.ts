@@ -44,7 +44,7 @@ export function capText(s: string | null, cap = TEXT_CAP): string | null {
 }
 
 const ScopeRow = z.object({
-  state: z.enum(["starting", "history", "live", "needs_resync", "retired"]),
+  state: z.enum(["starting", "history", "live", "needs_resync", "needs_authorization", "retired"]),
   retire: z.enum(["keep", "purge"]),
   live_since: z.date().nullable(),
   live: Cursor.nullable(),
@@ -59,6 +59,7 @@ const ScopeRow = z.object({
   live_run: z.string().nullable(),
   fails: z.number(),
   last_error: z.string().nullable(),
+  auth: z.object({ cause: z.enum(["expired", "forbidden", "sso", "restricted", "app_not_installed"]), message: z.string(), url: z.string().optional(), fails: z.number(), walk: z.enum(["live", "history"]) }).nullable().default(null),
   repairs: z.number(),
   retired_at: z.date().nullable(),
   module_state: z.record(z.string(), z.unknown()),
@@ -75,15 +76,15 @@ export async function loadScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "sou
   return {
     state: r.state, retire: r.retire, liveSince: r.live_since, live: r.live, history: r.history, highCommitted: r.high_committed, polledAt: r.polled_at,
     repairedFrom: r.repaired_from, historyDays: r.history_days, everyMs: r.every_ms, resync: r.resync, nextAt: r.next_at, liveRun: r.live_run,
-    fails: r.fails, lastError: r.last_error, repairs: r.repairs, retiredAt: r.retired_at, moduleState: r.module_state,
+    fails: r.fails, lastError: r.last_error, auth: r.auth, repairs: r.repairs, retiredAt: r.retired_at, moduleState: r.module_state,
   };
 }
 
 const j = (v: unknown) => (v == null ? null : JSON.stringify(v));
 
 export async function saveScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "source" | "account" | "scope">, s: ScopeState, o: { insert?: boolean; moduleState?: Record<string, unknown> } = {}) {
-  const vals = [ws, k.source, k.account, k.scope, s.state, s.retire, s.liveSince, j(s.live), j(s.history), s.highCommitted, s.polledAt, j(s.repairedFrom), s.historyDays, s.everyMs, j(s.resync), s.nextAt, s.liveRun, s.fails, s.lastError, s.repairs, s.retiredAt];
-  const cols = "state, retire, live_since, live, history, high_committed, polled_at, repaired_from, history_days, every_ms, resync, next_at, live_run, fails, last_error, repairs, retired_at";
+  const vals = [ws, k.source, k.account, k.scope, s.state, s.retire, s.liveSince, j(s.live), j(s.history), s.highCommitted, s.polledAt, j(s.repairedFrom), s.historyDays, s.everyMs, j(s.resync), s.nextAt, s.liveRun, s.fails, s.lastError, j(s.auth), s.repairs, s.retiredAt];
+  const cols = "state, retire, live_since, live, history, high_committed, polled_at, repaired_from, history_days, every_ms, resync, next_at, live_run, fails, last_error, auth, repairs, retired_at";
   const sets = cols.split(", ").map((c, i) => `${c} = $${i + 5}`).join(", ");
   if (o.insert) {
     // S11 restarts a retired scope fresh: no cursor, no module state.

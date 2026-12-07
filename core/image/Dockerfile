@@ -1,6 +1,6 @@
 # The computer image: every sandbox runs it (sessions, checks, builds, the claude box). Built from the repository root by
 # `bun run image` (core/image/build.ts); runs under gVisor or runc, one container per run, as the launcher's uid. No login, key or
-# token is ever baked in or mounted: the box's one credential is its sandbox token. Repos arrive as kernel bundles; there is no gh.
+# token is ever baked in or mounted: the box's one credential is its sandbox token. Repos arrive as kernel bundles; `gh` reads with a per-call, repo-narrowed read token the kernel hands only its own child process (bin/gh).
 # Layer order: slow, stable layers first; the runner and configs last.
 # Pins: every FROM by digest; every download checksummed; every package at least 7 days old (versions as of 2026-11-30).
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
@@ -79,6 +79,15 @@ RUN case "$(dpkg --print-architecture)" in \
  && mkdir -p /usr/share/licenses/mailpit && tar -xzf /tmp/mailpit.tgz -C /tmp mailpit LICENSE \
  && mv /tmp/mailpit /usr/local/bin/mailpit && mv /tmp/LICENSE /usr/share/licenses/mailpit/LICENSE && rm /tmp/mailpit.tgz \
  && chmod 755 /usr/local/bin/mailpit && mailpit version | grep -q 'v1\.34\.0'
+# gh 2.105.0 (the checksummed release .deb), for reading: bin/gh (/usr/local/bin/gh) hands it a read token per call (/usr/local/bin/gh comes before /usr/bin/gh on every PATH). No login, config or token is stored.
+RUN case "$(dpkg --print-architecture)" in \
+      amd64) sum=1dac939af3e84fb3861927c984b357531341be9403b889e4aa86e8822145a09d ;; \
+      arm64) sum=d17e9b089ce0356679c9fa1898f3a7d38dccf943d529acaa94c24e8a4584e0ae ;; \
+    esac \
+ && curl -fsSLo /tmp/gh.deb "https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_linux_$(dpkg --print-architecture).deb" \
+ && echo "$sum  /tmp/gh.deb" | sha256sum -c - \
+ && apt-get update && apt-get install -y --no-install-recommends /tmp/gh.deb && rm -f /tmp/gh.deb && rm -rf /var/lib/apt/lists/* \
+ && /usr/bin/gh --version | grep -q 2.105.0
 # rustup-init 1.29.3 (checksummed) installs the pinned toolchain into /opt/rust; CARGO_HOME stays under the user's HOME.
 ENV RUSTUP_HOME=/opt/rust/rustup
 RUN case "$(dpkg --print-architecture)" in \
@@ -157,8 +166,11 @@ RUN cd /opt/aidenhq && bun install --frozen-lockfile --ignore-scripts && bun pm 
 # ---- The files that change often ----
 COPY services/computer/image/ui-review /opt/aidenhq/ui-review
 COPY --chmod=755 core/image/bin/sleep core/image/bin/aidenhq-browse /opt/aidenhq/bin/
+COPY --chmod=755 core/image/bin/gh /usr/local/bin/gh
 # On the image's own PATH: a check's entrypoint resolves there, not through a login shell.
 COPY --chmod=755 core/image/bin/aidenhq-sbom /usr/local/bin/aidenhq-sbom
+# The product's supply-chain checks, run by a local change's check (codehost-local `checks/tests.sh`) from copies the change can't edit.
+COPY modules/ci/template/.github/supply-chain/npm-age.ts modules/ci/template/.github/supply-chain/pins.ts modules/ci/template/.github/supply-chain/best-version.ts /opt/aidenhq/supply-chain/
 COPY core/launcher/protocol.ts /opt/aidenhq/launcher/protocol.ts
 COPY core/image/runner /opt/aidenhq/image/runner
 COPY core/image/preamble.md /opt/aidenhq/image/preamble.md
@@ -176,7 +188,7 @@ COPY core/image/home/pnpm-config.yaml /etc/aidenhq/home/.config/pnpm/config.yaml
 COPY core/image/home/pnpm-rc /etc/aidenhq/home/.config/pnpm/rc
 RUN chmod -R a+rX /etc/aidenhq /etc/uv /etc/pip.conf /opt/aidenhq
 # The checks, writing nothing: the tools exist and Chrome launches.
-RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sqlite3 curl ffmpeg convert shellcheck xxd node bun pnpm python3 uv go cargo make tmux ttyd gitleaks syft grype aidenhq-sbom codex claude agent-browser chromium ui-review initdb aidenhq-session; do \
+RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sqlite3 curl ffmpeg convert shellcheck xxd node bun pnpm python3 uv go cargo make tmux ttyd gitleaks syft grype aidenhq-sbom codex claude gh agent-browser chromium ui-review initdb aidenhq-session; do \
       command -v "$c" >/dev/null || { echo "$c isn't installed" >&2; exit 1; }; \
     done \
  && node -e 'require("/opt/aidenhq/ui-review/node_modules/playwright-core").chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH }).then((b) => b.close())' \

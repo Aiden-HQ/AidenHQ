@@ -1,9 +1,12 @@
 // The phones and desktops that get notifications: the Board's device list (enroll, rename, remove) and the owner's test of a
 // notice channel. A device is a Web Push subscription row of the core (`core.push_subscriptions`); the key pair the Board's
-// browser subscribes against, and that signs each push, is the vault's `vapid.json`, made on first use.
+// browser subscribes against, and that signs each push, is the vault's `vapid.json`, made on first use. Enrolling also
+// pairs the browser as a device (`core.devices`): its key, returned once, is what the worker's Approve and Reject decide
+// with (`POST /api/decisions/:id`). Removing the device, or enrolling it again, revokes that key in the database.
 import { randomUUID } from "node:crypto";
 import webpush from "web-push";
 import { z } from "zod";
+import type { Identity } from "../identity/index.ts";
 import { refuse, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { NotifyTestInput, NotifyTestResult, Ok, PushAdd, PushAdded, PushList, PushRename } from "./contract.ts";
@@ -11,6 +14,7 @@ import { NoInput, route, type AnyRoute } from "./route.ts";
 
 export type PushDeps = {
   store: Store;
+  devices: Pick<Identity, "issueDevice">;
   // The vault's `vapid.json`; absent where no module host runs.
   vault?: { get(name: string): string | undefined; put(name: string, value: string): void };
   // One test message through one channel alone (the notice queue's `test`).
@@ -63,14 +67,24 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
       async handle({ ws, user, input }) {
         if (!user) return refuse("not_owner", "sign in as the owner");
         if (!d.vault) return off();
-        // One row per browser subscription: enrolling again keeps its id and takes the new name and keys.
-        const id = randomUUID();
-        const { rows } = await d.store.pool.query(
-          `insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth, label) values ($1, $2, $3, $4, $5, $6)
-           on conflict (workspace_id, endpoint) do update set p256dh = excluded.p256dh, auth = excluded.auth, label = excluded.label returning id`,
-          [ws, id, input.subscription.endpoint, input.subscription.keys.p256dh, input.subscription.keys.auth, input.label],
-        );
-        return { id: String(rows[0]?.id) };
+        // One row per browser subscription: enrolling again keeps its id and takes the new name, keys and device key.
+        return d.store.tx(async (tx) => {
+          // A new key for a device still listed, on its own endpoint: a device removed meanwhile stays removed.
+          if (input.rekey !== undefined) {
+            const held = await tx.query("select 1 from core.push_subscriptions where workspace_id = $1 and id = $2 and endpoint = $3 for update", [ws, input.rekey, input.subscription.endpoint]);
+            if (!held.rowCount) return refuse("not_found", "no such device");
+            const paired = await d.devices.issueDevice(tx, ws, user, input.label);
+            await tx.query("update core.push_subscriptions set device_id = $3 where workspace_id = $1 and id = $2", [ws, input.rekey, paired.device]);
+            return { id: input.rekey, key: paired.deviceKey };
+          }
+          const paired = await d.devices.issueDevice(tx, ws, user, input.label);
+          const { rows } = await tx.query(
+            `insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth, label, device_id) values ($1, $2, $3, $4, $5, $6, $7)
+             on conflict (workspace_id, endpoint) do update set p256dh = excluded.p256dh, auth = excluded.auth, label = excluded.label, device_id = excluded.device_id returning id`,
+            [ws, randomUUID(), input.subscription.endpoint, input.subscription.keys.p256dh, input.subscription.keys.auth, input.label, paired.device],
+          );
+          return { id: String(rows[0]?.id), key: paired.deviceKey };
+        });
       },
     }),
     route({

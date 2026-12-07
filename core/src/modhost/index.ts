@@ -9,6 +9,7 @@ import type { Store } from "../store/index.ts";
 import type { Executor, ReviewHook, ToolPorts, ToolResult } from "../writes/index.ts";
 import { ADDED_MODULE, addedConnections, type Added } from "./added.ts";
 import { appsAccess, type Apps } from "./apps.ts";
+import type { AppMint } from "./app-account.ts";
 import { credentialStore, type CredentialStore } from "./credentials.ts";
 import { createExecutor } from "./executor.ts";
 import { hostFns, ownSourceRead, type Credentials } from "./host-api.ts";
@@ -31,20 +32,21 @@ import { secretMaps, type SecretMaps } from "./secret-maps.ts";
 export { secretMaps, type SecretMaps };
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { createToolHost } from "./tools.ts";
-import { HostRefused, opNamespaces, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
+import { HostRefused, opNamespaces, OWNER_CALL, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
 export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts, type AdapterPairing } from "./adapter-client.ts";
 export { ADDED_CALLBACK, ADDED_MODULE, ADDED_NAME, propose, type Added, type AddedAuth, type AddedDef, type AddedRow, type AddedSecrets, type AddedTool, type DraftTest } from "./added.ts";
 export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
-export { appUrl, createGate, gateSecret, gateTable, identityKeys, whoIs, GATE_HEADER, type Gate, type GateDeps, type GateTable } from "./gate.ts";
+export { appUrl, appUrls, createGate, gateSecret, gateTable, identityKeys, whoIs, GATE_HEADER, type Gate, type GateDeps, type GateTable } from "./gate.ts";
 export { connectionDir, type Credential, type CredentialStore } from "./credentials.ts";
+export type { AppMint } from "./app-account.ts";
 export { canRefresh, StoredToken } from "./oauth.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
 export { createMcp, type Mcp, type McpOutcome } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { ownerAction } from "./setup.ts";
-export { ceilingOf, seedGrants, WEB_SEARCH, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
+export { ceilingOf, seedGrants, syncTeams, WEB_SEARCH, type DeclOpts, type Seed, type Subject } from "./declarations.ts";
 export { publishModule, treeDigest, type LoadedModule, type ModuleDirs, type PublishOpts, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
 export { KERNEL_DIGEST, loadModules, notReadOnly, seedKernelModule, type PinnedDir } from "./registry.ts";
@@ -68,6 +70,8 @@ export type ModuleHostOpts = {
   // Defaults: the platform's sandbox, the kernel's credential store, the public-internet net policy.
   sandbox?: Sandbox | { unavailable: string };
   credentials?: Credentials;
+  // The install's code-host App (the kernel's mint): a connection that declares `app` writes and reads as it where it covers the target.
+  app?: AppMint;
   // The board's https address, if it has one: where a sign-in's vendor may return (route.ts).
   board?: string;
   net?: NetPolicy;
@@ -533,6 +537,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     vault: o.vault,
     net,
     credentials,
+    ...(o.app ? { app: o.app } : {}),
     notify,
     callTool,
   })) fns.set(k, f);
@@ -614,8 +619,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   });
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
-  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
-  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
+  const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.app ? { app: o.app } : {}), timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
+  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.app ? { app: o.app } : {}), vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
   const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (connection) => toolHost.refresh({ live: true, connection }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
   const mine = addedTaken ? undefined : await added.module();
   if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);
@@ -768,7 +773,11 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
     apps,
     readAs: (by, c, authority) => readAs(by, c, authority),
-    readOwner: (c) => toolHost.readFor(undefined, c),
+    // The owner's own page read: the module it asks acts for the owner (`OWNER_CALL`), never for an agent.
+    readOwner(c) {
+      const m = registry.ownerOf(c.connection);
+      return toolHost.readFor(undefined, c, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined);
+    },
     registerOpNamespace(prefix, rest) {
       if (ops.has(prefix)) throw new Error(`op namespace ${prefix} is already registered`);
       ops.set(prefix, rest);

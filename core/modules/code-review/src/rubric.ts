@@ -6,7 +6,9 @@ import type { Tier } from "../recipe/tiers.ts";
 import { gated, openOnly, sameCombo, type Combo, type TierCfg } from "./config.ts";
 
 export type Reason = { code: string; text: string; unblock?: string };
-export type Run = { engine: Combo["engine"]; model: string; effort: string; moment: "open" | "push"; head: string; status: "queued" | "running" | "done" | "failed" | "skipped"; posted: "pending" | "posted" | "refused" | null; why: string | null; created: number };
+export type Run = { engine: Combo["engine"]; model: string; effort: string; moment: "open" | "push"; head: string; status: "queued" | "running" | "done" | "failed" | "skipped"; posted: "pending" | "posted" | "refused" | null; why: string | null;
+  /** What a finished review left unread: the head still passes, said as partial coverage. */
+  partial?: string | null; created: number };
 export type OpenFinding = { id: string; title: string; path: string; line: number };
 export type Facts = {
   /** Whether the repo is in the watch list; an unwatched repo has no review coming, so the gate passes it. */
@@ -25,7 +27,7 @@ export type Facts = {
   /** Important findings still open that a mandatory, posted run found. */
   open: OpenFinding[];
 };
-export type Verdict = { verdict: "pass" | "wait"; reasons: Reason[]; requires_review: boolean; tier?: Tier; open_important: number };
+export type Verdict = { verdict: "pass" | "wait"; reasons: Reason[]; requires_review: boolean; tier?: Tier; open_important: number; partial?: true };
 
 /** A run its model call was refused by the install's spend limit (the gateway's words). */
 const SPEND_LIMIT = /spend limit (?:was )?reached|spend cap reached|cap_reached/i;
@@ -99,7 +101,8 @@ export function verdict(f: Facts): Verdict {
     else if (r.status === "skipped") reasons.push({ code: "not_reviewed", text: `${short(f.head)} hasn't been reviewed by every mandatory reviewer (${(r.why ?? "").slice(0, 200)})`, unblock: "say `aiden review` on the pull request" });
   }
   if (f.open.length) findings();
-  return reasons.length ? wait(reasons) : { verdict: "pass", reasons: [], requires_review: true, tier: f.tier.name, open_important: 0 };
+  // Partial coverage is said, never waited on (legacy finalOf): never presented as clean.
+  return reasons.length ? wait(reasons) : { verdict: "pass", reasons: [], requires_review: true, tier: f.tier.name, open_important: 0, ...(runs.some((r) => r.partial) ? { partial: true as const } : {}) };
 }
 
 /** The reasons that fail the head's status: each needs an action before it can merge. The others wait (pending). */
@@ -112,7 +115,7 @@ export type Status = { state: "pending" | "success" | "failure"; description: st
  * written for a head that is not final.
  */
 export function statusOf(v: Verdict): Status | undefined {
-  if (v.verdict === "pass") return { state: "success", description: v.requires_review ? "code review passed" : "code review not required for this change" };
+  if (v.verdict === "pass") return { state: "success", description: !v.requires_review ? "code review not required for this change" : v.partial ? "code review passed, with partial coverage" : "code review passed" };
   const codes = v.reasons.map((r) => r.code);
   if (codes.some((c) => c === "config" || c === "moved") || (!v.tier && codes.includes("not_started"))) return undefined;
   if (codes.includes("findings")) return { state: "failure", description: `${v.open_important} important finding${v.open_important === 1 ? "" : "s"} open` };

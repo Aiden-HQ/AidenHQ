@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { world } from "../../../test/fixture.ts";
 import { memVault } from "../../../test/sources-fixture.ts";
 import { until } from "../../../test/until.ts";
+import { authNeed, forbiddenNeed, orgLevelForbidden } from "../src/api.ts";
 import { githubSource } from "../src/source.ts";
 import { config, fakeGithub } from "./fake-github.ts";
 
@@ -13,7 +14,7 @@ const HOST = ["baseline", "first_seen_at", "ingested_at", "seq", "tsv"];
 const tape = (name: string) => JSON.parse(readFileSync(new URL(`./tapes/${name}`, import.meta.url), "utf8"));
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
-type Opts = { bulk?: boolean; features?: string[]; orgs?: string[]; coverage?: string[]; repos?: string[]; page?: number; window?: number; searchPage?: number; searchPages?: number };
+type Opts = { bulk?: boolean; features?: string[]; orgs?: string[]; coverage?: string[]; repos?: string[]; page?: number; window?: number; searchPage?: number; searchPages?: number; origin?: string };
 async function setup(o: Opts = {}) {
   const gh = fakeGithub();
   const ref: { offsetMs: number } = { offsetMs: 0 };
@@ -35,6 +36,7 @@ async function setup(o: Opts = {}) {
   const w = await world({
     sources: { loaded: [{ module: "github", connection: "github", decl: source.decl }], calls, vault: memVault() },
     sourceNeeds: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: needs.features, appSources: [] }) },
+    ...(o.origin ? { board: { listen: { port: 0, hostname: "127.0.0.1" }, origin: o.origin } } : {}),
   });
   await w.db.owner.tx(async (tx) => {
     await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded')", [w.ws]);
@@ -439,6 +441,99 @@ test("org: a window of items all changed in one second cannot move and fails the
       return typeof e === "string" ? e : false;
     });
     expect((await s.scope("org:o")).last_error).toMatch(/cannot move/);
+  }));
+
+test("an org's SAML SSO refusal is a typed need the scheduler backs off into one needs-authorization state", () =>
+  run({ orgs: ["o"] }, async (s) => {
+    serveOrg(s, tape("org.input.json"));
+    await s.connect();
+    await s.idle("org:o");
+    // GitHub blocks the org's search behind SAML SSO: a 422 whose body names the org. Every read from now refuses that way.
+    const sso = { cause: "sso", message: "Access to the requested organization (o) is blocked by SAML SSO.", url: "https://github.com/orgs/o/sso" };
+    s.gh.failures.push((req) => (req.url.includes("/search/issues") ? { status: 422, headers: {}, body: JSON.stringify({ message: sso.message }) } : undefined));
+    // Three refusals in a row (no good pass between) stop the normal cadence and expose the waiting state.
+    for (let i = 0; i < 3; i++) {
+      s.ref.offsetMs += 20 * MIN;
+      s.w.clock.offsetMs = s.ref.offsetMs;
+      await s.nextPass("org:o").catch(() => undefined);
+    }
+    const waiting = await s.scope("org:o");
+    expect(waiting.state).toBe("needs_authorization");
+    expect(waiting.auth).toMatchObject(sso);
+    expect(waiting.last_error).toBe(sso.message);
+  }));
+
+test("a GraphQL SSO refusal names the org the query asked for, never a word from its message", () =>
+  run({ orgs: ["o"] }, async (s) => {
+    serveOrg(s, tape("org.input.json"));
+    // GitHub blocks a whole query behind SAML with a message that says "organization SAML enforcement" and no slug in it:
+    // the recovery link must still be the queried org's page, not `/orgs/SAML/sso`.
+    s.gh.gql("boards", () => ({ data: null, errors: [{ type: "FORBIDDEN", message: "Resource protected by organization SAML enforcement.", extensions: { saml_failure: true } }] }));
+    // The connect pass is the first refusal (the boards read is refused, so nothing polls); two more trips the bound.
+    await s.connect();
+    for (let i = 0; i < 3; i++) {
+      s.ref.offsetMs += 20 * MIN;
+      s.w.clock.offsetMs = s.ref.offsetMs;
+      await s.nextPass("org:o").catch(() => undefined);
+    }
+    expect((await s.scope("org:o")).auth).toMatchObject({ cause: "sso", url: "https://github.com/orgs/o/sso" });
+  }));
+
+test("a 403 on one repository is that repo's grant, not the credential's; a credential-level 403 is a need", () => {
+  // The App loses access to one repo: a per-repo read 403s and stays an ordinary failed pass, so the owner grants the repo
+  // and the next pass reads it (no whole-scope backoff for a day).
+  expect(authNeed(403, {}, { message: "Resource not accessible by integration" }, "/repos/o/r/actions/runs")).toBeUndefined();
+  expect(authNeed(403, {}, { message: "Resource not accessible by integration" }, "/repos/o/r/pulls/1/files")).toBeUndefined();
+  // A credential-level read (an org, a search, the account) is the sign-in's, so it is a need.
+  expect(authNeed(403, {}, { message: "Resource not accessible by integration" }, "/users/o")).toMatchObject({ cause: "forbidden" });
+  expect(authNeed(403, {}, { message: "Resource not accessible by integration" }, "/search/issues?q=x")).toMatchObject({ cause: "forbidden" });
+});
+
+test("a 404 on an org read is the App not installed; a 404 on a repo or another path is a gone object", () => {
+  const need = authNeed(404, {}, { message: "Not Found" }, "/orgs/o/repos");
+  expect(need).toMatchObject({ cause: "app_not_installed", url: "https://github.com/organizations/o/settings/installations" });
+  expect(authNeed(404, {}, { message: "Not Found" }, "/repos/o/gone")).toBeUndefined();
+  expect(authNeed(404, {}, { message: "Not Found" }, "/users/nobody")).toBeUndefined();
+});
+
+test("a per-repo GraphQL FORBIDDEN stays an ordinary failure; an org-level one is a need", () => {
+  const bare = { type: "FORBIDDEN", message: "Resource not accessible by integration" };
+  expect(orgLevelForbidden(bare, { owner: "o", name: "r" })).toBe(false);
+  expect(orgLevelForbidden(bare, { org: "o" })).toBe(true);
+  expect(orgLevelForbidden({ ...bare, extensions: { saml_failure: true } }, { owner: "o", name: "r" })).toBe(true);
+});
+
+test("a plain GraphQL refusal keeps GitHub's own words and names no org policy page", () => {
+  // A board the signed-in user lost access to answers a bare FORBIDDEN: no OAuth policy, no SSO, no IP allow-list. The need
+  // must not guess the org's OAuth policy page (it cannot restore the user's access), so it carries no `url` and the kernel
+  // falls back to the connection's Connect dialog. An OAuth restriction GitHub does name still gets the policy page.
+  const plain = forbiddenNeed({ type: "FORBIDDEN", message: "Resource not accessible by integration" }, "x", "o");
+  expect(plain).toMatchObject({ cause: "forbidden", message: "Resource not accessible by integration" });
+  expect(plain.url).toBeUndefined();
+  const oauth = forbiddenNeed({ type: "FORBIDDEN", message: "Resource not accessible by integration: OAuth App access restrictions" }, "x", "o");
+  expect(oauth).toMatchObject({ cause: "restricted", url: "https://github.com/orgs/o/settings/oauth_application_policy" });
+});
+
+test("a board the credential may no longer read is an authorization need with GitHub's own reason, not a failed pass", () =>
+  run({ orgs: ["o"], origin: "https://board.example" }, async (s) => {
+    serveOrg(s, tape("org.input.json"));
+    await s.connect();
+    await s.idle("org:o");
+    const before = await s.w.q("select item_id, removed from src_github.project_item order by item_id");
+    // The App stays installed but loses Projects: read: the board answers a null project behind a FORBIDDEN.
+    s.gh.gql("board_items", () => ({ data: { organization: { projectV2: null } }, errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }] }));
+    for (let i = 0; i < 3; i++) {
+      s.ref.offsetMs += 2 * 3_600_000;
+      s.w.clock.offsetMs = s.ref.offsetMs;
+      await s.nextPass("org:o").catch(() => undefined);
+    }
+    const waiting = await s.scope("org:o");
+    expect(waiting.state).toBe("needs_authorization");
+    // A plain refusal names no OAuth policy, so the need keeps GitHub's own words and no page: the kernel fills the board's
+    // Connect dialog for the connection (an org policy page cannot restore a board the account lost access to).
+    expect(waiting.auth).toMatchObject({ cause: "forbidden", message: expect.stringContaining("Resource not accessible by integration"), url: "https://board.example/#/settings/connections?connect=github" });
+    // Nothing was marked removed by the unreadable board.
+    expect(await s.w.q("select item_id, removed from src_github.project_item order by item_id")).toEqual(before);
   }));
 
 test("a refused permission read or a repo that is gone does not fail the scopes or the feed", () =>
