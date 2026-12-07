@@ -31,6 +31,8 @@ export async function sourceWorld(o: {
   const vault = memVault();
   const ref: { read?: ReturnType<typeof sourceReader>; ws?: WorkspaceId; w?: World } = {};
   const requests: Request[] = [];
+  // What the source asked the host to tell the owner (`ctx.notify`), by key.
+  const notices: { text: string; key: string; kind?: "alert" | "info" }[] = [];
   const now = () => new Date(Date.now() + (ref.w?.clock.offsetMs ?? 0));
   const impl = o.impl(now);
   const ops = sourceOps({ [impl.decl.name]: impl });
@@ -41,7 +43,7 @@ export async function sourceWorld(o: {
     http: { fetch: unavailable("http.fetch") },
     stream: { open: unavailable("stream.open"), send: unavailable("stream.send") },
     secret: { header: unavailable("secret.header"), sign: unavailable("secret.sign") },
-    notify: unavailable("notify"),
+    notify: async (text, n) => void notices.push({ text, ...n }),
     services: { call: unavailable("services.call") },
     tools: {
       async call(connection, tool, args) {
@@ -90,7 +92,7 @@ export async function sourceWorld(o: {
   ref.read = sourceReader({ databaseUrl: w.db.url, store: w.db.store, vault });
   await w.db.owner.tx(async (tx) => {
     await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded')", [w.ws, o.module]);
-    await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $2, '{}', 'connected')", [w.ws, o.connection]);
+    await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, '{}', 'connected')", [w.ws, o.connection, o.module]);
   });
   const api = w.core.sources;
   if (!api) throw new Error("the sources runner is not wired");
@@ -109,9 +111,10 @@ export async function sourceWorld(o: {
   return {
     w,
     requests,
+    notices,
     now,
     connection: o.connection,
-    connect: () => api.connect(w.ws, o.connection, "acct"),
+    connect: () => api.connect(w.ws, impl.decl.name, "acct"),
     settle,
     scopes,
     // `failures`: a scope that failed counts as done (its backoff is not skipped), for a test of the failure itself.

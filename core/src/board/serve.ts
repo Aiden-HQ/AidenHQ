@@ -23,8 +23,12 @@ const SLOW = [
   { path: /^\/(?:api\/sign-in\/oidc|auth\/oidc\/callback)$/, seconds: 45 },
   // A model sign-in's test call (90 s), a Library browse (90 s) and an install's two pinned git fetches (120 s each).
   { path: /^\/api\/connections\/[^/]+\/test$/, seconds: 100 },
+  // An adapter's pairing: starting waits for the vendor's first step and signing out for its logout, each each up to 60 s after a 60 s session setup, behind a status read of the same size.
+  { path: /^\/api\/connections\/[^/]+\/(?:connect|disconnect)$/, seconds: 250 },
   { path: /^\/api\/modules$/, seconds: 100 },
   { path: /^\/api\/library\/install$/, seconds: 255 },
+  // Resolving a marketplace's branch is one bounded git fetch (120 s).
+  { path: /^\/api\/marketplaces\/resolve$/, seconds: 125 },
 ];
 
 /** The listener options the Board needs: its upload bound, its slow paths and its headers on static files. */
