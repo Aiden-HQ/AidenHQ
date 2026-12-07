@@ -98,7 +98,7 @@ type Parts = {
   instanceBase?: () => Promise<string | null>;
   // A local module's files at the instance repository's main, with that commit; and the module put at a commit that landed
   // (its pinned source). Absent without an instance repository.
-  instanceModule?: (name: string) => Promise<{ base: string; files: { path: string; data?: Buffer }[] } | Refusal>;
+  instanceModule?: (name: string) => Promise<{ base: string; files: { path: string; mode?: string; data?: Buffer }[] } | Refusal>;
   pin?: (name: string, sha: string) => Promise<string | undefined>;
 };
 

@@ -92,11 +92,13 @@ function createTransfers(now: () => number = Date.now) {
 }
 
 /** An existing module's files as `module/<path>` entries: its plan left out; a file a folder never carries, or past the bounds, refuses the download. */
-function downloadable(files: { path: string; data?: Buffer }[]): Entry[] | Refusal {
+function downloadable(files: { path: string; mode?: string; data?: Buffer }[]): Entry[] | Refusal {
   let bytes = 0;
   const out: Entry[] = [];
   for (const f of [...files].sort((x, y) => (x.path < y.path ? -1 : 1))) {
     if (f.path === PLAN_FILE) continue;
+    // Only regular files move in a build folder; the proposal replaces the whole folder, so a symlink or submodule the download would leave out would be deleted by it.
+    if (f.mode !== undefined && f.mode !== "100644" && f.mode !== "100755") return refuse("not_movable", `${f.path.slice(0, 120)} is a symbolic link or submodule a build folder never carries: change this module in the instance repository`);
     // The proposal replaces the whole folder, so a file this download would leave out would be deleted by it: refuse instead.
     if (SKIP.test(f.path)) return refuse("not_movable", `${f.path.slice(0, 120)} is a file a build folder never carries (secrets, build output): change this module in the instance repository`);
     // A file the instance repository's listing did not read (too large) is no part of a folder that moves whole.
@@ -113,7 +115,7 @@ type BuildKitDeps = {
   kit(kind: string, name: string): { files: { path: string; text: string }[] } | { refused: string };
   kinds: readonly [string, ...string[]];
   /** A local module's files as the instance repository's main holds them, and that commit (the `base` its proposal names), or why not. */
-  existing(name: string): Promise<{ base: string; files: { path: string; data?: Buffer }[] } | Refusal>;
+  existing(name: string): Promise<{ base: string; files: { path: string; mode?: string; data?: Buffer }[] } | Refusal>;
   /** The owner's own proposal of a module onto the instance repository (`code.propose_module`), then the module put at that commit; `notActivated` says why it was not. */
   propose(ws: WorkspaceId, user: UserId, p: { name: string; base: string; files: Record<string, string>; plan: string }): Promise<{ commit: string; notActivated?: string } | Refusal>;
   /** Whether `user` is the owner, asked again when an address is redeemed. */

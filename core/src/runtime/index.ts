@@ -808,13 +808,15 @@ function sourcesApi(d: SourcesDeps, listeners: Listeners) {
 
 // `computers_max` as set, else the host's memory in GB divided by 1.5, within 4 to 64 (the setting's documented default).
 /** A local module's files at the instance repository's main, and that commit: what `build_kit` hands down, and the base its proposal names. */
-async function instanceModule(git: GitCache, repo: string | undefined, name: string): Promise<{ base: string; files: { path: string; data?: Buffer }[] } | Refusal> {
+export async function instanceModule(git: GitCache, repo: string | undefined, name: string): Promise<{ base: string; files: { path: string; mode?: string; data?: Buffer }[] } | Refusal> {
   if (!repo) return refuse("no_instance_repo", "this install has no instance repository");
   const { head } = await git.fetch(repo);
   // The listing's own byte bound is the folder's (24 MiB): what a download leaves out (build output) is dropped after, so it never counts.
   const tree = await git.tree(repo, head, `modules/${name}`, 24 * 1024 * 1024);
   if (!tree) return refuse("no_module", `the instance repository has no local module ${name}`);
-  return { base: head, files: tree.flatMap((e) => (e.size === undefined ? [] : [{ path: e.path, ...(e.bytes ? { data: e.bytes } : {}) }])) };
+  // A regular file carries its bytes; any other entry (a symlink or submodule, no size) is kept with its mode, so the download
+  // refuses it rather than leaving it out (the proposal would delete it).
+  return { base: head, files: tree.map((e) => ({ path: e.path, mode: e.mode, ...(e.bytes ? { data: e.bytes } : {}) })) };
 }
 
 /** Puts the local module `name` at the instance-repository commit `sha`: its pinned source is saved as the owner's own settings save, once the reviewed change that made the commit has landed. */
