@@ -181,6 +181,8 @@ routines:
       triage the new src_security rows since your cursor, verify each new high or critical finding, file fix tasks
       (deduplicated by finding), tell the owner only what is theirs — a clean triage sends nothing and logs its posture for the Fleet Ops digest — then close this task with counts.
     concurrency: skip_if_active
+    needs:
+      - apps
     wake: live
     event:
       connection: security
@@ -197,6 +199,8 @@ routines:
       Today is {{date}}. Follow "Weekly summary" in your handbook: news and advisories for our stack, the week's
       medium and low findings, open fix tasks; one summary task for the owner, then close this task.
     concurrency: skip_if_active
+    needs:
+      - apps
     schedules:
       - schedule: 0 9 * * 1
         timezone: ${settings.timezone}
