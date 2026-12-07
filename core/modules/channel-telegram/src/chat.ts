@@ -20,8 +20,8 @@ export function chat(events: Delivered[]): Effect[] {
       out.push({ kind: "reply", position: e.position, agent: AIDEN, body: "I forwarded you the message above.", passed: `Forwarded from ${data.forwarded_from}:\n\n${text}` });
       continue;
     }
-    // Telegram may add the bot's name to a command (`/stop@my_bot`).
-    const stop = /^\/stop(?:@\w+)?(?:\s+@([a-z0-9][a-z0-9_-]{0,63}))?$/.exec(text);
+    // Only the bare command: `/stop@some_bot` names a bot, and this one doesn't know its own name.
+    const stop = /^\/stop(?:\s+@([a-z0-9][a-z0-9_-]{0,63}))?$/.exec(text);
     if (stop) {
       out.push({ kind: "stop", position: e.position, agent: stop[1] ?? AIDEN });
       continue;

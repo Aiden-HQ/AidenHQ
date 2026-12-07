@@ -500,7 +500,7 @@ test("a reply to an agent's chat lands on its chat task, and names one target", 
     expect((await s.w.q("select why from core.dispositions where outcome = 'refused'")).map((r) => String(r.why))).toEqual([expect.stringContaining("names one task"), expect.stringContaining("names one task")]);
   }));
 
-test("an owner's stop ends the live run on that agent's chat only, once, and its receipt reaches its own module", () =>
+test("an owner's stop ends the live run on that agent's chat only, once, and its receipt reaches only its own module", () =>
   run(async (s) => {
     const agent = await s.w.agent("aide");
     const gate = Promise.withResolvers<void>();
@@ -508,8 +508,16 @@ test("an owner's stop ends the live run on that agent's chat only, once, and its
     const chat = await s.w.task(agent, { title: "Chat with aide" });
     await s.w.q("update core.agents set chat_task = $2 where id = $1", [agent, chat]);
     await until("the chat's run is live", async () => (await s.w.attempts(chat)).length === 1);
-    const sub = await s.sub();
-    s.ref.handle = async (events) => events.map((e) => ({ kind: "stop", position: e.position, agent: (e.body as { text: string }).text }));
+    // Another module reading everything the watcher module emits, and the watcher reading its own receipts.
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "notes", filter: { connection: "watcher", resource: "*" } }]));
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" } }, { handler: "receipts", filter: { connection: "watcher", resource: "*" } }]));
+    const subOf = async (m: string, h: string) => z.string().parse((await s.w.q("select id from core.subscriptions where module = $1 and handler = $2", [m, h]))[0]?.id);
+    const [sub, otherSub, receiptsSub] = [await subOf("watcher", "on_chat"), await subOf("other", "notes"), await subOf("watcher", "receipts")];
+    const seen: Record<string, string[]> = { notes: [], receipts: [] };
+    s.ref.handle = async (events, handler) => {
+      if (handler !== "on_chat") return (seen[handler ?? ""]?.push(...events.map((e) => e.kind)), []);
+      return events.map((e) => ({ kind: "stop", position: e.position, agent: (e.body as { text: string }).text }));
+    };
     // Not the owner's word, and an agent with no chat: both refused, and the run goes on.
     await s.post({ id: "t1", text: "aide" });
     await s.post({ id: "t2", text: "nobody", owner: true });
@@ -524,10 +532,44 @@ test("an owner's stop ends the live run on that agent's chat only, once, and its
     await drained(s, sub);
     expect(await s.w.core.subscriptions.replay(s.w.ws, sub, await s.position("t3"), s.w.owner)).toBeUndefined();
     await drained(s, sub);
+    await drained(s, otherSub);
+    await drained(s, receiptsSub);
     const outcomes = await s.w.q("select source, body from events.log where kind = 'stop.outcome' order by position");
     expect(outcomes.map((o) => [o.source, o.body.outcome])).toEqual([["watcher", "refused"], ["watcher", "refused"], ["watcher", "stopped"], ["watcher", "idle"]]);
     expect(outcomes[0]?.body.why).toContain("does not carry the owner's authority");
     expect(outcomes[1]?.body.why).toContain("agent nobody has no chat");
+    expect(seen.receipts).toEqual(["stop.outcome", "stop.outcome", "stop.outcome", "stop.outcome"]);
+    expect(seen.notes).toEqual([]);
+  }));
+
+test("a stop batched after the owner's message stops the run that message starts; a reassigned chat is not the agent's", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("aide");
+    const gate = Promise.withResolvers<void>();
+    s.w.bodies.set(agent, async () => (await gate.promise, {}));
+    const sub = await s.sub();
+    s.ref.handle = async (events) =>
+      events.map((e) => {
+        const text = (e.body as { text: string }).text;
+        return text === "/stop" ? { kind: "stop", position: e.position, agent: "aide" } : { kind: "reply", position: e.position, agent: "aide", body: text };
+      });
+    // Both in one batch: the message's run starts before the stop is applied, so the stop ends it.
+    await s.post({ id: "b1", text: "start something", owner: true });
+    await s.post({ id: "b2", text: "/stop", owner: true });
+    await drained(s, sub);
+    const chat = TaskId.parse((await s.w.q("select chat_task from core.agents where id = $1", [agent]))[0]?.chat_task);
+    expect((await s.w.q("select body from events.log where kind = 'stop.outcome'")).map((r) => r.body.outcome)).toEqual(["stopped"]);
+    // Stopped before it ran: no run is live, and none runs after.
+    await s.w.core.pass();
+    expect(await s.w.pending(agent, chat)).toMatchObject({ live_run: null });
+    expect((await s.w.attempts(chat)).filter((a) => a.state === "running")).toEqual([]);
+    gate.resolve();
+    // The chat moved to another agent on the Board: the old pointer stops nothing of the new assignee's.
+    const other = await s.w.agent("other-aide");
+    await s.w.q("update core.tasks set assignee_agent_id = $2 where id = $1", [chat, other]);
+    await s.post({ id: "b3", text: "/stop", owner: true });
+    await drained(s, sub);
+    expect((await s.w.q("select body from events.log where kind = 'stop.outcome' order by position")).map((r) => r.body.why ?? r.body.outcome)).toEqual(["stopped", expect.stringContaining("has no chat it is assigned")]);
   }));
 
 test("module code reads a source only as its owner or through a designated read grant; emitted events by producer", () =>

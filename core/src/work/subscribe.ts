@@ -643,10 +643,20 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         // One stop per event and ordinal: a replay of an event whose stop already ran stops nothing newer.
         const sk = `sub:${s.id}:${e.position}:${n}:stop`;
         if (!(await claimEffect(w, sk, item, "stop")).fresh) break;
-        const chat = owner ? await w.tx.query("select chat_task from core.agents where workspace_id = $1 and key = $2 and enabled", [w.ws, e.agent]) : undefined;
+        const chat = owner ? await w.tx.query("select id, chat_task from core.agents where workspace_id = $1 and key = $2 and enabled", [w.ws, e.agent]) : undefined;
+        const agent = AgentId.nullable().catch(null).parse(chat?.rows[0]?.id ?? null);
         const task = TaskId.nullable().catch(null).parse(chat?.rows[0]?.chat_task ?? null);
-        const done = owner && task ? await stop(w, task, ev.actor) : undefined;
-        const why = !owner ? "its event does not carry the owner's authority" : !task ? `agent ${e.agent} has no chat` : typeof done === "object" ? done.why : undefined;
+        // Still that agent's chat (a chat task reassigned on the Board is not), read under the task's lock.
+        const mine = agent && task ? (await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for no key update", [w.ws, task, agent])).rowCount === 1 : false;
+        // An earlier message in this batch whose run start was deferred starts first, so the stop sees it, as it would
+        // have in separate batches.
+        const deferred = agent && task ? targets.get(`${agent}:${task}`) : undefined;
+        if (mine && deferred) {
+          await applyPending(w, deferred, { kind: "due", now: w.now() });
+          targets.delete(`${agent}:${task}`);
+        }
+        const done = mine && task ? await stop(w, task, ev.actor) : undefined;
+        const why = !owner ? "its event does not carry the owner's authority" : !mine ? `agent ${e.agent} has no chat it is assigned` : typeof done === "object" ? done.why : undefined;
         const outcome = why ? "refused" : done ? "stopped" : "idle";
         if (why) await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: stop refused: ${why}`, position: BigInt(e.position) });
         await recordEffect(w, sk, outcome);

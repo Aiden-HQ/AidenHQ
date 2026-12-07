@@ -136,7 +136,7 @@ test("the owner's /stop ends the live run on Aiden's chat, or the named agent's"
   await message(x, { text: `/start ${await pair(x)}` });
   await message(x, { text: "Draft the plan" });
   await settle(x, "Aiden's chat run is live", async () => (await x.attempts(await chatOfAiden())).some((a) => a.state === "running"));
-  await message(x, { text: "/stop@my_aiden_bot" });
+  await message(x, { text: "/stop" });
   await settle(x, "the run is stopped", async () => (await x.attempts(await chatOfAiden())).some((a) => a.state === "superseded"));
   gate.resolve();
   expect((await x.q("select body from events.log where kind = 'stop.outcome'")).map((r) => r.body.outcome)).toEqual(["stopped"]);
@@ -148,6 +148,7 @@ test("/stop maps to a stop effect for Aiden or the named agent; a forwarded /sto
   expect(chat([ev("/stop @engineer")])).toEqual([{ kind: "stop", position: "1", agent: "engineer" }]);
   expect(chat([ev("/stop", { forwarded_from: "Dana" })])[0]).toMatchObject({ kind: "reply" });
   expect(chat([ev("/stopping now")])[0]).toMatchObject({ kind: "reply" });
+  expect(chat([ev("/stop@another_bot")])[0]).toMatchObject({ kind: "reply" });
 });
 
 test("listen long-polls, pushes each update with its account and confirms only a committed batch, until its lease ends", async () => {
