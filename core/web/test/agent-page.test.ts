@@ -279,7 +279,7 @@ describe("agent page: memory, the week, Pause and stop now", () => {
 
 const metrics = (usd: number) => ({ usd, calls: 10, input: 100, cached: 50, output: 20 });
 const ledger = {
-  from: "2026-11-30T00:00:00Z", to: "2026-12-07T00:00:00Z", bucket: "day" as const, span: { from: "2026-12-01", to: "2026-12-06" },
+  from: "2026-11-30T00:00:00Z", to: "2026-12-07T00:00:00Z", bucket: "day" as const, zone: "UTC", span: { from: "2026-12-01", to: "2026-12-06" },
   overview: { today: { usd: 1.5, calls: 3, prev: 3 }, week: { usd: 12, calls: 40, prev: 6 }, month: { usd: 50, calls: 200, prev: null }, limits: { day: { spent: 1.5, cap: 100 }, month: { spent: 50, cap: 100 } }, todayByAgent: [] },
   totals: metrics(12), models: [{ ...metrics(12), model: "openai/gpt-luna-latest" }],
   agents: [{ ...metrics(12), agentId: "id-iris", name: "Iris", model: "openai/gpt-luna-latest", today: 1.5 }],
@@ -328,6 +328,14 @@ describe("Costs", () => {
     expect(location.hash).toBe("#/agents/costs?range=custom&from=2026-12-01&to=2026-12-03");
   });
 
+  it("a custom range that is not one asks nothing and says so", async () => {
+    location.hash = "#/agents/costs?range=custom&from=2026-12-05&to=2026-12-01";
+    const sent = kernel((p) => (p.startsWith("/api/costs") ? ledger : undefined));
+    const el = await mount(createElement(CostsView, { onSignIn: () => {} }));
+    expect(sent).toEqual([]);
+    expect(el.querySelector("[role=alert]")?.textContent).toContain("From day");
+  });
+
   it("an agent or a model picked shows where its money went: by model or agent, top tasks and runs", async () => {
     const top = { total: metrics(12), split: [{ ...metrics(9), name: "openai/gpt-luna-latest" }], tasks: [{ task: { id: "t-9", identifier: "WOR-9", title: "Rebuild the digest" }, agent: "Iris", usd: 7.25, calls: 31 }], runs: [{ run: "run-1", agent: "Iris", first: "2026-12-05T08:00:00Z", usd: 4, calls: 9 }], noTask: 2 };
     location.hash = "#/agents/costs";
@@ -335,7 +343,8 @@ describe("Costs", () => {
     const el = await mount(createElement(CostsView, { onSignIn: () => {} }));
     await act(async () => (el.querySelector("[role=row][aria-label^='Iris']") as HTMLButtonElement).click());
     await settle();
-    expect(sent.at(-1)!.path).toBe("/api/costs/top?days=7&agent=id-iris");
+    // The drill-down reads the window the page shows, not a fresh one.
+    expect(sent.at(-1)!.path).toBe("/api/costs/top?from=2026-11-30T00%3A00%3A00Z&to=2026-12-07T00%3A00%3A00Z&agent=id-iris");
     const drill = el.querySelector(".cost-drill")!;
     expect(drill.textContent).toContain("Iris: where the money went");
     expect(drill.textContent).toContain("By model");
@@ -345,7 +354,7 @@ describe("Costs", () => {
     expect(location.hash).toContain("agent=id-iris");
     await act(async () => (el.querySelector("[role=row][aria-label^='gpt-luna-latest']") as HTMLButtonElement).click());
     await settle();
-    expect(sent.at(-1)!.path).toBe("/api/costs/top?days=7&model=openai%2Fgpt-luna-latest");
+    expect(sent.at(-1)!.path).toBe("/api/costs/top?from=2026-11-30T00%3A00%3A00Z&to=2026-12-07T00%3A00%3A00Z&model=openai%2Fgpt-luna-latest");
     expect(el.querySelector(".cost-drill")?.textContent).toContain("By agent");
     await act(async () => button(el, "Close").click());
     expect(el.querySelector(".cost-drill")).toBeNull();

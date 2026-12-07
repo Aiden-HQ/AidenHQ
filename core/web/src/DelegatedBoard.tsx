@@ -116,13 +116,16 @@ export function MineCard({ c, board, active, onOpen, onAssign, assigning, onDone
 
 export type Column<C> = { id: string; name: string; cards: C[]; hint?: string; /** Quick add, under the header. */ add?: React.ReactNode; /** Above the cards (Today's carried-over bar). */ note?: React.ReactNode };
 
-/** Where a dragged card would land among a column's cards: before the card whose id is `before`, or last (null). */
-const placeIn = (e: React.DragEvent<HTMLElement>): string | null => {
-  const over = (e.target as HTMLElement).closest<HTMLElement>("[data-row]");
+/** Where a dragged card would land among a column's cards: before the card whose id is `before`, or last (null); `keep` while the pointer is on the marker itself. */
+const placeIn = (e: React.DragEvent<HTMLElement>, keep: string | null | undefined): string | null | undefined => {
+  const target = e.target as HTMLElement;
+  if (target.closest(".aw-gap")) return keep;
+  const over = target.closest<HTMLElement>("[data-row]");
   if (!over) return null;
+  const rows = [...(over.closest(".aw-lane") ?? over).querySelectorAll<HTMLElement>("[data-row]")];
   const r = over.getBoundingClientRect();
-  if (e.clientY < r.top + r.height / 2) return over.dataset.row ?? null;
-  return (over.nextElementSibling as HTMLElement | null)?.closest<HTMLElement>("[data-row]")?.dataset.row ?? null;
+  const at = rows.indexOf(over) + (e.clientY < r.top + r.height / 2 ? 0 : 1);
+  return rows[at]?.dataset.row ?? null;
 };
 
 /** A view's sections as columns, in the list's order (one at a time on a phone, picked from the tabs). `onDrop` lets cards be dragged between them
@@ -165,9 +168,9 @@ export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed
               key={id}
               className={`aw-lane l-${id}${id === on ? " on" : ""}${over === id ? " over" : ""}`}
               aria-label={name}
-              onDragOver={onDrop && ((e) => (e.preventDefault(), setOver(id), setGap(ranks?.(id) ? placeIn(e) : undefined)))}
+              onDragOver={onDrop && ((e) => (e.preventDefault(), setOver(id), setGap((g) => (ranks?.(id) ? placeIn(e, g) : undefined))))}
               onDragLeave={onDrop && ((e) => !e.currentTarget.contains(e.relatedTarget as Node) && (setOver(null), setGap(undefined)))}
-              onDrop={onDrop && ((e) => (e.preventDefault(), setOver(null), setGap(undefined), onDrop(e.dataTransfer.getData("text/plain"), id, e.currentTarget.querySelector<HTMLElement>(".aw-lane-h")!, ranks?.(id) ? placeIn(e) : undefined)))}
+              onDrop={onDrop && ((e) => (e.preventDefault(), setOver(null), setGap(undefined), onDrop(e.dataTransfer.getData("text/plain"), id, e.currentTarget.querySelector<HTMLElement>(".aw-lane-h")!, ranks?.(id) ? placeIn(e, gap) : undefined)))}
             >
               <header className="aw-lane-h">
                 <h2>{name}</h2>

@@ -451,6 +451,8 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
     const c = BUCKETS.flatMap((b) => board.buckets[b]).find((x) => x.id === id);
     if (!c) return;
     const into = bucketOfColumn(to);
+    // Dropped on its own place: nothing moves.
+    if (before === id) return;
     // Among other cards the drop ranks; into an empty column, or a column with no order, it is only a move.
     const ranked = into !== undefined && before !== undefined && rankedIn(to).some((x) => x.id !== id);
     const here = tab === "mine" ? to === sectionOf(board.buckets, id) : !!into && board.buckets[into].some((x) => x.id === id);

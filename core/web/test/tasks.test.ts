@@ -123,12 +123,13 @@ describe("Tasks › Mine", () => {
 
   it("plans a card dropped on a column there, and Undo plans it back", async () => {
     localStorage.setItem("aidenhq.tasks.mine", "board");
-    const { el, sent, actions } = await mount("mine");
+    const { el, sent, actions } = await mount("mine", (path) => (path === "/api/board/order" ? answer({ undo: { bucket: "triage", planOn: null, rank: null, labels: [], priority: "none", since: null } }) : undefined));
     const drop = new Event("drop", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown };
     Object.defineProperty(drop, "dataTransfer", { value: { getData: () => uuid(1) } });
     await act(async () => void section(el, "Today").dispatchEvent(drop));
     await settle();
-    expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "today", planOn: null } });
+    // Dropped on the column among its other card: it lands last, in the one write that also plans it there.
+    expect(sent.find((s) => s.path === "/api/board/order")?.body).toEqual({ ids: [uuid(2), uuid(1)], move: { task: uuid(1), bucket: "today", planOn: null } });
     await act(async () => actions.at(-1)!.run());
     await settle();
     expect(posts(sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "triage", planOn: null, rank: null, since: null } });
@@ -143,6 +144,7 @@ describe("Tasks › ranking", () => {
     return b;
   };
   const orders = (sent: Sent[]) => sent.filter((s) => s.path === "/api/board/order").map((s) => (s.body as { ids: string[] }).ids);
+  const moves = (sent: Sent[]) => sent.filter((s) => s.path === "/api/board/order").map((s) => (s.body as { move?: unknown }).move);
   const route = (path: string) => (path === "/api/board" ? answer(ranked()) : undefined);
   const dropOn = async (target: Element, id: string, y: number) => {
     const over = new Event("dragover", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown; clientY: number };
@@ -183,14 +185,24 @@ describe("Tasks › ranking", () => {
     expect(orders(sent).at(-1)).toEqual([uuid(7), uuid(8), uuid(2)]);
   });
 
-  it("a card from another column is moved there, then ranked among its cards", async () => {
+  it("a card from another column is moved there and ranked among its cards in one write, and Undo plans it back", async () => {
     localStorage.setItem("aidenhq.tasks.all", "board");
     const { el, sent } = await mount("all", route);
     const cards = [...section(el, "Today").querySelectorAll<HTMLElement>("[data-row]")];
     cards.forEach((c, i) => (c.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80 }) as DOMRect));
     await dropOn(cards[0]!, uuid(1), 10);
-    expect(posts(sent)).toContainEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "today", planOn: null } });
     expect(orders(sent)).toEqual([[uuid(1), uuid(2), uuid(7), uuid(8)]]);
+    expect(moves(sent)).toEqual([{ task: uuid(1), bucket: "today", planOn: null }]);
+    expect(sent.some((s) => s.path.endsWith("/plan"))).toBe(false);
+  });
+
+  it("a card dropped on its own place stays", async () => {
+    localStorage.setItem("aidenhq.tasks.all", "board");
+    const { el, sent } = await mount("all", route);
+    const cards = [...section(el, "Today").querySelectorAll<HTMLElement>("[data-row]")];
+    cards.forEach((c, i) => (c.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80 }) as DOMRect));
+    await dropOn(cards[1]!, uuid(7), 110);
+    expect(orders(sent)).toEqual([]);
   });
 
   it("the arrow keys hop to the next column's task, O opens its page, D shows Done", async () => {

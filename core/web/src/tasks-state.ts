@@ -74,18 +74,16 @@ export function useTasks(toast: Toast, onSignIn: () => void) {
       const at = parkOf(today(), date);
       return at === "today" ? actions.move(c, "today") : planned(c, { bucket: at, planOn: date }, at, `Later · back on ${dayDate(date)}`);
     },
-    /** Puts `c` in `bucket` at `place` (the cards it ranks among, itself last or in the middle as the owner chose): moved there first when it is elsewhere. Undo puts back the old order. */
+    /** Puts `c` in `bucket` among `ids` (the bucket's cards in their new order, `c` where it was dropped): one write, moved there first when it is elsewhere. Undo puts back the old place and order. */
     place: async (c: Card, bucket: Bucket, ids: string[]) => {
       const was = (boardRef.current?.buckets[bucket] ?? []).map((x) => x.id);
       const from = BUCKETS.find((b) => boardRef.current?.buckets[b].some((x) => x.id === c.id));
-      if (from !== bucket) {
-        await actions.move(c, bucket);
-        await write({ ranked: new Map([[bucket, ids]]) }, () => tasksApi.order(ids), "rank");
-        return;
-      }
-      if (ids.length === was.length && ids.every((id, i) => id === was[i])) return;
-      const r = await write({ ranked: new Map([[bucket, ids]]) }, () => tasksApi.order(ids).then(() => true), "rank");
-      if (r) toast(`${c.title} · ranked`, undo("rank", () => tasksApi.order(was)));
+      if (from === bucket && ids.length === was.length && ids.every((id, i) => id === was[i])) return;
+      const move = from === bucket ? undefined : { task: c.id, bucket, planOn: bucket === "tomorrow" ? addDays(today(), 1) : null };
+      const r = await write({ ...(move ? { moved: new Map([[c.id, bucket]]) } : {}), ranked: new Map([[bucket, ids]]) }, () => tasksApi.order(ids, move), move ? "move" : "rank");
+      if (!r) return;
+      const back = r.undo;
+      toast(move ? `Moved to ${BUCKET_NAMES[bucket]}` : `${c.title} · ranked`, undo("move", async () => (back ? tasksApi.plan(c.id, placeOf(back)) : tasksApi.order(was))));
     },
     someday: (c: Card) => planned(c, { bucket: "backlog", planOn: null }, "backlog", "Moved to Later, no date"),
     /** Hands a task over (the previous holder's run stops); Undo hands it back, and to the owner into the bucket it left. */

@@ -77,13 +77,23 @@ export async function plan(w: W, task: TaskId, b: Plan, by: Actor): Promise<{ un
   return { undo: before };
 }
 
-/** Puts the owner's tasks in `ids` in that order within their bucket: rank 0, 1, 2… in the list's order. Every task is the owner's and in one bucket; a task whose rank changed records its own `task.planned`. */
-export async function order(w: W, ids: TaskId[], by: Actor): Promise<{ ok: true } | Refusal> {
+/**
+ * Puts the owner's tasks in `ids` in that order: rank 0, 1, 2… The Board reads one order per owner and splits it by bucket, so a list
+ * need not share a stored bucket. `move` plans `task` first (a drop from another column), in the same write: a refusal of either leaves nothing.
+ * Answers what the move replaced (the web's Undo), or null.
+ */
+export async function order(w: W, ids: TaskId[], by: Actor, move?: { task: TaskId; plan: Plan }): Promise<{ undo: Planned | null } | Refusal> {
   if (new Set(ids).size !== ids.length) return refuse("bad_order", "a task is listed once");
+  if (move && !ids.includes(move.task)) return refuse("bad_order", "the moved task is in the list");
   const rows = await lockTasks(w, ids);
   if (rows.length !== ids.length) return refuse("not_found", "no such task");
-  const bucket = rows[0]?.bucket ?? null;
-  if (bucket === null || rows.some((r) => r.bucket !== bucket || r.assignee_user_id === null || r.merged_into !== null)) return refuse("bad_order", "only tasks the owner holds in one planning bucket can be ranked together");
+  if (rows.some((r) => r.assignee_user_id === null || r.merged_into !== null)) return refuse("bad_order", "only the owner's own open tasks can be ranked");
+  let undo: Planned | null = null;
+  if (move) {
+    const moved = await plan(w, move.task, move.plan, by);
+    if ("kind" in moved) return moved;
+    undo = moved.undo;
+  }
   const was = new Map(rows.map((r) => [r.id, r]));
   await w.tx.query(
     `update core.tasks t set bucket_rank = o.pos - 1, updated_at = now() from unnest($2::uuid[]) with ordinality as o(id, pos)
@@ -92,9 +102,9 @@ export async function order(w: W, ids: TaskId[], by: Actor): Promise<{ ok: true 
   );
   for (const [i, id] of ids.entries()) {
     const r = was.get(id);
-    if (r && r.bucket_rank !== i) await emit(w, "task.planned", { actor: by, task: id, body: { from: { bucket: r.bucket, planOn: r.plan_on, rank: r.bucket_rank, labels: r.labels, priority: r.priority, since: r.bucket_since } } });
+    if (r && r.bucket_rank !== i && id !== move?.task) await emit(w, "task.planned", { actor: by, task: id, body: { from: { bucket: r.bucket, planOn: r.plan_on, rank: r.bucket_rank, labels: r.labels, priority: r.priority, since: r.bucket_since } } });
   }
-  return { ok: true };
+  return { undo };
 }
 
 /** A task's own words, project and model: `title`, `body`, `project` (a project's name; null clears it) and `executor` (the model and effort this task runs on instead of its agent's; null clears it) as given, the rest kept. */

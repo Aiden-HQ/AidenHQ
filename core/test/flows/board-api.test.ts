@@ -685,12 +685,22 @@ test("order ranks the owner's tasks of one bucket, and the board reads them in t
   expect((await x.call("POST", "/api/board/order", { input: { ids: [b, c, a] } })).status).toBe(200);
   expect(await inToday()).toEqual([b, c, a]);
   expect(await x.q("select count(*)::int as n from events.log where kind = 'task.planned' and task_id = $1", [a])).toEqual([{ n: 3 }]);
-  // One bucket, the owner's tasks, each listed once.
-  const other = await made("Elsewhere", "later");
-  expect((await x.call("POST", "/api/board/order", { input: { ids: [a, other] } })).body).toMatchObject({ code: "bad_order" });
+  // The owner's own tasks, each listed once; an agent's task has no place on the owner's board.
+  const agent = await x.agent("mailer");
+  const theirs = await x.task(agent, { title: "Theirs" });
+  expect((await x.call("POST", "/api/board/order", { input: { ids: [a, theirs] } })).body).toMatchObject({ code: "bad_order" });
   expect((await x.call("POST", "/api/board/order", { input: { ids: [a, a] } })).body).toMatchObject({ code: "bad_order" });
   expect((await x.call("POST", "/api/board/order", { input: { ids: [a, randomUUID()] } })).body).toMatchObject({ code: "not_found" });
   expect(await inToday()).toEqual([b, c, a]);
+  // A drop from another column plans the task and ranks it in one write: it answers what it replaced, and a refusal leaves it where it was.
+  const other = await made("Elsewhere", "later");
+  const placed = await x.call("POST", "/api/board/order", { input: { ids: [b, other, c, a], move: { task: other, bucket: "today" } } });
+  expect(placed).toMatchObject({ status: 200, body: { undo: { bucket: "later" } } });
+  expect(await inToday()).toEqual([b, other, c, a]);
+  const stays = await made("Stays", "backlog");
+  expect((await x.call("POST", "/api/board/order", { input: { ids: [stays, theirs], move: { task: stays, bucket: "today" } } })).body).toMatchObject({ code: "bad_order" });
+  expect(await x.q("select bucket from core.tasks where id = $1", [stays])).toEqual([{ bucket: "backlog" }]);
+  expect((await x.call("POST", "/api/board/order", { input: { ids: [b], move: { task: a, bucket: "today" } } })).body).toMatchObject({ code: "bad_order" });
 });
 
 test("plan, merge, read, snooze, seen and search from the Board", async () => {

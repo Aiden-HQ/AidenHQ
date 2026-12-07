@@ -348,7 +348,7 @@ test("Costs reads a custom range cut by the hour, and drills into one agent's or
   // A day's range is hourly by default; spend older than its start stays out.
   expect(ranged.bucket).toBe("hour");
   expect(ranged.totals.usd).toBe(6);
-  expect(ranged.series.every((r) => /^\d{4}-\d\d-\d\dT\d\d$/.test(r.t))).toBe(true);
+  expect(ranged.series.every((r) => /^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(r.t))).toBe(true);
   const wide = z.object({ bucket: z.string(), totals: z.object({ usd: z.number() }) }).parse((await x.call("GET", "/api/costs", input({ from: new Date(Date.now() - 20 * day).toISOString(), bucket: "hour" }))).body);
   expect(wide).toMatchObject({ bucket: "day", totals: { usd: 6.5 } });
   expect((await x.call("GET", "/api/costs", input({ from: new Date(Date.now() - 90 * day).toISOString() }))).body).toMatchObject({ code: "bad_range" });

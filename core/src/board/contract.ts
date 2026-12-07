@@ -78,8 +78,10 @@ export const TaskEdit = z.object({
   // `provider`: the model provider the pick belongs to; on another provider the task runs on its agent's own pick.
   executor: z.object({ model: z.string().min(1).max(200).optional(), effort: z.string().regex(/^[a-z]{1,20}$/).optional(), provider: z.enum(["openrouter", "chatgpt", "claude"]).optional() }).nullable().optional(),
 });
-/** The owner's tasks of one bucket in the order they are to rank, first on top. */
-export const TaskOrder = z.object({ ids: z.array(z.uuid()).min(1).max(1000) });
+/** The owner's tasks in the order they are to rank, first on top; `move` first plans one of them (a drop from another column). */
+export const TaskOrder = z.object({ ids: z.array(z.uuid()).min(1).max(1000), move: z.object({ task: z.uuid(), bucket: Bucket, planOn: z.iso.date().nullable().optional() }).optional() });
+/** What a `move` replaced (the web's Undo is one more plan with it), or null without one. */
+export const Ordered = z.object({ undo: Planned.shape.undo.nullable() });
 export const TaskMerge = z.object({ into: z.uuid() });
 
 // --- Home (Task 7) ---
@@ -522,8 +524,10 @@ export const LedgerPeriod = z.object({ usd: z.number(), calls: z.number(), prev:
 export const CostLedger = z.object({
   from: At,
   to: At,
-  /** How `series` is cut: by the hour (`YYYY-MM-DDTHH`) or the day (`YYYY-MM-DD`), in the owner's zone. */
+  /** How `series` is cut: by the hour (a slot is the UTC instant the hour starts, `YYYY-MM-DDTHH:MM:SSZ`) or the day (`YYYY-MM-DD`, in the owner's zone). */
   bucket: z.enum(["hour", "day"]),
+  /** The owner's zone: the day a `YYYY-MM-DD` slot is, and how an hour's instant reads on the clock. */
+  zone: z.string(),
   /** The first and last slot the window touches, cut like `series`: the chart draws every slot between them. */
   span: z.object({ from: z.string(), to: z.string() }),
   overview: z.object({

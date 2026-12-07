@@ -6,7 +6,7 @@ import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
 import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, order, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, stop, stopRun, type Plan, type W } from "../work/index.ts";
 import {
-  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, Ordered, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   ChatsPage, ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
   AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateStarted,
 } from "./contract.ts";
@@ -292,8 +292,15 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       path: "/api/board/order",
       auth: "session",
       input: TaskOrder,
-      output: Ok,
-      handle: (ctx) => asOwner(ctx, async (tx, o) => order(w(tx, ctx.ws), ctx.input.ids.map((id) => TaskId.parse(id)), o.by)),
+      output: Ordered,
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const m = ctx.input.move;
+          const r = await order(w(tx, ctx.ws), ctx.input.ids.map((id) => TaskId.parse(id)), o.by, m ? { task: TaskId.parse(m.task), plan: { bucket: m.bucket, ...(m.planOn !== undefined ? { planOn: m.planOn } : {}) } } : undefined);
+          // The move was written before the order refused: the whole write is undone.
+          if ("kind" in r && m) throw new Rollback(r);
+          return r;
+        }),
     }),
     route({
       method: "POST",

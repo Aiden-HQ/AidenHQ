@@ -37,12 +37,12 @@ function writeHash(v: View) {
   history.replaceState(null, "", `#/agents/costs?${q}`);
 }
 /** The window the kernel is asked for; a custom range is whole UTC days, its end cut to now by the kernel. */
-const queryOf = (v: View): CostsQuery => {
+const queryOf = (v: View): CostsQuery | null => {
   const bucket = v.bucket ? { bucket: v.bucket } : {};
   if (v.range !== "custom") return { days: DAYS[v.range], ...bucket };
   const from = Date.parse(`${v.from}T00:00:00Z`);
   const to = Date.parse(`${v.to}T00:00:00Z`) + DAY;
-  return Number.isFinite(from) && Number.isFinite(to) && to > from ? { from: new Date(from).toISOString(), to: new Date(to).toISOString(), ...bucket } : { days: 7 };
+  return Number.isFinite(from) && Number.isFinite(to) && to > from ? { from: new Date(from).toISOString(), to: new Date(to).toISOString(), ...bucket } : null;
 };
 /** The span an hourly series can cover, and the longest a range reaches back (the days spend is kept). */
 const HOURLY_MAX = 7 * DAY;
@@ -75,6 +75,7 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
+  // A custom range that isn't one (a date that isn't a day, From after To) asks nothing and says so.
   const query = queryOf(view);
   const key = JSON.stringify(query);
   // The ledger with the window it was read for: a window whose read failed or is under way never shows another's figures.
@@ -84,10 +85,12 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
   const [loading, setLoading] = useState(false);
   const latest = useRef(0);
   const load = useCallback(async () => {
+    const q = JSON.parse(key) as CostsQuery | null;
+    if (!q) return void setLoading(false);
     const n = ++latest.current;
     setLoading(true);
     try {
-      const r = await agentsApi.costs(JSON.parse(key) as CostsQuery);
+      const r = await agentsApi.costs(q);
       if (n === latest.current) (setGot({ key, d: r }), setError(""));
     } catch (e) {
       if (n !== latest.current) return;
@@ -126,9 +129,10 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
           <button className="btn" onClick={() => void load()} disabled={loading}>{loading ? "Refreshing…" : "Refresh"}</button>
         </div>
       </header>
+      {!query && <div className="offline cost-error" role="alert">Pick a From day that is not after the To day.</div>}
       {error && <div className="offline cost-error">Couldn't load costs: {error}</div>}
       {!d ? (
-        !error && <p className="cost-empty" role="status">Loading costs…</p>
+        query && !error && <p className="cost-empty" role="status">Loading costs…</p>
       ) : (
         <div className={`cost-body${loading ? " cost-stale" : ""}`} aria-busy={loading}>
           <Overview d={d} />
@@ -143,7 +147,7 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
           <AgentTable d={d} focus={view.agent} onOpen={(agent) => open({ agent })} />
           <TaskTable d={d} />
           <section ref={drill} className="cost-drill-anchor">
-            {focus && <Drill key={JSON.stringify(focus)} query={query} focus={focus} label={view.agent ? (d.agents.find((a) => a.agentId === view.agent)?.name ?? "This agent") : short(view.model!)} onClose={() => set({ agent: null, model: null })} onSignIn={onSignIn} />}
+            {focus && <Drill key={JSON.stringify(focus)} query={{ from: d.from, to: d.to }} focus={focus} label={view.agent ? (d.agents.find((a) => a.agentId === view.agent)?.name ?? "This agent") : short(view.model!)} onClose={() => set({ agent: null, model: null })} onSignIn={onSignIn} />}
           </section>
         </div>
       )}
@@ -200,22 +204,23 @@ function Meter({ label, used, cap }: { label: string; used: number; cap: number 
   );
 }
 
-/** Every slot of the window as the series keys it (`YYYY-MM-DD`, or `YYYY-MM-DDTHH` by the hour), idle ones too, so the bars keep their spacing. */
+/** Every slot of the window as the series keys it (a day, `YYYY-MM-DD`; an hour, the UTC instant it starts), idle ones too, so the bars keep their spacing. */
 const slotsOf = (d: CostLedger): string[] => {
   const hour = d.bucket === "hour";
-  const at = (k: string) => Date.parse(hour ? `${k}:00:00Z` : `${k}T00:00:00Z`);
+  const at = (k: string) => Date.parse(hour ? k : `${k}T00:00:00Z`);
   const step = hour ? 3_600_000 : DAY;
   const last = Math.max(at(d.span.to), ...d.series.map((s) => at(s.t)));
-  return Array.from({ length: Math.max(1, Math.round((last - at(d.span.from)) / step) + 1) }, (_, i) => new Date(at(d.span.from) + i * step).toISOString().slice(0, hour ? 13 : 10));
+  return Array.from({ length: Math.max(1, Math.round((last - at(d.span.from)) / step) + 1) }, (_, i) => new Date(at(d.span.from) + i * step).toISOString().slice(0, hour ? 19 : 10) + (hour ? "Z" : ""));
 };
-const fmtDay = (t: string) => (t.length > 10 ? new Date(`${t}:00:00Z`).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", timeZone: "UTC" }) : new Date(`${t}T12:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" }));
+/** A slot's label: an hour on the owner's clock, a day as its date. */
+const fmtDay = (t: string, zone = "UTC") => (t.length > 10 ? new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", timeZone: zone }) : new Date(`${t}T12:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" }));
 /** The hover card: the day, its total and each model's share, newest series on top. */
-function Tip({ active, label, payload }: { active?: boolean; label?: string; payload?: { dataKey: string; value: number; color: string }[] }) {
+function Tip({ active, label, payload, zone }: { active?: boolean; label?: string; payload?: { dataKey: string; value: number; color: string }[]; zone: string }) {
   if (!active || !payload?.length) return null;
   const rows = [...payload].filter((p) => p.value > 0).reverse();
   return (
     <div className="cost-tip" role="status">
-      <div className="cost-tip-head">{fmtDay(label ?? "")}</div>
+      <div className="cost-tip-head">{fmtDay(label ?? "", zone)}</div>
       <div className="cost-tip-total"><strong>{usd(rows.reduce((n, p) => n + p.value, 0))}</strong> total</div>
       {rows.map((p) => (
         <div key={p.dataKey} className="cost-tip-row">
@@ -253,9 +258,9 @@ function TimeChart({ d }: { d: CostLedger }) {
         <ResponsiveContainer width="100%" height={220} minWidth={280}>
           <BarChart data={rows} margin={{ top: 8, right: 8, bottom: 0, left: 0 }} title={`Spend by ${d.bucket} and model`}>
             <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="2 3" />
-            <XAxis dataKey="t" tickFormatter={fmtDay} tickLine={false} axisLine={{ stroke: "var(--border-strong)" }} minTickGap={24} tick={{ className: "cost-tick" }} />
+            <XAxis dataKey="t" tickFormatter={(t: string) => fmtDay(t, d.zone)} tickLine={false} axisLine={{ stroke: "var(--border-strong)" }} minTickGap={24} tick={{ className: "cost-tick" }} />
             <YAxis tickFormatter={tick} tickLine={false} axisLine={false} width={52} tick={{ className: "cost-tick" }} />
-            <Tooltip content={<Tip />} cursor={{ className: "cost-hover-band" }} isAnimationActive={false} />
+            <Tooltip content={<Tip zone={d.zone} />} cursor={{ className: "cost-hover-band" }} isAnimationActive={false} />
             {keys.map((k) => <Bar key={k} dataKey={k} stackId="spend" fill={fill(k)} stroke="var(--surface)" maxBarSize={28} isAnimationActive={false} />)}
           </BarChart>
         </ResponsiveContainer>
