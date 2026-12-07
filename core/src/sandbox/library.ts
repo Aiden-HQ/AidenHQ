@@ -19,11 +19,15 @@ export const LibraryArgs = z.strictObject({ changes: z.array(Change).min(1).max(
 const Frontmatter = z.looseObject({ name: z.string().optional(), description: z.string().trim().min(1).refine((d) => !d.includes("\n"), "one line") });
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+const isText = (b: Buffer) => { try { new TextDecoder("utf-8", { fatal: true }).decode(b); return true; } catch { return false; } };
+
 /** The module's regular files as text, by path inside it; undefined when it has none yet. */
 export function filesOf(entries: TreeEntry[] | undefined): Record<string, string> | Refusal | undefined {
   if (!entries) return undefined;
   const out: Record<string, string> = {};
   for (const e of entries) {
+    // Text in plain files only: a binary file or an executable would not survive being rewritten as text.
+    if (e.bytes && (e.mode !== "100644" || !isText(e.bytes))) return refuse("library_unreadable", `modules/${LIBRARY}/${e.path} is not a plain text file: fix it in the instance repository first`);
     // The proposal replaces the whole folder: a file left out here would be deleted, so a partial snapshot is refused.
     if (!e.bytes) return refuse("library_unreadable", `modules/${LIBRARY}/${e.path} could not be read whole (not a regular file, or the folder is too large): fix it in the instance repository first`);
     // The plan is generated into PLAN.md from each proposal's own text.
@@ -50,7 +54,15 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
   for (const ch of args.changes) {
     if (ch.kind === "skill") {
       const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(ch.text);
-      const meta = Frontmatter.safeParse(fm ? Bun.YAML.parse(fm[1] ?? "") : undefined);
+      // The loader's own reading of the frontmatter: text that does not parse as YAML is no skill.
+      const head = ((): unknown => {
+        try {
+          return fm ? Bun.YAML.parse(fm[1] ?? "") : undefined;
+        } catch {
+          return undefined;
+        }
+      })();
+      const meta = Frontmatter.safeParse(head);
       if (!meta.success) return refuse("bad_skill", "a skill's SKILL.md opens with frontmatter holding a one-line description");
       if (meta.data.name !== undefined && meta.data.name !== ch.name) return refuse("bad_skill", "the SKILL.md name must be the skill's name");
       files[`skills/${ch.name}/SKILL.md`] = ch.text.endsWith("\n") ? ch.text : `${ch.text}\n`;

@@ -118,7 +118,7 @@ export type ModuleHost = {
   // Every connection's tool list into the catalog (tools/list and the workers' hook:tools), with the drift rule.
   refresh(): Promise<void>;
   // The digest a local module's folder has at `sha` of the instance repository (fetched into the pin store), for its pinned source.
-  localDigest(name: string, sha: string): Promise<{ digest: string } | { refused: string }>;
+  localDigest(name: string, sha: string, url: string): Promise<{ digest: string } | { refused: string }>;
   // A module's setting changed: sessions to the old address end and every tool list is asked for again.
   settingsChanged(): Promise<void>;
   // The install's timezone changed: the routines that run in it move to it.
@@ -706,9 +706,9 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     tools: toolHost.ports,
     executor,
     refresh: () => toolHost.refresh(),
-    localDigest: async (name, sha) => {
-      if (!o.pins?.instance) return { refused: "this install has no instance repository to pin from" };
-      const got = await fetchLocal(o.pins.fetch, o.pins.root, o.pins.instance, name, sha);
+    localDigest: async (name, sha, url) => {
+      if (!o.pins) return { refused: "this install keeps no pin store" };
+      const got = await fetchLocal(o.pins.fetch, o.pins.root, { url }, name, sha);
       return "refused" in got ? got : { digest: got.digest };
     },
     settingsChanged: async () => {

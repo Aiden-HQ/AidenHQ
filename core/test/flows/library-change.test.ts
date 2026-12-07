@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { applyLibrary, LibraryArgs, proposalRefusal } from "../../src/sandbox/index.ts";
+import { applyLibrary, filesOf, LibraryArgs, proposalRefusal } from "../../src/sandbox/index.ts";
 
 // An agent's skill, skill-list and routine changes become the files of the local `library` module, which then pass the same
 // checks any module proposal does.
@@ -34,6 +34,10 @@ test("only the caller's own key, a skill the library has and a valid skill file 
   expect(refused([{ kind: "skills", add: ["library.ghost"] }])).toBe("bad_skills");
   expect(refused([{ kind: "skills", add: ["design.ui-review"] }])).toBe("built");
   expect(refused([{ kind: "skill", name: "n", text: "no frontmatter" }])).toBe("bad_skill");
+  expect(refused([{ kind: "skill", name: "n", text: "---\ndescription: [unclosed\n---\nbody" }])).toBe("bad_skill");
+  const exec = [{ path: "manifest.yaml", mode: "100755", bytes: Buffer.from("x") }];
+  expect(filesOf(exec)).toMatchObject({ code: "library_unreadable" });
+  expect(filesOf([{ path: "a.bin", mode: "100644", bytes: Buffer.from([0xff, 0xfe, 0x00]) }])).toMatchObject({ code: "library_unreadable" });
   expect(refused([{ kind: "routine_def", key: "gone", delete: true }])).toBe("bad_routine");
   // A routine another agent holds is theirs.
   const held = applyLibrary(undefined, { key: "other", module: null }, args([{ kind: "routine_def", key: "x", routine: { title: "X", description: "d" } }]));

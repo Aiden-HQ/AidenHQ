@@ -300,7 +300,9 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       if (!(await propose.landed(p).catch(() => false))) return { outcome: "unknown", why: "the commit's answer was lost" };
     }
     // A library change takes effect once the module is pinned at the commit that landed; a pin that fails is said, not hidden.
-    const unpinned = pin && d.pin ? await d.pin(p.name, p.expected).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed")) : undefined;
+    // At the branch's tip now, never an older commit: a pin that ran late must not roll the module back.
+    const tip = pin ? await git.fetch(p.repo).then(() => git.resolve(p.repo, `refs/heads/${p.branch}`)).catch(() => undefined) : undefined;
+    const unpinned = pin && d.pin ? await d.pin(p.name, tip ?? p.expected).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed")) : undefined;
     return { outcome: "delivered", result: { repo: p.repo, branch: p.branch, commit: p.expected, ...(unpinned ? { not_applied: `landed in the instance repository, but the module could not be pinned yet: ${unpinned}` } : {}) } };
   }
 
