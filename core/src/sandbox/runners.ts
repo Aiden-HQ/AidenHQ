@@ -4,6 +4,7 @@ import { RUNNER_PREFIX, RunnerOrg, runnerRunId, type RunnerSpec, type RunView } 
 import type { Store } from "../store/index.ts";
 import { serialPass } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
+import { errText } from "../kinds/index.ts";
 
 // The self-hosted GitHub Actions runners (ported from legacy's aidenhq-ci-runner@ units, ops/ci-runner.sh and the code host's
 // runner_token op). The plan comes from the module that provides `ci_runners` (how many runners each org asks for, the runner
@@ -201,12 +202,12 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       // The org's trust is read again right before each mint: a grant revoked during this pass mints nothing more.
       const fresh = desiredRunners(plan, await d.orgs().catch(() => ({ fleet: "", trusted: [] })));
       if (!fresh.want.some((x) => x.id === w.id && x.spec.config === w.spec.config)) continue;
-      const m = await d.mint(w.org).catch((e: unknown): Mint => ({ refused: "other", why: e instanceof Error ? e.message : String(e) }));
+      const m = await d.mint(w.org).catch((e: unknown): Mint => ({ refused: "other", why: errText(e) }));
       if ("refused" in m) {
         await failed(w.id, w.org, m.refused, `no registration token (${m.why})`);
         continue;
       }
-      const r = await d.launcher.put(w.id, { gen: GEN, spec: { ...w.spec, token: m.token } }).catch((e: unknown) => ({ refused: e instanceof Error ? e.message : String(e) }));
+      const r = await d.launcher.put(w.id, { gen: GEN, spec: { ...w.spec, token: m.token } }).catch((e: unknown) => ({ refused: errText(e) }));
       if ("refused" in r) await failed(w.id, w.org, "other", `the launcher did not start it (${r.refused})`);
       else if ("busy" in r) await failed(w.id, w.org, "other", "the launcher is busy (pulling the runner image, or the CI firewall is not in place)");
       else started.set(w.id, d.now());
@@ -267,7 +268,7 @@ export async function mintRunnerToken(o: { org: string; bearer(): Promise<string
     method: "POST",
     headers: { authorization: `Bearer ${bearer}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aidenhq" },
     signal: AbortSignal.timeout(30_000),
-  }).catch((e: unknown) => ({ error: scrub(e instanceof Error ? e.message : String(e)) }));
+  }).catch((e: unknown) => ({ error: scrub(errText(e)) }));
   if ("error" in res) return { refused: "other", why: res.error };
   const body: unknown = await res.json().catch(() => undefined);
   if (res.status === 201 || res.status === 200) {

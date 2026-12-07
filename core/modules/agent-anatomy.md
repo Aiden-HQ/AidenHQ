@@ -23,9 +23,8 @@ Part of the modules' `AGENTS.md` (building a module). Read this before changing 
 - **Recipes** (`kind: recipe`, docs/configuration.md): a module that is one routine on an existing agent, whose
   description is the run's instructions. Its `uses` lists every tool the run calls; the kernel gives the run only those.
 - **Scheduled work is a declared routine, never a service clock.** A module that runs something on a schedule declares a
-  routine in module.yaml: `schedules: [{ schedule: "every weekday at 8am", timezone: "${settings.timezone}", label }]`. The schedule is plain
-  English or a five-field cron (the parser, `kernel/sdk/src/schedule.ts`, refuses what cron can't say exactly, and anything
-  more often than every 15 minutes); a schedule that needs several cron lines becomes several triggers labelled `<label>#<n>`.
+  routine in module.yaml: `schedules: [{ schedule: "0 8 * * 1-5", timezone: "${settings.timezone}", label }]`. Each schedule is
+  one five-field cron line (a date no month has is refused); a routine that needs several lines lists several schedules.
   Paperclip runs the clock, so the run happens even while the module's service is down.
   - A schedule the owner switches on starts `status: paused`. A routine whose work needs a connection declares
     `needs: [<connection>]`: its schedules wait until that connection is ready (docs/design/featureful-start.md). On/off is the routine's live Resume/Pause, and the time is the `overrides.routines.<key>.schedules` field.

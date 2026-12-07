@@ -6,6 +6,7 @@ import type { Vault } from "./moddb.ts";
 import { AGENT_KEY } from "./fetch.ts";
 import { treeDigest, type LoadedModule } from "./registry.ts";
 import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
+import { errText } from "../kinds/index.ts";
 
 // Sharing a local module (ported from kernel/src/module-share.ts): its protocol 2 package at the commit the install
 // pins, read and scanned here in the kernel, so no file reaches a worker before the scan has passed it. Memory, the owner
@@ -35,7 +36,7 @@ export type Sensitive = {
   others: { name: string; agents: string[] }[];
   repo: string;
 };
-export type Exported = { findings: Finding[] } | { files: { path: string; text: string }[]; digest: string };
+type Exported = { findings: Finding[] } | { files: { path: string; text: string }[]; digest: string };
 
 // A share travels in tool replies: the files' text in one (1 MiB over the worker channel) and their paths in one the agent loop
 // cuts at 16,000 characters, so both are bounded. READ_MAX is the most read from git into memory to find that out, past which
@@ -98,7 +99,7 @@ const ManifestRefs = z.looseObject({
 });
 
 /** The protocol 2 package of `module` from its folder's entries, or every reason it can't be shared. */
-export function exportTree(module: string, entries: TreeEntry[], s: Sensitive): Exported {
+function exportTree(module: string, entries: TreeEntry[], s: Sensitive): Exported {
   const within = s.secrets.flatMap(inside);
   const secrets = withForms([
     ...needles([...s.secrets, ...within.filter(([k]) => SECRET_NAME.test(k)).map(([, v]) => v)], 6, "token"),
@@ -279,7 +280,7 @@ export function shareFns(d: ShareDeps): Map<string, HostFn> {
         const file = await d.marketplaces.advisories(String(m.url));
         out.push({ marketplace: String(m.name), installed, file: file ?? null, ...(file === undefined ? { absent: true } : {}) });
       } catch (err) {
-        out.push({ marketplace: String(m.name), installed, file: null, unread: (err instanceof Error ? err.message : String(err)).slice(0, 300) });
+        out.push({ marketplace: String(m.name), installed, file: null, unread: errText(err).slice(0, 300) });
       }
     }
     return out;

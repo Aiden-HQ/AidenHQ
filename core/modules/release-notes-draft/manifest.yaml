@@ -29,7 +29,7 @@ routines:
     title: Release notes draft
     agent: assistant
     schedules:
-      - schedule: every Friday at 15:00
+      - schedule: "0 15 * * 5"
     description: |
       Today is {{date}}, now {{timestamp}}. Draft release notes from the pull requests merged since the repository's last release. You draft only: nothing is published or tagged.
       Repositories: ${settings.release_notes_repos} (empty: each repository where the owner merged a pull request this week, at most 3).

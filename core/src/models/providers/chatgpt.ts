@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { CatalogModel, Classified, Item, Picks, Provider, RequestBody } from "../types.ts";
 import { AccountChanged, RefreshError, accountHeaders, createRefresher, read, same, usable, type TokenPorts, type TokenSet } from "./chatgpt-tokens.ts";
+import { errText } from "../../kinds/index.ts";
 
 const API = "https://chatgpt.com/backend-api/codex";
 // Fields the Codex backend rejects, plus OpenRouter's own.
@@ -125,7 +126,7 @@ export function createChatGPT(o: TokenPorts & { apiBase?: string }): Provider {
       ? json(409, "account_changed", "the ChatGPT account changed while this request ran")
       : e instanceof RefreshError && !e.terminal
         ? json(503, "unavailable", e.message)
-        : json(401, "auth", e instanceof Error ? e.message : String(e));
+        : json(401, "auth", errText(e));
 
   /** A 401 refreshes once and tries again, never on another account. */
   async function call(method: "GET" | "POST", path: string, body: string | undefined, signal: AbortSignal): Promise<Response> {

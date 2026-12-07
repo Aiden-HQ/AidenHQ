@@ -250,6 +250,8 @@ contributes:
     expect(get(m, "migrations")).toBe(true);
     expect(get(m, "agents", "bot")).toEqual({ name: "Bot", effort: "high", connections: { vendor: "read" } });
     expect(get(m, "routines", "daily", "concurrency")).toBe("skip_if_active");
+    // Legacy's words become the cron line legacy ran (port-schedule.ts).
+    expect(get(m, "routines", "daily", "schedules", 0, "schedule")).toBe("0 8 * * 1-5");
     expect(get(m, "routines", "hook", "webhook")).toContain(PORT_TODO);
     expect(get(m, "prompts", 0)).toEqual({ id: "p1", file: "prompts/p1.md", when: { tools: [expect.stringContaining(PORT_TODO)] } });
     expect(get(m, "subscribes", "vendor?")).toEqual({ handler: "on_vendor", filter: { kind: ["vendor.event"], resource: { setting: "repos", path: "repos[].repo" } } });

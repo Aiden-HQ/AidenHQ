@@ -236,7 +236,10 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
       list("setting", key, "no module declares this setting in the new core: not carried", "unknown_key");
       continue;
     }
-    const r = await saveIfDiffers(ctx, { kind: "setting", key }, HOST_CARRIED[key]?.(value) ?? value);
+    // Lists under a pattern hold text; legacy installs stored unquoted numeric chat ids there.
+    const was = HOST_CARRIED[key]?.(value) ?? value;
+    const carried = catalog.decl(key)?.decl.pattern !== undefined && Array.isArray(was) ? was.map((x) => (Number.isInteger(x) ? BigInt(x).toString() : x)) : was;
+    const r = await saveIfDiffers(ctx, { kind: "setting", key }, carried);
     if (r === "saved") counts.imported++;
     else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
   }

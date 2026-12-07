@@ -5,6 +5,7 @@ import pg from "pg";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { loginPool as storeLogin, type Store } from "../store/index.ts";
 import type { LoadedModule } from "./registry.ts";
+import { errText } from "../kinds/index.ts";
 
 // `list`: every secret's name, which the share scan reads to keep each value out of a shared module.
 export type Vault = { get(name: string): string | undefined; put(name: string, value: string): void; remove(name: string): void; list(): string[] };
@@ -229,7 +230,7 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
         await c.query("commit");
       } catch (err) {
         await c.query("rollback").catch(() => undefined);
-        return { refused: `migration ${file} failed: ${err instanceof Error ? err.message : String(err)}` };
+        return { refused: `migration ${file} failed: ${errText(err)}` };
       } finally {
         c.release();
       }

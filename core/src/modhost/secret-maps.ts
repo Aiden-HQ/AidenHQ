@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Vault } from "./moddb.ts";
+import { isMap } from "../kinds/index.ts";
 
 // A map secret's file as JSON: entries by key, each a record of string fields; anything else reads as no entries.
 const MapFile = z.record(z.string(), z.unknown());
@@ -36,7 +37,6 @@ export function entryKeys(raw: string | undefined, field: string): string[] {
 // caller has checked the entry against the secret's declared shape (`checkSecret`) before it gets here.
 
 const MAP_KEY = /^[a-z0-9][a-z0-9_-]{0,62}$/;
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 export type SecretMaps = {
   keys(module: string, secret: string): string[];

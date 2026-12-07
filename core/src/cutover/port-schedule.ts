@@ -1,5 +1,7 @@
 import { Cron } from "croner";
-import { validCron } from "../schedule/index.ts";
+import { cronProblem } from "../schedule/index.ts";
+
+const validCron = (cron: string) => cronProblem(cron) === undefined;
 
 // Legacy's plain-English schedules as the exact cron lines its parser produced (kernel/sdk/src/schedule.ts, ported to
 // core/src/modhost/schedule.ts until the core took cron only). Checkpoint code: the porter is its one caller, so a local module's

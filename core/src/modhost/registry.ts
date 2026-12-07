@@ -15,6 +15,7 @@ import { retractApps, writeApps } from "./apps.ts";
 import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, seedGrants, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
 import { reportModuleStatus, reportStatus } from "./status.ts";
+import { errText } from "../kinds/index.ts";
 
 export type Registry = {
   ws: WorkspaceId;
@@ -77,7 +78,7 @@ export function notReadOnly(doc: string): string | undefined {
   try {
     definitions = parse(doc).definitions;
   } catch (err) {
-    return `does not parse: ${err instanceof Error ? err.message : String(err)}`;
+    return `does not parse: ${errText(err)}`;
   }
   const read = (d: DefinitionNode) => (d.kind === Kind.OPERATION_DEFINITION && d.operation === OperationTypeNode.QUERY) || d.kind === Kind.FRAGMENT_DEFINITION;
   return definitions.every(read) ? undefined : "holds a mutation, subscription or type definition: writes go through a plan";
@@ -152,7 +153,7 @@ async function readModule(dir: string, tier: Tier, b: Bundles, sandbox: Sandbox 
   try {
     raw = Bun.YAML.parse(readFileSync(file, "utf8"));
   } catch (err) {
-    return { refused: `manifest.yaml is not YAML: ${err instanceof Error ? err.message : String(err)}` };
+    return { refused: `manifest.yaml is not YAML: ${errText(err)}` };
   }
   const p = parseManifest(raw, tier);
   if (!p.ok) return { refused: p.errors.join("; ") };
@@ -199,7 +200,7 @@ class Taken extends Error {
 }
 
 /** The loader's options: `all` is every module read for this load, `admitted` those already admitted (see `Load`). */
-export type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule>; settled: boolean };
+type PublishOpts = DeclOpts & { all: ReadonlyMap<string, LoadedModule>; admitted: ReadonlyMap<string, LoadedModule>; settled: boolean };
 
 export async function publishModule(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<{ ok: true } | Refused> {
   try {
@@ -413,7 +414,7 @@ async function readFolder(f: Folder, o: ReadOpts, kernel: Set<string>): Promise<
   try {
     r = f.refused !== undefined ? { refused: f.refused } : await readModule(f.dir, f.tier, o.bundles, o.sandbox);
   } catch (err) {
-    r = { refused: err instanceof Error ? err.message : String(err) };
+    r = { refused: errText(err) };
   }
   if ("refused" in r) return { name: f.pin ?? folder, tier: f.tier, digest: sha256(f.dir || (f.pin ?? folder)), why: r.refused };
   const at = { name: r.name, tier: f.tier, digest: r.digest };

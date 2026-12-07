@@ -6,7 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix, relative } from "node:path";
 import { z } from "zod";
-import { MarketplacePin, PIN_URL, type WorkspaceId } from "../kinds/index.ts";
+import { errText, isMap, MarketplacePin, PIN_URL, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { treeDigest, type PinnedDir } from "./registry.ts";
 
@@ -26,9 +26,7 @@ export const AGENT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** Hosts a marketplace may point a module at: https only, never a local path, never the host's credentials. */
 export const THIRD_PARTY_HOSTS: readonly string[] = ["github.com"];
 const NET_MS = 120_000;
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const short = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // Third-party text: one line, control characters dropped, capped.
 const plainText = (v: unknown, max: number) => (typeof v === "string" ? v : "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max);
 
@@ -126,7 +124,7 @@ export async function libraryListings(store: Store, ws: WorkspaceId, f: FetchOpt
   try {
     mkts = marketplacesOf(await savedMarketplaces(store, ws));
   } catch (e) {
-    return { listings: [], problems: [`marketplaces: ${message(e)}`] };
+    return { listings: [], problems: [`marketplaces: ${errText(e)}`] };
   }
   const { rows } = await store.pool.query("select name from core.modules where workspace_id = $1", [ws]);
   return browse(f, mkts, new Set(rows.map((r) => String(r.name))));
@@ -181,7 +179,7 @@ export async function resolveRef(f: FetchOpts, url: string, ref: string): Promis
       await git(f, repo, ["update-ref", "-d", tmp]).catch(() => undefined);
     }
   } catch (e) {
-    return { refused: message(e) };
+    return { refused: errText(e) };
   }
 }
 
@@ -277,7 +275,7 @@ export async function fetchThirdParty(f: FetchOpts, root: string, name: string, 
     const bad = named(dir, name);
     return bad ? { refused: `${name}: ${bad}` } : { dir };
   } catch (e) {
-    return { refused: message(e) };
+    return { refused: errText(e) };
   }
 }
 
@@ -292,13 +290,13 @@ async function entriesOf(f: FetchOpts, m: Marketplace, deadline?: number): Promi
 }
 
 /** Where a marketplace's listed module is at the marketplace's pin. */
-export async function listedAt(f: FetchOpts, m: Marketplace, name: string): Promise<Where | Refused> {
+async function listedAt(f: FetchOpts, m: Marketplace, name: string): Promise<Where | Refused> {
   try {
     const e = (await entriesOf(f, m)).find((x) => x.name === name);
     if (!e) return { refused: `marketplace ${m.name} lists no module ${name}` };
     return sourceOf(e.source, `marketplace ${m.name}: ${name}`, m.at);
   } catch (err) {
-    return { refused: message(err) };
+    return { refused: errText(err) };
   }
 }
 
@@ -316,7 +314,7 @@ export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Se
     try {
       entries = await entriesOf(f, m, deadline);
     } catch (e) {
-      problems.push(`marketplace ${m.name}: its listing can't be read (${message(e).slice(0, 200)})`);
+      problems.push(`marketplace ${m.name}: its listing can't be read (${errText(e).slice(0, 200)})`);
       continue;
     }
     for (const e of entries) {
@@ -333,7 +331,7 @@ export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Se
         const man = manifestOf(dir) ?? {};
         listings.push({ name: e.name, marketplace: m.name, title: plainText(man.title, 80) || e.name, description: plainText(man.description, 300), sha: w.sha });
       } catch (err) {
-        problems.push(`marketplace ${m.name}: ${e.name} not listed: ${message(err).slice(0, 200)}`);
+        problems.push(`marketplace ${m.name}: ${e.name} not listed: ${errText(err).slice(0, 200)}`);
       }
     }
   }
@@ -390,7 +388,7 @@ export async function fetchLocal(f: FetchOpts, root: string, instance: Instance,
     place(stage, dest);
     return { dir: join(dest, "module"), digest };
   } catch (e) {
-    return { refused: message(e) };
+    return { refused: errText(e) };
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }
@@ -423,7 +421,7 @@ export function placeLocal(root: string, name: string, from: { module: string; r
     place(stage, dest);
     return { dir: join(dest, "module"), digest };
   } catch (e) {
-    return { refused: message(e) };
+    return { refused: errText(e) };
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }
@@ -461,7 +459,7 @@ export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: stri
           const fetched = await fetchLocal(o.fetch, o.root, o.instance, name, s.sha);
           if ("refused" in fetched) return fetched;
         }
-        const have = existsSync(at) ? (() => { try { return digestOf(at); } catch (e) { return message(e); } })() : "missing";
+        const have = existsSync(at) ? (() => { try { return digestOf(at); } catch (e) { return errText(e); } })() : "missing";
         if (have !== s.digest) return { refused: `${name}: its files at ${s.sha.slice(0, 12)} differ from the approved digest` };
         return { name, tier: "local", dir: join(at, "module") };
       }
@@ -477,7 +475,7 @@ export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: stri
           const path = s.path === "" ? "" : relPath(s.path, name);
           w = m?.at.owned && s.url === m.at.url ? { url: s.url, path, sha: s.sha, owned: true } : { ...sourceOf({ source: "url", url: s.url, sha: s.sha }, name), path };
         } catch (e) {
-          return { refused: message(e) };
+          return { refused: errText(e) };
         }
         const fetched = await fetchThirdParty(o.fetch, o.root, name, w);
         if ("refused" in fetched) return fetched;
