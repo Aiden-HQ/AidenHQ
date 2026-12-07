@@ -1,0 +1,90 @@
+import { z } from "zod";
+import { refuse, type Refusal, type TreeEntry } from "../kinds/index.ts";
+
+// `code.library_change`: an agent's change to its own skills and routines, legacy's `self_change` kinds `skill`, `skills` and
+// `routine_def`, as a module proposal against the instance's local module `library` (propose.ts is the one path that changes
+// module files). The files are built here from the module as it is at the instance's main; the AI reviewer reads the write.
+
+const SkillId = z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9-]*$/);
+export const LIBRARY = "library";
+const SKILL_MAX = 20_000;
+const Change = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("skill"), name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,60}$/), text: z.string().min(1).max(SKILL_MAX) }),
+  z.strictObject({ kind: z.literal("skills"), agent: z.string().optional(), add: z.array(SkillId).max(50).optional(), remove: z.array(SkillId).max(50).optional() }),
+  z.strictObject({ kind: z.literal("routine_def"), key: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/), routine: z.record(z.string(), z.unknown()).optional(), delete: z.literal(true).optional() }),
+]);
+export const LibraryArgs = z.strictObject({ changes: z.array(Change).min(1).max(10), why: z.string().min(1).max(1000) });
+const Frontmatter = z.looseObject({ name: z.string().optional(), description: z.string().trim().min(1).refine((d) => !d.includes("\n"), "one line") });
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The module's regular files as text, by path inside it; undefined when it has none yet. */
+export function filesOf(entries: TreeEntry[] | undefined): Record<string, string> | undefined {
+  if (!entries) return undefined;
+  const out: Record<string, string> = {};
+  for (const e of entries) if (e.bytes) out[e.path] = e.bytes.toString("utf8");
+  return out;
+}
+
+const text = (v: Record<string, unknown>) => Bun.YAML.stringify(v, null, 2);
+
+/** The `library` module's files with the caller's changes applied, or the refusal naming what is wrong. */
+export function applyLibrary(existing: Record<string, string> | undefined, caller: { key: string; module: string | null }, args: z.infer<typeof LibraryArgs>): { files: Record<string, string>; plan: string } | Refusal {
+  const files = { ...(existing ?? {}) };
+  let manifest: Record<string, unknown>;
+  try {
+    const parsed = files["manifest.yaml"] === undefined ? undefined : Bun.YAML.parse(files["manifest.yaml"]);
+    manifest = isMap(parsed) ? parsed : { protocol: 2, name: LIBRARY, title: "Library", description: "The agents' own skills and routines." };
+  } catch {
+    return refuse("bad_library", "the library module's manifest.yaml is not YAML: fix it in the instance repository first");
+  }
+  const routines = isMap(manifest.routines) ? { ...manifest.routines } : {};
+  const added = isMap(manifest.agent_skills) ? { ...manifest.agent_skills } : {};
+  const lines: string[] = [];
+  for (const ch of args.changes) {
+    if (ch.kind === "skill") {
+      const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(ch.text);
+      const meta = Frontmatter.safeParse(fm ? Bun.YAML.parse(fm[1] ?? "") : undefined);
+      if (!meta.success) return refuse("bad_skill", "a skill's SKILL.md opens with frontmatter holding a one-line description");
+      if (meta.data.name !== undefined && meta.data.name !== ch.name) return refuse("bad_skill", "the SKILL.md name must be the skill's name");
+      files[`skills/${ch.name}/SKILL.md`] = ch.text.endsWith("\n") ? ch.text : `${ch.text}\n`;
+      lines.push(`skill library.${ch.name}`);
+    } else if (ch.kind === "skills") {
+      if (ch.agent !== undefined && ch.agent !== "" && ch.agent !== caller.key) return refuse("not_yourself", `skills: \`agent\` is your own key (${caller.key})`);
+      const list = Array.isArray(added[caller.key]) ? added[caller.key] : [];
+      const have = new Set(z.array(z.string()).catch([]).parse(list));
+      for (const id of ch.add ?? []) have.add(id);
+      for (const id of ch.remove ?? []) have.delete(id);
+      if (!(ch.add?.length || ch.remove?.length)) return refuse("bad_skills", "skills: add or remove at least one skill");
+      if (have.size) added[caller.key] = [...have].sort();
+      else delete added[caller.key];
+      lines.push(`skills for ${caller.key}`);
+    } else {
+      const full = `${caller.key}-${ch.key}`;
+      const had = routines[full];
+      if ((ch.delete === true) === (ch.routine !== undefined)) return refuse("bad_routine", "routine_def: a routine, or delete: true");
+      if (ch.delete) {
+        if (had === undefined) return refuse("bad_routine", `there is no routine ${full}`);
+        delete routines[full];
+      } else {
+        // Its agent is the caller, whatever the definition says; a routine key another agent holds is that agent's.
+        if (isMap(had) && had.agent !== caller.key) return refuse("bad_routine", `routine ${full} belongs to ${String(isMap(had) ? had.agent : "another agent")}`);
+        routines[full] = { ...ch.routine, agent: caller.key };
+      }
+      lines.push(`routine ${full}`);
+    }
+  }
+  // Every skill the list names from the library exists in it after these changes.
+  const ids = new Set(Object.keys(files).flatMap((f) => /^skills\/([^/]+)\/SKILL\.md$/.exec(f)?.[1] ?? []));
+  for (const list of Object.values(added)) for (const id of z.array(z.string()).catch([]).parse(list)) if (id.startsWith(`${LIBRARY}.`) && !ids.has(id.slice(LIBRARY.length + 1))) return refuse("bad_skills", `${id} is not a skill of the library`);
+  if (Object.keys(routines).length) manifest.routines = routines;
+  else delete manifest.routines;
+  if (Object.keys(added).length) manifest.agent_skills = added;
+  else delete manifest.agent_skills;
+  // A routine runs its agent of another module: the library requires that module.
+  if (caller.module !== null && caller.module !== LIBRARY && Object.values(routines).some((r) => isMap(r) && r.agent === caller.key)) {
+    const requires = z.array(z.string()).catch([]).parse(manifest.requires);
+    manifest.requires = [...new Set([...requires, caller.module])];
+  }
+  files["manifest.yaml"] = text(manifest);
+  return { files, plan: `${args.why}\n\nChanges by ${caller.key}: ${lines.join(", ")}.` };
+}

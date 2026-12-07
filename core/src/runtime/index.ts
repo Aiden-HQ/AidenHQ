@@ -272,7 +272,7 @@ export async function startCore(
   const hostTools = host?.tools ?? deps.tools;
   const push =
     sb?.publish && git && launcher
-      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? moduleFacts(host, sb.codeHost) : openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, ...(publish ? { securityPrs: publish.securityPrs } : {}), holderTools } })
+      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? moduleFacts(host, sb.codeHost) : openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, ...(publish ? { securityPrs: publish.securityPrs } : {}), holderTools }, ...(host && deps.modules ? { pin: pinLocal(host, settings, deps.modules.ws, sb.publish.instanceRepo) } : {}) })
       : undefined;
   const noCode = { kind: "refused" as const, code: "not_wired", why: "pushes need the computers launcher and the install's publish settings" };
   const tools: ToolPorts = {
@@ -767,6 +767,20 @@ function sourcesApi(d: SourcesDeps, listeners: Listeners) {
 }
 
 // `computers_max` as set, else the host's memory in GB divided by 1.5, within 4 to 64 (the setting's documented default).
+/** Puts the local module `name` at the instance-repository commit `sha`: its pinned source is saved as the owner's own settings save, once the reviewed change that made the commit has landed. */
+function pinLocal(host: ModuleHost, settings: Settings, ws: WorkspaceId, instanceRepo: () => string | undefined) {
+  return async (name: string, sha: string): Promise<string | undefined> => {
+    const repo = instanceRepo();
+    if (!repo) return "this install has no instance repository";
+    const got = await host.localDigest(name, sha);
+    if ("refused" in got) return got.refused;
+    const subject = { kind: "module" as const, module: name };
+    const [cur] = await settings.read(ws, [subject]);
+    const saved = await settings.save(ws, { changes: [{ subject, value: { on: true, source: { repo, path: `modules/${name}`, sha, digest: got.digest } }, base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "import" });
+    return "why" in saved ? saved.why : undefined;
+  };
+}
+
 function computersMaxOf(v: unknown): number {
   if (typeof v === "number" && Number.isInteger(v) && v >= 1) return Math.min(64, v);
   return Math.max(4, Math.min(64, Math.floor(totalmem() / 1024 ** 3 / 1.5)));

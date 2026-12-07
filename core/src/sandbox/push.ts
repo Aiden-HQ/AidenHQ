@@ -11,6 +11,7 @@ import type { Executor, ToolCall } from "../writes/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { repoScope, type CodeHost, type OpenPull } from "./codehost.ts";
 import type { GitCache } from "./git.ts";
+import { applyLibrary, filesOf, LIBRARY, LibraryArgs } from "./library.ts";
 import { proposeModule, ProposePrepared } from "./propose.ts";
 import { publishParts, type Branch, type Part, type Ship } from "./publish.ts";
 import { CODE, CodeResult } from "./session.ts";
@@ -36,7 +37,9 @@ export type PushScope = {
   // `security.finding_verdict`); none declared, no work is scoped.
   holderTools(): string[];
 };
-export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; launcher: LauncherClient; facts: PublishFacts; scope: PushScope };
+// `pin`: puts the instance's local module at a landed commit (its pinned source), answering the problem when it can't.
+export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; launcher: LauncherClient; facts: PublishFacts; scope: PushScope; pin?: (name: string, sha: string) => Promise<string | undefined> };
+const isProposal = (tool: string) => tool === "propose_module" || tool === "library_change";
 
 const MAX_DEPTH = 25;
 const PushArgs = z.object({ session: SandboxId }).strict();
@@ -217,9 +220,31 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     return repo ? securityRefusal(ws, TaskId.parse(task), repo) : undefined;
   }
 
+  // An agent's skill, skill list or routine change: the `library` module at the instance's main with the change applied, as a proposal.
+  async function libraryChange(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal> {
+    if (!ref) return refuse("not_allowed", "a library change is an agent's, from its own task");
+    const bad = await agentProposalRefusal(c.ws, ref.task);
+    if (bad) return bad;
+    const args = LibraryArgs.safeParse(c.args);
+    if (!args.success) return refuse("bad_args", "pass { changes: [{ kind: skill | skills | routine_def, … }], why }");
+    const who = (await store.pool.query("select key, module from core.agents where workspace_id = $1 and id = $2", [c.ws, ref.agent])).rows[0];
+    if (!who) return refuse("unknown_agent", "no such agent");
+    try {
+      const repo = d.scope.instanceRepo();
+      if (!repo || !(await d.codeHost.reach(repo))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
+      const { head } = await git.fetch(repo);
+      const built = applyLibrary(filesOf(await git.tree(repo, head, `modules/${LIBRARY}`, 2_000_000)), { key: String(who.key), module: typeof who.module === "string" ? who.module : null }, args.data);
+      if ("kind" in built) return built;
+      return await propose.prepare(c.ws, { name: LIBRARY, base: head, files: built.files, plan: built.plan });
+    } catch (e) {
+      return refuse("proposal_unavailable", `the change could not be checked, so nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
+    }
+  }
+
   async function prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal> {
     // A module proposal is the owner's (its owner tool, no task) or an agent's; an agent's task must be trusted.
     if (c.tool === "propose_module") return (ref && (await agentProposalRefusal(c.ws, ref.task))) ?? propose.prepare(c.ws, c.args);
+    if (c.tool === "library_change") return libraryChange(ref, c);
     if (!ref) return refuse("not_allowed", "a push is an agent's, from its own session");
     if (c.tool !== "push" && c.tool !== "push_reviewed") return refuse("unknown_tool", `no code tool ${c.tool}`);
     const args = PushArgs.safeParse(c.args);
@@ -252,7 +277,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   }
 
   // A proposal's one commit, sent only while the instance's main is at its base, never past the preflight window.
-  async function sendProposal(w: Parameters<Executor["execute"]>[0], p: ProposePrepared, task: string | null): ReturnType<Executor["execute"]> {
+  async function sendProposal(w: Parameters<Executor["execute"]>[0], p: ProposePrepared, task: string | null, pin = false): ReturnType<Executor["execute"]> {
     const notAfter = Date.now() + PREFLIGHT_MS;
     let token: string;
     try {
@@ -272,15 +297,17 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       if ("rejected" in out) return { outcome: "failed", error: `the instance repository refused the commit, so nothing landed (${out.rejected.slice(0, 200)}): if its main moved, propose again on the new base` };
       if (!(await propose.landed(p).catch(() => false))) return { outcome: "unknown", why: "the commit's answer was lost" };
     }
-    return { outcome: "delivered", result: { repo: p.repo, branch: p.branch, commit: p.expected } };
+    // A library change takes effect once the module is pinned at the commit that landed; a pin that fails is said, not hidden.
+    const unpinned = pin && d.pin ? await d.pin(p.name, p.expected).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed")) : undefined;
+    return { outcome: "delivered", result: { repo: p.repo, branch: p.branch, commit: p.expected, ...(unpinned ? { not_applied: `landed in the instance repository, but the module could not be pinned yet: ${unpinned}` } : {}) } };
   }
 
   const executor: Executor = {
     async execute(w) {
-      if (w.tool === "propose_module") {
+      if (isProposal(w.tool)) {
         const r = await stored(w.ws, { writeId: w.writeId }).catch(() => undefined);
         const p = r && r.tool === w.tool ? ProposePrepared.safeParse(r.args) : undefined;
-        return p?.success && r ? sendProposal(w, p.data, r.task_id) : { outcome: "failed", error: "the stored request no longer matches what was authorized" };
+        return p?.success && r ? sendProposal(w, p.data, r.task_id, w.tool === "library_change") : { outcome: "failed", error: "the stored request no longer matches what was authorized" };
       }
       const notAfter = Date.now() + PREFLIGHT_MS;
       // Until git.push runs nothing can have reached the remote, so any refusal or error before it is a definite failure.
@@ -348,7 +375,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     async status(w) {
       const row = await stored(w.ws, { effectKey: w.effectKey });
       if (!row) return "unknown";
-      if (row.tool === "propose_module") {
+      if (isProposal(row.tool)) {
         const q = ProposePrepared.safeParse(row.args);
         return q.success && (await propose.landed(q.data).catch(() => false)) ? { state: "delivered", result: { repo: q.data.repo, branch: q.data.branch, commit: q.data.expected } } : "unknown";
       }
