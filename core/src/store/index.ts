@@ -145,8 +145,9 @@ export async function migrate(store: Store, dir: URL): Promise<{ applied: string
     await tx.query(
       "create table if not exists core_meta.migrations (name text primary key, sha256 text not null, applied_at timestamptz not null default now())",
     );
+    // The old `id` column stays, nullable, so a rollback to a kernel that reads it still starts.
     await tx.query(
-      "do $$ begin if exists (select 1 from information_schema.columns where table_schema = 'core_meta' and table_name = 'migrations' and column_name = 'id') then alter table core_meta.migrations drop column id cascade; alter table core_meta.migrations add primary key (name); end if; end $$",
+      "do $$ begin if exists (select 1 from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey) where i.indrelid = 'core_meta.migrations'::regclass and i.indisprimary and a.attname = 'id') then alter table core_meta.migrations drop constraint migrations_pkey, alter column id drop not null, add primary key (name); end if; end $$",
     );
     const rows = await tx.query<{ name: string; sha256: string }>("select name, sha256 from core_meta.migrations");
     const done = new Map(rows.rows.map((r) => [r.name, r.sha256]));

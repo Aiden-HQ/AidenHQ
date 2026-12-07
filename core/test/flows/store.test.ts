@@ -65,6 +65,9 @@ test("an install's ledger keyed by number moves to names, and timestamped files 
     put("202612071200_c.sql", "insert into ts_probe values (3);");
     expect((await migrate(db.store, at)).applied).toEqual(["202612071200_b.sql", "202612071200_c.sql"]);
     expect((await migrate(db.store, at)).applied).toEqual([]);
+    // The old id column is still readable (a rollback's kernel selects it) and the new rows leave it empty.
+    const ids = await db.store.tx((tx) => tx.query("select id from core_meta.migrations order by applied_at, name"));
+    expect(ids.rows.map((r) => r.id)).toEqual([1, null, null]);
   } finally {
     await db.drop();
   }

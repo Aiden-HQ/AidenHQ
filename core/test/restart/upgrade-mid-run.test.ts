@@ -50,7 +50,7 @@ test("upgrade mid run", async () => {
   await releaseB();
   const migrated = await cli(["migrate"], { AIDENHQ_MIGRATIONS_EXTRA: extra });
   expect([migrated.code, migrated.out]).toEqual([0, expect.stringContaining("0100_upgrade_probe.sql")]);
-  expect((await g.db.owner.pool.query("select max(name) as name from core_meta.migrations")).rows).toEqual([{ name: "0100_upgrade_probe.sql" }]);
+  expect((await g.db.owner.pool.query("select name from core_meta.migrations where name = $1", ["0100_upgrade_probe.sql"])).rows).toEqual([{ name: "0100_upgrade_probe.sql" }]);
   const [owed] = await g.q("select revision, acked from core.pending where task_id = $1", [b]);
   expect(BigInt(owed.revision) > BigInt(owed.acked)).toBe(true);
 
