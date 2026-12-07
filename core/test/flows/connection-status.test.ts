@@ -19,7 +19,7 @@ import {
   type Route,
   type StatusPort,
 } from "../../src/board/index.ts";
-import type { UserId } from "../../src/kinds/index.ts";
+import { refuse, type UserId } from "../../src/kinds/index.ts";
 import { reportStatus, type Signin } from "../../src/modhost/index.ts";
 import { createChatGPT, createClaude, createModels, createOpenRouter, type Provider } from "../../src/models/index.ts";
 import { Subject } from "../../src/settings/index.ts";
@@ -88,7 +88,11 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
 // 3a's sign-in, faked: it records each call and answers as a redirect sign-in would.
 function fakeSignin() {
   const calls: string[] = [];
-  const port: Pick<Signin, "start" | "check" | "disconnect"> = {
+  const none = async () => refuse("not_wired", "no pairing here");
+  const port: Pick<Signin, "start" | "check" | "disconnect" | "pairStatus" | "submit" | "cancel"> = {
+    pairStatus: none,
+    submit: none,
+    cancel: none,
     async start(connection, o) {
       calls.push(`start:${connection}:${o.host}:${o.returnTo ?? ""}`);
       return { url: `https://vendor.test/authorize?c=${connection}`, route: { via: "callback", origin: "https://board.test", why: "the board's own address" } };

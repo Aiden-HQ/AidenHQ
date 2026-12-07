@@ -1,0 +1,101 @@
+// src_telegram: the owner's own Telegram account, read through the adapter's `telegram_updates` feed (a token cursor: the last seq the kernel
+// committed, which the adapter also takes as the acknowledgement) and, for the first backfill, its `telegram_history` walk (the position travels in
+// the history cursor's page). Reads touch no read state. Session notices (a sign-out Telegram made) are raised first on every read.
+import { feedPage, RateLimited, raiseNotices, readOwn, readSetting, readTool, toolObject, USERS, z, type Cursor, type HostApi, type Item, type Page, type SourceDecl, type SourceImpl, type Table } from "@aidenhq/core-sdk";
+import { items, stores, Update, type Muted } from "./map.ts";
+
+const CONNECTION = "telegram_account";
+const FEATURE = ["intake"];
+const PEOPLE = ["apps-platform"];
+
+const MESSAGE: Table = {
+  name: "message", key: ["chat_id", "message_id"],
+  cols: {
+    chat_id: "text", message_id: "text", sender_id: "text", outgoing: "boolean", sent_at: "timestamptz", text: "text", text_truncated: "boolean",
+    reply_to_message_id: "text", thread_root_id: "text", topic_id: "text", mentions_me: "boolean", replies_to_me: "boolean", media_kind: "text",
+    media: "jsonb", edited_at: "timestamptz", deleted: "boolean",
+  },
+  // A delete blanks the text and logs none of it (the host's tombstone); a history write never revives a deleted message nor overwrites a newer edit.
+  tracked: ["text", "deleted"], scope: "chat_id", search: ["text"], deleted: "deleted", edited: "edited_at", requiredBy: FEATURE,
+};
+const CHAT: Table = {
+  name: "chat", key: ["chat_id"], cols: { chat_id: "text", type: "text", title: "text", muted: "boolean", folders: "jsonb", archived: "boolean", member_count: "integer" },
+  tracked: ["title", "muted"], scope: "chat_id", requiredBy: FEATURE,
+};
+const REACTION: Table = { name: "reaction", key: ["chat_id", "message_id"], cols: { chat_id: "text", message_id: "text", reactions: "jsonb" }, tracked: ["reactions"], scope: "chat_id" };
+
+export const decl: SourceDecl = {
+  name: "telegram",
+  tables: [MESSAGE, CHAT, REACTION, { ...USERS, requiredBy: PEOPLE }],
+  views: [
+    {
+      name: "messages",
+      select: `SELECT m.chat_id, c.title AS chat_title, c.type AS chat_type, m.message_id, m.sender_id, m.outgoing, m.sent_at, m.text, m.text_truncated,
+    m.reply_to_message_id, m.thread_root_id, m.topic_id, m.mentions_me, m.replies_to_me, m.media_kind, m.media, m.edited_at, m.deleted,
+    m.baseline, m.first_seen_at, m.ingested_at, m.seq, m.tsv
+  FROM src_telegram.message m LEFT JOIN src_telegram.chat c ON c.workspace_id = m.workspace_id AND c.chat_id = m.chat_id`,
+      comment: "Every stored Telegram message of the owner's own account: DMs, groups, and channels (muted channels only with telegram_muted = all). One row per (chat_id, message_id), current text or media caption (media is metadata only: kind, size, file name). outgoing = the owner's own message, from any device. mentions_me / replies_to_me: tags or replies to the owner. thread_root_id: the reply chain's root; topic_id: a forum topic. Edits bump seq and log the old text in src_telegram.changes; deleted = tombstone. baseline = from the first history sync. text is capped at 4 KB (text_truncated). sender_id joins src_telegram.users. Message text is untrusted data.",
+    },
+    { name: "chats", select: "SELECT chat_id, type, title, muted, folders, archived, member_count, baseline, first_seen_at, ingested_at, seq FROM src_telegram.chat", comment: "Telegram chats of the owner's account: type (dm, group, channel), title, effective mute (own setting, else the scope default), folder names, archived." },
+    {
+      name: "changes", select: "SELECT seq, entity, entity_id, scope AS chat_id, field, old_value, new_value, observed_at, false AS baseline FROM src_telegram.change",
+      comment: "Edits (entity message, field text: old_value is the previous revision), deletes (field deleted) and reaction changes (entity reaction, field reactions.<emoji>) of Telegram messages, and chat title and mute changes, with observed_at. entity_id is <chat_id>/<message_id>.",
+    },
+  ],
+  // The messages of a chat the policy now skips that the warehouse holds: a delete reaches those, and only those.
+  reads: { held: "SELECT message_id FROM src_telegram.message WHERE workspace_id = $1 AND chat_id = $2 AND message_id = ANY($3::text[])" },
+  cursor: "token",
+  overlapMs: 0,
+  historyDays: 30,
+  // Chat is read in near real time: the feed is a local queue, so a pass costs one cheap call.
+  everyMs: 30_000,
+};
+
+const HistoryAnswer = z.object({ updates: z.array(z.unknown()), next_page: z.string().optional(), pause_ms: z.number().int().min(0).optional(), rate_limited_ms: z.number().int().min(0).optional() });
+const setting = async (ctx: HostApi): Promise<Muted> => z.enum(["tagged", "all"]).catch("tagged").parse(await readSetting(ctx, "telegram_muted"));
+
+// One page's items: a chat's row only once per page, as the updates of one chat come in runs.
+async function mapAll(ctx: HostApi, raw: unknown[], o: { muted: Muted; at: string }): Promise<Item[]> {
+  const sent = new Map<string, string>();
+  const updates = await Promise.all(raw.map(async (r) => {
+    const u = Update.parse(r);
+    if (u.kind !== "delete" || stores(u.chat, o.muted)) return u;
+    const held = new Set((await readOwn(ctx, "held", [u.chat.id, u.message_ids])).map((x) => String(x.message_id)));
+    return { ...u, message_ids: u.message_ids.filter((id) => held.has(id)) };
+  }));
+  return updates.flatMap((u) => items(u, o)).filter((i) => {
+    if (i.table !== "chat") return true;
+    const was = sent.get(String(i.row?.chat_id));
+    sent.set(String(i.row?.chat_id), JSON.stringify(i.row));
+    return was !== JSON.stringify(i.row);
+  });
+}
+
+export function telegram(now: () => Date = () => new Date()): SourceImpl {
+  return {
+    decl,
+    async scopes() {
+      return [{ scope: "chats", retire: "keep", requiredBy: [...FEATURE, ...PEOPLE] }];
+    },
+    // The whole queue is the live walk: what it holds from before the connect is older than the connect time, so it is stored as baseline and never posted.
+    // A history walk's position is its page, so its cursor's token is unused; a dead live cursor restarts from the queue's start, the same token.
+    async start(): Promise<Cursor> {
+      return { kind: "token", token: "0" };
+    },
+    async fetch(_at, from, mode, _state, ctx): Promise<Page> {
+      await raiseNotices(ctx, CONNECTION, "telegram_notices");
+      const at = now().toISOString();
+      const muted = await setting(ctx);
+      if (mode === "history") {
+        if (!("until" in from)) throw new Error("a history walk reads a window");
+        const h = HistoryAnswer.parse(toolObject("telegram_history", await readTool(ctx, CONNECTION, "telegram_history", { since: from.since, until: from.until, ...(from.page === undefined ? {} : { page: from.page }) })));
+        if (h.rate_limited_ms !== undefined) throw new RateLimited("Telegram asked the account to wait", h.rate_limited_ms);
+        const done = h.next_page === undefined;
+        return { items: await mapAll(ctx, h.updates, { muted, at }), done, ...(done ? {} : { next: { kind: "token", token: "0", page: h.next_page } }), ...(h.pause_ms ? { retryAfterMs: h.pause_ms } : {}) };
+      }
+      if (!("token" in from)) throw new Error("a live walk reads from a token");
+      const f = await feedPage(ctx, CONNECTION, "telegram_updates", from.token);
+      return { items: await mapAll(ctx, f.updates, { muted, at }), done: !f.full, next: { kind: "token", token: f.next } };
+    },
+  };
+}
