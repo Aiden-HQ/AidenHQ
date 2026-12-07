@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
@@ -6,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { SandboxId } from "../../src/kinds/index.ts";
-import { codeHostFor, launcherClient, localCodeHost, resultHash, type CheckRequest } from "../../src/sandbox/index.ts";
+import { checkInputKey, codeHostFor, launcherClient, localCodeHost, resultHash, type CheckRequest } from "../../src/sandbox/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -188,6 +189,32 @@ test("a check gets its spec and the trees it names (a branch read from the code 
   expect(await text(id, "net.txt")).toBe("400 403");
   // The check's envelope closed with it.
   expect(await x.q("select status from core.spend where workspace_id = $1 and effect_key like $2 and parent_id is null", [x.ws, `envelope:check:${id}:%`])).toEqual([{ status: "settled" }]);
+}, 300_000);
+
+test("a check's input field is laid at /aidenhq-out/<field> with the uploaded bytes, whole at 1 MB, and a vanished input ends the check with no receipt", async () => {
+  const x = await kernel();
+  const checks = x.core.sandbox?.checks;
+  if (!checks) throw new Error("no sandbox wired");
+  const big = Buffer.from(JSON.stringify({ threads: Array.from({ length: 1000 }, (_, i) => ({ i, body: "x".repeat(1100) })) }));
+  expect(big.length).toBeGreaterThan(1 << 20);
+  const sha = createHash("sha256").update(big).digest("hex");
+  await x.q("insert into core.staged_files (workspace_id, module, key, name, mime, bytes) values ($1, 'demo', $2, 'input', 'application/octet-stream', $3)", [x.ws, checkInputKey(sha), big]);
+  const ask = async (spec: Record<string, string>, command: string) => {
+    const id = await checks.run({ ws: x.ws, module: "demo", repo: "local/demo", sha: head, run: "judge", spec, recipe: { command: ["sh", "-c", command], timeoutMs: 120_000, readOnly: true, hash: "recipe-hash", kinds: { context: "input" } } });
+    const view = await until(`check ${id} to finish`, async () => {
+      const v = await x.tx((t) => checks.result(t.tx, x.ws, id));
+      return v && v.state !== "launching" && v.state !== "running" ? v : undefined;
+    }, 20 * 60_000);
+    return { id, view };
+  };
+  const laid = await ask({ context: sha }, "sha256sum /aidenhq-out/context > /aidenhq-out/sum.txt; stat -c %a /aidenhq-out/context > /aidenhq-out/mode.txt; cp \"$AIDENHQ_SPEC\" /aidenhq-out/spec-copy.txt");
+  expect(laid.view.receipt).toMatchObject({ verdict: "pass" });
+  expect(await text(laid.id, "sum.txt")).toBe(`${sha}  /aidenhq-out/context\n`);
+  expect(await text(laid.id, "mode.txt")).toBe("444\n");
+  expect(JSON.parse(await text(laid.id, "spec-copy.txt"))).toEqual({ context: sha, repo: "local/demo", head });
+  // An input nobody uploaded (or that expired before the box started) is no snapshot.
+  const gone = await ask({ context: "0".repeat(64) }, "true");
+  expect(gone.view).toMatchObject({ receipt: null, result: null });
 }, 300_000);
 
 test("the verdict comes from the out folder, not stdout", async () => {

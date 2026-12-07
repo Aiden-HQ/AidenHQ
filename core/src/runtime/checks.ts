@@ -5,7 +5,8 @@ import { z } from "zod";
 import type { CheckRecipe } from "@aidenhq/core-sdk";
 import { SandboxId, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
-import { CheckSpec, LocalRefused, publishScopeRefusal, repoScope, type PushScope, type Binding, type CheckRequest, type CheckView, type CodeHost, type LocalChanges } from "../sandbox/index.ts";
+import { STAGED_MAX } from "../modhost/staged.ts";
+import { CheckSpec, LocalRefused, checkInputKey, publishScopeRefusal, repoScope, type PushScope, type Binding, type CheckRequest, type CheckView, type CodeHost, type LocalChanges } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 
 // The module host's side of check runs (phase 6's `runCheck`, `checkResult` and `verifyReceipt`), for any module that declares
@@ -33,6 +34,7 @@ const REPLY_MAX = 15 * 1024 * 1024;
 const Repo = z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/, "owner/name");
 const Sha = z.string().regex(/^[0-9a-f]{40}$/, "a full commit sha");
 const RunArgs = z.strictObject({ check: z.string().min(1).max(100), repo: Repo, sha: Sha, spec: z.record(z.string(), z.string()).optional() });
+const InputArgs = z.strictObject({ content: z.string().min(1) });
 const ResultArgs = z.strictObject({ id: SandboxId });
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const VerifyArgs = z.strictObject({
@@ -81,9 +83,12 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
       const listed = call.module.tier === "official" ? () => true : d.listed;
       if (!(await repoScope(a.repo, { codeHost: d.codeHost, listed }))) throw new HostRefused(`${a.repo} is not a repository this install's checks may read`);
       const spec = a.spec ?? {};
-      // Uploaded inputs are not served yet: a recipe that needs one can't run, said loudly.
-      const input = Object.entries(decl.spec ?? {}).find(([k, kind]) => kind === "input" && spec[k]);
-      if (input) throw new HostRefused(`check ${a.check}'s input ${input[0]} would be an uploaded file, which the kernel does not serve yet`);
+      // An input field names a file this module uploaded with `checks.input` (another module's, or none, refuses the run).
+      for (const [k, kind] of Object.entries(decl.spec ?? {})) {
+        if (kind !== "input" || !spec[k]) continue;
+        const { rows } = await d.store.pool.query("select 1 from core.staged_files where workspace_id = $1 and module = $2 and key = $3", [d.ws, call.module.name, checkInputKey(spec[k])]);
+        if (!rows.length) throw new HostRefused(`check ${a.check}'s input ${k} is no file this module uploaded (or it has expired): upload it again with checks.input`);
+      }
       const recipe = {
         command: decl.argv, timeoutMs: decl.timeout_min * 60_000, readOnly: false, hash,
         ...(decl.images ? { images: true as const } : {}), ...(decl.model ? { model: true as const } : {}),
@@ -96,6 +101,24 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
         throw new HostRefused(e instanceof Error ? e.message : String(e));
       });
       return { id, hash };
+    },
+    declaresChecks,
+  );
+  // The bytes are kept under the calling module and the workspace in the staged-file store, so only this module's checks can name
+  // them; they last as long as a staged file does.
+  host.registerHostFn(
+    "checks.input",
+    InputArgs,
+    async (call, args) => {
+      const bytes = Buffer.from(InputArgs.parse(args).content, "utf8");
+      if (bytes.length > STAGED_MAX) throw new HostRefused(`a check input is 1 byte to ${STAGED_MAX} bytes`);
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      await d.store.pool.query(
+        `insert into core.staged_files (workspace_id, module, key, name, mime, bytes) values ($1, $2, $3, 'input', 'application/octet-stream', $4)
+         on conflict (workspace_id, module, key) do update set created_at = now()`,
+        [d.ws, call.module.name, checkInputKey(sha256), bytes],
+      );
+      return { sha256 };
     },
     declaresChecks,
   );

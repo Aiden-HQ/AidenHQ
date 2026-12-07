@@ -11,7 +11,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { resumeWait, serialPass } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { BUILDKIT_IMAGE } from "../../launcher/protocol.ts";
-import { CheckSpec } from "./check.ts";
+import { CheckSpec, checkInputKey } from "./check.ts";
 import { BUILD_MS, BuildSpec } from "./prebuild.ts";
 import { checkVerdict, desiredRun, queuedExpiryMs, sandboxStep, type Completion, type ItemOwner, type SandboxEffect, type SandboxState, type StopReason } from "./decide.ts";
 import { SHA, type GitCache } from "./git.ts";
@@ -247,7 +247,10 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     if (!contexted.has(key)) {
       let tar: { file: string; done(): void };
       try {
-        tar = await checkContext(d.git, spec, judge);
+        tar = await checkContext(d.git, spec, judge, async (sha) => {
+          const { rows } = await store.pool.query("select bytes from core.staged_files where workspace_id = $1 and module = $2 and key = $3", [r.workspace_id, spec.module, checkInputKey(sha)]);
+          return rows[0] ? z.instanceof(Buffer).parse(rows[0].bytes) : undefined;
+        });
       } catch (e) {
         // No snapshot, no run: lost with no receipt, as legacy; asking again runs it again.
         console.error(`sandbox: check ${r.id} has no snapshot`, e);
@@ -440,8 +443,8 @@ function completion(kind: Row["kind"], raw: unknown): Completion | null {
 // The snapshot's tar file with the pinned `judge/` folder (the kernel's own tar of the module's files) appended, and `out/`:
 // the spec at `out/spec.json` (with the repo and head, each `merge_base` field resolved to the merge base of it, or of its
 // branch's tip read now, and the head) and each commit the spec names laid once, as `out/<field>/` of the first field naming it (legacy `checkjobs.ts` inBox),
-// which start in the box's out folder. A commit the repo can't give is no snapshot: the check ends with no receipt.
-async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null): Promise<{ file: string; done(): void }> {
+// which start in the box's out folder; each `input` field's uploaded file is laid whole as `out/<field>`. A commit the repo can't give is no snapshot: the check ends with no receipt.
+async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null, input: (sha256: string) => Promise<Buffer | undefined>): Promise<{ file: string; done(): void }> {
   const tree = await git.archive(spec.repo, spec.sha, "ws/");
   const root = mkdtempSync(join(tmpdir(), "ahq-chk-"));
   try {
@@ -455,6 +458,14 @@ async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null
     const laid = new Set<string>();
     const tips = new Map<string, string | null | undefined>();
     for (const [field, kind] of Object.entries(spec.recipe.kinds ?? {})) {
+      if (kind === "input") {
+        // An uploaded file (`checks.input`), laid read-only whole as the file `out/<field>`; none given lays none.
+        if (!values[field]) continue;
+        const bytes = await input(values[field]);
+        if (!bytes) throw new Error(`the input ${field} (${values[field].slice(0, 12)}) is gone`);
+        writeFileSync(join(root, "out", field), bytes, { mode: 0o444 });
+        continue;
+      }
       if (kind !== "sha" && kind !== "merge_base") continue;
       const given = values[field] ?? "";
       // A branch is read from the code host now, at the check's start: a PR's base as it stands, never as an old event had it.

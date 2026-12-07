@@ -99,6 +99,9 @@ export type CheckRequest = {
   spec?: Record<string, string>;
 };
 
+/** The staged-file key (under the asking module) a check's uploaded input is kept under: its sha256, which an `input` spec field names. */
+export const checkInputKey = (sha256: string) => `check-input:${sha256}`;
+
 // `limits`: a model check's envelope is reserved at the ask, so a check the install's limits refuse never queues.
 export async function runCheck(store: Store, b: CheckRequest, o: { now?: Date; limits?: LimitsOf } = {}): Promise<SandboxId> {
   const now = o.now ?? new Date();
