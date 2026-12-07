@@ -31,7 +31,8 @@ const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e i
 export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
   const [flows, setFlows] = useState<Flow[] | null | undefined>(undefined);
   const [error, setError] = useState("");
-  const tile = useQuery(QUERIES.connections, onSignIn).data;
+  const tiles = useQuery(QUERIES.connections, onSignIn);
+  const tile = tiles.data;
   const mine = [...(tile?.tiles ?? []), ...(tile?.added ?? [])].find((t) => t.module === module);
   useEffect(() => {
     let live = true;
@@ -42,7 +43,7 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
     return () => void (live = false);
   }, [module, onSignIn]);
   const body = !flows || !tile ? (
-    <p className="setup-hint" role="status">{error ? `Couldn't load setup: ${error}` : flows === null ? "This module has no setup." : "Loading…"}</p>
+    <p className="setup-hint" role="status">{error || tiles.error ? `Couldn't load setup: ${error || tiles.error}` : flows === null ? "This module has no setup." : "Loading…"}</p>
   ) : (
     <Ways module={module} flows={flows} onDone={onDone} onSignIn={onSignIn} done={mine?.setup?.done === true} unpaired={mine?.view.action?.label === "Finish pairing"} inline={inline} />
   );
