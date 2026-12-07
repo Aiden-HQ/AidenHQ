@@ -130,7 +130,7 @@ export function createReviewer(d: ReviewerDeps): ReviewHook {
         await d.store.tx((tx) =>
           tx.query(
             `select t.id, t.title, t.body, p.title as ptitle, p.body as pbody, a.work_item as item,
-                    (coalesce(g.chat_task = t.id, false) or exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)) as standing
+                    (t.chat_agent is not null or exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)) as standing
              from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
              join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id
              left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id

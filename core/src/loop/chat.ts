@@ -17,6 +17,6 @@ export const deferred = (answer: string) => /^\W*DEFERRED\W*$/i.test(answer.trim
 
 /** A6/P4's reply after the engine's last retry: every owner message in chat gets an answer, a background task none. */
 export async function failedReply(tx: Tx, ref: AttemptRef): Promise<string | undefined> {
-  const { rows } = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and chat_task = $3", [ref.ws, ref.agent, ref.task]);
+  const { rows } = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and chat_agent is not null", [ref.ws, ref.task]);
   return rows.length ? FAILED_REPLY : undefined;
 }

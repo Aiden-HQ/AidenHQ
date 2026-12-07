@@ -245,7 +245,10 @@ test("Ask Aiden starts a task for the chief of staff: the first message of a fre
   expect(ok.status).toBe(200);
   const { identifier } = (await ok.json()) as { identifier: string };
   expect(identifier).toMatch(/^[A-Z]+-\d+$/);
-  expect((await w.q("select title, body from core.tasks where workspace_id = $1 order by number desc limit 1", [w.ws]))[0]).toMatchObject({ title: "Note to self: renew the domain", body: "Note to self: renew the domain\nit lapses on the 12th" });
+  // A new chat: the first line titles it, and the whole message is its first comment.
+  const made = (await w.q("select id, title, chat_agent from core.tasks where workspace_id = $1 order by number desc limit 1", [w.ws]))[0];
+  expect(made).toMatchObject({ title: "Note to self: renew the domain", chat_agent: expect.any(String) });
+  expect((await w.q("select body from core.comments where task_id = $1", [made.id])).map((c) => c.body)).toEqual(["Note to self: renew the domain\nit lapses on the 12th"]);
 });
 
 test("Get started reads reach from a loaded owner channel and the model step from the selected provider", async () => {

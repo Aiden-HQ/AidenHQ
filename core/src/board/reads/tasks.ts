@@ -150,7 +150,8 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
   const today = dayIn(tz, i.now);
   const labels = await labelColors(tx, i.ws);
   const c: Ctx = { today, labels: new Map(labels.map((l) => [l.name, l.color])) };
-  const base = `${CARD} where t.workspace_id = $1 and t.merged_into is null`;
+  // Owner chats have their own lists (an agent's Chats, a task's side chat), never the Tasks boards.
+  const base = `${CARD} where t.workspace_id = $1 and t.merged_into is null and t.chat_agent is null`;
   const rows = async (where: string, params: unknown[], tail: string) => (await tx.query(`${base} and ${where} ${tail}`, [i.ws, i.user, ...params])).rows.map((r) => Row.parse(r));
   const mine = await rows("t.assignee_user_id = $2 and t.status in ('open', 'waiting_owner')", [], "order by t.bucket_rank nulls last, t.updated_at desc limit 1000");
   const done = await rows("t.assignee_user_id = $2 and t.status in ('done', 'cancelled') and t.updated_at > $3", [new Date(i.now.getTime() - 2 * 86_400_000)], "order by t.updated_at desc limit 100");
@@ -224,6 +225,14 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
   const kids = await tx.query("select id, number, title, status from core.tasks where workspace_id = $1 and parent_id = $2 order by number", [i.ws, id]);
   const merged = r.merged_into ? await tx.query("select id, number, title from core.tasks where workspace_id = $1 and id = $2", [i.ws, r.merged_into]) : undefined;
   const attempts = await tx.query("select a.id, g.name, a.state, a.started_at, a.ended_at, a.why from core.attempts a join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where a.workspace_id = $1 and a.task_id = $2 order by a.started_at desc limit 20", [i.ws, id]);
+  const chat = await tx.query(
+    `select g.key, g.name, t.settled_at is not null as settled, o.id as of_id, o.number as of_number, o.title as of_title from core.tasks t
+     left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.chat_agent left join core.tasks o on o.workspace_id = t.workspace_id and o.id = t.aside_of
+     where t.workspace_id = $1 and t.id = $2`,
+    [i.ws, id],
+  );
+  const c0 = z.object({ key: z.string().nullable(), name: z.string().nullable(), settled: z.boolean(), of_id: z.string().nullable(), of_number: Num.nullable(), of_title: z.string().nullable() }).parse(chat.rows[0]);
+  const side = await tx.query("select id, number, title from core.tasks where workspace_id = $1 and aside_of = $2", [i.ws, id]);
   const lane = r.assignee_agent_id ? laneOf({ status: r.status, needsOwner: r.needs_owner }, { owed: r.owed }, r.run_state ? { state: r.run_state } : null, r.open_children) : null;
   return {
     ...cardOf(r, c),
@@ -245,5 +254,8 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
     decisions: await decisionRows(tx, i.ws, { task: id, pending: true, limit: 20 }),
     attempts: attempts.rows.map((a) => z.object({ id: z.string(), name: z.string(), state: z.string(), started_at: z.date(), ended_at: z.date().nullable(), why: z.string().nullable() }).transform((x) => ({ id: x.id, agent: x.name, state: x.state, startedAt: iso(x.started_at), endedAt: isoOrNull(x.ended_at), why: x.why })).parse(a)),
     mergedInto: merged?.rows[0] ? ref(merged.rows[0]) : null,
+    chat: c0.key !== null && c0.name !== null ? { agent: { key: c0.key, name: c0.name }, settled: c0.settled } : null,
+    aside: side.rows[0] ? ref(side.rows[0]) : null,
+    asideOf: c0.of_id !== null && c0.of_number !== null && c0.of_title !== null ? { id: c0.of_id, identifier: identifier(c0.of_number), title: c0.of_title } : null,
   };
 }

@@ -10,6 +10,7 @@ import { world } from "../fixture.ts";
 import { until } from "../until.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
+import { channelChat } from "../chat-fixture.ts";
 
 setDefaultTimeout(30_000);
 const CONN = "attesting";
@@ -495,7 +496,7 @@ test("a reply to an agent's chat lands on its chat task, and names one target", 
     const agent = await s.w.agent("aide");
     const chat = await s.w.task(agent, { title: "Chat with aide" });
     await s.w.settled(chat);
-    await s.w.q("update core.agents set chat_task = $2 where id = $1", [agent, chat]);
+    await channelChat(s.w.q, agent, chat);
     const sub = await s.sub();
     s.ref.handle = async (events) =>
       events.map((e) => {
@@ -516,7 +517,7 @@ test("an owner's stop ends the live run on that agent's chat only, once, and its
     const gate = Promise.withResolvers<void>();
     s.w.bodies.set(agent, async () => (await gate.promise, {}));
     const chat = await s.w.task(agent, { title: "Chat with aide" });
-    await s.w.q("update core.agents set chat_task = $2 where id = $1", [agent, chat]);
+    await channelChat(s.w.q, agent, chat);
     await until("the chat's run is live", async () => (await s.w.attempts(chat)).length === 1);
     // Another module reading everything the watcher module emits, and the watcher reading its own receipts.
     await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "notes", filter: { connection: "watcher", resource: "*" } }]));
@@ -574,9 +575,9 @@ test("a stop batched after the owner's message stops the run that message starts
     expect(await s.w.pending(agent, chat)).toMatchObject({ live_run: null });
     expect((await s.w.attempts(chat)).filter((a) => a.state === "running")).toEqual([]);
     gate.resolve();
-    // The chat moved to another agent on the Board: the old pointer stops nothing of the new assignee's.
+    // The task moved to another agent (a chat no longer can; this is a pointer left from before): it stops nothing of the new assignee's.
     const other = await s.w.agent("other-aide");
-    await s.w.q("update core.tasks set assignee_agent_id = $2 where id = $1", [chat, other]);
+    await s.w.q("update core.tasks set assignee_agent_id = $2, chat_agent = null where id = $1", [chat, other]);
     await s.post({ id: "b3", text: "/stop", owner: true });
     await drained(s, sub);
     expect((await s.w.q("select body from events.log where kind = 'stop.outcome' order by position")).map((r) => r.body.why ?? r.body.outcome)).toEqual(["stopped", expect.stringContaining("has no chat it is assigned")]);

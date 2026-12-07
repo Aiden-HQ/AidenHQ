@@ -62,7 +62,8 @@ export type Context = {
   facts: Facts;
   now: Date;
   memory: string;
-  task: { title: string; body: string; parent?: { title: string; body: string } };
+  // `about`: the task a side chat is about; the owner asks, and nothing here is that task's own work.
+  task: { title: string; body: string; parent?: { title: string; body: string }; about?: { title: string; body: string } };
   thread: Line[];
   inputs: Line[];
 };
@@ -107,7 +108,7 @@ export function render(c: Context, o: { chat: boolean }): { instructions: string
     }
   };
   const taskText = (t: { title: string; body: string }) => cap(`Title: ${t.title}\n\n${stripHidden(t.body).trim()}`, TASK_MAX);
-  const task = [`## Task\n\n${fence(taskText(c.task), "TASK")}`, c.task.parent ? `## The task this is part of\n\n${fence(taskText(c.task.parent), "PARENT")}` : ""];
+  const task = [`## Task\n\n${fence(taskText(c.task), "TASK")}`, c.task.parent ? `## The task this is part of\n\n${fence(taskText(c.task.parent), "PARENT")}` : "", c.task.about ? `## The task the owner is asking about\n\n${fence(taskText(c.task.about), "ABOUT")}` : ""];
   const input = [
     user(factsLine(c.facts, c.now)),
     user(`## Memory\n\n${fence(c.memory.trim() || "Nothing yet.", "memory")}`),

@@ -10,6 +10,7 @@ import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../lo
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { memVault } from "../sources-fixture.ts";
 import { until } from "../until.ts";
+import { channelChat } from "../chat-fixture.ts";
 
 // The fleet's settler (the agent of the module providing fleet_ops, the Fleet Steward): its seams on the core. A stuck task
 // is settled with its reads and writes, a question nobody nearer answers reaches it and is answered from the owner's recorded
@@ -114,7 +115,7 @@ test("work the Steward files for the chief of staff that a decision settles goes
   l.replyAs(chief, { events: answer("NO_REPLY") });
   const chat = await l.task(chief, { title: "chat" });
   await l.settled(chat);
-  await l.q("update core.agents set chat_task = $2 where id = $1", [chief, chat]);
+  await channelChat(l.q, chief, chat);
   const before = (await l.comments(chat)).length;
   l.replyAs(steward, { events: calls(call("f1", "core__task_create", { title: "Decide for the owner: #1", body: "The owner's decision already covers it.", assignee: { agent: "chief" } })) }, { events: answer("Filed.") });
   l.replyAs(chief, { events: calls(call("c1", "core__task_close", { status: "done" })) }, { events: answer("Settled: the owner's decision covers it.") });
