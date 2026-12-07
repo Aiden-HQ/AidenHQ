@@ -108,10 +108,9 @@ export async function onWait(input: unknown, ctx: HostApi): Promise<Effect[]> {
         for (const r of rows) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: said(e.body.resource, d.number, { merged, reason: d.state_reason, pr }) });
       }
       if (e.kind === "push" && d?.after) {
-        // A push the feed logged before the wait was armed is not its end (the branch may have moved back since).
-        const when = e.at && !Number.isNaN(Date.parse(e.at)) ? new Date(e.at) : null;
+        // Any move that brought it ends the wait, whenever the feed logged it: a commit on the default branch stays there.
         const brought = [...new Set([...(d.commits ?? []), d.after].map((c) => c.toLowerCase()))];
-        const rows = (await q("delete from task_sha_waits w where repo = $1 and exists (select 1 from unnest($2::text[]) c where c like w.sha || '%') and ($3::timestamptz is null or armed_at <= $3) returning task, sha", [e.body.resource.toLowerCase(), brought, when])).rows;
+        const rows = (await q("delete from task_sha_waits w where repo = $1 and exists (select 1 from unnest($2::text[]) c where c like w.sha || '%') returning task, sha", [e.body.resource.toLowerCase(), brought])).rows;
         for (const r of rows) effects.push({ position: e.position, kind: "comment", task: String(r.task), body: landed(e.body.resource, String(r.sha)) });
       }
       await q("insert into wait_deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(effects)]);

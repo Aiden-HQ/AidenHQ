@@ -90,8 +90,8 @@ test("a commit not yet on the default branch arms the wait; the branch move that
   const other = await taskOf("fff0000");
 
   const push = (position: string, after: string, commits: string[], o: { resource?: string; at?: string } = {}) => ({ position, kind: "push", ...(o.at ? { at: o.at } : {}), body: { resource: o.resource ?? "acme/api", data: { ref: "refs/heads/main", before: "t0", after, commits } } });
-  // A move that does not bring it, another repo's move, and one logged before the wait was armed change nothing.
-  expect(await deliver(w, [push("10", "0000000aaaa", ["0000000aaaa"]), push("11", SHA, [SHA], { resource: "acme/other" }), push("12", SHA, [SHA], { at: "2020-01-01T00:00:00Z" })])).toEqual([]);
+  // A move that does not bring it and another repo's move change nothing.
+  expect(await deliver(w, [push("10", "0000000aaaa", ["0000000aaaa"]), push("11", SHA, [SHA], { resource: "acme/other" })])).toEqual([]);
   // It lands in the middle of a move: the move's commits carry it.
   const first = await deliver(w, [push("13", "9999999eeee", [SHA, "9999999eeee"])]);
   expect(first).toEqual([{ position: "13", kind: "comment", task, body: "GitHub: abc1234 is on acme/api's default branch." }]);

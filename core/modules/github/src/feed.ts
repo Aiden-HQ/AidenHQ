@@ -81,8 +81,6 @@ type Pass = { state: RepoState; events: FeedEvent[]; first: boolean; loss?: stri
 // `queue`: where approval-carry is on, a key that changes with its settings (null where it is off): the default branch's merge queue is read, and a change of the key
 // is announced as a resync, so the module judges the repo's open PRs again (a switch to enforce on a quiet repo needs no event of its own). A repo it is off for
 // forgets its groups, so turning it on announces what is queued then.
-/** The commits a push event lists (GitHub's compare answers up to 250). */
-const COMPARE_MAX = 250;
 export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefined, t: number, queue: string | null = null): Promise<Pass> {
   const first = saved === undefined;
   // A working copy: nothing is kept unless the whole pass succeeds.
@@ -379,10 +377,12 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     const sha = r ? str(dig(r.body, "commit", "sha")) : (rs.tip ?? "");
     if (r) rs.pages[key] = { etag: r.etag, items: [], full: false };
     if (sha && rs.tip && sha !== rs.tip) {
-      // The commits the move brought (GitHub's compare, oldest first, at most COMPARE_MAX): a commit wait ends on any of them,
-      // not only the tip this pass saw. An old tip GitHub no longer has (a force-push) leaves the list empty.
-      const moved = await gh.get(`/repos/${repo}/compare/${rs.tip}...${sha}`).catch(() => undefined);
-      const commits = moved && moved.status < 300 ? list(dig(moved.body, "commits")).map((c) => str(dig(c, "sha"))).filter(Boolean).slice(-COMPARE_MAX) : [];
+      // The commits the move brought (GitHub's compare, oldest first; it lists up to 250, more than a 30-second poll sees): a
+      // commit wait ends on any of them, not only the tip this pass saw. An old tip GitHub no longer has (a force-push) leaves
+      // the list empty; any other failure fails the pass, which reads the move again from the same tip.
+      const moved = await gh.read(`/repos/${repo}/compare/${rs.tip}...${sha}`);
+      if (moved.status >= 300 && moved.status !== 404 && moved.status !== 422) throw new Error(`GitHub answered ${moved.status} comparing ${repo}'s default branch`);
+      const commits = moved.status < 300 ? list(dig(moved.body, "commits")).map((c) => str(dig(c, "sha"))).filter(Boolean) : [];
       emit({ id: nextId(`${repo}:push`), kind: "push", data: { ref: `refs/heads/${rs.branch}`.slice(0, 200), before: rs.tip, after: sha, commits } });
     }
     if (sha) rs.tip = sha;
