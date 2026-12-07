@@ -15,7 +15,7 @@ import { controlSocket, hostCredentials, hostImports, kernelRunDir, serveCutover
 import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
-import { socketClient, startUpdates, UPDATER_SOCKET } from "./updates.ts";
+import { ownerUpdates, socketClient, startUpdates, UPDATER_SOCKET } from "./updates.ts";
 
 type Env = Record<string, string | undefined>;
 const packaged = new URL("../../migrations/", import.meta.url);
@@ -124,14 +124,12 @@ export async function runKernel(env: Env): Promise<void> {
       ...(claudeBox ? { claude: { spawn: claudeBox.spawn, changed: () => claude?.close?.() } } : {}),
       ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })) } } } : {}),
     });
-  // The agents org: the github module's `github_fleet_org` (legacy's fleet org), read live like every setting.
-  const agentsOrgs = () => [String(view?.get(ws, "github_fleet_org") ?? "").trim()].filter(Boolean);
   const isolated = isolatedRunner();
   const loop = createLoop({
     models,
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => new Map(),
-    facts: () => ({ ownerName: "Owner", timezone: env.AIDENHQ_TIMEZONE ?? "UTC", timeFormat: "12h", agentsOrgs: agentsOrgs() }),
+    facts: () => ({ ownerName: "Owner", timezone: env.AIDENHQ_TIMEZONE ?? "UTC", timeFormat: "12h", agentsOrgs: [] }),
     modules: () => [],
     attests: () => false,
     now: () => new Date(),
@@ -154,14 +152,27 @@ export async function runKernel(env: Env): Promise<void> {
   // The launcher runs the declared apps when the updater gives the kernel its address and key; the gate's app door is
   // where an app reaches the caller route.
   // Page renders run the computer image as one-shot jobs on the same launcher.
+  const agentsOrgs = () => (env.AIDENHQ_AGENTS_ORGS ?? "").split(",").map((o) => o.trim()).filter(Boolean);
   const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), agentsOrgs, toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
   const computers = computersOpts(env, { vault, models, dataDir, agentsOrgs });
   // Fetched third-party modules land in `<data>/modules` (its git cache beside it): the Library lists and installs from it and the module host loads each pin from it.
   const library = { root: join(dataDir, "modules"), fetch: { cacheDir: join(dataDir, "modules-cache") } };
+  // The owner's Update now and Retry go through the same loop the hourly check does (a fresh one per call: it bills its own review).
+  // The loop reads the billing and settings view from the core once it exists; the Board starts inside startCore.
+  let startedCore: Awaited<ReturnType<typeof startCore>> | undefined;
+  const ownerUpdatesNow = () => ownerUpdates({ store: lcStore, ws, models, billing: startedCore!.billing, view: startedCore!.view, client: updater! });
+  const ownerUpdateEntry = updater
+    ? {
+        updateNow: () => ownerUpdatesNow().updateNow(),
+        retryRefused: (manifestSha256?: string) => ownerUpdatesNow().retryRefused(manifestSha256),
+        refused: () => ownerUpdatesNow().refused(),
+      }
+    : undefined;
   const core = await startCore(cfg, {
     ...(computers ? { sandbox: computers } : {}),
     ...(updater ? { updater } : {}),
+    ...(ownerUpdateEntry ? { updates: ownerUpdateEntry } : {}),
     ...(apps ? { apps } : {}),
     loop: (x) => loop.build(x),
     secret,
@@ -174,6 +185,7 @@ export async function runKernel(env: Env): Promise<void> {
     // GitHub writes and repository reads go as the install's App where it covers them (docs/design/github-identity.md).
     modules: { ws, adapter, mints: installApps(vault), pins: library, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
   });
+  startedCore = core;
   started = { registry: core.modules?.registry };
   view = core.view;
   await models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
