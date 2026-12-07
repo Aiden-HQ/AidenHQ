@@ -67,7 +67,7 @@
   let cfg = { repos: [], defaults: null };
   // One local draft per repo (its whole effective settings); the page proposes every repo's draft at once, and the board's bar saves it.
   // `added` are repos listed on this page and not saved yet: the proposal carries them, and each is drawn from the Maintainer's defaults.
-  let added = [], drafts = {}, lastGood = { drafts: {}, removing: null, added: [] }, sentRev = 0, removing = null, openRepo = null, drawn = false;
+  let added = [], drafts = {}, lastGood = { drafts: {}, removing: [], added: [] }, sentRev = 0, removing = [], openRepo = null, drawn = false;
   const advOpen = new Set();
   const repos = () => [...cfg.repos, ...added.map((repo) => ({ repo, effective: { repo, ...cfg.defaults.base } }))];
   const saved = (repo) => repos().find((r) => r.repo === repo).effective;
@@ -80,7 +80,7 @@
   function edits() {
     const base = cfg.defaults.base, out = {};
     for (const r of repos()) {
-      if (r.repo === removing || !dirty(r.repo)) continue;
+      if (removing.includes(r.repo) || !dirty(r.repo)) continue;
       const d = drafts[r.repo], s = saved(r.repo), e = {};
       for (const k of Object.keys(d)) if (k !== "repo" && !eq(d[k], s[k])) e[k] = eq(d[k], base[k]) ? null : d[k];
       out[r.repo] = e;
@@ -92,10 +92,10 @@
   function propose(live) {
     const repos = edits();
     // Always propose, an unchanged draft included, so the board's bar holds exactly what the page shows; a refused draft goes back to the last one proposed.
-    const sent = { drafts: structuredClone(drafts), removing, added: [...added] }, rev = ++sentRev;
+    const sent = { drafts: structuredClone(drafts), removing: [...removing], added: [...added] }, rev = ++sentRev;
     inOrder(async () => {
-      try { await tool("maintainer_configure", { edits: { repos }, ...(sent.added.length ? { add: sent.added } : {}), ...(sent.removing ? { remove: sent.removing } : {}) }); lastGood = sent; say(Object.keys(repos).length || sent.removing || sent.added.length ? "Changes are proposed: Save in the bar above applies them." : ""); }
-      catch (e) { if (rev === sentRev) { drafts = structuredClone(lastGood.drafts); removing = lastGood.removing; added = [...lastGood.added]; redraw(); } say(e.message, true); }
+      try { await tool("maintainer_configure", { edits: { repos }, ...(sent.added.length ? { add: sent.added } : {}), ...(sent.removing.length ? { remove: sent.removing } : {}) }); lastGood = sent; say(Object.keys(repos).length || sent.removing.length || sent.added.length ? "Changes are proposed: Save in the bar above applies them." : ""); }
+      catch (e) { if (rev === sentRev) { drafts = structuredClone(lastGood.drafts); removing = [...lastGood.removing]; added = [...lastGood.added]; redraw(); } say(e.message, true); }
     });
   }
   const change = (repo, patch, live) => { Object.assign(draft(repo), patch); if (!live) soon(redraw); propose(live); };
@@ -178,13 +178,13 @@
   }
 
   function card(r) {
-    const repo = r.repo, open = openRepo === repo, d = draft(repo), gone = removing === repo;
+    const repo = r.repo, open = openRepo === repo, d = draft(repo), gone = removing.includes(repo);
     const fresh = added.includes(repo);
     const tags = [fresh ? h("span", { className: "tag edit", textContent: "Added on Save" }) : dirty(repo) ? h("span", { className: "tag edit", textContent: "Edited" }) : null, gone ? h("span", { className: "tag failed", textContent: "Removed on Save" }) : null];
     const btn = (text, fn, cls = "") => { const b = h("button", { type: "button", textContent: text, className: cls }); b.addEventListener("click", fn); return b; };
-    const acts = gone ? [btn("Keep", () => { removing = null; redraw(); propose(); })]
+    const acts = gone ? [btn("Keep", () => { removing = removing.filter((x) => x !== repo); redraw(); propose(); })]
       : open && fresh ? [btn("Discard", () => { added = added.filter((x) => x !== repo); delete drafts[repo]; redraw(); propose(); })]
-      : open ? [btn("Remove", () => { removing = repo; redraw(); propose(); })]
+      : open ? [btn("Remove", () => { removing = [...removing, repo]; redraw(); propose(); })]
       : [btn("Edit", () => { openRepo = repo; redraw(); })];
     const top = h("div", { className: "top" }, h("div", { className: "who" }, h("div", { className: "name" }, h("span", { textContent: repo }), ...tags.filter(Boolean)), h("div", { className: "sum", textContent: summary(d) })), h("div", { className: "acts" }, ...acts));
     return h("div", { className: `card mc${open && !gone ? " open" : ""}${drawn ? " seen" : ""}` }, top, ...(open && !gone ? body(repo) : []));
@@ -224,7 +224,7 @@
   }
 
   async function load() {
-    try { cfg = await tool("maintainer_config", {}); $("addbtn").disabled = false; drafts = {}; added = []; lastGood = { drafts: {}, removing: null, added: [] }; removing = null; draw(); } catch (e) { say(e.message, true); }
+    try { cfg = await tool("maintainer_config", {}); $("addbtn").disabled = false; drafts = {}; added = []; lastGood = { drafts: {}, removing: [], added: [] }; removing = []; draw(); } catch (e) { say(e.message, true); }
   }
   start("maintainer", load);
 </script>

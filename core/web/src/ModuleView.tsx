@@ -23,8 +23,13 @@ const proposalOf = (items: unknown[]): Proposal["changes"] =>
   items.flatMap((x) => (typeof x === "object" && x !== null && "key" in x && typeof x.key === "string" ? [{ key: x.key, value: "value" in x ? x.value : null }] : []));
 const plain = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v, null, 2));
 /** What the kernel's page route answers (the tool's structured answer, or its text) as the MCP CallToolResult the frame's kit reads. */
+const ENVELOPE_KEYS = new Set(["content", "structuredContent", "isError", "_meta"]);
+/** An upstream MCP CallToolResult: its content is typed parts and it has no other keys. A tool's own data that happens to have a `content` field is not one. */
+const isEnvelope = (v: unknown): boolean =>
+  typeof v === "object" && v !== null && !Array.isArray(v) && "content" in v && Array.isArray(v.content)
+  && v.content.every((c) => typeof c === "object" && c !== null && typeof (c as { type?: unknown }).type === "string") && Object.keys(v).every((k) => ENVELOPE_KEYS.has(k));
 const callResult = (v: unknown) =>
-  typeof v === "object" && v !== null && "content" in v && Array.isArray(v.content)
+  isEnvelope(v)
     ? v
     : { content: [{ type: "text", text: plain(v) }], ...(typeof v === "object" && v !== null && !Array.isArray(v) ? { structuredContent: v } : {}) };
 

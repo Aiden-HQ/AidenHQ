@@ -286,9 +286,9 @@ async function narrowOpen(c: Load, schedule: string, tools: string[]) {
 }
 
 /**
- * A new install timezone for one module's routines that run in it (no zone of their own, or `${settings.timezone}`):
+ * A new install timezone for one module's routines and ticks that run in it (no zone of their own, or `${settings.timezone}`):
  * each of their schedule rows takes the zone through `seed` (an owner-saved zone stays) and, when it moved, runs from now.
- * Nothing else of the module is written.
+ * Its ticks that name no zone take it too. Nothing else of the module is written.
  */
 export async function rezoneRoutines(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: DeclOpts): Promise<void> {
   for (const [rkey, r] of Object.entries(m.manifest.routines ?? {})) {
@@ -301,6 +301,13 @@ export async function rezoneRoutines(tx: Tx, ws: WorkspaceId, m: LoadedModule, o
       const now = z.object({ cron: z.string().nullable(), tz: z.string().nullable() }).parse((await tx.query("select cron, tz from core.schedules where workspace_id = $1 and id = $2", [ws, row.id])).rows[0]);
       await tx.query("update core.schedules set next_at = $3, last_slot = null where workspace_id = $1 and id = $2", [ws, row.id, nextSlot(now.cron, now.tz, o.now())]);
     }
+  }
+  // The module's ticks that name no zone follow the install's too (a tick has no owner-saved zone).
+  for (const [tname, t] of Object.entries(m.manifest.ticks ?? {})) {
+    if (t.timezone !== undefined && t.timezone !== "${settings.timezone}") continue;
+    const row = (await tx.query("select cron, tz from core.module_ticks where workspace_id = $1 and module = $2 and name = $3", [ws, m.name, tname])).rows[0];
+    if (!row || row.tz === o.timezone) continue;
+    await tx.query("update core.module_ticks set tz = $4, next_at = $5 where workspace_id = $1 and module = $2 and name = $3", [ws, m.name, tname, o.timezone, nextSlot(String(row.cron), o.timezone, o.now())]);
   }
 }
 

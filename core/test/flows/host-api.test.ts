@@ -457,3 +457,12 @@ test("a module reports itself degraded and recovered, and fleet_status carries i
   await results(probe(h, [{ fn: "module.health", args: { state: "ok" } }]));
   expect(await degraded()).toEqual([]);
 });
+
+test("a module that is turned off leaves the degraded list, though its health row stays", async () => {
+  h = await hostWorld({ net: net() });
+  const degraded = () => h!.tx((w) => fleetStatus(w.tx, w.ws, new Date())).then((s) => s.degraded_modules.items.map((m) => m.module));
+  await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "failing" } }]));
+  expect(await degraded()).toEqual(["probe"]);
+  await h.q("update core.modules set enabled = false where name = 'probe'");
+  expect(await degraded()).toEqual([]);
+});

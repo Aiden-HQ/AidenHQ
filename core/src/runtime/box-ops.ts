@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { AttemptRef } from "../kinds/index.ts";
 import type { ModuleHost, Vault } from "../modhost/index.ts";
 import { authorize, type LimitsOf } from "../policy/index.ts";
-import type { Store } from "../store/index.ts";
+import type { Store, Tx } from "../store/index.ts";
 
 // A module's box ops (legacy's job tools): a session's box asks its module for something bound to the work it runs, such as
 // the owner's supplied login for a UI review pass. The module's `box:<op>` decides from the kernel's record of the attempt
@@ -38,12 +38,12 @@ export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store, limits:
       await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ref.ws, ref.task]);
       const az = await authorize(tx, ref, SESSION, await limits(tx, ref.ws));
       if (az.kind === "refused") return no(403, az.why);
-      return answer(ref, m, module, op, body);
+      return answer(tx, ref, m, module, op, body);
     });
   };
-  async function answer(ref: AttemptRef, m: Loaded, module: string, op: string, body: unknown): Promise<Reply> {
+  async function answer(tx: Tx, ref: AttemptRef, m: Loaded, module: string, op: string, body: unknown): Promise<Reply> {
     // An agent's task_create may set any marker: only a task the system filed (a module's subscriber, a schedule) speaks by its markers.
-    const { rows } = await store.pool.query(
+    const { rows } = await tx.query(
       `select m.marker from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
        where m.workspace_id = $1 and m.task_id = $2 and t.created_by->>'kind' = 'system' order by m.marker`,
       [ref.ws, ref.task],

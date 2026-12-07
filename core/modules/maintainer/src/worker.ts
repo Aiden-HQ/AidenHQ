@@ -13,8 +13,8 @@ export default defineModule({
       maintainer: {
         maintainer_config: { description: "What the Maintainer does on each repo in maintainer_repos: the entry as the instance sets it (`set`), what applies (`effective`: fixes, security fix PRs, triage, features, what each verdict does, no-reply and inactive-issue days, fix label, trusted roles, protected labels), and the defaults (`defaults`).", input_schema: obj({}) },
         maintainer_configure: {
-          description: "Propose changes to the Maintainer's setup, as one typed settings change: { edits: { repos: { <repo>: { <field>: <value> | null } } } } (null puts a field back to its default), { add: [<owner/name>, …] } (lists new repos with the Maintainer's defaults), or { remove: <repo> } (off the Maintainer only: Ship and code review keep their own lists). Only listed repos change. The owner saves the change from the Maintainer page.",
-          input_schema: obj({ edits: { type: "object" }, add: { type: "array", items: { type: "string" } }, remove: { type: "string" } }),
+          description: "Propose changes to the Maintainer's setup, as one typed settings change: { edits: { repos: { <repo>: { <field>: <value> | null } } } } (null puts a field back to its default), { add: [<owner/name>, …] } (lists new repos with the Maintainer's defaults), or { remove: <repo> or [<repo>, …] } (off the Maintainer only: Ship and code review keep their own lists). Only listed repos change. The owner saves the change from the Maintainer page.",
+          input_schema: obj({ edits: { type: "object" }, add: { type: "array", items: { type: "string" } }, remove: { anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }] } }),
         },
       },
     }),

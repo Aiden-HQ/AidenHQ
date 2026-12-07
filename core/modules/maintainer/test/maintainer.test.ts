@@ -71,6 +71,8 @@ test("a reopen or a trusted relabel of an issue with an open fix task files noth
   const build = ev("issues.labeled", { number: 9, label: "agent-build" });
   expect(only(await deliver(h, [build, { ...build, position: "9999" }]), "maintainer-build:")).toHaveLength(1);
   expect(only(await deliver(h, [ev("issues.reopened", { number: 9 })]), "maintainer-build:")).toEqual([]);
+  // Approving edited text is a relabel: the label off and on again files a fresh build task.
+  expect(only(await deliver(h, [ev("issues.unlabeled", { number: 9, label: "agent-build" }), ev("issues.labeled", { number: 9, label: "agent-build" })]), "maintainer-build:")).toHaveLength(1);
   // Another issue is its own: the marker is per issue.
   expect(await deliver(h, [fix(11)])).toHaveLength(1);
   expect((await rows(h, "select marker from mod_maintainer.filed where marker like 'maintainer-issue:%' order by marker")).map((r) => r.marker)).toEqual(["maintainer-issue:acme/api#11", "maintainer-issue:acme/api#7", "maintainer-issue:acme/api#9"]);
@@ -112,6 +114,7 @@ test("a repo is added, edited and removed as one typed settings change", () => {
   expect(() => applyChange(added.value, { edits: { repos: { "acme/none": { triage: "off" } } } })).toThrow("add it first");
   expect(() => applyChange(added.value, { edits: { repos: { "acme/api": { colour: "red" } } } })).toThrow("fields are");
   expect(applyChange(added.value, { remove: "acme/web" }).value).toEqual([{ repo: "acme/api", triage: "off" }]);
+  expect(applyChange(added.value, { remove: ["acme/web", "acme/api"] }).value).toEqual([]);
 });
 
 test("the Maintainer page is a served view over tools Maintainer declares and the repos setting it proposes", async () => {

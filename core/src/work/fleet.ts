@@ -158,7 +158,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
        order by s.source, s.account, s.scope`,
       [ws],
     ),
-    degraded_modules: await list(tx, Degraded, "select module, left(detail, 300) as detail, since from core.module_health where workspace_id = $1 order by since", [ws]),
+    degraded_modules: await list(tx, Degraded, "select h.module, left(h.detail, 300) as detail, h.since from core.module_health h join core.modules m on m.workspace_id = h.workspace_id and m.name = h.module and m.state = 'loaded' and m.enabled where h.workspace_id = $1 order by h.since", [ws]),
   };
 }
 
