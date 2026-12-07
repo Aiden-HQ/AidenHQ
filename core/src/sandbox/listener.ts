@@ -139,10 +139,10 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     return new Response(body, { headers: { "content-type": "application/octet-stream" } });
   });
 
-  // The box's `gh` (image/bin/gh) asks for a read token on the one repo it is about to read: the code host's, narrowed to that
-  // repo and to contents and pull requests read, one hour at most. A box never gets a write token: pushes and every other write
-  // go through the agent's tools. Refused for a caller that holds code from outside the repository (`untrusted`, read again after
-  // the mint), a repo outside the scope, and org `local` (no GitHub). The answer is never logged.
+  // The box's `gh` (image/bin/gh) asks for a token on the one repo it is about to read: the code host's, narrowed to contents and
+  // pull requests (read), an hour at most, the exception [R:core.box-no-credentials] names. Refused for a caller that holds
+  // code from outside the repository (`untrusted`, read again after the mint), for a repo outside the scope, and for org `local`.
+  // The answer is never logged.
   const gitToken = box(async (who, req) => {
     const s = session(who);
     if (!s || who.c.untrusted) return status(403, "forbidden");
