@@ -132,7 +132,7 @@ export async function ownerWords(w: Pick<W, "tx" | "ws" | "now" | "attests">, id
   );
   const c = z.object({ task_id: TaskId, author: Actor, authority: z.string(), body: z.string(), kind: z.string(), at: z.date(), owner_held: z.boolean() }).optional().parse(rows[0]);
   // `ownerTasks`: also a comment on any task the owner holds (a reply run reads the owner's tasks from its own task).
-  if (!c || !(on.includes(c.task_id) || (ownerTasks && c.owner_held))) return refused("not_found", "no such comment on this task, your chat or a task the owner holds");
+  if (!c || !(on.includes(c.task_id) || (ownerTasks && c.owner_held))) return refused("not_found", `no such comment on this task, your chat${ownerTasks ? " or a task the owner holds" : ""}`);
   const role = c.author.kind === "user" ? z.string().optional().parse((await w.tx.query("select role from core.users where workspace_id = $1 and id = $2 and disabled_at is null", [w.ws, c.author.user])).rows[0]?.role) : undefined;
   if (c.kind !== "comment" || c.authority !== "owner" || !isOwnerPrincipal(c.author, { userRole: () => (role === "owner" || role === "member" ? role : undefined), attests: w.attests }))
     return refused("not_owner_words", "that comment is not the owner's own");
