@@ -57,7 +57,8 @@ export function callSubjects(tool: string, args: unknown): Subject[] {
   const at = repo ?? named?.repo ?? found?.repo;
   const out: Subject[] = [];
   // What changes the evidence a read returns: a page, a window, a revision.
-  const sel = [str("ref") && !SHA.test(str("ref") ?? "") ? `ref=${str("ref")}` : "", ...["offset", "body_offset", "page"].map((k) => (digits(a[k]) && !(k === "page" && a[k] === 1) ? `${k}=${String(a[k])}` : "")), str("since") ? `since=${str("since")}` : "", a["patches"] === true ? "patches" : ""].filter(Boolean).join("&");
+  const flag = (k: string) => (a[k] === true ? k : "");
+  const sel = [str("ref") ? `ref=${str("ref")}` : "", ...["offset", "body_offset", "page"].map((k) => (digits(a[k]) && !(k === "page" && a[k] === 1) ? `${k}=${String(a[k])}` : "")), str("since") ? `since=${str("since")}` : "", flag("patches"), flag("include_resolved"), flag("full"), flag("full_body")].filter(Boolean).join("&");
   const add = (kind: Subject["kind"], id: string | undefined) => {
     if (id && at && clean(id)) out.push({ kind, repo: at, id: sel && kind !== "sha" ? `${id}?${sel}` : id });
   };
@@ -104,24 +105,27 @@ function ghSubjects(args: string[], envRepo: string | undefined): Subject[] {
     const path = (pos[1] ?? "").replace(/^\//, "").replace("{owner}/{repo}", scope ?? "{owner}/{repo}");
     const cut = path.indexOf("?");
     const route = cut < 0 ? path : path.slice(0, cut);
+    const query = new URLSearchParams(cut < 0 ? "" : path.slice(cut + 1));
+    // The query parameters that change what comes back: a revision, a page, a window.
+    const sel = ["ref", "page", "since", "offset"].flatMap((k) => (query.get(k) && !(k === "page" && query.get(k) === "1") ? [`${k}=${query.get(k)}`] : [])).join("&");
+    const keyed = (id: string) => (sel ? `${id}?${sel}` : id);
     const m = /^repos\/([^/]+\/[^/]+)\/(.*)$/.exec(route);
     if (m) {
       const repo = (m[1] ?? "").toLowerCase();
       const rest = m[2] ?? "";
       const k = [/^(?:pulls|issues)\/(\d+)(?:\/|$)/.exec(rest), /^commits\/([0-9a-f]{7,40})(?:\/|$)/i.exec(rest), /^actions\/jobs\/(\d+)/.exec(rest), /^actions\/runs\/(\d+)/.exec(rest), /^contents\/(.+)$/.exec(rest)];
-      if (k[0]) add("num", k[0][1], repo);
+      if (k[0]) add("num", keyed(k[0][1] ?? ""), repo);
       else if (k[1]) add("sha", shaKey(k[1][1] ?? ""), repo);
-      else if (k[2]) add("job", k[2][1], repo);
-      else if (k[3]) add("run", k[3][1], repo);
+      else if (k[2]) add("job", keyed(k[2][1] ?? ""), repo);
+      else if (k[3]) add("run", keyed(k[3][1] ?? ""), repo);
       else if (k[4]) {
         try {
-          const ref = new URLSearchParams(cut < 0 ? "" : path.slice(cut + 1)).get("ref");
-          add("file", decodeURIComponent(k[4][1] ?? "") + (ref ? `?ref=${ref}` : ""), repo);
+          add("file", keyed(decodeURIComponent(k[4][1] ?? "")), repo);
         } catch {
           // an undecodable path names no file
         }
       }
-    } else if (/^search\/(issues|code|commits|repositories)$/.test(route)) search(new URLSearchParams(cut < 0 ? "" : path.slice(cut + 1)).get("q") ?? undefined);
+    } else if (/^search\/(issues|code|commits|repositories)$/.test(route)) search(query.get("q") ?? undefined);
   } else if ((group === "pr" || group === "issue") && /^(view|diff|checks|status)$/.test(verb ?? "")) {
     const u = target ? urlObject(target) : undefined;
     add("num", u?.number ?? digits(target), u?.repo ?? scope);

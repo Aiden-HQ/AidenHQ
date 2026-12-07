@@ -669,7 +669,7 @@ test("a GitHub read is keyed by its object: repo case, owner and repo, URLs, loo
   expect(key("github_pr_files", { url: "https://github.com/Aiden-HQ/AidenHQ/pull/5" })).toEqual(["num:aiden-hq/aidenhq:5"]);
   expect(key("github_pr_files", { url: "aiden-hq/aidenhq#5", offset: 7 })).toEqual(["num:aiden-hq/aidenhq:5?offset=7"]);
   expect(key("get_commit", { owner: "o", repo: "r", sha: "ABCDEF1234567890" })).toEqual(["sha:o/r:abcdef1"]);
-  expect(key("github_job_log", { repo: "o/r", job_id: 77, full: true })).toEqual(["job:o/r:77"]);
+  expect(key("github_job_log", { repo: "o/r", job_id: 77, full: true })).toEqual(["job:o/r:77?full"]);
   expect(key("get_file_contents", { owner: "o", repo: "r", path: "/a/b.ts", ref: "main" })).toEqual(["file:o/r:a/b.ts?ref=main"]);
   expect(key("github_search_issues", { query: "repo:O/R is:pr flaky ci", limit: 3 })).toEqual(["search:o/r:is:pr flaky ci"]);
   expect(key("github_search_issues", { query: "flaky" })).toEqual(["search::flaky"]);
@@ -701,6 +701,9 @@ test("a GitHub read is keyed by its object: repo case, owner and repo, URLs, loo
   expect(asks("repo:o/r is:issue")).toBeUndefined();
   // A page, a revision or a window of an object is its own read.
   expect(key("github_pr_files", { repo: "o/r", number: 5, patches: true })).toEqual(["num:o/r:5?patches"]);
+  expect(key("github_pr_threads", { repo: "o/r", number: 5, include_resolved: true })).toEqual(["num:o/r:5?include_resolved"]);
+  expect(key("get_file_contents", { owner: "o", repo: "r", path: "a.ts", ref: "ABCDEF1234" })).toEqual(["file:o/r:a.ts?ref=ABCDEF1234"]);
+  expect(shell("gh api 'repos/o/r/pulls/5/files?page=2'")).toEqual(["num:o/r:5?page=2"]);
   expect(shell("GH_REPO=o/one gh pr view 1; gh pr view 2")).toEqual(["num:o/one:1"]);
   expect(shell("export GH_REPO=o/one; gh pr view 1; gh pr view 2")).toEqual(["num:o/one:1", "num:o/one:2"]);
   // The store answers within its window, the same object by any tool.
