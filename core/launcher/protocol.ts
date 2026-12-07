@@ -164,7 +164,8 @@ export const AppRequest = z
   })
   .strict();
 export type AppRequest = z.infer<typeof AppRequest>;
-export const AppResponse = z.object({ status: z.number().int(), headers: z.record(z.string(), z.union([z.string(), z.array(z.string())])), body: z.string(), cut: z.literal(true).optional() }).strict();
+export const AppResponse = z.object({ status: z.number().int(), headers: z.record(z.string(), z.union([z.string(), z.array(z.string())])), body: z.string(), cut: z.literal(true).optional(), interrupted: z.literal(true).optional() }).strict();
+// `cut`: the body reached APP_BODY_CAP; `interrupted`: the app stopped sending partway (what arrived is the body).
 export type AppResponse = z.infer<typeof AppResponse>;
 /** The deployer refused the request before sending it (another generation runs, a bad path): the app never saw it. */
 export class AppRequestRefused extends Error {}

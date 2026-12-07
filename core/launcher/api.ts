@@ -461,6 +461,7 @@ export function controlServer(cfg: Config, runtime: string) {
     const dec = new TextDecoder();
     let text = "";
     let cut = false;
+    let interrupted = false;
     // The status stands even when the body breaks off: what arrived is returned, marked cut.
     try {
       while (reader) {
@@ -475,9 +476,9 @@ export function controlServer(cfg: Config, runtime: string) {
         }
       }
     } catch {
-      cut = true;
+      interrupted = true;
     }
-    return { status: res.status, headers, body: text, ...(cut ? { cut: true as const } : {}) };
+    return { status: res.status, headers, body: text, ...(cut ? { cut: true as const } : {}), ...(interrupted ? { interrupted: true as const } : {}) };
   }
 
   // The upload is staged under names of its own and published atomically under the run's lock.
@@ -606,7 +607,8 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     if (m === "POST" && sub === "request") {
       const a = AppRequestBody.parse(JSON.parse((await body(req, JSON_MAX + 64 * 1024)).toString("utf8")));
-      return json(res, 200, await shared(id, () => appRequest(id, a.gen, a.request)));
+      // A caller that gave up while the request waited for a lifecycle step never has it sent.
+      return json(res, 200, await shared(id, () => (req.socket.destroyed ? Promise.reject(new Problem(409, "caller_gone", "the caller stopped waiting")) : appRequest(id, a.gen, a.request))));
     }
     if (m !== "GET" || !sub) throw new Problem(404, "not_found");
     const b = latest(await boxes(id));

@@ -128,7 +128,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     } catch {
       // ignore: a body that isn't JSON stays text
     }
-    return { status: res.status, headers: { ...out }, body: parsed, ...(res.cut || res.body.length >= APP_BODY_CAP ? { cut: true } : {}) };
+    return { status: res.status, headers: { ...out }, body: parsed, ...(res.cut || res.body.length >= APP_BODY_CAP ? { cut: true } : {}), ...(res.interrupted ? { interrupted: "the app stopped sending partway: the body is what arrived" } : {}) };
   }
 
   // `app_query`: GET under the app's `api.reads`, as a read-only identity named for the calling agent, for any agent granted it.
@@ -160,7 +160,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     for (const p of probes) {
       try {
         const { res } = await send(app, "deploy-check", { method: "GET", path: p.path }, "admin");
-        let json = !res.cut;
+        let json = !res.cut && !res.interrupted;
         try {
           JSON.parse(res.body);
         } catch {
