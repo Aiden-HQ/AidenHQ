@@ -206,8 +206,8 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     title: "Organisation",
     doc: "The organisation whose shared sign-in apps the connections use (an organisation id from the marketplace); empty = your own apps.",
     default: "",
-    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
-    authority: true,
+    // The owner's: the Board's organisation step also swaps the sign-in clients' secrets, which a plain save does not.
+    writers: ["owner"],
   },
   model_provider: {
     title: "Model provider",
