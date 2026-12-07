@@ -10,16 +10,22 @@ import { QueryPage } from "./QueryPage";
 import { useEvents } from "./events";
 import { SkeletonLines } from "./Skeleton";
 import { cronText } from "./settings-format";
-import { agoLabel, clockOpts } from "./util";
+import { agoLabel, runTime } from "./util";
 import { EmptyState, PageHeader, Tag } from "./ui";
-import { DEFAULT_TIME } from "@aidenhq/sdk/schedule";
-import { ScheduleField, specFromWords } from "./ScheduleField";
+import { ScheduleField } from "./ScheduleField";
 import { cap } from "./format";
 import "./settings.css";
 import "./modules.css";
 import "./library.css";
 
-const at = (iso: string) => new Date(iso).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", ...clockOpts() });
+/** The run's time in the schedule's own zone; a zone this browser doesn't know shows as UTC, labelled. */
+const inZone = (iso: string, tz: string) => {
+  try {
+    return runTime(iso, tz);
+  } catch {
+    return `${runTime(iso, "UTC")} UTC`;
+  }
+};
 const message = (e: unknown) =>
   e instanceof HttpStatusError && e.code === "stale_base" ? "This schedule changed elsewhere. It now shows the latest." : e instanceof Error ? e.message : String(e);
 
@@ -82,12 +88,7 @@ function ScheduleRow({ r, stale, reload, onSignIn }: { r: ScheduledRow; stale: b
   const pause = () => act(async () => void (await opsApi.saveSchedule(r.id, "paused", !r.paused, r.revs.paused)));
   const change = () =>
     act(async () => {
-      // The parser here turns the owner's words into cron lines in the schedule's zone; a day-only schedule runs at the default time.
-      const typed = specFromWords(text.trim(), r.tz, DEFAULT_TIME);
-      if (!typed) throw new Error("That schedule can't be read: see the preview under the field.");
-      const crons = typed.crons ?? [];
-      if (crons.length !== 1) throw new Error("That needs more than one schedule. Try one rule, like \"every weekday at 9am\".");
-      const cron = crons[0]!;
+      const cron = text.trim();
       // The save rides the revision captured when editing began, so a change made elsewhere since is a conflict, not overwritten.
       await opsApi.saveSchedule(r.id, "cron", cron, base);
       setEditing(false);
@@ -102,19 +103,19 @@ function ScheduleRow({ r, stale, reload, onSignIn }: { r: ScheduledRow; stale: b
           {r.paused && <Tag tone="needs">Paused</Tag>}
         </h3>
         <span className="sched-when">{cap(cronText(r.cron))} · {r.tz}</span>
-        <span className="sched-next">{r.paused ? "Paused: it won't run until you resume it." : r.nextRunAt ? `Next run ${at(r.nextRunAt)}` : "No run scheduled"}</span>
+        <span className="sched-next">{r.paused ? "Paused: it won't run until you resume it." : r.nextRunAt ? `Next run ${inZone(r.nextRunAt, r.tz)}` : "No run scheduled"}</span>
       </div>
       <div className="sched-last" aria-label="Last due">
         {r.lastRunAt ? <span className="sched-last-at" title="The last time this schedule came due. A paused schedule skips its slots.">Last due {agoLabel(r.lastRunAt)}</span> : <span className="none">Hasn't come due yet</span>}
       </div>
       <div className="sched-actions">
         <button className="btn sm" disabled={busy || r.paused || stale} onClick={() => void run()}>Run now</button>
-        <button className="btn sm" disabled={busy} onClick={() => (setText(""), setBase(r.revs.cron), setEditing(!editing))}>Change time</button>
+        <button className="btn sm" disabled={busy} onClick={() => (setText(r.cron), setBase(r.revs.cron), setEditing(!editing))}>Change time</button>
         <button className="btn sm" disabled={busy} onClick={() => void pause()}>{r.paused ? "Resume" : "Pause"}</button>
       </div>
       {editing && (
         <form className="sched-change" onSubmit={(e) => (e.preventDefault(), text.trim() && void change())}>
-          <ScheduleField value={text} onChange={setText} zone={r.tz} defaultTime={DEFAULT_TIME} />
+          <ScheduleField value={text} onChange={setText} zone={r.tz} />
           <div className="sched-change-actions">
             <button className="btn sm" type="button" onClick={() => setEditing(false)}>Cancel</button>
             <button className="btn sm primary" disabled={busy || !text.trim()}>Save</button>

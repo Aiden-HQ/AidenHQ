@@ -106,15 +106,15 @@ export function sqliteFiles(root: string): string[] {
   return out.sort();
 }
 
-/** Every `state.json` under `data/`, relative to the root: the JSON state some legacy services keep instead of a store. */
-export function stateFiles(root: string): string[] {
+/** Every JSON file under `data/`, relative to the root: the JSON state some legacy services keep instead of a store. */
+export function jsonFiles(root: string): string[] {
   const out: string[] = [];
   const walk = (dir: string) => {
     for (const name of readdirSync(dir)) {
       const p = join(dir, name);
       const st = statSync(p, { throwIfNoEntry: false });
       if (st?.isDirectory()) { if (!ASIDE.test(name)) walk(p); }
-      else if (st?.isFile() && name === "state.json") out.push(relative(root, p));
+      else if (st?.isFile() && name.endsWith(".json")) out.push(relative(root, p));
     }
   };
   const data = join(root, "data");

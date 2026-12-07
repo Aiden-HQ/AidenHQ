@@ -4,7 +4,7 @@ import { z, type HostApi, type HttpRequest, type HttpResponse } from "@aidenhq/c
 // is a need on the connection, one line per organization, told to the owner once; the next answer the sign-in gets from
 // that organization clears it. Only the sign-in's own answers count: the App's say nothing about it.
 
-const SAML_SEARCH = /Access to the requested organization \(([A-Za-z0-9][A-Za-z0-9-]*)\) is blocked by SAML(?: single sign-on)?/i;
+export const SAML_SEARCH = /Access to the requested organization \(([A-Za-z0-9][A-Za-z0-9-]*)\) is blocked by SAML(?: single sign-on)?/i;
 const RESTRICTED = /OAuth App access restrictions/i;
 const ORG_OF = /^\/(?:repos|orgs)\/([A-Za-z0-9][A-Za-z0-9-]{0,38})(?:\/|$)/;
 const Refusal = z.object({ message: z.string().optional(), errors: z.array(z.unknown()).optional() }).loose();

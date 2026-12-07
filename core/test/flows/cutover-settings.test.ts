@@ -350,6 +350,22 @@ test("runner counts with no ci_runners setting in the new core are listed, never
   expect(report.listed).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "setting", ref: "ci_runners", why: expect.stringContaining("aidenhq-alpha:2") })]));
 });
 
+test("the timezone and auto-update legacy ran carry as settings", async () => {
+  const x = await open({ instance: "settings:\n  timezone: Asia/Dubai\n  auto_update: \"no\"\n" });
+  await x.run();
+  expect(await x.w.value("timezone")).toBe("Asia/Dubai");
+  // Legacy read anything but "off" as on.
+  expect(await x.w.value("auto_update")).toBe("on");
+});
+
+test("the model provider and picks legacy's model step chose carry once its sign-in is there; a provider not connected is listed", async () => {
+  const x = await open();
+  write(join(x.root, "data/kernel/provider.json"), JSON.stringify({ provider: "chatgpt", picks: { chatgpt: { default: { model: "m-1", effort: "high" } } }, privacy_ack: "x", ready: "y" }));
+  const report = await importLegacy(x.w.core.store, x.w.db.owner, { root: x.root, pcSchema: "cutover_pc", warehouseUrl: x.w.db.url }, "tail", { now: () => new Date(), settings: x.w.s, only: ["models"] });
+  expect(await x.w.value("model_picks")).toEqual({ chatgpt: { default: { model: "m-1", effort: "high" } } });
+  expect(report.listed).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "setting", ref: "model_provider" })]));
+});
+
 test("the instance repo, the product repo and the agents org carry from legacy's .env and instance.yaml, and the kernel's computers read them as settings", async () => {
   const x = await open({ env: "AIDENHQ_INSTANCE_REPO=acme-agents/instance\nAIDENHQ_PRODUCT_REPO=acme/product\n", modulesFacts: [moduleFacts("github", { settings: { github_fleet_org: { title: "Fleet org", default: "" }, github_product_repo: { title: "Product repo" } } })], instance: "settings:\n  github_fleet_org: acme-agents\n" });
   const report = await x.run();

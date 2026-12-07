@@ -78,6 +78,9 @@ pages:
     tools: [code_review_overview, code_review_findings, code_review_configure, code_review_dismiss, code_review_catalog, code_review_available]
     settings: [code_review]
 migrations: true
+# The cutover carries the legacy engine's store: the open PRs with their tier, runs and findings (src/legacy-import.ts).
+legacy_import:
+  files: [data/modules/code-review/reviews/code-review.sqlite]
 worker:
   entry: src/worker.ts
 # The subscriber reads a PR's changed files, sets commit statuses and posts each recorded review as `review-status`, an agent no
@@ -124,6 +127,9 @@ subscribes:
         # `aiden review` (or `recheck`) runs the head's mandatory reviews again; `aiden why` asks the PR reviewer about a review.
         - issue_comment.created
         - pull_request_review_comment.created
+        # A repo's resync (the feed's first read, as after a cutover) names nothing to classify: its delivery starts the reviews
+        # already queued, such as one the cutover carried, without waiting for a pull request event.
+        - github.resync
 # The PR's head, its tier and its review are one journey, correlated by subject (pr:<repo>#<n>) and head.
 journeys:
   review:
@@ -194,6 +200,7 @@ agents:
     title: Sets up code review when the owner asks, starts one-off reviews and answers questions on its reviews.
     description: "Code review's agent: watches repos and sets which combos (engine, model, effort) review them when the owner asks the chief of staff (one reviewed settings change), runs a one-off review of a PR link or a whole repository and answers `aiden` questions on its reviews (the module posts each review itself). It never reviews code itself: the review runs in the code-review check's box."
     reports_to: chief-of-staff
+    web_search: disabled
     teammate:
       job: PR reviewer
       sample: "PR #812: 2 findings, one real bug. Fix suggested."
