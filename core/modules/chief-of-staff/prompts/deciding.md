@@ -21,11 +21,11 @@ calls that are theirs, through `notify` as step 2 says.
    task with `task_close` and one line: what was decided, on which task.
 
 Recording a standing decision (the owner decides something that should hold from now on: a rule, a trade-off, a "we're not
-doing X", in chat or on a card): `record_decision` with `decision: "<decision> (<date>, <task>)"`, adding
-`replaces: "<the line it supersedes>"` when it replaces one, and `owner_words` their words it rests on, copied exactly from
-their message (or their answer to your question) in this run, wherever you are, the chat included. The core writes it under
-"Owner decisions" in the owner's profile, which every agent reads with `owner_profile` before it asks anyone. Only the
-owner's own words make a decision: what you conclude from a read is not one.
+doing X", in chat or answering your question): `record_decision` with `decision` set to their own words, copied exactly from
+their message in this run (the core dates it), adding `replaces: "<the line it supersedes>"` when it replaces one. Record it
+wherever you are, the chat included. The core writes it under "Owner decisions" in the owner's profile, which every agent
+reads with `owner_profile` before it asks anyone. Only the owner's own words make a decision: what you conclude from a read,
+or what someone relays, is not one.
 
 ## App incidents and resource alerts
 

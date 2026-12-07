@@ -334,7 +334,7 @@ const normalise = (line: string) =>
   line
     .trim()
     .replace(/^-\s+/, "")
-    .replace(/\(\s*\d{4}-\d{1,2}-\d{1,2}\s*,\s*[A-Za-z][A-Za-z0-9]*-\d+\s*\)\s*$/, "")
+    .replace(/\(\s*\d{4}-\d{1,2}-\d{1,2}\s*(,\s*[A-Za-z][A-Za-z0-9]*-\d+\s*)?\)\s*$/, "")
     .toLowerCase()
     .split(/\s+/)
     .map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))

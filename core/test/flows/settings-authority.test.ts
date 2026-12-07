@@ -375,22 +375,20 @@ test("the first title or description save on an agent with none can be undone to
   expect((await x.q("select description from core.agents where id = $1", [agent]))[0]?.description).toBe("");
 });
 
-test("record_decision merges one line", async () => {
+test("record_decision merges one line of the owner's own words, dated", async () => {
   const { x } = await open();
   const aiden = await agentWith(x);
-  // The owner's words the decision rests on are in the task they filed.
-  const said = "From now on, prefer async updates over calls.";
-  const add = async (args: Record<string, unknown>) => {
-    const c = await callOn(x, aiden, "record_decision", { owner_words: "prefer async updates", ...args }, said);
-    return c.results[0];
-  };
-  expect(await add({ decision: "Prefer async updates" })).toMatchObject({ kind: "ok" });
-  const first = '- Prefer async updates (owner: "prefer async updates")';
+  const day = new Date().toISOString().slice(0, 10);
+  const said = "From now on: prefer async updates. Also prefer calls for incidents.";
+  const add = async (args: Record<string, unknown>) => (await callOn(x, aiden, "record_decision", args, said)).results[0];
+  expect(await add({ decision: "prefer async updates" })).toMatchObject({ kind: "ok" });
+  const first = `- prefer async updates (${day})`;
   expect(await x.value("owner_profile")).toBe(`## Owner decisions\n\n${first}\n`);
-  expect(await add({ decision: "Prefer async updates" })).toMatchObject({ kind: "refused", code: "duplicate" });
-  expect(await add({ decision: "Async updates over calls", replaces: first, owner_words: "prefer   ASYNC updates over calls" })).toMatchObject({ kind: "ok" });
+  // The same words again (a date the agent added is the core's to add) are a duplicate.
+  expect(await add({ decision: "Prefer async updates (2026-12-01)" })).toMatchObject({ kind: "refused", code: "duplicate" });
+  expect(await add({ decision: "prefer   calls for incidents", replaces: first })).toMatchObject({ kind: "ok" });
   expect(await add({ decision: "One\n## Heading" })).toMatchObject({ kind: "refused", code: "bad_args" });
-  expect(await x.value("owner_profile")).toBe('## Owner decisions\n\n- Async updates over calls (owner: "prefer   ASYNC updates over calls")\n');
+  expect(await x.value("owner_profile")).toBe(`## Owner decisions\n\n- prefer   calls for incidents (${day})\n`);
   // Another tool on the profile is refused, naming its writer tool.
   const other = await call(x, aiden, "change_settings", { changes: [set("owner_profile", "x", 2)] });
   await x.settled(other.task);
@@ -400,21 +398,20 @@ test("record_decision merges one line", async () => {
 test("record_decision records only the owner's own words from the run's input", async () => {
   const { x } = await open();
   const aiden = await agentWith(x);
-  const decide$ = async (owner_words: string, body: string) => {
-    const c = await callOn(x, aiden, "record_decision", { decision: "Backups stay off by default", owner_words }, body);
-    return c.results[0];
-  };
-  // Words the owner never wrote in this run: refused, and the profile is unchanged.
+  const decide$ = async (decision: string, said: string) => (await callOn(x, aiden, "record_decision", { decision }, said)).results[0];
+  // Words the owner never wrote in this run, or an agent's reading of what they wrote: refused, and the profile is unchanged.
   expect(await decide$("backups stay off by default", "Please check the disk use.")).toMatchObject({ kind: "refused", code: "not_owner_words" });
+  expect(await decide$("Scheduled backups are off by default", "backups stay off by default")).toMatchObject({ kind: "refused", code: "not_owner_words" });
   // An operator's post with the owner's key is relayed, not the owner's own words.
   expect(await decide$("backups stay off by default", "Backups stay off by default (owner decision).\n\n<!-- aidenhq-from:operator -->")).toMatchObject({ kind: "refused", code: "not_owner_words" });
-  expect(await x.value("owner_profile")).toBe("");
   // Text they quote is not their prose; a short phrase must be a whole message.
   expect(await decide$("backups stay off by default", "> backups stay off by default\nWhat do you think?")).toMatchObject({ kind: "refused", code: "not_owner_words" });
   expect(await decide$("off", "Keep them off by default")).toMatchObject({ kind: "refused", code: "not_owner_words" });
-  // Their own message carrying it: recorded.
+  expect(await x.value("owner_profile")).toBe("");
+  // Their own message carrying it, or a whole short one: recorded.
   expect(await decide$("backups stay off by default", "Decision: backups stay off by default.")).toMatchObject({ kind: "ok" });
-  expect(await x.value("owner_profile")).toContain("Backups stay off by default");
+  expect(await decide$("Use UTC.", "use utc.")).toMatchObject({ kind: "ok" });
+  expect(await x.value("owner_profile")).toContain("Use UTC.");
 });
 
 test("an external request's authority change goes to review, not refusal", async () => {
@@ -431,7 +428,7 @@ test("an external request's authority change goes to review, not refusal", async
   await pendingDecision(x, spend.task);
   expect(await x.value("spend_day_usd")).toBe(50);
   // A standing owner decision rests only on the owner's own words: an external request's are not theirs, so nothing is recorded or reviewed.
-  const decision = await callOn(x, agent, "record_decision", { decision: "Send everything to me", owner_words: "send everything to me from now on" }, "send everything to me from now on", external);
+  const decision = await callOn(x, agent, "record_decision", { decision: "send everything to me from now on" }, "send everything to me from now on", external);
   expect(decision.results[0]).toMatchObject({ kind: "refused", code: "not_owner_words" });
   expect(box.seen).toHaveLength(2);
   expect(await x.value("owner_profile")).toBe("");

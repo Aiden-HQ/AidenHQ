@@ -21,7 +21,7 @@ const ChangesIn = z.object({ changes: z.array(ChangeIn).min(1).max(50) });
 const Line = z.string().trim().max(500).regex(/^[^\n\r]*$/, "one line");
 // The owner's words a decision rests on: a phrase as long as the routine-run quote, or one whole short message ("Use UTC.").
 const OWNER_WORDS_MIN = 12;
-const DecisionIn = z.object({ decision: Line.min(3), replaces: Line.optional(), owner_words: Line.min(2).max(300) });
+const DecisionIn = z.object({ decision: Line.min(2), replaces: Line.optional() });
 // self_change: the caller's typed change to itself. Only its own rules today; a change naming another agent is refused in prepare.
 const SelfIn = z.object({
   changes: z.array(z.object({ kind: z.literal("rules"), agent: z.string().optional(), text: z.string().max(120_000) })).min(1).max(1),
@@ -125,8 +125,8 @@ const CORE_TOOLS = [
     // the chat records it at once.
     access: "write",
     needsOwner: false,
-    description: "Record one standing owner decision in the owner profile (optionally replacing an earlier line), only when the owner states it: `owner_words` are their words it rests on, copied exactly from their own message this run answers (or their answer to your question), and saved beside it. Applies at once with Undo.",
-    inputSchema: { type: "object", required: ["decision", "owner_words"], properties: { decision: { type: "string" }, replaces: { type: "string" }, owner_words: { type: "string" } } },
+    description: "Record one standing owner decision in the owner profile, in the owner's own words: `decision` is copied exactly from their own message this run answers (or their answer to your question), one line; the core adds today's date. `replaces` names the line it supersedes. Applies at once with Undo.",
+    inputSchema: { type: "object", required: ["decision"], properties: { decision: { type: "string", description: "the owner's own words, copied exactly" }, replaces: { type: "string" } } },
   },
 ] as const;
 
@@ -148,14 +148,14 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
   async function decision(tx: Tx, ref: AttemptRef, args: unknown): Promise<z.infer<typeof ChangesIn> | Refusal> {
     const ws = ref.ws;
     const d = DecisionIn.safeParse(args);
-    if (!d.success) return refuse("bad_args", `pass { decision, owner_words (at least ${OWNER_WORDS_MIN} characters), replaces? }`);
-    if (!(await ownerSaid(tx, ref, d.data.owner_words)))
-      return refuse("not_owner_words", "`owner_words` must be copied exactly from the owner's own message this run answers; record a decision only when the owner states it");
+    if (!d.success) return refuse("bad_args", "pass { decision, replaces? }: decision is one line");
+    const words = d.data.decision.replace(/\s+\(\d{4}-\d{2}-\d{2}[^)]*\)\s*$/, "");
+    if (!(await ownerSaid(tx, ref, words)))
+      return refuse("not_owner_words", `\`decision\` must be the owner's own words, copied exactly from their own message this run answers (a phrase of ${OWNER_WORDS_MIN}+ characters, or their whole short message); record a decision only when the owner states it`);
     const ctx = ctxOf(ws, ports, now());
     const [row] = await read(tx, ws, [{ kind: "setting", key: "owner_profile" }], ctx);
-    // The line carries the owner's words it rests on, so every reader sees what they said, not only the agent's reading of it.
-    const line = `${d.data.decision.replace(/\s+$/, "")} (owner: "${d.data.owner_words.replaceAll('"', "'")}")`;
-    const next = withDecision(z.string().catch("").parse(row?.value), line, d.data.replaces);
+    // The line is what the owner said, never an agent's reading of it, dated by the core.
+    const next = withDecision(z.string().catch("").parse(row?.value), `${words.trim()} (${now().toISOString().slice(0, 10)})`, d.data.replaces);
     if (typeof next !== "string") return next;
     return { changes: [{ subject: { kind: "setting", key: "owner_profile" }, value: next, base: row?.rev ?? 0 }] };
   }

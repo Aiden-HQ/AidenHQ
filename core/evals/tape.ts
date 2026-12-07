@@ -198,20 +198,22 @@ export const operatorMarked = (text: string) => (OPERATOR_SIGNED.test(text) ? `$
 const LEGACY_DEPLOY = "fleet_steward.fleet_generation_status";
 // Read field by field rather than parsed whole: a long recording was cut before its end. The newest generations come first.
 const GENERATION = /\{"n":(\d+),"at":"([^"]+)","product":"([0-9a-f]+)","health":"(\w+)","reason":(null|"(?:[^"\\]|\\.)*")/g;
-/** A recorded legacy generation read as the core's deploy: the newest generation is the release, the pin past it an update waiting. */
+/** A recorded legacy generation read as the core's deploy: the running release is the newest generation that is live or going
+ * live (a refused or failed apply never switched the product), while the newest apply says the phase, health and last error. */
 export function deployOf(recorded: string): Deploy | undefined {
-  // A refused or failed apply never switched the product: the running release is the newest one that is live or going live.
-  const [top, before] = [...recorded.matchAll(GENERATION)].filter((m) => m[4] === "good" || m[4] === "pending");
-  if (!top) return undefined;
+  const all = [...recorded.matchAll(GENERATION)];
+  const [top, before] = all.filter((m) => m[4] === "good" || m[4] === "pending");
+  const last = all[0];
+  if (!top || !last) return undefined;
   const pin = /"pin":"([0-9a-f]+)"/.exec(recorded)?.[1] ?? null;
   const product = top[3] ?? "";
-  const reason = top[5] && top[5] !== "null" ? z.string().catch("").parse(JSON.parse(top[5])) : null;
+  const reason = last[5] && last[5] !== "null" ? z.string().catch("").parse(JSON.parse(last[5])) : null;
   return {
     release: `generation ${top[1]}`,
     product,
-    healthy: top[4] === "good",
-    phase: top[4] ?? "unknown",
-    since: top[2] ?? null,
+    healthy: last[4] === "good",
+    phase: last[4] ?? "unknown",
+    since: last[2] ?? null,
     previous: before ? `generation ${before[1]}` : null,
     update_waiting: pin && pin !== product ? { release: "pinned", product: pin } : null,
     last_error: reason,
