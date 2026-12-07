@@ -23,6 +23,6 @@ test("the host's start, scopes and fetch requests parse in the SDK's source ops"
   const kernelNow = new Date("2026-12-07T01:02:03.000Z");
   await calls.start(src, "acct", "s1", "now", 1000, kernelNow);
   await calls.start(src, "acct", "s1", new Date("2026-11-01T00:00:00Z"), 1000, kernelNow);
-  await calls.fetch(src, "acct", "s1", { since: "2026-11-01T00:00:00Z" }, "history", {}, 1000);
+  await calls.fetch(src, "acct", "s1", { since: "2026-11-01T00:00:00Z" }, "history", {}, 1000, kernelNow);
   expect(seen).toEqual(["scopes acct", "start s1 now", "start s1 date", "fetch s1 history"]);
 });

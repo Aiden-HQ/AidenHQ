@@ -45,7 +45,7 @@ const From = z.union([
   z.strictObject({ token: z.string(), repair: z.strictObject({ since: z.string(), page: z.string().exactOptional() }) }),
   z.strictObject({ token: z.string(), page: z.string().exactOptional() }),
 ]);
-const Fetch = Scoped.extend({ from: From, mode: z.enum(["live", "history"]), state: z.record(z.string(), JsonSchema).default({}) });
+const Fetch = Scoped.extend({ from: From, mode: z.enum(["live", "history"]), state: z.record(z.string(), JsonSchema).default({}), now: z.iso.datetime({ offset: true }).exactOptional() });
 
 const REJECTED_TOKEN = /(invalid|expired|unknown|malformed|bad)[^.]{0,30}(cursor|page ?token|continuation)|(cursor|page ?token|continuation)[^.]{0,30}(invalid|expired|not (valid|recognized)|malformed)/i;
 
