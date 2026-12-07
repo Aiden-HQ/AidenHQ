@@ -1,0 +1,33 @@
+{
+  "now": 1701001000000,
+  "liveSince": 1701000000000,
+  "cursors": { "D1": "1701000050.000000", "C1": "1701000050.000000" },
+  "responses": [
+    { "method": "auth.test", "response": { "ok": true, "url": "https://acme.slack.com/", "user_id": "UOWNER", "team_id": "T1" } },
+    { "method": "users.list", "response": { "ok": true, "members": [
+      { "id": "UOWNER", "name": "owner", "real_name": "Olive Owner", "tz": "Asia/Dubai", "tz_offset": 14400, "profile": { "display_name": "olive", "email": "olive@acme.test", "title": "CTO" } },
+      { "id": "U2", "name": "uma", "real_name": "Uma Two", "is_bot": false, "profile": { "display_name": "", "title": "" } },
+      { "id": "B9", "name": "deploybot", "real_name": "Deploy Bot", "is_bot": true, "deleted": true, "profile": {} }
+    ] } },
+    { "method": "users.conversations", "response": { "ok": true, "channels": [
+      { "id": "D1", "is_im": true, "user": "U2" },
+      { "id": "C1", "is_channel": true, "name": "general" }
+    ] } },
+    { "method": "conversations.history", "params": { "channel": "D1" }, "response": { "ok": true, "has_more": true, "response_metadata": { "next_cursor": "D1p2" }, "messages": [
+      { "type": "message", "user": "U2", "ts": "1701000300.000100", "text": "hello owner", "thread_ts": "1701000300.000100", "reply_count": 1, "latest_reply": "1701000350.000100" },
+      { "type": "message", "user": "UOWNER", "ts": "1701000200.000100", "text": "my answer" }
+    ] } },
+    { "method": "conversations.history", "params": { "channel": "D1", "cursor": "D1p2" }, "response": { "ok": true, "messages": [
+      { "type": "message", "user": "U2", "ts": "1701000100.000100", "text": "first words", "edited": { "user": "U2", "ts": "1701000120.000000" } }
+    ] } },
+    { "method": "conversations.replies", "params": { "channel": "D1", "ts": "1701000300.000100" }, "response": { "ok": true, "messages": [
+      { "type": "message", "user": "U2", "ts": "1701000300.000100", "text": "hello owner", "thread_ts": "1701000300.000100" },
+      { "type": "message", "user": "UOWNER", "ts": "1701000350.000100", "text": "thread answer", "thread_ts": "1701000300.000100" }
+    ] } },
+    { "method": "conversations.history", "params": { "channel": "C1" }, "response": { "ok": true, "messages": [
+      { "type": "message", "user": "U3", "ts": "1701000400.000100", "text": "<@UOWNER> can you look at this?" },
+      { "type": "message", "subtype": "bot_message", "bot_id": "B9", "ts": "1701000250.000100", "text": "", "attachments": [{ "title": "Deploy", "text": "v1.2 released" }, { "from_url": "https://example.test", "text": "an unfurl" }] },
+      { "type": "message", "user": "U2", "ts": "1701000060.000100", "text": "plain chatter" }
+    ] } }
+  ]
+}

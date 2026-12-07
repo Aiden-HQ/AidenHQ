@@ -1,0 +1,358 @@
+import type { Cursor, FetchResult, Item, Json, SourceEvent } from "@aidenhq/core-sdk";
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { SourceKey } from "../../../src/kinds/index.ts";
+import { commitPage, loadScope } from "../../../src/sources/index.ts";
+import { sourcesDb } from "../../../test/sources-fixture.ts";
+import { isObj, type Obj } from "../src/map.ts";
+import { decl, fetchScope, scopes, SlackError, summonCheck, webhook, type Env, type From, type Push } from "../src/source.ts";
+
+const tapes = (name: string): unknown => JSON.parse(readFileSync(join(import.meta.dir, "tapes", name), "utf8"));
+const GAP = z0(tapes("gap.json"));
+const LEGACY = z0(tapes("gap.legacy.json"));
+const ENVELOPES = z0(tapes("envelopes.json"));
+const RELATIONS = z0(tapes("legacy-relations.json"));
+
+// The synthetic tapes are checked-in JSON; this narrows them without assertions.
+function z0(v: unknown): Obj {
+  if (Array.isArray(v)) return Object.assign({}, { list: v });
+  if (!isObj(v)) throw new Error("a tape is an object");
+  return v;
+}
+const arr = (v: unknown): Obj[] => (Array.isArray(v) ? v.filter(isObj) : []);
+const num = (v: unknown): number => (typeof v === "number" ? v : 0);
+
+const NOW = num(GAP.now);
+const LIVE_SINCE = new Date(num(GAP.liveSince));
+const ISO = (ms: number) => new Date(ms).toISOString();
+
+type Tape = { calls: string[]; failOnce?: Set<string> };
+// Slack's Web API from the tape: a response matches by method and the params it names; a cursor is only given where the
+// recorded response names one.
+function tapeEnv(o: { stored?: (name: string, params: unknown[]) => Obj[]; fail?: { cursor: string; times: number } } = {}): Env & Tape {
+  let left = o.fail?.times ?? 0;
+  const calls: string[] = [];
+  return {
+    calls,
+    async api(method, params = {}) {
+      if (o.fail && params.cursor === o.fail.cursor && left > 0) {
+        left--;
+        throw new SlackError(method, "invalid_cursor");
+      }
+      calls.push(`${method} ${JSON.stringify(params)}`);
+      const hit = arr(GAP.responses).find((r) => {
+        const want = isObj(r.params) ? r.params : {};
+        return r.method === method && Object.entries(want).every(([k, v]) => params[k] === v) && (want.cursor !== undefined || params.cursor === undefined);
+      });
+      if (!hit || !isObj(hit.response)) throw new Error(`the tape lacks ${method} ${JSON.stringify(params)}`);
+      return hit.response;
+    },
+    async read(name, params) {
+      return o.stored?.(name, params) ?? [];
+    },
+    async identity() {
+      return { team: "T1", domain: "acme", user: "UOWNER" };
+    },
+    // The tape's workspace has no bot: its messages come from the gap sync, as an extra workspace's do.
+    async home() {
+      return "T0";
+    },
+    now: () => NOW,
+  };
+}
+// The same workspace as the bot's (it has the live feed).
+const homeEnv = (e: Env & Tape): Env & Tape => ({ ...e, home: async () => "T1" });
+
+function from(scope: string, page?: string): From {
+  const cursor = GAP.cursors;
+  const id = scope.slice(scope.indexOf(":") + 1);
+  const high = isObj(cursor) ? Number(cursor[id] ?? 0) * 1000 : NOW;
+  return { since: ISO(high - 2 * 3_600_000), ...(page ? { page } : {}) };
+}
+
+// One scope walked page by page, as the runner does: state carried, cursor followed.
+async function walk(env: Env, scope: string, o: { start?: string } = {}): Promise<{ items: Item[]; pages: number; last: FetchResult }> {
+  const items: Item[] = [];
+  let state: Record<string, unknown> = {};
+  let page = o.start;
+  let pages = 0;
+  for (;;) {
+    const r = await fetchScope(env, "T1", scope, from(scope, page), state);
+    if (!("page" in r)) return { items, pages, last: r };
+    pages++;
+    items.push(...r.page.items);
+    state = { ...Object.fromEntries(Object.entries(state).filter(([k]) => !(r.page.state?.del ?? []).includes(k))), ...r.page.state?.set };
+    if (r.page.done) return { items, pages, last: r };
+    const next: Cursor | undefined = r.page.next;
+    page = next?.page;
+  }
+}
+
+const rowsOf = (items: Item[], table: string) => items.filter((i) => i.table === table).map((i) => i.row ?? {});
+const news = (items: Item[]) => items.filter((i) => Date.parse(i.at) >= LIVE_SINCE.getTime());
+const keyOf = (r: Obj, cols: string[]) => cols.map((c) => String(r[c])).join("/");
+
+test("same input, same rows and events as legacy", async () => {
+  const env = homeEnv(tapeEnv());
+  const all: Item[] = [];
+  for (const s of ["users", "channel:D1", "channel:C1"]) all.push(...(await walk(env, s)).items);
+
+  // The legacy gap pass at df9722227 on the same tape, its writes and the events it forwarded.
+  const writes = arr(LEGACY.writes);
+  for (const table of ["users", "channel", "message"]) {
+    const keys = table === "users" ? ["team_id", "user_id"] : table === "channel" ? ["team_id", "channel_id"] : ["team_id", "channel_id", "ts"];
+    const legacy = new Map(writes.filter((w) => w.table === table).map((w) => [keyOf(isObj(w.row) ? w.row : {}, keys), isObj(w.row) ? w.row : {}]));
+    const ported = new Map(rowsOf(all, table).map((r) => [keyOf(r, keys), r]));
+    expect([...ported.keys()].sort()).toEqual([...legacy.keys()].sort());
+    for (const [k, want] of legacy) {
+      // The gap sync reads a conversation's type from users.conversations; a history page names none, so a public or
+      // private channel's rows leave channel_type to the view's fallback onto the channel row.
+      const { channel_type: type, ...rest } = want;
+      const got = ported.get(k) ?? {};
+      expect<unknown>(table === "message" && type !== "im" ? got : { ...got, channel_type: got.channel_type ?? type }).toEqual(table === "message" && type !== "im" ? rest : want);
+    }
+  }
+  const events = new Map<string, SourceEvent>();
+  for (const i of news(all)) for (const e of i.events ?? []) events.set(e.id, e);
+  const legacyEvents = new Map(arr(LEGACY.events).map((e) => [String(e.id), e]));
+  // The tape's workspace has the bot, so ids are the live feed's (no team prefix).
+  expect([...events.keys()].sort()).toEqual([...legacyEvents.keys()].sort());
+  for (const [id, want] of legacyEvents) expect<unknown>(events.get(id)).toEqual(want);
+});
+
+test("live copy and gap copy of one message are one event", async () => {
+  const env = homeEnv(tapeEnv());
+  const gap = (await walk(env, "channel:D1")).items.flatMap((i) => i.events ?? []).filter((e) => e.id === "D1:1701000300.000100");
+  const live = await webhook(pushOf(), { type: "events_api", payload: envelope("events_api_dm") });
+  if (!("items" in live)) throw new Error("the live copy was refused");
+  const liveEvents = live.items.flatMap((i) => i.events ?? []);
+  expect(liveEvents).toHaveLength(1);
+  expect(gap.length).toBeGreaterThan(0);
+  for (const e of gap) expect<unknown>(e).toEqual(liveEvents[0]);
+});
+
+// The envelopes as each transport hands them over: Socket Mode's frame body as parsed; the signed request's raw body as
+// the kernel's webhook route parses it (a JSON body, a form, or the `payload` field of a form).
+function envelope(name: string): Obj {
+  const e = ENVELOPES[name];
+  if (!isObj(e) || !isObj(e.socket) || !isObj(e.socket.payload)) throw new Error(`no envelope ${name}`);
+  return e.socket.payload;
+}
+function httpEnvelope(name: string): { type: string; payload: unknown } {
+  const e = ENVELOPES[name];
+  if (!isObj(e) || !isObj(e.http) || typeof e.http.raw !== "string" || typeof e.http.type !== "string") throw new Error(`no envelope ${name}`);
+  const { raw, type } = e.http;
+  if (type === "events_api") return { type, payload: JSON.parse(raw) };
+  const form = new URLSearchParams(raw);
+  return { type, payload: type === "slash_commands" ? Object.fromEntries(form) : JSON.parse(form.get("payload") ?? "null") };
+}
+function socketEnvelope(name: string): { type: string; payload: unknown } {
+  const e = ENVELOPES[name];
+  if (!isObj(e) || !isObj(e.socket) || typeof e.socket.type !== "string") throw new Error(`no envelope ${name}`);
+  return { type: e.socket.type, payload: e.socket.payload as Json };
+}
+
+function pushOf(o: { owner?: { user?: string; channel?: string }; saved?: [string, string][]; redeemed?: [string, string][]; home?: string | undefined } = {}): Push {
+  return {
+    home: async () => ("home" in o ? o.home : "T1"),
+    owner: async () => o.owner ?? { user: "UOWNER", channel: "D0" },
+    redeem: async (code, user) => void o.redeemed?.push([code, user]),
+    saveResponse: async (t, u) => void o.saved?.push([t, u]),
+    now: () => NOW,
+  };
+}
+
+test("a pairing code DM'd to the bot is redeemed for its sender and never logged", async () => {
+  const redeemed: [string, string][] = [];
+  const code = "A".repeat(11) + "b-_" + "9".repeat(8);
+  const dm = { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel: "D7", channel_type: "im", user: "UNEW", text: ` ${code} `, ts: "1701000400.000100" } } };
+  expect(await webhook(pushOf({ redeemed }), dm)).toEqual({ account: "T1", scope: "D7", items: [] });
+  expect(redeemed).toEqual([[code, "UNEW"]]);
+  // In a channel the same text is an ordinary message, and nothing pairs.
+  const inChannel = { type: "events_api", payload: { team_id: "T1", event: { type: "message", channel: "C7", channel_type: "channel", user: "UNEW", text: code, ts: "1701000400.000200" } } };
+  const r = await webhook(pushOf({ redeemed }), inChannel);
+  expect("items" in r && r.items.length).toBe(1);
+  expect(redeemed).toHaveLength(1);
+});
+
+test("http and socket envelopes map identically", async () => {
+  for (const name of Object.keys(ENVELOPES)) {
+    const a = await webhook(pushOf(), socketEnvelope(name));
+    const b = await webhook(pushOf(), httpEnvelope(name));
+    expect(b).toEqual(a);
+    expect("items" in a && a.items.length).toBeGreaterThan(0);
+  }
+});
+
+test("a foreign team is rejected by webhook()", async () => {
+  const foreign = { ...envelope("events_api_dm"), team_id: "T9" };
+  expect(await webhook(pushOf(), { type: "events_api", payload: foreign })).toEqual({ reject: "foreign_installation" });
+  expect(await webhook(pushOf(), { type: "interactive", payload: { ...envelope("button"), team: { id: "T9" } } })).toEqual({ reject: "foreign_installation" });
+  expect(await webhook(pushOf(), { type: "slash_commands", payload: { ...envelope("slash"), team_id: "T9" } })).toEqual({ reject: "foreign_installation" });
+  // No payload names a team, or the instance has no bot: nothing is this instance's.
+  expect(await webhook(pushOf(), { type: "events_api", payload: { event: {} } })).toEqual({ reject: "foreign_installation" });
+  expect(await webhook(pushOf({ home: undefined }), { type: "events_api", payload: envelope("events_api_dm") })).toEqual({ reject: "foreign_installation" });
+});
+
+test("a command and a button become slack.command and slack.action, and the response_url stays out of the log", async () => {
+  const saved: [string, string][] = [];
+  const cmd = await webhook(pushOf({ saved }), socketEnvelope("slash"));
+  const btn = await webhook(pushOf({ saved }), socketEnvelope("button"));
+  if (!("items" in cmd) || !("items" in btn)) throw new Error("refused");
+  expect(cmd.items[0]?.events).toEqual([{ connection: "slack", resource: "C1", id: "command:123.456.abc", kind: "slack.command", author: "UOWNER", text: "channels", from_owner: true, data: { command: "/aiden", channel: "C1", trigger: "123.456.abc" } }]);
+  expect(btn.items[0]?.events).toEqual([
+    {
+      connection: "slack", resource: "D0", id: "action:789.012.def", kind: "slack.action", author: "UOWNER", from_owner: true,
+      data: { action: "answer", value: "yes", channel: "D0", message_ts: "1701000700.000300", trigger: "789.012.def", message: { text: "Ship it?", blocks: [{ type: "section", text: { type: "mrkdwn", text: "Ship it?" } }] } },
+    },
+  ]);
+  expect(saved).toEqual([["123.456.abc", "https://hooks.slack.com/commands/T1/1/secret"], ["789.012.def", "https://hooks.slack.com/actions/T1/2/secret"]]);
+  expect(JSON.stringify([cmd, btn])).not.toContain("hooks.slack.com");
+  // Anyone but the paired owner is not the owner; with nobody paired, nobody is.
+  const other = await webhook(pushOf({ owner: { user: "USOMEONE" } }), socketEnvelope("slash"));
+  const unpaired = await webhook(pushOf({ owner: {} }), socketEnvelope("button"));
+  expect("items" in other && other.items[0]?.events?.[0]?.from_owner).toBe(false);
+  expect("items" in unpaired && unpaired.items[0]?.events?.[0]?.from_owner).toBe(false);
+});
+
+test("pushed messages: edits update the row, deletes are tombstones, a pairing code is never stored", async () => {
+  const edit = await webhook(pushOf(), socketEnvelope("events_api_edit"));
+  const del = await webhook(pushOf(), socketEnvelope("events_api_delete"));
+  if (!("items" in edit) || !("items" in del)) throw new Error("refused");
+  expect(edit.items[0]).toMatchObject({ table: "message", row: { channel_id: "C1", ts: "1701000400.000100", text: "edited text", edited_at: "2023-11-26T12:08:20.000Z" } });
+  expect(edit.items[0]?.events).toBeUndefined();
+  expect(del.items[0]).toMatchObject({ table: "message", tombstone: true, row: { deleted: true, text: null } });
+  const code = { ...envelope("events_api_dm"), event: { type: "message", channel: "D1", channel_type: "im", user: "UOWNER", ts: "1701000800.000100", text: "A".repeat(22) } };
+  expect(await webhook(pushOf(), { type: "events_api", payload: code })).toMatchObject({ account: "T1", items: [] });
+  const pin = await webhook(pushOf(), socketEnvelope("events_api_pin"));
+  expect("items" in pin && pin.items[0]?.events?.[0]).toMatchObject({ id: "C1:1701000400.000100:reaction_added:1701000600.000200", kind: "reaction_added", author: "UOWNER" });
+});
+
+test("an extra workspace posts only DMs and mentions, namespaced", async () => {
+  const items = (await walk(tapeEnv(), "channel:C1")).items.concat((await walk(tapeEnv(), "channel:D1")).items);
+  const events = items.flatMap((i) => i.events ?? []);
+  expect(events.map((e) => e.id).sort()).toEqual(["T1:C1:1701000400.000100", "T1:D1:1701000100.000100", "T1:D1:1701000200.000100", "T1:D1:1701000300.000100", "T1:D1:1701000350.000100"]);
+  expect(events.every((e) => e.data?.catch_up === true && e.from_owner === undefined)).toBe(true);
+  expect(events.find((e) => e.id === "T1:D1:1701000200.000100")?.data).toMatchObject({ from_owner: true, team: "T1" });
+});
+
+test("the weekly scope tombstones what Slack no longer returns, and only after reading the whole week", async () => {
+  const stored = [{ ts: "1701000300.000100", thread_ts: "1701000300.000100" }, { ts: "1701000299.000100", thread_ts: null }, { ts: "1701000350.000100", thread_ts: "1701000300.000100" }, { ts: "1701000333.000100", thread_ts: "1701000111.000100" }];
+  const env = tapeEnv({ stored: (name) => (name === "week_messages" ? stored : []) });
+  const first = await fetchScope(env, "T1", "week:D1", from("week:D1"), {});
+  if (!("page" in first)) throw new Error("no page");
+  expect(first.page.done).toBe(false);
+  expect(first.page.items.filter((i) => i.tombstone)).toEqual([]);
+  const state = first.page.state?.set ?? {};
+  const last = await fetchScope(env, "T1", "week:D1", from("week:D1", "D1p2"), state);
+  if (!("page" in last)) throw new Error("no page");
+  // 1701000299 is in no read; 1701000333 belongs to a thread this read never named, so it is left alone.
+  expect(last.page.items.filter((i) => i.tombstone).map((i) => i.row?.ts)).toEqual(["1701000299.000100"]);
+  expect(last.page.state?.del).toContain("seen");
+});
+
+test("scopes: a DM stays on with bulk off, a channel needs bulk, and every scope is purged with its account", async () => {
+  const list = await scopes(tapeEnv());
+  expect(list.map((s) => s.scope)).toEqual(["users", "channel:D1", "week:D1", "channel:C1", "week:C1"]);
+  expect(list.filter((s) => s.requiredBy).map((s) => s.scope)).toEqual(["users", "channel:D1", "week:D1"]);
+  expect(list.every((s) => s.retire === "purge")).toBe(true);
+});
+
+test("summon_check: a conversation Slack won't describe is excluded; an unreachable Slack is no answer", async () => {
+  const env = (error: string | undefined): Env => ({ ...tapeEnv(), api: async (m) => (error ? Promise.reject(error === "boom" ? new Error("network") : new SlackError(m, error)) : { ok: true }) });
+  expect(await summonCheck(env(undefined), "C1:1.1")).toBe("ok");
+  expect(await summonCheck(env("channel_not_found"), "C1")).toBe("excluded");
+  await expect(summonCheck(env("boom"), "C1")).rejects.toThrow("network");
+});
+
+// --- Against the real runner's page transaction ---
+
+const key = (scope: string): SourceKey => ({ source: "slack", connection: "slack", account: "T1", scope });
+
+async function committed(run: (s: Awaited<ReturnType<typeof setup>>) => Promise<void>) {
+  const s = await setup();
+  try {
+    await run(s);
+  } finally {
+    await s.w.close();
+  }
+}
+
+async function setup() {
+  const w = await sourcesDb();
+  const parsed = await w.apply(decl, "slack");
+  await w.db.store.tx(async (tx) => {
+    await tx.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'slack', 'T1', $2)", [w.ws, LIVE_SINCE]);
+    await tx.query(
+      `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live_since, live, history_days, every_ms, live_run)
+       values ($1, 'slack', 'T1', 'channel:D1', 'live', 'purge', $2, $3, 0, 60000, 'r1')`,
+      [w.ws, LIVE_SINCE, JSON.stringify({ kind: "time", high: ISO(num(isObj(GAP.cursors) ? GAP.cursors.D1 : 0) * 1000) })],
+    );
+  });
+  const q = async (sql: string, p: unknown[] = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  // Walks the scope through the page transaction, page by page, following the cursor the way a pass does.
+  const pass = async (env: Env) => {
+    let state: Record<string, unknown> = {};
+    const outcomes: string[] = [];
+    for (;;) {
+      const s = await w.db.store.tx((tx) => loadScope(tx, w.ws, key("channel:D1"), { lock: false }));
+      const c = s?.live;
+      if (!c || c.kind !== "time") throw new Error("no live cursor");
+      const r = await fetchScope(env, "T1", "channel:D1", { since: ISO(Date.parse(c.high) - 2 * 3_600_000), ...(c.page ? { page: c.page } : {}) }, s?.moduleState ?? state);
+      if (!("page" in r)) {
+        outcomes.push(Object.keys(r)[0] ?? "?");
+        return outcomes;
+      }
+      const out = await w.db.store.tx((tx) =>
+        commitPage(tx, w.ws, key("channel:D1"), r.page, { kind: "pass", run: "r1", walk: "live", readCursor: c }, { decl: parsed, attests: true, writes: () => true, now: new Date(NOW) }),
+      );
+      if ("kind" in out) throw new Error(`refused: ${out.why}`);
+      outcomes.push("page");
+      state = {};
+      if (r.page.done) return outcomes;
+    }
+  };
+  const rows = () => q("select ts, text, baseline from src_slack.message order by ts");
+  const events = () => q("select source_id from events.log where kind not like 'source.%' order by position");
+  return { w, pass, rows, events, q };
+}
+
+test("relations match legacy", () =>
+  committed(async (s) => {
+    const have = await s.q(
+      `select c.table_name as rel, c.column_name as col, c.data_type as type from information_schema.columns c where c.table_schema = 'src_slack' and c.column_name <> 'workspace_id' and c.table_name not in ('scope', 'change')`,
+    );
+    const view = (r: Obj) => `${r.rel}.${r.col}:${r.type}`;
+    const want = arr(RELATIONS.list).map(view).sort();
+    expect(have.map(view).sort()).toEqual(want);
+  }));
+
+test("second replay changes nothing", () =>
+  committed(async (s) => {
+    const env = homeEnv(tapeEnv());
+    await s.pass(env);
+    const rows = await s.rows();
+    const events = await s.events();
+    expect(rows.map((r) => r.ts)).toEqual(["1701000100.000100", "1701000200.000100", "1701000300.000100", "1701000350.000100"]);
+    expect(new Set(events.map((e) => e.source_id)).size).toBe(events.length);
+    expect(events).toHaveLength(4);
+    // The live cursor moved on; replaying the same tape from the very start commits the same rows and no new event.
+    await s.q("update core.source_scopes set live = $1 where scope = 'channel:D1'", [JSON.stringify({ kind: "time", high: ISO(num(isObj(GAP.cursors) ? GAP.cursors.D1 : 0) * 1000) })]);
+    await s.pass(env);
+    expect(await s.rows()).toEqual(rows);
+    expect(await s.events()).toEqual(events);
+  }));
+
+test("dead cursor injected at page 2 repairs", () =>
+  committed(async (s) => {
+    const env = homeEnv(tapeEnv({ fail: { cursor: "D1p2", times: 1 } }));
+    // Page 1 commits, page 2 answers invalid_cursor: the module says so and the host repairs from the committed time.
+    expect(await s.pass(env)).toEqual(["page", "cursorInvalid"]);
+    // The repair restarts the listing from the committed high less the overlap: the tape's pages are read again, whole.
+    await s.q("update core.source_scopes set live = $1 where scope = 'channel:D1'", [JSON.stringify({ kind: "time", high: ISO(num(isObj(GAP.cursors) ? GAP.cursors.D1 : 0) * 1000) })]);
+    await s.pass(env);
+    expect((await s.rows()).map((r) => r.ts)).toEqual(["1701000100.000100", "1701000200.000100", "1701000300.000100", "1701000350.000100"]);
+    const events = await s.events();
+    expect(new Set(events.map((e) => e.source_id)).size).toBe(events.length);
+  }));

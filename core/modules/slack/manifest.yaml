@@ -128,6 +128,9 @@ connections:
         none: finishes a file upload the owner's account started; it carries no message text
     attests: true
     accounts: many
+    # The source reads the Web API (slack.com) with the same sign-in the MCP url (mcp.slack.com) uses.
+    hosts:
+      - slack.com
   slack_live:
     transport:
       kind: worker
@@ -166,17 +169,30 @@ connections:
         none: notices to the owner's own command channel
     channel:
       send: send_notice
-# The owner's button presses and the kernel's outcome of each press's reply (src/owner.ts). The Slack source logs
-# `slack.action` on the attesting `slack` connection.
+# The owner's button presses and the kernel's outcome of each press's reply (src/owner.ts). The Slack source (src/source.ts)
+# logs `slack.action` and `slack.command` on the attesting `slack` connection.
 worker: { entry: src/worker.ts }
 migrations: true
 subscribes:
   slack:
     handler: owner_input
     filter: { kind: [slack.action, reply.outcome] }
-# A press's own response_url: the edit of the pressed message.
+# The Web API, and a press's own response_url (the edit of the pressed message).
 http:
-  hosts: [hooks.slack.com]
+  hosts: [slack.com, hooks.slack.com]
+sources:
+  slack:
+    connection: slack
+    reads:
+      - slack_read_channel
+      - slack_read_thread
+    webhook:
+      path: /slack/events
+      verify:
+        scheme: slack-v0
+        header: x-slack-signature
+        secret: slack_signing_secret
+      challenge: slack-url-verification
 settings:
   slack_events:
     title: Slack events
