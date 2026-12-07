@@ -226,7 +226,7 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
       continue;
     }
     // Lists under a pattern hold text; legacy installs stored unquoted numeric chat ids there.
-    const carried = catalog.decl(key)?.decl.pattern !== undefined && Array.isArray(value) ? value.map((x) => (Number.isSafeInteger(x) ? String(x) : x)) : value;
+    const carried = catalog.decl(key)?.decl.pattern !== undefined && Array.isArray(value) ? value.map((x) => (Number.isInteger(x) ? BigInt(x).toString() : x)) : value;
     const r = await saveIfDiffers(ctx, { kind: "setting", key }, carried);
     if (r === "saved") counts.imported++;
     else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
