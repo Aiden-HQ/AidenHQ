@@ -60,6 +60,7 @@ agents:
         - github_pr_threads
         - pr_state
         - workflow_run
+        - github_wait
       github_official?: read
       github_report_link?:
         - github_issue_link
