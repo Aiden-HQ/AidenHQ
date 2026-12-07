@@ -1,0 +1,21 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseManifest } from "@aidenhq/core-sdk";
+import { planNeed } from "../src/modhost/app-account.ts";
+
+// The GitHub module's App routes mint what each write needs: a merge (queued or not) needs contents, a branch update both
+// contents and pull requests (docs/design/github-identity.md).
+const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "../modules/github/manifest.yaml"), "utf8")), "official");
+if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+const github = Object.values(parsed.manifest.connections ?? {}).find((c) => c.app);
+if (!github) throw new Error("the github manifest declares no App connection");
+const need = (method: string, path: string) => planNeed(github, [{ method, path: `https://api.github.com${path}` }])?.permissions;
+
+test("each pull request write asks the App for the permissions GitHub requires of it", () => {
+  expect(need("PUT", "/repos/acme/api/pulls/7/merge")).toEqual({ contents: "write" });
+  expect(need("PUT", "/repos/acme/api/pulls/7/merge-async")).toEqual({ contents: "write" });
+  expect(need("GET", "/repos/acme/api/pulls/7/merge-async/abc")).toEqual({ contents: "read" });
+  expect(need("PUT", "/repos/acme/api/pulls/7/update-branch")).toEqual({ contents: "write", pull_requests: "write" });
+  expect(need("PATCH", "/repos/acme/api/pulls/7")).toEqual({ pull_requests: "write" });
+});

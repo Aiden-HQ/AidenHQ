@@ -116,7 +116,7 @@ const tickNow = async (w: GithubWorld) => {
 };
 
 test("the tick nudges a quiet PR, then closes it through the gated pr_close with no agent run and no review; an author reply stops a close", async () => {
-  const w = await shipWorld(() => "SUCCESS", { ship: { defaults: "cautious", repos: { "acme/api": { quiet_pr_days: 7 } } }, comments: { 13: [{ user: { login: "zed" }, created_at: new Date().toISOString(), body: "still on it" }] } });
+  const w = await shipWorld(() => "SUCCESS", { ship: { defaults: "cautious", repos: { "acme/api": { quiet_pr_days: 7 } } }, comments: { 13: [{ id: 50, user: { login: "zed" }, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), body: "still on it" }] } });
   for (const n of [12, 13]) await feed(w, "pull_request.opened", { number: n, head: HEAD });
   await until("both PRs watched", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.watched")).rows.length === 2 ? true : undefined), 60_000);
   await w.h.db.owner.pool.query("update mod_ship.watched set activity = now() - interval '8 days'");

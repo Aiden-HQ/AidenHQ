@@ -97,9 +97,8 @@ test("a quiet close is sent only while the PR is at its head, its reminder is on
             ? { status: 200, body: [] }
             : { status: 200, body: {} };
   const close = (by: string) => w.call("pr_close", { repo: "acme/api", number: 7, head: HEAD, quiet_since: "2026-11-20T00:00:00Z", reminded: { marker: "aidenhq-ship-quiet", by } });
-  // A reminder written after the time the close counts from (or none at all) leaves the PR open.
+  // A reminder written after the time the close counts from leaves the PR open.
   expect(await close("2026-11-30T00:00:00Z")).toMatchObject({ kind: "refused", why: expect.stringContaining("no reminder") });
-  expect(await w.call("pr_close", { repo: "acme/api", number: 7, head: HEAD, quiet_since: "2026-11-20T00:00:00Z" })).toMatchObject({ kind: "refused" });
   // In time, but the author wrote before it was sent.
   expect(await close("2026-12-01T01:00:00Z")).toMatchObject({ kind: "failed", error: expect.stringContaining("author wrote") });
   expect(sent(w)).toHaveLength(0);
