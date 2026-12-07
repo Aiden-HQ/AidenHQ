@@ -84,7 +84,7 @@ export const isLocalCore = (tool: string): boolean => isName(tool) || isTaskTool
 
 const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fenced: boolean }> = {
   task_create: { access: "write", fenced: false, text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. `markers` (such as source:<conversation>) let a later run find it with task_search. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none." },
-  task_comment: { access: "write", fenced: false, text: "Comment on a task (by number; this task when omitted). The task's agent reads it as new input." },
+  task_comment: { access: "write", fenced: false, text: "Post a real comment on a task (by number; this task when omitted), once you have its words: the task's agent reads it as new input. Its answer tells you when your comment starts no work there (it does when you asked for that task, or you are the owner or a fleet overseer), so there is nothing to test first. A task's title, body and comments are read with task_get." },
   report: { access: "write", fenced: false, text: "Report on the task this one is part of (its parent), without waking anyone: how a reminder, check or follow-up delivers its note." },
   team: { access: "read", fenced: true, text: "The enabled agents, by key and name, each with what it does (as its module describes it)." },
   notify: {
@@ -99,7 +99,7 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   task_get: { access: "read", fenced: true, text: "A task by number (this task when omitted): its title, status, the task it is part of, its body and latest comments, each with its id and who wrote it." },
   task_search: { access: "read", fenced: true, text: "Open tasks carrying a marker (such as source:<conversation>), whoever filed them; `closed: true` includes done and cancelled ones." },
   task_attachment: { access: "read", fenced: true, text: "A task's attached files by task number: without `file` the list (name, type, size); with a file's name or id its text, when the file is text. A long list or text comes in pages: pass the `from` the last page names." },
-  task_close: { access: "write", fenced: false, text: "Close a task (by number) as done or cancelled, with an optional note. Without a task it closes this one when your run ends; in a standing chat, your reply ends the turn instead." },
+  task_close: { access: "write", fenced: false, text: "Close a task as done or cancelled, with an optional note: one call, the note in it. `task` closes that numbered task (only when closing it is the job); leave `task` out to close the task you are working on, which closes when your run ends. In a standing chat, your reply ends the turn instead." },
   remind_at: { access: "write", fenced: false, text: "Set a reminder: at the given UTC instant you run again on this task, with the note as your input. The chat stays free meanwhile." },
   memory_note: { access: "write", fenced: false, text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link)." },
   memory_forget: { access: "write", fenced: false, text: "Forget every remembered fact containing this text, for good." },
