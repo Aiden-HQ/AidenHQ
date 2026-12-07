@@ -202,7 +202,7 @@ test("a continuation stopped before it started still continues the chain", async
   const task = await x.task(a, { title: "chain" });
   await x.settled(task);
   const spec = (id: string, resumeFrom?: { sandbox: string; checkpoint: number }) => ({
-    sandbox: id, repo: "local/demo", branch: "agent/t/chain", base: "a".repeat(40), also: [], prompt: "p", preamble: "", agent: "A", harness: "codex", model: "m", effort: "high",
+    sandbox: id, repo: "local/demo", branch: "agent/t/chain", base: "a".repeat(40), also: [], prompt: "p", preamble: "", agent: "A", harness: "claude", model: "m", effort: "high",
     models: ["m"], skills: [], computer: {}, computerFrom: "a".repeat(40), declared: [], deadlineAt: new Date().toISOString(), kernelUrl: "http://k.invalid", ...(resumeFrom ? { resumeFrom } : {}),
   });
   const insert = (id: string, result: object, s: object) =>
@@ -224,7 +224,7 @@ test("a continuation stopped before it started still continues the chain", async
   const [row] = await x.q("select spec from core.sandboxes where task_id = $1 and state = 'launching'", [task]);
   expect(row.spec.resumeFrom).toEqual({ sandbox: "sbx_a", checkpoint: 3 });
   // The chain stays on the harness that wrote the saved state (the default is another one).
-  expect(row.spec.harness).toBe("codex");
+  expect(row.spec.harness).toBe("claude");
   await exitByHand(x, task);
   await x.settled(task, 2);
   expect(got.map((g) => ("kind" in g ? g.code : "ran"))).toEqual(["ran", "nothing_to_continue"]);

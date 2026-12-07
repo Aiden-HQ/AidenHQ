@@ -1,95 +1,90 @@
-// One card of settings on one page: a row per setting (title, one-line help, its control flush right), one local draft, and
-// one Save/Discard bar that files every change as a single settings change. Used by the general Settings pages and by a
-// module's Settings tab, so a setting is edited the same way everywhere. Saving files the change (the owner's own save is
-// his approval, docs/design/settings-changes.md); the card then follows it until it is live and starts over from the result.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+// One card of settings on one page: a row per setting (title, one-line help, its control flush right), one local draft and
+// one Save/Discard bar. Save files every touched subject in one `POST /api/settings`, each on the revision the draft was
+// made from; the bar then becomes a receipt ("Saved", with Undo for 30 s). A stale base shows the value that is there now
+// with "Use <theirs>" and "Keep mine"; the draft stays until one is chosen. The rows come from `GET /api/settings`
+// (`SettingRow`), so what a control is follows the setting's declaration.
 import { hasBounds, numberProblem } from "@aidenhq/sdk/number-setting";
 import { urlSettingProblem } from "@aidenhq/sdk/url-setting";
-import { isNumberSetting, parseInput, settingSummary, settingTitle } from "./settings-format";
-import { ChangeProgress, IN_FLIGHT, useChanges } from "./settings-ui";
-import type { SettingChange, SettingRow } from "./types";
-import { Button, Checks, Disclosure, FieldRow, Input, Segmented, Select } from "./ui";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { HttpStatusError, SignInRequired } from "./kernel";
+import { settingsApi, type Change, type SettingRow } from "./kernel-settings";
+import { effective, hostWords, rowTitle, valueText } from "./settings-format";
+import { Button, Checks, Disclosure, FieldRow, Input, Segmented, Select, Switch } from "./ui";
+import "./settings-live.css";
+
+/** How long a saved change can be undone from the page. */
+const UNDO_MS = 30_000;
 
 /** How one row differs from its declaration: its words, its control, a unit. */
 export interface RowOpts {
   /** The control takes the row's full width under its words (a list). */
   wide?: boolean;
-  /** Replaces the first sentence of the setting's comment. */
+  /** Replaces the first sentence of the setting's doc. */
   sub?: ReactNode;
-  /** Words for a choice's stored values ("tier0" is "Tier 0"). */
+  /** Words for a choice's stored values ("tier0" is "Safe writes only"). */
   labels?: Record<string, string>;
   prefix?: string;
   placeholder?: string;
   /** The value may not be empty (beyond the setting's own `required`). */
   required?: boolean;
-  /** A number's allowed range. */
-  min?: number;
-  max?: number;
   /** A control of its own: the draft value, and how to change it. */
   control?: (value: unknown, set: (v: unknown) => void) => ReactNode;
-  /** A row that is information, not a setting: its value is shown and never filed (the owner's sign-in email). */
+  /** A row that is information, not a setting: shown and never saved. */
   readonly?: ReactNode;
+  /** Shown under the row's words (what has been used against a limit). */
+  below?: ReactNode;
 }
 
-const words = (v: unknown) => String(v).replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
-/** The first sentence of a setting's comment, for the one-line help (the whole comment is its hover). */
+/** The first sentence of a setting's doc, for the one-line help (the whole doc is its hover). */
 const firstSentence = (doc?: string) => {
   const t = (doc ?? "").replace(/\s+/g, " ").trim();
   const m = /^(.{20,160}?[.:;])(\s|$)/.exec(t);
   return m ? m[1]!.replace(/[:;]$/, ".") : t.length > 160 ? `${t.slice(0, 157)}…` : t;
 };
+const words = (v: unknown) => String(v).replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 
-const effective = (s: SettingRow) => s.value ?? s.default;
 const textOf = (v: unknown) => (Array.isArray(v) ? v.join(", ") : v === null || v === undefined ? "" : String(v));
-const multi = (s: SettingRow) => Array.isArray(effective(s)) && Boolean(s.values?.length);
-const isChoice = (s: SettingRow) => Boolean(s.values?.length) && !multi(s);
-/** A map, or a list of maps (maintainer_repos, ship, code_review): a feature page edits it, never a row of text. */
-const isStructured = (s: SettingRow) => {
-  const v = effective(s);
-  return Boolean(v) && typeof v === "object" && (!Array.isArray(v) || v.some((x) => x && typeof x === "object"));
+const multi = (r: SettingRow) => Array.isArray(effective(r)) && Boolean(r.decl?.values?.length);
+const isChoice = (r: SettingRow) => Boolean(r.decl?.values?.length) && !multi(r);
+const isEntryList = (r: SettingRow) => Boolean(r.decl?.entry) && Array.isArray(effective(r));
+const isBoolean = (r: SettingRow) => r.decl?.type === "boolean" || typeof effective(r) === "boolean";
+/** A map or a list of maps: its module's page edits it, never a row of text. */
+const isStructured = (r: SettingRow) => {
+  const v = effective(r);
+  return !isEntryList(r) && Boolean(v) && typeof v === "object" && (!Array.isArray(v) || v.some((x) => x && typeof x === "object"));
 };
-/** A list of entries (google_agent_addresses, slack_agent_apps): one row per entry, the board edits it. */
-const isEntryList = (s: SettingRow) => Boolean(s.editable && s.entry) && Array.isArray(effective(s));
+const isNumber = (r: SettingRow) => r.decl?.type === "number" || typeof effective(r) === "number" || hasBounds(r.decl);
 
-/** Whether the draft holds the value itself (a choice, several, a control of its own) rather than the text of an input. */
-const holdsValue = (s: SettingRow, o: RowOpts) => isChoice(s) || multi(s) || isEntryList(s) || Boolean(o.control);
+const holdsValue = (r: SettingRow, o: RowOpts) => isChoice(r) || multi(r) || isEntryList(r) || isBoolean(r) || Boolean(o.control);
 /** The value a row sends: a held value as it is, text parsed back to the setting's type. */
-const typed = (s: SettingRow, o: RowOpts, draft: unknown): unknown => {
-  if (holdsValue(s, o)) return draft;
-  const text = String(draft ?? "");
+const typed = (r: SettingRow, o: RowOpts, draft: unknown): unknown => {
+  if (holdsValue(r, o)) return draft;
+  const text = String(draft ?? "").trim();
   // An emptied number is no number (Number("") is 0): it stays a problem until the owner types one.
-  return isNumberSetting(s) && !text.trim() ? NaN : parseInput(s, text);
+  if (isNumber(r)) return text ? Number(text) : Number.NaN;
+  if (Array.isArray(effective(r))) return text.split(",").map((x) => x.trim()).filter(Boolean);
+  if (r.decl?.type === "url" && !text) return null;
+  return text;
 };
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? "") === JSON.stringify(b ?? "");
 
 type Entry = Record<string, unknown>;
-/** A list setting's entries as objects, each with the keys it holds (a plain value gets the entry field's). */
-const entriesOf = (s: SettingRow, v: unknown): Entry[] =>
-  (Array.isArray(v) ? v : []).map((x) => (x && typeof x === "object" && !Array.isArray(x) ? { ...(x as Entry) } : { [s.entry!]: x }));
-/** The entry field's value, as the pattern is checked (the compiler checks it the same way). */
-const entryValue = (s: SettingRow, e: Entry) => e[s.entry!];
-/** A list's fields, whether or not it has any entry yet: its entry field, and `agent` unless that is the entry field (an agent's own values). */
-const entryFields = (s: SettingRow) => (s.entry === "agent" ? ["agent"] : [s.entry!, "agent"]);
-/** A list entry's fields: the entry field must be there and match `pattern`, its agent named; any other key is kept as it is, and an address appears once. */
-function entryProblem(s: SettingRow, v: unknown): string | null {
-  const entries = entriesOf(s, v);
+const entriesOf = (r: SettingRow, v: unknown): Entry[] =>
+  (Array.isArray(v) ? v : []).map((x) => (x && typeof x === "object" && !Array.isArray(x) ? { ...(x as Entry) } : { [r.decl!.entry!]: x }));
+/** An entry's fields: its entry field, and `agent` unless that is the entry field. */
+const entryFields = (r: SettingRow) => (r.decl!.entry === "agent" ? ["agent"] : [r.decl!.entry!, "agent"]);
+function entryProblem(r: SettingRow, v: unknown): string | null {
+  const entries = entriesOf(r, v);
+  const field = r.decl!.entry!;
   const bad = entries.find((e) => {
-    const x = entryValue(s, e);
-    return (s.pattern !== undefined && (x === undefined || x === "" || !new RegExp(s.pattern).test(String(x)))) || (entryFields(s).includes("agent") && !e.agent);
+    const x = e[field];
+    return (r.decl?.pattern !== undefined && (x === undefined || x === "" || !new RegExp(r.decl.pattern).test(String(x)))) || (entryFields(r).includes("agent") && !e.agent);
   });
-  if (bad) return s.pattern ? `a value like ${s.pattern} and an agent for each entry` : "a value and an agent for each entry";
-  // The service keeps one entry per value (its first), so a second would look set up and never get its mail.
+  if (bad) return r.decl?.pattern ? `a value like ${r.decl.pattern} and an agent for each entry` : "a value and an agent for each entry";
   const seen = new Set<string>();
-  const twice = entries.find((e) => {
-    const key = String(entryValue(s, e)).toLowerCase();
-    if (seen.has(key)) return true;
-    seen.add(key);
-    return false;
-  });
-  return twice ? "a different value for each entry" : null;
+  return entries.some((e) => (seen.has(String(e[field]).toLowerCase()) ? true : (seen.add(String(e[field]).toLowerCase()), false))) ? "a different value for each entry" : null;
 }
 
-/** One field of an entry: the agent picker (the board's agents, plus an unlisted key) for `agent`, else text. */
 function EntryField({ field, agents, value, set, disabled }: { field: string; agents: string[]; value: unknown; set: (v: string) => void; disabled: boolean }) {
   const label = words(field);
   if (field === "agent") {
@@ -107,14 +102,11 @@ function EntryField({ field, agents, value, set, disabled }: { field: string; ag
   return <Input value={String(value ?? "")} onChange={(e) => set(e.target.value)} disabled={disabled} spellCheck={false} aria-label={label} />;
 }
 
-/**
- * A list of entries: one row per entry, each of its fields (the ones it holds, else the entry field and an `agent` one when the
- * setting's other entries hold one), and Remove; then Add. A key the editor does not know is kept as it is on save.
- */
-function EntryListEditor({ s, agents, value, set, disabled }: { s: SettingRow; agents: string[]; value: unknown; set: (v: unknown) => void; disabled: boolean }) {
-  const entries = entriesOf(s, value);
-  const name = settingTitle(s);
-  const fields = entryFields(s);
+/** A list of entries: one row per entry with its fields and Remove, then Add. A key the editor doesn't know is kept as it is. */
+function EntryListEditor({ r, agents, value, set, disabled }: { r: SettingRow; agents: string[]; value: unknown; set: (v: unknown) => void; disabled: boolean }) {
+  const entries = entriesOf(r, value);
+  const name = rowTitle(r);
+  const fields = entryFields(r);
   const fieldsOf = (e: Entry) => [...Object.keys(e), ...fields.filter((f) => !(f in e))];
   const write = (i: number, field: string, v: string) => set(entries.map((e, j) => (j === i ? { ...e, [field]: v } : e)));
   return (
@@ -134,37 +126,35 @@ function EntryListEditor({ s, agents, value, set, disabled }: { s: SettingRow; a
   );
 }
 
-function problemOf(s: SettingRow, o: RowOpts, next: unknown): string | null {
-  if (isEntryList(s)) return entryProblem(s, next);
-  if (holdsValue(s, o)) return null;
-  if (s.type === "url") return next === "" ? null : urlSettingProblem(next, s.host);
-  if (isNumberSetting(s)) {
-    // The setting's own declared range (min, max, whole, exclusiveMin) unless the row overrides it (a card's own bound): the
-    // rule is the compiler's (src/number-setting.ts), so a value the card lets through never fails the apply.
-    const bounds = o.min !== undefined || o.max !== undefined ? { min: o.min, max: o.max } : hasBounds(s) ? s : { min: 0 };
-    return numberProblem(next, bounds);
-  }
-  const bad = [next].flat().find((x) => s.pattern && typeof x === "string" && x !== "" && !new RegExp(s.pattern).test(x));
-  if (bad !== undefined) return `a value like ${s.pattern}`;
-  if ((s.required || o.required) && (next === "" || next === undefined)) return "a value";
+/** Why the value can't be saved, in words that finish "Needs …", or null. Bounds are checked here, before Save. */
+function problemOf(r: SettingRow, o: RowOpts, next: unknown): string | null {
+  const d = r.decl;
+  if (isEntryList(r)) return entryProblem(r, next);
+  if (holdsValue(r, o)) return null;
+  if (d?.type === "url") return next === null ? null : urlSettingProblem(next, d.host);
+  if (isNumber(r)) return numberProblem(next, hasBounds(d) ? { min: d?.min, max: d?.max, whole: d?.whole, exclusiveMin: d?.exclusiveMin } : { min: 0 });
+  const bad = [next].flat().find((x) => d?.pattern && typeof x === "string" && x !== "" && !new RegExp(d.pattern).test(x));
+  if (bad !== undefined) return `a value like ${d?.pattern}`;
+  if ((d?.required || o.required) && (next === "" || next === undefined)) return "a value";
   return null;
 }
 
-function Control({ s, o, value, set, disabled, invalid, agents }: { s: SettingRow; o: RowOpts; value: unknown; set: (v: unknown) => void; disabled: boolean; invalid: boolean; agents: string[] }) {
-  const name = settingTitle(s);
-  // A row's own control (a timezone, the channel order): its editor takes no `disabled`, so the fieldset disables every
-  // control inside it while a save applies (and it can't be edited into a change the card would drop).
+function Control({ r, o, value, set, disabled, invalid, agents }: { r: SettingRow; o: RowOpts; value: unknown; set: (v: unknown) => void; disabled: boolean; invalid: boolean; agents: string[] }) {
+  const name = rowTitle(r);
+  // A row's own control (a timezone, the channel order): its editor takes no `disabled`, so the fieldset disables every control inside it.
   if (o.control) return <fieldset className="st-ctl-set" disabled={disabled}>{o.control(value, set)}</fieldset>;
-  const values = (s.values ?? []).map(String);
-  if (multi(s)) return <Checks options={values} value={(value as unknown[]).map(String)} onChange={set} label={name} disabled={disabled} />;
-  if (isChoice(s)) {
-    const options = values.map((x) => [x, o.labels?.[x] ?? words(x)] as const);
-    const pick = (x: string) => set((s.values ?? []).find((y) => String(y) === x));
+  const values = r.decl?.values ?? [];
+  if (multi(r)) return <Checks options={values.map(String)} value={(value as unknown[]).map(String)} onChange={set} label={name} disabled={disabled} />;
+  if (isChoice(r)) {
+    const options = values.map((x) => [String(x), o.labels?.[String(x)] ?? words(x)] as const);
+    const pick = (x: string) => set(values.find((y) => String(y) === x));
+    // Two to four choices sit side by side; more are a list.
     return values.length <= 4 ? <Segmented value={String(value)} label={name} options={options} onChange={pick} disabled={disabled} /> : <Select value={String(value)} options={options} onChange={pick} disabled={disabled} aria-label={name} />;
   }
-  if (isEntryList(s)) return <EntryListEditor s={s} agents={agents} value={value} set={set} disabled={disabled} />;
-  if (isStructured(s)) return <span className="st-readonly" title="A map: its feature page edits it, or ask Aiden.">{settingSummary(effective(s))}</span>;
-  const numeric = isNumberSetting(s);
+  if (isBoolean(r)) return <Switch on={value === true} onChange={set} label={name} disabled={disabled} />;
+  if (isEntryList(r)) return <EntryListEditor r={r} agents={agents} value={value} set={set} disabled={disabled} />;
+  if (isStructured(r)) return <span className="st-readonly" title="A map: its module's page edits it, or ask Aiden.">{valueText(effective(r))}</span>;
+  const numeric = isNumber(r);
   return (
     <span className="st-numfield">
       {o.prefix && <span className="st-prefix">{o.prefix}</span>}
@@ -172,114 +162,161 @@ function Control({ s, o, value, set, disabled, invalid, agents }: { s: SettingRo
         value={String(value ?? "")}
         disabled={disabled}
         onChange={(e) => set(e.target.value)}
-        type={s.type === "url" ? "url" : numeric ? "number" : "text"}
+        type={r.decl?.type === "url" ? "url" : numeric ? "number" : "text"}
         inputMode={numeric ? "decimal" : undefined}
         spellCheck={false}
         aria-label={name}
         aria-invalid={invalid || undefined}
-        placeholder={o.placeholder ?? (Array.isArray(effective(s)) ? "comma, separated" : "")}
+        placeholder={o.placeholder ?? (Array.isArray(effective(r)) ? "comma, separated" : "")}
       />
     </span>
   );
 }
 
+/** What a host-applied row says about its change. */
+const hostLine = (r: SettingRow) => (r.decl?.apply === "host" ? hostWords(r) : null);
+
+interface Stale {
+  key: string;
+  value: unknown;
+  rev: number;
+}
+interface Saved {
+  revision: string;
+  lines: string[];
+}
+
 /**
- * One card of settings. `rows` are the settings it edits (a row hidden by its `when` is left out); `all` lets a row's `when` read
- * a setting on another card. `lead` and `trail` are FieldRows of their own (a browser's permission, a pointer) in the same card;
- * `advanced` are rows kept under a collapsed Advanced row. `reload` re-reads the rows once a saved change is live.
+ * One card of settings. `rows` are the settings it edits (a row whose `when` is unmet is left out); `advanced` rows sit under a
+ * collapsed Advanced row; `lead` and `trail` are rows of their own in the same card. `reload` re-reads the rows after a save
+ * or an Undo; a refetch in between replaces the rows and leaves the draft, and its bases, alone.
  */
-export function SettingsCard({ rows, advanced = [], all, opts = {}, agents = [], lead, trail, reload }: { rows: SettingRow[]; advanced?: SettingRow[]; all?: SettingRow[]; opts?: Record<string, RowOpts>; agents?: string[]; lead?: ReactNode; trail?: ReactNode; reload?: () => void }) {
-  const { changes, file, toast } = useChanges();
-  // What the owner has typed or picked, by key, as the control holds it (raw text for an input).
+export function SettingsCard({ rows, advanced = [], opts = {}, agents = [], lead, trail, reload, onSignIn }: { rows: SettingRow[]; advanced?: SettingRow[]; opts?: Record<string, RowOpts>; agents?: string[]; lead?: ReactNode; trail?: ReactNode; reload: () => unknown; onSignIn: () => void }) {
+  // What the owner has typed or picked, by row key, as the control holds it (raw text for an input).
   const [draft, setDraft] = useState<Record<string, unknown>>({});
-  const [saving, setSaving] = useState(false);
-  const [sent, setSent] = useState<string | null>(null);
-  const task = useRef<string | null>(null);
+  // The revision each touched row had when the owner first touched it: what Save is checked against.
+  const bases = useRef<Record<string, number>>({});
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const mine = useMemo(() => [...rows, ...advanced], [rows, advanced]);
-  // What the server now has changed (an apply landed): start over from it.
-  const sig = JSON.stringify(mine.map((r) => [r.key, r.value]));
-  useEffect(() => (setDraft({}), setSent(null), setError("")), [sig]);
+  const [stale, setStale] = useState<Stale | null>(null);
+  const [saved, setSaved] = useState<Saved | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
 
-  const keys = useMemo(() => new Set(mine.map((r) => r.key)), [mine]);
-  const filed = changes.find((f) => f.items.some((c) => c.kind === "setting" && keys.has(c.key)) && (IN_FLIGHT.includes(f.stage) || (["failed", "rejected", "closed"].includes(f.stage) && Date.now() - Date.parse(f.createdAt) < 15 * 60_000)));
-  const busy = Boolean(filed && IN_FLIGHT.includes(filed.stage));
-  // A change touching this card's settings went live: the rows are read again, whatever filed it and whether or not this card
-  // saw it under way (the card was unmounted when it applied, or another tab filed it). The server's answer is the truth; a
-  // change this card filed clears its own draft, a fresh read of the same values leaves another's alone.
-  const appliedSig = useMemo(
-    () => changes.filter((f) => f.stage === "applied" && f.items.some((c) => c.kind === "setting" && keys.has(c.key))).map((f) => f.identifier).join(","),
-    [changes, keys],
-  );
-  const live = useRef<string | null>(null);
-  useEffect(() => {
-    if (live.current === appliedSig) return;
-    live.current = appliedSig;
-    if (!appliedSig) return;
-    if (task.current && appliedSig.split(",").includes(task.current)) task.current = null;
-    reload?.();
-  }, [appliedSig, reload]);
-
-  const optsOf = (s: SettingRow) => opts[s.key] ?? {};
-  const valueOf = (s: SettingRow) => (s.key in draft ? draft[s.key] : holdsValue(s, optsOf(s)) ? effective(s) : textOf(effective(s)));
-  const entryDraft = (s: SettingRow) => (s.key in draft ? draft[s.key] : entriesOf(s, effective(s)));
-  const settled = (k: string) => { const s = (all ?? mine).find((x) => x.key === k); return s ? String(typed(s, optsOf(s), valueOf(s))) : ""; };
-  const visible = (s: SettingRow) => Object.entries(s.when ?? {}).every(([k, v]) => settled(k) === String(v));
-  const shownRows = rows.filter(visible);
-  const shownAdvanced = advanced.filter(visible);
-  // Only a row the owner touched is a change, and only while it differs from the live value.
-  const edits = [...shownRows, ...shownAdvanced].filter((s) => s.key in draft && (!isStructured(s) || isEntryList(s)) && optsOf(s).readonly === undefined).map((s) => ({ s, next: typed(s, optsOf(s), draft[s.key]) })).filter(({ s, next }) => !same(next, effective(s)));
-  const problems = new Map(edits.flatMap(({ s, next }) => { const p = problemOf(s, optsOf(s), next); return p ? [[s.key, p] as const] : []; }));
-  const set = (s: SettingRow, v: unknown) => (setDraft((d) => ({ ...d, [s.key]: v })), setSent(null), setError(""));
-  // Saved and under way (or just filed): the card's own progress says so, and the bar steps aside until it lands or fails.
-  const waiting = busy || (sent !== null && sent === JSON.stringify(draft) && !(filed && !IN_FLIGHT.includes(filed.stage)));
-  // Every control locks from the moment Save is pressed until the filed change is live (or refused): an edit made while the
-  // apply is under way is one the bar is hidden for and the reload would drop, so it is never offered (an edit discarded while a
-  // save applies). A custom control is locked too, through the fieldset around it.
-  const locked = saving || waiting;
-  async function save() {
-    setSaving(true);
+  const optsOf = (r: SettingRow) => opts[r.key.replace(/^setting:/, "")] ?? opts[r.key] ?? {};
+  const shown = rows.filter((r) => r.active !== false);
+  const shownAdvanced = advanced.filter((r) => r.active !== false);
+  const valueOf = (r: SettingRow) => (r.key in draft ? draft[r.key] : holdsValue(r, optsOf(r)) ? effective(r) : textOf(effective(r)));
+  const set = (r: SettingRow, v: unknown) => {
+    bases.current[r.key] ??= r.rev;
+    setDraft((d) => ({ ...d, [r.key]: v }));
+    setSaved(null);
     setError("");
+  };
+  // Only a row the owner touched is a change, and only while it differs from what the row holds now.
+  const edits = [...shown, ...shownAdvanced]
+    .filter((r) => r.key in draft && optsOf(r).readonly === undefined && (!isStructured(r) || optsOf(r).control))
+    .map((r) => ({ r, next: typed(r, optsOf(r), draft[r.key]) }))
+    .filter(({ r, next }) => !same(next, effective(r)));
+  const problems = new Map(edits.flatMap(({ r, next }) => { const p = problemOf(r, optsOf(r), next); return p ? [[r.key, p] as const] : []; }));
+  const line = (r: SettingRow, next: unknown) => `${rowTitle(r)}: ${valueText(effective(r), r.decl?.values, optsOf(r).labels)} → ${valueText(next, r.decl?.values, optsOf(r).labels)}`;
+
+  const drop = (keys: string[]) => {
+    setDraft((d) => Object.fromEntries(Object.entries(d).filter(([k]) => !keys.includes(k))));
+    for (const k of keys) delete bases.current[k];
+  };
+  const fail = useCallback((e: unknown) => {
+    if (e instanceof SignInRequired) return onSignIn();
+    if (e instanceof HttpStatusError && e.code === "stale_base" && e.body.subject) return setStale({ key: e.body.subject, value: e.body.value, rev: e.body.rev ?? 0 });
+    setError(e instanceof Error ? e.message : String(e));
+  }, [onSignIn]);
+
+  async function save() {
+    setBusy(true);
+    setError("");
+    setStale(null);
     try {
-      const items: SettingChange[] = edits.map(({ s, next }) => ({ kind: "setting", key: s.key, value: next }));
-      const id = await file(items);
-      task.current = id;
-      setSent(JSON.stringify(draft));
-      toast(`Saved as ${id}: it goes live in a moment.`);
+      const changes: Change[] = edits.map(({ r, next }) => ({ subject: r.subject, value: next, base: bases.current[r.key] ?? r.rev }));
+      const done = await settingsApi.save(changes);
+      const lines = edits.map(({ r, next }) => line(r, next));
+      drop(edits.map(({ r }) => r.key));
+      setSaved({ revision: done.revision, lines });
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => setSaved(null), UNDO_MS);
+      await reload();
     } catch (e) {
-      setError((e as Error).message);
+      fail(e);
     } finally {
-      setSaving(false);
+      setBusy(false);
     }
   }
-  const row = (s: SettingRow) => {
-    const o = optsOf(s);
-    const drift = s.live !== undefined && s.known && s.value !== null && s.live !== String(s.value);
-    const note = problems.has(s.key) ? `Needs ${problems.get(s.key)}.` : drift ? `Running as ${s.live}: the last apply may not have finished.` : undefined;
-    const edited = edits.some((e) => e.s.key === s.key) && !problems.has(s.key);
+  async function undo() {
+    if (!saved) return;
+    setBusy(true);
+    try {
+      await settingsApi.undo(saved.revision);
+      setSaved(null);
+      await reload();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const useTheirs = () => {
+    if (!stale) return;
+    drop([stale.key]);
+    setStale(null);
+    void reload();
+  };
+  const keepMine = () => {
+    if (!stale) return;
+    bases.current[stale.key] = stale.rev;
+    void save();
+  };
+
+  const locked = busy;
+  const theirs = stale ? [...shown, ...shownAdvanced].find((r) => r.key === stale.key) : undefined;
+  const row = (r: SettingRow) => {
+    const o = optsOf(r);
+    const host = hostLine(r);
+    const note = problems.has(r.key) ? `Needs ${problems.get(r.key)}.` : undefined;
+    const edited = edits.some((e) => e.r.key === r.key) && !problems.has(r.key);
+    const help = o.sub ?? firstSentence(r.decl?.doc);
     if (o.readonly !== undefined)
       return (
-        <div key={s.key} className="st-set-wrap" title={s.doc}>
-          <FieldRow title={settingTitle(s)} help={o.sub ?? firstSentence(s.doc)}>
+        <div key={r.key} className="st-set-wrap" title={r.decl?.doc}>
+          <FieldRow title={rowTitle(r)} help={help}>
             <span className="st-readonly">{o.readonly}</span>
           </FieldRow>
         </div>
       );
     return (
-      <div key={s.key} className={`st-set-wrap${edited ? " edited" : ""}${isEntryList(s) || o.wide ? " st-set-list" : ""}`} title={s.doc}>
-        <FieldRow title={settingTitle(s)} help={<>{o.sub ?? firstSentence(s.doc)}{note && <span className={`st-set-note${problems.has(s.key) ? " bad" : ""}`}>{note}</span>}</>}>
-          <Control s={s} o={o} value={isEntryList(s) ? entryDraft(s) : valueOf(s)} set={(v) => set(s, v)} disabled={locked} invalid={problems.has(s.key)} agents={agents} />
+      <div key={r.key} className={`st-set-wrap${edited ? " edited" : ""}${isEntryList(r) || o.wide ? " st-set-list" : ""}`} title={r.decl?.doc}>
+        <FieldRow
+          title={rowTitle(r)}
+          help={
+            <>
+              {help}
+              {o.below}
+              {note && <span className="st-set-note bad">{note}</span>}
+              {stale?.key === r.key && <span className="st-set-note" role="status">Changed elsewhere: {valueText(stale.value, r.decl?.values, o.labels)}.</span>}
+              {host && <span className={`st-set-note${r.host === "failed" ? " bad" : ""}`} role="status">{host}</span>}
+            </>
+          }
+        >
+          <Control r={r} o={o} value={valueOf(r)} set={(v) => set(r, v)} disabled={locked} invalid={problems.has(r.key)} agents={agents} />
         </FieldRow>
       </div>
     );
   };
+
   return (
     <div className="st-card-wrap">
-      {filed && <ChangeProgress f={filed} />}
       <section className="st-card">
         {lead}
-        {shownRows.map(row)}
-        {!shownRows.length && !lead && !trail && !shownAdvanced.length && <p className="st-empty">Nothing to set.</p>}
+        {shown.map(row)}
+        {!shown.length && !lead && !trail && !shownAdvanced.length && <p className="st-empty">Nothing to set.</p>}
         {shownAdvanced.length > 0 && (
           <div className="st-advanced">
             <Disclosure summary="Advanced">{shownAdvanced.map(row)}</Disclosure>
@@ -287,19 +324,79 @@ export function SettingsCard({ rows, advanced = [], all, opts = {}, agents = [],
         )}
         {trail}
       </section>
-      {edits.length > 0 && !waiting && (
+      {edits.length > 0 && (
         <div className="st-bar" role="region" aria-label="Unsaved changes">
           <div className="st-bar-text">
-            <b>{edits.length === 1 ? "1 change" : `${edits.length} changes`}</b>
-            <span>{edits.map(({ s, next }) => `${settingTitle(s)}: ${settingSummary(effective(s), s.values)} → ${settingSummary(next, s.values)}`).join("; ")}</span>
+            <b>{stale ? "Changed elsewhere" : edits.length === 1 ? "1 change" : `${edits.length} changes`}</b>
+            <span>{edits.map(({ r, next }) => line(r, next)).join("; ")}</span>
             {error && <span className="st-bar-error" role="alert">{error}</span>}
           </div>
           <div className="st-bar-actions">
-            <Button variant="quiet" onClick={() => setDraft({})} disabled={saving}>Discard</Button>
-            <Button variant="primary" onClick={() => void save()} disabled={saving || problems.size > 0}>{saving ? "Saving…" : "Save"}</Button>
+            {stale ? (
+              <>
+                <Button variant="quiet" onClick={keepMine} disabled={busy}>Keep mine</Button>
+                <Button variant="primary" onClick={useTheirs} disabled={busy}>Use {valueText(stale.value, theirs?.decl?.values, theirs ? optsOf(theirs).labels : undefined)}</Button>
+              </>
+            ) : (
+              <>
+                <Button variant="quiet" onClick={() => (drop(Object.keys(draft)), setError(""))} /* every draft, also one edited back to its value: its old base must not mask a later change */ disabled={busy}>Discard</Button>
+                <Button variant="primary" onClick={() => void save()} disabled={busy || problems.size > 0}>{busy ? "Saving…" : "Save"}</Button>
+              </>
+            )}
           </div>
         </div>
       )}
+      {edits.length === 0 && saved && (
+        <div className="st-bar st-receipt" role="status">
+          <div className="st-bar-text">
+            <b>Saved</b>
+            <span>{saved.lines.join("; ")}</span>
+            {error && <span className="st-bar-error" role="alert">{error}</span>}
+          </div>
+          <div className="st-bar-actions">
+            <Button variant="quiet" onClick={() => void undo()} disabled={busy}>Undo</Button>
+          </div>
+        </div>
+      )}
+      {edits.length === 0 && !saved && error && <p className="st-error" role="alert">{error}</p>}
     </div>
+  );
+}
+
+/** The cards' rows of one page, picked by key in the order the page lists them. */
+export const pick = (rows: SettingRow[], keys: readonly string[]) => keys.flatMap((k) => rows.filter((r) => r.key === `setting:${k}`));
+
+/** Recent revisions of this page's settings, newest first; Undo on the newest. */
+export function History({ rows, revisions, reload, onSignIn }: { rows: SettingRow[]; revisions: { id: string; at: string; by: { name: string }; undoes: string | null; changes: { subject: string; before: unknown; after: unknown }[] }[]; reload: () => unknown; onSignIn: () => void }) {
+  const keys = useMemo(() => new Set(rows.map((r) => r.key)), [rows]);
+  const mine = revisions.filter((r) => r.changes.some((c) => keys.has(c.subject))).slice(0, 8);
+  const [error, setError] = useState("");
+  if (!mine.length) return null;
+  const titleOf = (subject: string) => { const r = rows.find((x) => x.key === subject); return r ? rowTitle(r) : subject.replace(/^setting:/, ""); };
+  const undo = async (id: string) => {
+    try {
+      await settingsApi.undo(id);
+      setError("");
+      await reload();
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      else setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const newest = mine.find((r) => r.undoes === null);
+  return (
+    <Disclosure summary="History">
+      <ul className="st-history">
+        {mine.map((rev) => (
+          <li key={rev.id}>
+            <span className="st-history-when">{new Date(rev.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · {rev.by.name}{rev.undoes ? " · undo" : ""}</span>
+            {/* Every subject of the revision: Undo reverts all of them, also one saved from another page. */}
+            <span className="st-history-what">{rev.changes.map((c) => `${titleOf(c.subject)}: ${valueText(c.before)} → ${valueText(c.after)}`).join("; ")}</span>
+            {rev === newest && <Button variant="quiet" size="sm" onClick={() => void undo(rev.id)}>Undo</Button>}
+          </li>
+        ))}
+      </ul>
+      {error && <p className="st-error" role="alert">{error}</p>}
+    </Disclosure>
   );
 }
