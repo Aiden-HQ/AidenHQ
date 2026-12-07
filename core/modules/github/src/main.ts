@@ -66,9 +66,8 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
         // The merges among them are only queued for churn here; the tick counts them (churn-pass.ts), off the waits' path.
         await queueMerges(events, ctx);
         const out = await onWait(input, ctx);
-        // Only a batch of ticks alone counts churn: a batch with a wait's event is delivered with no GitHub read in front of it.
-        const ticks = events.filter((e) => z.object({ kind: z.literal("github.tick") }).safeParse(e).success);
-        if (ticks.length && ticks.length === events.length) await churnTick(ctx);
+        // A tick counts a few merges within a short budget (churn-pass.ts), after the waits' own work; a queue behind a busy feed would never drain if ticks were skipped.
+        if (events.some((e) => z.object({ kind: z.literal("github.tick") }).safeParse(e).success)) await churnTick(ctx);
         return out;
       },
       codehost: (rest, input, ctx) => {

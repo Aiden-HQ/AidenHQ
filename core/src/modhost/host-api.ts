@@ -526,10 +526,9 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     z.strictObject({
       rows: z
         .array(z.strictObject({ kind: z.enum(["added", "rewritten"]), pr: z.string().min(1).max(300), by_pr: z.string().min(1).max(300).optional(), lines: z.number().int().min(0).max(10_000_000), days: z.number().int().min(0).max(100_000).optional(), merged_at: z.iso.datetime({ offset: true }) }))
-        .min(1)
         .max(500),
-      // A recount of one repository's window: its rewrite rows merged at or after `from` are dropped first (a late merge can move a removal from one PR to another).
-      replace: z.strictObject({ repo: z.string().min(3).max(300), from: z.iso.datetime({ offset: true }) }).optional(),
+      // A recount: the rewrite rows of these PRs (the ones whose diffs the pass still holds) are dropped first, since a late merge can move a removal from one PR to another.
+      replace: z.strictObject({ prs: z.array(z.string().min(1).max(300)).max(5000) }).optional(),
     }),
     (m) => m.tier === "official",
     async (call, a) => {
@@ -538,7 +537,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
         if (r.kind === "rewritten" && (r.by_pr === undefined || r.days === undefined)) refuse("a rewritten row names the PR that rewrote it (by_pr) and how many days after (days)");
       }
       await d.store.tx(async (tx) => {
-        if (a.replace) await tx.query("delete from core.flow_churn where workspace_id = $1 and kind = 'rewritten' and starts_with(pr, $2) and merged_at >= $3", [d.ws, `${a.replace.repo}#`, a.replace.from]);
+        if (a.replace) await tx.query("delete from core.flow_churn where workspace_id = $1 and kind = 'rewritten' and pr = any($2::text[])", [d.ws, a.replace.prs]);
         for (const r of a.rows) {
           await tx.query(
             `insert into core.flow_churn (workspace_id, key, kind, pr, by_pr, lines, days, merged_at) values ($1, $2, $3, $4, $5, $6, $7, $8)

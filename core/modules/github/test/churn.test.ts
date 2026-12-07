@@ -79,7 +79,7 @@ test("a merge event only queues the PR; the tick counts it from the merge commit
   expect(reads).toBe(2);
 }, 120_000);
 
-test("a recount drops a stale rewrite row of the window; a failing read waits longer each time; a wait's batch counts nothing", async () => {
+test("a recount drops a stale rewrite row of the window; a failing read waits longer each time; a tick in a busy batch still counts", async () => {
   g = await githubWorld();
   const w = g;
   const merged_at = new Date(Date.now() - 86_400_000).toISOString();
@@ -99,8 +99,8 @@ test("a recount drops a stale rewrite row of the window; a failing read waits lo
   const tick = { kind: "github.tick", body: { name: "churn", slot: "s" } };
   const queue = async () => (await w.h.db.owner.pool.query('select tries, retry_at > now() as later from "mod_github".churn_queue')).rows;
   await deliver("1", [merged, tick]);
-  // The batch held a merge as well as the tick: it is queued, and nothing was read.
-  expect(await queue()).toMatchObject([{ tries: 0 }]);
+  // The batch held a merge as well as the tick: it is queued and tried at once; GitHub failed, so it waits.
+  expect(await queue()).toMatchObject([{ tries: 1, later: true }]);
   await deliver("2", [tick]);
   expect(await queue()).toMatchObject([{ tries: 1, later: true }]);
   // Not due yet: another tick reads nothing and does not count another try.
@@ -110,7 +110,8 @@ test("a recount drops a stale rewrite row of the window; a failing read waits lo
   fail = false;
   await w.h.db.owner.pool.query('update "mod_github".churn_queue set retry_at = now()');
   await w.h.db.owner.pool.query("insert into core.flow_churn (workspace_id, key, kind, pr, by_pr, lines, days, merged_at) values ($1, 'rewritten:acme/api#1:acme/api#9', 'rewritten', 'acme/api#1', 'acme/api#9', 5, 1, now())", [w.h.ws]);
+  await w.h.db.owner.pool.query("insert into core.flow_churn (workspace_id, key, kind, pr, by_pr, lines, days, merged_at) values ($1, 'rewritten:acme/api#0:acme/api#8', 'rewritten', 'acme/api#0', 'acme/api#8', 3, 29, now())", [w.h.ws]);
   await deliver("4", [tick]);
   expect(await queue()).toEqual([]);
-  expect((await w.h.q("select kind, pr, by_pr, lines from core.flow_churn order by key")).map((r) => [r.kind, r.pr, r.by_pr, r.lines])).toEqual([["added", "acme/api#1", null, 1]]);
+  expect((await w.h.q("select kind, pr, by_pr, lines from core.flow_churn order by key")).map((r) => [r.kind, r.pr, r.by_pr, r.lines])).toEqual([["added", "acme/api#1", null, 1], ["rewritten", "acme/api#0", "acme/api#8", 3]]);
 }, 120_000);

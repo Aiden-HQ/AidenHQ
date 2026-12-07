@@ -16,7 +16,7 @@ const PAGES = 30;
 const DIFF_MAX = 4_000_000;
 const DAY = 86_400_000;
 const PER_TICK = 5;
-const TICK_BUDGET_MS = 12_000;
+const TICK_BUDGET_MS = 8_000;
 const Pull = z.looseObject({ merged_at: z.string().nullable(), merge_commit_sha: z.string().nullable(), base: z.looseObject({ ref: z.string(), repo: z.looseObject({ default_branch: z.string() }).nullable() }) });
 const Commit = z.looseObject({ files: z.array(z.looseObject({ filename: z.string(), status: z.string(), previous_filename: z.string().optional(), patch: z.string().optional() })).optional() });
 const Merge = z.object({ kind: z.string(), body: z.object({ resource: z.string(), data: z.looseObject({ number: z.number().int().optional(), merged: z.boolean().optional(), change: z.string().optional() }).optional() }) });
@@ -101,8 +101,9 @@ async function churnMerge(repo: string, number: number, ctx: HostApi, gh: GitHub
     ...Object.entries(out.added).flatMap(([pr, lines]) => (lines && at.has(pr) ? [{ kind: "added" as const, pr, lines, merged_at: at.get(pr) ?? "" }] : [])),
     ...out.rewritten.flatMap((r) => (at.has(r.by_pr) ? [{ kind: "rewritten" as const, pr: r.pr, by_pr: r.by_pr, lines: r.lines, days: r.days, merged_at: at.get(r.by_pr) ?? "" }] : [])),
   ];
-  // The window's rewrite rows are replaced (a late merge can change which PR owns a removed line); added rows are put by key.
-  const from = rows[0] ? new Date(String(rows[0].merged_at)).toISOString() : undefined;
-  for (let i = 0; i < counted.length; i += 500) await ctx.host("flow.churn", { rows: counted.slice(i, i + 500), ...(i === 0 && from ? { replace: { repo, from } } : {}) });
+  // The kept PRs' rewrite rows are replaced (a late merge can change which PR owns a removed line); added rows are put by key.
+  // Only rewrites of PRs whose diffs are still kept (a PR past the window keeps the rows it already has).
+  const held = [...at.keys()];
+  for (let i = 0; i < counted.length || i === 0; i += 500) await ctx.host("flow.churn", { rows: counted.slice(i, i + 500), ...(i === 0 ? { replace: { prs: held } } : {}) });
   return true;
 }
