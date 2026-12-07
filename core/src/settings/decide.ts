@@ -131,8 +131,8 @@ export function validateValue(key: string, d: SettingDecl, v: unknown): Refusal 
     if (p) return refuse("invalid", `${key} must be ${p}`);
   }
   const shape = d.pattern === undefined ? undefined : new RegExp(d.pattern);
-  // A pattern describes names: a list under one holds text or numbers (legacy chat ids are unquoted numbers), never a `true`.
-  if (shape && Array.isArray(v) && v.some((x) => typeof x === "boolean")) return bad(`a list of text matching ${d.pattern}`);
+  // A pattern describes text: a list under one holds only text (a `true` is not the name "true").
+  if (shape && Array.isArray(v) && v.some((x) => typeof x !== "string")) return bad(`a list of text matching ${d.pattern}`);
   if (shape && each.some((x) => !(x === "" && !Array.isArray(v)) && !shape.test(String(x)))) return refuse("invalid", `${key} must match ${d.pattern}`);
   return undefined;
 }

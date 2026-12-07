@@ -71,6 +71,17 @@ test("settings import only differences", async () => {
   expect((await x.w.q("select 1 from core.revisions")).length).toBe(2);
 });
 
+test("a numeric chat id a legacy list held unquoted is carried as text", async () => {
+  const x = await open({
+    modulesFacts: [moduleFacts("chat", { settings: { chat_exclude_chats: { title: "Excluded", default: [], pattern: "^-?[0-9]{1,20}$" } } })],
+    modules: [{ name: "chat", enabled: true }],
+    instance: "settings:\n  chat_exclude_chats: [12, -100345, '77']\n",
+  });
+  const report = await x.run();
+  expect(await x.w.value("chat_exclude_chats")).toEqual(["12", "-100345", "77"]);
+  expect(report.listed.map((l) => l.ref)).not.toContain("chat_exclude_chats");
+});
+
 test("Slack's events mode is what legacy used: its own slack_events, else legacy's default, Socket Mode", async () => {
   const slack = () => [moduleFacts("slack", { settings: { slack_events: { title: "Slack events", default: "socket", values: ["socket", "http"] } } })];
   const hosted = await open({ modulesFacts: slack(), modules: [{ name: "slack", enabled: true }], instance: "settings:\n  slack_events: http\n" });
