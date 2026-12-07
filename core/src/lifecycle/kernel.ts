@@ -6,9 +6,11 @@ import { firstRunRoutes } from "../board/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { detectSandbox, fileVault } from "../modhost/index.ts";
-import { createModels, createOpenRouter } from "../models/index.ts";
+import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
+import { activeFromSettings, createChatGPT, createModels, createOpenRouter } from "../models/index.ts";
+import type { SettingsView } from "../settings/index.ts";
 import { startCore } from "../runtime/index.ts";
-import { migrate, openStore } from "../store/index.ts";
+import { migrate, openStore, type Store } from "../store/index.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { socketClient, startUpdates, UPDATER_SOCKET } from "./updates.ts";
@@ -88,8 +90,32 @@ export async function runKernel(env: Env): Promise<void> {
   await owner.close();
   const lifecycle = createLifecycle(lcStore, release);
 
-  const models = createModels({ providers: [createOpenRouter({ secret: { secret: (n) => vault.get(n) } })], active: () => undefined, log: (m, f) => console.error(m, f ?? "") });
-  await models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
+  const openrouter = createOpenRouter({ secret: { secret: (n) => vault.get(n) } });
+  const chatgpt = createChatGPT({ store: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) }, log: (m, f) => console.error(m, f ?? ""), now: Date.now });
+  // The owner's provider and picks are live settings, read through the settings view once the core has started it.
+  let view: SettingsView | undefined;
+  const chosen = activeFromSettings((k) => view?.get(ws, k));
+  const models = createModels({
+    providers: [openrouter, chatgpt],
+    active: () => (view ? chosen() : undefined),
+    // OpenRouter is the default and fails loudly at the vendor without its key; a plan provider must be signed in.
+    ready: (id) => (id === "openrouter" ? Promise.resolve(undefined) : providerReadiness(lcStore, ws, { id: id === "chatgpt" ? "chatgpt" : "claude", label: id === "chatgpt" ? "ChatGPT" : "Claude" })),
+    // A revoked or expired plan login reads as needing a reconnect, as a failed Test does; a bad OpenRouter key stays the vendor's to refuse.
+    // A failure from a call that began before the owner's latest sign-in says nothing about the new login.
+    authFailed: (id, startedAt) =>
+      id === "openrouter" ? Promise.resolve() : lcStore.tx((tx) => markSignedOut(tx, ws, id, startedAt)),
+    log: (m, f) => console.error(m, f ?? ""),
+  });
+  // The pasted key the Connections door saves: checked on its own (a provider built around the candidate), then kept.
+  const keyed = openrouter.key;
+  const provider = (store: Store) =>
+    providerSignin({
+      store,
+      credentials: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) },
+      now: () => Date.now(),
+      log: (m, f) => console.error(m, f ?? ""),
+      ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })) } } } : {}),
+    });
   const loop = createLoop({
     models,
     prompts: loadPrompts(PROMPTS_DIR),
@@ -104,17 +130,28 @@ export async function runKernel(env: Env): Promise<void> {
   const runDir = env.AIDENHQ_RUN_DIR ?? join(tmpdir(), "aidenhq-run");
   mkdirSync(runDir, { recursive: true, mode: 0o700 });
   // The updater's socket (mounted in the release topology): host settings are pushed through it and updates asked of it.
+  // No work starts until the owner's provider is bound and its catalog loaded: a restart never sends a task to a provider the owner didn't choose.
+  let bound!: () => void;
+  const warm = new Promise<void>((r) => (bound = r));
+  const gate = { isOpen: () => lifecycle.isOpen(), whenOpen: () => Promise.all([lifecycle.whenOpen(), warm]).then(() => undefined) };
   const updater = socketClient(env.AIDENHQ_UPDATER_SOCKET ?? UPDATER_SOCKET);
   const core = await startCore(cfg, {
     ...(updater ? { updater } : {}),
     loop: (x) => loop.build(x),
     secret,
     migrations: dir,
-    reopen: lifecycle,
+    reopen: gate,
     ...(env.AIDENHQ_PROBE_KEY ? { probeKey: env.AIDENHQ_PROBE_KEY } : {}),
     // The Board is the listener: its API, the sign-in callbacks, first run and the built web (core/web/dist in the image).
-    board: { ws, stream: loop.stream, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault, verifyKey: openRouterAccepts, admit: async (own) => (own !== p.ws ? undefined : (await p.store.tx((tx) => p.settings.login(tx, p.ws))).oidc ? { kind: "refused" as const, code: "oidc_only", why: "this install signs in through its identity provider" } : undefined) }), ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
+    board: { ws, stream: loop.stream, models, providers: [{ id: "openrouter", label: "OpenRouter", terms: openrouter.terms, key: Boolean(keyed) }, { id: "chatgpt", label: "ChatGPT", terms: chatgpt.terms }], provider, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault, verifyKey: openRouterAccepts, admit: async (own) => (own !== p.ws ? undefined : (await p.store.tx((tx) => p.settings.login(tx, p.ws))).oidc ? { kind: "refused" as const, code: "oidc_only", why: "this install signs in through its identity provider" } : undefined) }), ...(env.AIDENHQ_BOARD_ORIGIN ? { origin: env.AIDENHQ_BOARD_ORIGIN } : {}), listen: { port: Number(env.AIDENHQ_PORT ?? 3000), hostname: env.AIDENHQ_HOST ?? "0.0.0.0", webDir: env.AIDENHQ_WEB_DIR ?? new URL("../../web/dist", import.meta.url).pathname } },
     modules: { ws, ...(env.AIDENHQ_BOARD_ORIGIN?.startsWith("https://") ? { board: env.AIDENHQ_BOARD_ORIGIN } : {}), dirs: { official: env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname }, runDir, vault, sandbox: sandbox.sandbox },
+  });
+  view = core.view;
+  await models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
+  bound();
+  // A new provider's price list loads now, not at the next hourly refresh.
+  view.onChange((w, keys) => {
+    if (w === ws && keys.some((k) => k === "model_provider" || k === "model_picks")) void models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable", err));
   });
   if (!core.http) throw new Error("kernel: the listener did not start");
   mountLifecycle(core.http, lifecycle, { install: ws });

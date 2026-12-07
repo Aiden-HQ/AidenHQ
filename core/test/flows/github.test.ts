@@ -179,3 +179,18 @@ test("a product bug whose signature would carry owner data is refused before any
   expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Restarts in a loop.", evidence })).toMatchObject({ kind: "refused", why: expect.stringContaining("signature") });
   expect(writes(g)).toHaveLength(0);
 }, 60_000);
+
+test("a commit status is one POST to the commit, only for an aidenhq/<name> context", async () => {
+  g = await githubWorld();
+  g.vendor.state.answer = () => ({ status: 201, body: { id: 1 } });
+  const args = { repo: "acme/api", sha: SHA, context: "aidenhq/review", state: "failure", description: "2 important findings open" };
+  expect(await g.call("github_commit_status", args)).toMatchObject({ kind: "ok" });
+  const [post] = writes(g);
+  expect([post?.method, path(post as Seen)]).toEqual(["POST", `/repos/acme/api/statuses/${SHA}`]);
+  expect(json(post)).toEqual({ state: "failure", context: "aidenhq/review", description: "2 important findings open" });
+  // A context outside aidenhq/ is not this tool's to set, and a bad state or a short sha never reaches GitHub.
+  for (const bad of [{ context: "ci/build" }, { state: "done" }, { sha: "abc123" }, { description: " " }]) {
+    expect(await g.call("github_commit_status", { ...args, ...bad })).toMatchObject({ kind: expect.stringMatching(/failed|refused/) });
+  }
+  expect(writes(g)).toHaveLength(1);
+}, 60_000);

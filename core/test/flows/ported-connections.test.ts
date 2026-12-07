@@ -61,7 +61,7 @@ test("every ported connection module loads and publishes its tools and connectio
   expect(signed).toEqual({ "google_workspace.gmail_send": "body", "google_workspace.calendar_create_event": "description", "google_workspace.calendar_update_event": "description", "linear.save_comment": "body", "slack.slack_send_message": "message", "slack.slack_schedule_message": "message", "slack_bot.slack_post": "text",
     "jira.addOrEditJiraIssueComment": "commentBody", "jira.createConfluenceComment": "body.value", "jira.updateConfluenceComment": "body.value",
     "primer.primer_create_document": "content", "primer.primer_add_version": "content", "primer.primer_reply_to_thread": "body", "primer.primer_create_thread": "body",
-    "microsoft_365.outlook_send": "body", "microsoft_365.calendar_create_event": "description", "microsoft_365.calendar_update_event": "description",
+    "microsoft_365.outlook_send": "body", "microsoft_365.calendar_create_event": "description", "microsoft_365.calendar_update_event": "description", "microsoft_365.calendar_respond": "comment",
     "github.github_issue_comment": "body", "github.github_issue_create": "body", "github.github_issue_update": "body", "github.github_pr_review": "body", "github.github_pr_thread_reply": "body", "github.github_product_issue": "body", "github.pr_open": "body", "github.pr_update": "body",
     "telegram_account.telegram_send": "text", "telegram_account.telegram_reply": "text", "telegram_account.telegram_edit_own": "text",
     "whatsapp_account.whatsapp_send": "text", "whatsapp_account.whatsapp_reply": "text", "whatsapp_account.whatsapp_edit_own": "text",
@@ -137,6 +137,33 @@ test("ClickHouse holds a query to one read inside the database before it leaves,
   }
 }, 60_000);
 
+
+test("every Jira call goes to the owner's site: an unset site refuses with nothing sent, and any cloudId is replaced", async () => {
+  const vendor = await fakeMcp({ tools: [{ name: "getJiraIssue", inputSchema: { type: "object", properties: { cloudId: { type: "string" }, issueIdOrKey: { type: "string" } } } }] });
+  try {
+    h = await hostWorld({
+      dirs: { official: modules },
+      livenessMs: 10_000,
+      net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }),
+      settings: { get: (m, k) => (m === "jira" && k === "atlassian_mcp_url" ? vendor.url : undefined) },
+      credentials: { "jira/default": { authorization: "Bearer test-key-not-real" } },
+    });
+    await h.q("update core.connections set status = 'connected' where name = 'jira'");
+    await h.host.refresh();
+    const w = h;
+    const ref = { ws: w.ws, agent: AgentId.parse(randomUUID()), task: TaskId.parse(randomUUID()), attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" as const };
+    const read = () => w.host.tools.read(ref, { connection: "jira", tool: "getJiraIssue", args: { cloudId: "https://other.atlassian.net", issueIdOrKey: "ENG-1" } });
+    expect(await read()).toMatchObject({ kind: "refused", why: expect.stringContaining("site isn't set") });
+    expect(vendor.calls).toHaveLength(0);
+    const subject = { kind: "setting" as const, key: "jira_url" };
+    const rev = (await w.core.settings.read(w.ws, [subject]))[0]?.rev ?? 0;
+    expect(await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject, value: "https://acme.atlassian.net", base: rev }], "board")).not.toMatchObject({ kind: "refused" });
+    expect(await read()).toMatchObject({ kind: "ok" });
+    expect(vendor.calls.map((c) => c.arguments)).toEqual([{ cloudId: "https://acme.atlassian.net", issueIdOrKey: "ENG-1" }]);
+  } finally {
+    await vendor.close();
+  }
+}, 60_000);
 
 test("Grafana Cloud's hosted server is told the owner's stack on every call", async () => {
   const vendor = await fakeMcp({ tools: [{ name: "user_info", inputSchema: { type: "object" } }], headers: true });

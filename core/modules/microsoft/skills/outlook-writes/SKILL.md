@@ -34,8 +34,8 @@ refused, so a send approved before the owner reconnected a different mailbox nev
   reply.
 - **Read before you change.** Read the event with `calendar_get_event` and pass its `etag` to `calendar_update_event`, so a
   change someone made meanwhile is refused rather than overwritten. To change who is invited, start from the
-  `attendees` and `optional_attendees` lists `calendar_get_event` answered, add or remove only the people the owner named, and
-  pass both lists (an empty list for none): together they replace the event's invitees.
+  `attendees`, `optional_attendees` and `rooms` lists `calendar_get_event` answered, add or remove only the people the owner
+  named, and pass all three lists (an empty list for none): together they replace the event's invitees.
 - **Create** with a `request_key` that names the ask (the task id and a word), so a retry makes one event.
 - **Delete** only an event he asked to cancel or remove. When he organizes it, Outlook sends the attendees a cancellation.
 - **Respond** (`accept`, `tentative`, `decline`) only as he asked, with a short `comment` when he gave a reason to pass on.

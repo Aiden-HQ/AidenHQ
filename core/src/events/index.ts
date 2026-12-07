@@ -19,16 +19,29 @@ const LoggedRow = z.object({
 export type Logged = z.infer<typeof LoggedRow>;
 const Head = z.object({ position: z.coerce.bigint(), pruned_through: z.coerce.bigint() });
 
-/** What an agent or a module tells the owner: `alert` for something that needs them now, `info` otherwise. */
-export const OwnerNotice = z.strictObject({ kind: z.enum(["alert", "info"]), text: z.string().min(1).max(4_000) });
+/**
+ * What an agent, a module or the kernel tells the owner. `decision` needs their call, `alert` something wrong now and
+ * `report` one they scheduled; these go at once. `done` (a finished result) and `info` (news) wait for their digest.
+ * `dedupe_key`: one notice per key on the same task within 10 minutes (default: the same words about the same task). `questions`: options
+ * the owner may pick from, which a channel may render.
+ */
+/** The one event kind an owner notice is; only `recordNotice` writes it, so module code can never forge one. */
+export const NOTICE_EVENT = "notice.owner";
+export const NOTICE_KINDS = ["decision", "done", "info", "alert", "report"] as const;
+export const OwnerNotice = z.strictObject({
+  kind: z.enum(NOTICE_KINDS),
+  text: z.string().trim().min(1).max(4_000),
+  dedupe_key: z.string().min(1).max(200).optional(),
+  questions: z.array(z.string().trim().min(1).max(200)).min(1).max(5).optional(),
+});
 export type OwnerNotice = z.infer<typeof OwnerNotice>;
 
 /**
  * Records an owner notice under its producer's stable key: a retry records nothing new. Returns the notice's id, the
  * idempotency key its delivery uses, and the notice as recorded, both the same on a retry.
  */
-export async function recordNotice(tx: Tx, ws: WorkspaceId, n: { source: string; key: string; actor: Actor; task: TaskId; notice: OwnerNotice }): Promise<{ id: string; notice: OwnerNotice }> {
-  const r = await append(tx, ws, { source: n.source, sourceId: n.key, kind: "notice.owner", actor: n.actor, taskId: n.task, body: OwnerNotice.parse(n.notice) });
+export async function recordNotice(tx: Tx, ws: WorkspaceId, n: { source: string; key: string; actor: Actor; task?: TaskId; notice: OwnerNotice }): Promise<{ id: string; notice: OwnerNotice }> {
+  const r = await write(tx, ws, { source: n.source, sourceId: n.key, kind: NOTICE_EVENT, actor: n.actor, ...(n.task ? { taskId: n.task } : {}), body: OwnerNotice.parse(n.notice) });
   const id = `${n.source}:${n.key}`;
   if (!("duplicate" in r)) return { id, notice: n.notice };
   const { rows } = await tx.query("select body from events.log where workspace_id = $1 and source = $2 and source_id = $3", [ws, n.source, n.key]);
@@ -43,6 +56,13 @@ export async function lockHead(tx: Tx, ws: WorkspaceId) {
 }
 
 export async function append(tx: Tx, ws: WorkspaceId, e: NewEvent): Promise<{ position: bigint } | { duplicate: true }> {
+  // An owner notice comes only through `recordNotice`, so a module's event (a source item, a module's own append) can
+  // never tell the owner something.
+  if (e.kind === NOTICE_EVENT) throw new Error(`${NOTICE_EVENT} is written only through recordNotice`);
+  return write(tx, ws, e);
+}
+
+async function write(tx: Tx, ws: WorkspaceId, e: NewEvent): Promise<{ position: bigint } | { duplicate: true }> {
   const head = await lockHead(tx, ws);
   const dup = await tx.query("select 1 from events.log where workspace_id = $1 and source = $2 and source_id = $3", [ws, e.source, e.sourceId]);
   if (dup.rowCount) return { duplicate: true };

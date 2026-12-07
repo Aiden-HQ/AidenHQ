@@ -1,5 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { afterEach, describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseManifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import {
   boardEventOf,
@@ -17,8 +20,10 @@ import {
   type ConnectionDecl,
   type ProviderSignin,
   type Route,
+  type SetupPort,
   type StatusPort,
 } from "../../src/board/index.ts";
+import { declsOf } from "../../src/runtime/index.ts";
 import { refuse, type UserId } from "../../src/kinds/index.ts";
 import { reportStatus, type Signin } from "../../src/modhost/index.ts";
 import { createChatGPT, createClaude, createModels, createOpenRouter, type Provider } from "../../src/models/index.ts";
@@ -35,6 +40,10 @@ afterEach(async () => {
 });
 
 const SECRET = "planted value NEVER RETURNED";
+const orgs = [
+  { id: "acme", name: "Acme", domains: ["acme.test"], clients: [{ module: "glean", secret: "glean_client_id", value: "acme-glean-public-id" }, { module: "jira", secret: "jira_client_id", value: "acme-jira-public-id" }] },
+  { id: "broken", name: "Broken", domains: [], clients: [{ module: "glean", secret: "glean_client_id", value: "fine" }, { module: "jira", secret: "jira_client_id", value: "refused" }] },
+];
 const glean: ConnectionDecl = {
   name: "glean",
   module: "glean",
@@ -44,10 +53,11 @@ const glean: ConnectionDecl = {
 };
 const jira: ConnectionDecl = { name: "jira", module: "jira", title: "Jira", kind: "connection", signin: { id: "jira", label: "Jira", callbackPath: "/jira/callback", mode: "redirect", route: { via: "loopback", origin: "http://localhost:3121", why: "an ssh tunnel" } } };
 
-async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w: Awaited<ReturnType<typeof world>>) => ProviderSignin } = {}) {
+async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w: Awaited<ReturnType<typeof world>>) => ProviderSignin; setup?: SetupPort } = {}) {
   const w = await world();
-  const status: StatusPort = connectionStatusPort(w.core.store);
+  const status: StatusPort = connectionStatusPort(w.core.store, w.core.settings);
   const saved: { module: string; secret: string; value: string }[] = [];
+  const shared: { set: { module: string; secret: string; value: string }[]; unset: { module: string; secret: string }[] }[] = [];
   const signin = fakeSignin();
   const names = new Set(decls.map((d) => d.module).concat("models"));
   await w.db.owner.tx(async (tx) => {
@@ -57,16 +67,18 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
   });
   const routes = connectionRoutes({
     store: w.core.store,
-    settings: { read: (ws, s) => w.core.settings.read(ws, s), checkSecret: async () => undefined },
+    settings: { read: (ws, s) => w.core.settings.read(ws, s), checkSecret: async (_ws, s) => (s.value === "refused" ? { kind: "refused", code: "invalid", why: `${s.name} is not a client id` } : undefined), ownerSave: (...a) => w.core.settings.ownerSave(...a) },
     signin: signin.port,
-    connections: { decls: () => decls, organisations: () => [{ id: "acme", name: "Acme" }] },
+    connections: { decls: () => decls, organisations: () => orgs },
     providers: [
-      { id: "openrouter", label: "OpenRouter", terms: "Zero data retention applies." },
+      { id: "openrouter", label: "OpenRouter", terms: "Zero data retention applies.", key: true },
       { id: "chatgpt", label: "ChatGPT", terms: "Runs under your own plan's terms." },
       { id: "claude", label: "Claude", terms: "Runs under your own plan's terms." },
     ],
-    secrets: { save: async (_ws, module, secret, value) => (saved.push({ module, secret, value }), { ok: true }) },
-    setup: { flows: (_ws, module) => (module === "glean" ? [{ id: "app", label: "App", steps: [{ id: "id", kind: "paste", secret: "client_id" }] }] : undefined), run: async () => ({ ok: true, value: { done: true } }) },
+    secrets: { save: async (_ws, module, secret, value) => (value === "refused" ? { kind: "refused", code: "invalid", why: `${secret} is not a client id` } : (saved.push({ module, secret, value }), { ok: true })),
+      share: async (_ws, set, unset) => (set.some((c) => c.value === "refused") ? { kind: "refused", code: "invalid", why: "jira_client_id is not a client id" } : (shared.push({ set, unset }), { ok: true })),
+    },
+    setup: o.setup ?? { flows: (_ws, module) => (module === "glean" ? [{ id: "app", label: "App", steps: [{ id: "id", kind: "paste", secret: "client_id" }] }] : undefined), run: async () => ({ ok: true, value: { done: true } }) },
     ...(o.provider ? { provider: o.provider(w) } : {}),
   });
   const find = (method: string, path: string): Route => {
@@ -83,19 +95,24 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
   }
   const report = (name: string, s: Parameters<typeof reportStatus>[3]) => w.core.store.tx((tx) => reportStatus(tx, w.ws, name, s));
   stop.push(() => w.close());
-  return { w, routes, find, call, report, saved, signin, status };
+  return { w, routes, find, call, report, saved, shared, signin, status };
 }
 // 3a's sign-in, faked: it records each call and answers as a redirect sign-in would.
 function fakeSignin() {
   const calls: string[] = [];
   const none = async () => refuse("not_wired", "no pairing here");
-  const port: Pick<Signin, "start" | "check" | "disconnect" | "pairStatus" | "submit" | "cancel"> = {
+  const port: Pick<Signin, "start" | "callback" | "check" | "disconnect" | "pairStatus" | "submit" | "cancel"> = {
     pairStatus: none,
     submit: none,
     cancel: none,
     async start(connection, o) {
-      calls.push(`start:${connection}:${o.host}:${o.returnTo ?? ""}`);
+      calls.push(`start:${connection}:${o.host}:${o.returnTo ?? ""}${o.account ? `:account=${o.account}` : ""}${o.groups ? `:groups=${o.groups.join(",")}` : ""}${o.paste ? ":paste" : ""}`);
+      if (o.paste) return { url: `https://vendor.test/authorize?c=${connection}`, route: { via: "loopback", origin: "http://127.0.0.1:1455", why: "pasted back" } };
       return { url: `https://vendor.test/authorize?c=${connection}`, route: { via: "callback", origin: "https://board.test", why: "the board's own address" } };
+    },
+    async callback(path, query, connection) {
+      calls.push(`callback:${path}:${query.get("state") ?? ""}:${connection ?? ""}`);
+      return query.get("state") === "good" ? { ok: true, connection: connection ?? "", account: "work" } : { kind: "refused", code: "expired", why: "this sign-in link expired or was already used" };
     },
     async check(connection) {
       calls.push(`check:${connection}`);
@@ -130,6 +147,72 @@ function tap(res: Response) {
   const frames = () => text.split("\n\n").filter((f) => f && !f.startsWith("event: ping")).map((f) => Object.fromEntries(f.split("\n").map((l) => [l.slice(0, l.indexOf(": ")), l.slice(l.indexOf(": ") + 2)])));
   return { frames, stop: () => void reader.cancel() };
 }
+
+test("a tile names the agents that use it, and whether any of them writes", async () => {
+  const c = await setup();
+  const { w } = c;
+  const agent = async (key: string, name: string) => (await w.q("insert into core.agents (workspace_id, key, name, model) values ($1, $2, $3, 'm') returning id", [w.ws, key, name]))[0]?.id;
+  const rhea = await agent("researcher", "Rhea");
+  const ada = await agent("engineer", "Ada");
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'glean', 'search', 'read'), ($1, 'glean', 'post', 'write')", [w.ws]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'glean', 'search'), ($1, $3, 'glean', 'search'), ($1, $3, 'glean', 'post')", [w.ws, rhea, ada]);
+  const tiles = (await listed_(c)).tiles;
+  expect(tiles.find((t) => t.name === "glean")?.usedBy).toEqual([
+    { agent: { key: "engineer", name: "Ada" }, writes: true },
+    { agent: { key: "researcher", name: "Rhea" }, writes: false },
+  ]);
+  expect(tiles.find((t) => t.name === "jira")?.usedBy).toEqual([]);
+});
+
+test("Connect passes the chosen scope groups, another account and the paste way; Test finishes a pasted sign-in", async () => {
+  const many: ConnectionDecl = { ...glean, many: true, signin: { ...glean.signin!, groups: ["write", "admin"], offer: true } };
+  const c = await setup([many, jira]);
+  const tile = (await listed_(c)).tiles.find((t) => t.name === "glean");
+  expect(tile?.signin).toEqual({ id: "glean", mode: "redirect", offer: true, phone: false, groups: ["write", "admin"], many: true });
+  expect((await listed_(c)).tiles.find((t) => t.name === "jira")?.signin).toMatchObject({ groups: [], many: false });
+
+  const started = await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { account: "work", groups: ["write"], returnTo: "/#/connections" } });
+  expect(started.body).toEqual({ url: "https://vendor.test/authorize?c=glean" });
+  const pasted = await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { paste: true } });
+  expect(pasted.body).toEqual({ url: "https://vendor.test/authorize?c=glean", paste: "url" });
+  expect(c.signin.calls).toEqual(["start:glean:board.test:/#/connections:account=work:groups=write", "start:glean:board.test:/:paste"]);
+
+  const test = (url: string) => c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input: { url } });
+  expect(await test("http://127.0.0.1:1455/callback?state=good&code=c")).toEqual({ status: 200, body: { state: "connected", account: "work" } });
+  expect(c.signin.calls.at(-1)).toBe("callback:/callback:good:glean");
+  expect((await test("http://127.0.0.1:1455/callback?state=old&code=c")).body).toMatchObject({ code: "expired" });
+  expect((await test("not an address")).body).toMatchObject({ code: "invalid" });
+
+  expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "glean" }, input: { account: "work" } })).body).toEqual({ ok: true });
+  expect((await c.call("POST", "/api/connections/:id/disconnect", { params: { id: "glean" }, input: {} })).body).toEqual({ ok: true });
+  expect(c.signin.calls.slice(-2)).toEqual(["disconnect:glean:work", "disconnect:glean:default"]);
+});
+
+test("choosing an organisation writes its apps' client values, records the choice, and can return to your own apps", async () => {
+  const c = await setup();
+  const { w } = c;
+  await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "setting", key: "owner_email" }, value: "me@eng.acme.test", base: 0 }], "board");
+  expect((await listed_(c)).organisation).toEqual({ chosen: null, suggested: "acme" });
+
+  const choose = (id: string | null) => c.call("POST", "/api/connections/organisation", { input: { id } });
+  // A value the writer refuses writes nothing (the share is all or nothing) and leaves the choice as it was.
+  const broken = await choose("broken");
+  expect(broken.body).toMatchObject({ code: "invalid", why: "jira_client_id is not a client id" });
+  expect(c.shared).toEqual([]);
+  expect((await listed_(c)).organisation.chosen).toBeNull();
+
+  expect((await choose("acme")).body).toEqual({ ok: true, results: [{ module: "glean", secret: "glean_client_id", ok: true }, { module: "jira", secret: "jira_client_id", ok: true }] });
+  expect(c.shared).toEqual([{ set: [{ module: "glean", secret: "glean_client_id", value: "acme-glean-public-id" }, { module: "jira", secret: "jira_client_id", value: "acme-jira-public-id" }], unset: [] }]);
+  expect((await listed_(c)).organisation.chosen).toBe("acme");
+
+  // Back to your own apps: the organisation's values give way to the owner's own.
+  c.shared.length = 0;
+  expect((await choose(null)).body).toMatchObject({ ok: true });
+  expect(c.shared).toEqual([{ set: [], unset: [{ module: "glean", secret: "glean_client_id" }, { module: "jira", secret: "jira_client_id" }] }]);
+  expect((await listed_(c)).organisation.chosen).toBeNull();
+  expect((await choose("nobody")).body).toMatchObject({ code: "not_found" });
+  expect((await c.call("POST", "/api/connections/organisation", { input: { id: "acme" }, user: null })).status).toBe(403);
+});
 
 test("status change reaches every surface", async () => {
   const c = await setup();
@@ -234,6 +317,15 @@ describe("connectionView", () => {
     expect(v("connected", at).action).toBeUndefined();
     expect(v("connected", at, { builtin: true }).label).toBe("Built in");
   });
+  test("a lapsed sign-in with optional scope groups still reaches the banner", () => {
+    const g: ConnectionDecl = { name: "gw", module: "gw", title: "Google", kind: "connection", signin: { ...redirect, groups: ["calendar"] } };
+    expect(bannerRows([{ name: "gw", row: { status: "needs_connect", problem: null, account: null, lines: null, accounts: null, connected_at: null, last_ok_at: at }, decl: g }])).toEqual([{ connection: "gw", name: "Google" }]);
+  });
+  test("connected from the start but never checked is not checked yet, and never a banner", () => {
+    expect(v("connected", null)).toEqual({ state: "unchecked", label: "Not checked yet" });
+    expect(v("connected", null, { builtin: true }).state).toBe("connected");
+    expect(bannerRows([{ name: "x", row: { status: "connected", problem: null, account: null, lines: null, accounts: null, connected_at: null, last_ok_at: null }, decl: undefined }])).toEqual([]);
+  });
   test("a failure with no sign-in of its own has no reconnect, and one that never worked offers none", () => {
     expect(v("problem", at, {}, "health check answered HTTP 401")).toMatchObject({ state: "problem", why: "health check answered HTTP 401" });
     expect(v("problem", at, {}, "x").action).toBeUndefined();
@@ -295,7 +387,10 @@ test("connect, ingest and setup are the owner's", async () => {
   expect(await events()).toBe(before + 1);
   const list = await listed_(c);
   expect(list.tiles.find((t) => t.name === "glean")?.bulkIngest).toBe(true);
-  expect(list.organisations).toEqual([{ id: "acme", name: "Acme" }]);
+  expect(list.organisations).toEqual([
+    { id: "acme", name: "Acme", connections: ["glean", "jira"] },
+    { id: "broken", name: "Broken", connections: ["glean", "jira"] },
+  ]);
   expect(list.model.providers.map((p) => p.id)).toEqual(["openrouter", "chatgpt", "claude"]);
   expect(list.model.providers[1]?.terms).toMatch(/own plan/);
   expect(list.tiles.some((t) => t.name === "chatgpt")).toBe(false);
@@ -441,7 +536,7 @@ describe("model provider sign-in", () => {
   test("the OpenRouter key check reports through the same record", async () => {
     let answer: true | { kind: "auth" | "transient"; message: string } = true;
     const p = await providers();
-    const c = await setup([glean], { provider: (w) => p.signin(w, { openrouter: { check: async () => answer } }) });
+    const c = await setup([glean], { provider: (w) => p.signin(w, { keys: { openrouter: { secret: "openrouter_key", check: async () => answer } } }) });
     const check = () => c.call("POST", "/api/connections/:id/test", { params: { id: "openrouter" }, input: {} });
     expect((await check()).body).toEqual({ state: "connected" });
     answer = { kind: "transient", message: "OpenRouter answered 503" };
@@ -450,6 +545,40 @@ describe("model provider sign-in", () => {
     answer = { kind: "auth", message: "the key was rejected" };
     await check();
     expect((await providerView(c, "openrouter"))?.view.state).toBe("needs_reconnect");
+  });
+
+  test("a pasted provider key is saved where the provider reads it, checked, and never echoed", async () => {
+    const p = await providers();
+    // The candidate is checked on its own, before it is saved.
+    const verdict = (k: string | undefined): true | { kind: "auth" | "quota"; message: string } => (k === "sk-good" ? true : k === "sk-broke" ? { kind: "quota", message: "the key has no credit" } : { kind: "auth", message: "rejected" });
+    const c = await setup([glean], { provider: (w) => p.signin(w, { keys: { openrouter: { secret: "openrouter_key", check: async (key) => verdict(key) } } }) });
+    const put = (key: string, id = "openrouter") => c.call("POST", "/api/models/providers/:id/key", { params: { id }, input: { key } });
+    expect(await providerView(c, "openrouter")).toMatchObject({ key: true });
+    expect(await providerView(c, "chatgpt")).toMatchObject({ key: false });
+
+    // A refused key is never kept, and the answer never carries it.
+    const bad = await put("sk-wrong");
+    expect(bad.status).toBe(422);
+    expect(JSON.stringify(bad.body)).not.toContain("sk-wrong");
+    expect(p.creds.v.get("openrouter_key") ?? "").toBe("");
+    // One without credit is kept, so the next check needs no paste, and the tile says why.
+    expect((await put("sk-broke")).status).toBe(422);
+    expect(p.creds.v.get("openrouter_key")).toBe("sk-broke");
+    expect(await providerView(c, "openrouter")).toMatchObject({ view: { state: "problem", why: "the key has no credit" } });
+
+    const ok = await put("sk-good");
+    expect(ok).toEqual({ status: 200, body: { state: "connected" } });
+    expect(await providerView(c, "openrouter")).toMatchObject({ view: { state: "connected" } });
+    // A working key stays until its replacement works.
+    expect((await put("sk-broke")).status).toBe(422);
+    expect(p.creds.v.get("openrouter_key")).toBe("sk-good");
+    expect((await put("sk-wrong")).status).toBe(422);
+    expect(p.creds.v.get("openrouter_key")).toBe("sk-good");
+    expect(await providerView(c, "openrouter")).toMatchObject({ view: { state: "connected" } });
+
+    // A provider that signs in another way takes no key, and only the owner may paste one.
+    expect((await put("sk-good", "chatgpt")).body).toMatchObject({ code: "no_key" });
+    expect((await c.call("POST", "/api/models/providers/:id/key", { params: { id: "openrouter" }, input: { key: "sk-good" }, user: null })).status).toBe(403);
   });
 
   test("switching provider: a disconnected one is refused, a connected one takes the next model call", async () => {
@@ -490,4 +619,41 @@ describe("model provider sign-in", () => {
     expect(p.codex.requests.filter((r) => r.path === "/responses")).toHaveLength(before + 1);
     expect(or.requests.filter((r) => r.path === "/chat/completions" || r.path === "/responses")).toHaveLength(0);
   });
+});
+
+test("the list holds only connections a person can act on, each with its own name, a reason and an action", async () => {
+  const dir = new URL("../../modules/", import.meta.url).pathname;
+  const modules = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).flatMap(({ name }) => {
+    const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(dir, name, "manifest.yaml"), "utf8")), "official");
+    return parsed.ok ? [{ name, manifest: parsed.manifest }] : [];
+  });
+  // The setup port as the board wires it: the manifests' own flows; a step's run is answered ok.
+  const flows = (module: string) => modules.find((m) => m.name === module)?.manifest.setup_flows?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((x) => ({ id: x.id, kind: x.kind, ...(x.secret ? { secret: x.secret } : {}) })) }));
+  const c = await setup(declsOf(modules, undefined), { setup: { flows: (_ws, module) => flows(module), run: async () => ({ ok: true, value: { saved: true } }) } });
+  const { tiles } = await listed_(c);
+  const names = tiles.map((t) => t.name);
+  // Internal connections (a module's own worker, a token the kernel holds) have no tile while they work.
+  for (const internal of ["slack_live", "github_report_link", "github_official", "mcp_grafana", "monitoring", "security", "google_docs", "ci", "intake", "voice", "server_manager", "library_hub", "aria", "meetings"]) expect(names).not.toContain(internal);
+  // A module's connection carries its own title.
+  expect(tiles.filter((t) => t.module === "slack").map((t) => t.title).sort()).toEqual(["Slack (Aiden's bot)", "Slack (app setup)", "Slack (your account)"]);
+  expect(new Set(tiles.map((t) => t.title)).size).toBe(tiles.length);
+  for (const t of tiles) {
+    expect({ name: t.name, why: t.view.why ? "set" : "missing", action: t.view.action ? "set" : "missing" }).toEqual({ name: t.name, why: "set", action: "set" });
+  }
+  // A pasted-credential connection has a Set up tile whose flow is the module's and pastes that connection's secret.
+  for (const [name, flow] of [["slack_bot", "slack-bot"], ["app_auditor", "app-auditor"], ["telegram_bot", "phone"]] as const) {
+    const t = tiles.find((x) => x.name === name);
+    expect(t?.setup).toEqual({ flow, done: false });
+    expect(t?.view).toMatchObject({ state: "needs_setup", action: { kind: "setup", href: `#/connections/setup/${t?.module}` } });
+    const f = await c.call("GET", "/api/connections/setup/:module", { params: { module: t?.module ?? "" } });
+    expect(f.status).toBe(200);
+    expect(JSON.stringify(f.body)).toContain(`"id":"${flow}"`);
+  }
+  // An internal connection shows, under its module's title, once it has a problem the owner should hear of.
+  await c.report("monitoring", { status: "problem", problem: "the worker stopped answering" });
+  const after = (await listed_(c)).tiles.find((t) => t.name === "monitoring");
+  expect(after?.view).toMatchObject({ state: "problem", why: "the worker stopped answering" });
+  // A row no manifest declares (an owner-added or leftover connection) stays listed.
+  await c.w.db.owner.tx((tx) => tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'owner_added', 'slack', '{\"kind\":\"http\"}', 'needs_connect')", [c.w.ws]));
+  expect((await listed_(c)).tiles.map((t) => t.name)).toContain("owner_added");
 });

@@ -1,0 +1,279 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { NOTICE_EVENT, NOTICE_KINDS, OwnerNotice, read } from "../events/index.ts";
+import { TaskId, type WorkspaceId } from "../kinds/index.ts";
+import type { Store, Tx } from "../store/index.ts";
+import { serialPass } from "../work/index.ts";
+import type { ToolCall, ToolResult } from "../writes/index.ts";
+
+// Owner notices ([R:core.writes-through-executor], [R:design.event-log]): whatever tells the owner something appends a
+// `notice.owner` event through `recordNotice`; this module follows the log and gives each one a `core.notices` row, the dedupe record, the
+// delivery queue and the ledger in one. A notice is committed with its channel order before any channel is tried; each
+// try is a kernel-composed system write of that channel's `send` tool, so a try is recorded, keyed and reconciled like
+// every vendor write, and a restart re-files the same try instead of sending again. The first channel that delivers
+// wins, a failure moves on, an unknown outcome stops (never a second channel for an uncertain first), and a notice every
+// channel failed waits and retries with backoff until one delivers. Routine notices (`done`, `info`) wait for the owner's
+// 9:00 digest instead; the channel the owner last wrote from goes first.
+
+type NoticeKind = (typeof NOTICE_KINDS)[number];
+type Notice = OwnerNotice & { source: string; task?: TaskId };
+/** A channel module's notice transport: its connection's declared `channel.send` tool. */
+export type Channel = { module: string; connection: string; tool: string; silent: boolean };
+/** A notice transport, and whether its connection can send now. */
+type Live = Channel & { up: boolean };
+type SystemWrite = (ws: WorkspaceId, w: ToolCall & { run: string; name: string; claim?: string }) => Promise<ToolResult>;
+type SystemResume = (ws: WorkspaceId, w: { run: string; name: string; claim?: string }) => Promise<ToolResult | undefined>;
+type Deps = {
+  store: Store;
+  ws: WorkspaceId;
+  // Every declared channel, and whether its connection is connected now.
+  channels(): Promise<Live[]>;
+  // The module that owns a connection (the owner's words name the connection they came in on).
+  moduleOf(connection: string): string | undefined;
+  // A core setting's live value (`channels`, `notify_fyi`, `timezone`).
+  setting(key: string): unknown;
+  systemWrite: SystemWrite;
+  systemResume: SystemResume;
+  now?: () => Date;
+  backstopMs?: number;
+  // How long a claimed notice is held before another pass may take it up (one that died mid-delivery).
+  leaseMs?: number;
+};
+
+const DEDUPE_MS = 10 * 60_000;
+// Longer than any channel's send can take, so a pass that still holds its notice is never taken for dead.
+// Longer than the executor's 10-minute plan deadline, so a live send is never taken for a dead pass's.
+const LEASE_MS = 12 * 60_000;
+const BACKOFF_MS = { first: 60_000, max: 30 * 60_000 };
+const RECENT_DAYS = 14;
+const IN_FLIGHT_MS = 15_000;
+const BATCH = 100;
+// The digest: once a day at this owner-local hour, a line per notice, in messages that each fit the smallest channel
+// whole (a push payload: DIGEST_BYTES as a JSON string, under the push channel's clip), so no line is ever cut off.
+const DIGEST_HOUR = 9;
+const DIGEST_BYTES = 2_200;
+const LINE_MAX = 300;
+/** The kinds that wait for the digest; a decision, an alert and a scheduled report go at once. */
+const ROUTINE: readonly NoticeKind[] = ["done", "info"];
+/** The `channels` setting's default (owner-channel's notify_transports), when it holds no list. */
+const DEFAULT_CHANNELS = ["slack", "channel-telegram", "channel-push", "whatsapp"];
+
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+const Row = z.object({ id: z.string(), kind: z.enum(NOTICE_KINDS), text: z.string(), task_id: z.string().nullable(), questions: z.array(z.string()).nullable(), channels: z.array(z.string()), channel: z.string().nullable(), at: z.number(), attempts: z.number() });
+const Cursor = z.coerce.bigint();
+
+/** The order to try: the channel the owner last wrote from, then the owner's channel setting, among the connected
+ *  channels; silent ones go last for what needs the owner now. */
+function channelOrder(setting: unknown, connected: Channel[], kind: NoticeKind, last?: string | null): Channel[] {
+  const listed = Array.isArray(setting) && setting.every((x) => typeof x === "string") ? setting : DEFAULT_CHANNELS;
+  const order = last && listed.includes(last) ? [last, ...listed.filter((m) => m !== last)] : listed;
+  const to = order.flatMap((m) => connected.filter((c) => c.module === m));
+  return kind === "decision" || kind === "alert" ? [...to.filter((c) => !c.silent), ...to.filter((c) => c.silent)] : to;
+}
+
+/** A `recentNotices` cursor: a notice's creation in microseconds and its id. */
+export const NOTICE_CURSOR = /^(\d{1,17}):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
+/** What the owner was told in the last 14 days (`core__notify_recent`), newest first; `before` is an earlier row's
+ *  `cursor` (its exact microsecond and id, so a page boundary inside one millisecond skips nothing). */
+export async function recentNotices(tx: Tx, ws: WorkspaceId, now: Date, limit: number, before?: string): Promise<{ cursor: string; notice: { at: string; kind: string; text: string; task?: string; state: string; channel?: string } }[]> {
+  const [us = null, id = null] = before?.match(NOTICE_CURSOR)?.slice(1) ?? [];
+  if (before !== undefined && us === null) throw new Error("before is the more_before of an earlier page");
+  const { rows } = await tx.query(
+    `select (extract(epoch from created_at) * 1000000)::bigint::text as us, id, created_at, kind, text, task_id, state, channel from core.notices
+      where workspace_id = $1 and created_at > $2 and ($4::bigint is null or ((extract(epoch from created_at) * 1000000)::bigint, id) < ($4::bigint, $5::uuid))
+        and state in ('queued', 'delivered', 'unknown', 'digest', 'digested', 'muted')
+      order by created_at desc, id desc limit $3`,
+    [ws, new Date(now.getTime() - RECENT_DAYS * 86_400_000), limit, us, id],
+  );
+  return rows.map((r) => ({
+    cursor: `${String(r.us)}:${String(r.id)}`,
+    notice: { at: new Date(String(r.created_at)).toISOString(), kind: String(r.kind), text: String(r.text), ...(r.task_id ? { task: String(r.task_id) } : {}), state: String(r.state), ...(r.channel ? { channel: String(r.channel) } : {}) },
+  }));
+}
+
+const jsonBytes = (s: string) => Buffer.byteLength(JSON.stringify(s)) - 2;
+const clip = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
+
+/** The owner's local date (YYYY-MM-DD) and hour; an unknown zone reads as UTC. */
+function ownerClock(zone: string, at: Date): { date: string; hour: number } {
+  let f: Intl.DateTimeFormat;
+  try {
+    f = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "numeric", hourCycle: "h23" });
+  } catch {
+    f = new Intl.DateTimeFormat("en-CA", { timeZone: "UTC", year: "numeric", month: "2-digit", day: "2-digit", hour: "numeric", hourCycle: "h23" });
+  }
+  const p = Object.fromEntries(f.formatToParts(at).map((x) => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) };
+}
+
+export function createNotices(d: Deps) {
+  const now = d.now ?? (() => new Date());
+
+  // Records a notice once per source: queued for delivery, held for the digest (routine), muted (an info notice while the owner
+  // mutes them) or a duplicate (the same key on the same task, by default the same words, within 10 minutes).
+  async function record(tx: Tx, n: Notice, last: string | null, all: Channel[]): Promise<void> {
+    // Within one task: the same key (or, without one, the same words) on another task is a different notice.
+    const key = sha256(`${n.task ?? ""}\n${n.dedupe_key === undefined ? `text:${n.text}` : `key:${n.dedupe_key}`}`);
+    // One writer per key at a time, so two notices with the same words can't both pass the dedupe.
+    await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`core.notices:${d.ws}:${key}`]);
+    const muted = n.kind === "info" && d.setting("notify_fyi") === "mute";
+    // A notice with options waits for no digest: the owner is asked something.
+    const routine = ROUTINE.includes(n.kind) && !n.questions;
+    // Words still held for the digest don't stand in for a notice that goes now: nothing has reached the owner yet.
+    const seen = routine ? ["queued", "delivered", "unknown", "digest", "digested"] : ["queued", "delivered", "unknown"];
+    const dup = !muted && (await tx.query("select 1 from core.notices where workspace_id = $1 and dedupe_key = $2 and state = any($3::text[]) and created_at > $4", [d.ws, key, seen, new Date(now().getTime() - DEDUPE_MS)])).rowCount !== 0;
+    const state = muted ? "muted" : dup ? "duplicate" : routine ? "digest" : "queued";
+    const order = channelOrder(d.setting("channels"), all, n.kind, last).map((c) => c.module);
+    await tx.query(
+      `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (workspace_id, source) do nothing`,
+      [d.ws, n.source, n.task ?? null, n.kind, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order],
+    );
+  }
+
+  // Follows the log from its own cursor, in the cursor's transaction: each `notice.owner` event becomes a notice, and
+  // each message from the owner (attested by its connection) marks the channel module they last wrote from.
+  async function intake(): Promise<boolean> {
+    return d.store.tx(async (tx) => {
+      await tx.query("insert into core.notice_cursor (workspace_id) values ($1) on conflict do nothing", [d.ws]);
+      const locked = await tx.query("select position, last_channel from core.notice_cursor where workspace_id = $1 for update skip locked", [d.ws]);
+      if (!locked.rowCount) return false;
+      let last: string | null = typeof locked.rows[0]?.last_channel === "string" ? locked.rows[0].last_channel : null;
+      const { rows, gap, prunedThrough } = await read(tx, d.ws, Cursor.parse(locked.rows[0]?.position), { limit: BATCH });
+      // Every channel is kept in the notice's order, connected now or not: one that comes back later still gets it.
+      const all = await d.channels();
+      if (gap) console.error(`notify: events up to ${prunedThrough} were pruned before the notice intake read them`);
+      for (const e of rows) {
+        if (e.actor.kind === "connector" && e.actor.attestedOwner) last = d.moduleOf(e.actor.connection) ?? last;
+        // Only `recordNotice` writes this kind (the event log refuses it from anything else), so every one is a notice.
+        if (e.kind !== NOTICE_EVENT) continue;
+        const b = OwnerNotice.safeParse(e.body);
+        if (!b.success) console.error(`notify: event ${e.position} (${e.source}) is not a notice: ${b.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+        // Keyed by the id the recorder gave it, so the notice is the same one however often it was handed over.
+        else await record(tx, { ...b.data, source: `${e.source}:${e.sourceId}`, ...(e.taskId ? { task: e.taskId } : {}) }, last, all);
+      }
+      const end = rows.at(-1)?.position;
+      const to = end !== undefined && end > prunedThrough ? end : gap ? prunedThrough : end;
+      if (to !== undefined) await tx.query("update core.notice_cursor set position = $2, last_channel = $3 where workspace_id = $1", [d.ws, to.toString(), last]);
+      return rows.length === BATCH;
+    });
+  }
+
+  // Once a day at 9:00 owner-local, the routine notices held since the last digest go as one or more digest notices
+  // through the ordinary queue; the held rows become `digested` in the same transaction, so each is in one digest.
+  async function digest(): Promise<void> {
+    const zone = d.setting("timezone");
+    const local = ownerClock(typeof zone === "string" ? zone : "UTC", now());
+    if (local.hour < DIGEST_HOUR) return;
+    await d.store.tx(async (tx) => {
+      const c = await tx.query("select digest_date, last_channel from core.notice_cursor where workspace_id = $1 for update", [d.ws]);
+      if (!c.rowCount || c.rows[0]?.digest_date === local.date) return;
+      const held = await tx.query("select id, text from core.notices where workspace_id = $1 and state = 'digest' order by created_at for update", [d.ws]);
+      const lines = held.rows.map((r) => `- ${clip(String(r.text).replace(/\s+/g, " ").trim(), LINE_MAX)}`);
+      const batches: string[][] = [];
+      for (const l of lines) {
+        const b = batches.at(-1);
+        if (b && jsonBytes([...b, l].join("\n")) <= DIGEST_BYTES) b.push(l);
+        else batches.push([l]);
+      }
+      const last = typeof c.rows[0]?.last_channel === "string" ? c.rows[0].last_channel : null;
+      const order = channelOrder(d.setting("channels"), await d.channels(), "report", last).map((ch) => ch.module);
+      for (const [i, b] of batches.entries()) {
+        const head = `Digest${batches.length > 1 ? ` (${i + 1}/${batches.length})` : ""}: ${b.length} update${b.length > 1 ? "s" : ""}`;
+        await tx.query(
+          `insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, channels) values ($1, $2, 'report', $3, $2, 'queued', $4) on conflict (workspace_id, source) do nothing`,
+          [d.ws, `digest:${local.date}:${i}`, `${head}\n\n${b.join("\n")}`, order],
+        );
+      }
+      if (held.rowCount) await tx.query("update core.notices set state = 'digested' where workspace_id = $1 and id = any($2::uuid[])", [d.ws, held.rows.map((r) => r.id)]);
+      await tx.query("update core.notice_cursor set digest_date = $2 where workspace_id = $1", [d.ws, local.date]);
+    });
+  }
+
+  // One notice: from its current channel on. A try already filed (a pass that died) is settled as it stands first,
+  // before anything about the channel is looked at again, so it is never rendered or sent a second time.
+  async function attempt(row: z.infer<typeof Row>): Promise<void> {
+    const by = new Map((await d.channels()).map((c) => [c.module, c]));
+    // A round no try has started in takes the channels as they are now (one installed or reordered since counts);
+    // once a try is filed the round keeps its order, so that try is settled before any other channel is tried.
+    let n = row;
+    if (n.at === 0 && n.channel === null && n.attempts > 0) {
+      const last = (await d.store.pool.query("select last_channel from core.notice_cursor where workspace_id = $1", [d.ws])).rows[0]?.last_channel;
+      const channels = channelOrder(d.setting("channels"), [...by.values()], n.kind, typeof last === "string" ? last : null).map((c) => c.module);
+      await d.store.pool.query("update core.notices set channels = $3 where workspace_id = $1 and id = $2", [d.ws, n.id, channels]);
+      n = { ...n, channels };
+    }
+    for (let i = n.at; i < n.channels.length; i++) {
+      const module = n.channels[i] ?? "";
+      const run = `notice:${n.id}:${module}:${n.attempts}`;
+      // The notice's lease is the claim: a pass that took it up after a crash settles the try the dead pass left.
+      const claim = `notice:${n.id}`;
+      let r = await d.systemResume(d.ws, { run, name: "send", claim });
+      if (!r) {
+        const c = by.get(module);
+        // A channel that is off or not connected now is passed over on this round.
+        if (!c?.up) continue;
+        await d.store.pool.query("update core.notices set at = $3, channel = $4 where workspace_id = $1 and id = $2", [d.ws, n.id, i, module]);
+        const args = { kind: n.kind, text: n.text, ...(n.task_id ? { task: n.task_id } : {}), ...(n.questions ? { questions: n.questions } : {}) };
+        r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args, run, name: "send", claim });
+      }
+      const write = (await d.store.pool.query("select id from core.writes where workspace_id = $1 and origin->>'run' = $2", [d.ws, run])).rows[0]?.id ?? null;
+      // The same try is still being sent (a kernel that died mid-send, until the write is old enough to reconcile): come
+      // back to this very try later, never move on to the next channel.
+      if (r.kind === "refused" && r.code === "in_flight") {
+        await d.store.pool.query("update core.notices set next_at = $3 where workspace_id = $1 and id = $2", [d.ws, n.id, new Date(now().getTime() + IN_FLIGHT_MS)]);
+        return;
+      }
+      if (r.kind === "ok" || r.kind === "unknown") {
+        await d.store.pool.query("update core.notices set state = $3, write_id = $4 where workspace_id = $1 and id = $2", [d.ws, n.id, r.kind === "ok" ? "delivered" : "unknown", write]);
+        return;
+      }
+      await d.store.pool.query("update core.notices set write_id = $3 where workspace_id = $1 and id = $2", [d.ws, n.id, write]);
+    }
+    // Every channel failed (or none is connected): the notice waits, 1 minute doubling to 30, and starts over.
+    const wait = Math.min(BACKOFF_MS.max, BACKOFF_MS.first * 2 ** n.attempts);
+    await d.store.pool.query("update core.notices set at = 0, channel = null, attempts = attempts + 1, next_at = $3 where workspace_id = $1 and id = $2 and state = 'queued'", [d.ws, n.id, new Date(now().getTime() + wait)]);
+  }
+
+  // Claims due notices one at a time under a lease, so a pass that died is picked up again once its lease runs out.
+  async function deliver(): Promise<void> {
+    for (;;) {
+      const claimed = await d.store.tx(async (tx) => {
+        const { rows } = await tx.query(
+          `select id, kind, text, task_id, questions, channels, channel, at, attempts from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
+          [d.ws, now()],
+        );
+        if (!rows[0]) return undefined;
+        await tx.query("update core.notices set next_at = $3 where workspace_id = $1 and id = $2", [d.ws, rows[0].id, new Date(now().getTime() + (d.leaseMs ?? LEASE_MS))]);
+        return Row.parse(rows[0]);
+      });
+      if (!claimed) return;
+      await attempt(claimed);
+    }
+  }
+
+  const pass = async () => {
+    while (await intake());
+    await digest();
+    await deliver();
+  };
+  let loop: ReturnType<typeof serialPass> | undefined;
+  let listening: Promise<{ close(): Promise<void> }> | undefined;
+  return {
+    /** Takes in every new notice and delivers every due one; resolves when the pass is done. */
+    pass: () => (loop ? loop.run() : pass()),
+    start() {
+      if (loop) return;
+      const l = serialPass("notify", pass, d.backstopMs ?? 5000);
+      loop = l;
+      listening = d.store.listen("events", { notify: l.kick, reconnected: l.kick });
+    },
+    async stop() {
+      if (listening) await (await listening).close();
+      await loop?.close();
+      loop = undefined;
+      listening = undefined;
+    },
+  };
+}
+export type Notices = ReturnType<typeof createNotices>;

@@ -12,15 +12,17 @@ requires:
 worker:
   entry: src/main.ts
 migrations: true
-# A job log's pre-signed download (fetched with no credential), and GitHub's GraphQL reads as the module's own documents.
+# A job log's pre-signed download (fetched with no credential), the github source's REST reads, and GitHub's GraphQL
+# reads as the module's own documents.
 http:
   hosts:
     - "*.actions.githubusercontent.com"
     - "*.blob.core.windows.net"
+    - api.github.com
   read_posts:
     - host: api.github.com
       path: /graphql
-      graphql: [project_read, project_meta, issue_closer, review_threads, merge_state, branch_prs]
+      graphql: [project_read, project_meta, issue_closer, review_threads, boards, board_items, pr_window, pr_reviews, pr_timeline, pr_comments, pr_threads, pr_files, pr_checks, commits, releases, deployments, merge_state, branch_prs]
 connections:
   github:
     transport:
@@ -68,6 +70,8 @@ connections:
       write:
         - pr_open
         - pr_update
+        # A commit status (code review's aidenhq/review): reversible, set again by the next verdict.
+        - github_commit_status
       destructive:
         - pr_merge
         - pr_close
@@ -227,6 +231,15 @@ connections:
           only: { body: [query, variables] }
           fixed:
             /query: "mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }"
+      github_commit_status:
+        none: sets a commit status (a state and a short description, no message to anyone)
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/statuses/[0-9a-f]{40}
+          only: { body: [state, context, description] }
+          allowed:
+            /state: [pending, success, failure, error]
       github_rerun_failed:
         none: re-runs a failed CI job; it carries no text
         verify:
@@ -308,6 +321,11 @@ connections:
       destructive: []
 # Who owns a branch's open PRs (`codehost:facts`), which the kernel's push gate reads.
 provides: [publish_facts]
+sources:
+  github:
+    connection: github
+    reads:
+      - github_issue_read
 settings:
   # Where github_product_issue files the fleet's product bugs (owner/repo); unset, nothing is filed.
   github_product_repo:
@@ -322,6 +340,24 @@ settings:
     default: []
     writers:
       - owner
+  github_orgs:
+    title: Synced organizations and users
+    doc: "Organizations and users whose issues, pull requests and Projects boards are copied into the warehouse (bulk ingest)."
+    type: array
+    default: []
+    pattern: ^[A-Za-z0-9_.-]{1,100}$
+  github_warehouse_coverage:
+    title: Warehouse coverage
+    doc: "An organization or user (all its repositories but forks and archived ones) or owner/repo whose pull requests, reviews, checks and commits get delivery data. Empty: every repository of the synced organizations."
+    type: array
+    default: []
+    pattern: ^[A-Za-z0-9_.-]{1,100}(/[A-Za-z0-9_.-]{1,100})?$
+  github_repos:
+    title: Watched repositories
+    doc: "Repositories whose pull request, issue and check events the change feed reads, for code review, Ship and the Maintainer."
+    type: array
+    default: []
+    pattern: ^[\w.-]+/[\w.-]+$
   github_oauth_client_id:
     title: OAuth App client ID
     default: Ov23liJ0rnoi7nCmm4FZ
