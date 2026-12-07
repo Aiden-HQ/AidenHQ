@@ -48,7 +48,8 @@ describe("run history and the vault map", () => {
   test("the vault map carries what the new core reads by name and lists the rest", async () => {
     open = await importedWorld();
     expect(open.vault.get("openrouter_key")).toBe("sk-or-legacy");
-    expect(await open.q("select ref, why from cutover.report where kind = 'vault'")).toEqual([{ ref: "github_token", why: "not carried: connect it again after the cutover" }]);
+    // A legacy file the new core reads under no name is legacy's own: nothing to carry, nothing to name.
+    expect(await open.q("select ref, why from cutover.report where kind = 'vault'")).toEqual([]);
   });
 
   test("a job state the import has no mapping for stops the census", async () => {
@@ -59,9 +60,9 @@ describe("run history and the vault map", () => {
 
   test("the check names an unset release, an unmapped connection and a wrong owner", async () => {
     open = await importedWorld();
-    const problems = await checkLegacy(open.src, { owner: "someone@example.test", connections: {}, now: new Date() });
+    const problems = await checkLegacy(open.src, { owner: "someone@example.test", manifests: new Map(), now: new Date() });
     expect(problems).toContainEqual(expect.stringContaining("release: LEGACY_RELEASE is not set"));
-    expect(problems).toContainEqual("connections: no source and account for legacy connection attesting");
+    expect(problems).toContainEqual("connections: legacy connection attesting: no module of the new core declares this connection");
     expect(problems).toContainEqual(expect.stringContaining("owner: --owner someone@example.test is not the legacy owner"));
   });
 

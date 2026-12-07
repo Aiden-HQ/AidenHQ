@@ -45,6 +45,9 @@ COPY --from=web /src/core/web/dist web/dist
 RUN printf '#!/bin/sh\nexec /usr/local/bin/bun /opt/aidenhq/core/bin/aidenhq.ts "$@"\n' > /usr/local/bin/aidenhq && chmod 755 /usr/local/bin/aidenhq \
  && mkdir -p /var/lib/aidenhq /run/aidenhq && chown 10001:10001 /var/lib/aidenhq /run/aidenhq
 ARG REVISION=unknown
+# The legacy product sha a cutover candidate imports (release-core's `legacy_sha`; core/src/cutover/map.ts LEGACY_RELEASE).
+ARG LEGACY_SHA=
+ENV AIDENHQ_LEGACY_SHA=$LEGACY_SHA
 LABEL org.opencontainers.image.source=https://github.com/Aiden-HQ/AidenHQ org.opencontainers.image.revision=$REVISION
 ENV NODE_ENV=production
 USER 10001:10001

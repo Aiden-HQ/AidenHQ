@@ -1,3 +1,4 @@
+import legacyImport from "./legacy-import.ts";
 import { defineModule } from "@aidenhq/core-sdk";
 import { onGithub } from "./subscriber.ts";
 import { maintainerConfig, maintainerConfigure } from "./tools.ts";
@@ -18,6 +19,7 @@ export default defineModule({
     }),
   },
   ops: {
+    legacy_import: legacyImport,
     // `subscriber:maintainer.<handler>`, the handler the `subscribes` entry names.
     subscriber: (rest, input, ctx) => {
       if (rest !== "maintainer.on_github" && rest !== "on_github") throw new Error(`maintainer has no subscriber ${rest}`);

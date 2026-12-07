@@ -3,6 +3,7 @@ import type { Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
+import type { CredentialsPort } from "./credentials.ts";
 import type { LegacySources } from "./legacy.ts";
 
 // The shape every import step shares, apart from the entry so the steps and the entry import it without a cycle.
@@ -32,8 +33,8 @@ export type ImportReport = { stage: Stage; counts: Record<string, Counts>; liste
  */
 export type StepCtx = { store: Store; owner: Store; ws: WorkspaceId; src: LegacySources; stage: Stage; now(): Date; dumpSchema: DumpSchema; settings: Settings; ownerEmail?: string; work?: WorkDeps; writes?: Writes; modules?: ModuleImports; connections?: Record<string, { source: string; account: string }> } & ExtraCtx;
 /**
- * `runnerLogs`: the staged legacy runner logs (run transcripts); `legacyVault`: a copy of legacy's vault, and `vault` the new
- * one it maps into (the tail stage).
+ * `runnerLogs`: the staged legacy runner logs (run transcripts); `legacyVault`: a copy of legacy's vault, `vault` the new
+ * one it maps into and `credentials` the module host's entries that carry legacy's sign-ins and keys (the tail stage).
  */
-export type ExtraCtx = { runnerLogs?: string; legacyVault?: string; vault?: { get(name: string): string | undefined; put(name: string, value: string): void } };
+export type ExtraCtx = { runnerLogs?: string; legacyVault?: string; vault?: { get(name: string): string | undefined; put(name: string, value: string): void }; credentials?: CredentialsPort };
 export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promise<Counts> };

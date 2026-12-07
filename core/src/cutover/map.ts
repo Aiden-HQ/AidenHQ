@@ -4,10 +4,10 @@
 
 /**
  * The one legacy release the importer reads (Decision 11): the product sha our instance runs at cutover (an install pinned by
- * sha records no release name, so `name` is optional). It is set in the `core-*` candidate that cuts our instance over;
- * until then every import refuses.
+ * sha records no release name, so `name` is optional). The `core-*` candidate that cuts our instance over names it when it is
+ * cut (release-core's `legacy_sha`, baked into the image as AIDENHQ_LEGACY_SHA); an image cut without one refuses every import.
  */
-export const LEGACY_RELEASE: { name?: string; sha: string } = { sha: "" };
+export const LEGACY_RELEASE: { name?: string; sha: string } = { sha: /^[0-9a-f]{40}$/.test(process.env.AIDENHQ_LEGACY_SHA ?? "") ? (process.env.AIDENHQ_LEGACY_SHA ?? "") : "" };
 
 /**
  * Legacy vault files the new core reads under a known name (legacy file → new vault name), copied by the tail stage. Only a
@@ -182,18 +182,8 @@ export const WAREHOUSE_IGNORED = ["public"] as const;
  */
 export const TOOL_RENAMES: Record<string, string> = {};
 
-/**
- * Modules whose legacy state the map names but whose `legacy_import` their port has not landed yet: the census reports each
- * such store as a named stop and the import lists it instead of failing. The cutover does not run until every one is ported.
- */
-export const OWED_BY_PORT: Record<string, string> = {
-  maintainer: "the Maintainer port",
-  ship: "the Ship port",
-  slack: "the Slack port, #3089",
-};
-
-/** The text a census stop names a module's un-imported store by. */
-export const importStop = (module: string): string => `legacy_import:${module}${OWED_BY_PORT[module] ? `: owed by ${OWED_BY_PORT[module]}` : ""}`;
+/** The text a census stop names a module's undeclared store by. */
+export const importStop = (module: string): string => `legacy_import:${module}`;
 
 /**
  * The reasons a row-for-row import step (identity, agents, tasks, events, routing, readers, scopes, warehouse) may drop a

@@ -1,0 +1,248 @@
+import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { connectionsFor, credentialsCheck, importLegacy, verifyImport } from "../../src/cutover/index.ts";
+import { connectionDir } from "../../src/modhost/index.ts";
+import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
+import { credentialsPort, manifestOf } from "../cutover-credentials.ts";
+import { importedWorld, KERNEL, type Imported } from "../cutover-world.ts";
+
+setDefaultTimeout(60_000);
+
+// Legacy's sign-ins carried into the new core's vault through the module host, and verification of each: synthetic tokens
+// only, each holding a sentinel that must never surface in a report, an error or the console.
+
+const SECRET = "SENTINEL-do-not-print";
+const FAR = Date.now() + 30 * 86_400_000;
+
+const NOTION = manifestOf(`
+protocol: 2
+name: notion
+title: Notion
+description: test
+connections:
+  notion:
+    transport: { kind: mcp, url: "https://mcp.notion.example/mcp", auth: { oauth: { register: dynamic, scopes: { always: [] } } } }
+    tools: { read: [whoami], write: [], destructive: [] }
+    health: { tool: whoami }
+`);
+const LINEAR = manifestOf(`
+protocol: 2
+name: linear
+title: Linear
+description: test
+connections:
+  linear:
+    transport: { kind: mcp, url: "https://mcp.linear.example/mcp", auth: { oauth: { register: dynamic, scopes: { always: [] } } } }
+    tools: { read: [], write: [], destructive: [] }
+`);
+const GLEAN = manifestOf(`
+protocol: 2
+name: glean
+title: Glean
+description: test
+connections:
+  glean:
+    transport: { kind: mcp, url: "\${settings.glean_mcp_url}", auth: { oauth: { register: dynamic, scopes: { always: [] } } } }
+    tools: { read: [], write: [], destructive: [] }
+`);
+const SLACK = manifestOf(`
+protocol: 2
+name: slack
+title: Slack
+description: test
+connections:
+  slack:
+    transport: { kind: mcp, url: "https://mcp.slack.example/mcp", auth: { oauth: { register: preregistered, client: { id_secret: slack_client_id }, scopes: { always: [] }, resource: false, endpoints: { authorize: "https://slack.example/a", token: "https://slack.example/t" } } } }
+    tools: { read: [], write: [], destructive: [] }
+    accounts: many
+  slack_bot:
+    transport: { kind: http, base: "https://slack.example/api", auth: { header: authorization, secret: slack_live_bot_token, prefix: "Bearer " } }
+    tools: { read: [], write: [], destructive: [] }
+secrets:
+  slack_live_bot_token: { header: authorization, prefix: "Bearer ", hosts: [slack.example], shape: { pattern: "^xoxb-.+$" } }
+`);
+const GOOGLE = manifestOf(`
+protocol: 2
+name: google
+title: Google
+description: test
+connections:
+  google_workspace:
+    transport: { kind: http, base: "https://www.googleapis.example", auth: { oauth: { register: preregistered, client: { id_secret: google_client_id, secret_secret: google_client_secret }, scopes: { always: [] }, resource: false, endpoints: { authorize: "https://accounts.example/a", token: "https://oauth2.example/token" } } } }
+    tools: { read: [gmail_search], write: [], destructive: [] }
+    accounts: many
+    health: { tool: gmail_search }
+`);
+
+const token = (o: Record<string, unknown> = {}) => JSON.stringify({ access_token: `at-${SECRET}`, refresh_token: `rt-${SECRET}`, expires_at: FAR, client_id: "c1", token_endpoint: "https://t.example/token", ...o });
+
+let open: Imported | undefined;
+afterEach(async () => {
+  await open?.close();
+  open = undefined;
+});
+
+async function carry(o: { probe?: (c: string) => { kind: string; error?: string } } = {}) {
+  open = await importedWorld();
+  const i = open;
+  const dir = mkdtempSync(join(tmpdir(), "legacy-vault-"));
+  const file = (rel: string, text: string) => {
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    writeFileSync(join(dir, rel), text);
+  };
+  file("modules/connections/notion/token.json", token({ endpoint: "https://mcp.notion.example/mcp", resource: "https://mcp.notion.example/mcp" }));
+  // An older copy of the same connection in the module's own folder: superseded by the connector's.
+  file("modules/notion/token.json", token({ access_token: "older" }));
+  file("modules/connections/linear/token.json", token({ endpoint: "https://old.linear.example/sse", resource: "https://old.linear.example/sse" }));
+  file("modules/connections/glean/token.json", token({ endpoint: "https://co.glean.example/mcp/default" }));
+  file("modules/connections/aianalytics.1/token.json", token());
+  file("modules/slack/workspaces.json", JSON.stringify({ primary: "T2", workspaces: { T1: JSON.parse(token({ team_id: "T1" })), T2: JSON.parse(token({ team_id: "T2" })) } }));
+  file("modules/google/google_oauth.json", JSON.stringify({ client_id: "g-client", client_secret: `gs-${SECRET}`, primary: "a@x.test", accounts: { "a@x.test": { refresh_token: `g1-${SECRET}`, scopes: ["s1", "s2"] }, "b@x.test": { refresh_token: `g2-${SECRET}`, scopes: [] } } }));
+  file("google_client_id", "g-client\n");
+  file("google_client_secret", `gs-${SECRET}\n`);
+  file("slack_live_bot_token", `xoxb-${SECRET}\n`);
+  file("slack_client_id", "123.456\n");
+  file("slack_signing_secret", "");
+  file("paperclip_board_key", `internal-${SECRET}`);
+  // Legacy had Google signed out itself.
+  i.mini.insert(KERNEL, "connection_state", { key: "google_workspace:expired", module: "google", cause: "expired", account: "", detail: "x", url: null, since: 1, told: 0 });
+  const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [NOTION, LINEAR, GLEAN, SLACK, GOOGLE], ...(o.probe ? { probe: o.probe } : {}) });
+  const run = () => importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings: createSettings(i.w.core.store, NO_MODULES), only: ["credentials"], legacyVault: dir, vault: i.vault, credentials: port });
+  return { i, port, run };
+}
+
+const tokenOf = (i: Imported, c: string, a: string) => JSON.parse(i.vault.get(`${connectionDir(i.w.ws, c)}/${a}.json`) ?? "null") as Record<string, unknown> | null;
+
+describe("carrying legacy's sign-ins", () => {
+  test("each sign-in and key goes in bound, under the account its events carry, and what can't is named with why", async () => {
+    const logged = spyOn(console, "error");
+    const { i, run } = await carry();
+    await run();
+    expect(await i.q("select connection, account, is_default from core.connection_accounts where connection <> 'chat' order by 1, 2")).toEqual([
+      { connection: "google_workspace", account: "b-x.test", is_default: false },
+      { connection: "google_workspace", account: "default", is_default: true },
+      { connection: "notion", account: "default", is_default: true },
+      { connection: "slack", account: "default", is_default: true },
+      { connection: "slack", account: "t1", is_default: false },
+      { connection: "slack_bot", account: "default", is_default: true },
+    ]);
+    // The connector's copy, bound to the new connection's destination, with what a refresh needs.
+    expect(tokenOf(i, "notion", "default")).toMatchObject({ access_token: `at-${SECRET}`, refresh_token: `rt-${SECRET}`, expires_at: FAR, client_id: "c1", token_endpoint: "https://t.example/token", endpoint: "https://mcp.notion.example/mcp", resource: "https://mcp.notion.example/mcp", auth: "oauth" });
+    // Slack's primary workspace is the default account.
+    expect(tokenOf(i, "slack", "default")?.refresh_token).toBe(`rt-${SECRET}`);
+    // Google keeps no access token: an expired one the first use refreshes, with the client it signed in with.
+    expect(tokenOf(i, "google_workspace", "default")).toMatchObject({ access_token: "-", expires_at: 0, refresh_token: `g1-${SECRET}`, scope: "s1 s2", client_id: "g-client", client_secret: `gs-${SECRET}`, token_endpoint: "https://oauth2.example/token", endpoint: "https://www.googleapis.example" });
+    // Pasted keys under the module's names; a key header is the bot connection's sign-in too; an empty file is nothing.
+    expect(i.vault.get("secrets/google/google_client_id")).toBe("g-client");
+    expect(i.vault.get("secrets/slack/slack_live_bot_token")).toBe(`xoxb-${SECRET}`);
+    expect(tokenOf(i, "slack_bot", "default")?.access_token).toBe(`xoxb-${SECRET}`);
+    expect(i.vault.get("secrets/slack/slack_signing_secret")).toBeUndefined();
+    expect(await i.q("select ref, why from cutover.report where kind = 'connection' order by ref")).toEqual([
+      { ref: "glean/default", why: "its address setting is not set in the new core: set it and connect again" },
+      { ref: "google_workspace/b-x.test", why: "legacy itself had it signed out (expired): carried as it was; connect it again" },
+      { ref: "google_workspace/default", why: "legacy itself had it signed out (expired): carried as it was; connect it again" },
+      { ref: "linear/default", why: "its sign-in is for https://old.linear.example/sse; the new connection reads https://mcp.linear.example/mcp: connect it again" },
+      { ref: "modules/connections/aianalytics.1/token.json", why: "a connection you added yourself in legacy: add it again in Settings → Connections" },
+    ]);
+    // A second run changes nothing.
+    const before = [...i.vault.all.entries()].sort();
+    await run();
+    expect([...i.vault.all.entries()].sort()).toEqual(before);
+    // No value surfaces in the report, the id map or the console.
+    const rows = JSON.stringify(await i.q("select * from cutover.report union all select workspace_id, kind, legacy_id, new_id, 'tail', at from cutover.idmap"));
+    expect(rows).not.toContain(SECRET);
+    expect(JSON.stringify(logged.mock.calls)).not.toContain(SECRET);
+    logged.mockRestore();
+  });
+
+  test("a legacy token file that does not parse is named by file, never quoted", async () => {
+    const { i } = await carry();
+    const dir = mkdtempSync(join(tmpdir(), "legacy-vault-"));
+    mkdirSync(join(dir, "modules/connections/notion"), { recursive: true });
+    writeFileSync(join(dir, "modules/connections/notion/token.json"), `{"access_token": ${SECRET}`);
+    const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [NOTION] });
+    await importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings: createSettings(i.w.core.store, NO_MODULES), only: ["credentials"], legacyVault: dir, vault: i.vault, credentials: port });
+    expect(await i.q("select ref, why from cutover.report where kind = 'connection'")).toEqual([{ ref: "modules/connections/notion/token.json", why: "modules/connections/notion/token.json is not JSON" }]);
+  });
+});
+
+describe("verifying the carried sign-ins", () => {
+  test("every carried account is held bound; a good token is probed by its health read, an expiring one never", async () => {
+    const { i, port, run } = await carry();
+    await run();
+    const carried = () => credentialsCheck({ ws: i.w.ws, store: i.w.core.store, vault: i.vault, credentials: port, now: () => new Date() });
+    const states = await carried();
+    expect(states.find((s) => s.connection === "notion")).toEqual({ connection: "notion", account: "default", probe: "ok" });
+    // Google's token is expired until its first use: never probed, so nothing refreshes before the commit point.
+    expect(states.find((s) => s.connection === "google_workspace" && s.account === "default")).toEqual({ connection: "google_workspace", account: "default", probe: "skipped" });
+    expect(port.probes).toEqual(["notion"]);
+    const check = async () => (await verifyImport(i.owner, i.src, { vault: i.vault, carried })).checks.find((c) => c.name === "credentials");
+    expect(await check()).toEqual({ name: "credentials", ok: true, detail: "ok" });
+    // A token not bound to the connection's destination, and one the kernel no longer holds, fail by name.
+    i.vault.put(`${connectionDir(i.w.ws, "slack")}/t1.json`, JSON.stringify({ access_token: "x", endpoint: "https://elsewhere.example" }));
+    await i.q("delete from core.connection_accounts where connection = 'slack_bot'");
+    const failed = await check();
+    expect(failed?.ok).toBe(false);
+    expect(failed?.detail).toContain("slack/t1: its token is not bound to the connection's destination");
+    expect(failed?.detail).toContain("slack_bot/default: no account row");
+  });
+
+  test("a probe that fails fails verification, unless the import already named the connection to connect again", async () => {
+    const { i, port, run } = await carry({ probe: (c) => (c === "notion" || c === "google_workspace" ? { kind: "failed", error: "401 unauthorized" } : { kind: "ok" }) });
+    await run();
+    const carried = () => credentialsCheck({ ws: i.w.ws, store: i.w.core.store, vault: i.vault, credentials: port, now: () => new Date() });
+    const check = (await verifyImport(i.owner, i.src, { vault: i.vault, carried })).checks.find((c) => c.name === "credentials");
+    expect(check?.ok).toBe(false);
+    expect(check?.detail).toContain("notion/default: whoami failed: 401 unauthorized");
+    // Retried once before it counts.
+    expect(port.probes).toEqual(["notion", "notion"]);
+  });
+
+  test("without the kernel's check, carried sign-ins fail verification by name", async () => {
+    const { i, run } = await carry();
+    await run();
+    const check = (await verifyImport(i.owner, i.src, { vault: i.vault })).checks.find((c) => c.name === "credentials");
+    expect(check?.detail).toContain("credentials: no kernel to check the carried sign-ins");
+  });
+});
+
+describe("the connections map", () => {
+  test("is derived from the manifests: the summoning source, `default` for a sign-in, `local` for a worker, an override wins", async () => {
+    const m = new Map([
+      ["google", manifestOf(`
+protocol: 2
+name: google
+title: G
+description: t
+connections:
+  google_workspace:
+    transport: { kind: http, base: "https://g.example", auth: { oauth: { register: preregistered, client: { id_secret: google_client_id }, scopes: { always: [] }, resource: false, endpoints: { authorize: "https://a.example", token: "https://t.example" } } } }
+    tools: { read: [r], write: [], destructive: [] }
+sources:
+  docs: { connection: google_workspace, reads: [r] }
+  gmail: { connection: google_workspace, reads: [r], summon: {} }
+`)],
+      ["intake", manifestOf(`
+protocol: 2
+name: intake
+title: I
+description: t
+connections:
+  intake:
+    transport: { kind: worker }
+    tools: { read: [], write: [], destructive: [] }
+`)],
+    ]);
+    open = await importedWorld();
+    const { map, missing } = await connectionsFor(open.src.root, m, { attesting: { source: "test", account: "acct" } });
+    expect(map).toEqual({ attesting: { source: "test", account: "acct" } });
+    expect(missing).toEqual([]);
+    const { deriveConnections } = await import("../../src/cutover/index.ts");
+    expect(deriveConnections(m, ["google_workspace", "intake", "gone"])).toEqual({
+      map: { google_workspace: { source: "gmail", account: "default" }, intake: { source: "intake", account: "local" } },
+      missing: [{ connection: "gone", why: "no module of the new core declares this connection" }],
+    });
+  });
+});

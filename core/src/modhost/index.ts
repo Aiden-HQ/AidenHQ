@@ -146,7 +146,7 @@ const TOOL_MS = 60_000;
 
 /** The secrets the owner may paste for a module: its host-bound `secrets`, its sign-in clients' values and its setup
  *  flows' paste steps. */
-export function pasteableSecrets(m: LoadedModule): string[] {
+export function pasteableSecrets(m: Pick<LoadedModule, "manifest">): string[] {
   const clients = Object.values(m.manifest.connections ?? {}).flatMap((c) => {
     const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
     if (typeof auth !== "object") return [];

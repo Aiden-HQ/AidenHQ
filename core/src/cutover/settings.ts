@@ -20,7 +20,7 @@ const empty = (): Counts => ({ legacy: 0, imported: 0, dropped: {} });
 const dropped = (c: Counts, why: string) => void (c.dropped[why] = (c.dropped[why] ?? 0) + 1);
 
 /** Saves `value` for one subject when it differs from what the new core holds now; returns whether a revision was written. */
-async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unknown): Promise<"saved" | "same" | { refused: string } | { missing: true }> {
+export async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unknown): Promise<"saved" | "same" | { refused: string } | { missing: true }> {
   const s = ctx.settings;
   const [cur] = await s.read(ctx.ws, [subject]);
   if (!cur) return { missing: true };

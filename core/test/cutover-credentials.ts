@@ -1,0 +1,54 @@
+import { parseManifest, type Manifest } from "@aidenhq/core-sdk";
+import type { CredentialsPort } from "../src/cutover/index.ts";
+import type { WorkspaceId } from "../src/kinds/index.ts";
+import { credentialStore } from "../src/modhost/credentials.ts";
+import { pasteableSecrets, type Registry } from "../src/modhost/index.ts";
+import type { NetPolicy } from "../src/modhost/netpolicy.ts";
+import type { Store } from "../src/store/index.ts";
+
+// The module host as the cutover's credentials step sees it, for the cutover world: the real credential store (its binding,
+// account rows and status) over a registry of the given manifests, the module host's own secret writer, and a probe that
+// answers from a table.
+
+type TestVault = { get(k: string): string | undefined; put(k: string, v: string): void; remove(k: string): void; list(): string[]; all: Map<string, string> };
+export function fullVault(): TestVault {
+  const all = new Map<string, string>();
+  return { all, get: (k) => all.get(k), put: (k, v) => void all.set(k, v), remove: (k) => void all.delete(k), list: () => [...all.keys()] };
+}
+
+export function manifestOf(yaml: string): Manifest {
+  const p = parseManifest(Bun.YAML.parse(yaml), "official");
+  if (!p.ok) throw new Error(p.errors.join("; "));
+  return p.manifest;
+}
+
+export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault: TestVault; manifests: Manifest[]; probe?: (connection: string) => { kind: string; error?: string } }): Promise<CredentialsPort & { probes: string[] }> {
+  const modules = new Map(d.manifests.map((m) => [m.name, { manifest: m }]));
+  const ownerOf = (c: string) => [...modules.values()].find((m) => m.manifest.connections?.[c]);
+  // as: the credential store reads only `ownerOf` of the registry and never the network for a save.
+  const creds = credentialStore({ store: d.store, ws: d.ws, vault: d.vault, registry: { ownerOf, modules } as unknown as Registry, net: {} as NetPolicy });
+  for (const m of d.manifests) {
+    await d.store.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded') on conflict do nothing", [d.ws, m.name]);
+    for (const c of Object.keys(m.connections ?? {})) await d.store.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, '{}', 'needs_connect') on conflict do nothing", [d.ws, c, m.name]);
+  }
+  const probes: string[] = [];
+  return {
+    probes,
+    manifests: () => new Map(d.manifests.map((m) => [m.name, m])),
+    decl: (c) => ownerOf(c)?.manifest.connections?.[c],
+    binding: (c) => creds.binding(c),
+    put: (c, a, t) => creds.put(c, a, t),
+    // The module host's writer: the file, and the sign-in of a connection that signs with it.
+    async saveSecret(module, name, value) {
+      const m = modules.get(module);
+      if (!m || !pasteableSecrets(m).includes(name)) return { kind: "refused", why: `${module} declares no secret ${name}` };
+      d.vault.put(`secrets/${module}/${name}`, value);
+      for (const [c, decl] of Object.entries(m.manifest.connections ?? {})) {
+        const auth = decl.transport.kind === "http" || decl.transport.kind === "mcp" ? decl.transport.auth : "none";
+        if (typeof auth === "object" && (("header" in auth && auth.secret === name) || ("path_token" in auth && auth.path_token === name))) await creds.put(c, "default", { access_token: value });
+      }
+      return { ok: true };
+    },
+    probe: async (c) => (probes.push(c), d.probe?.(c) ?? { kind: "ok" }),
+  };
+}
