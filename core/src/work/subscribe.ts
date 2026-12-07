@@ -28,8 +28,6 @@ export type ConsumerPorts = {
   workspace?: WorkspaceId;
   // The module that declares a source connection: its own subscribers read it without a grant.
   ownerOf?(connection: string): string | undefined;
-  // The module that declares a setting: only it is told of that setting's changes (`settings.changed`).
-  settingOwner?(key: string): string | undefined;
 };
 
 // What a module subscriber may return: a closed union, every member bound to the position of the event that caused it,
@@ -40,7 +38,7 @@ export const Effect = z.discriminatedUnion("kind", [
   // subscription when it names none.
   z.strictObject({ kind: z.literal("enqueue"), position, agent: z.string().min(1), task: TaskId.optional(), routine: z.string().min(1).optional(), body: z.unknown() }),
   // `prefer: "fleet_ops"`: the agent of the module providing fleet_ops (the settler) while one is on, else `agent`.
-  // `once`: filed only if no task, in any status, already carries one of its markers.
+  // `once`: filed only if no task this module's subscriber filed, in any status, already carries one of its markers.
   z.strictObject({ kind: z.literal("create_task"), position, agent: z.string().min(1), prefer: z.literal("fleet_ops").optional(), title: z.string().min(1).max(500), body: z.string().max(100_000).optional(), markers: z.array(z.string().min(1).max(500)).max(20).optional(), once: z.literal(true).optional() }),
   z.strictObject({ kind: z.literal("comment"), position, task: TaskId, body: z.string().min(1).max(100_000) }),
   // The owner's own reply from a source (a Slack tap), authored as the event's attested owner: refused unless that event
@@ -101,8 +99,8 @@ const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.done", "task
 // A module subscription naming `core` also reads `settings.changed`, narrowed to the setting keys that module declares
 // (`{ revision, keys }`); a change to none of them does not reach it. Agents' subscriptions never read it.
 const SETTINGS_CHANGED = "settings.changed";
-const SETTING = "setting:";
-const Changed = z.object({ revision: z.unknown(), subjects: z.array(z.string()) });
+// Each changed setting key's declaring module, as the settings catalog named it when the change was saved.
+const Changed = z.object({ revision: z.unknown(), modules: z.record(z.string(), z.string()) });
 // A module's reply, stop and call receipts reach only that module's own subscriptions.
 const RECEIPT = "reply.outcome";
 const STOP_RECEIPT = "stop.outcome";
@@ -324,7 +322,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   const ownSettings = (body: unknown, module: string): { revision: unknown; keys: string[] } | undefined => {
     const b = Changed.safeParse(body);
     if (!b.success) return undefined;
-    const keys = b.data.subjects.filter((k) => k.startsWith(SETTING)).map((k) => k.slice(SETTING.length)).filter((k) => ports.settingOwner?.(k) === module);
+    const keys = Object.entries(b.data.modules).flatMap(([key, owner]) => (owner === module ? [key] : []));
     return keys.length ? { revision: b.data.revision, keys } : undefined;
   };
 
@@ -625,7 +623,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           ...(e.body === undefined ? {} : { body: e.body }),
           assignee: { agent },
           ...(e.markers ? { markers: e.markers } : {}),
-          ...(e.once ? { once: true } : {}),
+          ...(e.once ? { once: { module: s.module } } : {}),
           by: { kind: "system" },
           authority: await authorityFor(w, ev.actor),
           effect: { key: k, item },

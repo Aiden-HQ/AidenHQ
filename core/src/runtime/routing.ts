@@ -57,7 +57,6 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
     readsOf,
     moduleCall,
     ownerOf,
-    settingOwner: (key) => [...host.registry.modules.values()].find((m) => Object.hasOwn(m.manifest.settings ?? {}, key))?.name,
     workspace: host.registry.ws,
     subscribers: {
       async handle(module, handler, events, deadlineMs) {

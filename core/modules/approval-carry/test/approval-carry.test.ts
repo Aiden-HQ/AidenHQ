@@ -160,7 +160,7 @@ test("enabling a repo, or switching it to enforce, judges its open PRs at once",
   expect(await changed()).toEqual([]);
   await x.setting("approval_carry", { repos: { [REPO]: { enabled: true, mode: "enforce", model: MODEL } } });
   expect(await changed()).toEqual([check("success", A, { name: CONTEXT })]);
-  // A settings change whose delivery was skipped is caught up by the next resync.
+  // A settings change whose delivery was skipped is caught up by the next feed event.
   await x.setting("approval_carry", { repos: { [REPO]: { enabled: true, mode: "observe", model: MODEL } } });
   expect(await x.github("github.resync", {})).toEqual([check("neutral", A, { name: OBSERVE })]);
 });

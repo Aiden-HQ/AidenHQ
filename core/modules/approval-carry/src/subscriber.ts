@@ -1,7 +1,7 @@
 // The module's three subscribers. One event is handled once, by its position (`deliveries`): the rows it changes and the effects
 // it owes commit together, so a re-delivery returns exactly what the first one did.
-//   on_github  the GitHub change feed: a PR's pushes, reviews, retargets and merge groups judge it again; `github.resync` repairs
-//              (and retries a settings pass a failed delivery skipped).
+//   on_github  the GitHub change feed: a PR's pushes, reviews, retargets and merge groups judge it again; `github.resync` repairs;
+//              and any event first retries a settings pass that has not finished.
 //   on_core    the kernel's: a judge check that finished, and a change to this module's setting (a repo newly enabled or switched).
 //   on_own     this module's events: a dismissal a person or Ship asked for, and a verdict a verify read found out of date.
 import { deliverOnce, text, z, type HostApi } from "@aidenhq/core-sdk";
@@ -29,20 +29,28 @@ const num = (e: Ev) => z.number().int().safeParse(e.body.data?.number).data;
 const PR_KINDS = new Set(["pull_request.opened", "pull_request.synchronize", "pull_request.reopened", "pull_request.edited", "pull_request_review.submitted", "pull_request_review.dismissed"]);
 const Group = z.object({ head: z.string(), base_ref: z.string().default(""), prs: z.array(z.object({ number: z.number(), head: z.string() })).default([]) });
 
-/** A repo newly enabled, or whose mode or model changed, judges its open PRs once. */
+/**
+ * A repo newly enabled, or whose mode or model changed, judges its open PRs once. A read that fails part way returns the checks
+ * owed so far (their verdicts are already stored) and leaves the repos unseen, so the next event tries again.
+ */
 async function settingsPass(ctx: HostApi, position: string): Promise<CallEffect[]> {
   const out: CallEffect[] = [];
   const changed = await changedRepos(ctx);
-  for (const repo of changed.repos) for (const p of await openPrs(ctx, repo)) out.push(...(await evaluate(ctx, repo, p.number, position)));
+  try {
+    for (const repo of changed.repos) for (const p of await openPrs(ctx, repo)) out.push(...(await evaluate(ctx, repo, p.number, position)));
+  } catch (err) {
+    console.error("approval-carry: a settings pass stopped part way; the next event tries again", err);
+    return out;
+  }
   await changed.seen();
   return out;
 }
 
 export const onGithub = (input: unknown, ctx: HostApi) =>
-  each(input, ctx, (e) => github(ctx, e, e.body.resource.toLowerCase()));
+  each(input, ctx, async (e) => [...(await settingsPass(ctx, e.position)), ...(await github(ctx, e, e.body.resource.toLowerCase()))]);
 
 async function github(ctx: HostApi, e: Ev, repo: string): Promise<CallEffect[]> {
-  if (e.kind === "github.resync") return [...(await settingsPass(ctx, e.position)), ...(await resync(ctx, repo, e.position))];
+  if (e.kind === "github.resync") return resync(ctx, repo, e.position);
   if (e.kind === "merge_group.closed") {
     await groupClosed(ctx, text(e.body.data?.head));
     return [];
