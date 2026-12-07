@@ -120,8 +120,6 @@ connections:
           fixed:
             /sendResponse: true
     attests: true
-worker:
-  entry: src/worker.ts
 sources:
   microsoft:
     connection: microsoft_365
