@@ -32,8 +32,8 @@ function needsLine(n: number): string {
 }
 /** What Later's toast says: "Hidden until tomorrow", else "Hidden until Fri". */
 const hiddenUntil = (today: string, date: string) => (date === addDays(today, 1) ? "Hidden until tomorrow" : `Hidden until ${untilLabel(today, date)}`);
-const hourIn = (tz: string, d = new Date()) => Number(new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", timeZone: tz }).format(d));
-const timeIn = (tz: string, d: Date) => new Intl.DateTimeFormat(undefined, { ...clockOpts(), timeZone: tz }).format(d);
+const hourIn = (tz: string | undefined, d = new Date()) => Number(new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", timeZone: tz }).format(d));
+const timeIn = (tz: string | undefined, d: Date) => new Intl.DateTimeFormat(undefined, { ...clockOpts(), timeZone: tz }).format(d);
 const faceState = (s: string): FaceState => (s === "working" || s === "queued" ? "working" : s === "failing" || s === "waiting" ? "needs" : "idle");
 const face = (t: FaceRef, size: number, state: FaceState = "idle") => <Face seed={t.key} state={state} size={size} label={t.name} />;
 /** The one line a row shows of someone's words. */
@@ -288,10 +288,11 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
   };
 
   const first = name?.split(/\s+/)[0];
-  const h = hourIn(timezone);
+  // The header is the viewer's own clock (the browser's zone), like every other time shown; the install's timezone is for schedules and days.
+  const h = hourIn(undefined);
   const hello = `Good ${h < 12 ? "morning" : h < 18 ? "afternoon" : "evening"}${first ? `, ${first}` : ""}. `;
   const now = new Date();
-  const date = `${now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", timeZone: timezone })} · ${timeIn(timezone, now)}`;
+  const date = `${now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })} · ${timeIn(undefined, now)}`;
 
   if (!data) return <HomeSkeleton error={q.error} retry={reload} />;
   const gs = data.getStarted;
@@ -630,7 +631,7 @@ function TodayCard({ today }: { today: NonNullable<Home["today"]> }) {
   return (
     <SectionCard title="Today" meta={`${today.events.length} event${today.events.length === 1 ? "" : "s"}`} flush>
       <DigestList
-        items={today.events.map((e) => ({ id: e.id, face: <span className="home-time">{e.all_day ? "All day" : timeIn(today.timezone, new Date(e.start))}</span>, text: e.title, ...(e.url ? { external: e.url } : {}), ...(e.prep ? { link: { label: "Prep ready", href: `#/t/${e.prep}` } } : {}) }))}
+        items={today.events.map((e) => ({ id: e.id, face: <span className="home-time">{e.all_day ? "All day" : timeIn(undefined, new Date(e.start))}</span>, text: e.title, ...(e.url ? { external: e.url } : {}), ...(e.prep ? { link: { label: "Prep ready", href: `#/t/${e.prep}` } } : {}) }))}
         limit={today.events.length}
       />
     </SectionCard>

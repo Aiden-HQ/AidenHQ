@@ -174,6 +174,28 @@ test("quota pauses and resumes the same attempt", async () => {
   expect((await w.events("notice.owner")).length).toBe(1);
 });
 
+test("a key the provider rejects ends the run with a lasting reply, one log line and one notice, and never waits", async () => {
+  const logs: string[] = [];
+  w = await loopWorld({ pauseMs: 300, logs });
+  const agent = await w.agent("a");
+  const rejected = { status: 401, body: JSON.stringify({ error: { message: "User not found." } }) };
+  w.or.reply(rejected);
+  const task = await w.task(agent, { title: "one" });
+  await w.settled(task);
+  const run = await runOf(w, task);
+  expect(await w.steps(run)).not.toContain("sleep:pause:m1:1");
+  const said = (await w.comments(task)).map((c) => c.body);
+  expect(said).toHaveLength(1);
+  expect(said[0]).toContain("Settings > Model and provider");
+  // The provider's raw words are for the log, never the owner's screen.
+  expect(said[0]).not.toContain("User not found");
+  expect(logs.filter((l) => l.startsWith("loop: a model call was refused for its key or sign-in")).length).toBe(1);
+  expect(logs.join("\n")).toContain("User not found.");
+  const notices = await w.events("notice.owner");
+  expect(notices.length).toBe(1);
+  expect(JSON.stringify(notices)).not.toContain("User not found");
+});
+
 test("child done reaches the requester", async () => {
   w = await loopWorld();
   const aiden = await w.agent("aiden");

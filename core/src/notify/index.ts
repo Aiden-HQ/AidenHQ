@@ -5,7 +5,6 @@ import { NOTICE_CHANNELS, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
 export { startOfDay } from "./day.ts";
-import { originChannel } from "./origin.ts";
 import { shownTexts } from "./tap.ts";
 export { tapDecision, tapFromChannel, type ChannelTap, type Tap, type TapDeps } from "./tap.ts";
 import { decisionText } from "./text.ts";
@@ -131,13 +130,6 @@ function ownerClock(zone: string, at: Date): { date: string; hour: number } {
 export function createNotices(d: Deps) {
   const now = d.now ?? (() => new Date());
 
-  // The channel a task's notices try first: where the owner's words on that task came in (the Board: none), else the one
-  // the owner wrote from last. A notice about no task has only the latter.
-  async function firstChannel(q: Pick<Tx, "query">, task: TaskId | undefined, last: string | null): Promise<string | null> {
-    const origin = task === undefined ? undefined : await originChannel(q, d.ws, task, d.moduleOf);
-    return origin === undefined ? last : origin;
-  }
-
   // Records a notice once per source: queued for delivery, held for the digest (routine), muted (an info notice while the owner
   // mutes them) or a duplicate (the same key on the same task, by default the same words, within 10 minutes).
   async function record(tx: Tx, n: Notice, last: string | null, all: Channel[]): Promise<void> {
@@ -154,7 +146,7 @@ export function createNotices(d: Deps) {
     const state = muted ? "muted" : dup ? "duplicate" : routine ? "digest" : "queued";
     // A reply goes first to the channel it answers, in every round, not to wherever the owner wrote last.
     const prefer = (n.via ? d.moduleOf(n.via) : undefined) ?? null;
-    const order = promote(channelOrder(d.setting("channels"), all, n.kind, await firstChannel(tx, n.task, last)).map((c) => c.module), prefer, all);
+    const order = promote(channelOrder(d.setting("channels"), all, n.kind, last).map((c) => c.module), prefer, all);
     await tx.query(
       `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels, prefer, decision_id) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (workspace_id, source) do nothing`,
       [d.ws, n.source, n.task ?? null, n.kind, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order, prefer, n.decision ?? null],
@@ -313,8 +305,7 @@ export function createNotices(d: Deps) {
     let n = row;
     if (n.at === 0 && n.channel === null && n.attempts > 0) {
       const last = (await d.store.pool.query("select last_channel from core.notice_cursor where workspace_id = $1", [d.ws])).rows[0]?.last_channel;
-      const first = await firstChannel(d.store.pool, n.task_id === null ? undefined : TaskId.parse(n.task_id), typeof last === "string" ? last : null);
-      const channels = promote(channelOrder(d.setting("channels"), [...by.values()], n.kind, first).map((c) => c.module), n.prefer, [...by.values()]);
+      const channels = promote(channelOrder(d.setting("channels"), [...by.values()], n.kind, typeof last === "string" ? last : null).map((c) => c.module), n.prefer, [...by.values()]);
       await d.store.pool.query("update core.notices set channels = $3 where workspace_id = $1 and id = $2", [d.ws, n.id, channels]);
       n = { ...n, channels };
     }
