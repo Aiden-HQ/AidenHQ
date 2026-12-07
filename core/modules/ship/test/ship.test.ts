@@ -36,8 +36,13 @@ test("an adopted PR merges once green and its fixes go through code_session", as
   expect(await feed(h, event("check_run.completed", { head: "h1", prs: [7] }))).toEqual([]);
   // The Engineer pushed h2 and its checks went green: Ship asks for the merge at that head, once.
   await h.facts({ head: "h2" });
-  const green = await feed(h, event("check_run.completed", { head: "h2", prs: [7] }));
+  const greenEvent = event("check_run.completed", { head: "h2", prs: [7] });
+  const green = await feed(h, greenEvent);
   expect(green).toEqual([merge(7, "h2")]);
+  // Paused, a replay of that delivery no longer carries its merge.
+  await h.setting("ship_paused", true);
+  expect(await feed(h, greenEvent)).toEqual([]);
+  await h.setting("ship_paused", false);
   expect(await feed(h, event("status", { head: "h2", prs: [7] }))).toEqual([]);
   // A delivered position replays the effects it returned.
   const again = event("pull_request.synchronize", { number: 7, head: "h3" });
