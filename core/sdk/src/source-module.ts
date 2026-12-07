@@ -139,8 +139,8 @@ export async function feedPage(ctx: HostApi, connection: string, tool: string, t
 export async function raiseNotices(ctx: HostApi, connection: string, tool: string): Promise<void> {
   const r = z.object({ notices: z.array(z.object({ key: z.string(), kind: z.enum(["alert", "info"]), text: z.string() })) }).parse(toolObject(tool, await readTool(ctx, connection, tool, {})));
   for (const n of r.notices) {
-    // A source invocation carries no attempt, which the host asks of a notice: it is offered again on every read under its key, and the
-    // connection's own health read still tells the owner. Reading the feed never waits on it.
-    await ctx.notify(n.text, { key: n.key, kind: n.kind }).catch(() => undefined); // ignore: see above
+    // A source invocation carries no attempt, which the host asks of a notice, so it can be refused. The notice is not lost: the adapter offers
+    // it again on every read until its session is healthy, so it goes out once the host takes it. Reading the feed never waits on it, but the refusal is loud.
+    await ctx.notify(n.text, { key: n.key, kind: n.kind }).catch((err: unknown) => console.error(`${tool}: the owner notice ${n.key} was not delivered, and is offered again on the next read:`, err instanceof Error ? err.message : err));
   }
 }
