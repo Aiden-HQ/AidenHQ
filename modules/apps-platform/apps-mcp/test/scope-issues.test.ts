@@ -100,8 +100,9 @@ it("a short scope's row carries its latest pass and cut reason and its last fini
 
 it("a scope whose passes keep being cut stays listed after its counted shortfall ages out, and a fresh shortfall lists it at once", async () => {
   const { run, deps } = await setup();
-  // Two finished short passes ten days ago opened the key; since then every pass is cut before finishing. Their age makes
-  // the two-pass test false, so the row lists the scope but does not quote the counts as a current shortfall.
+  // Two finished short passes ten days ago opened the key; since then every pass is cut before finishing. Their age keeps
+  // them out of the listing window's two-pass test, but the cut rows keep the scope listed and still quote the counts: the
+  // shortfall was real and is the only evidence of the records being missed.
   await run("org:cut", 240, { total: 558, fetched: 520, finished: true });
   await run("org:cut", 230, { total: 558, fetched: 540, finished: true });
   await run("org:cut", 3, { total: 558, fetched: 558, finished: false, detail: "the rate reserve ended this pass" });
@@ -114,7 +115,7 @@ it("a scope whose passes keep being cut stays listed after its counted shortfall
 
   const out = await scopeIssues(deps);
   const cut = out.short.find((r) => r.scope === "org:cut")!;
-  expect(cut).toMatchObject({ total: 558, fetched: 540, short: false, latest_finished: false, detail: "the rate reserve ended this pass" });
+  expect(cut).toMatchObject({ total: 558, fetched: 540, short: true, latest_finished: false, detail: "the rate reserve ended this pass" });
   // The counted passes are 10 days back; the latest pass is the cut one three hours ago.
   const hours = (d: unknown) => Math.round((Date.now() - new Date(d as Date).getTime()) / H);
   expect(hours(cut.latest_at)).toBe(3);

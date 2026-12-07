@@ -894,6 +894,15 @@ test("a scope that keeps being cut with no counted shortfall still names its lat
   assert.doesNotMatch(failed!.reason, /the latest pass at .* finished/);
 });
 
+test("a cut-only scope whose last two counted passes were short keeps quoting them however old they are", () => {
+  // short true: the counts are a real two-pass shortfall, so the open key still names them even when the counted passes are old.
+  const [cut] = shortScopes([{ source: "github", scope: "velocity:acme", total: 558, fetched: 540, short: true, latest_at: "2026-12-07T09:00:00Z",
+    latest_finished: false, detail: "the rate reserve ended this pass", last_finished_at: "2026-11-27T09:00:00Z" }]);
+  assert.match(cut!.reason, /fewer records than the source reported \(540 of 558 in the latest\)/);
+  assert.match(cut!.reason, /last finished pass at 2026-11-27T09:00:00\.000Z/);
+  assert.match(cut!.reason, /the latest pass at 2026-12-07T09:00:00\.000Z was cut; why:/);
+});
+
 test("a cut-only scope whose last counted pass was complete quotes no shortfall", () => {
   // The two-pass count test did not hold (short false): the newest counted pass read 558 of 558, so records are not being missed.
   const [cut] = shortScopes([{ source: "github", scope: "velocity:acme", total: 558, fetched: 558, short: false, latest_at: "2026-12-07T09:00:00Z",

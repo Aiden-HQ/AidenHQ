@@ -149,16 +149,19 @@ export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ fai
           FROM src_meta.ingest_run i JOIN pass p USING (source, scope) LEFT JOIN since s USING (source, scope)
           WHERE i.error IS NULL AND i.finished IS TRUE AND i.total IS NOT NULL AND p.status IS DISTINCT FROM 'retired' AND i.status IS DISTINCT FROM 'gap' AND i.status IS DISTINCT FROM 'running' AND i.finished_at > COALESCE(s.at, '-infinity'))`;
   const last = `last AS (SELECT DISTINCT ON (source, scope) source, scope, total, fetched, finished_at AS last_counted_at FROM counted ORDER BY source, scope, finished_at DESC)`;
-  // The two-pass count test, kept for the shortfall it was built for: the last two finished passes both short, within 8 days.
-  const recent = `recent AS (SELECT source, scope, count(*) = 2 AND bool_and(fetched < total) AND max(finished_at) > now() - interval '8 days' AS short FROM counted WHERE n <= 2 GROUP BY source, scope)`;
+  // The two-pass count test: the last two finished passes that reported a total were both short. Its age decides only whether
+  // the scope is listed now; a scope that keeps being cut keeps quoting the counts, so the open key still names the records
+  // it last measured missing even after they age out of the listing window.
+  const recent = `recent AS (SELECT source, scope, count(*) = 2 AND bool_and(fetched < total) AS shortfall, max(finished_at) AS last_short_at FROM counted WHERE n <= 2 GROUP BY source, scope)`;
   // A scope whose newest pass is cut and that has not finished for 8 days stays in the list even without that count history:
   // fresh cut rows that keep arriving are the evidence, so an already-open key cannot disappear while the scope keeps being cut.
-  // `short` says whether the two-pass count test held: the key quotes its counts as a shortfall only then.
+  // `short` says the last two counted passes were both short: the key quotes its counts as a shortfall only then, whether or
+  // not they are recent enough to list the scope on their own.
   const sh = await d.pool.query(
     `WITH ${since}, ${pass}, ${latest}, ${done}, ${counted}, ${last}, ${recent}
-     SELECT l.source, l.scope, n.total, n.fetched, n.last_counted_at, d.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error, coalesce(r.short, false) AS short
+     SELECT l.source, l.scope, n.total, n.fetched, n.last_counted_at, d.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error, coalesce(r.shortfall, false) AS short
      FROM latest l LEFT JOIN last n USING (source, scope) LEFT JOIN done d USING (source, scope) LEFT JOIN recent r USING (source, scope)
-     WHERE r.short IS TRUE
+     WHERE (r.shortfall IS TRUE AND r.last_short_at > now() - interval '8 days')
         OR (l.latest_finished IS FALSE AND l.latest_error IS NULL AND l.latest_at > now() - interval '8 days'
             AND (d.last_finished_at IS NULL OR d.last_finished_at < now() - interval '8 days'))
      ORDER BY l.source, l.scope`,
