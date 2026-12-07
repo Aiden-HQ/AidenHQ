@@ -55,13 +55,15 @@ export function identityKeys(vault: Vault): string {
 
 // ---- The route table ----
 
-const Identity = z.object({ header: z.string().regex(/^[a-z0-9-]+$/), issuer: z.url(), jwks_url: z.url(), auth_method: z.string().min(1).optional() });
+// https only, as legacy: a front door's keys and issuer over plain http could be swapped on the way. The setting is checked
+// against it when saved (settings/kinds.ts), so a value here that doesn't parse is never the owner's.
+export const AppIdentity = z.object({ header: z.string().regex(/^[a-z0-9-]+$/), issuer: z.url({ protocol: /^https$/ }), jwks_url: z.url({ protocol: /^https$/ }), auth_method: z.string().min(1).optional() });
 type Host = { app: string; origin: string; aud?: string; door?: true };
 export type GateTable = {
   login: "password" | "access" | "header-jwt";
   signin: string;
   access?: { issuer: string; certs_url: string };
-  identity?: z.infer<typeof Identity>;
+  identity?: z.infer<typeof AppIdentity>;
   hosts: Record<string, Host>;
   apps: Record<string, { address: string | null }>;
 };
@@ -84,7 +86,7 @@ export type GateDeps = {
 export async function gateTable(d: GateDeps): Promise<GateTable> {
   const login = z.enum(["password", "access", "header-jwt"]).catch("password").parse(d.setting("app_login"));
   const team = z.string().regex(/^[a-z0-9-]+\.cloudflareaccess\.com$/).optional().catch(undefined).parse(d.setting("access_team"));
-  const identity = Identity.optional().catch(undefined).parse(d.setting("app_identity"));
+  const identity = AppIdentity.optional().catch(undefined).parse(d.setting("app_identity"));
   const { rows } = await d.store.pool.query(
     `select a.name, a.decl->>'expose' = 'true' as expose, a.address, x.host, x.aud
        from core.apps a

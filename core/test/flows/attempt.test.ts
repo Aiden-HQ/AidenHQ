@@ -59,13 +59,14 @@ test("owner reply resumes the same attempt; nobody else's words do", async () =>
     if (intruder) {
       await say(task, "not you", intruder);
       await Bun.sleep(150);
-      expect([name, await status(task), (await w.pending(a, task)).revision]).toEqual([name, "waiting_owner", String(BigInt(before) + 1n)]);
+      // The input of a connector (or the owner's own comment elsewhere) is owed; an agent that did not ask for the task starts nothing.
+      expect([name, await status(task), (await w.pending(a, task)).revision]).toEqual([name, "waiting_owner", String(BigInt(before) + (intruder.kind === "agent" ? 0n : 1n))]);
     }
     await say(task, `answer ${name}`);
-    await w.settled(task, intruder ? 2 : 1);
+    await w.settled(task, intruder && intruder.kind !== "agent" ? 2 : 1);
     const runs = await w.attempts(task);
     expect([name, runs[0]?.state, await w.marks(`pre:${task}`)]).toEqual([name, "done", 1]);
-    if (!intruder) expect((await w.pending(a, task)).revision).toBe(before);
+    if (!intruder || intruder.kind === "agent") expect((await w.pending(a, task)).revision).toBe(before);
   }
   const attesting = await w.task(a, { title: "attesting" });
   await waiting(attesting);

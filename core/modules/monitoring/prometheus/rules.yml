@@ -37,17 +37,8 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "textfile {{ $labels.file }} not rewritten for over 5 minutes (the runner or the gateway)"
-      # ops/host-metrics.sh is the only source of the unit series. When it dies or its file goes stale a frozen snapshot would read as a
-      # failed fleet, so the unit alerts below are gated on the same freshness: absent data is unknown, never "0 active". It runs every 30s; 3 minutes is six misses.
-      - alert: HostMetricsExporterStale
-        expr: |
-          absent(node_textfile_mtime_seconds{file=~".*/units\\.prom"})
-          or absent(aidenhq_unit_active{scope="user"})
-          or (time() - node_textfile_mtime_seconds{file=~".*/units\\.prom"} > 180)
-        for: 2m
-        labels: { severity: warning }
-        annotations:
-          summary: "aidenhq-host-metrics has not written units.prom for over 3 minutes, or wrote no unit at all: unit state is unknown, not 0 active"
+      # Nothing in the release writes units.prom (the legacy host-metrics timer is retired), so the unit alerts below have no data and stay
+      # silent; a stopped service is the updater's health loop's, told to the operator as a `host.alert` (the module's second subscriber).
   - name: services
     rules:
       - alert: ContainerRestarting

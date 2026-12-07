@@ -45,7 +45,7 @@ export type LiveCall = {
   // Undone when the call ends however it ends: open transactions roll back, streams close.
   cleanup: (() => void)[];
   // Frames for a stream this call opened go back on its own call.
-  data(frame: unknown): void;
+  data(frame: unknown, stream?: string): void;
 };
 export type HostFn = {
   args: z.ZodType;
@@ -386,7 +386,7 @@ export function startWorkers(d: WorkersDeps): Workers {
           preReview: PRE_REVIEW.has(op) || op.startsWith("plan:"),
           ended: false,
           cleanup: [],
-          data: (frame) => write(w, { jsonrpc: "2.0", method: "data", params: { call: id, frame } }),
+          data: (frame, stream) => write(w, { jsonrpc: "2.0", method: "data", params: { call: id, frame, ...(stream === undefined ? {} : { stream }) } }),
           resolve,
         };
         live.set(id, c);

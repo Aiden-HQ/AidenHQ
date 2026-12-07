@@ -83,3 +83,15 @@ test("the read tools reach only the module's own services", async () => {
   expect(await call(h, "tool:monitoring.prometheus_query", { query: "up == 0" })).toMatchObject({ status: "success" });
   expect(h.fakes.asked.at(-1)).toBe("/api/v1/query?query=up%20%3D%3D%200");
 });
+
+test("a host service that stayed stopped files one task for the operator (the kernel tells the owner of a core one)", async () => {
+  h = await monitoringWorld();
+  const host = (id: string, severity: string, at = "2026-12-07T10:00:00.000Z") => ({ position: String(pos++), source: "core", kind: "host.alert", actor: { kind: "system" }, body: { id, text: `The ${id} service has been stopped for over 5 minutes.`, severity, at } });
+  const core = host("service:core:caddy:1", "critical");
+  const module = host("service:module:prometheus:2", "warning");
+  const first = (await call(h, "subscriber:monitoring.on_host_alert", { events: [core, module] }, false)) as Record<string, unknown>[];
+  expect(first.map((e) => e.kind)).toEqual(["create_task", "create_task"]);
+  expect(first[0]).toMatchObject({ position: core.position, agent: "chief-of-staff", prefer: "fleet_ops", title: expect.stringContaining("caddy") });
+  expect(await call(h, "subscriber:monitoring.on_host_alert", { events: [core, module] }, false)).toEqual(first);
+  expect(await call(h, "subscriber:monitoring.on_host_alert", { events: [host("service:core:caddy:1", "critical")] }, false)).toEqual([]);
+});

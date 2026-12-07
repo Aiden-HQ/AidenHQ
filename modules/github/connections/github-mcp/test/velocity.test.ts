@@ -413,6 +413,56 @@ it("velocity: a repo's first read lands 365 days as baseline rows, a replay writ
   expect(queries.some((q) => q.includes("pullRequest(number:"))).toBe(false);
 });
 
+it("velocity: a named repo the coverage listing can't read keeps the pass unfinished, naming it", async () => {
+  const { store } = fake();
+  const g = github({});
+  const base = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (path === "/repos/o/gone") throw Object.assign(new Error("GitHub answered 502"), { status: 502 });
+    return base(org, method, path, body, o);
+  };
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a", "o/gone"], now: NOW, pass });
+  expect(pass).toMatchObject({ total: 1, fetched: 1, finished: false, detail: "a named repo could not be read when the pass listed its coverage" });
+});
+
+it("velocity: a pass whose deadline ends the releases batch records the budget, not a refusal", async () => {
+  const { store } = fake();
+  const g = github({});
+  const base = g.gh.request;
+  let reads = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    // The first page has another one, and the clock is past the deadline by the time the loop asks for it.
+    if (body?.query?.includes("releases(first:") && reads++ === 0) {
+      setSystemTime(NOW + BUDGET);
+      return { data: { r0: { releases: { pageInfo: { hasNextPage: true, endCursor: "rel1" }, nodes: [] } } } };
+    }
+    return base(org, method, path, body, o);
+  };
+  const pass: any = {};
+  setSystemTime(NOW);
+  try { await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, deadline: NOW + BUDGET, pass }); } finally { setSystemTime(); }
+  expect(pass).toMatchObject({ finished: false, detail: "the pass hit its time budget" });
+});
+
+it("velocity: a releases batch refused after the deadline records the refusal, not the budget", async () => {
+  const { store } = fake();
+  const g = github({});
+  const base = g.gh.request;
+  let reads = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    // Page 1 names another page, and the page-2 read both passes the deadline and throws: the refusal is what stopped the batch.
+    if (body?.query?.includes("releases(first:") && reads++ === 0) return { data: { r0: { releases: { pageInfo: { hasNextPage: true, endCursor: "rel1" }, nodes: [] } } } };
+    if (body?.query?.includes("releases(first:")) { setSystemTime(NOW + BUDGET); throw new Error("GitHub GraphQL answered 502"); }
+    return base(org, method, path, body, o);
+  };
+  const pass: any = {};
+  setSystemTime(NOW);
+  try { await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, deadline: NOW + BUDGET, pass }); } finally { setSystemTime(); }
+  // The refusal is what stopped the batch, so it is the pass's cut reason even though the clock also ran out.
+  expect(pass).toMatchObject({ finished: false, detail: "a releases/deployments batch was refused" });
+});
+
 it("velocity: a malformed pull request is skipped and the rest land", async () => {
   const { store, tables, issues } = fake();
   const { gh } = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), queue: { 8: { number: 8 }, 9: pr(9, "2026-11-21T20:00:00Z") } });
@@ -434,16 +484,20 @@ it("velocity: a baseline the rate limit interrupts resumes from its saved place,
   const pass: any = {};
   await syncVelocity(store, gh, "o", { coverage: ["o/a"], now: NOW, pass });
   expect([...tables.get("pr_stat")!.keys()]).toEqual(["o/a/1"]);
-  expect(pass).toMatchObject({ total: 1, fetched: 0, finished: false });
+  // The cut is recorded on the pass itself, naming the rate reserve, so the row says why it is unfinished.
+  expect(pass).toMatchObject({ total: 1, fetched: 0, finished: false, detail: "the rate reserve ended this pass" });
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs).toMatchObject({ after: "cur1" });
   expect(scopes.get("velocity:o/a")!.baselined).toBe(false);
 
   limit = false;
   queries.length = 0;
-  await syncVelocity(store, gh, "o", { coverage: ["o/a"], now: NOW + 900_000, pass });
+  const whole: any = {};
+  await syncVelocity(store, gh, "o", { coverage: ["o/a"], now: NOW + 900_000, pass: whole });
   expect([...tables.get("pr_stat")!.keys()].sort()).toEqual(["o/a/1", "o/a/2"]);
   expect(queries.filter((q) => q.includes("pullRequests(first:")).length).toBe(1); // only the rest
-  expect(pass).toMatchObject({ fetched: 1, finished: true });
+  // A fully-read pass is finished and carries no cut reason.
+  expect(whole).toMatchObject({ fetched: 1, finished: true });
+  expect(whole.detail).toBeUndefined();
   expect(scopes.get("velocity:o/a")!.baselined).toBe(true);
 });
 

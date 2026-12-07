@@ -6,6 +6,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Vault } from "./moddb.ts";
+import { entryField, entryKeys } from "./secret-maps.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { refresh, StoredToken } from "./oauth.ts";
 import { tooShort } from "./redact.ts";
@@ -190,12 +191,29 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     return p;
   };
 
+  // A secret-map connection's accounts are its entries (`slack_agent_apps`: one per agent), read from the vault each time.
+  const mapFile = (connection: string): { raw: string | undefined; field: string } | undefined => {
+    const c = connOf(connection);
+    const auth = c ? authOf(c) : "none";
+    if (typeof auth !== "object" || !("secret_map" in auth)) return undefined;
+    return { raw: d.vault.get(`secrets/${d.registry.ownerOf(connection)?.name ?? ""}/${auth.secret_map}`), field: auth.field };
+  };
+  const mapValue = (connection: string, account: string): string | undefined => {
+    const f = mapFile(connection);
+    return f ? entryField(f.raw, account, f.field) : undefined;
+  };
+
   const get = async (borrower: string, account?: string): Promise<Credential | undefined> => {
     const connection = lender(borrower);
     const c = connOf(connection);
     if (!c) return undefined;
     const auth = authOf(c);
     if (auth === "none") return undefined;
+    if (typeof auth === "object" && "secret_map" in auth) {
+      // The entry is named: there is no default one, and "default" is only an entry if the map has one so called.
+      const value = account === undefined ? undefined : mapValue(connection, account);
+      return value === undefined || account === undefined ? undefined : { kind: "header", value, account, scopes: [] };
+    }
     const name = await resolve(connection, account);
     if (!name) return undefined;
     let t = read(connection, name);
@@ -270,6 +288,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (!c) return true;
       const auth = authOf(c);
       if (auth === "none") return false;
+      // Entries are read from the vault each time: nothing is bound to a destination.
+      if (typeof auth === "object" && "secret_map" in auth) return false;
       const account = await resolve(connection);
       const t = account ? read(connection, account) : undefined;
       return !t || !bound(connection, t);
@@ -293,10 +313,12 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       const c = connOf(lender(borrower));
       if (!c) return false;
       const auth = authOf(c);
-      return auth !== "none" && !(typeof auth === "object" && "pairing" in auth);
+      return auth !== "none" && !(typeof auth === "object" && ("pairing" in auth || "secret_map" in auth));
     },
     async accounts(borrower) {
       const connection = lender(borrower);
+      const f = mapFile(connection);
+      if (f) return entryKeys(f.raw, f.field).map((account) => ({ account, isDefault: false }));
       const { rows } = await d.store.pool.query("select account, is_default from core.connection_accounts where workspace_id = $1 and connection = $2 order by account", [d.ws, connection]);
       return rows.map((r) => Row.parse(r)).map((r) => ({ account: r.account, isDefault: r.is_default }));
     },

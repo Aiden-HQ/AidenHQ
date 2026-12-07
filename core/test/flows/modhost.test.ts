@@ -83,6 +83,8 @@ test("capabilities are bound to a live call", async () => {
   // A call that outlives its deadline: its late host call, made with its own real call id by the same live worker, is
   // refused and writes nothing.
   const pid = h.host.workers.pid("official");
+  // The worker answers once before the short deadline starts, so a slow start is not mistaken for a late call.
+  await probe(h, []);
   const late = probe(h, [{ fn: "db.query", args: { sql: "select 1 as one" } }, { sleep: 1_500 }, { fn: "db.query", args: { sql: "insert into notes (id, body) values (9, 'late')" } }], { deadlineMs: 800, tag: "late" });
   expect(await late).toMatchObject({ error: "timeout" });
   // The worker acknowledges the late call once it has attempted the insert: refused, and nothing written.

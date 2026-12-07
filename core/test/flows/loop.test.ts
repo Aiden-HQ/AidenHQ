@@ -178,7 +178,7 @@ test("child done reaches the requester", async () => {
   w = await loopWorld();
   const aiden = await w.agent("aiden");
   const b = await w.agent("b");
-  w.replyAs(aiden, { events: calls(fnCall("c1", "core__task_create", JSON.stringify({ title: "look it up", assignee: { agent: "b" } }))) }, { events: answer("Filed it.") }, { events: answer("B says 42.") });
+  w.replyAs(aiden, { events: calls(fnCall("c1", "core__task_create", JSON.stringify({ title: "look it up", body: "Find the answer.", assignee: { agent: "b" } }))) }, { events: answer("Filed it.") }, { events: answer("B says 42.") });
   w.replyAs(b, { events: answer("The answer is 42.") });
   const mine = await w.task(aiden, { title: "standing" });
   await w.settled(mine);
@@ -195,7 +195,7 @@ test("superseded attempt publishes nothing", async () => {
   const aiden = await w.agent("aiden");
   const b = await w.agent("b");
   const other = await w.agent("other");
-  w.replyAs(aiden, { events: calls(fnCall("c1", "core__task_create", JSON.stringify({ title: "slow", assignee: { agent: "b" } }))) }, { events: answer("Filed.") });
+  w.replyAs(aiden, { events: calls(fnCall("c1", "core__task_create", JSON.stringify({ title: "slow", body: "Take your time.", assignee: { agent: "b" } }))) }, { events: answer("Filed.") });
   w.replyAs(b, { headersMs: 1_500, events: answer("late answer") });
   w.replyAs(other, { events: answer("other's answer") });
   const mine = await w.task(aiden);

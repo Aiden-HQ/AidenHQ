@@ -6,7 +6,7 @@ import type { SourceKey } from "../../../src/kinds/index.ts";
 import { applyEffects, commitPage, loadScope } from "../../../src/sources/index.ts";
 import { sourcesDb } from "../../../test/sources-fixture.ts";
 import { isObj, tsAt, type Obj } from "../src/map.ts";
-import { decl, fetchScope, RateLimited, scopes, SlackError, summonCheck, webhook, type Env, type From, type Paired, type Push } from "../src/source.ts";
+import { APP_EVENTS, decl, fetchScope, RateLimited, scopes, SlackError, summonCheck, webhook, type Env, type From, type Paired, type Push } from "../src/source.ts";
 
 const tapes = (name: string): unknown => JSON.parse(readFileSync(join(import.meta.dir, "tapes", name), "utf8"));
 const GAP = z0(tapes("gap.json"));
@@ -35,6 +35,9 @@ function tapeEnv(o: { stored?: (name: string, params: unknown[]) => Obj[]; fail?
   const calls: string[] = [];
   return {
     calls,
+    async entryApi() {
+      throw new Error("the tape has no agent apps");
+    },
     async api(method, params = {}) {
       if (o.fail && params.cursor === o.fail.cursor && left > 0) {
         left--;
@@ -163,6 +166,7 @@ function pushOf(o: { owner?: Paired; read?: Push["read"]; saved?: [string, strin
     home: async () => ("home" in o ? o.home : "T1"),
     owner: async () => o.owner ?? { user: "UOWNER", channel: "D0" },
     read: o.read ?? (async () => []),
+    appOf: async (agent) => (o.owner?.apps ?? []).find((a) => a.agent === agent),
     hold: async (p) => void o.held?.push(p),
     saveResponse: async (t, u) => void o.saved?.push([t, u]),
     now: () => NOW,
@@ -521,4 +525,41 @@ test("conversations the live feed stored but the owner is not in are scopes too,
   const list = await scopes(tapeEnv({ stored: (name) => (name === "stored" ? [{ channel_id: "D1", channel_type: "im" }, { channel_id: "D9", channel_type: "im" }] : []) }));
   expect(list.filter((s) => s.scope === "D1")).toHaveLength(1);
   expect(list.find((s) => s.scope === "D9")).toEqual({ scope: "D9", retire: "purge", historyDays: 0, everyMs: 86_400_000, requiredBy: ["intake"] });
+});
+
+// An agent's own Slack app: its socket's events are that agent's, by the app's entry, and only what its own bot was sent.
+const ADA = { agent: "ada", app_id: "A2APP", bot_user: "UADABOT" };
+const appFrame = (event: Record<string, unknown>, o: { bot?: string; team?: string } = {}) => ({
+  agent: "ada",
+  body: { team_id: o.team ?? "T1", type: "event_callback", authorizations: [{ is_bot: true, user_id: o.bot ?? "UADABOT" }], event },
+});
+
+test("a DM to an agent's own app is that agent's, with the app's entry, attested as the owner's", async () => {
+  const owner: Paired = { user: "UOWNER", channel: "D0", apps: [ADA] };
+  const dm = { type: "message", channel: "D5", channel_type: "im", user: "UOWNER", ts: "1701000900.000100", text: "look at the invoice" };
+  const r = await webhook(pushOf({ owner }), { type: APP_EVENTS, payload: appFrame(dm) });
+  if (!("items" in r)) throw new Error("not a delivery");
+  expect(r.account).toBe("default");
+  expect(r.items).toHaveLength(1);
+  expect(r.items[0]).not.toHaveProperty("table");
+  expect(r.items[0]?.events?.[0]).toMatchObject({ id: "D5:1701000900.000100", kind: "message", to_agent: "ada", entry: "slack:app:A2APP", from_owner: true });
+});
+
+test("another bot's authorization, another workspace, a pairing code or an unproven app delivers nothing", async () => {
+  const owner: Paired = { user: "UOWNER", channel: "D0", apps: [ADA] };
+  const dm = { type: "message", channel: "D5", channel_type: "im", user: "UOWNER", ts: "1701000900.000100", text: "hello" };
+  // The user-token copy of the same app (the instance's own stream) is not this agent's.
+  expect(await webhook(pushOf({ owner }), { type: APP_EVENTS, payload: appFrame(dm, { bot: "UOTHER" }) })).toMatchObject({ items: [] });
+  expect(await webhook(pushOf({ owner }), { type: APP_EVENTS, payload: appFrame({ ...dm, text: "A".repeat(22) }) })).toMatchObject({ items: [] });
+  expect(await webhook(pushOf({ owner }), { type: APP_EVENTS, payload: appFrame(dm, { team: "T9" }) })).toEqual({ reject: "foreign_installation" });
+  await expect(webhook(pushOf({ owner: { user: "UOWNER", channel: "D0" } }), { type: APP_EVENTS, payload: appFrame(dm) })).rejects.toThrow("no proven app of agent ada");
+});
+
+test("the instance's own stream sees an owner DM with an agent's bot as that agent's, so either stream makes the same event", async () => {
+  const peers = new Map([["D5", "UADABOT"]]);
+  const owner: Paired = { user: "UOWNER", channel: "D0", bot: "UBOT", apps: [ADA], peers };
+  const dm = { team_id: "T1", type: "event_callback", authorizations: [{ is_bot: false, user_id: "UOWNER" }], event: { type: "message", channel: "D5", channel_type: "im", user: "UOWNER", ts: "1701000900.000100", text: "look at the invoice" } };
+  const r = await webhook(pushOf({ owner }), { type: "events_api", payload: dm });
+  if (!("items" in r)) throw new Error("not a delivery");
+  expect(r.items[0]?.events?.[0]).toMatchObject({ id: "D5:1701000900.000100", to_agent: "ada", entry: "slack:app:A2APP" });
 });

@@ -164,7 +164,7 @@ test("each ported tool matches its route", async () => {
   const { lead, helper } = await team(x);
   x.w.bodies.set(lead, async () => ({ reply: "On it." }));
   const mine = z.object({ id: z.string(), identifier: z.string() }).parse(await x.direct("POST", "/api/tasks", { input: { title: "Book flights", assignee: "me", bucket: "today" } }));
-  const work = TaskId.parse(z.object({ id: z.string() }).parse(await x.direct("POST", "/api/tasks", { input: { title: "Draft the agenda", assignee: helper } })).id);
+  const work = TaskId.parse(z.object({ id: z.string() }).parse(await x.direct("POST", "/api/tasks", { input: { title: "Draft the agenda", body: "Draft it.", assignee: helper } })).id);
   await x.w.settled(work);
 
   // Reads: the tool's data is the route's answer.
