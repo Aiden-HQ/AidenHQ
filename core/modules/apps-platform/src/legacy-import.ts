@@ -1,7 +1,7 @@
-// The apps platform's cutover import (phase 8 Task 7). Three legacy stores are staged for it: the accounts database's four
-// `app_*` tables (people's roles per app, each app's default role, the in-app requests and the role change log), the
-// platform's own `apps-mcp.sqlite` (deploys, running commits, incidents, builds, previews, ...) and any SQLite file in an
-// app's volume under `data/apps/`.
+// The apps platform's cutover import (phase 8 Task 7). Two legacy stores are staged for it: the accounts database's four
+// `app_*` tables (people's roles per app, each app's default role, the in-app requests and the role change log) and the
+// platform's own `apps-mcp.sqlite` (deploys, running commits, incidents, builds, previews, ...). An app's volume, its shared
+// host and its secrets are the cutover verb's (core/src/cutover/apps.ts).
 //
 // What lands where:
 //   - roles, defaults and the app task go to the gate's and the app's rows in core (`apps.legacy_gate`, a host function that
@@ -15,18 +15,12 @@ import { legacyImport, z, type HostApi, type LegacyResult } from "@aidenhq/core-
 
 export const ACCOUNTS_DB = "data/kernel/auth/auth.db";
 export const APPS_DB = "data/apps-mcp/apps-mcp.sqlite";
-/** An app's volume: a directory entry, because the files in it belong to the apps, not to this module. */
-export const APPS_DIR = "data/apps/";
 
 const Gate = z.record(z.string(), z.object({ declared: z.boolean(), calls: z.boolean(), roles: z.number(), refused_roles: z.number(), default: z.number(), task: z.number() }));
 type GateRow = z.infer<typeof Gate>[string];
 const str = (v: unknown) => String(v ?? "");
 
 type Role = { email: string; role: string };
-// This op cannot read the app's manifest, so a custom role cannot be checked: a person holding one is imported as `blocked`
-// (legacy denied a role the app no longer declares, and a dropped row would fall back to the app's more open default) and a
-// custom default is not carried (the gate's default is then blocked). Each one is owed, to be set again on the Access page.
-const CORE = new Set(["blocked", "member", "admin"]);
 
 async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: HostApi["host"]): Promise<LegacyResult> {
   const counts: Record<string, number> = {};
@@ -38,18 +32,15 @@ async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: H
 
   const roles = new Map<string, Role[]>();
   for (const x of rows(accounts, "app_roles", "select app, email, role from app_roles order by app, email")) roles.set(str(x.app), [...(roles.get(str(x.app)) ?? []), { email: str(x.email), role: str(x.role) }]);
-  const defaultRows = rows(accounts, "app_defaults", "select app, role from app_defaults");
-  const defaults = new Map(defaultRows.filter((x) => CORE.has(str(x.role))).map((x) => [str(x.app), str(x.role)]));
-  const customRoles = [...roles].flatMap(([app, list]) => list.filter((x) => !CORE.has(x.role)).map((x) => ({ app, ...x })));
-  const customDefaults = defaultRows.filter((x) => !CORE.has(str(x.role)));
-  for (const [app, list] of roles) roles.set(app, list.map((x) => (CORE.has(x.role) ? x : { ...x, role: "blocked" })));
+  // A custom role carries as it is: the new gate admits any role but blocked and hands it to the app, which decides what it may do.
+  const defaults = new Map(rows(accounts, "app_defaults", "select app, role from app_defaults").map((x) => [str(x.app), str(x.role)]));
   const requests = rows(accounts, "app_requests", "select id, app, kind, status from app_requests order by at, id");
   const running = rows(platform, "running", "select app, sha from running order by app");
   const builds = rows(platform, "builds", "select name, stage from builds order by name");
   const incidents = rows(platform, "incidents", "select id, app, kind from incidents where closed_at is null order by id");
 
   // Every app the legacy state names, and each one's task: the imported task carrying its `app-task:<name>` marker.
-  const names = new Set([...roles.keys(), ...defaults.keys(), ...customRoles.map((x) => x.app), ...customDefaults.map((x) => str(x.app)), ...running.map((x) => str(x.app)), ...requests.map((x) => str(x.app)), ...incidents.map((x) => str(x.app))]);
+  const names = new Set([...roles.keys(), ...defaults.keys(), ...running.map((x) => str(x.app)), ...requests.map((x) => str(x.app)), ...incidents.map((x) => str(x.app))]);
   const gate = names.size
     ? Gate.parse(
         await host("apps.legacy_gate", {
@@ -71,8 +62,6 @@ async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: H
   const refused = total((g) => g.refused_roles);
   for (const app of names) if (!declared(app)) gone.add(app);
 
-  for (const x of customRoles) if (declared(x.app)) owe(`${x.app}:${x.email}`, `role:${x.app}:${x.email.toLowerCase()}`, `app.role.${x.role}`, ACCOUNTS_DB);
-  for (const x of customDefaults) if (declared(str(x.app))) owe(str(x.app), `default:${str(x.app)}`, `app.default.${str(x.role)}`, ACCOUNTS_DB);
   for (const x of running) {
     const app = str(x.app);
     if (!declared(app)) continue;
@@ -91,7 +80,6 @@ async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: H
 
   if (gone.size) dropped.push({ table: "apps", why: `${[...gone].sort().join(", ")}: no enabled app of a loaded module has this name now, so its roles, default, requests, incidents and running record are not carried` });
   if (refused) dropped.push({ table: "app_roles", why: `${refused} roles name an address or a role the gate does not accept` });
-  if (customRoles.length || customDefaults.length) dropped.push({ table: "app_roles (custom)", why: `${customRoles.length} roles and ${customDefaults.length} defaults name a role beyond blocked, member and admin; this op cannot check one against the app's manifest, and the gate treats a retired role as blocked, so each person is imported as blocked and each default is not carried: each is owed to be set again on the app's Access page` });
   if (accounts?.has("app_roles")) dropped.push({ table: "app_roles (set_by, at)", why: "the gate keeps who gets which role, not who set it or when" });
   if (accounts?.has("app_access_log")) dropped.push({ table: "app_access_log", why: "the change log of role assignments: the new Access page keeps its own log from the cutover on" });
   if (settled) dropped.push({ table: "app_requests", why: `${settled} requests are answered, closed, or belong to an app no longer declared: only the open ones are owed` });
@@ -103,16 +91,8 @@ async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: H
   if (platform?.has("ports")) dropped.push({ table: "ports", why: "host ports of the compose projects: the new launcher assigns addresses" });
   if (platform?.has("shots")) dropped.push({ table: "shots", why: "the newest app_view screenshot of each app, taken again by the next view" });
   if (platform?.has("withheld")) dropped.push({ table: "withheld", why: "routes held after a failed teardown; the new gate routes only a generation that proved healthy" });
-  // The volumes are files the old host kept; a worker reads staged SQLite stores and writes only its own schema.
-  dropped.push({ table: APPS_DIR, why: "an app's volume is files: a worker reads staged SQLite stores and writes only its own schema, so this op carries no volume (its files are not imported as rows)" });
   return { counts, obligations, dropped };
 }
 
 /** The `ops.legacy_import` handler of the apps platform: `run` with the module's own host functions. */
-export default (rest: string, input: unknown, ctx: HostApi) => {
-  // A SQLite file in an app's volume was staged for this op, which cannot write the app's new volume: carrying on would start
-  // the app on an empty one, so the cutover stops until a carrier for volumes exists.
-  const volumes = z.object({ files: z.array(z.object({ rel: z.string() })) }).parse(input).files.filter((f) => f.rel.startsWith(APPS_DIR));
-  if (volumes.length) throw new Error(`app volume data cannot be carried by the apps platform's import (${volumes.map((f) => f.rel).join(", ")}): copy it into the app's new volume, or remove it from the legacy root, then run the cutover again`);
-  return legacyImport("apps-platform", (r) => run(r, ctx.host))(rest, input, ctx);
-};
+export default (rest: string, input: unknown, ctx: HostApi) => legacyImport("apps-platform", (r) => run(r, ctx.host))(rest, input, ctx);

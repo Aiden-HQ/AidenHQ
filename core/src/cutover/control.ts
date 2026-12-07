@@ -11,6 +11,7 @@ import type { Writes } from "../writes/index.ts";
 import { connectionDir } from "../modhost/index.ts";
 import { connectionsFor, legacyRelease } from "./check.ts";
 import { readConnections } from "./connections.ts";
+import { AppHost, appsPlan, legacyApps, loadedApps, type AppPlan } from "./apps.ts";
 import { carriedStates, type CarriedState } from "./credentials.ts";
 import { checkRelease } from "./decide.ts";
 import { importLegacy } from "./import.ts";
@@ -39,8 +40,16 @@ export const ImportRequest = z.object({
   connections: z.string().optional(),
   legacyVault: z.string().optional(),
   owner: z.string().optional(),
+  appHost: AppHost.optional(),
 });
 export type ImportRequest = z.infer<typeof ImportRequest>;
+/** `/apps`: each legacy app of the staged root and what carries into the apps the held kernel loaded. */
+export const AppsRequest = z.object({ from: z.string().min(1), appHost: AppHost.default({ secrets: [], volumes: [] }) });
+
+/** The held kernel's apps plan: the one the tail writes by and the cutover verb copies volumes by. */
+export async function heldAppsPlan(d: Pick<ControlDeps, "ws" | "store">, r: z.infer<typeof AppsRequest>): Promise<AppPlan[]> {
+  return appsPlan(await loadedApps(d.store, d.ws), legacyApps(r.from), r.appHost);
+}
 
 export type ControlDeps = {
   ws: WorkspaceId;
@@ -93,6 +102,7 @@ export async function runStage(d: ControlDeps, r: ImportRequest): Promise<Import
       ...(r.legacyVault ? { legacyVault: r.legacyVault } : {}),
       vault: d.vault,
       credentials: d.credentials,
+      ...(r.appHost ? { appHost: r.appHost } : {}),
     });
   } finally {
     if (copy) rmSync(copy, { recursive: true, force: true });
@@ -158,6 +168,10 @@ export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
         }
         if (url.pathname === "/signin-check") return json(200, { ok: true, failed: await serial(() => signinCheck(d)) });
         if (url.pathname === "/credentials") return json(200, { ok: true, carried: await serial(() => credentialsCheck(d)) });
+        if (url.pathname === "/apps") {
+          const r = AppsRequest.parse(await req.json());
+          return json(200, { ok: true, apps: await serial(() => heldAppsPlan(d, r)) });
+        }
         return json(404, { error: "no such control" });
       } catch (e) {
         return json(500, { ok: false, error: why(e) });
@@ -170,7 +184,7 @@ export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
 }
 
 /** The CLI's side: one control request to the held kernel, waiting as long as the stage takes. */
-export async function askKernel(path: string, control: "/import" | "/signin-check" | "/credentials", body: unknown): Promise<unknown> {
+export async function askKernel(path: string, control: "/import" | "/signin-check" | "/credentials" | "/apps", body: unknown): Promise<unknown> {
   // as: Bun's own fetch options (a Unix socket, no timeout), which the DOM type does not name.
   const res = await fetch(`http://kernel${control}`, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" }, unix: path, timeout: false } as RequestInit);
   const out = z.object({ ok: z.boolean().optional(), error: z.string().optional() }).loose().parse(await res.json());

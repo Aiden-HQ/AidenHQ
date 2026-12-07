@@ -11,7 +11,7 @@ export { importObligations } from "./effects.ts";
 export { eventsTail, routingTail } from "./events.ts";
 export { readerPositions, sourceScopes } from "./cursors.ts";
 export { hostImports, importModuleStores, legacyImportOp, registerLegacyImport } from "./modules.ts";
-export { askKernel, controlSocket, credentialsCheck, ImportRequest, kernelRunDir, runStage, serveCutover, signinCheck, type ControlDeps } from "./control.ts";
+export { AppsRequest, askKernel, controlSocket, credentialsCheck, heldAppsPlan, ImportRequest, kernelRunDir, runStage, serveCutover, signinCheck, type ControlDeps } from "./control.ts";
 export { stageCopy } from "./copy.ts";
 export { accountsLive, postReport } from "./finish.ts";
 export type { CredentialsPort, ModuleImports } from "./step.ts";
@@ -23,5 +23,6 @@ export { ADAPTER_ACCOUNT, BUILTIN_ACCOUNT, CARRIED_ACCOUNT, Connections, deriveC
 export { bundledManifests, modulesDir } from "./manifests.ts";
 export { importRuns, JOB_STATES, RUN_DAYS, runCutoff, transcript } from "./runs.ts";
 export { importVault, LEGACY_VAPID } from "./vault.ts";
+export { APP_HOST_ENV, AppHost, AppPlan, AppsAnswer, appHostOf, appsPlan, importApps, legacyApps, manifestApps, planLine } from "./apps.ts";
 export { verifyImport, writeVerifyReport, type VerifyCheck, type VerifyDeps, type VerifyReport } from "./verify.ts";
 export { identityStep, importLegacy, pairingsStep } from "./import.ts";

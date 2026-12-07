@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort } from "../../../launcher/protocol.ts";
@@ -80,43 +79,42 @@ test("legacy state imports and re-imports idempotently", async () => {
   const tokens = () => h!.q("select app, hash, next from core.app_tokens where workspace_id = $1 order by app", [h!.ws]);
   const before = await tokens();
   const first = await run(h, mini.root, { "app-task:dash": number });
-  expect(first).toMatchObject({ ok: true, value: { counts: { app_roles: 4, app_defaults: 1, app_tasks: 1 } } });
+  expect(first).toMatchObject({ ok: true, value: { counts: { app_roles: 3, app_defaults: 2, app_tasks: 1 } } });
   const value = (first as { value: { obligations: { key: string; state: string; file: string }[]; dropped: { table: string; why: string }[] } }).value;
-  // Roles are live where the gate reads them: addresses lowercased, the bad address refused, custom roles imported as blocked and owed (legacy
-  // denied a role an app no longer declares; dropping the row would let the default admit them), the removed app's rows not written.
+  // Roles are live where the gate reads them: addresses lowercased, a bad address or role name refused, a custom role and default
+  // carried as they are (the gate admits any role but blocked and the app decides), the removed app's rows not written.
   expect(await live(h)).toEqual({
-    roles: ["dash ann@example.test member", "dash bob@example.test admin", "dash eve@example.test blocked", "pad cy@example.test blocked"],
-    access: [{ app: "dash", host: null, aud: null, default_role: "member" }],
+    roles: ["dash ann@example.test member", "dash bob@example.test admin", "pad cy@example.test reviewer"],
+    access: [
+      { app: "dash", host: null, aud: null, default_role: "member" },
+      { app: "pad", host: null, aud: null, default_role: "reviewer" },
+    ],
     tasks: [{ name: "dash", task_id: task }],
   });
   // What the new core cannot restore is owed: a deploy for each running declared app, a token where it calls connections,
   // the build in flight, the open incident and the open requests; nothing for the removed app or what was settled.
   expect(value.obligations.map((o) => `${o.key} ${o.state}`).sort()).toEqual([
     "build:pad app.build.build",
-    `default:pad app.default.reviewer`,
     `deploy:dash app.running@${"a".repeat(40)}`,
     `deploy:pad app.running@${"b".repeat(40)}`,
     "incident:1 app.incident.unhealthy",
     "request:req_000000000001 app.request.access",
     "request:req_000000000002 app.request.feedback",
-    "role:dash:eve@example.test app.role.Bad Role",
-    "role:pad:cy@example.test app.role.reviewer",
     "token:dash app.token",
   ]);
   expect(value.obligations.find((o) => o.key === "token:dash")?.file).toBe(APPS_DB);
   expect(value.obligations.find((o) => o.key === "request:req_000000000001")?.file).toBe(ACCOUNTS_DB);
   // Every owned table is carried, owed or dropped with its reason.
   const dropped = Object.fromEntries(value.dropped.map((d) => [d.table, d.why]));
-  for (const t of ["apps", "app_roles", "app_roles (custom)", "app_roles (set_by, at)", "app_access_log", "app_requests", "deploys", "running", "builds", "incidents", "previews", "ports", "shots", "withheld", "data/apps/"]) expect(dropped[t]).toBeString();
+  for (const t of ["apps", "app_roles", "app_roles (set_by, at)", "app_access_log", "app_requests", "deploys", "running", "builds", "incidents", "previews", "ports", "shots", "withheld"]) expect(dropped[t]).toBeString();
   expect(dropped.apps).toContain("gone");
-  expect(dropped.app_roles).toStartWith("1 roles");
-  expect(dropped["app_roles (custom)"]).toStartWith("2 roles and 1 defaults");
+  expect(dropped.app_roles).toStartWith("2 roles");
   // Legacy tokens are never copied, and the import mints none: the new core mints a fresh one when the app starts.
   expect(await tokens()).toEqual(before);
   const again = await run(h, mini.root, { "app-task:dash": number });
   expect(again).toMatchObject({ ok: true, value: { counts: { app_roles: 0, app_defaults: 0, app_tasks: 0 } } });
-  expect((again as { value: { obligations: unknown[] } }).value.obligations).toHaveLength(10);
-  expect((await live(h)).roles).toHaveLength(4);
+  expect((again as { value: { obligations: unknown[] } }).value.obligations).toHaveLength(7);
+  expect((await live(h)).roles).toHaveLength(3);
 }, 60_000);
 
 test("a role the owner changed since a first import is never overwritten, and an unknown app task is left unlinked", async () => {
@@ -130,13 +128,12 @@ test("a role the owner changed since a first import is never overwritten, and an
   expect((await live(h)).tasks).toEqual([]);
 }, 60_000);
 
-test("an install without the stores imports nothing and still drops the volume entry", async () => {
+test("an install without the stores imports nothing", async () => {
   h = await world();
   const mini = buildLegacyMini({ stores: [ACCOUNTS_DB, APPS_DB] });
   close = () => mini.close();
   const r = await run(h, mini.root);
   expect(r).toMatchObject({ ok: true, value: { counts: { app_roles: 0, app_defaults: 0, app_tasks: 0 }, obligations: [] } });
-  expect((r as { value: { dropped: { table: string }[] } }).value.dropped.map((d) => d.table)).toContain("data/apps/");
 }, 60_000);
 
 test("the gate host function answers only the apps platform's legacy import", async () => {
@@ -148,18 +145,4 @@ test("the gate host function answers only the apps platform's legacy import", as
   expect(await h.q("select count(*)::int as n from core.app_roles where workspace_id = $1", [h.ws])).toEqual([{ n: 0 }]);
   await expect(legacyGate(d, { op: "legacy_import:apps-platform", module: { name: "apps-platform" } }, { apps: [{ name: "dash", roles: [], extra: 1 }] })).rejects.toThrow();
   expect(await legacyGate(d, { op: "legacy_import:apps-platform", module: { name: "apps-platform" } }, args)).toEqual({ dash: { declared: true, calls: true, roles: 1, refused_roles: 0, default: 0, task: 0 } });
-}, 60_000);
-
-test("an app volume staged for the import stops the cutover rather than start the app on an empty one", async () => {
-  h = await world();
-  const mini = legacy();
-  const rel = "data/apps/dash/dash.db";
-  const vol = join(mini.root, rel);
-  mkdirSync(join(mini.root, "data/apps/dash"), { recursive: true });
-  const db = new DatabaseSync(vol);
-  db.exec("create table notes (id integer primary key)");
-  db.close();
-  const r = await legacyInvoke(h, "apps-platform", mini.root, [ACCOUNTS_DB, APPS_DB, rel]);
-  expect(r).toMatchObject({ error: expect.any(String), why: expect.stringContaining(rel) });
-  expect(await live(h)).toEqual({ roles: [], access: [], tasks: [] });
 }, 60_000);
