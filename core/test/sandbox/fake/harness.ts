@@ -1,7 +1,8 @@
 // The fake Harness the runner tests use in place of a model: it runs the script at the end of the prompt. A resumed session ignores
 // the script and dumps what it was restored to.
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
 import { loadSession, saveSession, type Harness } from "../../../image/runner/harness.ts";
@@ -18,15 +19,63 @@ const Step = z.discriminatedUnion("do", [
   z.object({ do: z.literal("say"), text: z.string() }),
   // Never returns and ignores every signal it is sent (a hung harness).
   z.object({ do: z.literal("hang") }),
+  // A latch: writes `at-<name>` to the out folder, then waits until the test writes `go-<name>` there.
+  z.object({ do: z.literal("wait"), name: z.string() }),
+  // A relaunch of this session waits at this latch (in its own generation's out folder) before it resumes.
+  z.object({ do: z.literal("holdResume"), name: z.string() }),
+  // Holds this much memory (an OOM, once the box's limit is lowered below it).
+  z.object({ do: z.literal("alloc"), mb: z.number() }),
+  // One streamed model call through the kernel's forwarder, retried until it completes (as the harnesses retry, S5).
+  z.object({ do: z.literal("model"), model: z.string(), once: z.boolean().optional() }),
+  // TCP connects to each host:port, written to `connect.json` as host:port -> connected.
+  z.object({ do: z.literal("connect"), targets: z.array(z.string()) }),
+  // A push to the repo's origin, its exit code written to `push.json`.
+  z.object({ do: z.literal("push") }),
 ]);
 
 const OUT = process.env.AIDENHQ_OUT ?? "/aidenhq-out";
 const git = (cwd: string, ...args: string[]) => spawnSync("git", args, { cwd, encoding: "utf8" });
 
+// Writes `at-<name>` and waits for the test's `go-<name>`; false when the box is stopped first.
+async function latch(name: string, abort: AbortSignal): Promise<boolean> {
+  writeFileSync(join(OUT, `at-${name}`), "1");
+  while (!existsSync(join(OUT, `go-${name}`))) {
+    if (abort.aborted) return false;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return true;
+}
+
+const reach = (target: string) =>
+  new Promise<boolean>((resolve) => {
+    const [host, port] = target.split(":");
+    const c = connect({ host, port: Number(port), timeout: 3000 });
+    c.on("connect", () => (c.destroy(), resolve(true)));
+    c.on("timeout", () => (c.destroy(), resolve(false)));
+    c.on("error", () => resolve(false));
+  });
+
+// Each try is logged to `model.jsonl`; the call's last event is the session's final text.
+async function model(kernelUrl: string, token: string, name: string, deadline: Date): Promise<string> {
+  for (let n = 1; ; n++) {
+    try {
+      const r = await fetch(`${kernelUrl}/api/v1/responses`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ model: name, input: "go", stream: true }) });
+      const text = await r.text();
+      appendFileSync(join(OUT, "model.jsonl"), `${JSON.stringify({ n, status: r.status, completed: text.includes("response.completed") })}\n`);
+      if (r.ok && text.includes("response.completed")) return `model ok after ${n}`;
+    } catch (e) {
+      appendFileSync(join(OUT, "model.jsonl"), `${JSON.stringify({ n, error: String(e) })}\n`);
+    }
+    if (Date.now() >= deadline.getTime()) return "model never answered";
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
 const harness: Harness = {
   name: "codex",
-  async run(_spec, o) {
+  async run(spec, o) {
     if (o.resume) {
+      if (existsSync(join(o.stateDir, "hold-resume")) && !(await latch(readFileSync(join(o.stateDir, "hold-resume"), "utf8"), o.abort))) return { exit: "failed", final: "", session: o.resume };
       const status = git(o.workdir, "status", "--porcelain").stdout;
       const log = git(o.workdir, "log", "--format=%H").stdout;
       let state = "";
@@ -62,6 +111,20 @@ const harness: Harness = {
       } else if (s.do === "ready") writeFileSync(join(OUT, "ready"), "1");
       else if (s.do === "say") final = s.text;
       else if (s.do === "hang") await new Promise(() => undefined);
+      else if (s.do === "wait") {
+        // Stopped while waiting, it ends as a harness the runner killed does.
+        if (!(await latch(s.name, o.abort))) return { exit: "failed", final, session };
+      } else if (s.do === "holdResume") writeFileSync(join(o.stateDir, "hold-resume"), s.name);
+      else if (s.do === "alloc") {
+        const held: Buffer[] = [];
+        for (let i = 0; i < s.mb; i++) held.push(Buffer.alloc(1 << 20, 1));
+        writeFileSync(join(OUT, "allocated"), String(held.length));
+      } else if (s.do === "model") final = await model(spec.kernelUrl, o.token, s.model, s.once ? new Date(Date.now() + 1) : o.deadline);
+      else if (s.do === "connect") {
+        const found: Record<string, boolean> = {};
+        for (const t of s.targets) found[t] = await reach(t);
+        writeFileSync(join(OUT, "connect.json"), JSON.stringify(found));
+      } else if (s.do === "push") writeFileSync(join(OUT, "push.json"), JSON.stringify({ code: git(o.workdir, "push", "origin", "HEAD:refs/heads/escape").status }));
       else {
         await new Promise((r) => setTimeout(r, Math.min(s.ms, Math.max(0, o.deadline.getTime() - Date.now()))));
         if (Date.now() >= o.deadline.getTime()) return { exit: "timeout", final, session };

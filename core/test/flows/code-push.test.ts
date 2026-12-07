@@ -176,6 +176,23 @@ test("push lands the session's head once", async () => {
   expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toBe("unknown");
 }, 60_000);
 
+test("a lost answer with the tip at remoteBefore is unknown", async () => {
+  const r = await setup();
+  const p = await pusher(r);
+  const branch = `agent/${p.number}/topic`;
+  // The branch already exists at the base: that is the push's remoteBefore.
+  await git(r.work, "push", "-q", join(r.remotes, "demo.git"), `${r.base}:refs/heads/${branch}`);
+  const head = await session(r, { id: "sbx_rb", task: p.task, agent: p.agent, branch });
+  await p.push({ name: "p1", session: "sbx_rb" });
+  expect(code(p.got.get("p1"))).toBe("ok");
+  expect(await tip(r, branch)).toBe(head);
+  const exec = codePush({ store: r.x.core.store, git: gitCache(r.dir, r.codeHost), codeHost: r.codeHost, launcher: launcherClient({ url: r.launcherUrl, key: () => "k" }), facts: openPrFacts(r.codeHost), scope: { ...r.scope, ...r.publish } }).executor;
+  const [row] = await r.x.q("select effect_key from core.writes where connection = 'code'");
+  // The tip back at remoteBefore proves nothing either way (the push may land late, or the branch was reset): unknown, never failed.
+  await git(r.remotes, "--git-dir", join(r.remotes, "demo.git"), "update-ref", `refs/heads/${branch}`, r.base);
+  expect(await exec.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toBe("unknown");
+}, 60_000);
+
 test("publish rules refuse what legacy refuses", async () => {
   const r = await setup();
   const p = await pusher(r);
