@@ -15,6 +15,8 @@ export type GitCache = {
   has(repo: string, ref: string): Promise<boolean>;
   // The commit a ref names, or undefined.
   resolve(repo: string, ref: string): Promise<string | undefined>;
+  // The tree a commit holds, or undefined.
+  treeOf(repo: string, sha: string): Promise<string | undefined>;
   // Whether a commit is on one of the repo's own branches: a commit fetched only by its sha (a fork's PR head) is not.
   reachable(repo: string, sha: string): Promise<boolean>;
   readFile(repo: string, sha: string, path: string): Promise<Buffer | undefined>;
@@ -164,7 +166,7 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       await ok(repo, ["init", "-q", "--bare"]);
       const defaultBranch = await codeHost.defaultBranch(repo);
       if (defaultBranch.startsWith("-") || (await git(repo, ["check-ref-format", `refs/heads/${defaultBranch}`])).code !== 0) throw new Error(`${repo}'s default branch has a name git refuses`);
-      const { token } = await codeHost.token(repo, "read");
+      const { token } = await codeHost.as(repo, "read");
       await ok(repo, ["fetch", "-q", "--prune", "--no-tags", "--", codeHost.remote(repo), "+refs/heads/*:refs/heads/*"], token);
       if (want && SHA.test(want) && !(await has(repo, want))) await git(repo, ["fetch", "-q", "--no-tags", "--", codeHost.remote(repo), want], token);
       await ok(repo, ["symbolic-ref", "HEAD", `refs/heads/${defaultBranch}`]);
@@ -178,6 +180,12 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       const r = await git(repo, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
       const sha = r.out.toString("utf8").trim();
       return r.code === 0 && SHA.test(sha) ? sha : undefined;
+    },
+    async treeOf(repo, sha) {
+      if (!SHA.test(sha)) return undefined;
+      const r = await git(repo, ["rev-parse", "--verify", "-q", `${sha}^{tree}`]);
+      const tree = r.out.toString("utf8").trim();
+      return r.code === 0 && SHA.test(tree) ? tree : undefined;
     },
     async reachable(repo, sha) {
       if (!SHA.test(sha)) return false;
@@ -308,7 +316,7 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     },
     async prHead(repo, pr) {
       const want = repo.startsWith("local/") ? `refs/changes/${pr}/head` : `refs/pull/${pr}/head`;
-      const { token } = await codeHost.token(repo, "read");
+      const { token } = await codeHost.as(repo, "read");
       const out = await ok(repo, ["ls-remote", "--", codeHost.remote(repo), want], token);
       for (const line of out.split("\n")) {
         const [sha, name] = line.split("\t");
@@ -362,7 +370,7 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       return { files: [...files], diff, cut };
     },
     async remoteTip(repo, branch) {
-      const { token } = await codeHost.token(repo, "read");
+      const { token } = await codeHost.as(repo, "read");
       const want = `refs/heads/${branch}`;
       const out = await ok(repo, ["ls-remote", "--", codeHost.remote(repo), want], token);
       // ls-remote matches by suffix: only the exact ref counts.

@@ -32,7 +32,7 @@ import { startModuleConvergence } from "./modules-live.ts";
 import { declsOf, seedProviders, setupFlows, startBoard, type BoardOpts, type OwnerUpdates } from "./board.ts";
 import { boxAppSessions } from "./app-sessions.ts";
 import { bindBoxOps } from "./box-ops.ts";
-import { bindCodeHostFns, bindRepairFn, moduleFacts, securityPrsFrom } from "./codehost.ts";
+import { bindCodeHostFns, bindRepairFn, moduleFacts, publicationRecorder, securityPrsFrom } from "./codehost.ts";
 import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
 import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
 
@@ -281,7 +281,7 @@ export async function startCore(
       ? appCode({
           git,
           folders: () => [join(host.registry.modules.get("apps-platform")?.dir ?? "/nonexistent", "starter"), ...(host.registry.modules.has("ci") ? [join(host.registry.modules.get("ci")?.dir ?? "/nonexistent", "template")] : [])],
-          head: async (repo) => ((await sb.codeHost.reach(repo, { fresh: true }).catch(() => false)) ? (await git.fetch(repo)).head : undefined),
+          head: async (repo) => ((await sb.codeHost.reachable(repo, { fresh: true }).catch(() => false)) ? (await git.fetch(repo)).head : undefined),
           destination: (repo, existing) => repoRefusal(repo, publishScope, { existing: existing === true }),
           validate: (args) => {
             const a = PublishArgs.safeParse(args);
@@ -319,7 +319,7 @@ export async function startCore(
   const hostTools = host?.tools ?? deps.tools;
   const push =
     sb?.publish && git && launcher
-      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? moduleFacts(host, sb.codeHost) : openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, ...(publish ? { securityPrs: publish.securityPrs } : {}), holderTools }, ...(host && deps.modules ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(appCodeApi ? { app: { pulls: githubPulls({ codeHost: sb.codeHost }), starter: appCodeApi.starter, tickets: appTickets } } : {}) })
+      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? moduleFacts(host, sb.codeHost) : openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, ...(publish ? { securityPrs: publish.securityPrs } : {}), holderTools }, ...(host && deps.modules ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(appCodeApi ? { app: { pulls: githubPulls({ codeHost: sb.codeHost }), starter: appCodeApi.starter, tickets: appTickets, published: host ? publicationRecorder(host) : async () => undefined } } : {}) })
       : undefined;
   const noCode = { kind: "refused" as const, code: "not_wired", why: "pushes need the computers launcher and the install's publish settings" };
   const tools: ToolPorts = {

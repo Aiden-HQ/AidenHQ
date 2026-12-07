@@ -168,8 +168,10 @@ async function closeFixes(q: Query, e: Ev, repo: string, n: number, how: string)
 
 async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise<Effect[]> {
   // A fleet task PR is the one the code host recorded a task opening (never the feed's footer-based author_kind).
-  const task = e.kind === "pull_request.opened" || e.kind === "pull_request.reopened" ? (await readFacts(ctx, e.repo, n)).task : null;
-  const said = await watch(q, e, n, task !== null);
+  // So is a PR the kernel opened for the owner's own app code (its publication, recorded before the PR opened): the install's own, with no task.
+  const opening = e.kind === "pull_request.opened" || e.kind === "pull_request.reopened" ? await readFacts(ctx, e.repo, n) : undefined;
+  const ours = opening !== undefined && (opening.task !== null || opening.published);
+  const said = await watch(q, e, n, ours);
   // Paused, nothing is adopted and no round runs, but stops, drafts, closes and reopens still land, so a resume starts from the PR as it is.
   const adopting = !cfg.paused;
   const s = effective(cfg.raw, e.repo, cfg.fleet);
@@ -187,7 +189,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
   switch (e.kind) {
     case "pull_request.opened":
       if (!adopting) break;
-      if (task !== null) await adopt(q, e, n, "task", null);
+      if (ours) await adopt(q, e, n, "task", null);
       else if (isDependabot(e) && s.dependabot !== "off") {
         await adopt(q, e, n, "dependabot", null);
         if (s.dependabot === "all") {

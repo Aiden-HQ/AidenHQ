@@ -127,6 +127,33 @@ test("a PR opens from the task's own branch, signed, and records its task once; 
   expect((await g.h.db.owner.pool.query("select 1 from mod_github.pr_tasks")).rowCount).toBe(1);
 }, 90_000);
 
+test("a branch the kernel records for an app's code makes a PR from it the install's own, as a task's is, once and only in its own repository", async () => {
+  g = await githubWorld({ publish: { instanceRepo: "acme/instance" } });
+  const state = (o: { fork?: boolean } = {}) => {
+    g!.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: mergeState(o) } : { status: 404 });
+  };
+  const record = async (repo: string, branch: string) => {
+    const r = await g!.h.host.workers.invoke("github", "codehost:published", { repo, branch }, 10_000);
+    return "ok" in r ? r.value : r.why;
+  };
+  // Nothing recorded: not published, and no task either.
+  state();
+  expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { published: false, task: null } });
+  // Recorded before the PR exists, and again by a retry: one record, the repository's name in either case.
+  expect(await record("ACME/api", "fix")).toEqual({});
+  expect(await record("acme/api", "fix")).toEqual({});
+  expect((await g.h.db.owner.pool.query("select repo, branch from mod_github.pr_publications")).rows).toEqual([{ repo: "acme/api", branch: "fix" }]);
+  expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { published: true, task: null } });
+  // A fork's PR from a branch of that name is another's, and so is another repository's.
+  state({ fork: true });
+  expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { published: false } });
+  state();
+  expect(await g.call("pr_state", { repo: "acme/web", number: 7 })).toMatchObject({ kind: "ok", result: { published: false } });
+  // A record is a repository's owner/name and a branch, nothing else.
+  expect(String(await record("not a repo", "fix"))).toContain("invalid");
+  expect((await g.h.db.owner.pool.query("select 1 from mod_github.pr_publications")).rowCount).toBe(1);
+}, 60_000);
+
 test("an open whose answer was lost is proved by the PR now open from its branch, and recorded as the task's", async () => {
   g = await githubWorld({ publish: {} });
   // The PR GitHub made from this write carries its mark, which proves it.
@@ -334,7 +361,7 @@ test("publish facts fail closed: an adoption wins, then the task's own PR, else 
   const w = g;
   const pr = (number: number, repo = "acme/api") => ({ number, repo });
   const open: Record<string, { number: number; repo: string }[]> = { "agent/1/fix": [pr(7)], adopted: [pr(4)], taskless: [pr(5)], "agent/1/other": [pr(9)], "agent/1/upstream": [pr(8, "upstream/api")] };
-  const codeHost: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date() }), remote: () => "", openPulls: async (_repo, branch) => open[branch] ?? [] };
+  const codeHost: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date() }), remote: () => "", openPulls: async (_repo, branch) => open[branch] ?? [] };
   const facts = moduleFacts(w.h.host, codeHost);
   const task = TaskId.parse("00000000-0000-4000-8000-000000000001");
   await w.h.db.owner.pool.query("insert into mod_github.pr_tasks (repo, number, branch, task_id) values ('acme/api', 7, 'agent/1/fix', $1), ('acme/api', 8, 'agent/1/upstream', $1)", [task]);

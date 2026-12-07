@@ -15,6 +15,15 @@ export type CodeHost = {
   // The open pull requests whose head is this branch of the repo, each with the repository it targets (any repo of the
   // fork network: a number is unique only there); none for org `local`.
   openPulls(repo: string, branch: string): Promise<OpenPull[]>;
+  /**
+   * The install's own credential for `access` on `repo`, for the kernel's git and API calls (legacy's `actorFor`): the App where it
+   * is installed and has accepted the permissions, else the owner's own GitHub sign-in, else, for a read, none (a public repository
+   * needs no credential). Never handed to a box: the box paths use `token`, the App's alone.
+   */
+  // `owner`: the owner's sign-in first, for a read the App's installation cannot make (a branch's classic protection needs administration).
+  as(repo: string, access: Access, o?: { owner?: boolean }): Promise<{ token: string; as: "app" | "owner" | "anonymous" }>;
+  /** Whether the install can reach `repo` as itself: the App is installed, or the owner's sign-in sees it (with `write`, may push to it). */
+  reachable(repo: string, o?: { fresh?: boolean; write?: boolean }): Promise<boolean>;
 };
 // The one way a caller asks for a credential: an access kind, mapped here to the installation token's `permissions` (the
 // local arm needs none). A new caller (the GitHub module's issue, PR and actions writes) adds its kind to this map; there
@@ -22,7 +31,7 @@ export type CodeHost = {
 // `pulls`: reading PRs; `pulls_write`: opening and closing them.
 export type OpenPull = { number: number; repo: string };
 export type Access = "read" | "write" | "workflows" | "pulls" | "pulls_write";
-const PERMISSIONS: Record<Access, Record<string, string>> = {
+const PERMISSIONS: Record<Access, Record<string, "read" | "write">> = {
   read: { contents: "read" },
   write: { contents: "write" },
   workflows: { contents: "write", workflows: "write" },
@@ -61,7 +70,7 @@ function appJwt(appId: string, key: string, now: number): string {
 
 const Installation = z.looseObject({ id: z.number().int(), permissions: z.record(z.string(), z.string()).optional() });
 const Token = z.looseObject({ token: z.string().min(1), expires_at: z.string() });
-const Repo = z.looseObject({ default_branch: z.string().min(1) });
+const Repo = z.looseObject({ default_branch: z.string().min(1), permissions: z.looseObject({ push: z.boolean().optional() }).optional() });
 const OPEN_PULLS = `query($owner: String!, $name: String!, $ref: String!) {
   repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { associatedPullRequests(states: OPEN, first: 100) { nodes { number baseRepository { nameWithOwner } } } } }
 }`;
@@ -82,7 +91,7 @@ class NotSetUp extends Error {}
 // The App's id and key are read from the credential store on every mint (`github-app/app_id`, `github-app/key.pem`; the
 // checker App's are the github module's pasted secrets, `names`), so a new App works without a restart. The key is used only
 // to sign here and is never logged.
-export function githubCodeHost(secret: (name: string) => string | undefined, o: { fetchImpl?: typeof fetch; now?: () => number; api?: string; names?: { id: string; key: string; label: string } } = {}): CodeHost & { app: AppMint } {
+export function githubCodeHost(secret: (name: string) => string | undefined, o: { fetchImpl?: typeof fetch; now?: () => number; api?: string; names?: { id: string; key: string; label: string }; /** The owner's own GitHub sign-in token, when GitHub is connected: the credential where the App is not installed (`as`). */ owner?: () => Promise<string | undefined> } = {}): CodeHost & { app: AppMint } {
   const names = o.names ?? { id: "github-app/app_id", key: "github-app/key.pem", label: "GitHub App" };
   const fetchImpl = o.fetchImpl ?? fetch;
   const now = o.now ?? Date.now;
@@ -96,10 +105,10 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     if (!id || !/^[0-9]{1,12}$/.test(id) || !key?.includes("PRIVATE KEY")) throw new Error(`the ${names.label}'s id or key in the vault is not usable`);
     return { id, key: wholePem(key) };
   };
-  const call = async (method: string, path: string, auth: string, body?: unknown) => {
+  const call = async (method: string, path: string, auth: string | undefined, body?: unknown) => {
     const res = await fetchImpl(`${api}${path}`, {
       method,
-      headers: { authorization: `Bearer ${auth}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aidenhq", ...(body ? { "content-type": "application/json" } : {}) },
+      headers: { ...(auth ? { authorization: `Bearer ${auth}` } : {}), accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aidenhq", ...(body ? { "content-type": "application/json" } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(20_000),
     });
@@ -176,16 +185,47 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     },
     forget,
   };
+  // The owner's sign-in, when GitHub is connected: a lookup that fails reads as signed out (the App, or no credential, then serves).
+  const signedIn = async (): Promise<string | undefined> => (await o.owner?.().catch(() => undefined))?.trim() || undefined;
+  const as: CodeHost["as"] = async (repo, access, o = {}) => {
+    if (o.owner) {
+      const own = await signedIn();
+      if (own) return { token: own, as: "owner" };
+    }
+    const t = await app.token(repo, PERMISSIONS[access]);
+    if (t) return { token: t.token, as: "app" };
+    const owner = await signedIn();
+    if (owner) return { token: owner, as: "owner" };
+    if (access === "read" || access === "pulls") return { token: "", as: "anonymous" };
+    throw new Error(`the GitHub App is not installed on ${repo} (or has not accepted ${Object.keys(PERMISSIONS[access]).join(" and ")}), and GitHub is not signed in`);
+  };
   return {
     app,
     reach: async (repo, o) => {
       if (o?.fresh) forget(repo);
       return (await installation(repo)).id !== null;
     },
+    async reachable(repo, o = {}) {
+      if (o.fresh) forget(repo);
+      try {
+        if ((await installation(repo)).id !== null) return true;
+      } catch (e) {
+        if (!(e instanceof NotSetUp)) throw e;
+      }
+      const owner = await signedIn();
+      if (!owner) return false;
+      const [org, name] = repoParts(repo);
+      const r = await call("GET", `/repos/${org}/${name}`, owner);
+      // A repository the sign-in cannot see is answered 404.
+      if (r.status === 404) return false;
+      if (r.status !== 200) throw new Error(`GitHub could not look up ${repo} (it said ${r.status})`);
+      return o.write ? Repo.parse(r.json).permissions?.push === true : true;
+    },
+    as,
     token,
     async defaultBranch(repo) {
       const [owner, name] = repoParts(repo);
-      const r = await call("GET", `/repos/${owner}/${name}`, (await token(repo, "read")).token);
+      const r = await call("GET", `/repos/${owner}/${name}`, (await as(repo, "read")).token || undefined);
       if (r.status !== 200) throw new Error(`GitHub could not read ${repo} (it said ${r.status})`);
       return Repo.parse(r.json).default_branch;
     },
@@ -194,7 +234,9 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     // An answer that cannot be read throws: an unverifiable PR refuses the push.
     async openPulls(repo, branch) {
       const [owner, name] = repoParts(repo);
-      const r = await call("POST", "/graphql", (await token(repo, "pulls")).token, { query: OPEN_PULLS, variables: { owner, name, ref: `refs/heads/${branch}` } });
+      const who = await as(repo, "pulls");
+      if (who.as === "anonymous") throw new Error(`GitHub's pull request lookup needs a credential, and neither the App nor a sign-in reaches ${repo}`);
+      const r = await call("POST", "/graphql", who.token, { query: OPEN_PULLS, variables: { owner, name, ref: `refs/heads/${branch}` } });
       const got = OpenPulls.safeParse(r.json);
       if (r.status !== 200 || !got.success || got.data.errors?.length) throw new Error(`GitHub could not list the pull requests of ${repo}'s ${branch} (it said ${r.status})`);
       // No repository means nothing was looked up; a repository without the branch has no PR on it.
@@ -231,6 +273,14 @@ export function localCodeHost(dir: string): CodeHost {
       return head.slice("refs/heads/".length);
     },
     token: async () => ({ token: "", expiresAt: new Date(8.64e15) }),
+    as: async () => ({ token: "", as: "anonymous" }),
+    reachable: async (repo) => {
+      try {
+        return statSync(path(repo)).isDirectory() && existsSync(join(path(repo), "HEAD"));
+      } catch {
+        return false;
+      }
+    },
     remote: path,
     // Change requests on this server are 3b's codehost-local; until it binds publish facts, none is open.
     openPulls: async () => [],
@@ -248,6 +298,8 @@ export function codeHostFor(o: { local: CodeHost; github?: CodeHost }): CodeHost
     reach: async (repo, ro) => (repoParts(repo)[0] === "local" || o.github ? pick(repo).reach(repo, ro) : false),
     defaultBranch: (repo) => pick(repo).defaultBranch(repo),
     token: (repo, access) => pick(repo).token(repo, access),
+    as: (repo, access, ao) => pick(repo).as(repo, access, ao),
+    reachable: async (repo, ro) => (repoParts(repo)[0] === "local" || o.github ? pick(repo).reachable(repo, ro) : false),
     remote: (repo) => pick(repo).remote(repo),
     openPulls: (repo, branch) => pick(repo).openPulls(repo, branch),
   };

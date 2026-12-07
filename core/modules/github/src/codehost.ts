@@ -311,7 +311,7 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_state: read(
-    "A pull request as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
+    "A pull request as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), whether the kernel opened it for the owner's own app code (`published`), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
     z.object({ repo: repoArg, number, comments: commentsArg.optional() }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -327,8 +327,11 @@ export const codehostReads: Record<string, Read> = {
       const decided = decide(state, pr.headRefOid, Date.now(), seen.review, path);
       // The task that opened it (the code host's own record, written only once GitHub confirmed the open): null for any other PR.
       const opened = (await ctx.db.query("select task_id::text as task from pr_tasks where repo = $1 and number = $2", [`${owner}/${name}`.toLowerCase(), a.number])).rows[0];
+      // Opened by the kernel for the owner's app code: a branch of this repository it recorded before opening (a fork's PR of that name is another's).
+      const published = !(pr.isCrossRepository ?? false) && pr.headRefName != null && (await ctx.db.query("select 1 from pr_publications where repo = $1 and branch = $2", [`${owner}/${name}`.toLowerCase(), pr.headRefName])).rows.length > 0;
       return {
         untrusted: UNTRUSTED,
+        published,
         task: typeof opened?.task === "string" ? opened.task : null,
         state: pr.state,
         head: pr.headRefOid,
@@ -644,6 +647,13 @@ export async function recordDelivered(tool: string, args: unknown, result: unkno
   const pr = Created.safeParse(result);
   if (!a.success || !pr.success || !task) return;
   await ctx.db.query("insert into pr_tasks (repo, number, branch, task_id) values ($1, $2, $3, $4) on conflict (repo, number) do nothing", [a.data.repo.toLowerCase(), pr.data.number, a.data.head, task]);
+}
+
+/** `codehost:published`: the branch the kernel is about to open an app's code PR from, recorded first so no event for the PR can come before its record. */
+export async function recordPublication(input: unknown, ctx: HostApi): Promise<Record<string, never>> {
+  const a = z.object({ repo: z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/), branch: z.string().min(1).max(255) }).parse(input);
+  await ctx.db.query("insert into pr_publications (repo, branch) values ($1, $2) on conflict do nothing", [a.repo.toLowerCase(), a.branch]);
+  return {};
 }
 
 /**
