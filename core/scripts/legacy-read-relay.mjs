@@ -12,7 +12,8 @@ const { mcp } = await import(`file://${root}/kernel/sdk/src/tools-client.ts`);
 const config = (name) => JSON.parse(readFileSync(`${root}/config/kernel/${name}.json`, "utf8"));
 const connections = config("connections");
 const modules = config("modules").modules;
-const max = Number(process.argv[1] ?? 1000);
+const max = Number(process.argv[1]);
+if (!Number.isInteger(max) || max <= 0) throw new Error("the relay's read cap (argv) must be a positive whole number");
 let sent = 0;
 
 // The proxy fences an untrusted connection's text for agents; this caller is code, so it reads inside the fence.

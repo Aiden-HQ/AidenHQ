@@ -21,25 +21,35 @@ const Summary = z.object({
   scopes: z.array(z.object({ scope: z.string(), state: z.string(), live: z.boolean(), last_error: z.string().nullable() })),
 });
 type Summary = z.infer<typeof Summary>;
-const Meta = z.object({ module: z.string(), connection: z.string(), at: z.string(), historyDays: z.number(), summary: Summary });
+const Meta = z.object({ module: z.string(), connection: z.string(), at: z.string(), historyDays: z.number(), settings: z.record(z.string(), z.string()).default({}), summary: Summary });
 export type Meta = z.infer<typeof Meta>;
 
 const digest = (xs: string[]) => createHash("sha256").update([...xs].sort().join("\n")).digest("hex").slice(0, 16);
 
-// The source with its history window cut to `days`: a tape covers a small window, and its replay asks for the same one.
+// The source with its history window cut to `days`, its own and each scope's: a tape covers a small window, and its replay asks
+// for the same one.
 const windowed = (impl: (now: () => Date) => SourceImpl, days: number) => (now: () => Date) => {
   const s = impl(now);
-  return { ...s, decl: { ...s.decl, historyDays: Math.min(s.decl.historyDays, days) } };
+  return {
+    ...s,
+    decl: { ...s.decl, historyDays: Math.min(s.decl.historyDays, days) },
+    scopes: async (...a: Parameters<SourceImpl["scopes"]>) => (await s.scopes(...a)).map((x) => (x.historyDays === undefined ? x : { ...x, historyDays: Math.min(x.historyDays, days) })),
+  };
 };
 
-export async function tapeRun(o: { module: string; connection: string; impl: (now: () => Date) => SourceImpl; tools: ToolRead; at: Date; historyDays: number }): Promise<Summary> {
+// A run is clean when every scope is live with a live cursor and no pass left an error.
+export const clean = (s: Summary) => s.scopes.every((x) => x.last_error === null && x.state === "live" && x.live);
+
+export async function tapeRun(o: { module: string; connection: string; impl: (now: () => Date) => SourceImpl; tools: ToolRead; at: Date; historyDays: number; settings: Record<string, string> }): Promise<Summary> {
   const impl = windowed(o.impl, o.historyDays);
-  const w = await sourceWorld({ module: o.module, connection: o.connection, impl, tools: o.tools, at: o.at, pin: true, bulk: true });
+  const w = await sourceWorld({ module: o.module, connection: o.connection, impl, tools: o.tools, at: o.at, pin: true, bulk: true, settings: o.settings });
   try {
     const failed = await w.connect();
     if (failed) throw new Error(`connect: ${failed.why}`);
     await w.settle({ failures: true });
-    await w.advance(5 * MIN, { failures: true });
+    // Then one more pass of every recurring scope: the clock moves just past the latest one due.
+    const due = (await w.scopes()).flatMap((x) => (x.next_at === null ? [] : [new Date(String(x.next_at)).getTime()]));
+    await w.advance(Math.max(MIN, ...due.map((t) => t - w.now().getTime() + 1000)), { failures: true });
     const tables: Summary["tables"] = {};
     for (const t of impl(w.now).decl.tables) {
       const rows = await w.rows(t.name);
@@ -63,12 +73,18 @@ export function tapesOf(module: string): { tape: string; meta: Meta }[] {
     .map((f) => ({ tape: join(dir, f), meta: Meta.parse(JSON.parse(readFileSync(join(dir, `${f}.json`), "utf8"))) }));
 }
 
-// Replays one tape: no vendor call leaves, an unrecorded read fails naming it.
+// Replays one tape: no vendor call leaves, and an unrecorded read fails naming it (`missed`, even when the source catches it).
 export async function replayTape(t: { tape: string; meta: Meta }, impl: (now: () => Date) => SourceImpl) {
   const tape = openTape({ replay: t.tape });
-  const none: ToolRead = async (_c, tool) => {
+  const missed: string[] = [];
+  const play = withToolTape(async (_c, tool) => {
     throw new Error(`a replay makes no live read (${tool})`);
-  };
-  const summary = await tapeRun({ module: t.meta.module, connection: t.meta.connection, impl, tools: withToolTape(none, tape), at: new Date(t.meta.at), historyDays: t.meta.historyDays });
-  return { summary, unused: tape.unused() };
+  }, tape);
+  const tools: ToolRead = (c, tool, args) =>
+    play(c, tool, args).catch((err: unknown) => {
+      missed.push(tool);
+      throw err;
+    });
+  const summary = await tapeRun({ module: t.meta.module, connection: t.meta.connection, impl, tools, at: new Date(t.meta.at), historyDays: t.meta.historyDays, settings: t.meta.settings });
+  return { summary, unused: tape.unused(), missed };
 }
