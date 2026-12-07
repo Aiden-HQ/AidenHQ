@@ -11,6 +11,7 @@ import { createTask, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
+import { channelChat } from "../chat-fixture.ts";
 
 const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
 const vault = (n: string) => `${n}-test-secret-0123456789abcdef0123456789`;
@@ -152,7 +153,7 @@ async function team(x: Awaited<ReturnType<typeof setup>>) {
   // The `kit` module declares this helper as its teammate (the board port's registry), and it is on the team.
   await x.w.q("update core.agents set module = 'kit', enabled = true where id = $1", [helper]);
   const chat = await x.w.tx((t) => createTask(t, { title: "Chat with lead", assignee: { agent: lead }, by: { kind: "user", user: x.user }, authority: "owner" }));
-  await x.w.q("update core.agents set chat_task = $2 where id = $1", [lead, chat]);
+  await channelChat(x.w.q, lead, chat);
   return { lead, helper, chat };
 }
 

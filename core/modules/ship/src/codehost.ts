@@ -3,7 +3,7 @@
 //           host's own merge verdict (`merge`: merge, wait, fail or done), which already weighs checks, review and receipts.
 //   merge   `github.pr_merge({ repo, number, head })`: the destructive, synchronous merge bound to the reviewed head. It
 //           refuses with "wait: ..." or "fail: ..." until the merge rule holds, so Ship asks once the verdict says merge,
-//           through a task for its own agent (a destructive write is an attempt's, where it is reviewed).
+//           as its own module write: the github module declares it gated by that rule (`tools.gated`).
 //   tier    `code_review.code_review_gate({ repo, number, head })`: code review's tier for the head, read once the PR is
 //           ready to merge, for the repo's `by_tier` rule.
 //   close   `github.pr_close({ repo, number })`.

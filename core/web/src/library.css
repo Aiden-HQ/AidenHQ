@@ -51,7 +51,6 @@
 .sched-rows { display: grid; gap: 8px; }
 .sched-row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: 8px 18px; align-items: center; padding: 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
 .sched-row.failed { border-color: color-mix(in srgb, var(--urgent) 38%, var(--border)); }
-.sched-row.paused { opacity: 0.8; }
 .sched-main { min-width: 0; display: grid; gap: 3px; }
 .sched-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; font-size: var(--text-body); font-weight: 650; letter-spacing: -0.01em; }
 .sched-when { font-size: var(--text-base); color: var(--muted); }

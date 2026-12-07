@@ -7,7 +7,7 @@
 //   quiet      a person's open PR is tracked for the quiet-PR duty (tools.ts `ship_quiet`).
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
-import { AGENT, isMember, MERGE, readFacts, type Facts } from "./codehost.ts";
+import { isMember, MERGE, readFacts, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
 import { decide, wanted, type Book, type Fix } from "./round.ts";
 import { effective, type Settings } from "./settings.ts";
@@ -15,8 +15,13 @@ import { effective, type Settings } from "./settings.ts";
 type Query = HostApi["db"]["query"];
 export const ENGINEER = "engineer";
 
-export type Effect = { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] };
-const Stored = z.array(z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) }));
+export type Effect =
+  | { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] }
+  | { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown> };
+const Stored = z.array(z.union([
+  z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) }),
+  z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()) }),
+]));
 
 const Value = z.object({ value: z.unknown(), rev: z.number().optional() }).optional();
 /** Ship's settings from one read: the values, and the revisions they are at (a change computed from them is pinned to those). */
@@ -44,7 +49,7 @@ const WORDS: Record<Fix, string> = {
   review: "members' review comments or code review's findings are unanswered: address each and reply",
 };
 
-function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fix: Fix, s: Settings): Effect {
+function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fix: Fix, s: Settings): Extract<Effect, { kind: "create_task" }> {
   const { head, generation } = at;
   const guard = s.protected.length ? ` Do not change these paths: ${s.protected.join(", ")}.` : "";
   return {
@@ -54,18 +59,6 @@ function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fix
     title: `Ship: fix ${fix} on ${e.repo}#${n}`,
     body: `Ship works ${url(e.repo, n)} (head ${head.slice(0, 12)}): ${WORDS[fix]}. Check the branch out and publish to that same branch with code_session; do not open a new PR. Follow your ship skill.${guard}`,
     markers: [markerOf(e.repo, n, at, fix)],
-  };
-}
-
-/** The merge of one head, asked of Ship's agent: it calls the code host's merge, which re-checks everything at that head. */
-function mergeTask(e: Ev, n: number, at: { head: string; generation: number }, tries: number): Effect {
-  return {
-    position: e.position,
-    kind: "create_task",
-    agent: AGENT,
-    title: `Ship: merge ${e.repo}#${n}`,
-    body: `Ship found ${url(e.repo, n)} ready to merge at head ${at.head}. Call ${MERGE.tool} once with repo ${e.repo}, number ${n} and head ${at.head}, exactly, and finish with its answer in one line.`,
-    markers: [`ship:merge:${e.repo.toLowerCase()}#${n}:${at.head}:g${at.generation}:${tries}`],
   };
 }
 
@@ -203,9 +196,10 @@ async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Settings, cfg:
     return [];
   }
   if (d.kind === "merge") {
-    // A merge is destructive, so it is an attempt's (where it is reviewed): a task for Ship's own agent, bound to this head.
-    const tries = z.number().parse((await q("update adoptions set merge_asked = $3, merge_asked_at = now(), merge_tries = merge_tries + 1 where repo = $1 and number = $2 returning merge_tries", [repo, n, f.head])).rows[0]?.merge_tries);
-    return [mergeTask(e, n, at, tries)];
+    // The code host's merge, bound to this head: its own merge rule (the gate this verdict came from) is checked again at
+    // intent and right before sending, so Ship makes it as a module write with no agent and no review (`tools.gated`).
+    await q("update adoptions set merge_asked = $3, merge_asked_at = now() where repo = $1 and number = $2", [repo, n, f.head]);
+    return [{ position: e.position, kind: "call", connection: MERGE.connection, tool: MERGE.tool, args: { repo: e.repo, number: n, head: f.head, ask: `ship:${e.position}` } }];
   }
   if (d.kind === "fix") {
     const task = fixTask(e, n, at, d.fix, s);
@@ -243,7 +237,8 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
     for (const e of events) {
       const prior = (await q("select effects from deliveries where position = $1", [e.position])).rows[0];
       let out: Effect[];
-      if (prior) out = Stored.parse(prior.effects);
+      // A replay returns what the first delivery owed, except a merge once Ship is paused: the kill switch holds it.
+      if (prior) out = Stored.parse(prior.effects).filter((x) => !(cfg.paused && x.kind === "call"));
       else {
         out = [];
         for (const n of prsOf(e)) out.push(...(await onPr(q, ctx, e, n, cfg)));

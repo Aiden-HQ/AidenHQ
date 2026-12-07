@@ -34,6 +34,7 @@
 .ui-count { font-size: var(--text-base); color: var(--muted); font-variant-numeric: tabular-nums; }
 .ui-info { display: inline-flex; color: var(--faint); cursor: help; border-radius: 50%; }
 .ui-info:hover, .ui-info:focus-visible { color: var(--muted); outline: none; }
+.ui-info:focus-visible { box-shadow: var(--ring); }
 .ui-section-aside { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 /* Two columns that become one: the work, and a rail of facts (module, agent and app pages). */
