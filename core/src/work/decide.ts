@@ -13,9 +13,11 @@ export type WaitOn =
   | { kind: "delivery"; run?: string | undefined; wait: string; write: WriteId };
 export type Status = "open" | "waiting_owner" | "done" | "cancelled";
 export type Assignee = { agent: AgentId } | { user: UserId };
+// Who filed the task: an agent's `task_create`, or a module's subscriber (a module is not an agent, so it gets an event, not a part).
+export type Filer = { kind: "agent"; agent: AgentId } | { kind: "module"; module: string };
 // `run` is the current assignee's live run (its pending row's `live_run`), so a reassignment can supersede it.
 // `parked`: the task sits on a team address no member can take, so a comment wakes nobody until it is assigned again.
-export type TaskState = { status: Status; assignee: Assignee; waiting: WaitOn | null; run: string | null; parked?: boolean };
+export type TaskState = { status: Status; assignee: Assignee; waiting: WaitOn | null; run: string | null; parked?: boolean; filer?: Filer };
 
 export type TaskEvent =
   // `starts: false`: an agent that is neither the task's asker nor a fleet overseer wrote it, so it starts no work (the sender is told once).
@@ -37,6 +39,10 @@ export type TaskEffect =
   | { kind: "supersede"; run: string }
   | { kind: "retire_pending"; agent: AgentId }
   | { kind: "event"; event: string }
+  // The owner answered a task it holds: the filer runs on its own part, which carries the words as input.
+  | { kind: "filer_part"; agent: AgentId; input: Input; comment?: string }
+  // A module filed it: a workspace event its subscriber may read.
+  | { kind: "owner_replied"; module: string; comment?: string }
   // The agent whose comment started nothing is told, once, whom to ask.
   | { kind: "redirect"; agent: AgentId }
   // The owner hears of it (recorded through the one notice recorder).
@@ -65,6 +71,14 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
         return { state: { ...t, status: "open" }, effects: [...(t.parked ? [] : enqueue(input, e.id)), { kind: "event", event: "task.reopened" }] };
       }
       if (quiet && e.from.kind === "agent") return { state: t, effects: [{ kind: "redirect", agent: e.from.agent }] };
+      // The owner answered a task it holds and no agent is its assignee: the filer hears it on its own part, never on this task.
+      // A task waiting on an agent's reply is that agent's to answer, so it keeps the branch above.
+      if (!agent && t.waiting?.kind !== "reply" && e.ownerPrincipal && t.filer) {
+        const effects: TaskEffect[] = t.filer.kind === "agent"
+          ? [{ kind: "filer_part", agent: t.filer.agent, input, ...(e.id ? { comment: e.id } : {}) }]
+          : [{ kind: "owner_replied", module: t.filer.module, ...(e.id ? { comment: e.id } : {}) }];
+        return { state: t, effects };
+      }
       return { state: t, effects: own || t.parked ? [] : enqueue(input, e.id) };
     }
     case "assign": {
