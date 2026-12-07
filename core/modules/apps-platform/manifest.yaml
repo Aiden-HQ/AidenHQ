@@ -4,7 +4,10 @@ title: Apps platform
 description: Builds, runs and updates the small apps your agents make for you. Always on.
 apps_host: true
 migrations: true
-worker: { entry: src/main.ts }
+worker: { entry: src/worker.ts }
+# The accounts database's app tables, the platform's own store and every SQLite file of an app's volume.
+legacy_import:
+  files: [data/kernel/auth/auth.db, data/apps-mcp/apps-mcp.sqlite, data/apps/]
 connections:
   apps:
     transport: { kind: worker }
