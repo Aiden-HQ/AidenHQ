@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -360,6 +360,19 @@ test("a check writes its verdict", async () => {
   expect(await (await file(id, "verdict.json")).json()).toEqual({ pass: true });
   rmSync(ctx, { recursive: true, force: true });
 });
+
+test("removing a run stops its staging job: nothing is published and no temp folder is left", async () => {
+  const id = `${RUN}s`;
+  const build = PutRun.parse({ gen: 1, spec: { kind: "build", builder: "unused", tag: `t-${RUN}`, timeoutMs: 60_000, base: IMAGE } });
+  // The first launch starts staging the base and answers busy.
+  expect((await put(id, build)).status).toBe(503);
+  const dirs = ["base", "base.next"].map((d) => join(state, "runs", id, d));
+  expect((await api(`/runs/${id}?gen=1&remove=1`, { method: "DELETE" })).status).toBe(200);
+  // The job outlives the removal by its save and unpack; once it has seen the removal it leaves nothing behind.
+  await new Promise((r) => setTimeout(r, 8_000));
+  expect(dirs.map((d) => existsSync(d))).toEqual([false, false]);
+  await api(`/runs/${id}?gen=1&purge=1`, { method: "DELETE" });
+}, 60_000);
 
 test("a check past its time limit is killed, and a context with a link is refused", async () => {
   const id = `${RUN}k`;

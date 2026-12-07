@@ -270,7 +270,8 @@ export async function startCore(
     // The sources' views may have changed: every app login reads exactly its declared sources' views again.
     await host?.apps.reconcile();
   }
-  const runSources = srcCfg && sourceList.size > 0 ? srcCfg : undefined;
+  // The runner runs wherever sources can load, even with none loaded yet: a module the owner turns on live brings its own.
+  const runSources = srcCfg;
   let sourcesDeps: SourcesDeps | undefined;
   let writes: Writes | undefined;
   for (const src of sourceList.values()) {
@@ -384,6 +385,16 @@ export async function startCore(
       ? startPrebuilder(store, { launcher, git, baseImage: sb.image, listed: sb.scope.listed, now, whenOpen: () => opened }, { everyMs: sb.prebuildEveryMs ?? 30 * 60_000 })
       : undefined;
   if (host) await syncSubscribers(store, host.registry.ws, host);
+  // Each source connection's accounts against its sign-ins (a sign-in saved or removed while no source ran), as retried runs.
+  const queueAccountSync = async (sources: LoadedSource[], tag: string) => {
+    if (!host) return;
+    const ws = host.registry.ws;
+    await store
+      .tx(async (tx) => {
+        for (const c of new Set(sources.map((l) => l.connection))) await spawnAccountsSync(started.engine, tx, ws, c, `${tag}:${c}`);
+      })
+      .catch((err: unknown) => console.error("sources: the account sync could not be queued", err));
+  };
   // A module the owner turned on or off: its subscriptions follow, and its sources where a source runner runs.
   const modulesChanged = async (changed: string[]) => {
     if (!host) return;
@@ -391,15 +402,23 @@ export async function startCore(
     if (deps.sources) return;
     if (!runSources || !schemaDeps) {
       const waiting = changed.filter((n) => Object.keys(host.registry.modules.get(n)?.manifest.sources ?? {}).length);
-      if (waiting.length) console.error(`runtime: ${waiting.join(", ")} declare sources, and this kernel started with none: they ingest from the next start`);
+      if (waiting.length) console.error(`runtime: ${waiting.join(", ")} declare sources, but this kernel has no source runner (it started without a module host): they ingest from the next start`);
       return;
     }
     for (const [k, s] of sourceList) if (changed.includes(s.module)) sourceList.delete(k);
     // A summon reaction stays only where it is one of this start's kernel receipts; a new one joins at the next start.
+    const added: LoadedSource[] = [];
     for (const l of await hostSources(host, schemaDeps, host.registry.ws, changed)) {
       const { summon, ...rest } = l;
       const receipt = summon && reactionAllowed(host, l) && systemTools.some((t) => t.connection === l.connection && t.tool === summon.react);
-      sourceList.set(l.decl.name, receipt ? l : rest);
+      const src = receipt ? l : rest;
+      sourceList.set(l.decl.name, src);
+      added.push(src);
+    }
+    // What start-up does for every source, for the ones just added: built-ins connect, sign-ins get their account sync.
+    if (sd) {
+      await connectBuiltinSources(host, sd, host.registry.ws, added);
+      await queueAccountSync(added, `enable:${crypto.randomUUID()}`);
     }
   };
   const router = startRouter({
@@ -417,12 +436,7 @@ export async function startCore(
     // kernel ran), as retried runs.
     if (sd && host) {
       const ws = host.registry.ws;
-      const boot = crypto.randomUUID();
-      void store
-        .tx(async (tx) => {
-          for (const c of new Set(sd.loaded().map((l) => l.connection))) await spawnAccountsSync(started.engine, tx, ws, c, `start:${boot}:${c}`);
-        })
-        .catch((err: unknown) => console.error("sources: the start-up account sync could not be queued", err));
+      void queueAccountSync(sd.loaded(), `start:${crypto.randomUUID()}`);
     }
     const scheduler = startScheduler(store, work, {
       reconcile: async () => {

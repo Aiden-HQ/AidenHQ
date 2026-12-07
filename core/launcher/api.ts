@@ -121,9 +121,19 @@ export function controlServer(cfg: Config, runtime: string) {
   // pinned syft with no network (one image saved at a time, its tar removed after), so the box sees SBOMs, never layers.
   // `index.tsv` (file, ref, error) is written last, so its presence means staged; until then the launch answers busy and
   // the kernel asks again. `complete` marks an enumeration Docker answered in full.
-  const staging = new Set<string>();
+  // A run's staging job in flight; removing the run cancels it, so it never publishes into a removed run.
+  const staging = new Map<string, { cancelled: boolean }>();
+  const startStaging = (id: string, job: (token: { cancelled: boolean }) => Promise<void>, what: string) => {
+    const token = { cancelled: false };
+    staging.set(id, token);
+    void job(token)
+      .catch((e: unknown) => console.error(`launcher: staging ${what} for ${id}:`, e))
+      .finally(() => {
+        if (staging.get(id) === token) staging.delete(id);
+      });
+  };
   const oneLine = (s: string, or: string) => (s.trim() || or).replace(/\s+/g, " ").slice(-300);
-  async function stageImages(id: string, own: string) {
+  async function stageImages(id: string, own: string, job: { cancelled: boolean }) {
     const dir = imagesDir(cfg.state, id), next = `${dir}.next`, work = join(next, "work");
     const ps = await docker(["ps", "-q", "--no-trunc"]);
     const running = ps.stdout.split("\n").filter(Boolean);
@@ -142,6 +152,7 @@ export function controlServer(cfg: Config, runtime: string) {
     if (mine.exitCode !== 0) lines.push(`-\t${own}\t${oneLine(mine.stderr, "docker image inspect failed")}`);
     let n = 0;
     for (const [ref, img] of seen.values()) {
+      if (job.cancelled) break;
       const file = `${String(++n).padStart(3, "0")}.json`, name = `aidenhq-sbom-${id}-${n}`;
       const save = await docker(["save", "-o", join(work, "image.tar"), img], { timeoutMs: 30 * 60_000 });
       const scan = save.exitCode === 0
@@ -159,6 +170,7 @@ export function controlServer(cfg: Config, runtime: string) {
       mkdirSync(work);
     }
     rmSync(work, { recursive: true, force: true });
+    if (job.cancelled) return void rmSync(next, { recursive: true, force: true });
     if (ps.exitCode === 0 && pairs.exitCode === 0 && mine.exitCode === 0) writeFileSync(join(next, "complete"), "");
     writeFileSync(join(next, "index.tsv"), lines.map((l) => `${l}\n`).join(""));
     rmSync(dir, { recursive: true, force: true });
@@ -166,7 +178,7 @@ export function controlServer(cfg: Config, runtime: string) {
   }
 
   // A build's base, saved from Docker and unpacked as the OCI layout BuildKit reads (`index.json` last means staged).
-  async function stageBase(id: string, image: string) {
+  async function stageBase(id: string, image: string, job: { cancelled: boolean }) {
     const dir = baseDir(cfg.state, id), next = `${dir}.next`;
     rmSync(next, { recursive: true, force: true });
     mkdirSync(next, { recursive: true });
@@ -180,6 +192,7 @@ export function controlServer(cfg: Config, runtime: string) {
     const x = await exec("tar", ["-xf", join(next, "base.tar"), "-C", next, "--no-same-owner"], { timeoutMs: 10 * 60_000 });
     rmSync(join(next, "base.tar"), { force: true });
     if (x.exitCode !== 0) throw new Error(`unpacking ${image}: ${x.stderr.trim()}`);
+    if (job.cancelled) return void rmSync(next, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
     renameSync(next, dir);
   }
@@ -225,21 +238,11 @@ export function controlServer(cfg: Config, runtime: string) {
       // A check runs only on the snapshot the kernel sent; without it the run is refused, never started on an empty tree.
       if (spec.kind === "check" && !existsSync(join(inDir(cfg.state, id), "ws"))) throw new Problem(409, "no_context", `run ${id} has no workspace snapshot`);
       if (spec.kind === "build" && spec.base && !existsSync(join(baseDir(cfg.state, id), "index.json"))) {
-        if (!staging.has(id)) {
-          staging.add(id);
-          void stageBase(id, spec.base)
-            .catch((e: unknown) => console.error(`launcher: staging the base for ${id}:`, e))
-            .finally(() => staging.delete(id));
-        }
+        if (!staging.has(id)) startStaging(id, (t) => stageBase(id, spec.base ?? "", t), "the base");
         throw new Problem(503, "busy", "staging the base image");
       }
       if (spec.kind === "check" && spec.images && !existsSync(join(imagesDir(cfg.state, id), "index.tsv"))) {
-        if (!staging.has(id)) {
-          staging.add(id);
-          void stageImages(id, spec.image)
-            .catch((e: unknown) => console.error(`launcher: staging images for ${id}:`, e))
-            .finally(() => staging.delete(id));
-        }
+        if (!staging.has(id)) startStaging(id, (t) => stageImages(id, spec.image, t), "images");
         throw new Problem(503, "busy", "staging the images to scan");
       }
       // A running app keeps serving until its replacement's image, network, volume and secrets are ready.
@@ -497,9 +500,14 @@ export function controlServer(cfg: Config, runtime: string) {
     for (const b of some) await stopBox(b.name);
     if (mode === "stop") return { stopped: some.map((b) => b.name) };
     for (const b of some) await rmBox(b.name);
-    // Staged images and a build's base are large and read only by the run: they go with its containers.
-    rmSync(imagesDir(cfg.state, id), { recursive: true, force: true });
-    rmSync(baseDir(cfg.state, id), { recursive: true, force: true });
+    // Staged images and a build's base are large and read only by the run: they go with its containers. A job still
+    // staging them stops publishing and removes its own temp folder; with none in flight a leftover one is removed here.
+    const job = staging.get(id);
+    if (job) job.cancelled = true;
+    for (const d of [imagesDir(cfg.state, id), baseDir(cfg.state, id)]) {
+      rmSync(d, { recursive: true, force: true });
+      if (!job) rmSync(`${d}.next`, { recursive: true, force: true });
+    }
     // Acknowledged only once they are gone: the kernel records the removal and stops asking.
     const left = (await boxes(id)).filter((b) => b.gen <= gen);
     if (left.length) throw new Problem(500, "remove_failed", `${left.map((b) => b.name).join(", ")} could not be removed`);
