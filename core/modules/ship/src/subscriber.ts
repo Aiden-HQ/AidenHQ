@@ -347,8 +347,9 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     // intent and right before sending, so Ship makes it as a module write with no agent and no review (`tools.gated`).
     await q("update adoptions set merge_asks = case when merge_asked = $3 then merge_asks + 1 else 1 end, merge_asked = $3, merge_asked_at = now() where repo = $1 and number = $2", [repo, n, f.head]);
     // `ref` names the merge, so how it ended comes back to Ship as its own `call.outcome`.
-    // A head GitHub refused to queue as part of a stack is asked through its stack API (the code host sends it as the owner's sign-in).
-    const stack = r.stack_head === f.head;
+    // A head GitHub refused to queue as part of a stack is asked through its stack API (the code host sends it as the owner's sign-in),
+    // while the verdict still says the merge goes through a queue.
+    const stack = r.stack_head === f.head && f.viaQueue;
     out.push(call(e.position, MERGE, { repo: e.repo, number: n, head: f.head, ask: `ship:${e.position}`, ...(stack ? { stack: "merge_queue" } : {}) }, mergeRef(e.repo, n, f.head, stack)));
   }
   // A retarget or title edit asked again (the first did not land), or a refused re-run of stuck jobs, refreshes its ask; the
