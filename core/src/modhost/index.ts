@@ -6,6 +6,7 @@ import type { AttemptRef, Authority, Refusal, WorkspaceId } from "../kinds/index
 import { authorize, authorizeAgent, holds, type LimitsOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor, ReviewHook, ToolPorts, ToolResult } from "../writes/index.ts";
+import { ADDED_MODULE, addedConnections, type Added } from "./added.ts";
 import { appsAccess, type Apps } from "./apps.ts";
 import { credentialStore, type CredentialStore } from "./credentials.ts";
 import { createExecutor } from "./executor.ts";
@@ -15,7 +16,7 @@ import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, writeHome, type Seed } from "./declarations.ts";
-import { codeRefused, KERNEL_DIGEST, loadModules, publishOrder, readNamed, refuseModule, publishModule, retractModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { codeRefused, KERNEL_DIGEST, loadModules, publishOrder, readNamed, refuseModule, publishModule, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
@@ -28,6 +29,7 @@ import { createToolHost } from "./tools.ts";
 import { HostRefused, opNamespaces, startWorkers, type CallBy, type HostFn, type LiveCall, type Workers } from "./workers.ts";
 
 export { adapterClient, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient, type AdapterClientOpts, type AdapterPairing } from "./adapter-client.ts";
+export { ADDED_CALLBACK, ADDED_MODULE, ADDED_NAME, propose, type Added, type AddedAuth, type AddedDef, type AddedRow, type AddedSecrets, type AddedTool, type DraftTest } from "./added.ts";
 export { appSchema, appSources, appTokenSecret, mountAppCalls, type AppCaller, type AppCalls, type Apps } from "./apps.ts";
 export type { Credential, CredentialStore } from "./credentials.ts";
 export { hostMatches, type Credentials } from "./host-api.ts";
@@ -110,6 +112,14 @@ export type ModuleHost = {
   settingsChanged(): Promise<void>;
   credentials: CredentialStore;
   signin: Signin;
+  // The owner's own connections (an MCP server or an HTTP API), served as one kernel-owned module.
+  added: Added;
+  // Writes one of a loaded module's pasteable secrets (`pasteableSecrets`); an empty value clears it. A secret a
+  // connection signs with (its header key or path token) goes to the credential store, bound to that connection.
+  saveSecret(module: string, name: string, value: string): Promise<{ ok: true } | Refusal>;
+  // An organisation's shared values over the owner's own, all or nothing: `set` keeps the owner's value aside the first
+  // time; `unset` puts it back (one the owner pasted since stays). A failed write restores everything it touched.
+  shareSecrets(set: { module: string; secret: string; value: string }[], unset: { module: string; secret: string }[]): Promise<{ ok: true } | Refusal>;
   // The account an adapter connection is linked as, which its sources follow: `[account]` while linked, `[]` once unlinked, undefined
   // when the connection is not an adapter's or its state is unknown (a failing health read changes nothing).
   pairedAccounts(connection: string): Promise<string[] | undefined>;
@@ -129,6 +139,19 @@ export type ModuleHost = {
 };
 
 const TOOL_MS = 60_000;
+
+/** The secrets the owner may paste for a module: its host-bound `secrets`, its sign-in clients' values and its setup
+ *  flows' paste steps. */
+export function pasteableSecrets(m: LoadedModule): string[] {
+  const clients = Object.values(m.manifest.connections ?? {}).flatMap((c) => {
+    const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
+    if (typeof auth !== "object") return [];
+    if ("oauth" in auth) return [auth.oauth.client?.id_secret, auth.oauth.client?.secret_secret];
+    return "path_token" in auth ? [auth.path_token] : "header" in auth ? [auth.secret] : [];
+  });
+  const pasted = (m.manifest.setup_flows ?? []).flatMap((f) => f.steps.map((s) => s.secret));
+  return [...new Set([...Object.keys(m.manifest.secrets ?? {}), ...clients, ...pasted].filter((s): s is string => typeof s === "string"))];
+}
 const HUNG_KILLS = 3;
 const SDK = new URL("../../sdk/src/", import.meta.url);
 
@@ -242,6 +265,13 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const bundles = { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname };
   // Where the event log stood before the load: a module revision from here on is applied live (`converge`).
   const headBefore = z.coerce.bigint().parse((await store.pool.query("select coalesce((select position from events.heads where workspace_id = $1), 0) as p", [o.ws])).rows[0]?.p);
+  // The owner's connections' module name is the kernel's: no folder may take it. A module recorded under that name
+  // before keeps it, and owner-added connections are then not served (said once, loudly).
+  const addedTaken = await seedKernelModule(store, o.ws, ADDED_MODULE, []).then(
+    () => undefined,
+    (err: unknown) => `a module named ${ADDED_MODULE} holds the name the owner's connections use: ${err instanceof Error ? err.message : String(err)}`,
+  );
+  if (addedTaken) console.error(`modhost: ${addedTaken}`);
   const registry = await loadModules(store, o.ws, await dirsNow(), {
     settings: o.settings ?? declared,
     bundles,
@@ -562,6 +592,14 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // since its rows were written serves nothing.
   const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}) });
   const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
+  const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (connection) => toolHost.refresh({ live: true, connection }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
+  const mine = addedTaken ? undefined : await added.module();
+  if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);
+  else if (mine) {
+    const r = await publish(mine);
+    if ("refused" in r) console.error(`modhost: the owner's connections can't be served: ${r.refused}`);
+  }
+
   // A drift found before applies at once; the vendors are asked again in the background, then every 10 minutes.
   await toolHost.refresh({ live: false });
   void toolHost.refresh();
@@ -577,6 +615,25 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     ...(o.board ? { board: httpsBoard(o.board) } : {}),
     probe: (connection, tool, args) => toolHost.readFor(undefined, { connection, tool, args }),
   });
+
+  // A pasteable secret's one writer; a connection signing with it holds it as its credential too.
+  const writeSecret = async (module: string, name: string, value: string): Promise<{ ok: true }> => {
+    const m = registry.modules.get(module);
+    const signs = Object.entries(m?.manifest.connections ?? {}).filter(([, c]) => {
+      const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
+      return typeof auth === "object" && (("path_token" in auth && auth.path_token === name) || ("header" in auth && auth.secret === name));
+    });
+    // Read only by the kernel (a sign-in client, a host-bound header the worker's calls carry); never returned.
+    if (value) o.vault.put(`secrets/${module}/${name}`, value);
+    else o.vault.remove(`secrets/${module}/${name}`);
+    // A connection signing with it holds it as its credential too, so it reads connected (or, cleared, signed out).
+    for (const [connection] of signs) {
+      if (value) await creds.put(connection, "default", { access_token: value });
+      else for (const a of await creds.accounts(connection)) await creds.remove(connection, a.account);
+    }
+    return { ok: true };
+  };
+  const asideOf = (module: string, name: string) => `secrets-aside/${module}/${name}`;
 
   return {
     registry,
@@ -596,6 +653,41 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     },
     credentials: creds,
     signin,
+    added,
+    async saveSecret(module, name, value) {
+      const m = registry.modules.get(module);
+      if (!m || !pasteableSecrets(m).includes(name)) return { kind: "refused", code: "not_found", why: `${module} declares no secret ${name}` };
+      // The owner's own value now: an organisation's later return to own apps keeps it.
+      o.vault.remove(asideOf(module, name));
+      return writeSecret(module, name, value);
+    },
+    async shareSecrets(set, unset) {
+      for (const c of [...set, ...unset]) {
+        const m = registry.modules.get(c.module);
+        if (!m || !pasteableSecrets(m).includes(c.secret)) return { kind: "refused", code: "not_found", why: `${c.module} declares no secret ${c.secret}` };
+      }
+      const touched = [...set, ...unset].map((c) => ({ ...c, value: o.vault.get(`secrets/${c.module}/${c.secret}`), aside: o.vault.get(asideOf(c.module, c.secret)) }));
+      try {
+        for (const c of set) {
+          if (o.vault.get(asideOf(c.module, c.secret)) === undefined) o.vault.put(asideOf(c.module, c.secret), JSON.stringify({ v: o.vault.get(`secrets/${c.module}/${c.secret}`) ?? null }));
+          await writeSecret(c.module, c.secret, c.value);
+        }
+        for (const c of unset) {
+          const aside = o.vault.get(asideOf(c.module, c.secret));
+          if (aside === undefined) continue;
+          await writeSecret(c.module, c.secret, z.object({ v: z.string().nullable() }).parse(JSON.parse(aside)).v ?? "");
+          o.vault.remove(asideOf(c.module, c.secret));
+        }
+        return { ok: true };
+      } catch (e) {
+        for (const t of touched.reverse()) {
+          await writeSecret(t.module, t.secret, t.value ?? "");
+          if (t.aside === undefined) o.vault.remove(asideOf(t.module, t.secret));
+          else o.vault.put(asideOf(t.module, t.secret), t.aside);
+        }
+        return { kind: "refused", code: "refused", why: `the organisation's values could not be saved: ${e instanceof Error ? e.message : String(e)}` };
+      }
+    },
     async pairedAccounts(connection) {
       if (registry.ownerOf(connection)?.manifest.connections?.[connection]?.transport.kind !== "adapter") return undefined;
       const { rows } = await store.pool.query("select status, account from core.connections where workspace_id = $1 and name = $2", [o.ws, connection]);

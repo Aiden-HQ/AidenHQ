@@ -24,6 +24,7 @@ import {
   type ProviderSignin,
   type SearchPorts,
   type SecretsPort,
+  type SetupPort,
   type SourcesPort,
   type StreamBus,
 } from "../board/index.ts";
@@ -31,7 +32,7 @@ import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import { refuse, type WorkspaceId } from "../kinds/index.ts";
 import { createStream } from "../loop/index.ts";
-import { KERNEL_DIGEST, libraryListings, resolveRoute, savedMarketplaces, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
+import { ADDED_MODULE, KERNEL_DIGEST, libraryListings, resolveRoute, savedMarketplaces, seedKernelModule, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { EMBEDDING_MODEL } from "../models/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -49,7 +50,8 @@ export type BoardOpts = {
   stream?: StreamBus;
   // The model providers' labels and terms, in the order shown, and their plan sign-in.
   providers?: ProviderInfo[];
-  provider?: ProviderSignin;
+  // Built on the kernel's store once it opens.
+  provider?: (store: Store) => ProviderSignin;
   // Agents › Modules and the Library: where fetched modules land and how git fetches them.
   library?: { root: string; fetch: FetchOpts };
   // Task search's embeddings (`models.embed`); absent, search is keyword-only.
@@ -86,16 +88,47 @@ function declsOf(registry: Registry, board: URL | undefined): ConnectionDecl[] {
   return [...registry.modules.values()].flatMap((m) =>
     Object.entries(m.manifest.connections ?? {}).map(([name, c]): ConnectionDecl => {
       const s = (m.manifest.signins ?? []).find((x) => x.connection === name);
-      if (!s) return { name, module: m.name, title: m.manifest.title, kind: "connection" };
+      const many = { ...(c.accounts === "many" ? { many: true } : {}), ...(m.name === ADDED_MODULE ? { added: true } : {}) };
+      if (!s) return { name, module: m.name, title: m.manifest.title, kind: "connection", ...many };
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
       const adapter = c.transport.kind === "adapter";
       const oauth = typeof auth === "object" && "oauth" in auth ? auth.oauth : undefined;
       const redirect = s.route.https_only ? "https" : s.route.loopback_only ? "loopback" : oauth?.register === "dynamic" ? "register" : "preregistered";
       const route = resolveRoute({ redirect, ...(s.route.named_host ? { namedHost: true } : {}), ...(board ? { board } : {}), host: board?.host ?? "", signedBefore: false, ...(s.route.also_loopback ? { alsoLoopback: true } : {}) });
       const mode = adapter ? "qr" : oauth?.device ? "device" : oauth ? "redirect" : "none";
-      return { name, module: m.name, title: m.manifest.title, kind: "connection", why: s.missing, signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, ...(s.phone ? { phone: true } : {}), route } };
+      const groups = Object.keys(oauth?.scopes.optional ?? {});
+      return { name, module: m.name, title: m.manifest.title, kind: "connection", ...many, why: s.missing, signin: { id: s.id, label: s.label, callbackPath: s.callback_path ?? `/${s.id}/callback`, mode, ...(s.phone ? { phone: true } : {}), ...(groups.length ? { groups } : {}), route } };
     }),
   );
+}
+
+// A module's setup flows (its manifest's `setup_flows`): a step that names an op runs it in the module's worker; a paste
+// step without one stores its secret, checked as any pasted secret is.
+const SETUP_MS = 30_000;
+function setupPort(m: ModuleHost, settings: Settings): SetupPort {
+  const flowsOf = (module: string) => m.registry.modules.get(module)?.manifest.setup_flows;
+  return {
+    flows(_ws, module) {
+      return flowsOf(module)?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.secret ? { secret: s.secret } : {}), ...(s.values ? { values: s.values } : {}) })) }));
+    },
+    async run(ws, module, flow, step, input) {
+      const s = flowsOf(module)?.find((f) => f.id === flow)?.steps.find((x) => x.id === step);
+      if (!s) return refuse("not_found", `${module} has no setup step ${flow}.${step}`);
+      // A pasted value is the kernel's alone: it never reaches module code, whatever the step declares.
+      if (s.kind !== "paste") {
+        if (!s.op) return refuse("invalid", `${flow}.${step} has nothing to run here`);
+        const r = await m.workers.invoke(module, s.op, input, SETUP_MS);
+        return "ok" in r ? { ok: true, value: r.value } : refuse(r.error === "no_handler" ? "not_found" : "refused", r.why);
+      }
+      if (!s.secret) return refuse("invalid", `${flow}.${step} names no secret to store`);
+      const value = typeof input.value === "string" ? input.value : "";
+      if (!value) return refuse("invalid", `paste the ${s.secret} as value`);
+      const bad = await settings.checkSecret(ws, { module, name: s.secret, op: "set", value });
+      if (bad) return bad;
+      const saved = await m.saveSecret(module, s.secret, value);
+      return "kind" in saved ? saved : { ok: true, value: { saved: s.secret } };
+    },
+  };
 }
 
 const ModRow = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), enabled: z.boolean(), state: z.enum(["loaded", "refused"]), why: z.string().nullable() });
@@ -186,7 +219,8 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       ...(m ? { signin: m.signin, pairing: m.pairing } : {}),
       connections: { decls: () => (m ? declsOf(m.registry, https) : []) },
       providers: o.providers ?? [],
-      ...(o.provider ? { provider: o.provider } : {}),
+      ...(o.provider ? { provider: o.provider(store) } : {}),
+      ...(m ? { added: m.added, setup: setupPort(m, settings), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value), share: (_ws, set, unset) => m.shareSecrets(set, unset) } } : {}),
     }),
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),

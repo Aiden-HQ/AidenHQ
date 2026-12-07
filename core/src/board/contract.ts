@@ -630,7 +630,8 @@ export const LibraryInstall = z.object({ marketplace: z.string().regex(/^[a-z0-9
 
 // --- Connections (Task 9) ---
 
-const ConnState = z.enum(["connected", "not_connected", "needs_reconnect", "problem", "needs_setup", "disabled"]);
+/** `unchecked`: connected from the start (it signs in to nothing) and never checked. */
+const ConnState = z.enum(["connected", "unchecked", "not_connected", "needs_reconnect", "problem", "needs_setup", "disabled"]);
 const ConnectionAction = z.object({ kind: z.enum(["connect", "reconnect", "setup", "link"]), label: z.string(), href: z.string().optional() });
 /** What a connection means for the owner, derived once on the server (`connectionView`). */
 export const ConnectionStateView = z.object({ state: ConnState, label: z.string(), why: z.string().optional(), action: ConnectionAction.optional(), since: z.string().optional() });
@@ -648,26 +649,83 @@ export const ConnectionTile = z.object({
   accounts: z.array(ConnAccount).nullable(),
   connectedAt: z.string().nullable(),
   lastOkAt: z.string().nullable(),
-  signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean(), phone: z.boolean() }).nullable(),
+  /** `groups`: optional scope groups Connect may ask for; `many`: Connect may name another account to add. */
+  signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean(), phone: z.boolean(), groups: z.array(z.string()), many: z.boolean() }).nullable(),
   setup: z.object({ flow: z.string(), done: z.boolean() }).nullable(),
   /** The "Ingest everything" toggle (phase 4 reads it). */
   bulkIngest: z.boolean(),
+  /** The agents holding any of its tools; `writes` when one of them writes. */
+  usedBy: z.array(z.object({ agent: FaceRef, writes: z.boolean() })),
 });
 export type ConnectionTile = z.infer<typeof ConnectionTile>;
-const ProviderTile = z.object({ id: z.enum(["openrouter", "chatgpt", "claude"]), label: z.string(), terms: z.string(), connection: z.string(), view: ConnectionStateView, account: z.string().nullable() });
+/** `key`: the provider takes a pasted key (`POST /api/models/providers/:id/key`); otherwise it signs in through Connect. */
+const ProviderTile = z.object({ id: z.enum(["openrouter", "chatgpt", "claude"]), label: z.string(), terms: z.string(), connection: z.string(), view: ConnectionStateView, account: z.string().nullable(), key: z.boolean() });
+// --- Connections the owner adds (an MCP server or an HTTP API) ---
+const AddedName = z.string().regex(/^[a-z][a-z0-9_]{1,30}$/);
+/** How it signs in: nothing, a key sent in one header, or OAuth (`client`: with a client id the vendor issued). */
+export const AddedAuth = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("none") }),
+  z.object({ mode: z.literal("header"), header: z.string().regex(/^[A-Za-z][A-Za-z0-9-]{0,63}$/) }),
+  z.object({ mode: z.literal("oauth"), client: z.boolean().optional() }),
+]);
+const ToolClass = z.enum(["read", "write", "destructive"]);
+/** Its tools as the owner set them: each one's class and whether it is offered. An HTTP API's are `get` and `request`. */
+const AddedToolSetting = z.object({ name: z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/), class: ToolClass, on: z.boolean() });
+/**
+ * What the owner saved; `revision` is what a save or remove names. `reviewAll`: an HTTP API whose every call is reviewed.
+ * `testPath`: the path an HTTP API's Test GETs.
+ */
+const AddedView = z.object({ label: z.string(), kind: z.enum(["mcp", "http"]), url: z.string(), auth: AddedAuth, tools: z.array(AddedToolSetting), guide: z.string().nullable(), reviewAll: z.boolean(), testPath: z.string().nullable(), revision: z.number().int() });
+/** A tool the vendor offers, with the class its hints propose; `known`: on as saved. */
+const AddedTool = z.object({ name: z.string(), description: z.string(), proposed: ToolClass, known: z.boolean().optional() });
+/** Tries a draft before it is saved. `value`: the header's key, used for this try only. `testPath`: an HTTP API's path to GET. */
+const TestPath = z.string().regex(/^\/\S{0,500}$/);
+export const AddedTry = z.object({ kind: z.enum(["mcp", "http"]), url: z.string().max(500), auth: AddedAuth, value: z.string().max(4096).optional(), testPath: TestPath.optional() });
+/** `signin`: an OAuth server is tried after its sign-in; `sample`: the start of an HTTP API's answer. */
+export const AddedTried = z.union([
+  z.object({ ok: z.literal(true), signin: z.literal(true).optional(), tools: z.array(AddedTool).optional(), sample: z.string().optional() }),
+  z.object({ ok: z.literal(false), error: z.string() }),
+]);
+/**
+ * Adds a connection (no `revision`) or replaces one (the revision it read). `value` (the header's key), `clientId` and
+ * `clientSecret` are stored by the kernel and never come back. Who may use it is saved as grants (`POST /api/settings`).
+ */
+export const AddedSave = z.object({
+  name: AddedName,
+  label: z.string().max(60).default(""),
+  kind: z.enum(["mcp", "http"]),
+  url: z.string().max(500),
+  auth: AddedAuth,
+  tools: z.array(AddedToolSetting).max(500),
+  guide: z.string().max(20_000).optional(),
+  reviewAll: z.boolean().optional(),
+  testPath: TestPath.optional(),
+  value: z.string().min(1).max(4096).optional(),
+  clientId: z.string().min(1).max(200).optional(),
+  clientSecret: z.string().min(1).max(4096).optional(),
+  revision: z.number().int().min(1).optional(),
+});
+export const AddedSaved = z.object({ revision: z.number().int() });
+export const AddedRemove = z.object({ revision: z.number().int().min(1) });
+export const AddedRefreshed = z.object({ tools: z.array(AddedTool), revision: z.number().int() });
+
 export const Connections = z.object({
   tiles: z.array(ConnectionTile),
-  /** Connections the owner added themself. */
-  added: z.array(ConnectionTile),
-  organisations: z.array(z.object({ id: z.string(), name: z.string() })),
+  /** Connections the owner added themself, with what they saved. */
+  added: z.array(ConnectionTile.extend({ def: AddedView })),
+  /** Organisations that run shared sign-in apps, with the modules each one's apps serve. */
+  organisations: z.array(z.object({ id: z.string(), name: z.string(), connections: z.array(z.string()) })),
+  /** The one whose apps are in use (null: the owner's own), and the one the owner's email suggests. */
+  organisation: z.object({ chosen: z.string().nullable(), suggested: z.string().nullable() }),
   model: z.object({ active: z.string(), providers: z.array(ProviderTile) }),
 });
-/** `phone`: link an adapter by a code typed in the vendor's app for this number, instead of a QR code. */
-export const ConnectInput = z.object({ account: z.string().max(200).optional(), returnTo: z.string().max(500).default("/"), phone: z.string().max(20).optional() });
+/** `groups`: the optional scope groups to ask for; `paste`: the owner will paste the address the sign-in ends on; `phone`: link an adapter by a code typed in the vendor's app for this number, instead of a QR code. */
+export const ConnectInput = z.object({ account: z.string().max(200).optional(), groups: z.array(z.string().max(80)).max(20).optional(), paste: z.boolean().optional(), returnTo: z.string().max(500).default("/"), phone: z.string().max(20).optional() });
 /** What the owner does next to link their own account: scan `value` as a QR code, type `value` in the vendor's app, or give the password (`label`, `hint`). */
 export const PairStep = z.object({ kind: z.enum(["qr", "code", "password_needed"]), value: z.string().optional(), label: z.string().optional(), hint: z.string().optional() });
+/** `paste`: what the owner pastes back into Test, `code` (Claude's code) or `url` (the address a loopback sign-in ended on). */
 export const ConnectStarted = z.union([
-  z.object({ url: z.string(), paste: z.literal("code").optional() }),
+  z.object({ url: z.string(), paste: z.enum(["code", "url"]).optional() }),
   z.object({ device: z.object({ code: z.string(), verifyUrl: z.string(), expiresAt: z.number().optional() }) }),
   // `expiresAt` (epoch ms) the step stays good; `interval` seconds between reads of `GET /api/connections/:id/pair`.
   z.object({ pair: PairStep.extend({ expiresAt: z.number().optional(), interval: z.number().optional() }) }),
@@ -675,8 +733,10 @@ export const ConnectStarted = z.union([
 /** A pairing in progress: waiting (its current step: a QR code refreshes, a wrong password asks again with `why`), linked, or failed. */
 export const PairState = z.object({ state: z.enum(["waiting", "linked", "failed"]), step: PairStep.optional(), account: z.string().optional(), why: z.string().optional() });
 export const PairSubmit = z.object({ value: z.string().min(1).max(256) });
-/** `code`: what the vendor showed after sign-in (Claude's paste-back). */
-export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional() });
+/** `code`: what the vendor showed after sign-in (Claude's paste-back); `url`: the address a loopback sign-in ended on. */
+export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional(), url: z.string().max(8192).optional() });
+/** `account`: which account of a connection holding several; absent, the default one. */
+export const DisconnectInput = z.object({ account: z.string().max(200).optional() });
 // A one-time pairing code: the owner sends it from their own account (Telegram's `/start <code>`) within 15 minutes.
 export const PairCode = z.object({ code: z.string(), expires_at: z.string() });
 export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });
@@ -686,7 +746,12 @@ export const ConnectionSetupFlows = z.object({
 });
 export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}) });
 export const ConnectionSetupDone = z.object({ result: z.unknown() });
-export const SecretSave = z.object({ module: z.string().max(80), secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/), value: z.string().min(1).max(65536) });
+/** `id: null` returns to the owner's own apps. */
+export const OrganisationChoice = z.object({ id: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/).nullable() });
+export const OrganisationApplied = z.object({ ok: z.boolean(), results: z.array(z.object({ module: z.string(), secret: z.string(), ok: z.boolean(), why: z.string().optional() })) });
+export const ProviderKeyInput = z.object({ key: z.string().trim().min(1).max(4096) });
+/** An empty `value` clears the secret. */
+export const SecretSave = z.object({ module: z.string().max(80), secret: z.string().regex(/^[a-z][a-z0-9_]{1,63}$/), value: z.string().max(65536) });
 export const ReconnectBanner = z.object({ rows: z.array(z.object({ connection: z.string(), name: z.string() })) });
 export const IngestInput = z.object({ on: z.boolean() });
 export const SigninRoutes = z.object({
