@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
+import { fileVault } from "../../src/modhost/index.ts";
+import { computersOpts, repoSettings } from "../../src/runtime/index.ts";
 import { importLegacy, type ImportReport } from "../../src/cutover/index.ts";
 import { AgentId, TaskId, type AgentId as AgentIdT } from "../../src/kinds/index.ts";
 import { reserveKeyed } from "../../src/policy/index.ts";
@@ -24,13 +26,13 @@ const KERNEL = "data/kernel/kernel.db";
 const write = (path: string, text: string) => (mkdirSync(join(path, ".."), { recursive: true }), writeFileSync(path, text));
 
 // A legacy root with its compiled config, the instance checkout its `.env` names, and an empty Paperclip snapshot.
-async function open(o: { modules?: { name: string; enabled: boolean }[]; instance?: string; grants?: unknown; modulesFacts?: ReturnType<typeof moduleFacts>[] } = {}) {
+async function open(o: { env?: string; modules?: { name: string; enabled: boolean }[]; instance?: string; grants?: unknown; modulesFacts?: ReturnType<typeof moduleFacts>[] } = {}) {
   w = await settingsWorld();
   for (const m of o.modulesFacts ?? []) await w.addModule(m, true);
   mini = buildLegacyMini({ stores: [KERNEL] });
   const root = mini.root;
   const inst = mkdtempSync(join(tmpdir(), "legacy-inst-"));
-  write(join(root, ".env"), `AIDENHQ_INSTANCE_DIR=${inst}\n`);
+  write(join(root, ".env"), `AIDENHQ_INSTANCE_DIR=${inst}\n${o.env ?? ""}`);
   write(join(inst, "instance.yaml"), o.instance ?? "settings: {}\n");
   write(join(root, "config/modules.json"), JSON.stringify(o.modules ?? []));
   if (o.grants) write(join(root, "config/grants/grants.json"), JSON.stringify(o.grants));
@@ -335,4 +337,29 @@ test("runner counts with no ci_runners setting in the new core are listed, never
   const x = await open({ modules: [] });
   const report = await x.run({ ciRunners: "aidenhq-alpha:2" });
   expect(report.listed).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "setting", ref: "ci_runners", why: expect.stringContaining("aidenhq-alpha:2") })]));
+});
+
+test("the instance repo, the product repo and the agents org carry from legacy's .env and instance.yaml, and the kernel's computers read them as settings", async () => {
+  const x = await open({ env: "AIDENHQ_INSTANCE_REPO=aidenhq-alpha/aidenhq-instance\nAIDENHQ_PRODUCT_REPO=Aiden-HQ/AidenHQ\n", modulesFacts: [moduleFacts("github", { settings: { github_fleet_org: { title: "Fleet org", default: "" }, github_product_repo: { title: "Product repo" } } })], instance: "settings:\n  github_fleet_org: aidenhq-alpha\n" });
+  const report = await x.run();
+  expect(await x.w.value("instance_repo")).toBe("aidenhq-alpha/aidenhq-instance");
+  expect(await x.w.value("github_product_repo")).toBe("Aiden-HQ/AidenHQ");
+  const get = (k: string) => x.w.core.view.get(x.w.ws, k);
+  await until("the view holds the carried repos", async () => get("instance_repo") === "aidenhq-alpha/aidenhq-instance" && get("github_product_repo") === "Aiden-HQ/AidenHQ" && get("github_fleet_org") === "aidenhq-alpha");
+  // What runKernel hands the computers: the pin, the push scope and the module proposals all call the same `instanceRepo`.
+  const dir = mkdtempSync(join(tmpdir(), "cutover-repos-"));
+  const sb = computersOpts({ AIDENHQ_COMPUTER_IMAGE: "img", AIDENHQ_LAUNCHER_URL: "http://127.0.0.1:1", AIDENHQ_LAUNCHER_BOX_URL: "http://10.231.10.1:8200", AIDENHQ_LAUNCHER_KEY_FILE: join(dir, "key") }, { vault: fileVault(join(dir, "vault")), models: { catalog: () => "cold" } as never, dataDir: dir, ...repoSettings(get) });
+  expect(sb?.publish?.instanceRepo()).toBe("aidenhq-alpha/aidenhq-instance");
+  expect(sb?.publish?.productRepo()).toBe("Aiden-HQ/AidenHQ");
+  expect(sb?.scope.agentsOrgs()).toEqual(["aidenhq-alpha"]);
+  expect([sb?.scope.listed("aidenhq-alpha/aidenhq-instance"), sb?.scope.listed("aidenhq-alpha/app")]).toEqual([false, true]);
+  expect(report.listed.filter((l) => ["instance_repo", "github_product_repo", "github_fleet_org"].includes(l.ref))).toEqual([]);
+});
+
+test("instance.yaml's product_repo wins over .env's, and a repo name the setting refuses is listed, not carried", async () => {
+  const x = await open({ env: "AIDENHQ_INSTANCE_REPO=not a repo\nAIDENHQ_PRODUCT_REPO=Aiden-HQ/Env\n", modulesFacts: [moduleFacts("github", { settings: { github_product_repo: { title: "Product repo" } } })], instance: "settings:\n  product_repo: acme/product\n" });
+  const report = await x.run();
+  expect(await x.w.value("github_product_repo")).toBe("acme/product");
+  expect(await x.w.value("instance_repo")).toBe("");
+  expect(report.listed.map((l) => `${l.kind}:${l.ref}`)).toContain("setting:instance_repo");
 });

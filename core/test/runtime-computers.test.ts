@@ -13,7 +13,7 @@ const vault = fileVault(join(dir, "vault"));
 vault.put("openrouter_key", "fake-openrouter-key");
 const models = { catalog: () => ({ provider: "openrouter", models: [{ id: "deepseek/flash", in: 1, cachedIn: 0.1, out: 2, output: 8000 }] }) } as unknown as Models;
 const env = { AIDENHQ_COMPUTER_IMAGE: "ghcr.io/aiden-hq/aidenhq-computer@sha256:" + "a".repeat(64), AIDENHQ_LAUNCHER_URL: "http://10.231.10.1:8201", AIDENHQ_LAUNCHER_BOX_URL: "http://10.231.10.1:8200", AIDENHQ_LAUNCHER_KEY_FILE: keyFile };
-const o = { vault, models, dataDir: join(dir, "data"), agentsOrgs: () => ["aidenhq-demo"] };
+const o = { vault, models, dataDir: join(dir, "data"), agentsOrgs: () => ["aidenhq-demo"], instanceRepo: () => undefined, productRepo: () => undefined };
 
 test("a release without a computer image or launcher addresses wires no computers: code_session refuses not_wired", () => {
   expect(computersOpts({}, o)).toBeUndefined();
@@ -31,6 +31,6 @@ test("the launcher's address and key, the box address, the image, the model key 
   expect(s.price("nobody/model")).toBe("unlisted");
   expect([s.scope.listed("local/scratch"), s.scope.listed("aidenhq-demo/app"), s.scope.listed("someone-else/app")]).toEqual([true, true, false]);
   // The instance repo is outside the scope even inside an agents org: no bundle, no gh token.
-  const withInstance = computersOpts({ ...env, AIDENHQ_INSTANCE_REPO: "aidenhq-demo/aidenhq-instance" }, o);
+  const withInstance = computersOpts(env, { ...o, instanceRepo: () => "aidenhq-demo/aidenhq-instance" });
   expect([withInstance?.scope.listed("aidenhq-demo/aidenhq-instance"), withInstance?.scope.listed("AidenHQ-Demo/AidenHQ-Instance"), withInstance?.scope.listed("aidenhq-demo/app")]).toEqual([false, false, true]);
 });
