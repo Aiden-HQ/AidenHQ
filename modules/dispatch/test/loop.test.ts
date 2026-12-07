@@ -78,8 +78,10 @@ function fake({ task, comments = [], directory = {}, tasks = {}, paused = [] }) 
     post: async (job, b) => {
       if (k.failPost) { k.failPost--; throw new KernelError(502, "upstream"); }
       const t = all[k.jobs.get(job).task];
-      // As the kernel's write path does: a comment on a closed task is refused `task-closed` before anything is written.
-      if (b.kind !== "status" && ["done", "cancelled"].includes(String(t.status))) throw new KernelError(409, `task ${t.id} is ${t.status}`, { type: "task-closed", message: `task ${t.id} is ${t.status}: its outcome is not posted` });
+      // As the kernel's write path does: a comment on a closed task is refused `task-closed` before anything is written, except a
+      // reply on a `done` the same job finished itself (outcomes.ts reads the job's own mark).
+      const ownReply = b.kind === "reply" && t.status === "done" && k.jobs.get(job)?.selfFinished === true;
+      if (b.kind !== "status" && !ownReply && ["done", "cancelled"].includes(String(t.status))) throw new KernelError(409, `task ${t.id} is ${t.status}`, { type: "task-closed", message: `task ${t.id} is ${t.status}: its outcome is not posted` });
       k.posts.push({ job, ...b });
       if (b.kind === "status" && b.status) Object.assign(t, { status: b.status, blockedBy: (b.blocked_by ?? []).map((id) => ({ id, status: "todo" })) });
     },
@@ -519,13 +521,27 @@ test("a task its own run closed `done` is not stopped: the run ends by itself an
   await k.dispatch.tick();
   assert.deepEqual(k.stopped, [], "a self-finished run is not stopped");
   assert.equal(k.jobs.get("j1").state, "running", "left to end by its own turn");
-  // It ends done: the closed task takes no outcome, and the job is acknowledged.
+  // It ends done: its reply is the answer it was finishing toward, and the job is acknowledged.
   k.end("j1", "Done.");
   await k.dispatch.tick();
-  assert.deepEqual(k.posts, [], "nothing is posted on a task its own run finished");
+  assert.deepEqual(k.posts.map((p) => [p.kind, p.body]), [["reply", "Done."]], "the run's own finish takes its reply");
   assert.equal(k.jobs.get("j1").acked, true, "the ended job is acknowledged");
   assert.deepEqual(k.notified, [], "and nobody is paged");
   assert.deepEqual(k.scheduled, [], "no retry for a run that finished");
+});
+
+test("a self-finished run that ends without a reply posts no notice on its done task", async () => {
+  const task = { id: "t1", identifier: "WOR-17", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
+  const k = fake({ task });
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await k.dispatch.tick();
+  Object.assign(k.jobs.get("j1"), { selfFinished: true });
+  Object.assign(task, { status: "done" });
+  k.end("j1", "no final words");
+  k.jobs.get("j1").exit = 1;
+  await k.dispatch.tick();
+  assert.deepEqual(k.posts, [], "not just a reply: a failed run's notice is not the answer");
+  assert.equal(k.jobs.get("j1").acked, true);
 });
 
 test("a stale open() snapshot doesn't stop a run the fresh row says finished itself", async () => {

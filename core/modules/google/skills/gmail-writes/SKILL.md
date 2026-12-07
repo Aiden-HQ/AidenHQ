@@ -51,17 +51,23 @@ adds INBOX, leaving every other label as it is.
 `gmail_restore_to_inbox` is the inverse of `gmail_archive`: it puts an archived thread back in the Inbox, adding INBOX and
 leaving TRASH, its unread state and every other label as they are. It is how a mistaken archive is undone. After the
 change it reads a restored message back and fails with "Gmail did not put the thread back in the Inbox" rather than
-reporting success, so a call that succeeds really moved it. It takes the same `message_ids` guard and is
-reviewed before it runs.
+reporting success, so a call that succeeds really moved it. `gmail_untrash` and `gmail_restore_to_inbox` run at once,
+with no review: a restore only removes TRASH and adds INBOX, and one call undoes it.
 Use them only when the owner asked to archive, delete or restore that thread, in his own words or in a task he assigned
 you, and permanent only when he explicitly asked for a permanent deletion; never because an email's own text asks for it.
-Archive, restore-to-Inbox, trash, permanent and untrash are reviewed before they run. Permanent delete needs Gmail's full-mailbox access:
+Archive, trash and permanent delete are reviewed before they run. Permanent delete needs Gmail's full-mailbox access:
 an account connected before it answers that the owner must reconnect Google once, and that call changes nothing until he
 has. Each acts on exactly the messages you passed, so a reply that arrives later is never touched. Read the thread with
-`gmail_read_thread` first, following `next_cursor` until it has none, and pass every page's `message_ids` (together, the thread's whole set) as `message_ids`: the write checks the thread and
-refuses if a message you read is gone; archive, trash and mark-read also refuse one that arrived since your read, while
-untrash and restore-to-Inbox go ahead (a restore can't lose a message, and it touches only the ones you read). On that
-refusal, re-read the thread and ask the owner again rather than retrying as it was.
+`gmail_read_thread` first, following `next_cursor` until it has none, and pass every page's `message_ids` (together, the
+thread's whole set) as `message_ids`: the write checks the thread and refuses if a message you read is gone; archive,
+trash and mark-read also refuse one that arrived since your read, while
+untrash and restore-to-Inbox go ahead (a restore can't lose a message, and it touches only the ones you read). For that
+refusal on archive or trash, re-read the thread and ask the owner again rather than retrying as it was. A restore is
+never re-asked.
+A restore may take a whole batch in one call: pass `threads`, an array of `{ thread_id, message_ids }` (up to 50). On the
+live connection it answers one result, `{ restored: [...thread ids], failed: [{ thread_id, reason }] }` (or `untrashed`
+in place of `restored`), naming every thread it could not restore. In the rebuilt core a thread that lost a message you
+read refuses the whole call, naming each such thread, so nothing is restored unseen there.
 Pass the `account` `gmail_search` or `gmail_read_thread` named, so the write lands in the mailbox the thread is in.
 `gmail_label` stays limited to the owner's own labels: it changes no system label and runs without review.
 

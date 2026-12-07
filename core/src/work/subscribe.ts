@@ -107,7 +107,7 @@ const BATCH = 100;
 // verdict only: its record is read through `checks.result`, by the module that started it), and a host service that stopped
 // (`host.alert`: its text and severity, which monitoring files for the fleet's operator), and a release that settled healthy
 // (`deploy.settled`: release, product commit, previous, time, repository).
-const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.done", "task.cancelled", "check.finished", "host.alert", "deploy.settled"]);
+const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.owner_replied", "task.done", "task.cancelled", "check.finished", "host.alert", "deploy.settled"]);
 // A module subscription naming `core` also reads `settings.changed`, narrowed to the setting keys that module declares
 // (`{ revision, keys }`); a change to none of them does not reach it. Agents' subscriptions never read it.
 const SETTINGS_CHANGED = "settings.changed";

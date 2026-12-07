@@ -89,8 +89,8 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promis
     if (!remind && !close) return out;
     if (full) return out;
     const f = await readFacts(ctx, w.repo, w.number);
-    // A closed PR, or a fleet task's (a watch the resync's baseline started), is not watched.
-    if (f.state !== "open" || f.task !== null) {
+    // A closed PR, or a fleet task's or an app publication's (a watch the resync's baseline started), is not watched.
+    if (f.state !== "open" || f.task !== null || f.published) {
       await q("delete from watched where repo = $1 and number = $2", where);
       return out;
     }

@@ -1,7 +1,7 @@
 import { defineModule, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
 import { checkerReads, checkerWrites } from "./checker.ts";
 import { client, GITHUB, Refused, type Api } from "./client.ts";
-import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered } from "./codehost.ts";
+import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered, recordPublication } from "./codehost.ts";
 import legacyImport from "./legacy-import.ts";
 import { maintainerReads, maintainerWrites, securityPrRepos, validateRepos } from "./maintainer.ts";
 import { noteAnswer } from "./needs.ts";
@@ -65,6 +65,7 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
         return onWait(input, ctx);
       },
       codehost: (rest, input, ctx) => {
+        if (rest === "published") return recordPublication(input, ctx);
         if (rest !== "facts") throw new Error(`github answers no codehost:${rest}`);
         return publishFacts(input, ctx);
       },

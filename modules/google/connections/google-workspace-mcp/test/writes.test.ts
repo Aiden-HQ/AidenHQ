@@ -50,13 +50,14 @@ const GM = "/gmail/v1/users/me";
 const mime = (raw: string) => Buffer.from(raw, "base64url").toString("utf8");
 
 // Each write tool is tagged destructive, so the kernel files every call as a write record at floor 1 (the AI reviewer decides
-// before it runs; kernel/src/writes.ts fileTool), and is granted only by name. gmail_label and gmail_mark_read are unreviewed (Tier 0).
+// before it runs; kernel/src/writes.ts fileTool), and is granted only by name. gmail_label, gmail_mark_read and the two
+// restores are unreviewed (Tier 0): a restore is reversible in one call.
 describe("module.yaml: the write tools are reviewed records", () => {
   const yaml = readFileSync(join(import.meta.dirname, "../../../module.yaml"), "utf8");
   const list = (tag: string) => (new RegExp(`^\\s+${tag}: \\[([^\\]]*)\\]`, "m").exec(yaml)?.[1] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  it("tags every calendar, Gmail, Docs, Sheets and Slides write destructive, and only gmail_label and gmail_mark_read unreviewed", () => {
+  it("tags every calendar, Gmail, Docs, Sheets and Slides write destructive, and only labels, read marks and the two restores unreviewed", () => {
     expect(list("destructive").sort()).toEqual(["calendar_create_event", "calendar_delete_event", "calendar_respond", "calendar_update_event", "docs_write", "drive_create_file", "gmail_archive", "gmail_draft", "gmail_draft_delete", "gmail_label", "gmail_mark_read", "gmail_restore_to_inbox", "gmail_send", "gmail_trash", "gmail_untrash", "sheets_share", "sheets_write", "slides_write"]);
-    expect(list("unreviewed")).toEqual(["gmail_label", "gmail_mark_read"]);
+    expect(list("unreviewed")).toEqual(["gmail_label", "gmail_mark_read", "gmail_untrash", "gmail_restore_to_inbox"]);
     expect(list("write")).toEqual([]);
   });
 });
@@ -870,6 +871,115 @@ describe("Gmail writes", () => {
     expect(g.calls.some((c) => c.url.pathname === `${GM}/threads/t1/modify`)).toBe(false);
   });
 
+  it("restores a batch of threads in one call, reporting the one that lost a message and answering the already-restored ones", async () => {
+    // Three threads read by the owner: t2 lost the m9 the caller read. Every entry is guarded before the first write, so
+    // the stale read refuses the whole batch with nothing written; a repeat with only the intact threads restores both in
+    // one batchModify, and is idempotent (the already-restored ones answer success with no second write).
+    const live: Record<string, string[]> = { t1: ["m1"], t2: ["m2"], t3: ["m4"] };
+    const labels: Record<string, string[]> = { m1: ["TRASH"], m2: ["TRASH"], m4: ["TRASH"] };
+    const calls: { method: string; path: string; body?: unknown }[] = [];
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      calls.push({ method, path: url.pathname, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (url.pathname === `${GM}/messages` && method === "GET") {
+        const thread = String(url.searchParams.get("q") ?? "").replace(/^thread:/, "");
+        return Response.json({ messages: (live[thread] ?? []).map((id) => ({ id, threadId: thread })) });
+      }
+      const thread = /^\/gmail\/v1\/users\/me\/threads\/(t\d)$/.exec(url.pathname)?.[1];
+      if (thread && method === "GET") return Response.json({ id: thread, messages: (live[thread] ?? []).map((id) => ({ id })) });
+      if (url.pathname === `${GM}/messages/batchModify` && method === "POST") {
+        for (const id of (JSON.parse(String(init?.body)) as { ids: string[] }).ids) labels[id] = ["INBOX"] as string[];
+        return Response.json({});
+      }
+      const one = /^\/gmail\/v1\/users\/me\/messages\/(m\d)$/.exec(url.pathname)?.[1];
+      if (one && method === "GET") return Response.json({ id: one, labelIds: labels[one] ?? [] });
+      return new Response("no route", { status: 404 });
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+
+    const whole = await ws.gmailUntrashBatch([{ thread_id: "t1", message_ids: ["m1"] }, { thread_id: "t2", message_ids: ["m2", "m9"] }, { thread_id: "t3", message_ids: ["m4"] }]);
+    expect(whole).toMatchObject({ untrashed: [] });
+    expect(whole.failed.map((f) => f.thread_id).sort()).toEqual(["t1", "t2", "t3"]);
+    expect(whole.failed.find((f) => f.thread_id === "t2")?.reason).toMatch(/thread changed since you read it/);
+    // Nothing was written: the guard runs before the first write, so a stale thread never half-applies the batch.
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+
+    // The intact threads now restore in one batchModify over their ids, never one messages.modify per message.
+    expect(await ws.gmailUntrashBatch([{ thread_id: "t1", message_ids: ["m1"] }, { thread_id: "t3", message_ids: ["m4"] }])).toMatchObject({ untrashed: ["t1", "t3"], failed: [] });
+    const posts = calls.filter((c) => c.method === "POST");
+    expect(posts.map((c) => c.path)).toEqual([`${GM}/messages/batchModify`]);
+    expect(posts[0]!.body).toEqual({ ids: ["m1", "m4"], removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] });
+  });
+
+  it("bounds a large batch: one batchModify per chunk of whole threads, never one messages.modify per message", async () => {
+    // 60 threads of 20 messages: 1,200 ids, past Gmail's 1,000-id batchModify limit, so the write splits into chunks of
+    // whole threads (500 ids each). No thread is split, and no per-message modify is sent.
+    const threads = Array.from({ length: 60 }, (_, i) => ({ thread_id: `t${i}`, message_ids: Array.from({ length: 20 }, (_, j) => `m${i}-${j}`) }));
+    const live = new Map(threads.map((t) => [t.thread_id, t.message_ids]));
+    const labels = new Map<string, string[]>(threads.flatMap((t) => t.message_ids.map((id) => [id, ["TRASH"] as string[]] as const)));
+    const posts: { path: string; body: { ids: string[] } }[] = [];
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if (url.pathname === `${GM}/messages` && method === "GET") {
+        const thread = String(url.searchParams.get("q") ?? "").replace(/^thread:/, "");
+        return Response.json({ messages: (live.get(thread) ?? []).map((id) => ({ id, threadId: thread })) });
+      }
+      const thread = /^\/gmail\/v1\/users\/me\/threads\/(t\d+)$/.exec(url.pathname)?.[1];
+      if (thread && method === "GET") return Response.json({ id: thread, messages: (live.get(thread) ?? []).map((id) => ({ id })) });
+      if (url.pathname === `${GM}/messages/batchModify` && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as { ids: string[] };
+        posts.push({ path: url.pathname, body });
+        for (const id of body.ids) labels.set(id, ["INBOX"]);
+        return Response.json({});
+      }
+      const one = /^\/gmail\/v1\/users\/me\/messages\/([^/]+)$/.exec(url.pathname)?.[1];
+      if (one && method === "GET") return Response.json({ id: one, labelIds: labels.get(one) ?? [] });
+      return new Response("no route", { status: 404 });
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+
+    expect(await ws.gmailUntrashBatch(threads)).toMatchObject({ untrashed: threads.map((t) => t.thread_id), failed: [] });
+    // 1,200 ids in 500-id chunks of whole threads: 3 writes, each under Gmail's 1,000-id limit and no thread split.
+    expect(posts.length).toBe(3);
+    expect(posts.every((p) => p.body.ids.length <= 1000)).toBe(true);
+    expect(posts.flatMap((p) => p.body.ids)).toEqual(threads.flatMap((t) => t.message_ids));
+    expect(posts.some((p) => p.path !== `${GM}/messages/batchModify`)).toBe(false);
+  });
+
+  it("restores a batch of archived threads in one call, with one result", async () => {
+    const live: Record<string, string[]> = { t1: ["m1"], t2: ["m2"], t3: ["m4"] };
+    const labels: Record<string, string[]> = { m1: ["SENT"], m2: ["SENT"], m4: ["SENT"] };
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if (url.pathname === `${GM}/messages` && method === "GET") {
+        const thread = String(url.searchParams.get("q") ?? "").replace(/^thread:/, "");
+        return Response.json({ messages: (live[thread] ?? []).map((id) => ({ id, threadId: thread })) });
+      }
+      const thread = /^\/gmail\/v1\/users\/me\/threads\/(t\d)$/.exec(url.pathname)?.[1];
+      if (thread && method === "GET") return Response.json({ id: thread, messages: (live[thread] ?? []).map((id) => ({ id })) });
+      if (url.pathname === `${GM}/messages/batchModify` && method === "POST") {
+        for (const id of (JSON.parse(String(init?.body)) as { ids: string[] }).ids) labels[id] = ["INBOX"] as string[];
+        return Response.json({});
+      }
+      const one = /^\/gmail\/v1\/users\/me\/messages\/(m\d)$/.exec(url.pathname)?.[1];
+      if (one && method === "GET") return Response.json({ id: one, labelIds: labels[one] ?? [] });
+      return new Response("no route", { status: 404 });
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+
+    // t2 lost a message the caller read: the whole batch is refused with nothing written, never half-restored.
+    const whole = await ws.gmailRestoreToInboxBatch([{ thread_id: "t1", message_ids: ["m1"] }, { thread_id: "t2", message_ids: ["m2", "m9"] }, { thread_id: "t3", message_ids: ["m4"] }]);
+    expect(whole).toMatchObject({ restored: [] });
+    expect(whole.failed.map((f) => f.thread_id).sort()).toEqual(["t1", "t2", "t3"]);
+    expect(whole.failed.find((f) => f.thread_id === "t2")?.reason).toMatch(/thread changed since you read it/);
+  });
+
   it("refuses a restore when an id the caller read is gone from both id sources", async () => {
     const g = google({
       ...search("m1"),
@@ -1446,7 +1556,7 @@ describe("the write tools over MCP", () => {
     expect(g.calls).toHaveLength(before);
   });
 
-  it("lists gmail_archive, gmail_restore_to_inbox, gmail_trash and gmail_untrash as destructive writes, gmail_label and gmail_mark_read as not", async () => {
+  it("lists gmail_archive and gmail_trash as destructive writes, and the two restores, gmail_label and gmail_mark_read as not", async () => {
     const ws = new MultiWorkspace(creds(), "primary", google({}).impl);
     const server = new McpServer({ name: "t", version: "0" });
     registerWrites(server, <A,>(_name: string, fn: (w: MultiWorkspace, a: A) => Promise<unknown>) => async (a: A) => ({ content: [{ type: "text" as const, text: JSON.stringify(await fn(ws, a)) }] }));
@@ -1465,7 +1575,7 @@ describe("the write tools over MCP", () => {
     const send = tools.find((t) => t.name === "gmail_send")!;
     expect((send.inputSchema.properties as Record<string, unknown>).draft_id).toMatchObject({ type: "string" });
     expect((send.description ?? "")).toContain("removes the draft");
-    for (const name of ["gmail_archive", "gmail_restore_to_inbox", "gmail_trash", "gmail_untrash"]) {
+    for (const name of ["gmail_archive", "gmail_trash"]) {
       const tool = tools.find((t) => t.name === name)!;
       expect(tool).toBeDefined();
       expect(tool.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
@@ -1474,6 +1584,19 @@ describe("the write tools over MCP", () => {
       // A retry after a Gmail failure is a call of its own: the optional discriminator the kernel digest includes.
       expect((tool.inputSchema.properties as Record<string, unknown>).retry_of).toBeDefined();
       expect((tool.inputSchema.required as string[]).sort()).toEqual(["message_ids", "thread_id"]);
+    }
+    // A restore is reversible in one call, so it is a plain write: no review, no retry_of, the ids still bind it, and one
+    // call may take a batch of threads.
+    for (const name of ["gmail_restore_to_inbox", "gmail_untrash"]) {
+      const tool = tools.find((t) => t.name === name)!;
+      expect(tool).toBeDefined();
+      expect(tool.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true });
+      expect(tool.description).toContain("Runs at once, with no review");
+      expect(tool.description).not.toContain("Reviewed before it runs");
+      const properties = tool.inputSchema.properties as Record<string, unknown>;
+      expect(properties.message_ids).toBeDefined();
+      expect(properties.threads).toBeDefined();
+      expect(properties.retry_of).toBeUndefined();
     }
     expect(tools.find((t) => t.name === "gmail_label")!.annotations).toMatchObject({ destructiveHint: false });
 

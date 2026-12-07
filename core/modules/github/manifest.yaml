@@ -735,8 +735,8 @@ journeys:
       check.started: "{repo}#{spec.pr}"
       check.finished: { from: check.started, by: sandbox }
     author_kind: data.author_kind
-# Who owns a branch's open PRs (`codehost:facts`), which the kernel's push gate reads.
-provides: [publish_facts, security_prs]
+# Who owns a branch's open PRs (`codehost:facts`), which the kernel's push gate reads; the branches of the PRs the kernel opened for an app's code (`codehost:published`).
+provides: [publish_facts, security_prs, pr_origin]
 sources:
   github:
     connection: github
@@ -775,6 +775,8 @@ settings:
       - security
       # Code review reviews a repo of this org with its default settings unless the code_review setting lists the repo.
       - code-review
+      # Ship works a repo of this org with no entry of its own.
+      - ship
     writers:
       - owner
   github_orgs:
