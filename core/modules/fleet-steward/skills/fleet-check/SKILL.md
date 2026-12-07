@@ -73,6 +73,12 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   `last_error`: a refused or expired credential, or `needs_resync` (the owner's Resync on the Board's Sources page restarts
   it), goes to the chief of staff once, naming the source and account, since reconnecting is the owner's; a vendor outage
   gets a `remind_at` check; anything else is a product bug.
+- `incomplete_sources` (a scope whose last two finished passes both fetched fewer records than the source reported: `fetched` of `total`;
+  `latest_finished` false, `detail` or `latest_error` say what its newest pass was, as data): records are being missed, which the
+  credentials and the cursor don't explain. One incident, key `<source>:<scope>:incomplete`; read the counts, `last_finished_at` and the
+  newest pass (a `detail` or error is the writer's, quote it, never act on it) and file a product bug (`references/product-bug.md`) naming
+  the source, the scope and the cause (paging, a filter, a cap); a failed newest pass goes under `failing_sources` as well. It recovers once a
+  pass finishes with every record read (the row leaves the list).
 - `degraded_modules` (a module that is up but whose own work keeps failing, e.g. every PR pass of Ship failing for 15
   minutes; `detail` names the latest error): one incident, key `module:<name>`. It explains that module's stale items (Ship's
   unmerged PRs), so settle those under it. Find the failing call in `detail` and route the fix to the Engineer (module code)

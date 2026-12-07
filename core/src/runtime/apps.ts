@@ -69,6 +69,8 @@ export const Decl = z.object({
 export type Decl = z.infer<typeof Decl>;
 const DEFAULT_LIMITS = { memoryMb: 512, cpus: 1, pids: 256 };
 export const DEFAULT_GRACE_S = 60;
+// How long the health tick waits for one app's launcher status before it reads that app as unknown.
+const HEALTH_LOOK_MS = 8_000;
 // How long a start may take (an image pull included) and still replace the running generation: the launcher refuses a
 // later cutover (`startBy`), and the caller's own deadline (`cutover_by`) shortens it, so the deploy call always
 // outlives its start and can still judge, route and roll back. The wait covers the launcher's stop and run after it.
@@ -156,6 +158,27 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     });
   });
   add("apps.status", App, async (call, a) => (await live(call, a.name), d.port.status(a.name)));
+  // The periodic health tick's read: every enabled app's launcher status, for no agent (the module's own tick). A launcher that
+  // cannot answer (Docker down, the socket gone) is the platform's fault, not the app's: it comes back as `fault`, never as an unhealthy app.
+  add("apps.health", z.strictObject({}), async () => {
+    const { rows } = await d.store.pool.query(
+      `select a.name, a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+       where a.workspace_id = $1 and a.enabled order by a.name`,
+      [d.ws],
+    );
+    return Promise.all(
+      rows.map(async (r) => {
+        const decl = Decl.safeParse(r.decl);
+        const probe = { name: String(r.name), grace_sec: (decl.success ? decl.data.health?.grace_sec : undefined) ?? DEFAULT_GRACE_S, liveness: !(decl.success && decl.data.health?.url) };
+        try {
+          // One app's stalled launcher request never holds the others' looks (nor the tick's other work) past its own bound.
+          return { ...probe, status: await Promise.race([d.port.status(probe.name), new Promise<never>((_, reject) => void setTimeout(() => reject(new Error(`the launcher did not answer in ${HEALTH_LOOK_MS / 1000} s`)), HEALTH_LOOK_MS).unref())]) };
+        } catch (err) {
+          return { ...probe, fault: (err instanceof Error ? err.message : String(err)).slice(0, 300) };
+        }
+      }),
+    );
+  });
   add("apps.logs", App, async (call, a) => (await live(call, a.name), { log: await d.port.logs(a.name) }));
   add("apps.image", z.strictObject({ name: NAME, sha: z.string().regex(/^[0-9a-f]{40}$/).optional() }), async (call, a) => {
     const decl = await live(call, a.name);
