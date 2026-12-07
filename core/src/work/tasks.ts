@@ -365,7 +365,7 @@ export async function chatTask(w: W, agent: AgentId, by: Actor): Promise<TaskId 
   if (!rows[0]) return undefined;
   const current = TaskId.nullable().catch(null).parse(rows[0].chat_task ?? null);
   if (current) return current;
-  const task = await createTask(w, { title: `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true });
+  const task = await createTask(w, { title: `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent });
   await w.tx.query("update core.agents set chat_task = $3 where workspace_id = $1 and id = $2", [w.ws, agent, task]);
   return task;
 }
@@ -381,6 +381,9 @@ export async function createTask(
     waiting?: WaitOn;
     // Its first input is owed but runs with the next input that spawns (a routine's standing task waits for events).
     hold?: boolean;
+    // A chat with this agent (an owner chat: never a task), and the task a side chat is about (work/chats.ts).
+    chat?: AgentId;
+    asideOf?: TaskId;
     // No first input at all: the assignee is woken by the first comment or assignment that follows (a thread made for a message
     // that may still be refused must owe nothing meanwhile).
     quiet?: boolean;
@@ -393,9 +396,9 @@ export async function createTask(
   const tools = b.tools ?? (await scopeOfActor(w, b.by));
   await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
   const { rows } = await w.tx.query(
-    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools)
+    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools, chat_agent, aside_of)
      values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), $2, $3,
-             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11, $12)
+             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
      returning id, number`,
     [
       w.ws,
@@ -410,6 +413,8 @@ export async function createTask(
       b.waiting ? "waiting_owner" : "open",
       b.waiting ? JSON.stringify(b.waiting) : null,
       tools,
+      b.chat ?? null,
+      b.asideOf ?? null,
     ],
   );
   const id = TaskId.parse(rows[0]?.id);
@@ -453,6 +458,8 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
     [w.ws, task, JSON.stringify(b.by), authority, b.body],
   );
   const id = z.string().parse(rows[0]?.id);
+  // Anything said on a settled chat brings it back to the active list.
+  await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, task]);
   await emit(w, "comment.added", { actor: b.by, task, body: { comment: id }, sourceId: `comment:${id}` });
   const role = b.by.kind === "user" ? await userRole(w, b.by.user) : undefined;
   const ownerPrincipal = isOwnerPrincipal(b.by, { userRole: () => role, attests: w.attests });
@@ -648,6 +655,9 @@ export type HistoricalTask = {
   updatedAt: Date;
   comments: HistoricalComment[];
   attachments?: HistoricalAttachment[];
+  // An owner chat with this agent, and when the owner settled it.
+  chat?: AgentId;
+  settledAt?: Date;
 } & ({ status: "open" | "done" | "cancelled" } | { status: "waiting_owner"; waitingOn: { kind: "reply"; requester: Actor; question: string; at: Date } });
 
 /**
@@ -660,8 +670,8 @@ export async function importHistory(tx: Tx, ws: WorkspaceId, h: HistoricalTask):
   const waiting: WaitOn | null = h.status === "waiting_owner" ? { kind: "reply", wait: `import:reply:${h.number}`, requester: { kind: "owner" } } : null;
   await tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [ws]);
   const { rows } = await tx.query(
-    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, created_at, updated_at)
-     values ($1, $2, $3, $4, (select id from core.projects where workspace_id = $1 and name = $5), $6, $7, $8, $9, $10, $11, $12, $13, $14)
+    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, created_at, updated_at, chat_agent, settled_at)
+     values ($1, $2, $3, $4, (select id from core.projects where workspace_id = $1 and name = $5), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
      returning id`,
     [
       ws,
@@ -678,6 +688,8 @@ export async function importHistory(tx: Tx, ws: WorkspaceId, h: HistoricalTask):
       waiting ? JSON.stringify(waiting) : null,
       h.createdAt,
       h.updatedAt,
+      h.chat ?? null,
+      h.chat ? (h.settledAt ?? null) : null,
     ],
   );
   const task = TaskId.parse(rows[0]?.id);

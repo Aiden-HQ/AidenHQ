@@ -28,7 +28,7 @@ export async function requesterOf(w: W, task: TaskId, o: { told?: boolean } = {}
     `select t.created_by, t.parent_id, p.status as parent_status, p.assignee_agent_id as parent_agent, a.enabled as parent_enabled,
             (select id from core.agents where workspace_id = t.workspace_id and settler and enabled and id is distinct from t.assignee_agent_id
               and reports_to is distinct from t.assignee_agent_id) as settler,
-            exists (select 1 from core.agents c where c.workspace_id = t.workspace_id and c.chat_task = t.id) as chat,
+            t.chat_agent is not null as chat,
             exists (select 1 from core.agents s where s.workspace_id = t.workspace_id and s.settler and s.enabled and s.reports_to = t.assignee_agent_id) as manager
      from core.tasks t
      left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id

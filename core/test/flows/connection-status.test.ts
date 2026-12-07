@@ -23,6 +23,7 @@ import {
   type SetupPort,
   type StatusPort,
 } from "../../src/board/index.ts";
+import { append } from "../../src/events/index.ts";
 import { declsOf } from "../../src/runtime/index.ts";
 import { refuse, type UserId } from "../../src/kinds/index.ts";
 import { reportStatus, type Signin } from "../../src/modhost/index.ts";
@@ -101,7 +102,9 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
 function fakeSignin() {
   const calls: string[] = [];
   const none = async () => refuse("not_wired", "no pairing here");
-  const port: Pick<Signin, "start" | "callback" | "check" | "disconnect" | "pairStatus" | "submit" | "cancel"> = {
+  const device: { attempt?: Awaited<ReturnType<Signin["device"]>>; asked?: string | undefined } = {};
+  const port: Pick<Signin, "start" | "callback" | "check" | "device" | "disconnect" | "pairStatus" | "submit" | "cancel"> = {
+    device: async (_c, account) => ((device.asked = account), device.attempt),
     pairStatus: none,
     submit: none,
     cancel: none,
@@ -123,7 +126,7 @@ function fakeSignin() {
       return { ok: true };
     },
   };
-  return { port, calls };
+  return { port, calls, device };
 }
 
 const listed_ = async (c: Awaited<ReturnType<typeof setup>>) => Connections.parse((await c.call("GET", "/api/connections")).body);
@@ -241,6 +244,10 @@ test("status change reaches every surface", async () => {
     // The frame names the connection and its module.
     expect(JSON.parse(got.find((f) => f["event"] === "connections")?.["data"] ?? "{}")).toEqual({ connection: "glean", module: "glean" });
     expect(got.filter((f) => f["event"] === "home")).toHaveLength(1);
+    // A second account's sign-in is an account event, not a status change: it reaches the page too, naming the account.
+    await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: "glean:account:t1", kind: "connection.account", actor: { kind: "system" }, body: { connection: "glean", module: "glean", account: "work", signedIn: true } }));
+    const account = await until("the account event", async () => s.frames().find((f) => f["event"] === "connections" && (f["data"] ?? "").includes("work")));
+    expect(JSON.parse(account["data"] ?? "{}")).toEqual({ connection: "glean", module: "glean", account: "work" });
   } finally {
     s.stop();
     ac.abort();
@@ -369,6 +376,21 @@ test("the sign-in routes read needs no cookie", async () => {
   // Declarations and routes only: no account name appears.
   await c.report("glean", { status: "connected", account: "someone@x.test" });
   expect(JSON.stringify((await c.call("GET", "/v1/signin/routes", { user: null })).body)).not.toContain("someone@x.test");
+});
+
+test("Test reports a device sign-in that ended once, then reads the connection itself", async () => {
+  const c = await setup();
+  const test = (input: object) => c.call("POST", "/api/connections/:id/test", { params: { id: "glean" }, input });
+  // A dialog reads its own account's attempt.
+  c.signin.device.attempt = { state: "pending" };
+  expect((await test({ account: "work" })).body).toEqual({ state: "pending" });
+  expect(c.signin.device.asked).toBe("work");
+  c.signin.device.attempt = { state: "ended", why: "the code expired before it was entered" };
+  expect((await test({ account: "work" })).body).toEqual({ state: "ended", problem: "the code expired before it was entered" });
+  // A plain Test (the tile's) reads the connection, never an attempt's failure.
+  c.signin.device.asked = undefined;
+  expect((await test({})).body).toMatchObject({ state: "checked", status: "needs_connect" });
+  expect(c.signin.device.asked).toBeUndefined();
 });
 
 test("connect, ingest and setup are the owner's", async () => {

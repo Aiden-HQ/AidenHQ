@@ -442,6 +442,75 @@ test("a branch that moved while its deletion waited is not deleted", async () =>
   expect(sent(w)).toHaveLength(0);
 }, 60_000);
 
+// A module that merges from its own code (Ship): the merge is the code host's gated write (`tools.gated`), so a module that
+// lists it under its own `calls` makes it with no agent and no review, while the merge rule at the head it names holds.
+const merger = (name: string, listed: boolean) => ({
+  manifest: `settings:\n  ${name}_paused:\n    title: Paused\n    default: false\n    writers: [owner]\ncalls:\n  as: ${name}\n  paused_by: ${name}_paused\n${listed ? "  github: [pr_merge]\n" : ""}agents:\n  ${name}:\n    name: ${name}\n    connections:\n      github: [pr_merge]\nworker: { entry: src/main.ts }\nsubscribes:\n  core:\n    handler: on_task\n    filter:\n      kind: [task.created]`,
+  main: `export default { ops: { subscriber: (_rest, input) => input.events.map((e) => ({ position: e.position, kind: "call", connection: "github", tool: "pr_merge", args: { repo: "acme/api", number: 7, head: ${JSON.stringify(HEAD)}, ask: "test:" + e.position } })) } };`,
+  agent: name,
+});
+
+async function mergeFrom(o: { listed: boolean; state: () => unknown; paused?: boolean }) {
+  let reviews = 0;
+  g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW, shipper: merger("shipper", o.listed) }, review: async () => void reviews++ });
+  const w = g;
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/graphql") return { status: 200, body: o.state() };
+    if (p === "/repos/acme/api/pulls/7/merge" && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
+    return { status: 404 };
+  };
+  if (o.paused) await w.setting("shipper_paused", true);
+  const at = async () => Number((await w.h.q("select position from core.subscriptions where module = 'shipper'"))[0]?.position ?? 0);
+  const before = await at();
+  w.h.bodies.set(w.agent, async () => ({}));
+  await w.h.task(w.agent);
+  await until("the subscriber to take the task", async () => ((await at()) > before ? true : undefined), 30_000);
+  const attempts = await w.h.q("select count(*)::int as n from core.attempts a join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where g.key = 'shipper'");
+  return { w, reviews, puts: sent(w).filter((r) => path(r) === "/repos/acme/api/pulls/7/merge"), attempts: Number(attempts[0]?.n) };
+}
+
+test("a module listing the gated merge makes it with no agent run and no review, at the head its verdict passed", async () => {
+  const r = await mergeFrom({ listed: true, state: () => mergeState() });
+  await until("the merge", async () => (sent(r.w).some((x) => path(x) === "/repos/acme/api/pulls/7/merge") ? true : undefined), 20_000);
+  const puts = sent(r.w).filter((x) => path(x) === "/repos/acme/api/pulls/7/merge");
+  expect(puts).toHaveLength(1);
+  expect(json(puts[0])).toMatchObject({ sha: HEAD });
+  expect(r.reviews).toBe(0);
+  expect(r.attempts).toBe(0);
+}, 90_000);
+
+test("the gated merge is checked again right before sending: a head that moved after intent is not merged", async () => {
+  let reads = 0;
+  // Green when the write is decided, moved by the time it is sent.
+  const r = await mergeFrom({ listed: true, state: () => (++reads === 1 ? mergeState() : mergeState({ head: "b".repeat(40) })) });
+  const row = await until("the merge write to settle", async () => (await r.w.h.q("select state from core.writes where tool = 'pr_merge' and state <> 'sending'"))[0], 30_000);
+  expect(reads).toBeGreaterThan(1);
+  expect(row?.state).not.toBe("delivered");
+  expect(sent(r.w).filter((x) => path(x) === "/repos/acme/api/pulls/7/merge")).toHaveLength(0);
+}, 90_000);
+
+test("the gated merge is refused when the verdict isn't green at that head", async () => {
+  const running = await mergeFrom({ listed: true, state: () => mergeState({ checks: [{ name: "ci", conclusion: null }] }) });
+  expect(running.puts).toHaveLength(0);
+  await running.w.close();
+  g = undefined;
+  const moved = await mergeFrom({ listed: true, state: () => mergeState({ head: "b".repeat(40) }) });
+  expect(moved.puts).toHaveLength(0);
+}, 120_000);
+
+test("a module's own kill switch (calls.paused_by) holds its gated merge", async () => {
+  const r = await mergeFrom({ listed: true, paused: true, state: () => mergeState() });
+  expect(r.puts).toHaveLength(0);
+  expect(await r.w.h.q("select 1 from core.writes where tool = 'pr_merge' and state = 'delivered'")).toEqual([]);
+}, 90_000);
+
+test("a module that doesn't list the gated merge under its calls can't make it: a destructive write still needs an attempt", async () => {
+  const r = await mergeFrom({ listed: false, state: () => mergeState() });
+  expect(r.puts).toHaveLength(0);
+  expect(r.reviews).toBe(0);
+}, 90_000);
+
 // Which of the module's GraphQL documents a request is, by a phrase only that document has.
 const doc = (r: Seen): string => {
   const q = String(json(r).query);

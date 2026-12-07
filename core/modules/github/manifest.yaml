@@ -99,6 +99,10 @@ connections:
         - github_repo_tree
         - github_repo_file
         - github_pr_threads
+      # The merge's own check (the merge rule at the head it names, made again right before sending) is its gate: Ship
+      # merges with no agent and no review.
+      gated:
+        - pr_merge
       review:
         github_issue_label: none
         github_issue_state: none

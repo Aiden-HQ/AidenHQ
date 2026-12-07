@@ -149,9 +149,9 @@ async function taskOver(tx: Tx, ws: WorkspaceId, task: string, usd: number, limi
 export async function openTaskSpend(tx: Tx, ws: WorkspaceId, o: { now: Date; timezone: string; limit: number }): Promise<{ task: string; spent: number }[]> {
   const { rows } = await tx.query(
     `with o as (
-       select t.id, case when coalesce(g.chat_task = t.id, false) or exists (select 1 from core.subscriptions b where b.workspace_id = t.workspace_id and b.task_id = t.id)
+       select t.id, case when t.chat_agent is not null or exists (select 1 from core.subscriptions b where b.workspace_id = t.workspace_id and b.task_id = t.id)
          then date_trunc('day', $3::timestamptz at time zone $4) at time zone $4 end as since
-       from core.tasks t left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
+       from core.tasks t
        where t.workspace_id = $1 and t.status not in ('done', 'cancelled')),
      live as (
        select o.id, coalesce(sum(${HELD}) filter (where o.since is null or s.at >= o.since), 0) as usd

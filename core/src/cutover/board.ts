@@ -160,6 +160,11 @@ export async function importBoard(ctx: StepCtx): Promise<Counts> {
           drop(c, "task not imported");
           continue;
         }
+        // A chat's label became its kind at the tasks step (`chat_agent`), not a label.
+        if (l.name === "chat") {
+          c.imported++;
+          continue;
+        }
         const name = l.name.trim().slice(0, 60);
         await tx.query("insert into core.labels (workspace_id, name, color) values ($1, $2, $3) on conflict do nothing", [ctx.ws, name, l.color]);
         await tx.query("update core.tasks set labels = array(select distinct unnest(labels || array[$3]) order by 1) where workspace_id = $1 and id = $2", [ctx.ws, task, name]);

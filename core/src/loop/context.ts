@@ -46,7 +46,6 @@ const AgentRow = z.object({
   module: z.string().nullable(),
   handbook: z.string(),
   skills: z.array(z.string()),
-  chat_task: z.string().nullable(),
 });
 const ToolRow = z.object({
   connection: z.string(),
@@ -57,7 +56,7 @@ const ToolRow = z.object({
   fenced: z.boolean(),
 });
 const PromptRow = z.object({ module: z.string(), id: z.string(), text: z.string(), applies: z.unknown(), first: z.boolean() });
-const TaskRow = z.object({ title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable() });
+const TaskRow = z.object({ title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable(), chat: z.boolean(), aside_of: z.string().nullable() });
 const ItemRow = z.object({ work_item: z.string(), from_rev: z.coerce.bigint(), to_rev: z.coerce.bigint() });
 const CommentRow = z.object({ author: Actor, body: z.string(), kind: z.enum(["comment", "notice"]), from_task: z.string().nullable() });
 const Named = z.object({ id: z.string(), name: z.string() });
@@ -74,18 +73,45 @@ async function itemOf(tx: Tx, ref: Ref) {
   return ItemRow.parse(rows[0]);
 }
 
+const AsideRow = z.object({ number: z.coerce.number(), title: z.string(), body: z.string() });
+const AsideLine = z.object({ author: Actor, body: z.string() });
+const ASIDE_COMMENTS = 8;
+const ASIDE_CHILDREN = 20;
+
+/** The task a side chat is about, as data: its text, its newest comments and its sub-tasks (never the task's own run). */
+async function asideText(tx: Tx, ws: string, task: string): Promise<{ title: string; body: string }> {
+  const t = AsideRow.parse((await tx.query("select number, title, body from core.tasks where workspace_id = $1 and id = $2", [ws, task])).rows[0]);
+  const comments = (await tx.query("select author, body from core.comments where workspace_id = $1 and task_id = $2 and kind = 'comment' order by at desc, id desc limit $3", [ws, task, ASIDE_COMMENTS])).rows
+    .map((r) => AsideLine.parse(r))
+    .reverse();
+  const children = (await tx.query("select number, title, status from core.tasks where workspace_id = $1 and parent_id = $2 and status <> 'cancelled' order by number limit $3", [ws, task, ASIDE_CHILDREN])).rows;
+  const said = comments.map((c) => `- ${c.author.kind === "user" ? "the owner" : c.author.kind}: ${c.body}`);
+  const subs = children.map((k) => `- T-${z.coerce.number().parse(k.number)} ${z.string().parse(k.title)} (${z.string().parse(k.status)})`);
+  return { title: `T-${t.number} ${t.title}`, body: [t.body, said.length ? `Newest comments:\n${said.join("\n")}` : "", subs.length ? `Sub-tasks:\n${subs.join("\n")}` : ""].filter(Boolean).join("\n\n") };
+}
+
 /** Everything a work item's context renders, read in the caller's transaction. */
 export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<{ context: Context; chat: boolean }> {
   const item = await itemOf(tx, ref);
   const agent = AgentRow.parse(
     (
       await tx.query(
-        "select key, name, model, effort, enabled, settler, max_parallel, module, handbook, skills, chat_task from core.agents where workspace_id = $1 and id = $2",
+        "select key, name, model, effort, enabled, settler, max_parallel, module, handbook, skills from core.agents where workspace_id = $1 and id = $2",
         [ref.ws, ref.agent],
       )
     ).rows[0],
   );
-  const chat = agent.chat_task === ref.task;
+  // An owner chat (one of the agent's many) or a task.
+  const own = TaskRow.parse(
+    (
+      await tx.query(
+        `select t.title, t.body, p.title as ptitle, p.body as pbody, t.chat_agent is not null as chat, t.aside_of from core.tasks t
+         left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id where t.workspace_id = $1 and t.id = $2`,
+        [ref.ws, ref.task],
+      )
+    ).rows[0],
+  );
+  const chat = own.chat;
 
   const granted = (
     await tx.query(
@@ -127,15 +153,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     return [{ module: p.module, id: p.id, text: p.text, first: p.first, applies: applies.data }];
   });
 
-  const t = TaskRow.parse(
-    (
-      await tx.query(
-        `select t.title, t.body, p.title as ptitle, p.body as pbody from core.tasks t
-         left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id where t.workspace_id = $1 and t.id = $2`,
-        [ref.ws, ref.task],
-      )
-    ).rows[0],
-  );
+  const t = own;
 
   // Who wrote what, from the verified author: only the owner principal is a user turn, never an agent that inherits
   // owner authority (a comment's `authority` column says what it may do, not who it is).
@@ -206,6 +224,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     return { from: said.success && owned(n.sender) ? "owner" : "other", ...sender(n.sender), text: said.success ? said.data.body : JSON.stringify(n.body) };
   });
 
+  const about = t.aside_of ? await asideText(tx, ref.ws, t.aside_of) : undefined;
   const index = d.skills();
   const skills = agent.skills.flatMap((id) => {
     const s = index.get(id);
@@ -226,7 +245,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
       facts: d.facts(),
       now: at,
       memory: await memoryView(tx, ref.ws, ref.agent),
-      task: { title: t.title, body: t.body, ...(t.ptitle !== null ? { parent: { title: t.ptitle, body: t.pbody ?? "" } } : {}) },
+      task: { title: t.title, body: t.body, ...(t.ptitle !== null ? { parent: { title: t.ptitle, body: t.pbody ?? "" } } : {}), ...(about ? { about } : {}) },
       thread,
       inputs,
     },

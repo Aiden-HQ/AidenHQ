@@ -5,6 +5,7 @@ import { comment } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
+import { channelChat } from "../chat-fixture.ts";
 
 // Owner chat on the same loop: streaming, mid-turn messages, the acknowledgement, the promise check, the failure reply,
 // and a chat that never waits on a timer, a decision or a delivery.
@@ -23,7 +24,7 @@ async function chatAgent(l: LoopWorld, key = "aiden"): Promise<{ agent: AgentId;
   l.replyAs(agent, { events: answer("NO_REPLY") });
   const chat = await l.task(agent, { title: "chat" });
   await l.settled(chat);
-  await l.q("update core.agents set chat_task = $2 where id = $1", [agent, chat]);
+  await channelChat(l.q, agent, chat);
   return { agent, chat };
 }
 const say = (l: LoopWorld, task: TaskId, body: string) => {

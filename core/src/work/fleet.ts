@@ -66,7 +66,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       tx,
       Task,
       `select t.number, ${title}, a.key as agent, t.updated_at as since from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id
-       where t.workspace_id = $1 and t.status = 'open' and a.enabled and a.chat_task is distinct from t.id and t.updated_at < $2
+       where t.workspace_id = $1 and t.status = 'open' and a.enabled and t.chat_agent is null and t.updated_at < $2
          and not exists (select 1 from core.attempts x where x.workspace_id = t.workspace_id and x.task_id = t.id and x.state = 'running')
          and not exists (select 1 from core.pending p where p.workspace_id = t.workspace_id and p.task_id = t.id and (p.revision > p.acked or p.live_run is not null))
          and not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id and k.due_at > $3)

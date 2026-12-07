@@ -143,23 +143,11 @@ describe("Connections door", () => {
   });
 });
 
-describe("Screens waiting on Board API PR F", () => {
-  it("the Add connection form and an added connection's detail show the notice and call no route", async () => {
-    const mine = tile("mytool", { state: "connected", label: "Connected" }, { module: "" });
-    const add = await mount(createElement(ConnectionsView, { add: true, onSignIn: () => {} }), { "GET /api/connections": () => list });
-    expect(add.el.textContent).toContain("Add connection");
-    expect(add.el.textContent).toContain("Coming with the next update");
-    expect(button(add.el, "Save")).toBeUndefined();
-    expect(add.calls.every((c) => c.path === "/api/connections")).toBe(true);
-    act(() => root?.unmount());
-    document.body.innerHTML = "";
-    const door = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, added: [mine], organisations: [{ id: "acme", name: "Acme" }] }) });
+describe("The Connections door", () => {
+  it("links to Add connection and keeps the organisation line", async () => {
+    const door = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, organisations: [{ id: "acme", name: "Acme" }] }) });
+    expect(door.el.querySelector<HTMLAnchorElement>('a[href="#/connections/add"]')?.textContent).toBe("Add connection");
     expect(door.el.textContent).toContain("Signing in with your organisation's apps");
-    await act(async () => button(door.el, "Mytool").click());
-    await settle();
-    expect(document.body.textContent).toContain("Review every call");
-    expect(document.body.textContent).toContain("Coming with the next update");
-    expect(door.calls.every((c) => c.method === "GET")).toBe(true);
   });
 });
 
