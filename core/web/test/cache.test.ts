@@ -118,14 +118,20 @@ describe("device cache", () => {
     expect(kept.clientState.queries[0].state.status).toBe("success");
   });
 
-  it("a 401 on a read nobody watches ends the session", async () => {
+  it("a 401 on a prefetch nobody watches ends the session", async () => {
     setAccount("a");
     await load("board", async () => ({ who: "a" }));
-    expect(peek("board")).toBeDefined();
-    prefetch("home", async () => Promise.reject(new Error("sign in")));
+    prefetch("home", () => Promise.reject(new Error("sign in")));
     await tick(50);
     expect(peek("board")).toBeUndefined();
-    await load("agents", async () => Promise.reject(new Error("sign in"))).catch(() => {});
+    expect(localStorage.getItem("aidenhq.cache.account")).toBeNull();
+  });
+
+  it("a 401 on an imperative read nobody watches ends the session", async () => {
+    setAccount("a");
+    await load("board", async () => ({ who: "a" }));
+    await load("agents", () => Promise.reject(new Error("sign in"))).catch(() => {});
+    expect(peek("board")).toBeUndefined();
     expect(localStorage.getItem("aidenhq.cache.account")).toBeNull();
   });
 
