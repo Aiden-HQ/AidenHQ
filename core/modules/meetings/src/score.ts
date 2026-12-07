@@ -112,17 +112,17 @@ function attendeeScore(ev: SourceEvidence, event: CalendarEvent, ctx: Ctx, notes
   return WEIGHTS.attendees * Math.min(1, hits / Math.min(2, others.length));
 }
 
-function filenameScore(ev: SourceEvidence, event: CalendarEvent, eventTokens: string[], ctx: Ctx, notes: string[]): number {
+function filenameScore(ev: SourceEvidence, event: CalendarEvent, eventWords: string[], ctx: Ctx, notes: string[]): number {
   if (!ev.filenameTitle) return 0;
-  const fileTokens = normalizeTokens(ev.filenameTitle, ctx.stop);
-  if (fileTokens.length === 0) return 0;
+  const fileWords = normalizeTokens(ev.filenameTitle, ctx.stop);
+  if (fileWords.length === 0) return 0;
   const others = nonSelfAttendees(event, ctx);
-  const personHit = others.some((a) => nameTokens(a).some((t) => fileTokens.some((f) => tokensMatch(f, t))));
+  const personHit = others.some((a) => nameTokens(a).some((t) => fileWords.some((f) => tokensMatch(f, t))));
   if (personHit) {
     notes.push("filename names an attendee");
     return WEIGHTS.filename;
   }
-  if (titleSimilarity(fileTokens, eventTokens) >= 0.5) {
+  if (titleSimilarity(fileWords, eventWords) >= 0.5) {
     notes.push("filename resembles title");
     return WEIGHTS.filename * 0.6;
   }
@@ -164,7 +164,7 @@ export function scoreCandidates(ev: SourceEvidence, events: CalendarEvent[], cfg
     selfEmails: cfg.self.emails.map((e) => e.toLowerCase()),
     stop: new Set([...cfg.meeting_matching.title_stopwords, ...cfg.self.names.flatMap((n) => n.toLowerCase().split(/\s+/))]),
   };
-  const hintTokens = [...ev.titleHints, ...(ev.filenameTitle ? [ev.filenameTitle] : [])].map((h) => normalizeTokens(h, ctx.stop));
+  const hintWords = [...ev.titleHints, ...(ev.filenameTitle ? [ev.filenameTitle] : [])].map((h) => normalizeTokens(h, ctx.stop));
   const out: ScoredCandidate[] = [];
   for (const event of events) {
     if (!eligibleEvent(event, ctx, ev.driveFileId !== undefined)) continue;
@@ -172,12 +172,12 @@ export function scoreCandidates(ev: SourceEvidence, events: CalendarEvent[], cfg
     const endMs = Date.parse(event.end);
     if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) continue;
     const notes: string[] = [];
-    const eventTokens = normalizeTokens(event.title, ctx.stop);
+    const eventWords = normalizeTokens(event.title, ctx.stop);
     const temporal = temporalScore(ev, startMs, endMs, ctx, notes);
-    const titleSim = Math.max(0, ...hintTokens.map((h) => titleSimilarity(h, eventTokens)));
+    const titleSim = Math.max(0, ...hintWords.map((h) => titleSimilarity(h, eventWords)));
     const title = WEIGHTS.title * titleSim;
     const attendees = attendeeScore(ev, event, ctx, notes);
-    const filename = filenameScore(ev, event, eventTokens, ctx, notes);
+    const filename = filenameScore(ev, event, eventWords, ctx, notes);
     const link = linkScore(ev, event, notes);
     const components = {
       temporal: round1(temporal),
