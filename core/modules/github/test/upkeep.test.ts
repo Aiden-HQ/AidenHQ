@@ -1,0 +1,90 @@
+import { afterEach, expect, test } from "bun:test";
+import type { Seen } from "../../../test/fakes/http-vendor.ts";
+import { githubWorld, type GithubWorld } from "../../../test/github-world.ts";
+
+// A PR's upkeep writes through the module's real worker against a fake GitHub: each gated one is bound to the head it was
+// decided at and checked again right before sending (the review hook runs in between, so a test moves GitHub there), and
+// the note is one comment found by its marker and edited in place. Synthetic data only.
+
+let g: GithubWorld | undefined;
+afterEach(async () => {
+  await g?.close();
+  g = undefined;
+}, 30_000);
+
+const HEAD = "a".repeat(40);
+const path = (r: Seen) => r.path.split("?")[0] ?? "";
+const json = (r: Seen | undefined): Record<string, unknown> => JSON.parse(r?.body.toString("utf8") || "null") as Record<string, unknown>;
+const sent = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET");
+const pull = (o: { head?: string; state?: string; fork?: boolean; canModify?: boolean } = {}) => ({ state: o.state ?? "open", user: { login: "zed" }, maintainer_can_modify: o.canModify ?? false, head: { sha: o.head ?? HEAD, repo: { full_name: o.fork ? "zed/api" : "acme/api" } } });
+
+test("a branch update is sent bound to its head, never after the PR moved, and never onto a fork that refuses maintainers", async () => {
+  let head = HEAD;
+  g = await githubWorld({ publish: {}, review: async () => void (head = "b".repeat(40)) });
+  const w = g;
+  let fork = false;
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull({ head, fork }) } : { status: 202, body: { message: "Updating pull request branch." } });
+  expect(await w.call("pr_update_branch", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "failed", error: expect.stringContaining("moved") });
+  expect(sent(w)).toHaveLength(0);
+  await g.close();
+  g = await githubWorld({ publish: {} });
+  const v = g;
+  v.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull({ fork }) } : { status: 202, body: {} });
+  expect(await v.call("pr_update_branch", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
+  expect(sent(v).map((r) => [r.method, path(r), json(r)])).toEqual([["PUT", "/repos/acme/api/pulls/7/update-branch", { expected_head_sha: HEAD }]]);
+  fork = true;
+  expect(await v.call("pr_update_branch", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("fork") });
+  expect(sent(v)).toHaveLength(1);
+}, 90_000);
+
+test("a re-run asks only the newest red run of each workflow at the head, and nothing once those runs changed", async () => {
+  let runs = [
+    { id: 11, workflow_id: 1, status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
+    { id: 12, workflow_id: 1, status: "completed", conclusion: "failure", created_at: "2026-12-07T10:05:00Z", head_sha: HEAD },
+    { id: 21, workflow_id: 2, status: "completed", conclusion: "success", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
+    { id: 31, workflow_id: 3, status: "completed", conclusion: "startup_failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
+  ];
+  g = await githubWorld({ publish: {} });
+  const w = g;
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull() } : path(r) === "/repos/acme/api/actions/runs" ? { status: 200, body: { workflow_runs: runs } } : { status: 201, body: {} });
+  expect(await w.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
+  expect(sent(w).map((r) => path(r))).toEqual(["/repos/acme/api/actions/runs/12/rerun-failed-jobs", "/repos/acme/api/actions/runs/31/rerun-failed-jobs"]);
+  await g.close();
+  g = await githubWorld({ publish: {}, review: async () => void (runs = runs.map((r) => (r.id === 12 ? { ...r, status: "in_progress", conclusion: "" } : r))) });
+  const v = g;
+  v.vendor.state.answer = w.vendor.state.answer;
+  expect(await v.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "failed", error: expect.stringContaining("changed") });
+  expect(sent(v)).toHaveLength(0);
+}, 90_000);
+
+test("a note is posted once with its marker, signed, then edited in place; an assignment names its login", async () => {
+  g = await githubWorld({ publish: {} });
+  const w = g;
+  const comments: { id: number; body: string; user: { login: string } }[] = [{ id: 5, body: "<!-- aidenhq-ship -->\nsomeone else's copy", user: { login: "zed" } }];
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/user") return { status: 200, body: { login: "owner" } };
+    if (p === "/repos/acme/api/issues/7/comments" && r.method === "GET") return { status: 200, body: comments };
+    if (p === "/repos/acme/api/issues/7/comments" && r.method === "POST") {
+      comments.push({ id: 9, body: String(json(r).body), user: { login: "owner" } });
+      return { status: 201, body: { id: 9 } };
+    }
+    return { status: 200, body: {} };
+  };
+  expect(await w.call("pr_note", { repo: "acme/api", number: 7, marker: "aidenhq-ship", body: "Ship is working on it." })).toMatchObject({ kind: "ok" });
+  expect(await w.call("pr_note", { repo: "acme/api", number: 7, marker: "aidenhq-ship", body: "Ship asked to merge it." })).toMatchObject({ kind: "ok" });
+  const writes = sent(w);
+  expect(writes.map((r) => [r.method, path(r)])).toEqual([["POST", "/repos/acme/api/issues/7/comments"], ["PATCH", "/repos/acme/api/issues/comments/9"]]);
+  expect(String(json(writes[0]).body)).toMatch(/^<!-- aidenhq-ship -->\nShip is working on it\.[\s\S]*aidenhq\.ai/);
+  expect(await w.call("pr_assign", { repo: "acme/api", number: 7, login: "zed" })).toMatchObject({ kind: "ok" });
+  expect(json(sent(w).at(-1))).toEqual({ assignees: ["zed"] });
+}, 90_000);
+
+test("a quiet close is sent only while the PR is at its head and its author stayed quiet", async () => {
+  let comments: { user: { login: string }; created_at: string }[] = [];
+  g = await githubWorld({ publish: {}, review: async () => void (comments = [{ user: { login: "zed" }, created_at: "2026-12-07T12:00:00Z" }]) });
+  const w = g;
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" && r.method === "GET" ? { status: 200, body: pull() } : path(r) === "/repos/acme/api/issues/7/comments" ? { status: 200, body: comments } : { status: 200, body: {} });
+  expect(await w.call("pr_close", { repo: "acme/api", number: 7, head: HEAD, quiet_since: "2026-12-01T00:00:00Z" })).toMatchObject({ kind: "failed", error: expect.stringContaining("author wrote") });
+  expect(sent(w)).toHaveLength(0);
+}, 60_000);

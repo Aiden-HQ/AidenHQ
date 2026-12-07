@@ -7,6 +7,7 @@ import { reads as coreReads } from "./reads.ts";
 import { statusWrites } from "./status.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
+import { upkeepWrites } from "./upkeep.ts";
 import { writes as coreWrites } from "./writes.ts";
 
 // The github module's code: every tool of the `github` connection. A read runs here with the connection's credential; a
@@ -18,7 +19,7 @@ const LINK = "github_report_link";
 
 export function github(api: Api): ModuleDef {
   const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads, ...codehostReads };
-  const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites, ...codehostWrites };
+  const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites, ...codehostWrites, ...upkeepWrites };
   const ctxOf = (ctx: HostApi): Ctx => ({ gh: client(ctx, api), ctx });
   // A refusal is the agent's to read; GitHub's own errors pass through with their status in the words.
   const words = async <T>(f: () => Promise<T>): Promise<T> => {

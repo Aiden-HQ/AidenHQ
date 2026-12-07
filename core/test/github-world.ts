@@ -19,7 +19,8 @@ export const CONN = "github";
 // `publish_scope`.
 // `publish`: the install's publish settings (no computers run here: the launcher is unreachable), so PRs may open.
 // `review`: the AI reviewer, run between a destructive write's intent and its send (default: approve).
-export async function githubWorld(o: { stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean }; review?: () => Promise<void> } = {}) {
+// `modules`: other real official modules loaded beside it unchanged (their tests left out), such as ship and code-review.
+export async function githubWorld(o: { modules?: string[]; stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean }; review?: () => Promise<void> } = {}) {
   const vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-github-"));
@@ -31,6 +32,7 @@ export async function githubWorld(o: { stubs?: Record<string, { manifest: string
     .replace("host: api.github.com", `host: "${host}"`)
     .replace(/\nhttp:\n {2}hosts:\n(?: {4}- .+\n)+/, `\nhttp:\n  hosts:\n    - "${host}"\n`);
   writeFileSync(join(dir, "manifest.yaml"), manifest);
+  for (const name of o.modules ?? []) cpSync(new URL(`../modules/${name}/`, import.meta.url).pathname, join(root, name), { recursive: true, filter: (p) => !p.includes("/test") });
   for (const [name, stub] of Object.entries(o.stubs ?? {})) {
     mkdirSync(join(root, name, "src"), { recursive: true });
     writeFileSync(join(root, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${stub.manifest}\n`);

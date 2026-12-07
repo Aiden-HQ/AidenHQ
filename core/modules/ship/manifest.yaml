@@ -25,7 +25,7 @@ settings:
   # The per-repo ship settings: { defaults: cautious | full | { preset, ...fields }, repos: { owner/name: cautious | full |
   # { preset?, enabled, handoff: none|label|all, rebase: conflict|behind, generated: { globs, command } or { globs, ci: <workflow
   # file> }, fix: [conflicts, ci, review], protected: [globs], ignore_authors: [logins], stop_label, dependabot: off|failing|all,
-  # quiet_pr_days: null | days, caps: { wakes_per_head, ci_rounds, same_check_heads, rounds, usd, requeue_on_timeout }, by_tier:
+  # quiet_pr_days: null | days, caps: { wakes_per_head, ci_rounds, rounds }, by_tier:
   # { skip|trivial|standard|sensitive: { merge: off|ready } }, unwatched: { merge: off|ready } } } }. `repos` is Ship's own list
   # (adding one is the owner's); the fleet's own repos (ship_fleet) are Ship's without an entry. Agents change it with
   # ship_configure, and only tighten: a change that loosens anything is the owner's own save.
@@ -59,9 +59,7 @@ worker: { entry: src/worker.ts }
 calls:
   as: ship
   paused_by: ship_paused
-  github: [pr_state, pr_merge]
-  code_review: [code_review_gate]
-  github_official: [list_repository_collaborators]
+  github: [pr_state, repo_permission, pr_merge, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_close, branch_sweep, branch_delete]
 agents:
   ship:
     name: Sam
@@ -71,9 +69,7 @@ agents:
     skills: []
     connections:
       ship: [ship_config, ship_status, ship_configure, ship_quiet, ship_quiet_done]
-      github: [github_issue_read, github_issue_comment, pr_close, pr_state, pr_merge]
-      code_review: [code_review_gate]
-      github_official: [list_repository_collaborators]
+      github: [github_issue_read, github_issue_comment, pr_close, pr_state, repo_permission, pr_merge, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, branch_sweep, branch_delete]
       apps?: [app_view, web_view]
     teammate:
       job: Release manager
@@ -93,10 +89,11 @@ routines:
       - { schedule: "20 7 * * *", timezone: "${settings.timezone}", label: daily }
 subscribes:
   # The core's own task events: a fix task's id is learned from its marker (the push gate's `filedOn`).
+  # A fix task that ended rounds its PR again (its fix may have pushed nothing).
   core:
     handler: on_task
     filter:
-      kind: [task.created]
+      kind: [task.created, task.done, task.cancelled]
   github:
     handler: on_github
     filter:
@@ -117,6 +114,8 @@ subscribes:
         - status
         - push
         - github.resync
+        # The code host's own merge, close or retarget, said at once.
+        - codehost.pr_changed
       resource: "*"
 # The deterministic repair, no model and no credential: the PR's head merged with its base, generated paths and conflicted
 # lockfiles regenerated. base: the base tip; merge_base: the head's merge base with it; base_ref: its name; plan: { globs,

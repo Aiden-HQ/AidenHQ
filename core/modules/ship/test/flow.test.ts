@@ -1,0 +1,97 @@
+import { afterEach, expect, test } from "bun:test";
+import { append } from "../../../src/events/index.ts";
+import type { Seen } from "../../../test/fakes/http-vendor.ts";
+import { githubWorld, type GithubWorld } from "../../../test/github-world.ts";
+import { until } from "../../../test/until.ts";
+
+// Ship on the real github and code-review modules, over a fake GitHub, with its effects applied by the kernel: a member's
+// `ship` label adopts a PR, a green verdict merges it through the code host's gated pr_merge (no agent run, no review), and
+// a red check is re-run once and then becomes the Engineer's fix task. Synthetic data only.
+
+let g: GithubWorld | undefined;
+afterEach(async () => {
+  await g?.close();
+  g = undefined;
+}, 30_000);
+
+const HEAD = "a".repeat(40);
+const path = (r: Seen) => r.path.split("?")[0] ?? "";
+const json = (r: Seen): Record<string, unknown> => JSON.parse(r.body.toString("utf8") || "null") as Record<string, unknown>;
+const STUBS = {
+  engineering: { manifest: "agents:\n  engineer: { name: Engineer }", agent: "engineer" },
+  board: { manifest: "" },
+  "chief-of-staff": { manifest: "agents:\n  chief-of-staff: { name: Aiden }", agent: "chief-of-staff" },
+};
+
+// GitHub's merge state for one PR at HEAD on main, its `ci` check as given.
+const mergeState = (number: number, ci: string) => ({
+  data: {
+    repository: {
+      defaultBranchRef: { name: "main" }, mergeQueue: null, squashMergeAllowed: true, mergeCommitAllowed: false, rebaseMergeAllowed: false,
+      pullRequest: {
+        number, state: "OPEN", title: "feat: a change", author: { login: "zed" }, maintainerCanModify: false, headRepository: { nameWithOwner: "acme/api" },
+        isDraft: false, isCrossRepository: false, headRefName: `topic-${number}`, headRefOid: HEAD, baseRefName: "main", isInMergeQueue: false, mergeStateStatus: ci === "SUCCESS" ? "CLEAN" : "UNSTABLE",
+        reviewDecision: null, labels: { nodes: [{ name: "ship" }] }, latestOpinionatedReviews: { nodes: [] }, files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "src/a.ts", changeType: "MODIFIED" }] },
+        commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", databaseId: 10, name: "ci", status: "COMPLETED", conclusion: ci, startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" }] } } } }] },
+        baseRef: { target: { statusCheckRollup: { contexts: { nodes: [] } } } },
+      },
+    },
+  },
+});
+const noComments = { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasPreviousPage: false }, nodes: [] }, comments: { pageInfo: { hasPreviousPage: false }, nodes: [] } } } } };
+
+async function shipWorld(ci: (n: number) => string) {
+  g = await githubWorld({ publish: {}, modules: ["ship", "code-review"], stubs: STUBS });
+  const w = g;
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/graphql") {
+      const body = json(r);
+      const q = String(body.query);
+      const n = Number((body.variables as Record<string, unknown> | undefined)?.number);
+      return { status: 200, body: q.includes("reviewThreads") ? noComments : mergeState(n, ci(n)) };
+    }
+    if (p === "/repos/acme/api/collaborators/maya/permission") return { status: 200, body: { permission: "write" } };
+    if (p === "/user") return { status: 200, body: { login: "owner" } };
+    if (/^\/repos\/acme\/api\/issues\/\d+\/comments$/.test(p)) return r.method === "GET" ? { status: 200, body: [] } : { status: 201, body: { id: 1 } };
+    if (/^\/repos\/acme\/api\/pulls\/\d+$/.test(p)) return { status: 200, body: { state: "open", user: { login: "zed" }, head: { sha: HEAD, repo: { full_name: "acme/api" } } } };
+    if (p === "/repos/acme/api/actions/runs") return { status: 200, body: { workflow_runs: [{ id: 77, workflow_id: 1, status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD }] } };
+    if (/^\/repos\/acme\/api\/pulls\/\d+\/merge$/.test(p) && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
+    if (p.endsWith("/rerun-failed-jobs")) return { status: 201, body: {} };
+    return { status: 404, body: { message: "Not Found" } };
+  };
+  await w.setting("ship", { defaults: "cautious", repos: { "acme/api": "cautious" } });
+  return w;
+}
+
+// One change-feed event, as the github source posts it.
+let id = 0;
+const feed = (w: GithubWorld, kind: string, data: Record<string, unknown>) =>
+  w.h.tx((x) => append(x.tx, x.ws, { source: "github", sourceId: `flow:${++id}`, kind, actor: { kind: "connector", connection: "github", externalId: "github", attestedOwner: false }, body: { resource: "acme/api", id: `flow:${id}`, kind, author: "zed", data } }));
+const sent = (w: GithubWorld, p: RegExp) => w.vendor.seen.filter((r) => r.method !== "GET" && p.test(path(r)));
+
+test("a member's ship label adopts a green PR and it merges through the gated pr_merge, with no agent run and no review", async () => {
+  const w = await shipWorld(() => "SUCCESS");
+  await feed(w, "pull_request.labeled", { number: 7, label: "ship", actor: "maya", head: HEAD });
+  const merges = await until("the merge", async () => (sent(w, /\/pulls\/7\/merge$/).length ? sent(w, /\/pulls\/7\/merge$/) : undefined), 60_000);
+  expect(merges).toHaveLength(1);
+  expect(json(merges[0] as Seen)).toMatchObject({ sha: HEAD, merge_method: "squash" });
+  // The hand-off's status note went out signed as Ship's own agent.
+  const note = await until("the status note", async () => sent(w, /\/issues\/7\/comments$/)[0], 30_000);
+  expect(String(json(note).body)).toMatch(/^<!-- aidenhq-ship -->\n[\s\S]*aidenhq\.ai/);
+  const attempts = await w.h.q("select count(*)::int as n from core.attempts a join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where g.key = 'ship'");
+  expect(attempts[0]?.n).toBe(0);
+  expect(await w.h.q("select tool, state from core.writes where tool = 'pr_merge'")).toEqual([{ tool: "pr_merge", state: "delivered" }]);
+}, 180_000);
+
+test("a red check is re-run once at its head, then becomes the Engineer's fix task", async () => {
+  const w = await shipWorld(() => "FAILURE");
+  await feed(w, "pull_request.labeled", { number: 8, label: "ship", actor: "maya", head: HEAD });
+  await until("the re-run", async () => (sent(w, /\/actions\/runs\/77\/rerun-failed-jobs$/).length ? true : undefined), 60_000);
+  // Past the re-run's grace, still red: one fix task for the Engineer, keyed to the head.
+  await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes'");
+  await feed(w, "check_run.completed", { head: HEAD, prs: [8] });
+  const task = await until("the fix task", async () => (await w.h.q("select t.title, a.key from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where m.marker like 'ship:fix:%'"))[0], 60_000);
+  expect(task).toMatchObject({ key: "engineer", title: expect.stringContaining("fix ci on acme/api#8") });
+  expect(sent(w, /rerun-failed-jobs$/)).toHaveLength(1);
+}, 180_000);

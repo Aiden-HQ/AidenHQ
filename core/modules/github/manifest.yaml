@@ -60,6 +60,7 @@ connections:
         - github_job_log
         - github_pr_files
         - pr_state
+        - repo_permission
         - branch_sweep
         - github_pr_threads
         - github_product_issue_status
@@ -76,10 +77,15 @@ connections:
         - pr_retarget
         # A commit status (code review's aidenhq/review): reversible, set again by the next verdict.
         - github_commit_status
+        # One marker note per PR, edited in place (Ship's status line), and an assignee: both undone by a later edit.
+        - pr_note
+        - pr_assign
       destructive:
         - pr_merge
         - pr_close
         - branch_delete
+        - pr_update_branch
+        - pr_rerun
         - github_issue_comment
         - github_issue_create
         - github_issue_update
@@ -101,8 +107,14 @@ connections:
         - github_pr_threads
       # The merge's own check (the merge rule at the head it names, made again right before sending) is its gate: Ship
       # merges with no agent and no review.
+      # Each of these is bound to the head (or branch tip) it was decided at, and its own check is made again right before
+      # sending: a close also to the author's quiet spell, a re-run to the same red runs, a deletion to a closed PR's head.
       gated:
         - pr_merge
+        - pr_close
+        - branch_delete
+        - pr_update_branch
+        - pr_rerun
       review:
         github_issue_label: none
         github_issue_state: none
@@ -118,6 +130,10 @@ connections:
       - status: [409]
         error: Head branch was modified
         doc: https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request
+      # An update-branch GitHub refuses (moved head, nothing to bring in, a conflict) changed nothing.
+      - status: [422]
+        error: expected head sha|There are no new commits|merge conflict
+        doc: https://docs.github.com/en/rest/pulls/pulls#update-a-pull-request-branch
       # A PR GitHub won't create (no commits between the branches, or one already open) creates nothing.
       - status: [422]
         error: No commits between|A pull request already exists
@@ -182,6 +198,43 @@ connections:
           member:
             - { arg: base, at: /base, required: true }
           only: { body: [base] }
+      pr_update_branch:
+        recheck: true
+        none: brings the base branch into a pull request at the head it names; it carries no text
+        verify:
+          format: json
+          routes:
+            - PUT /repos/[^/]+/[^/]+/pulls/\d+/update-branch
+          member:
+            - { arg: head, at: /expected_head_sha, required: true }
+          only: { body: [expected_head_sha] }
+          allowed:
+            /expected_head_sha: ["[0-9a-f]{40}"]
+      pr_rerun:
+        recheck: true
+        none: re-runs the failed jobs of a pull request's red Actions runs; it carries no text
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/actions/runs/\d+/rerun-failed-jobs
+      pr_note:
+        signs: body
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/issues/\d+/comments
+            - PATCH /repos/[^/]+/[^/]+/issues/comments/\d+
+          content: { arg: body, at: /body }
+          only: { body: [body] }
+      pr_assign:
+        none: assigns a person to a pull request; it carries no text
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/issues/\d+/assignees
+          member:
+            - { arg: login, at: /assignees/0, required: true }
+          only: { body: [assignees] }
       pr_close:
         recheck: true
         none: closes a pull request; it carries no text

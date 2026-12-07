@@ -1,5 +1,6 @@
 import { defineModule, z } from "@aidenhq/core-sdk";
 import legacyImport from "./legacy-import.ts";
+import { onTick } from "./duties.ts";
 import { handle } from "./subscriber.ts";
 import { checkArgs, shipTools, validateSettings } from "./tools.ts";
 
@@ -26,13 +27,13 @@ export default defineModule({
   ops: {
     legacy_import: legacyImport,
     // `subscriber:ship.<handler>`, the handler the `subscribes` entry names.
-    subscriber: (rest, input, ctx) => handle(rest.startsWith("ship.") ? rest.slice("ship.".length) : rest, input, ctx),
+    subscriber: (rest, input, ctx) => handle(rest.startsWith("ship.") ? rest.slice("ship.".length) : rest, input, ctx, { on_tick: onTick }),
     // The push gate's question (`codehost:facts`, kernel-routed to every module providing publish_facts): the adoption on
     // this branch as the code host's Ship type, or nothing when Ship does not hold it.
     "codehost": async (rest, input, ctx) => {
       if (rest !== "facts") throw new Error(`ship has no op codehost:${rest}`);
       const q = z.object({ repo: z.string(), branch: z.string(), task: z.string().optional(), open: z.array(z.object({ number: z.number(), repo: z.string() })).default([]) }).parse(input);
-      const r = (await ctx.db.query("select number, generation, head, head_ref, state, held_why, task from adoptions where repo = $1 and head_ref = $2 and state <> 'closed'", [q.repo.toLowerCase(), q.branch])).rows[0];
+      const r = (await ctx.db.query("select number, generation, head, head_ref, state, held_why, task, fork, head_repo, can_modify from adoptions where repo = $1 and head_ref = $2 and state <> 'closed'", [q.repo.toLowerCase(), q.branch])).rows[0];
       if (!r) return {};
       // The push lands on every open PR of the branch: Ship vouches only when its adoption is the only one.
       if (q.open.some((p) => p.number !== Number(r.number) || p.repo.toLowerCase() !== q.repo.toLowerCase())) return {};
@@ -43,7 +44,7 @@ export default defineModule({
       // task is refused by the gate, and so is every push while none is known yet (fail closed).
       const fixes = (await ctx.db.query("select task from fixes where repo = $1 and number = $2 and generation = $3 and task is not null", [q.repo.toLowerCase(), r.number, r.generation])).rows.map((x) => String(x.task));
       const filed = typeof r.task === "string" ? [r.task, ...fixes] : fixes;
-      return { ship: { ...(q.task ? { task: q.task } : {}), filedOn: filed, number: Number(r.number), generation: Number(r.generation), expected: String(r.head), head: String(r.head), headRef: String(r.head_ref), branch: q.branch, current: Number(r.generation), ...(hold ? { hold } : {}) } };
+      return { ship: { ...(q.task ? { task: q.task } : {}), filedOn: filed, number: Number(r.number), generation: Number(r.generation), expected: String(r.head), head: String(r.head), headRef: String(r.head_ref), ...(r.fork === true ? { headRepo: typeof r.head_repo === "string" ? r.head_repo : null, canModify: r.can_modify === true } : {}), branch: q.branch, current: Number(r.generation), ...(hold ? { hold } : {}) } };
     },
   },
 });

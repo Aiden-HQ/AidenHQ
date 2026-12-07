@@ -152,6 +152,23 @@ async function queueRequest(gh: GitHub, ctx: HostApi, owner: string, name: strin
   return status === "failed" ? undefined : `GitHub ${status === "merged" ? "merged it" : "put it in the merge queue"} (request ${uuid}); read it again for its state`;
 }
 
+const QuietPull = z.looseObject({ state: z.string(), user: z.looseObject({ login: z.string() }).nullish(), head: z.looseObject({ sha: z.string() }) });
+const AuthorComment = z.array(z.looseObject({ user: z.looseObject({ login: z.string() }).nullish(), created_at: z.string() }));
+/** Refused unless the PR is still open at `head` and its author wrote no comment after `since`. */
+async function stillQuiet(gh: GitHub, owner: string, name: string, n: number, head: string, since: string): Promise<void> {
+  const pr = QuietPull.parse(await gh.get(`/repos/${owner}/${name}/pulls/${n}`));
+  if (pr.state !== "open") throw new Refused(`${owner}/${name}#${n} is ${pr.state}: nothing to close`);
+  if (pr.head.sha !== head) throw new Refused(`${owner}/${name}#${n} has new commits since the close was decided: it stays open`);
+  const author = (pr.user?.login ?? "").toLowerCase();
+  const at = Date.parse(since);
+  for (let page = 1; page <= 10; page++) {
+    const got = AuthorComment.parse(await gh.get(`/repos/${owner}/${name}/issues/${n}/comments`, { since, per_page: 100, page }));
+    if (got.some((c) => c.user?.login.toLowerCase() === author && Date.parse(c.created_at) > at)) throw new Refused(`${owner}/${name}#${n}'s author wrote since the close was decided: it stays open`);
+    if (got.length < 100) return;
+  }
+  throw new Refused(`${owner}/${name}#${n} has too many comments to check: it stays open`);
+}
+
 async function defaultBranch(gh: GitHub, owner: string, name: string): Promise<string> {
   return (await gh.get<{ default_branch: string }>(`/repos/${owner}/${name}`)).default_branch;
 }
@@ -194,7 +211,12 @@ const mergeInput = z.object({
   merge_action: z.literal("merge_queue").optional().describe("Set by the code host when the branch's merge queue is the way in"),
   ask: z.string().min(1).max(100).optional().describe("A module's own name for this ask (its event position): its merge's mark is its own"),
 });
-const closeInput = z.object({ repo: repoArg, number });
+const closeInput = z.object({
+  repo: repoArg,
+  number,
+  head: z.string().regex(SHA).optional().describe("The head the close was decided at: nothing is closed once the PR moved past it (a module's own close names it)"),
+  quiet_since: z.string().datetime({ offset: true }).optional().describe("The author's last activity the close was decided on: nothing is closed once they commented since (a module's own close names it)"),
+});
 const retargetInput = z.object({ repo: repoArg, number, base: branchArg.optional().describe("Set by the code host: the repository's default branch") });
 const commentsArg = z.object({
   since: z.string().datetime({ offset: true }).describe("Count conversation comments written after this time (when the PR was handed over)"),
@@ -214,7 +236,25 @@ const UPDATE_REFS = 'mutation($repo: ID!, $ref: GitRefname!, $before: GitObjectI
 
 const SWEEP_BYTES = 8_000;
 
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(\[bot\])?$/;
+const Permission = z.looseObject({ permission: z.string(), role_name: z.string().optional() });
+
 export const codehostReads: Record<string, Read> = {
+  repo_permission: read(
+    "What one GitHub login may do in a repository: `permission` (admin, write, read or none) and `member` (true for write access or more), from the repository's own collaborator record.",
+    z.object({ repo: repoArg, login: z.string().regex(LOGIN) }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      try {
+        const p = Permission.parse(await gh.get(`/repos/${owner}/${name}/collaborators/${encodeURIComponent(a.login)}/permission`));
+        return { permission: p.permission, role: p.role_name ?? null, member: p.permission === "admin" || p.permission === "write" };
+      } catch (err) {
+        // GitHub answers a login that is no collaborator with 404: no access, not an error.
+        if (err instanceof HttpError && err.status === 404) return { permission: "none", role: null, member: false };
+        throw err;
+      }
+    },
+  ),
   branch_sweep: read(
     "The branches of a repository the sweep may delete, a page at a time by name (ask again with `after: next` for the rest): each a closed or merged pull request's head branch still at that PR's head, in this repository, not the default branch, used by no open pull request, in a repository that deletes head branches on merge. Delete each with branch_delete at its `tip`.",
     z.object({ repo: repoArg, after: z.string().max(255).optional().describe("The `next` of the previous page") }),
@@ -235,7 +275,7 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_state: read(
-    "A pull request as the merge rule sees it: open, merged or closed, head commit and branch, draft, from a fork or not, labels, the task that opened it (`task`, null for a PR no task opened), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
+    "A pull request as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, the task that opened it (`task`, null for a PR no task opened), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
     z.object({ repo: repoArg, number, comments: commentsArg.optional() }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -257,8 +297,12 @@ export const codehostReads: Record<string, Read> = {
         head: pr.headRefOid,
         head_ref: pr.headRefName ?? null,
         base_ref: pr.baseRefName,
+        title: pr.title ?? null,
+        author: pr.author?.login ?? null,
         draft: pr.isDraft ?? false,
         fork: pr.isCrossRepository ?? false,
+        head_repo: pr.headRepository?.nameWithOwner ?? null,
+        can_modify: pr.maintainerCanModify ?? false,
         labels: (pr.labels?.nodes ?? []).map((l) => l.name),
         merge_state: pr.mergeStateStatus ?? null,
         checks: checksOf(pr),
@@ -385,9 +429,13 @@ export const codehostWrites: Record<string, Write> = {
       const { owner, name } = splitRepo(a.repo);
       return { requests: [request("PATCH", `/repos/${owner}/${name}/pulls/${a.number}`, { state: "closed" })] };
     },
-    async (a, { ctx }) => {
+    async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
       await publishable(ctx, `${owner}/${name}`);
+      // A module's own close (a quiet PR's) has no task to answer for it: it is bound to the head and the author's quiet
+      // spell it was decided on, checked at intent and again right before sending.
+      if (!ctx.call.ref?.task && (!a.head || !a.quiet_since)) throw new Refused("a module's own close names the head and the author's last activity it was decided on");
+      if (a.head && a.quiet_since) await stillQuiet(gh, owner, name, a.number, a.head, a.quiet_since);
       return { ...a, repo: `${owner}/${name}` };
     },
   ),

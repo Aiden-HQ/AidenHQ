@@ -51,6 +51,10 @@ export const MergeState = z.looseObject({
         .looseObject({
           number: z.number(),
           state: z.string(),
+          title: z.string().optional(),
+          author: z.looseObject({ login: z.string() }).nullish(),
+          maintainerCanModify: z.boolean().optional(),
+          headRepository: z.looseObject({ nameWithOwner: z.string() }).nullish(),
           isDraft: z.boolean().optional(),
           isCrossRepository: z.boolean().optional(),
           headRefName: z.string().optional(),
