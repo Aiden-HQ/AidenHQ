@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { EXTRA } from "./docker.ts";
 import { canaryNetwork } from "./appnet.ts";
-import { appRunId, containerName, LABEL, PLAN_LOGIN, type LaunchSpec, type Limits } from "./protocol.ts";
+import { appRunId, containerName, LABEL, PLAN_LOGIN, PRODUCT_OUT_OF_SCOPE, type LaunchSpec, type Limits } from "./protocol.ts";
 
 export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string };
 
@@ -92,6 +92,7 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
       ...head(FIXED, { extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }), ...(spec.token && c.envFile ? ["--env-file", c.envFile] : []),
       ...Object.entries(env).flatMap(([k, x]) => ["-e", `${k}=${x}`]), "-w", spec.cwd ? `/workspace/${spec.cwd}` : "/workspace",
       ...(spec.repo ? ["-e", `AIDENHQ_REPO=${spec.repo}`] : []), ...(spec.head ? ["-e", `AIDENHQ_HEAD=${spec.head}`] : []),
+      ...(spec.images && spec.productRepo && !spec.scanProduct ? ["-e", `AIDENHQ_REPO_OUT_OF_SCOPE=${PRODUCT_OUT_OF_SCOPE}`] : []),
       ...v(resolv, `${join(inn, "ws")}:/workspace${spec.readOnly ? ":ro" : ""}`, `${out}:/aidenhq-out`, ...(spec.judge ? [`${join(inn, spec.judge)}:/aidenhq-judge:ro`] : []),
         ...(spec.images ? [`${imagesDir(c.state, id)}:/aidenhq-images:ro`] : [])),
       "--entrypoint", cmd ?? "", spec.image, ...rest,

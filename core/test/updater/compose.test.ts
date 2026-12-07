@@ -179,6 +179,11 @@ test("the launcher's host package scan is told to leave the install's own folder
   expect(launcher.environment.LAUNCHER_HOST_SKIP).toBe("/opt/aidenhq,/var/lib/aidenhq,/run/aidenhq");
 });
 
+test("the launcher is told the release's own images, so a scan covers them only where the install may push to the product source", () => {
+  const launcher = parse(renderCompose(m, exposures.local!, { launcher: true }, Paths)).services.launcher as unknown as { environment: Record<string, string> };
+  expect(launcher.environment.LAUNCHER_PRODUCT_IMAGES?.split(",").sort()).toEqual(Object.values(m.images).sort());
+});
+
 test("an adapter module gets its workspace id and only its own secret files, under its transport service's name", () => {
   const adapterManifest = manifest({
     images: { ...m.images, "telegram-adapter": `ghcr.io/aiden-hq/aidenhq-telegram@${DIGEST}` },

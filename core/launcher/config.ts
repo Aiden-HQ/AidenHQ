@@ -36,6 +36,10 @@ const Env = z.object({
   // The file the updater writes once the CI network's firewall rule is loaded this boot: no runner starts without it.
   LAUNCHER_CI_FIREWALL: z.string().refine(isAbsolute, "an absolute path").optional(),
   // Folders (absolute, comma-separated) the host's package scan leaves out besides its fixed list: the install's own.
+  // The release's own images (comma-separated references): a scan leaves them out unless the install may push to the product source.
+  LAUNCHER_PRODUCT_IMAGES: z.string().default("").transform((v) => v.split(",").filter(Boolean)),
+  // The room a scan target needs on the launcher's disk, in GB (legacy's floor): under it the target is a skipped line, not a scan.
+  LAUNCHER_SBOM_MIN_FREE_GB: z.coerce.number().int().nonnegative().default(30),
   LAUNCHER_HOST_SKIP: z.string().default("").transform((v) => v.split(",").filter(Boolean)).pipe(z.array(z.string().refine(isAbsolute, "an absolute path"))),
 });
 
@@ -65,6 +69,8 @@ export function loadConfig(env: Record<string, string | undefined>) {
     ciRunnerImage: e.LAUNCHER_CI_RUNNER_IMAGE,
     ciFirewall: e.LAUNCHER_CI_FIREWALL,
     hostSkip: e.LAUNCHER_HOST_SKIP,
+    productImages: new Set(e.LAUNCHER_PRODUCT_IMAGES),
+    sbomMinFreeGb: e.LAUNCHER_SBOM_MIN_FREE_GB,
     apps: { members: parseMembers(e.LAUNCHER_APP_MEMBERS), pool: parsePool(e.LAUNCHER_APP_POOL) },
     network: { name: e.LAUNCHER_NETWORK, bridge: e.LAUNCHER_NET_BRIDGE, subnet: e.LAUNCHER_NET_SUBNET, gateway: e.LAUNCHER_NET_GATEWAY },
   };
