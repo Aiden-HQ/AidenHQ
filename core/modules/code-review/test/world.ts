@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { z } from "zod";
 import { bindCheckFns } from "../../../src/runtime/index.ts";
 import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../../src/sandbox/index.ts";
-import { append } from "../../../src/events/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import { append } from "../../../src/events/index.ts";
 import { until } from "../../../test/until.ts";
 
 const here = new URL("..", import.meta.url).pathname;
@@ -104,20 +104,9 @@ export async function finishCheck(h: HostWorld, run: string, review: unknown, o:
   return res.value;
 }
 
-/** The kernel's receipt of the module's named call (`call.outcome`), appended to the log as the kernel appends it once the
- *  call's write ends: the post of `run` (or its body-only resend with `body`) delivered, or refused with `why`. The module's own
- *  subscription takes it from there; this waits until the run's post is settled (posted or refused) or resent. */
-export async function postOutcome(h: HostWorld, run: string, o: { outcome?: "delivered" | "failed" | "refused"; why?: string; body?: boolean } = {}): Promise<void> {
-  const ref = `post:${run}${o.body ? ":body" : ""}`;
-  const before = await resends(h, run);
-  await h.core.store.tx((tx) => append(tx, h.ws, { source: "code-review", sourceId: `sub:test:${position++}:call`, kind: "call.outcome", actor: { kind: "system" }, body: { ref, connection: "github", tool: "github_pr_review", outcome: o.outcome ?? "delivered", ...(o.why ? { why: o.why } : {}) } }));
-  await until(`the post of ${run} to settle`, async () => {
-    const r = (await h.db.owner.pool.query(`select posted from "mod_code-review".runs where id = $1`, [run])).rows[0];
-    return r?.posted !== "pending" || (await resends(h, run)) > before || undefined;
-  }, 20_000);
-}
-
-/** The review posts the module made for `run` through the write path (its stand-in github takes each). */
-export async function resends(h: HostWorld, run: string): Promise<number> {
-  return (await h.core.store.pool.query("select 1 from core.writes where tool = 'github_pr_review' and args->>'body' like $1", [`%aidenhq-review-run: ${run}%`])).rowCount ?? 0;
+/** The kernel's `call.outcome` for a run's review post (what it sends the module once the post was delivered, failed or refused): appended to the log as the kernel does, so the live subscription settles the run and sets the head's status. */
+export async function postOutcome(h: HostWorld, run: string, outcome: "delivered" | "failed" | "refused" | "unknown" = "delivered", why?: string): Promise<void> {
+  const body = { position: "0", ref: run, connection: "github", tool: "github_pr_review", outcome, ...(why ? { why } : {}) };
+  await h.tx((w) => append(w.tx, w.ws, { source: "code-review", sourceId: `sub:test:${run}:call.outcome`, kind: "call.outcome", actor: { kind: "system" }, body }));
+  await until("the run's post to be settled", async () => (await h.db.owner.pool.query(`select 1 from "mod_code-review".runs where id = $1 and posted <> 'pending'`, [run])).rowCount === 1 || undefined, 20_000);
 }

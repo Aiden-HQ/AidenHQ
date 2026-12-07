@@ -9,7 +9,7 @@ import { verdict, waitsOn } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
 import { announce, headOf } from "./status.ts";
 import { startQueued } from "./runs.ts";
-import { factsFor, runHead, settlePost } from "./state.ts";
+import { factsFor } from "./state.ts";
 
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 

@@ -7,9 +7,10 @@ import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange
 import { readConfig, tierOf, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
 import { capped } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
-import { isCall, statusCall, type CallEffect } from "./status.ts";
+import { postOf } from "./post.ts";
+import { headOf, isCall, statusCall, type CallEffect } from "./status.ts";
 import { startQueued, statusFor } from "./runs.ts";
-import { reservedRounds, runId, type Tx } from "./state.ts";
+import { reservedRounds, runHead, runId, settlePost, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
 const OPENS = new Set(["pull_request.opened", "pull_request.ready_for_review", "pull_request.reopened"]);
@@ -221,7 +222,7 @@ function overtaken(events: Delivered[], e: Delivered): boolean {
   });
 }
 
-export async function onPullRequest(input: unknown, ctx: HostApi): Promise<unknown[]> {
+export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered).filter((e) => KINDS.has(e.kind)) : [];
   const cfg = readConfig(await readSetting(ctx, "code_review"));
   const out = await ctx.db.tx(async (tx) => {
@@ -241,7 +242,8 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<unkno
     return out;
   });
   const started = await startQueued(ctx, events.at(-1)?.position);
-  return [...out, ...started.posts, ...(await statusFor(ctx, started.heads, events.at(-1)?.position))];
+  out.push(...started.posts, ...(await statusFor(ctx, started.heads, events.at(-1)?.position)));
+  return out;
 }
 
 /** The mandatory opening reviews this open head's tier names that the PR never had: a settings change adds them, and nothing else would queue them before the next push. */
@@ -254,7 +256,42 @@ async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: st
   await queueRuns(tx, pr, (await owed(tx, found.cfg, pr, "open")).filter((o) => o.combo.mandatory), "auto");
 }
 
-export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<unknown[]> {
+/** The kernel's word on a review post (`call.outcome`, ref = the run): a delivered post marks the run posted, anything else marks it refused with why; the head's status follows. */
+const BODY = ":body";
+const UNPLACED = /\b422\b[\s\S]*could not be resolved/i;
+
+export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<CallEffect[]> {
+  const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
+  const out: CallEffect[] = [];
+  for (const e of events) {
+    const b = isMap(e) && e.kind === "call.outcome" && isMap(e.body) ? e.body : undefined;
+    if (!isMap(e) || !b || b.tool !== "github_pr_review" || typeof b.ref !== "string") continue;
+    // A post GitHub refused because a line comment's path or line isn't on its diff (422, which made nothing; e.g. the head
+    // moved between reading the patches and posting) goes once more with every finding in its body. Nothing else is resent.
+    const body = b.ref.endsWith(BODY);
+    const ref = body ? b.ref.slice(0, -BODY.length) : b.ref;
+    if (!body && b.outcome === "failed" && UNPLACED.test(text(b.why)) && text(e.position)) {
+      const again = await postOf(ctx, ref, text(e.position), { inBody: true });
+      if (again) {
+        out.push({ ...again, ref: `${ref}${BODY}` });
+        continue;
+      }
+    }
+    const posted = b.outcome === "delivered";
+    const why = posted ? undefined : b.outcome === "unknown" ? "GitHub did not confirm the post" : text(b.why) || "GitHub refused the review";
+    const at = await ctx.db.tx(async (tx) => {
+      await settlePost(tx, ref, posted ? "posted" : "refused", why);
+      return runHead(tx, ref);
+    });
+    // A refused post holds the head as not posted: its status follows what the run came to.
+    // The PR's current head too: the settled run may have been what its status waited on.
+    const current = at && at.number > 0 ? await ctx.db.tx((tx) => headOf(tx, at)) : undefined;
+    if (at && at.number > 0 && text(e.position)) out.push(...(await statusFor(ctx, current && current !== at.head ? [at, { ...at, head: current }] : [at], text(e.position))));
+  }
+  return out;
+}
+
+export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
   const cfg = readConfig(await readSetting(ctx, "code_review"));
   const out = await ctx.db.tx(async (tx) => {
@@ -278,5 +315,6 @@ export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<unkno
   const last = events.at(-1);
   const position = isMap(last) ? text(last.position) || undefined : undefined;
   const started = await startQueued(ctx, position);
-  return [...out, ...started.posts, ...(await statusFor(ctx, started.heads, position))];
+  out.push(...started.posts, ...(await statusFor(ctx, started.heads, position)));
+  return out;
 }

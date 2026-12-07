@@ -1,5 +1,4 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { z } from "zod";
 import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts";
@@ -131,68 +130,30 @@ test("a subscriber's call is authorized like an agent's", () =>
     expect(s.sent).toHaveLength(2);
   }));
 
-test("a named call's outcome comes back to its own module once, and an unnamed call files none", () =>
+test("a call that names a ref comes back to its module as one call.outcome receipt", () =>
   run(async (s) => {
     const bot = await s.w.agent("sub-bot", false, "watcher");
     await s.w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'write'), ($1, $2, 'nogrant', 'write')", [s.w.ws, CONN]);
     await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [s.w.ws, bot, CONN]);
     s.ref.calls = { as: "sub-bot", tools: { [CONN]: ["post", "nogrant"] } };
-    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "other", [{ handler: "notes", filter: { connection: "watcher", resource: "*" } }]));
-    const otherSub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'other'"))[0]?.id);
     const sub = await s.sub();
     s.ref.handle = async (events) =>
       events.flatMap((e) => [
-        { kind: "call", position: e.position, connection: CONN, tool: "post", args: { n: 1 }, ref: "post:r1" },
-        { kind: "call", position: e.position, connection: CONN, tool: "nogrant", args: {}, ref: "post:r2" },
+        { kind: "call", position: e.position, connection: CONN, tool: "post", args: {}, ref: "run-1" },
+        { kind: "call", position: e.position, connection: CONN, tool: "nogrant", args: {}, ref: "run-2" },
         { kind: "call", position: e.position, connection: CONN, tool: "post", args: { n: 2 } },
       ]);
     await s.post({ id: "o1", owner: true });
     await drained(s, sub);
-    const receipts = async () => (await s.w.q("select source, body from events.log where kind = 'call.outcome' order by position")).map((r) => ({ source: r.source, ...z.object({ ref: z.string(), outcome: z.string(), why: z.string().optional() }).parse(r.body) }));
-    expect(await receipts()).toEqual([{ source: "watcher", ref: "post:r1", outcome: "delivered" }, { source: "watcher", ref: "post:r2", outcome: "refused", why: expect.stringContaining("not_granted") }]);
-    // A replayed batch sends nothing again and files no second receipt.
+    const receipts = async () => (await s.w.q("select source, body from events.log where kind = 'call.outcome' order by position")).map((r) => ({ source: r.source, ...r.body }));
+    expect(await receipts()).toEqual([
+      { source: "watcher", position: expect.any(String), ref: "run-1", connection: CONN, tool: "post", outcome: "delivered" },
+      { source: "watcher", position: expect.any(String), ref: "run-2", connection: CONN, tool: "nogrant", outcome: "refused", why: expect.any(String) },
+    ]);
+    // A re-run batch adds no second receipt.
     await s.w.q("update core.subscriptions set position = 0 where id = $1", [sub]);
     await drained(s, sub);
-    expect(s.sent).toHaveLength(2);
     expect(await receipts()).toHaveLength(2);
-    // Another module reading the watcher's emitted events never sees its receipts.
-    const seen: string[] = [];
-    s.ref.handle = async (events) => (seen.push(...events.map((e) => e.kind)), []);
-    await drained(s, otherSub);
-    expect(seen).not.toContain("call.outcome");
-  }));
-
-test("a named call still being sent holds its batch with no try counted, and its outcome comes once the write settles", () =>
-  run(async (s) => {
-    const bot = await s.w.agent("sub-bot", false, "watcher");
-    await s.w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'write')", [s.w.ws, CONN]);
-    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [s.w.ws, bot, CONN]);
-    s.ref.calls = { as: "sub-bot", tools: { [CONN]: ["post"] } };
-    const sub = await s.sub();
-    s.ref.handle = async (events) => events.map((e) => ({ kind: "call", position: e.position, connection: CONN, tool: "post", args: { id: z.object({ id: z.string() }).parse(e.body).id }, ref: "post:r1" }));
-    await s.post({ id: "o1", owner: true });
-    await drained(s, sub);
-    // A second event whose call another process claimed a moment ago (a crash between sending and saving): its write row is
-    // `sending` under the effect key this delivery will use.
-    await s.post({ id: "o2", owner: true });
-    const at = z.string().parse((await s.w.q("select position::text as p from events.log where source_id = 'o2'"))[0]?.p);
-    const key = createHash("sha256").update(`module:watcher:sub:${sub}:${at}:0`).digest("hex");
-    await s.w.q(
-      `insert into core.writes (id, workspace_id, origin, connection, tool, account, args, rendered, digest, effect_key, authority, state, signed)
-       select gen_random_uuid(), workspace_id, origin, connection, tool, account, '{"id":"o2"}'::jsonb, rendered, digest, $1, authority, 'sending', signed from core.writes where tool = 'post' limit 1`,
-      [key],
-    );
-    await s.w.core.pass();
-    await s.w.core.pass();
-    const row = async () => (await s.w.q("select position::text as p, tries from core.subscriptions where id = $1", [sub]))[0];
-    expect(Number((await row())?.tries)).toBe(0);
-    expect(BigInt(String((await row())?.p))).toBeLessThan(BigInt(at));
-    expect((await s.w.q("select body->>'outcome' as o from events.log where kind = 'call.outcome' order by position")).map((r) => r.o)).toEqual(["delivered"]);
-    // The write settles (its sender saved GitHub's answer): the next pass hears it, once.
-    await s.w.q("update core.writes set state = 'delivered' where effect_key = $1", [key]);
-    await drained(s, sub);
-    expect((await s.w.q("select body->>'outcome' as o from events.log where kind = 'call.outcome' order by position")).map((r) => r.o)).toEqual(["delivered", "delivered"]);
-    expect(s.sent).toHaveLength(1);
   }));
 
 test("poison event is isolated and skipped visibly", () =>

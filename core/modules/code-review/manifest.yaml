@@ -2,7 +2,7 @@
 # watched PR's row, risk tier and queued runs in mod_code_review, a review is the `code-review` check (recipe/, copied as it
 # was) the module starts itself through the kernel's `checks.run` and records from the check's verified receipt (src/runs.ts),
 # and the merge rubric (src/rubric.ts, answered by the op `review:gate` and the read tool `code_review_gate`) judges a head from
-# those rows. The module posts each recorded review itself, rendered in code (src/post.ts). The other catalog recipes (skills, tools, deepsec, UI scan) are carried
+# those rows. The module posts each recorded review itself, as one call (src/post.ts), and learns its outcome from the kernel's `call.outcome`. The other catalog recipes (skills, tools, deepsec, UI scan) are carried
 # in recipe/.
 protocol: 2
 name: code-review
@@ -80,9 +80,8 @@ pages:
 migrations: true
 worker:
   entry: src/worker.ts
-# The subscriber reads a PR's changed files, sets commit statuses and posts each recorded review as `review-status`, an agent
-# no task is ever filed for: it reads no untrusted text, so nothing a pull request says can reach its grant. A post is the
-# github module's `github_pr_review` (a signed post with no AI review: tools.review none), rendered here in code.
+# The subscriber reads a PR's changed files, sets commit statuses and posts each recorded review as `review-status`, an agent no
+# task is ever filed for: it reads no untrusted text, and what it posts is rendered in code from the stored findings.
 calls:
   as: review-status
   github: [github_pr_files, github_commit_status, github_pr_review]
@@ -98,18 +97,19 @@ subscribes:
     filter:
       kind:
         - code_review.head_changed
+  # The kernel's word on a review post this module filed (a call effect's `ref` is the run): the run is settled posted or
+  # refused, and its head's status follows (src/subscriber.ts onPostOutcome). The kernel emits it as the module itself.
+  code-review:
+    handler: on_post_outcome
+    filter:
+      kind:
+        - call.outcome
   # A check the module started has ended: its result is read from the kernel, verified and recorded (src/runs.ts).
   core:
     handler: on_check_finished
     filter:
       kind:
         - check.finished
-  # How the module's own post went (the kernel's receipt of its named call): posted, sent again unplaced, or refused.
-  code-review:
-    handler: on_call_outcome
-    filter:
-      kind:
-        - call.outcome
   github:
     handler: on_pull_request
     filter:
@@ -180,7 +180,7 @@ agents:
   review-status:
     name: Review status
     title: Holds the module's own grants on pull request files, commit statuses and review posts; no task is ever filed for it.
-    description: The identity the code-review subscriber acts as to read a pull request's changed files, set the aidenhq/review commit status and post each recorded review (rendered in code). It runs no loop and reads no untrusted text.
+    description: The identity the code-review subscriber acts as to read a pull request's changed files, to set the aidenhq/review commit status and to post each recorded review. It runs no loop and reads no untrusted text.
     reports_to: chief-of-staff
     connections:
       github:
@@ -190,7 +190,7 @@ agents:
   reviewer-manager:
     name: Max
     title: Sets up code review when the owner asks, starts one-off reviews and answers questions on its reviews.
-    description: "Code review's agent: watches repos and sets which combos (engine, model, effort) review them when the owner asks the chief of staff (one reviewed settings change), runs a one-off review of a PR link or a whole repository, and answers `aiden` questions on its reviews (the module posts each review itself). It never reviews code itself: the review runs in the code-review check's box."
+    description: "Code review's agent: watches repos and sets which combos (engine, model, effort) review them when the owner asks the chief of staff (one reviewed settings change), runs a one-off review of a PR link or a whole repository and answers `aiden` questions on its reviews (the module posts each review itself). It never reviews code itself: the review runs in the code-review check's box."
     reports_to: chief-of-staff
     teammate:
       job: PR reviewer

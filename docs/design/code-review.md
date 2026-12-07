@@ -15,15 +15,12 @@ Rules that bind (owner and design):
 
 
 **New core (phase 3b):** `core/modules/code-review/` has no state service. Its subscriber queues each owed run and starts it as
-the module's `code-review` check through the kernel's `checks.run` (the base named as the PR's base branch, whose tip the kernel
-reads from the code host when it lays the check, so the merge base at `/aidenhq-out/base` is the PR's as it stands then and a base
-merged into the head never shows as the PR's change; a model token for that check alone). On `check.finished` the module reads the
-check from the kernel, verifies its receipt against its recipe, the head and the result's bytes, then records the review and posts
-it itself, rendered in code (`src/post.ts`) as the github module's `github_pr_review` (no agent, no AI review): a thread per
-important finding the recipe anchored on the PR's diff (merge base to head, `anchorsOf`; the nearest diff line of its file when
-its own lines are off it), every other finding in the review's body. The post's outcome comes back as the kernel's `call.outcome`:
-a 422 "could not be resolved" (which made nothing) sends the review once more with every finding in the body; any other refusal
-is final, never sent again. The PR's title and description go to the
+the module's `code-review` check through the kernel's `checks.run` (the PR's merge base laid at `/aidenhq-out/base`, a model token
+for that check alone). On `check.finished` the module reads the check from the kernel, verifies its receipt against its recipe,
+the head and the result's bytes, then records the review and returns one `github_pr_review` call effect (`src/post.ts`: the run's own stored findings rendered
+in code, important ones as line comments on changed lines, the rest in the body; no agent run and no AI review). The kernel
+answers with a `call.outcome` receipt (the effect's `ref` is the run), and only that receipt settles the run `posted` or
+`refused` with why. The PR's title and description go to the
 reviewer as `intent` (data); a review that left part of the change unread passes the head as "code review passed, with partial
 coverage" (legacy). Incremental reviews, check inputs and kept files (deepsec's records) are not ported yet, so an audit refuses
 the engines that need them.
@@ -33,7 +30,7 @@ the engines that need them.
 |---|---|
 | State service (`service/`, port 8098) | Watches the listed repos' PRs and comments through github-mcp's internal read (as this module, never `/mcp`), decides which head gets which combos, runs each review as a check job, files posts, records flow facts |
 | Check job `code-review` (`recipe/`) | The review run itself: credential-free box, read-only repo tools, a model token (`check_jobs:` in `module.yaml`, 45 min timeout) |
-| Poster (`modules/github/connections/github-mcp/src/review-post.ts`, `review-render.ts`; new core `core/modules/code-review/src/post.ts`) | Turns findings into GitHub text; code, never the model |
+| Poster (new core: `core/modules/code-review/src/post.ts`; legacy: `modules/github/connections/github-mcp/src/review-render.ts`) | Turns findings into GitHub text; code, never the model |
 | Reviewer Manager agent (`agents/reviewer-manager/`) | Conversation only: sets up and edits config when the owner asks Aiden, starts one-off reviews, answers `aiden` questions on reviews. Holds no code tools and no delegation |
 | Reviews page (`service/src/page.html`, a module view: `board.pages` in `module.yaml`, docs/design/board-ui.md "Modules") | Repos first (tabs Repos, Pull requests, Whole-repo checks; needs you only when something waits; a sheet per repo for reviewers, sorting rules and options); reads and acts through the module's own `code_review_*` tools on the owner's calls |
 

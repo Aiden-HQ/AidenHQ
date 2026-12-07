@@ -29,6 +29,8 @@ import { maxOf } from "./extent.ts";
 
 /** A comment the kernel posted for a job (outcomes.ts): it never wakes anyone. */
 export const SELF_TAG = /<!-- aidenhq:job=/;
+/** A system note: shown on the task, nobody's words, never a wake (dispatch thread.ts reads it the same way). */
+export const SYSTEM_NOTE = "<!-- aidenhq-notice -->";
 /** Marks a "Still running" notice (writes.ts waitOf): informational, so it wakes its agent only when no wait of its own is armed. */
 export const WAIT_NOTICE = "<!-- aidenhq-wait-notice -->";
 /** The notice's own footer: the marker ends the comment (before the sender's tag), so quoted or fenced text never matches. */
@@ -574,7 +576,7 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     // (nearly every "Still running" wake did just that); the notice stays in the thread for the run the wait starts.
     const waiting = () => Boolean(q("SELECT 1 FROM wakes WHERE task = ? AND agent = ? AND (state = 'open' OR (state = 'claimed' AND job IS NULL)) AND key LIKE 'wait:%'").get(issue.id, agent));
     for (const c of all) {
-      if (c.deletedAt || c.authorAgentId === agent || SELF_TAG.test(c.body ?? "")) continue;
+      if (c.deletedAt || c.authorAgentId === agent || SELF_TAG.test(c.body ?? "") || String(c.body ?? "").includes(SYSTEM_NOTE)) continue;
       // A hold is the task's one run to come: a comment wakes nobody until its release (or the held agent's own comment, above).
       if (onHold(issue.id)) continue;
       // A live job of the agent's (a session, or a run still going) reads only its input, never the thread again: the progress

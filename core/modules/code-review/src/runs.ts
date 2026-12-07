@@ -7,9 +7,9 @@ import { text, type HostApi } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
 import { readConfig } from "./config.ts";
 import { readSetting } from "./settings.ts";
-import { statusCall, type CallEffect } from "./status.ts";
-import { fit, renderPost, type PostArgs } from "./post.ts";
-import { failRun, recordReview, settlePost, type Tx } from "./state.ts";
+import { postOf } from "./post.ts";
+import { isCall, statusCall, type CallEffect } from "./status.ts";
+import { failRun, recordReview, type Tx } from "./state.ts";
 
 const CHECK = "code-review";
 // A run claimed but never given its check (the worker stopped between the two) is claimed again after this long.
@@ -41,8 +41,8 @@ type RunRow = { id: string; repo: string; number: number; head: string; kind: st
 /** The check's spec (every declared field, each a string of its kind): a PR's change against its base, or a whole tree for an audit. */
 async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, string>> {
   const tree = r.number === 0;
-  // A PR's base branch by name: the kernel reads its tip from the code host when it lays the check, so the review diffs against
-  // the PR's merge base as it stands now (a base merged into the head since the last event never reappears as the PR's change).
+  // A PR's base is its base branch, read fresh from the code host when the check is laid: a base merged into since the
+  // PR's last event (Ship merging main) still gives the PR's current merge base. The recorded sha serves a PR without one.
   const base = tree ? r.head : r.base_ref || r.base_sha;
   if (!base) throw new Error("the pull request's base is not known yet: its next event records it");
   const entry = readConfig(await readSetting(ctx, "code_review")).repos.find((x) => x.repo === r.repo);
@@ -78,8 +78,8 @@ export async function statusFor(ctx: HostApi, heads: Head[], position: string | 
 
 /** Starts every queued run as its check: claimed first, so two workers never start one twice; a run the kernel refuses fails with
  *  why, and one whose check already ended (its `check.finished` came before the link, so it found no run) is settled here.
- *  Returns the heads whose status changed, and the post tasks owed at `position` (an event's, when the caller has one). */
-export async function startQueued(ctx: HostApi, position?: string): Promise<{ heads: Head[]; posts: PostCall[] }> {
+ *  Returns the heads whose status changed, and the review posts owed at `position` (an event's, when the caller has one). */
+export async function startQueued(ctx: HostApi, position?: string): Promise<{ heads: Head[]; posts: CallEffect[] }> {
   const claimed = await ctx.db.tx(async (tx) =>
     (
       await tx.query(
@@ -90,9 +90,9 @@ export async function startQueued(ctx: HostApi, position?: string): Promise<{ he
            (select base_ref from prs p where p.repo = runs.repo and p.number = runs.number) as base_ref,
            (select intent from prs p where p.repo = runs.repo and p.number = runs.number) as intent`,
       )
-    ).rows.map((x): RunRow => ({ id: text(x.id), repo: text(x.repo), number: Number(x.number), head: text(x.head), kind: text(x.kind), engine: text(x.engine), model: text(x.model), effort: text(x.effort), mandatory: x.mandatory === true, why: typeof x.why === "string" ? x.why : null, base_sha: typeof x.base_sha === "string" ? x.base_sha : null, base_ref: typeof x.base_ref === "string" ? x.base_ref : "", intent: typeof x.intent === "string" ? x.intent : "" })),
+    ).rows.map((x): RunRow => ({ id: text(x.id), repo: text(x.repo), number: Number(x.number), head: text(x.head), kind: text(x.kind), engine: text(x.engine), model: text(x.model), effort: text(x.effort), mandatory: x.mandatory === true, why: typeof x.why === "string" ? x.why : null, base_sha: typeof x.base_sha === "string" ? x.base_sha : null, base_ref: text(x.base_ref), intent: typeof x.intent === "string" ? x.intent : "" })),
   );
-  const heads: Head[] = [], posts: PostCall[] = [];
+  const heads: Head[] = [], posts: CallEffect[] = [];
   for (const r of claimed) {
     let check: { id: string; hash: string };
     try {
@@ -115,14 +115,8 @@ export async function startQueued(ctx: HostApi, position?: string): Promise<{ he
   return { heads, posts };
 }
 
-/** A PR review's post: one `github_pr_review` the module makes itself (signed, with no agent and no AI review: the github module's
- *  `tools.review` none), named so its outcome comes back as `call.outcome`. */
-type PostCall = { position: string; kind: "call"; connection: "github"; tool: "github_pr_review"; args: PostArgs; ref: string };
-const postCall = (run: string, args: unknown, position: string, ref = `post:${run}`): PostCall[] =>
-  isMap(args) ? [{ position, kind: "call", connection: "github", tool: "github_pr_review", args: args as PostArgs, ref }] : []; // as: renderPost wrote it
-
-/** One finished check: the run's verified result is recorded (or the run fails with why), and a PR's review is rendered and posted. */
-async function settle(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }, position = ""): Promise<PostCall[]> {
+/** One finished check: the run's verified result is recorded (or the run fails with why), and a PR's review is posted by one call effect rendered from its findings. */
+async function settle(ctx: HostApi, run: { id: string; repo: string; number: number; head: string; check: string; hash: string }, position = ""): Promise<CallEffect[]> {
   const view = await ctx.host("checks.result", { id: run.check });
   const receipt = isMap(view) ? view.receipt : undefined;
   const result = isMap(view) && isMap(view.result) && typeof view.result.result === "string" ? view.result.result : undefined;
@@ -143,39 +137,46 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
     return fail("the review's result is not JSON");
   }
   if (!isMap(review) || !Array.isArray(review.findings)) return fail("the review's result has no findings list");
-  const post = await ctx.db.tx(async (tx) => {
+  const done = await ctx.db.tx(async (tx) => {
     // A result that finishes after the PR moved on files its findings but closes none: a newer head may have brought one back.
     const current = run.number === 0 || (await tx.query("select head from prs where repo = $1 and number = $2", [run.repo, run.number])).rows[0]?.head === run.head;
     await recordReview(tx, run.id, review, { closes: current });
     await tx.query("update runs set receipt = $2 where id = $1", [run.id, JSON.stringify(receipt)]);
-    // A review that withheld important findings did not finish (recordReview fails it): there is nothing to post. An audit posts nothing.
-    const r = (await tx.query("select status, engine, model, effort, partial from runs where id = $1", [run.id])).rows[0];
-    if (r?.status !== "done" || run.number === 0) return undefined;
-    const args = renderPost({ ...run, engine: text(r.engine), model: text(r.model), effort: text(r.effort), partial: typeof r.partial === "string" ? r.partial : null }, review);
-    await tx.query("update runs set post = $2 where id = $1", [run.id, JSON.stringify(args)]);
-    return args;
+    // A review that withheld important findings did not finish (recordReview fails it): there is nothing to post.
+    return (await tx.query("select status from runs where id = $1", [run.id])).rows[0]?.status === "done";
   });
-  return post && position ? postCall(run.id, post, position) : [];
+  return done ? owedPost(ctx, run.id, position) : [];
+}
+
+/** The run's one post, owed to the first event that settles it (the claim); a later event, or a start with no event, owes none. */
+async function owedPost(ctx: HostApi, run: string, position: string): Promise<CallEffect[]> {
+  if (!position) return [];
+  const claim = await ctx.db.tx(async (tx) => (await tx.query("update runs set post_position = coalesce(post_position, $2) where id = $1 returning post_position", [run, position])).rows[0]?.post_position);
+  const post = claim === position ? await postOf(ctx, run, position) : undefined;
+  return post ? [post] : [];
 }
 
 /** `check.finished` (the kernel's, a trigger only): each of this module's runs whose check it names is settled from the kernel's record. */
-export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(PostCall | CallEffect)[]> {
+export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<CallEffect[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
-  const out: (PostCall | CallEffect)[] = [];
+  const out: CallEffect[] = [];
   for (const e of events) {
     const position = text(e.position);
     const check = isMap(e.body) ? text(e.body.sandbox) : "";
     if (!position || !check) continue;
     const prior = await ctx.db.tx(async (tx) => (await tx.query("select effects from deliveries where position = $1", [position])).rows[0]);
     if (prior) {
-      out.push(...(Array.isArray(prior.effects) ? prior.effects.filter((x): x is PostCall | CallEffect => isMap(x) && x.kind === "call") : []));
+      // A replay returns what the first delivery did, but never a post whose outcome is already recorded (no second review).
+      for (const x of Array.isArray(prior.effects) ? prior.effects.filter(isCall) : []) {
+        const settled = x.tool === "github_pr_review" && typeof x.ref === "string" && (await ctx.db.tx(async (tx) => (await tx.query("select 1 from runs where id = $1 and posted = 'pending'", [x.ref])).rowCount === 0));
+        if (!settled) out.push(x);
+      }
       continue;
     }
-    const r = await ctx.db.tx(async (tx) => (await tx.query("select id, repo, number, head, check_hash, status, posted, receipt, post from runs where check_id = $1", [check])).rows[0]);
+    const r = await ctx.db.tx(async (tx) => (await tx.query("select id, repo, number, head, check_hash, status, posted, receipt from runs where check_id = $1", [check])).rows[0]);
     const run = r ? { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head), check, hash: text(r.check_hash) } : undefined;
-    // A run already settled from this check (a delivery replayed after its record) owes its stored post again: the same call at
-    // the same event, which the write path's key makes one write.
-    const posts = !run ? [] : r?.status === "running" ? await settle(ctx, run, position) : r?.status === "done" && r.posted === "pending" && r.receipt ? postCall(run.id, r.post, position) : [];
+    // A run already settled from this check (a delivery replayed after its record) only owes its post again.
+    const posts = !run ? [] : r?.status === "running" ? await settle(ctx, run, position) : r?.status === "done" && r.posted === "pending" && r.receipt ? await owedPost(ctx, run.id, position) : [];
     // The head's status follows what the run came to.
     const mine = [...posts, ...(run ? await statusFor(ctx, [run], position) : [])];
     await ctx.db.tx((tx) => tx.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [position, JSON.stringify(mine)]));
@@ -185,57 +186,4 @@ export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(Po
   const started = await startQueued(ctx, last);
   out.push(...started.posts, ...(await statusFor(ctx, started.heads, last)));
   return out;
-}
-
-// GitHub refuses a review whose line comment it can't place on the diff (422 "Path/Line could not be resolved") and makes
-// nothing: the review goes once more with every finding in its body. Any other refusal is final, never sent again.
-const UNPLACED = /could not be resolved/i;
-
-/** `call.outcome` (the module's own, for its named calls): a post that landed is posted; one GitHub couldn't place goes again
- *  with its line comments in the body; anything else is refused with why. Each receipt is handled once. */
-export async function onCallOutcome(input: unknown, ctx: HostApi): Promise<(PostCall | CallEffect)[]> {
-  const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
-  const out: (PostCall | CallEffect)[] = [];
-  for (const e of events) {
-    const position = text(e.position);
-    const b = isMap(e.body) ? e.body : {};
-    const m = /^post:([A-Za-z0-9_-]{1,64})(:body)?$/.exec(text(b.ref));
-    if (!position || !m?.[1]) continue;
-    const id = m[1], again = m[2] !== undefined;
-    const prior = await ctx.db.tx(async (tx) => (await tx.query("select effects from deliveries where position = $1", [position])).rows[0]);
-    if (prior) {
-      out.push(...(Array.isArray(prior.effects) ? prior.effects.filter((x): x is PostCall | CallEffect => isMap(x) && x.kind === "call") : []));
-      continue;
-    }
-    const mine = await ctx.db.tx(async (tx) => {
-      const r = (await tx.query("select repo, number, head, posted, post from runs where id = $1 for update", [id])).rows[0];
-      if (!r || r.posted !== "pending") return [];
-      const why = text(b.why);
-      const comments = isMap(r.post) && Array.isArray(r.post.comments) ? r.post.comments.filter(isMap) : [];
-      if (b.outcome !== "delivered" && !again && comments.length && UNPLACED.test(why)) return postCall(id, inBody(r.post), position, `post:${id}:body`);
-      // An unknown delivery (sent, no answer) is not proof either way: it is said so, and `aiden review` posts a fresh one.
-      const said = b.outcome === "unknown" ? "the post's delivery is unknown (sent, no answer from GitHub)" : `GitHub didn't take the review: ${why || text(b.outcome)}`;
-      await settlePost(tx, id, b.outcome === "delivered" ? "posted" : "refused", b.outcome === "delivered" ? undefined : said);
-      return [];
-    });
-    const run = await ctx.db.tx(async (tx) => (await tx.query("select repo, number, head from runs where id = $1", [id])).rows[0]);
-    const all = [...mine, ...(run ? await statusFor(ctx, [{ repo: text(run.repo), number: Number(run.number), head: text(run.head) }], position) : [])];
-    await ctx.db.tx((tx) => tx.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [position, JSON.stringify(all)]));
-    out.push(...all);
-  }
-  return out;
-}
-
-/** A stored post with its line comments moved into the body, each under the place it was meant for. */
-function inBody(post: unknown): unknown {
-  if (!isMap(post)) return post;
-  const comments = Array.isArray(post.comments) ? post.comments.filter(isMap) : [];
-  // Each finding keeps its place inside its own block (after its run marker), so a cut to fit never leaves a place without its finding.
-  const moved = comments.map((c) => {
-    const [first = "", ...rest] = text(c.body).split("\n");
-    return `\n${[first, `_At \`${text(c.path).replace(/[`\r\n]/g, "")}:${Number(c.line)}\`:_`, ...rest].join("\n")}`;
-  });
-  const body = [text(post.body), "", "**Findings GitHub couldn't place on the diff:**", ...moved].join("\n");
-  const rest = Object.fromEntries(Object.entries(post).filter(([k]) => k !== "comments"));
-  return { ...rest, body: fit(body) };
 }

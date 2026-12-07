@@ -8,11 +8,14 @@ import type { Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
-import { legacyRelease, readConnections } from "./check.ts";
+import { connectionDir } from "../modhost/index.ts";
+import { connectionsFor, legacyRelease } from "./check.ts";
+import { readConnections } from "./connections.ts";
+import { carriedStates, type CarriedState } from "./credentials.ts";
 import { checkRelease } from "./decide.ts";
 import { importLegacy } from "./import.ts";
 import { LEGACY_RELEASE } from "./map.ts";
-import type { ImportReport, ModuleImports } from "./step.ts";
+import type { CredentialsPort, ImportReport, ModuleImports } from "./step.ts";
 
 // The held kernel's cutover control: `aidenhq import --stage …` and `aidenhq signin-check`, run beside the kernel in its own
 // container, ask the kernel process over a Unix socket in its private run directory, because only that process holds the
@@ -53,6 +56,8 @@ export type ControlDeps = {
   /** The legacy release this importer reads (`LEGACY_RELEASE`; a test names its own). */
   release?: { name?: string; sha: string };
   isOpen(): boolean;
+  /** The module host's entries that carry legacy's sign-ins and keys, and probe them for verification. */
+  credentials: CredentialsPort;
   /** A loaded module's connection's live check; `serves` tells it apart from the kernel's own rows (the model providers). */
   signin: { check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>; serves(connection: string): boolean };
   now(): Date;
@@ -83,14 +88,27 @@ export async function runStage(d: ControlDeps, r: ImportRequest): Promise<Import
       work: d.work,
       writes: d.writes,
       modules: d.modules,
-      ...(r.connections ? { connections: readConnections(r.connections) } : {}),
+      connections: await stageConnections(d, r),
       ...(r.runnerLogs ? { runnerLogs: r.runnerLogs } : {}),
       ...(r.legacyVault ? { legacyVault: r.legacyVault } : {}),
       vault: d.vault,
+      credentials: d.credentials,
     });
   } finally {
     if (copy) rmSync(copy, { recursive: true, force: true });
   }
+}
+
+/** The connections map a stage uses: derived from the loaded manifests, the operator's file (when given) overriding an entry. */
+async function stageConnections(d: ControlDeps, r: ImportRequest) {
+  const { map, missing } = await connectionsFor(r.from, d.credentials.manifests(), r.connections ? readConnections(r.connections) : {});
+  if (missing.length) throw new Error(`no source and account for legacy connection ${missing.map((m) => `${m.connection} (${m.why})`).join(", ")}`);
+  return map;
+}
+
+/** Each carried sign-in as the held kernel holds it, for verification: never refreshed, probed only while its token is good. */
+export async function credentialsCheck(d: Pick<ControlDeps, "ws" | "store" | "vault" | "credentials" | "now">): Promise<CarriedState[]> {
+  return carriedStates({ store: d.store, ws: d.ws, vault: d.vault, port: d.credentials, tokenPath: (c, a) => `${connectionDir(d.ws, c)}/${a}.json`, now: d.now });
 }
 
 /** Every connection's live sign-in check; each failure is marked by the check itself and named to the owner in one notice. */
@@ -139,6 +157,7 @@ export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
           return json(200, { ok: true, report: await serial(() => runStage(d, r)) });
         }
         if (url.pathname === "/signin-check") return json(200, { ok: true, failed: await serial(() => signinCheck(d)) });
+        if (url.pathname === "/credentials") return json(200, { ok: true, carried: await serial(() => credentialsCheck(d)) });
         return json(404, { error: "no such control" });
       } catch (e) {
         return json(500, { ok: false, error: why(e) });
@@ -151,7 +170,7 @@ export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
 }
 
 /** The CLI's side: one control request to the held kernel, waiting as long as the stage takes. */
-export async function askKernel(path: string, control: "/import" | "/signin-check", body: unknown): Promise<unknown> {
+export async function askKernel(path: string, control: "/import" | "/signin-check" | "/credentials", body: unknown): Promise<unknown> {
   // as: Bun's own fetch options (a Unix socket, no timeout), which the DOM type does not name.
   const res = await fetch(`http://kernel${control}`, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" }, unix: path, timeout: false } as RequestInit);
   const out = z.object({ ok: z.boolean().optional(), error: z.string().optional() }).loose().parse(await res.json());

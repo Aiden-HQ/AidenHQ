@@ -204,6 +204,7 @@ export async function startCore(
           },
         },
         ...mods,
+        ...(deps.reopen ? { held: () => !deps.reopen?.isOpen() } : {}),
         databaseUrl: cfg.databaseUrl,
         admin: () => openStore(cfg, { role: "owner" }),
         limits,

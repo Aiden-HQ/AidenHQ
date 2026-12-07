@@ -56,7 +56,8 @@ export const Effect = z.discriminatedUnion("kind", [
   // (`{ position, task, outcome: "stopped" | "idle" | "refused", why? }`).
   z.strictObject({ kind: z.literal("stop"), position, agent: z.string().min(1) }),
   z.strictObject({ kind: z.literal("emit"), position, event: z.string().min(1).max(200), body: z.unknown() }),
-  // `ref`: the module's own name for the call; with it, the call's outcome comes back to the module alone as `call.outcome`.
+  // With `ref`, how the call ended comes back to the module alone, as its own `call.outcome` event (`{ position, ref, connection,
+  // tool, outcome: "delivered" | "failed" | "refused" | "unknown", why? }`), so the module records the outcome of that call.
   z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown(), ref: z.string().min(1).max(200).optional() }),
 ]);
 export type Effect = z.infer<typeof Effect>;
@@ -93,7 +94,7 @@ const BATCH = 100;
 // The kernel events a subscriber may read: the task lifecycle, with its public body, and a check run's end (its id and
 // verdict only: its record is read through `checks.result`, by the module that started it).
 const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.done", "task.cancelled", "check.finished"]);
-// A module's reply and stop receipts reach only that module's own subscriptions.
+// A module's reply, stop and call receipts reach only that module's own subscriptions.
 const RECEIPT = "reply.outcome";
 const STOP_RECEIPT = "stop.outcome";
 const CALL_RECEIPT = "call.outcome";
@@ -387,9 +388,6 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       });
     const done = await runHandler(s, batch.events, calls);
     if ("error" in done) return void (await failed(done.error));
-    // A call another process is still sending (a claim not yet abandoned) has no outcome yet: the batch is held as it is, with no
-    // try counted, and runs again on a later pass, when the write has settled (delivered, failed, or found by its claim's sweep).
-    if (done.effects.some((k) => k.result?.kind === "refused" && k.result.code === "in_flight")) return;
     try {
       await store.tx(async (tx) => {
         if (!(await stillAt(tx, s))) return;
@@ -706,16 +704,15 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
       case "emit":
         await append(w.tx, w.ws, { source: s.module, sourceId: k, kind: e.event, actor: { kind: "system" }, body: e.body ?? null });
         break;
-      case "call": {
-        const why = !result || result.kind === "ok" ? undefined : result.kind === "refused" ? `refused (${result.code}): ${result.why}` : result.kind === "failed" ? `failed: ${result.error}` : "delivery unknown";
-        if (why) await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: ${e.connection} ${e.tool} ${why}`, position: BigInt(e.position) });
-        // The module hears how its named call ended, once (a replayed delivery files nothing new): never sent again from here.
-        if (e.ref && result) {
+      case "call":
+        if (result && result.kind !== "ok") await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: ${e.connection} ${e.tool} ${result.kind === "refused" ? `refused (${result.code}): ${result.why}` : result.kind === "failed" ? `failed: ${result.error}` : "delivery unknown"}`, position: BigInt(e.position) });
+        // The module hears how a call it named (`ref`) ended: its own emitted event, once per effect.
+        if (result && e.ref !== undefined) {
           const outcome = result.kind === "ok" ? "delivered" : result.kind;
-          await append(w.tx, w.ws, { source: s.module, sourceId: `sub:${s.id}:${e.position}:${n}:call`, kind: CALL_RECEIPT, actor: { kind: "system" }, body: { position: e.position, ref: e.ref, connection: e.connection, tool: e.tool, outcome, ...(why ? { why: why.slice(0, 1000) } : {}) } });
+          const why = result.kind === "refused" ? result.why : result.kind === "failed" ? result.error : undefined;
+          await append(w.tx, w.ws, { source: s.module, sourceId: `${k}:call.outcome`, kind: CALL_RECEIPT, actor: { kind: "system" }, body: { position: e.position, ref: e.ref, connection: e.connection, tool: e.tool, outcome, ...(why ? { why: why.slice(0, 500) } : {}) } });
         }
         break;
-      }
       default: {
         const never: never = e;
         return never;

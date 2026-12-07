@@ -16,8 +16,8 @@ export type LegacyUnit = z.infer<typeof LegacyUnit>;
 export const LegacyContainer = z.object({ id: z.string(), name: z.string(), project: z.string(), service: z.string(), running: z.boolean(), restart: z.string() });
 export type LegacyContainer = z.infer<typeof LegacyContainer>;
 
-/** The operator's map of each legacy event connection to the new core's source and account (`--connections <file>`): legacy events
- * carry no account, and the importer refuses a connection it lacks. Names only, no secret. */
+/** The operator's override of the importer's derived map of legacy event connections to the new core's source and account
+ * (`--connections <file>`, optional). Names only, no secret. */
 export const Connections = z.record(z.string().min(1), z.strictObject({ source: z.string().min(1), account: z.string().min(1) }));
 export type Connections = z.infer<typeof Connections>;
 

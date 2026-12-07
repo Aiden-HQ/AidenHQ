@@ -101,7 +101,8 @@ test("a refused post holds the head with not_posted and a failing status", async
   h = await reviewWorld({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
   await record(h, runOf(t), []);
-  await postOutcome(h, runOf(t), { outcome: "failed", why: "the vendor refused the write: 403 GitHub refused the review" });
+  await postOutcome(h, runOf(t), "refused", "GitHub refused the review");
+  expect(await rows(h, `select posted, why from ${T}.runs`)).toEqual([{ posted: "refused", why: "GitHub refused the review" }]);
   expect(await gate(h, A)).toMatchObject({ verdict: "wait", reasons: [{ code: "not_posted" }] });
   await until("status failure", async () => (await h!.db.owner.pool.query("select 1 from core.writes where tool = 'github_commit_status' and args->>'state' = 'failure'")).rowCount);
 });

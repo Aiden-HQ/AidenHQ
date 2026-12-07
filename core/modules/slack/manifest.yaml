@@ -10,6 +10,9 @@ requires:
 worker:
   entry: src/main.ts
 migrations: true
+# The legacy slack-live store's bindings, channel notes and owed events (src/legacy-import.ts); its pairing is the core's.
+legacy_import:
+  files: [data/modules/slack/slack-live/slack-live.sqlite]
 connections:
   slack:
     title: Slack (your account)
