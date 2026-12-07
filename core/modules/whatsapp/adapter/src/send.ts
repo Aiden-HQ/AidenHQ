@@ -33,7 +33,7 @@ type Stored = { sender: string | null; from_me: number; deleted: number };
 
 const now = () => Math.floor(Date.now() / 1000);
 
-export function sender(d: { wa: () => WaClient | undefined; store: Store; aliases: Aliases; excluded: Excluded; me: () => Me | undefined; id?: () => string }) {
+export function sender(d: { wa: () => WaClient | undefined; store: Store; aliases: Aliases; excluded: Excluded; me: () => Me | undefined; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string, account?: string): string | undefined }; /** The ids of the sends in flight, `<chat>:<id>`: an echo that beats the stored copy is still the agent's. */ agentSends?: Set<string>; /** Told of each send just stored, so the source's feed has it too. */ onSent?: (chat: string, m: { id: string; sender: string | null; ts: number; text: string | null; quoted: string | null }) => void; id?: () => string }) {
   const { canon } = d.aliases;
   const id = d.id ?? newId;
   const msg = d.store.db.prepare(`SELECT sender, from_me, deleted FROM message WHERE chat = ? AND id = ?`);
@@ -85,8 +85,21 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
       if (!wa) return failed(NOT_CONNECTED);
       const mid = id();
       if (action === "notice") {
+        // The notice is an action on the account like any other, paced by the destination's own chat id (the one an ordinary send to that
+        // group uses). Creating the group is the action before it exists (counted before anything is created); once it exists the notice is
+        // counted after its membership check, so a refused notice takes no place.
+        const account = d.me() ? `whatsapp:${stripDevice(d.me()!.jid)}` : "";
+        const existing = d.store.getKv("aiden_chat");
+        if (!existing) {
+          const slowCreate = d.pacer?.take("aiden-chat", account);
+          if (slowCreate) return failed(slowCreate);
+        }
         const target = await aidenChat(wa);
         if ("outcome" in target) return target;
+        if (existing) {
+          const slowNotice = d.pacer?.take(target.chat, account);
+          if (slowNotice) return failed(slowNotice);
+        }
         try {
           await wa.call("send", { chat: target.chat, id: mid, text: `${PREFIX}${renderWhatsapp(a.text ?? "")}` });
           return { outcome: "delivered", result: { message_id: mid } };
@@ -100,6 +113,9 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
       // The checks only read the store: nothing was sent if they refuse.
       const target = a.message_id ? stored(chat, a.message_id) : undefined;
       if ((action === "edit" || action === "delete") && (target?.from_me !== 1 || target.deleted === 1)) return failed("only your own messages can be edited or deleted");
+      // The one place an action is counted against the account's pace: after every check, right before WhatsApp is called.
+      const slow = d.pacer?.take(chat, d.me() ? `whatsapp:${stripDevice(d.me()!.jid)}` : "");
+      if (slow) return failed(slow);
       try {
         switch (action) {
           case "react":
@@ -118,10 +134,17 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
           case "reply": {
             const quoted = action === "reply" ? a.reply_to_message_id : undefined;
             const quotedSender = quoted ? stored(chat, quoted)?.sender : undefined;
-            await wa.call("send", { chat, id: mid, text: rendered, ...(quoted ? { quoted, ...(quotedSender ? { quoted_sender: quotedSender } : {}) } : {}) });
-            // Kept now, so the message can be read, edited or deleted at once; wa's own echo of it changes nothing (insert or ignore).
-            q.chat.run(chat, kindOf(chat));
-            q.own.run(chat, mid, d.me()?.jid ? canon(d.me()!.jid) : null, now(), rendered ?? null, quoted ?? null);
+            d.agentSends?.add(`${chat}:${mid}`);
+            try {
+              await wa.call("send", { chat, id: mid, text: rendered, ...(quoted ? { quoted, ...(quotedSender ? { quoted_sender: quotedSender } : {}) } : {}) });
+              // Kept now, so the message can be read, edited or deleted at once; wa's own echo of it changes nothing (insert or ignore).
+              q.chat.run(chat, kindOf(chat));
+              const sender = d.me()?.jid ? canon(d.me()!.jid) : null;
+              // An echo that came first stored it already: the feed has it then.
+              if (q.own.run(chat, mid, sender, now(), rendered ?? null, quoted ?? null).changes) d.onSent?.(chat, { id: mid, sender, ts: now(), text: rendered ?? null, quoted: quoted ?? null });
+            } finally {
+              d.agentSends?.delete(`${chat}:${mid}`);
+            }
             return { outcome: "delivered", result: { message_id: mid } };
           }
         }

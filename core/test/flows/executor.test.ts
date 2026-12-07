@@ -207,6 +207,18 @@ test("upstream drift disables the tool visibly", async () => {
   expect((await w.q("select description, drift from core.tools where workspace_id = $1 and tool = 'send_message'", [w.ws]))[0]).toEqual({ description: "Send a message to a chat.", drift: null });
 }, 30_000);
 
+test("a tool whose schema can't be read is unavailable on its own, with the reason", async () => {
+  const { w, v, agent } = await setup();
+  v.state.tools = v.state.tools.map((t) => (t.name === "search" ? { ...t, inputSchema: obj({ query: { type: "string", pattern: "(" } }) } : t));
+  await w.host.refresh();
+  const held = await w.q("select tool, drift from core.tools where workspace_id = $1 and connection = 'exmail' and drift is not null", [w.ws]);
+  expect(held).toEqual([{ tool: "search", drift: expect.stringContaining("tool search: its input schema cannot be read") }]);
+  // The loop, the module host and the coding sandbox all read the same mark: the call is refused with the reason.
+  const { result } = await call(w, agent, { connection: "exmail", tool: "search", args: { query: "x" } });
+  expect(result).toMatchObject({ kind: "refused", why: expect.stringContaining("its input schema cannot be read") });
+  expect(v.calls).toEqual([]);
+}, 30_000);
+
 test("refresh failure before send fails cleanly; lost answer is unknown", async () => {
   const { w, v, agent } = await setup({ credential: false });
   // Shown connected, but the credential could not be had (a revoked refresh): the write fails and nothing leaves.
@@ -314,7 +326,7 @@ test("a module's own write applies once, with a kernel receipt", async () => {
   await w.q("update core.writes set state = 'sending', claimed_by = null, updated_at = now() - interval '1 hour' where id = $1", [row.id]);
   await w.core.writes.reconcileSends();
   expect((await writesOf(w, task))[0]).toMatchObject({ state: "delivered", outcome: { saved: { note: "n1" } } });
-  expect(await w.host.executor.execute({ writeId: row.id, connection: "exrw", tool: "save", args: row.args, effectKey: row.effect_key })).toEqual({ outcome: "delivered", result: { saved: { note: "n1" } } });
+  expect(await w.host.executor.execute({ ws: w.ws, writeId: row.id, connection: "exrw", tool: "save", args: row.args, effectKey: row.effect_key })).toEqual({ outcome: "delivered", result: { saved: { note: "n1" } } });
   expect(ran).toHaveLength(1);
   // No module login can write a receipt.
   const forged = await call(w, agent, { connection: "exrw", tool: "forge", args: {} });

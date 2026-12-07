@@ -14,6 +14,8 @@ connections:
       base: https://api.telegram.org
       auth:
         path_token: telegram_notify_bot_token
+        # What the module's own code reads with the bot token; every other Bot API call is a planned write.
+        reads: [getUpdates]
     # The Bot API's documented refusals that change nothing; a 401 or 403 (a revoked token, the bot blocked) is failed
     # already, so the notice queue tries the next channel.
     no_effect:
@@ -36,8 +38,16 @@ connections:
             body: [chat_id, text, disable_web_page_preview]
     channel:
       send: send_notice
-    # The kernel's code pairing records the owner's private chat on this connection (`pairing.owner`).
+    # The owner's paired private chat is the owner: pairing (`/start <code>`) records which chat that is.
     attests: true
+# The bot's updates: `listen` long-polls getUpdates and pushes each one; the owner's messages reach the subscriber, which
+# hands them to an agent's chat (src/chat.ts). Pairing codes are redeemed in the same mapping.
+sources:
+  telegram_bot: { connection: telegram_bot }
+subscribes:
+  telegram_bot:
+    handler: owner_chat
+    filter: { kind: [message] }
 setup_flows:
   - id: phone
     label: Aiden on your phone

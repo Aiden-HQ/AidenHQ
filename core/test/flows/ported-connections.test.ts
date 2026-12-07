@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { z } from "zod";
 import { join } from "node:path";
 import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
@@ -10,7 +11,7 @@ import { hostWorld, type HostWorld } from "../modhost-world.ts";
 // The side-by-side connection ports at the registry seam: each core/modules/<m>/manifest.yaml loads on the new core
 // beside the untouched legacy module.yaml, and publishes the connections and tool rows its manifest declares.
 
-const PORTED = ["channel-push", "channel-telegram", "clickhouse", "github", "glean", "google", "hubspot", "jira", "lightdash", "linear", "microsoft", "notion", "primer", "slack", "telegram", "whatsapp"];
+const PORTED = ["channel-push", "channel-telegram", "clickhouse", "github", "glean", "google", "grafana", "hubspot", "jira", "lightdash", "linear", "microsoft", "notion", "primer", "slack", "telegram", "whatsapp"];
 const modules = new URL("../../modules/", import.meta.url).pathname;
 
 let h: HostWorld | undefined;
@@ -36,6 +37,22 @@ test("every ported connection module loads and publishes its tools and connectio
   const rows = await h.q("select name, state, why from core.modules where name = any($1) order by name", [PORTED]);
   expect(rows.filter((r) => r.state !== "loaded").map((r) => `${String(r.name)}: ${String(r.why)}`)).toEqual([]);
   expect(rows.map((r) => String(r.name))).toEqual(PORTED);
+  // Every agent's named grants on a ported connection name tools that connection holds (a tool that moved moves its grants).
+  const declared = PORTED.flatMap(tags);
+  const held = new Set(declared.map((t) => t.split(":")[0]));
+  const conns = new Set(declared.map((t) => t.split(".")[0]));
+  const stale = readdirSync(modules).flatMap((m) => {
+    const file = join(modules, m, "manifest.yaml");
+    if (!existsSync(file)) return [];
+    const y = z.object({ agents: z.record(z.string(), z.object({ connections: z.record(z.string(), z.unknown()).optional() }).loose()).optional() }).loose().parse(Bun.YAML.parse(readFileSync(file, "utf8")));
+    return Object.values(y.agents ?? {}).flatMap((a) =>
+      Object.entries(a.connections ?? {}).flatMap(([c, tools]) => {
+        const conn = c.replace(/\?$/, "");
+        return conns.has(conn) && Array.isArray(tools) ? tools.filter((t) => !held.has(`${conn}.${String(t)}`)).map((t) => `${m}: ${conn}.${String(t)}`) : [];
+      }),
+    );
+  });
+  expect(stale).toEqual([]);
   const published = await h.q("select t.connection || '.' || t.tool || ':' || t.access as t, t.signs from core.tools t join core.connections c on c.workspace_id = t.workspace_id and c.name = t.connection where c.module = any($1)", [PORTED]);
   const want = PORTED.flatMap(tags).sort();
   expect(published.map((r) => String(r.t)).sort()).toEqual(want);
@@ -45,13 +62,13 @@ test("every ported connection module loads and publishes its tools and connectio
     "jira.addOrEditJiraIssueComment": "commentBody", "jira.createConfluenceComment": "body.value", "jira.updateConfluenceComment": "body.value",
     "primer.primer_create_document": "content", "primer.primer_add_version": "content", "primer.primer_reply_to_thread": "body", "primer.primer_create_thread": "body",
     "microsoft_365.outlook_send": "body", "microsoft_365.calendar_create_event": "description", "microsoft_365.calendar_update_event": "description", "microsoft_365.calendar_respond": "comment",
-    "github.github_issue_comment": "body", "github.github_issue_create": "body", "github.github_pr_review": "body", "github.github_pr_thread_reply": "body", "github.github_product_issue": "body",
+    "github.github_issue_comment": "body", "github.github_issue_create": "body", "github.github_issue_update": "body", "github.github_pr_review": "body", "github.github_pr_thread_reply": "body", "github.github_product_issue": "body",
     "telegram_account.telegram_send": "text", "telegram_account.telegram_reply": "text", "telegram_account.telegram_edit_own": "text",
     "whatsapp_account.whatsapp_send": "text", "whatsapp_account.whatsapp_reply": "text", "whatsapp_account.whatsapp_edit_own": "text",
   });
   const status = Object.fromEntries((await h.q("select name, status from core.connections where module = any($1)", [PORTED])).map((r) => [String(r.name), String(r.status)]));
   // A vendor sign-in waits for its owner.
-  expect(status).toMatchObject({ glean: "needs_connect", lightdash: "needs_connect", linear: "needs_connect", notion: "needs_connect", slack: "needs_connect", google_workspace: "needs_connect",
+  expect(status).toMatchObject({ glean: "needs_connect", grafana: "needs_connect", lightdash: "needs_connect", linear: "needs_connect", notion: "needs_connect", slack: "needs_connect", google_workspace: "needs_connect",
     jira: "needs_connect", hubspot: "needs_connect", primer: "needs_connect", clickhouse: "needs_connect", microsoft_365: "needs_connect",
     github: "needs_connect", github_official: "needs_connect", telegram_bot: "needs_connect", telegram_account: "needs_connect", whatsapp_account: "needs_connect",
   });
@@ -138,11 +155,31 @@ test("every Jira call goes to the owner's site: an unset site refuses with nothi
     const read = () => w.host.tools.read(ref, { connection: "jira", tool: "getJiraIssue", args: { cloudId: "https://other.atlassian.net", issueIdOrKey: "ENG-1" } });
     expect(await read()).toMatchObject({ kind: "refused", why: expect.stringContaining("site isn't set") });
     expect(vendor.calls).toHaveLength(0);
-    const subject = { kind: "setting" as const, key: "jira_site" };
+    const subject = { kind: "setting" as const, key: "jira_url" };
     const rev = (await w.core.settings.read(w.ws, [subject]))[0]?.rev ?? 0;
     expect(await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject, value: "https://acme.atlassian.net", base: rev }], "board")).not.toMatchObject({ kind: "refused" });
     expect(await read()).toMatchObject({ kind: "ok" });
     expect(vendor.calls.map((c) => c.arguments)).toEqual([{ cloudId: "https://acme.atlassian.net", issueIdOrKey: "ENG-1" }]);
+  } finally {
+    await vendor.close();
+  }
+}, 60_000);
+
+test("Grafana Cloud's hosted server is told the owner's stack on every call", async () => {
+  const vendor = await fakeMcp({ tools: [{ name: "user_info", inputSchema: { type: "object" } }], headers: true });
+  try {
+    h = await hostWorld({
+      dirs: { official: modules },
+      livenessMs: 10_000,
+      net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }),
+      settings: { get: (m, k) => (m === "grafana" ? ({ grafana_mcp_url: vendor.url, grafana_url: "https://acme.grafana.net" } as Record<string, string>)[k] : undefined) },
+      credentials: { "grafana/default": { authorization: "Bearer test-key-not-real" } },
+    });
+    await h.q("update core.connections set status = 'connected' where name = 'grafana'");
+    await h.host.refresh();
+    const ref = { ws: h.ws, agent: AgentId.parse(randomUUID()), task: TaskId.parse(randomUUID()), attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" as const };
+    expect(await h.host.tools.read(ref, { connection: "grafana", tool: "user_info", args: {} })).toMatchObject({ kind: "ok" });
+    expect(vendor.calls.map((c) => c.headers?.["x-grafana-url"])).toEqual(["https://acme.grafana.net"]);
   } finally {
     await vendor.close();
   }

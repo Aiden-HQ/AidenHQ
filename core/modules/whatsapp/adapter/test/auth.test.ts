@@ -66,3 +66,52 @@ test("events that are not the link's own go to the store handler", async () => {
   await w.wa.emit({ event: "message", data: { chat: "5551@s.whatsapp.net" } });
   expect(w.dispatched).toEqual(["message"]);
 });
+
+test("a halt WhatsApp caused is a notice under a key of its own, until the owner connects again", async () => {
+  const w = world();
+  await w.auth.resume();
+  await w.wa.emit({ event: "connected", data: {} });
+  expect(w.auth.notices()).toEqual([]);
+  await w.wa.emit({ event: "banned" });
+  const seen = w.auth.notices();
+  expect(seen).toHaveLength(1);
+  expect(seen[0]!.key).toMatch(/^whatsapp:halt:banned:20/);
+  expect(seen[0]).toMatchObject({ kind: "alert", text: expect.stringContaining("restricted the account") });
+  expect(w.auth.notices()[0]!.key).toBe(seen[0]!.key);
+});
+
+test("a client that cannot say who it is names no account, whatever the store held before", async () => {
+  const w = world();
+  await w.auth.resume();
+  await w.wa.emit({ event: "connected", data: {} });
+  expect(w.auth.me()?.jid).toBe(ME.jid);
+  w.wa.client.call = async () => {
+    throw new Error("no answer");
+  };
+  await w.wa.emit({ event: "connected", data: {} });
+  expect(w.auth.me()).toBeUndefined();
+  expect(w.auth.status().state).toBe("ok");
+});
+
+test("a link is pending, not failed, between WhatsApp pairing and the account being read", async () => {
+  let release: (v: unknown) => void = () => undefined;
+  const w = world({ me: () => new Promise((r) => (release = r)) });
+  await w.auth.deviceStart().catch(() => undefined);
+  void w.wa.emit({ event: "paired", data: {} });
+  expect(w.auth.deviceState()).toEqual({ state: "pending" });
+  release(ME);
+  await new Promise((r) => setImmediate(r));
+  expect(w.auth.deviceState()).toEqual({ state: "ok" });
+});
+
+test("a failed logout keeps the session and says so; the next disconnect can try again", async () => {
+  let fail = true;
+  const w = world({ pair_qr: () => queueMicrotask(() => void w.wa.emit({ event: "qr", data: { code: "2@q" } })), logout: () => { if (fail) throw new Error("offline"); return {}; } });
+  await w.auth.deviceStart();
+  await w.wa.emit({ event: "paired", data: {} });
+  await expect(w.auth.disconnect()).rejects.toMatchObject({ message: expect.stringContaining("try again") });
+  expect(w.auth.wa()).toBeDefined();
+  fail = false;
+  await w.auth.disconnect();
+  expect(w.exits).toEqual([]);
+});

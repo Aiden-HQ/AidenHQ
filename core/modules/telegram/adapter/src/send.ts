@@ -69,7 +69,7 @@ const draftText = (m: Td.draftMessage): string | undefined => (m.content._ === "
 /** The last draft text an agent saved in each chat: only a draft still holding exactly that is the agent's to revise. */
 export type Drafts = { get(chatId: number): string | undefined; set(chatId: number, text: string): void };
 
-export function sender(d: { td: () => TdClient | undefined; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; confirmations: Confirmations; drafts?: Drafts; timeoutMs?: number }) {
+export function sender(d: { td: () => TdClient | undefined; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; confirmations: Confirmations; drafts?: Drafts; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string, account?: string): string | undefined }; /** The temporary ids of the sends in flight: ingest stores their final messages without waking anyone. */ agentSends?: Set<string>; timeoutMs?: number }) {
   const saved = new Map<number, string>();
   const drafts: Drafts = d.drafts ?? { get: (c) => saved.get(c), set: (c, t) => void saved.set(c, t) };
   return {
@@ -99,9 +99,15 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
         }
         // TDLib sends a reply whose target is gone as a plain message: check the target first, so a reply never becomes a standalone statement.
         if (action === "reply") await td.invoke({ _: "getMessage", chat_id: chatId, message_id: Number(a.reply_to_message_id) });
+        // Blocking is per user: a group is refused here, before it takes a place in the pace.
+        if (action === "block" && chat.type._ !== "chatTypePrivate") return failed("only a private chat can be blocked here: blocking is per person, not per group or channel");
       } catch (e) {
         return failed(`Telegram refused: ${e instanceof Error ? e.message : String(e)}`);
       }
+      // The one place an action is counted against the account's pace: after every check, right before Telegram is called, keyed by
+      // the chat Telegram resolved (not the spelling given) and the account. A draft counts too: Telegram syncs it to the account's other devices.
+      const slow = d.pacer?.take(String(chat.id), d.me() ? `telegram:${d.me()!.user_id}` : "");
+      if (slow) return failed(slow);
       try {
         switch (action) {
           case "react":
@@ -140,6 +146,7 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
           input_message_content: content(text!),
         });
         if (typeof temp?.id !== "number") return { outcome: "unknown", why: "Telegram returned no message for the send" };
+        d.agentSends?.add(`${chatId}:${temp.id}`);
         const done = await d.confirmations.wait(chatId, temp.id, Date.now() + (d.timeoutMs ?? POLL_TIMEOUT_MS));
         if (!done) return { outcome: "unknown", why: UNKNOWN };
         if (!("error" in done)) return { outcome: "delivered", result: { message_id: done.id } };

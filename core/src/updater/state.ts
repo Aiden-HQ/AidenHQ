@@ -54,7 +54,7 @@ function writeAtomic(fs: Fs, path: string, text: string) {
   fs.fsyncDir(dirname(path));
 }
 
-const Alert = z.object({ id: z.string(), text: z.string(), at: z.string() });
+const Alert = z.object({ id: z.string(), text: z.string(), at: z.string(), acked: z.boolean().optional() });
 export type Alert = z.infer<typeof Alert>;
 const Alerts = z.array(Alert);
 
@@ -64,6 +64,8 @@ export interface StateStore {
   alerts(): Promise<Alert[]>;
   /** Records an alert for the owner; an id already recorded is not added again, so a resumed step never tells twice. */
   alert(id: string, text: string): Promise<void>;
+  /** The owner has been told: these alerts stop appearing as new in status (they stay in the file, so a resumed step never tells twice). */
+  ack(ids: string[]): Promise<void>;
 }
 
 export function fileStore(dir: string, fs: Fs = nodeFs, now: () => Date = () => new Date()): StateStore {
@@ -77,16 +79,28 @@ export function fileStore(dir: string, fs: Fs = nodeFs, now: () => Date = () => 
     return p.data;
   };
   const alerts = async () => parse(Alerts, alertsPath) ?? [];
+  // Whole read-modify-write cycles of alerts.json run one at a time: an ack never rewrites the file from a snapshot older than an alert.
+  let chain: Promise<unknown> = Promise.resolve();
+  const exclusive = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = chain.then(fn, fn);
+    chain = run.then(() => undefined, () => undefined);
+    return run;
+  };
   return {
     read: async () => parse(UpdaterState, statePath),
     write: async (s) => writeAtomic(fs, statePath, `${JSON.stringify(s, null, 2)}\n`),
     alerts,
-    async alert(id, text) {
+    alert: (id, text) => exclusive(async () => {
       const list = await alerts();
       if (list.some((a) => a.id === id)) return;
       list.push({ id, text, at: now().toISOString() });
       writeAtomic(fs, alertsPath, `${JSON.stringify(list, null, 2)}\n`);
-    },
+    }),
+    ack: (ids) => exclusive(async () => {
+      const list = await alerts();
+      if (!list.some((a) => ids.includes(a.id) && !a.acked)) return;
+      writeAtomic(fs, alertsPath, `${JSON.stringify(list.map((a) => (ids.includes(a.id) ? { ...a, acked: true } : a)), null, 2)}\n`);
+    }),
   };
 }
 

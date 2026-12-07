@@ -2,7 +2,6 @@ import { afterEach, expect, test } from "bun:test";
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { z } from "zod";
 import { netPolicy } from "../../src/modhost/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { fakeHttp } from "../fakes/http-vendor.ts";
@@ -29,9 +28,6 @@ test("a notice goes to the paired chat, as plain text with its questions numbere
   const manifest = join(root, "channel-telegram", "manifest.yaml");
   writeFileSync(manifest, readFileSync(manifest, "utf8").replace("base: https://api.telegram.org", `base: "${v.url}"`));
   const w = (h = await hostWorld({ dirs: { official: root }, livenessMs: 10_000, net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true }) }));
-  // The kernel's code pairing (its own lane) answers `pairing.owner`; until it lands, the paired chat is set here.
-  let identity: string | null = null;
-  w.host.registerHostFn("pairing.owner", z.strictObject({ connection: z.string() }), async () => ({ identity }), (m) => m.name === "channel-telegram");
   await w.host.credentials.put("telegram_bot", "default", { access_token: TOKEN });
   await w.host.refresh();
   const loaded = await w.q("select state, why from core.modules where name = 'channel-telegram'");
@@ -49,7 +45,13 @@ test("a notice goes to the paired chat, as plain text with its questions numbere
   expect(first).not.toMatchObject({ kind: "ok" });
   expect(v.seen).toHaveLength(0);
 
-  identity = "4242";
+  // The owner pairs: a Board-minted code sent as `/start <code>` from their private chat, through the bot's own updates.
+  const code = await w.host.pairing.mint("telegram_bot");
+  if ("kind" in code) throw new Error(`no code: ${code.why}`);
+  await w.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'telegram_bot', 'default', '2020-01-01') on conflict (workspace_id, source, account) do update set live_since = excluded.live_since", [w.ws]);
+  const update = { update_id: 1, message: { message_id: 1, date: 1765000000, chat: { id: 4242, type: "private" }, from: { id: 4242 }, text: `/start ${code.code}` } };
+  expect(await w.core.sources?.push(w.ws, { source: "telegram_bot", account: "default" }, { type: "update", payload: { account: "default", update } }, { via: "replay" })).toEqual({ committed: true });
+  expect(await w.q("select identity from core.connection_owners where connection = 'telegram_bot'")).toEqual([{ identity: "4242" }]);
   v.state.answer = () => ({ status: 200, body: { ok: true, result: { message_id: 7 } } });
   expect(await notice({ kind: "alert", text: "The deploy is stuck", questions: ["Retry it?", "Roll back?"] })).toMatchObject({ kind: "ok" });
   const [sent] = v.seen;

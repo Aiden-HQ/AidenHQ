@@ -1,0 +1,301 @@
+{
+ "activities": {
+  "kind": "view",
+  "cols": [
+   "activity_id text",
+   "type text",
+   "subject text",
+   "body text",
+   "body_truncated boolean",
+   "direction text",
+   "status text",
+   "owner_id text",
+   "occurred_at timestamp with time zone",
+   "contact_ids text[]",
+   "company_ids text[]",
+   "deal_ids text[]",
+   "created_at_src timestamp with time zone",
+   "source_updated_at timestamp with time zone",
+   "url text",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint",
+   "tsv tsvector"
+  ]
+ },
+ "activity": {
+  "kind": "table",
+  "cols": [
+   "activity_id text",
+   "type text",
+   "subject text",
+   "body text",
+   "body_truncated boolean",
+   "direction text",
+   "status text",
+   "owner_id text",
+   "occurred_at timestamp with time zone",
+   "contact_ids text[]",
+   "company_ids text[]",
+   "deal_ids text[]",
+   "created_at_src timestamp with time zone",
+   "source_updated_at timestamp with time zone",
+   "url text",
+   "tsv tsvector",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ },
+ "change": {
+  "kind": "table",
+  "cols": [
+   "seq bigint",
+   "entity text",
+   "entity_id text",
+   "scope text",
+   "field text",
+   "old_value text",
+   "new_value text",
+   "url text",
+   "observed_at timestamp with time zone"
+  ]
+ },
+ "changes": {
+  "kind": "view",
+  "cols": [
+   "seq bigint",
+   "entity text",
+   "entity_id text",
+   "scope text",
+   "field text",
+   "old_value text",
+   "new_value text",
+   "url text",
+   "observed_at timestamp with time zone",
+   "baseline boolean"
+  ]
+ },
+ "companies": {
+  "kind": "view",
+  "cols": [
+   "company_id text",
+   "name text",
+   "domain text",
+   "industry text",
+   "lifecycle_stage text",
+   "owner_id text",
+   "employees integer",
+   "annual_revenue numeric",
+   "created_at_src timestamp with time zone",
+   "source_updated_at timestamp with time zone",
+   "url text",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint",
+   "tsv tsvector"
+  ]
+ },
+ "company": {
+  "kind": "table",
+  "cols": [
+   "company_id text",
+   "name text",
+   "domain text",
+   "industry text",
+   "lifecycle_stage text",
+   "owner_id text",
+   "employees integer",
+   "annual_revenue numeric",
+   "created_at_src timestamp with time zone",
+   "source_updated_at timestamp with time zone",
+   "url text",
+   "tsv tsvector",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ },
+ "contact": {
+  "kind": "table",
+  "cols": [
+   "contact_id text",
+   "email text",
+   "first_name text",
+   "last_name text",
+   "job_title text",
+   "lifecycle_stage text",
+   "lead_status text",
+   "owner_id text",
+   "company_ids text[]",
+   "created_at_src timestamp with time zone",
+   "source_updated_at timestamp with time zone",
+   "url text",
+   "tsv tsvector",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ },
+ "contacts": {
+  "kind": "view",
+  "cols": [
+   "contact_id text",
+   "email text",
+   "first_name text",
+   "last_name text",
+   "job_title text",
+   "lifecycle_stage text",
+   "lead_status text",
+   "owner_id text",
+   "company_ids text[]",
+   "created_at_src timestamp with time zone",
+   "source_updated_at timestamp with time zone",
+   "url text",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint",
+   "tsv tsvector"
+  ]
+ },
+ "deal": {
+  "kind": "table",
+  "cols": [
+   "deal_id text",
+   "name text",
+   "pipeline text",
+   "stage text",
+   "amount numeric",
+   "currency text",
+   "close_date timestamp with time zone",
+   "owner_id text",
+   "company_ids text[]",
+   "contact_ids text[]",
+   "created_at_src timestamp with time zone",
+   "source_updated_at timestamp with time zone",
+   "url text",
+   "tsv tsvector",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ },
+ "deal_stage": {
+  "kind": "table",
+  "cols": [
+   "stage_id text",
+   "label text",
+   "pipeline text",
+   "display_order integer",
+   "probability numeric",
+   "is_closed boolean",
+   "is_won boolean",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ },
+ "deal_stages": {
+  "kind": "view",
+  "cols": [
+   "stage_id text",
+   "stage_label text",
+   "pipeline text",
+   "pipeline_label text",
+   "display_order integer",
+   "probability numeric",
+   "is_closed boolean",
+   "is_won boolean"
+  ]
+ },
+ "deals": {
+  "kind": "view",
+  "cols": [
+   "deal_id text",
+   "name text",
+   "pipeline text",
+   "stage text",
+   "stage_label text",
+   "amount numeric",
+   "currency text",
+   "close_date timestamp with time zone",
+   "owner_id text",
+   "company_ids text[]",
+   "contact_ids text[]",
+   "created_at_src timestamp with time zone",
+   "source_updated_at timestamp with time zone",
+   "url text",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint",
+   "tsv tsvector",
+   "pipeline_label text"
+  ]
+ },
+ "deals_won": {
+  "kind": "view",
+  "cols": [
+   "deal_id text",
+   "name text",
+   "pipeline text",
+   "pipeline_label text",
+   "stage text",
+   "stage_label text",
+   "amount numeric",
+   "currency text",
+   "close_date timestamp with time zone",
+   "owner_id text",
+   "company_ids text[]",
+   "contact_ids text[]",
+   "source_updated_at timestamp with time zone",
+   "url text",
+   "ingested_at timestamp with time zone",
+   "seq bigint",
+   "baseline boolean"
+  ]
+ },
+ "pipeline": {
+  "kind": "table",
+  "cols": [
+   "pipeline_id text",
+   "label text",
+   "display_order integer",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ },
+ "scope": {
+  "kind": "table",
+  "cols": [
+   "scope text",
+   "baselined_at timestamp with time zone",
+   "cursor text",
+   "updated_at timestamp with time zone"
+  ]
+ },
+ "users": {
+  "kind": "table",
+  "cols": [
+   "user_id text",
+   "handle text",
+   "display_name text",
+   "email text",
+   "is_bot boolean",
+   "baseline boolean",
+   "first_seen_at timestamp with time zone",
+   "ingested_at timestamp with time zone",
+   "seq bigint"
+  ]
+ }
+}

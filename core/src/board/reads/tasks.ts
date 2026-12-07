@@ -1,11 +1,11 @@
 import { z } from "zod";
 import type { UserId, WorkspaceId } from "../../kinds/index.ts";
-import { spent, type Limits } from "../../policy/index.ts";
+import { openTaskSpend, spent, TASK_USD, type Limits } from "../../policy/index.ts";
 import type { Tx } from "../../store/index.ts";
 import { Bucket, type Assignee, type Board, type Card, type IssueView, type Label, type Lane, type SpendNow, type WorkCard } from "../contract.ts";
 import { decisionRows } from "./decisions.ts";
 import { validZone } from "../../settings/index.ts";
-import { dayIn, identifier, iso, isoOrNull, Num, workdaysBetween } from "./common.ts";
+import { dayIn, identifier, iso, isoOrNull, Num, revsOf, revsSql, workdaysBetween } from "./common.ts";
 
 type TaskFacts = { status: "open" | "waiting_owner" | "done" | "cancelled"; needsOwner: boolean };
 
@@ -127,17 +127,21 @@ async function labelColors(tx: Tx, ws: WorkspaceId): Promise<Label[]> {
   return rows.map((r) => z.object({ name: z.string(), color: z.string() }).parse(r));
 }
 
-/** The install's spend against its two limits, as policy counts it. */
-export async function spendNow(tx: Tx, ws: WorkspaceId, limits: Limits): Promise<SpendNow> {
+/** The install's spend against its two limits, and the open tasks nearest the per-task cap, as policy counts them. */
+export async function spendNow(tx: Tx, ws: WorkspaceId, limits: Limits, now: Date): Promise<SpendNow> {
   const s = await spent(tx, ws, limits);
-  return { day: { spent: s.spentDay, cap: s.limitDay }, month: { spent: s.spentMonth, cap: s.limitMonth } };
+  const top = await openTaskSpend(tx, ws, { now, timezone: limits.timezone ?? "UTC", limit: 5 });
+  const refs = new Map((await tx.query("select id, number, title from core.tasks where workspace_id = $1 and id = any($2::uuid[])", [ws, top.map((t) => t.task)])).rows.map((r) => [z.string().parse(r.id), { id: z.string().parse(r.id), identifier: identifier(Num.parse(r.number)), title: z.string().parse(r.title) }]));
+  const tasks = top.flatMap((t) => {
+    const task = refs.get(t.task);
+    return task ? [{ task, spent: t.spent }] : [];
+  });
+  return { day: { spent: s.spentDay, cap: s.limitDay }, month: { spent: s.spentMonth, cap: s.limitMonth }, task: { cap: limits.taskUsd ?? TASK_USD, tasks } };
 }
 
-// A field with no revision row has never been saved: its revision is 0.
-const Revs = z
-  .object({ paused: Num.default(0), cron: Num.default(0), tz: Num.default(0) })
-  .nullable()
-  .transform((r) => r ?? { paused: 0, cron: 0, tz: 0 });
+// A schedule's settings revisions, the base a save of each field sends.
+export const SCHEDULE_FIELDS = ["paused", "cron", "tz"] as const;
+export const ScheduleRevs = revsOf(SCHEDULE_FIELDS);
 
 export type BoardIn = { ws: WorkspaceId; user: UserId; now: Date; tz: string; timeFormat: "12h" | "24h"; limits: Limits | undefined };
 
@@ -169,9 +173,7 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     // One-off routines (trial, after_setup) have no cron: they are not recurring.
     `select s.id, s.task_template->>'title' as title, s.cron, s.tz, s.next_at, s.last_slot, s.paused, g.key, g.name,
             (select t.id from core.tasks t where t.workspace_id = s.workspace_id and t.schedule_id = s.id limit 1) as task,
-            -- Each field's settings revision (subjectKey's schedule:<id>:<field>), the base a save of it sends.
-            (select jsonb_object_agg(split_part(r.subject_key, ':', 3), r.rev) from core.subject_revs r
-             where r.workspace_id = s.workspace_id and r.subject_key = any(array['schedule:' || s.id || ':paused', 'schedule:' || s.id || ':cron', 'schedule:' || s.id || ':tz'])) as revs
+            ${revsSql("s.workspace_id", "'schedule:' || s.id", SCHEDULE_FIELDS)} as revs
      from core.schedules s join core.agents g on g.workspace_id = s.workspace_id and g.id = s.agent_id
      where s.workspace_id = $1 and s.cron is not null order by s.next_at`,
     [i.ws],
@@ -182,7 +184,7 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     work: work.map((r) => workCard(r, c)),
     done: done.map((r) => cardOf(r, c)),
     schedules: sched.rows.map((r) => {
-      const s = z.object({ id: z.string(), title: z.string().nullable(), cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), paused: z.boolean(), key: z.string(), name: z.string(), task: z.string().nullable(), revs: Revs }).parse(r);
+      const s = z.object({ id: z.string(), title: z.string().nullable(), cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), paused: z.boolean(), key: z.string(), name: z.string(), task: z.string().nullable(), revs: ScheduleRevs }).parse(r);
       return { id: s.id, agent: { key: s.key, name: s.name }, title: s.title ?? "", cron: s.cron, tz: s.tz, nextRunAt: s.paused ? null : iso(s.next_at), lastRunAt: isoOrNull(s.last_slot), paused: s.paused, task: s.task, revs: s.revs };
     }),
     assignees,
@@ -192,11 +194,11 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     timezone: tz,
     timeFormat: i.timeFormat,
     agentsActive: Num.parse(active.rows[0]?.n),
-    spend: i.limits ? await spendNow(tx, i.ws, i.limits) : null,
+    spend: i.limits ? await spendNow(tx, i.ws, i.limits, i.now) : null,
   };
 }
 
-const CommentRow = z.object({ id: z.string(), body: z.string(), kind: z.enum(["comment", "notice"]), authority: z.enum(["owner", "external"]), at: z.date(), author: z.object({ kind: z.string(), user: z.string().optional(), connection: z.string().optional(), externalId: z.string().optional() }), user_name: z.string().nullable(), agent_name: z.string().nullable() });
+const CommentRow = z.object({ id: z.string(), body: z.string(), kind: z.enum(["comment", "notice"]), authority: z.enum(["owner", "external"]), at: z.date(), author: z.object({ kind: z.string(), user: z.string().optional(), connection: z.string().optional(), externalId: z.string().optional() }), user_name: z.string().nullable(), agent_name: z.string().nullable(), corrected: z.boolean() });
 
 // The task as the drawer shows it. Everything not the owner's own words is marked untrusted.
 export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueView | undefined> {
@@ -207,9 +209,10 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
   if (!got.rows[0]) return undefined;
   const r = Row.parse(got.rows[0]);
   const waiting = await tx.query("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [i.ws, id]);
-  const w = z.object({ kind: z.enum(["reply", "decision", "delivery"]), requester: z.object({ kind: z.string() }).optional(), write: z.string().optional() }).nullable().parse(waiting.rows[0]?.waiting_on ?? null);
+  const w = z.object({ kind: z.enum(["reply", "decision", "delivery"]), wait: z.string(), requester: z.object({ kind: z.string() }).optional(), write: z.string().optional() }).nullable().parse(waiting.rows[0]?.waiting_on ?? null);
   const comments = await tx.query(
-    `select c.id, c.body, c.kind, c.authority, c.at, c.author, u.name as user_name, g.name as agent_name from core.comments c
+    `select c.id, c.body, c.kind, c.authority, c.at, c.author, u.name as user_name, g.name as agent_name,
+       exists (select 1 from core.corrections k where k.workspace_id = c.workspace_id and k.reply_id = c.id) as corrected from core.comments c
      left join core.users u on u.workspace_id = c.workspace_id and u.id::text = c.author->>'user'
      left join core.agents g on g.workspace_id = c.workspace_id and g.id::text = c.author->>'agent'
      where c.workspace_id = $1 and c.task_id = $2 order by c.at, c.id`,
@@ -233,12 +236,12 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
       const me = k === "user" && m.author.user === i.user;
       const kind = me ? "me" : k === "user" || k === "agent" || k === "connector" || k === "schedule" ? k : "system";
       const name = me ? "You" : (m.user_name ?? m.agent_name ?? m.author.externalId ?? m.author.connection ?? kind);
-      return { id: m.id, body: m.body, kind: m.kind, author: { kind, name }, untrusted: !(k === "user" && m.authority === "owner") && k !== "system" && k !== "schedule", createdAt: iso(m.at) };
+      return { id: m.id, body: m.body, kind: m.kind, author: { kind, name }, untrusted: !(k === "user" && m.authority === "owner") && k !== "system" && k !== "schedule", corrected: m.corrected, createdAt: iso(m.at) };
     }),
     files: files.rows.map((f) => z.object({ id: z.string(), name: z.string(), mime: z.string(), size: Num }).transform((x) => ({ id: x.id, name: x.name, type: x.mime, size: x.size })).parse(f)),
     parentRef: parent?.rows[0] ? ref(parent.rows[0]) : null,
     children: kids.rows.map((k) => ({ ...ref(k), status: z.enum(["open", "waiting_owner", "done", "cancelled"]).parse(k.status) })),
-    waiting: w ? { kind: w.kind, since: iso(r.updated_at), toOwner: w.kind !== "reply" || w.requester?.kind === "owner", ...(w.write ? { write: w.write } : {}) } : null,
+    waiting: w ? { kind: w.kind, wait: w.wait, since: iso(r.updated_at), toOwner: w.kind !== "reply" || w.requester?.kind === "owner", ...(w.write ? { write: w.write } : {}) } : null,
     decisions: await decisionRows(tx, i.ws, { task: id, pending: true, limit: 20 }),
     attempts: attempts.rows.map((a) => z.object({ id: z.string(), name: z.string(), state: z.string(), started_at: z.date(), ended_at: z.date().nullable(), why: z.string().nullable() }).transform((x) => ({ id: x.id, agent: x.name, state: x.state, startedAt: iso(x.started_at), endedAt: isoOrNull(x.ended_at), why: x.why })).parse(a)),
     mergedInto: merged?.rows[0] ? ref(merged.rows[0]) : null,

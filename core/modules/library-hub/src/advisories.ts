@@ -111,7 +111,9 @@ export async function check(ctx: HostApi): Promise<{ open: string[]; unread: str
       .tx(async (q) => {
         await q.query("lock table advisory_notices in share row exclusive mode");
         if ((await q.query("select 1 from advisory_notices where id = $1", [o.id])).rowCount) return;
-        await ctx.notify(text.slice(0, 4000), { urgency: o.severity === "high" || o.severity === "critical" ? "high" : "normal" });
+        // The advisory's id is the notice key, so a retry on the same task records nothing new; a high or critical one is
+        // an alert. The table above is what keeps it to one telling, ever.
+        await ctx.notify(text.slice(0, 4000), { key: `advisory:${o.id}`, kind: o.severity === "high" || o.severity === "critical" ? "alert" : "info" });
         await q.query("insert into advisory_notices (id) values ($1)", [o.id]);
       })
       .catch((err: unknown) => unread.push(`${o.id}: the owner could not be told (${err instanceof Error ? err.message : String(err)}); the next check tries again`));

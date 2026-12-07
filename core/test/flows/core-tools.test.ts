@@ -281,3 +281,36 @@ test("a standing task only ends the turn", async () => {
   await w.settled(ordinary);
   expect((await w.q("select status from core.tasks where id = $1", [ordinary]))[0]?.status).toBe("done");
 });
+
+test("a task filed with a priority has it from the start, and an unknown priority files nothing", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("filer");
+  w.replyAs(
+    agent,
+    { events: calls(call("c1", "core__task_create", { title: "pay the invoice", assignee: "owner", priority: "high" }), call("c2", "core__task_create", { title: "plain", assignee: "owner" })) },
+    { events: calls(call("c3", "core__task_create", { title: "odd", assignee: "owner", priority: "critical" })) },
+    { events: answer("NO_REPLY") },
+  );
+  const task = await w.task(agent, { title: "file things" });
+  await w.settled(task);
+  expect(await w.q("select title, priority from core.tasks where parent_id = $1 order by number", [task])).toEqual([
+    { title: "pay the invoice", priority: "high" },
+    { title: "plain", priority: "none" },
+  ]);
+  expect(outputs(w.bodies().at(-1)).at(-1)).toStartWith("error:");
+  // The plan write the Board uses records it, so the task's history shows where it came from.
+  expect((await w.q("select 1 from events.log where kind = 'task.planned'")).length).toBe(1);
+});
+
+test("an ask with choices carries them as the Board's form, one line that can't close the comment", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("asker");
+  const questions = [{ question: "Which vendor?", options: ["Acme --> best", "Globex"] }];
+  w.replyAs(agent, { events: calls(call("a1", "core__ask", { question: "Which vendor?", questions })) });
+  const task = await w.task(agent, { title: "Pick" });
+  await until("the ask", async () => (await w?.q("select status from core.tasks where id = $1", [task]))?.[0]?.status === "waiting_owner" || undefined);
+  const body = (await w.comments(task)).find((c) => c.author.kind === "agent")?.body ?? "";
+  const m = /^Which vendor\?\n<!-- aidenhq-questions:(\[[^\n]*?\]) -->$/.exec(body);
+  expect(m?.[1] && JSON.parse(m[1])).toEqual(questions);
+  expect(body.match(/-->/g)?.length).toBe(1);
+});
