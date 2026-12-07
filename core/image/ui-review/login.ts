@@ -51,6 +51,35 @@ const USER = "input[autocomplete=username], input[autocomplete=email], input[typ
 const CODE = "input[autocomplete=one-time-code], input[name*=otp i], input[name*=totp i], input[name*=code i], input[id*=code i], input[inputmode=numeric]";
 const visible = async (page: PwPage, sel: string) => { const l = page.locator(sel).filter({ visible: true }); return (await l.count()) ? l.first() : null; };
 
+/**
+ * While the login is typed and sent: every request of the page and its popups, each redirect hop included (Chrome's own Fetch
+ * domain pauses every hop, which Playwright's routes don't), is stopped before it leaves when it would carry the login away:
+ * anything but a GET or HEAD to another origin, any request to another origin with an Authorization header, and any address
+ * holding the password. The rest goes on unchanged, on Chrome's own network path.
+ */
+async function guardCredentials(page: PwPage, own: string, password: string) {
+  const spelled = [password, encodeURIComponent(password), new URLSearchParams({ p: password }).toString().slice(2)].filter((v) => v.length >= 4);
+  let leaked = "";
+  const attach = async (p: PwPage) => {
+    const cdp = await p.context().newCDPSession(p);
+    cdp.on("Fetch.requestPaused", (e: { requestId: string; request: { url: string; method: string; headers: Record<string, string> } }) => {
+      const r = e.request, origin = (() => { try { return new URL(r.url).origin; } catch { return ""; } })();
+      const away = origin !== own && /^https?:/.test(r.url);
+      const auth = Object.keys(r.headers).some((h) => h.toLowerCase() === "authorization");
+      const params = (() => { try { return [...new URL(r.url).searchParams.values()]; } catch { return []; } })();
+      const why = spelled.some((v) => r.url.includes(v)) || params.includes(password) ? "in an address" : away && (!["GET", "HEAD"].includes(r.method) || auth) ? `to ${origin}` : "";
+      if (why) leaked ||= why;
+      // ignore: the page closed under a paused request
+      void cdp.send(why ? "Fetch.failRequest" : "Fetch.continueRequest", why ? { requestId: e.requestId, errorReason: "BlockedByClient" } : { requestId: e.requestId }).catch(() => {});
+    });
+    await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
+  };
+  await attach(page);
+  // ignore: a popup that closed before it was guarded sent nothing through it
+  page.context().on("page", (p) => void attach(p).catch(() => {}));
+  return { leaked: () => leaked };
+}
+
 async function signIn(page: PwPage, url: string, user: string, password: string, code: (() => string) | undefined) {
   // The stored login is filled only on the login URL's own origin: a redirect to another host (another IdP, a hijacked link) gets nothing.
   const own = new URL(url).origin;
@@ -65,23 +94,7 @@ async function signIn(page: PwPage, url: string, user: string, password: string,
     await h.fill(value);
     return h;
   };
-  // The password goes only to the login's own origin, in a request body: a form posting it elsewhere, or putting it in an
-  // address (a GET form, a redirect), is stopped before it leaves.
-  const spelled = [password, encodeURIComponent(password), new URLSearchParams({ p: password }).toString().slice(2)].filter((v) => v.length >= 4);
-  // Every page of the context (a popup too); a request carrying it is sent from here, one hop at a time, so a 307/308 that would
-  // carry the body elsewhere is stopped as well.
-  let leaked = "";
-  const stop = (why: string) => { leaked ||= why; };
-  await page.context().route("**/*", async (route) => {
-    const r = route.request(), at = r.url(), body = r.postData() ?? "";
-    const inUrl = spelled.some((v) => at.includes(v)), inBody = spelled.some((v) => body.includes(v));
-    if (inUrl || (inBody && new URL(at).origin !== own)) { stop(inUrl ? "in an address" : `to ${new URL(at).origin}`); return route.abort(); }
-    if (!inBody) return route.continue();
-    const res = await route.fetch({ maxRedirects: 0 });
-    const next = [307, 308].includes(res.status()) ? res.headers()["location"] : undefined;
-    if (next && new URL(next, at).origin !== own) { stop(`to ${new URL(next, at).origin}`); return route.abort(); }
-    return route.fulfill({ response: res });
-  });
+  const guard = await guardCredentials(page, own, password);
   await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
   await ready(page);
   onOwn();
@@ -108,7 +121,7 @@ async function signIn(page: PwPage, url: string, user: string, password: string,
     // Still on the code step's address with its field showing: refused.
     if (page.url() === codeAt && (await visible(page, CODE))) fail("the one-time code was refused (the code step is still showing)");
   }
-  if (leaked) fail(`the sign-in page would send the password ${leaked}: it is sent only to its own address, in a form's body`);
+  if (guard.leaked()) fail(`the sign-in page would send the login ${guard.leaked()}: it goes only to its own address, in a form's body`);
   if (status >= 400) fail(`the sign-in was refused (the app answered ${status})`);
   if (await signedOut(page, { rung: "form", ...login })) fail("the sign-in didn't go through (still on the sign-in page)");
   return login;

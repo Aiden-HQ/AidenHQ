@@ -188,12 +188,20 @@ export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store, limits:
     const redact = (t: string) => values.flatMap(forms).sort((a, b) => b.length - a.length).reduce((x, v) => x.replaceAll(v, "***"), t);
     const exact = new Set(hidden.flatMap(spellings));
     const long = hidden.flatMap(forms);
-    // A stored value as the page kept it, and Base64-decoded when it decodes to text (a token wrapping the login).
-    const decoded = (v: string) => {
-      const t = /^[A-Za-z0-9+/_-]{8,}={0,2}$/.test(v) ? Buffer.from(v, "base64").toString("utf8") : "";
-      return t && !/[\x00-\x08\x0e-\x1f]/.test(t) ? [v, t] : [v];
+    // A stored value as the page kept it, and what it wraps, a few layers down: URL-decoded, each Base64 part of a dotted token
+    // that decodes to text, and every string inside one that parses as JSON. Each piece is compared whole (any length) and searched.
+    const text = (b: string) => (b && !/[\x00-\x08\x0e-\x1f]/.test(b) ? [b] : []);
+    const unwrap = (v: string, depth: number): string[] => {
+      if (depth > 3) return [v];
+      const inner = [
+        ...(() => { try { const u = decodeURIComponent(v); return u === v ? [] : [u]; } catch { return []; } })(),
+        ...v.split(".").filter((p) => /^[A-Za-z0-9+/_-]{4,}={0,2}$/.test(p)).flatMap((p) => text(Buffer.from(p, "base64").toString("utf8"))),
+        ...(() => { try { return strings(JSON.parse(v)); } catch { return []; } })(),
+      ].filter((x) => x !== v);
+      return [v, ...inner.flatMap((x) => unwrap(x, depth + 1))];
     };
-    const keeps = (v: string) => decoded(v).some((x) => exact.has(x) || long.some((f) => x.includes(f)));
+    const strings = (j: unknown): string[] => (typeof j === "string" ? [j] : Array.isArray(j) ? j.flatMap(strings) : isMap(j) ? Object.values(j).flatMap(strings) : []);
+    const keeps = (v: string) => unwrap(v, 0).some((x) => exact.has(x) || long.some((f) => x.includes(f)));
     let out: Awaited<ReturnType<JobPort["run"]>>;
     try {
       out = await d.jobs.run({ image: d.image, command: SIGNIN.command, input: JSON.stringify(given), timeoutMs: SIGNIN.timeoutMs, network: "boxes", resultMax: SIGNIN_RESULT_MAX });

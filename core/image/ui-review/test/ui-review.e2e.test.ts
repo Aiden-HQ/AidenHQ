@@ -171,7 +171,7 @@ describe("signed in and guarded", chrome, () => {
     const bad = JSON.parse(readFileSync(result, "utf8")) as { error?: string };
     assert.match(bad.error ?? "", /refused|didn't go through/); assert.ok(!JSON.stringify(bad).includes("not-the-password"));
     // A form that would post the password to another origin, or put it in an address, is stopped before it sends.
-    for (const [page, why] of [["/login-elsewhere", /to http:\/\/api\.localhost/], ["/login-get", /in an address/], ["/login-hop", /to http:\/\/api\.localhost/]] as const) {
+    for (const [page, why] of [["/login-elsewhere", /to http:\/\/api\.localhost/], ["/login-get", /in an address/], ["/login-hop", /to http:\/\/api\.localhost/], ["/login-hop2", /to http:\/\/api\.localhost/]] as const) {
       writeFileSync(input, JSON.stringify({ login_url: fx(page), username: SIGN_IN.user, password: SIGN_IN.password }));
       assert.equal((await login("job", { in: input, result })).code, 0);
       const r = JSON.parse(readFileSync(result, "utf8")) as { error?: string };

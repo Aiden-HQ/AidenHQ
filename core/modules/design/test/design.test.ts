@@ -289,8 +289,14 @@ test("a pass's session signs in through the kernel, which hands its box only the
     expect(await ask(pass, "acme")).toEqual({ status: 409, body: { error: expect.stringContaining("changed while signing in") } });
     // A short password counts too, when a value holds exactly it.
     x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { ...login, password: "p1" } }));
-    reply = () => ({ output: signedInState({ cookies: [{ name: "pin", value: "p1", domain: "acme.example.com", path: "/" }] }) });
-    expect(await ask(pass, "acme")).toEqual({ status: 403, body: { error: expect.stringContaining("keeps the login itself") } });
+    for (const leak of [
+      { cookies: [{ name: "pin", value: "p1", domain: "acme.example.com", path: "/" }] },
+      { origins: [{ origin: "https://acme.example.com", localStorage: [{ name: "remember", value: JSON.stringify({ user: login.username, pass: "p1" }) }] }] },
+      { cookies: [{ name: "jwt", value: `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({ sub: "u", pw: "p1" })).toString("base64url")}.sig`, domain: "acme.example.com", path: "/" }] },
+    ]) {
+      reply = () => ({ output: signedInState(leak) });
+      expect(await ask(pass, "acme")).toEqual({ status: 403, body: { error: expect.stringContaining("keeps the login itself") } });
+    }
     reply = () => ({ output: signedInState() });
     expect(await ask(pass, "acme")).toMatchObject({ status: 200 });
     x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: login }));

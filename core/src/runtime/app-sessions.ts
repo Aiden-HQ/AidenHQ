@@ -113,7 +113,12 @@ export function boxAppSessions(d: { store: Store; vault: Pick<Vault, "get" | "pu
       const cookies = (req.headers.get("cookie") ?? "").split(";").map((c) => c.trim()).filter(Boolean);
       const mine = cookies.filter((c) => c.startsWith(`${APP_SESSION_COOKIE}=`)).map((c) => c.slice(APP_SESSION_COOKIE.length + 1));
       const token = mine.length === 1 ? (mine[0] ?? "") : "";
+      const stop = new AbortController();
+      // The browser gone (now or while the session is checked) ends the request upstream and its watch.
+      if (req.signal.aborted) stop.abort();
+      else req.signal.addEventListener("abort", () => stop.abort(), { once: true });
       if (!(await bound(token, app))) return signedOut();
+      if (stop.signal.aborted) return new Response(null, { status: 499 });
       const gate = new URL(d.gateUrl).origin;
       const u = new URL(req.url);
       const to = new URL(`${gate}/${path.replace(/^\/+/, "")}${u.search}`);
@@ -127,10 +132,9 @@ export function boxAppSessions(d: { store: Store; vault: Pick<Vault, "get" | "pu
       // The gate takes a box's session only from the kernel.
       headers.set(GATE_HEADER, d.gateSecret());
       // A long answer (an event stream) ends when the session does: checked again every half minute, cut at its hour.
-      const stop = new AbortController();
       const watch = setInterval(() => (stop.signal.aborted ? done() : void bound(token, app).then((b) => b || stop.abort(), () => stop.abort())), RECHECK_MS);
       const done = () => clearInterval(watch);
-      req.signal.addEventListener("abort", () => (stop.abort(), done()), { once: true });
+      stop.signal.addEventListener("abort", done, { once: true });
       let r: Response;
       try {
         r = await fetch(to, { method: req.method, headers, redirect: "manual", signal: stop.signal });
