@@ -150,6 +150,12 @@ export const WAREHOUSE_IGNORED = ["public"] as const;
  */
 export const TOOL_RENAMES: Record<string, string> = {};
 
+/**
+ * The reasons a row-for-row import step (identity, agents, tasks, events, routing, readers, scopes, warehouse) may drop a
+ * legacy row. Each is a decision; verification fails any other, so a new reason is reviewed here first.
+ */
+export const DROP_REASONS: readonly string[] = ["archived company", "not carried", "backfill", "outside approved scope", "no_table"];
+
 /** The modules a legacy store's tables go to: per module the tables it owns, or `all` for a store a module owns whole. */
 export function moduleOwners(store: string): { module: string; tables: string[] | "all" }[] {
   const tables = STORES[store];

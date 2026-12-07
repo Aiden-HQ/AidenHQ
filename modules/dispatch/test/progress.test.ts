@@ -101,3 +101,17 @@ test("polling CI beside sleep never stops the job", () => {
   q.add(feed(steps));
   assert.match(q.check(T0 + 5 * 60_000) ?? "", /same read repeated 20 times/);
 });
+
+test("distinct calls of one MCP tool, each with other arguments, are distinct steps and do not stop the run", () => {
+  const p = progressTracker({ start: T0 });
+  const steps: string[] = [];
+  for (let i = 0; i < 25; i++) steps.push(`apps · person_identity_decide: ${(0x3f9a1c22 + i * 7919).toString(16).slice(0, 8)}`);
+  p.add(feed(steps));
+  assert.equal(p.check(T0 + 5 * 60_000), undefined);
+});
+
+test("the same MCP call repeated 20 times with identical arguments still stops the run", () => {
+  const p = progressTracker({ start: T0 });
+  p.add(feed(Array(20).fill("apps · person_identity_decide: 3f9a1c22")));
+  assert.match(p.check(T0 + 60_000) ?? "", /same read repeated 20 times/);
+});
