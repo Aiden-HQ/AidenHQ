@@ -319,8 +319,8 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
         <h1>{`${hello}${needsLine(n)}`.trim()}</h1>
       </header>
       {gs && <GetStartedCard gs={gs} reload={reload} onSignIn={onSignIn} />}
-      {/* A pause that outlasts setup stays on Home until the cause is fixed, not only a notice that goes once seen. */}
-      {gs && gs.phase === "done" && <ModelPauseCard model={gs.model} />}
+      {/* A pause stays on Home through setup and after it, until the cause is fixed, not only a notice that goes once seen. */}
+      {gs && <ModelPauseCard model={gs.model} />}
       {gs && gs.phase === "open" && <HomeAsk secondary />}
       {day && onDone && <YourDay day={day} onDone={onDone} />}
       {/* Two rows of two equal halves on one grid: Needs you | You're waiting on, then Today | Since you last looked. A lone card takes its row. */}

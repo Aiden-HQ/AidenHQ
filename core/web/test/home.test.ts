@@ -336,6 +336,16 @@ describe("Home", () => {
     expect(ready.el.querySelector(".gs-card")).toBeNull();
   });
 
+  it("shows a model pause on Home during setup too, when the provider is connected but a run hit its limit", async () => {
+    // The model step reads done (the provider is connected), so Get started would otherwise fold it to "All set".
+    const open = { phase: "open" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }], model: { ready: true, state: "quota" as const }, teammate: null, reach: { set: false, transports: [] }, tips: { hidden: false, dismissed: [] as string[] } };
+    const { el } = await mount(undefined, () => ({ ...base, getStarted: open }));
+    const card = el.querySelector(".gs-pause")!;
+    expect(card.textContent).toContain("Paused:");
+    expect(card.textContent).toContain("usage or credit limit is reached");
+    expect(card.querySelector("a")?.textContent).toBe("Settings › Model and provider");
+  });
+
   it("with nothing connected, the one primary step starts a chat with Aiden and opens it in Ask Aiden; with no model yet it waits", async () => {
     const steps = [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }];
     const gs = (ready: boolean) => ({ phase: "open" as const, steps, model: { ready, state: "ready" as const }, teammate: null, reach: { set: false, transports: [] }, tips: { hidden: false, dismissed: [] as string[] } });
