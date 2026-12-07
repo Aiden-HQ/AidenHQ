@@ -158,11 +158,43 @@ let views = [
 // mcp.ts pageHtml serves its page.html, and its two tools, as the kernel would relay them.
 const kitFile = (f: string) => readFileSync(new URL(`./fixtures/${f}`, import.meta.url), "utf8");
 const exampleView = () => readFileSync(new URL("./example-view.html", import.meta.url), "utf8").replace("/*kit:css*/", () => kitFile("page-kit.css")).replace("/*kit:js*/", () => kitFile("page-kit.js"));
-const PAGES = [{ id: "notes", title: "Notes", icon: "list", order: 10, module: "example", write_tools: ["example_configure"] }, { id: "code-review", title: "Code review", icon: "reviews", order: 5, module: "code-review", write_tools: ["code_review_configure"] }];
+const PAGES = [{ id: "apps", title: "Apps", icon: "apps", order: 10, module: "apps-platform", write_tools: [] }, { id: "notes", title: "Notes", icon: "list", order: 10, module: "example", write_tools: ["example_configure"] }, { id: "code-review", title: "Code review", icon: "reviews", order: 5, module: "code-review", write_tools: ["code_review_configure"] }];
 // The Notes page's last Save stays "applying" for 8 seconds, then lands (the Save-while-applying state).
 let savedAt = 0, savedId = "WOR-901";
 const notesChange = () => (savedAt ? [{ identifier: savedId, title: "Keep notes", createdAt: new Date(savedAt).toISOString(), items: [{ kind: "setting", key: "example_limit", value: 30 }, { kind: "setting", key: "code_review", value: {} }], stage: Date.now() - savedAt < 8_000 ? "applying" : "applied" }] : []);
+/** The apps platform's tools as the module answers them (app_list: the app rows with status and last deploy, and the build records). */
+const appRow = (a: ReturnType<typeof apps>[number]) => ({
+  name: a.name, module: "apps-platform", owner: a.owner ?? "app-maintainer", title: a.title, description: a.does,
+  status: a.state === "running" ? { gen: 1, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false } : a.state === "unhealthy" ? { gen: 1, state: "restarting", healthy: false, restarts: 3, exitCode: 1, oom: false } : null,
+  last: a.deployed_at ? { gen: 1, image: "img@sha256:0", sha: a.sha, kind: "deploy", state: a.healthy ? "healthy" : "failed", detail: null, at: new Date(a.deployed_at).toISOString() } : null,
+  ...(a.sources ? { sources: a.sources } : {}), ...(a.calls ? { calls: a.calls } : {}), ...(a.actions ? { actions: a.actions } : {}), ...(a.incident ? { incident: a.incident } : {}),
+});
+// Who opens each app: the sample's velocity tracker is shared; the rest are the owner's alone.
+const access = new Map<string, { host: string | null; aud: string | null; default_role: string; roles: { email: string; role: string }[] }>([["velocity-tracker", { host: "velocity.apps.acme.example", aud: null, default_role: "blocked", roles: [{ email: "dana@acme.example", role: "member" }, { email: "lee@acme.example", role: "admin" }] }]]);
+const accessOf = (app: string) => ({ app, ...(access.get(app) ?? { host: null, aud: null, default_role: "blocked", roles: [] }) });
+function appsRoute(method: string, url: URL, body: any): [number, unknown] | undefined {
+  const tool = /^\/api\/pages\/apps\/tools\/([a-z_]+)$/.exec(url.pathname)?.[1];
+  if (tool && method === "POST") {
+    const name = body.arguments?.name;
+    if (tool === "app_list") return [200, { result: { apps: apps().map(appRow), builds: [...builds(), ...hireBuilds().map((b) => ({ ...b, kind: "teammate" }))] } }];
+    if (tool === "app_status") { const a = apps().find((x) => x.name === name); return [200, { result: { name, status: null, deploys: (a?.deploys ?? []).map((d, i) => ({ gen: 3 - i, image: "img", sha: d.sha, kind: "deploy", state: d.status, detail: null, at: new Date(d.at).toISOString() })) } }]; }
+    if (tool === "app_logs") return [200, { result: { log: "listening on :8080\nGET /health 200 2ms\nGET /api/teams 200 14ms\n" } }];
+    if (["app_deploy", "app_restart", "app_rollback"].includes(tool)) return [200, { result: { ok: true, app: name, gen: 4 } }];
+    return [403, { code: "not_declared", why: `apps serves no tool ${tool}` }];
+  }
+  if (method === "GET" && url.pathname === "/api/app-access") return [200, { apps: apps().map((a) => accessOf(a.name)) }];
+  const w = /^\/api\/apps\/([a-z0-9-]+)\/(access|roles)$/.exec(url.pathname);
+  if (w && method === "POST") {
+    const cur = accessOf(w[1]!);
+    if (w[2] === "access") access.set(w[1]!, { host: body.host === undefined ? cur.host : body.host, aud: cur.aud, default_role: body.default_role ?? cur.default_role, roles: cur.roles });
+    else access.set(w[1]!, { ...cur, roles: [...cur.roles.filter((r) => r.email !== String(body.email).toLowerCase()), ...(body.role ? [{ email: String(body.email).toLowerCase(), role: body.role }] : [])] });
+    return [200, accessOf(w[1]!)];
+  }
+  return undefined;
+}
 function pageRoute(method: string, url: URL, body: any): [number, unknown] | undefined {
+  const viaApps = appsRoute(method, url, body);
+  if (viaApps) return viaApps;
   if (url.pathname === "/api/pages") return [200, { pages: mock.empty ? [] : PAGES }];
   if (method === "POST" && url.pathname === "/api/pages/code-review/save") return (savedAt = Date.now(), savedId = "WOR-902", [200, { identifier: "WOR-902", record: "k-0000000000000902", tier: 2, state: "approved" }]);
   if (method === "POST" && url.pathname === "/api/pages/code-review/call") { const r = reviewCall(body.name, body.arguments ?? {}); return r ? [200, r] : [403, { error: `${body.name} isn't one of this page's tools` }]; }
@@ -1059,11 +1091,7 @@ function route(method: string, url: URL): [number, unknown] {
     // The sample hire joins the roster once it is live.
     case "/api/agents/roster": return [200, { roster: mock.empty ? roster.slice(0, 1) : ["live", "skip"].includes(mock.hires) ? [...roster, { ...roster.find((a) => a.key === "security-watch")!, id: "a40", key: "security-reviewer", name: "Sentinel", state: "idle", stateNote: undefined, lastRunStatus: "succeeded", teammate: { ...roster.find((a) => a.key === "security-watch")!.teammate!, job: "Security reviewer" } }] : roster }];
     case "/api/agents": return [200, { sessions: [{ id: "s1", agent: "Engineer", agentId: "a3", state: "working", startedAt: ago(12), said: "Running the export tests", run: { identifier: "WOR-790", title: "Ship the invoices app's export" }, tasks: [] }, { id: "s2", agent: "Nora", agentId: "a7", state: "working", startedAt: ago(3), said: "Summarising the leadership sync", run: { identifier: "WOR-840", title: "Summarise yesterday's leadership sync and file the four action items with their owners" }, tasks: [] }], finished: [], roster }];
-    case "/api/teammate-builds": return [200, { builds: hireBuilds() }];
-    case "/api/apps": return [200, { apps: apps(), builds: builds() }];
     case "/api/app-admins": return [200, { apps: [] }];
-    case "/api/build/builders": return [200, { app: { key: "app-maintainer", name: "Iris" }, teammate: { key: "architect", name: "Archie" } }];
-    case "/api/build/prompt": return [200, { template: readFileSync(new URL("./fixtures/build-in-claude.md", import.meta.url), "utf8").trim() }];
     case "/api/modules": return [200, { modules: modules(), advisories: [] }];
     case "/api/marketplaces": return [200, { marketplaces: mock.empty ? [] : [{ name: "agents", source: "https://github.com/acme/agents.git", sha: "a1b2c3d", modules: 12, newer: true, latest: { sha: "f".repeat(40), date: ago(60 * 24 * 9) } }, { name: "tools", source: "https://github.com/acme/tools.git", sha: "b1b2c3d", modules: 3, newer: false }] }];
     case "/api/settings": return [200, settingsData()];

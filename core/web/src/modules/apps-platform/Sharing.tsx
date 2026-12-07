@@ -52,7 +52,7 @@ export function Sharing({ app, access, toast }: { app: string; access?: AppAcces
         items={[
           ["Shared at", shown.host ? <code key="h">{shown.host}</code> : <span className="ui-none">not shared: only you open it</span>],
           shown.host ? ["Everyone else", DEFAULT_WORD[shown.default_role] ?? `Everyone with an account, as ${shown.default_role}`] : false,
-          shown.roles.length > 0 && ["People", <Tags key="p">{shown.roles.map((r) => <Tag key={r.email}>{`${r.email} · ${r.role}`}</Tag>)}</Tags>],
+          shown.roles.length > 0 && !editing && ["People", <Tags key="p">{shown.roles.map((r) => <Tag key={r.email}>{`${r.email} · ${r.role}`}</Tag>)}</Tags>],
         ]}
       />
       {error && <Banner tone="danger">{error}</Banner>}
@@ -69,12 +69,12 @@ export function Sharing({ app, access, toast }: { app: string; access?: AppAcces
           <Field label="Address" help="The host people open it at, like tracker.example.com. Leave empty to share with no one.">{(id, note) => <Input id={id} aria-describedby={note} value={host} onChange={(e) => setHost(e.target.value)} placeholder="tracker.example.com" inputMode="url" autoCapitalize="none" spellCheck={false} />}</Field>
           <Field label="Everyone else gets" help="Anyone with an account who has no role of their own.">{(id) => <Select id={id} value={role} options={DEFAULT_ROLES} onChange={setRole} />}</Field>
           <div className="apps-share-actions">
-            <Button variant="primary" type="submit" disabled={busy}>Save</Button>
+            <Button type="submit" disabled={busy}>Save</Button>
             <Button variant="quiet" onClick={() => setEditing(false)} disabled={busy}>Cancel</Button>
           </div>
         </form>
       )}
-      {(editing || shown.roles.length > 0) && (
+      {editing && (
         <div className="apps-people">
           {shown.roles.map((r) => (
             <div key={r.email} className="apps-person">
