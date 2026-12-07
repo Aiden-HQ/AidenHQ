@@ -307,7 +307,7 @@ export async function startCore(
     sb && git && launcher
       ? codeSession({ store, codeHost: sb.codeHost, git, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, limits, launcher, boxUrl: sb.launcher.boxUrl, baseImage: sb.image, now, ...(sb.harness ? { harness: sb.harness } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) })
       : undefined;
-  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills, setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}), ...(code ? { code } : {}) });
+  const loop = deps.loop?.({ store, billing, ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}), ...(code ? { code } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
   // An imported write's self-task runs its obligation, every other task the loop.

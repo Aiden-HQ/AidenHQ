@@ -26,7 +26,6 @@ const LEGACY = [
   "coach_evidence",
   "fleet_detector",
   "fleet_operate",
-  "fleet_catalog",
   "handbook_read",
   "handbook_list",
 ];
