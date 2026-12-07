@@ -13,7 +13,8 @@ const Usage = z.object({ input: z.number(), cached: z.number(), output: z.number
 // One legacy call row: at, kind, component, model, input, cached, output, ms, cost_usd, status (capture.mjs `callsOf`).
 const CallRow = z.tuple([z.string(), z.string(), z.string(), z.string().nullable(), z.number(), z.number(), z.number(), z.number().nullable(), z.number().nullable(), z.string().nullable()]);
 const BatchItem = z.object({ item: z.string(), conv: z.string(), refs: z.unknown() });
-const Decision = z.object({ item: z.string(), key: z.string().nullable().optional(), outcome: z.string() });
+const Decision = z.object({ item: z.string(), key: z.string().nullable().optional(), outcome: z.string(), keys: z.array(z.string()).optional() });
+type Decision = z.infer<typeof Decision>;
 const JobRec = z.object({
   flow: z.enum(["intake", "job"]),
   source_key: z.string(),
@@ -227,6 +228,18 @@ const assigneeOf = (args: unknown): string | undefined => {
   return to.success ? (typeof to.data === "string" ? to.data : to.data.agent) : undefined;
 };
 
+// The capture lists an item's decision once per key it matched (its author, its channel): the item is scored once, on its
+// first decision (the one Intake kept), with every key, so an owner rule on any of them corrects it.
+function firstPerItem(ds: readonly Decision[]): Decision[] {
+  const out = new Map<string, Decision>();
+  for (const d of ds) {
+    const seen = out.get(d.item);
+    const keys = [...(seen?.keys ?? []), ...(d.key ? [d.key] : [])];
+    out.set(d.item, { ...(seen ?? d), keys });
+  }
+  return [...out.values()];
+}
+
 /** One case per eligible job in [from, to] for the workload; every other eligible job is listed with why it is uncovered. */
 export function buildCases(s: Store, workload: Workload, from: string, to: string): { cases: EvalCase[]; uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] } {
   const agent = AGENTS[workload];
@@ -262,7 +275,7 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
     }
     const reference: Reference =
       workload === "intake"
-        ? { kind: "intake", decisions: e.decisions ?? [] }
+        ? { kind: "intake", decisions: firstPerItem(e.decisions ?? []) }
         : {
             kind: "aiden",
             final: e.final ?? "",
@@ -319,4 +332,17 @@ export function vocabulary(s: Store, agent: string): Map<string, unknown[]> {
     }
   }
   return seen;
+}
+
+/** The core tools the agent's recorded calls map to: a crew agent's grants beyond its module's own (`self_change`). */
+export function coreUsed(s: Store, agent: string): Set<string> {
+  const used = new Set<string>();
+  for (const { rec } of s.jobs) {
+    if (rec.input.agent !== agent) continue;
+    for (const c of rec.expected.tape ?? []) {
+      const m = toolMap(c.tool, c.args);
+      if (m.kind === "core") used.add(m.tool);
+    }
+  }
+  return used;
 }

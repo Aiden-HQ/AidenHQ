@@ -4,11 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildCases, parsePrompt, readStore, vocabulary, type EvalCase } from "../../evals/cases.ts";
 import { textFree } from "../../evals/report.ts";
-import { moduleTools } from "../../evals/schemas.ts";
+import { agentGrants, moduleTools } from "../../evals/schemas.ts";
 import { evalModels, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
 import { evalDatabases, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
-import { coverage, toolMap } from "../../evals/tool-map.ts";
+import { action, coverage, effectful, toolMap } from "../../evals/tool-map.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
 
@@ -52,7 +52,11 @@ beforeAll(() => {
   ];
   day("2030-01-01", [
     ...handbooks("2030-01-01"),
-    intakeRun("run-1", "2030-01-01", 9, [{ item: "itm-one", conv: "conv-alpha", text: "Can you confirm the date?" }], [{ item: "itm-one", key: "k1", outcome: "owner" }], [
+    intakeRun("run-1", "2030-01-01", 9, [{ item: "itm-one", conv: "conv-alpha", text: "Can you confirm the date?" }], [
+      // Recorded once per key it matched: scored once, on the first decision.
+      { item: "itm-one", key: "k1", outcome: "owner" },
+      { item: "itm-one", key: "k1b", outcome: "nothing" },
+    ], [
       tool(0, "paperclip_tasks.routine_events", {}),
       tool(1, "intake.intake_items", { batch: "b1" }, '[{"item":"itm-one"}]'),
       tool(2, "paperclip_tasks.task_team", {}),
@@ -78,6 +82,8 @@ beforeAll(() => {
       ],
       [
         { item: "itm-two", key: "k2", outcome: "nothing" },
+        // The owner's rule names the item's second key: it still corrects the item.
+        { item: "itm-three", key: "k3-author", outcome: "owner" },
         { item: "itm-three", key: "k3", outcome: "owner" },
         { item: "itm-five", key: "k5", outcome: "alert" },
       ],
@@ -108,7 +114,8 @@ function script(body: Record<string, unknown>): Reply | undefined {
     if (s.includes("itm-one"))
       return [
         { events: calls(call("a", "intake__intake_items", { batch: "b1" }), call("b", "core__team", {}), call("c", "core__task_create", { title: "Confirm the date", assignee: "owner", markers: ["source:conv-alpha"] })) },
-        { events: calls(call("d", "intake__intake_decide", { decisions: [{ item: "itm-one", outcome: "owner", task: 2 }] })) },
+        // A retry with another outcome changes nothing: the first decision is the one Intake keeps and the one scored.
+        { events: calls(call("d", "intake__intake_decide", { decisions: [{ item: "itm-one", outcome: "owner", task: 2 }, { item: "itm-one", outcome: "nothing" }] })) },
         { events: answer("NO_REPLY") },
       ][n === 0 ? 0 : n === 3 ? 1 : 2];
     if (s.includes("itm-two"))
@@ -257,8 +264,46 @@ test("the tool map and the prompt parser", () => {
   expect(shell("gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh" });
   expect(shell("cd /repo && gh pr view 1 && rg -n foo src")).toEqual({ kind: "unmapped", why: "shell:rg" });
   expect(toolMap("paperclip_tasks.task_cancel", {})).toEqual({ kind: "core", tool: "task_close" });
-  expect(toolMap("paperclip_tasks.fleet_catalog", {})).toEqual({ kind: "core", tool: "team" });
-  expect(toolMap("paperclip_tasks.fleet_status", {})).toEqual({ kind: "unmapped", why: "paperclip_tasks.fleet_status" });
+  // The task connection's fleet, schedule and settings tools are the core's ported ones; its memory is in the context.
+  for (const t of ["fleet_catalog", "fleet_status", "task_approvals", "task_schedule", "task_stale", "task_update", "change_settings"]) expect(toolMap(`paperclip_tasks.${t}`, {})).toEqual({ kind: "core", tool: t });
+  // A self change by what it changes: the owner profile, the agent's own rules; a skill or routine has no replay, nor does a memory rewrite.
+  const self = (...kinds: string[]) => toolMap("paperclip_tasks.self_change", { changes: kinds.map((kind) => ({ kind })), why: "w" });
+  expect(self("profile", "profile")).toEqual({ kind: "core", tool: "record_decision" });
+  expect(self("rules")).toEqual({ kind: "core", tool: "self_change" });
+  for (const k of [["skill"], ["rules", "profile"], []]) expect(self(...k)).toEqual({ kind: "unmapped", why: "paperclip_tasks.self_change" });
+  // Both sides' task calls are judged alike: a board move is listed on neither.
+  expect([effectful("paperclip_tasks.task_schedule", {}), effectful("core.task_schedule", {}), effectful("core.task_create", {})]).toEqual([false, false, true]);
+  expect(action("paperclip_tasks.task_wait", { until: "x" })).toBe('core.remind_at {"until":"x"}');
+  expect([toolMap("paperclip_tasks.task_wait", { on: { task: "WOR-2" } }), toolMap("paperclip_tasks.task_wait", { for: "owner" }), toolMap("paperclip_tasks.task_wait", { on: { ref: "o/r#3" } }), toolMap("paperclip_tasks.task_wait", { on: "later" })]).toEqual([
+    { kind: "core", tool: "task_block" },
+    { kind: "core", tool: "ask" },
+    { kind: "unmapped", why: "paperclip_tasks.task_wait_on_github" },
+    { kind: "core", tool: "remind_at" },
+  ]);
+  expect(toolMap("paperclip_tasks.memory_rewrite", {})).toEqual({ kind: "unmapped", why: "paperclip_tasks.memory_rewrite" });
+  expect(toolMap("paperclip_tasks.memory_read", {})).toEqual({ kind: "none" });
+  expect(toolMap("owner_channel.notify_recent", { limit: 5 })).toEqual({ kind: "core", tool: "notify_recent" });
+  expect(toolMap("get_goal", {})).toEqual({ kind: "none" });
+  expect(toolMap("get_weather", {})).toEqual({ kind: "unmapped", why: "bare" });
+  // Skill files however they are read: through a redirect, a pipe, a listing, or from inside the skill's folder.
+  for (const cmd of [
+    "cat /h/skills/a/SKILL.md 2>/dev/null | head -5",
+    "cd /work && cat /h/skills/a/x.md; echo ---; cat /h/skills/b/y.md",
+    "ls /h/skills",
+    "cd /h/skills/a/references && head -80 x.md y.md",
+    "ls /h/skills/a && aidenhq 2>&1 | head",
+    "sed -n 1,80p /h/skills/a/SKILL.md",
+    'for f in /h/skills/a/*.md; do echo "== $f"; cat "$f"; done',
+    "cat < /h/skills/a/SKILL.md",
+    "sed -n -e '1,80p' /h/skills/a/SKILL.md",
+  ])
+    expect(shell(cmd)).toEqual({ kind: "core", tool: "skill_read" });
+  // Any file outside the skills keeps the read uncovered.
+  for (const cmd of ["cd /work && cat notes.md", "cat /h/skills/a/SKILL.md notes.md", 'for f in /work/*.md; do cat "$f"; done', 'for f in /h/skills/a/*.md; do echo; done; for f in /work/*.md; do cat "$f"; done']) expect(shell(cmd)).toEqual({ kind: "unmapped", why: "shell:cat" });
+  expect(shell("which aidenhq; aidenhq task_list --mine 2>&1 | head")).toEqual({ kind: "none" });
+  expect(shell("aidenhq clone o/r")).toEqual({ kind: "unmapped", why: "shell:aidenhq" });
+  expect(shell("gh -R o/r run view 12 --log-failed | tail -20")).toEqual(read("github_job_log", "github"));
+  expect(shell("gh api orgs/o/repos --jq '.[].name'")).toEqual(read("search_repositories"));
   expect(coverage([{ tool: "shell", args: { cmd: "gh pr view 1" } }])).toEqual({ complete: true, unmapped: [] });
   expect(coverage([{ tool: "shell", args: { cmd: "gh pr merge 1" } }])).toEqual({ complete: false, unmapped: ["shell:gh"] });
   // A shell read is offered as the github tool, with no argument shapes of its own.
@@ -362,19 +407,68 @@ test("the modules' declared tools carry their real schemas", async () => {
   const decide = JSON.stringify(declared.get("intake.intake_decide")?.schema);
   expect(decide).toContain('"outcome"');
   expect(decide).toContain('"minItems"');
+  const grants = agentGrants(new URL("../../modules/", import.meta.url).pathname, "chief-of-staff");
+  expect(grants?.get("core")).toContain("fleet_status");
 });
 
-test("an Intake batch is read inline, and an unrecorded rules read is still a tape miss", async () => {
-  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "intake__intake_items", { after: "x" }), call("b", "intake__intake_rules", {})) } : { events: answer("NO_REPLY") }) });
+test("an Intake batch is read inline, a state read is served from the store, and a resized read matches", async () => {
+  const or = fakeServer({
+    models,
+    route: (_h, body) =>
+      outputs(body) === 0
+        ? { events: calls(call("a", "intake__intake_items", { after: "x" }), call("b", "intake__intake_rules", {}), call("c", "slack__slack_read_thread", { thread: "T9", limit: 50 }), call("d", "slack__slack_read_thread", { thread: "T10" }), call("e", "slack__slack_read_user_profile", { user_id: "U1" }), call("f", "slack__slack_read_channel", { channel: "C1" })) }
+        : { events: answer("NO_REPLY") },
+  });
   const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "inline");
   try {
     const store = await readStore(files);
     // The tape's own reads are by a legacy batch id the new core never hands out: here no tape call matches either.
     const { cases } = buildCases(store, "intake", "2030-01-05", "2030-01-05");
-    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["inbox-agent"], tools: new Map([["intake.intake_items", [{ batch: "b3" }]], ["intake.intake_rules", [{}]]]), log: () => undefined };
-    const r = await replayIntake(deps, cases, []);
-    expect(r.runs[0]?.misses).toEqual(["intake.intake_rules"]);
-    expect(text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {})).toContain("itm-four");
+    const c = cases[0];
+    if (!c) throw new Error("no case");
+    // The same thread read twice, at two sizes: the exact read is served first, else the one differing only in size.
+    const withThread = {
+      ...c,
+      tape: [...c.tape, { i: 9, tool: "slack.slack_read_thread", args: { thread: "T9", limit: 5 }, result: "synthetic thread nine-short" }, { i: 10, tool: "slack.slack_read_thread", args: { thread: "T9", limit: 50 }, result: "synthetic thread nine-full" }],
+    };
+    // The rules as an earlier run read them, and as a later one did: the earlier is the state at this batch.
+    // Another batch read thread T10 only after this one: a later answer is never served.
+    const reads = new Map([
+      ["intake.intake_rules", [{ at: c.at - 1_000, args: "{}", result: "synthetic rules before" }, { at: c.at + 1_000, args: "{}", result: "synthetic rules after" }]],
+      // A recording hours old is stale: never served.
+      ["slack.slack_read_channel", [{ at: c.at - 3 * 3_600_000, args: '{"channel":"C1"}', result: "synthetic stale channel" }]],
+      ["slack.slack_read_thread", [{ at: c.at + 1_000, args: '{"thread":"T10"}', result: "synthetic later thread" }]],
+      ["slack.slack_read_user_profile", [{ at: c.at + 1_000, args: '{"user_id":"U1"}', result: "synthetic profile" }]],
+    ]);
+    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["inbox-agent"], reads, tools: new Map([["intake.intake_items", [{ batch: "b3" }]], ["intake.intake_rules", [{}]], ["slack.slack_read_thread", [{ thread: "T" }]], ["slack.slack_read_user_profile", [{ user_id: "U" }]], ["slack.slack_read_channel", [{ channel: "C" }]]]), log: () => undefined };
+    // The conversation's task open at the start, under its legacy number: the batch shows it as the item's open task.
+    const r = await replayIntake(deps, [withThread], [{ task: "WOR-40", markers: ["source:conv-gamma"], assignee: "owner", status: "open" }]);
+    // A thread the tape never read stays a miss.
+    expect(r.runs[0]?.misses).toEqual(["slack.slack_read_thread", "slack.slack_read_channel"]);
+    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
+    for (const seen of ["itm-four", "synthetic rules before", "synthetic thread nine-full", "synthetic profile"]) expect(second).toContain(seen);
+    expect(second).not.toContain("nine-short");
+    expect(second).not.toContain("synthetic rules after");
+    expect(second).toMatch(/open_task\\+":\\+"40\\+"/);
+    expect(r.start.map((t) => t.number)).toEqual([40]);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("the agent's module grants its core tools in the replay, and a reminder it sets is an outcome, never run", async () => {
+  // The reminder is due half an hour after the recorded moment: long past on the engine's clock, so run it would fire at once.
+  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "core__fleet_status", {}), call("b", "core__remind_at", { at: "2020-01-01T11:30:00Z", note: "Check the venue again." })) } : { events: answer("Looked.") }) });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "grants");
+  try {
+    const r = await replayAiden({ ...replayDeps(m), core: ["fleet_status"] }, { ...syntheticCase(), at: T("2020-01-01", 11) });
+    expect(r.failed).toBeUndefined();
+    const first = text(or.requests.filter((q) => q.path === "/responses").at(0)?.body ?? {});
+    expect(first).toContain("core__fleet_status");
+    expect(text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {})).not.toContain("unknown_tool");
+    expect(r.effects).toContain('core.remind_at {"at":"2020-01-01T11:30:00.000Z","note":"Check the venue again."}');
+    expect(or.requests.filter((q) => q.path === "/responses")).toHaveLength(2);
   } finally {
     m.close();
     await or.stop();

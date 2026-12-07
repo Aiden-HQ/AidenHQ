@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parse } from "yaml";
 import { z } from "zod";
 
 // The tools the modules declare, with their real descriptions and input schemas, as the replayed agent should see them:
@@ -27,4 +28,23 @@ export async function moduleTools(modulesDir: string): Promise<Map<string, Modul
     }
   }
   return out;
+}
+
+const AgentConnections = z.looseObject({ agents: z.record(z.string(), z.looseObject({ connections: z.record(z.string(), z.unknown()).optional() })).optional() });
+const Grant = z.union([z.enum(["read", "write"]), z.array(z.string())]);
+type Grant = z.infer<typeof Grant>;
+
+/** The connections an agent's module grants it (`<connection>[?]: read | write | [tools]`), or undefined when no module defines the agent. */
+export function agentGrants(modulesDir: string, agent: string): Map<string, Grant> | undefined {
+  for (const m of readdirSync(modulesDir)) {
+    const manifest = join(modulesDir, m, "manifest.yaml");
+    if (!existsSync(manifest)) continue;
+    const connections = AgentConnections.safeParse(parse(readFileSync(manifest, "utf8"))).data?.agents?.[agent]?.connections;
+    if (!connections) continue;
+    return new Map(Object.entries(connections).flatMap(([name, g]) => {
+      const grant = Grant.safeParse(g);
+      return grant.success ? [[name.replace(/\?$/, ""), grant.data] as const] : [];
+    }));
+  }
+  return undefined;
 }
