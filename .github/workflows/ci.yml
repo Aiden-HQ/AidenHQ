@@ -140,11 +140,11 @@ jobs:
     needs: checks
     if: contains(needs.checks.outputs.suites, '"name":"core"')
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        leg: [shard-1, shard-2, shard-3, shard-4, restart, bench]
+        leg: [shard-1, shard-2, shard-3, shard-4, shard-5, shard-6, shard-7, shard-8, restart-1, restart-2, restart-3]
     permissions:
       contents: read
     steps:
@@ -165,8 +165,8 @@ jobs:
       - run: |
           cd core && bun install --frozen-lockfile --ignore-scripts
           case "$LEG" in
-            shard-*) bun run test --timings test/timings.json --update-timings --shard="${LEG#shard-}/4"; cat test/timings.json ;; # TEMP measure
-            restart) bun run test:restart ;;
+            shard-*) bun run test --timings test/timings.json --update-timings --shard="${LEG#shard-}/8"; cat test/timings.json ;; # TEMP measure
+            restart-*) bun run test:restart --timings test/timings.json --update-timings --shard="${LEG#restart-}/3"; cat test/timings.json ;;
             bench) bun run bench ;;
           esac
         env:
