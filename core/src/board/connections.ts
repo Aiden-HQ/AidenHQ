@@ -166,6 +166,31 @@ export function connectionStatusPort(store: Store, settings: Pick<Settings, "rea
   };
 }
 
+/**
+ * A module's setup flows as a person reads them for the host they are on: the markers in each step's text filled with the
+ * address its sign-in returns to (`{redirect_url}`) and how the tab comes back (`{callback_note}`). The Board's setup page and
+ * the chief of staff's chat walk-through read the same answer.
+ */
+export async function setupGuide(
+  d: { flows(module: string): z.infer<typeof ConnectionSetupFlows>["flows"] | undefined; connection(module: string): string | undefined; status?(connection: string, host: string): Promise<unknown> },
+  module: string,
+  host: string,
+): Promise<z.infer<typeof ConnectionSetupFlows> | undefined> {
+  const f = d.flows(module);
+  if (!f) return undefined;
+  // The address its sign-in returns to: the answer Connect itself acts on, for the host this page was opened by.
+  const connection = d.connection(module);
+  const st = connection && d.status ? SigninAnswer.safeParse(await d.status(connection, host)) : undefined;
+  const si = st?.success ? st.data.signin : undefined;
+  const redirect: z.infer<typeof ConnectionSetupFlows>["redirect"] = si?.redirect && si.via === "callback" ? { url: si.redirect, via: "callback" } : si?.redirect && si.via === "loopback" ? { url: si.redirect, via: "loopback" } : undefined;
+  // A browser already on the loopback address lands back on the board whichever way the sign-in returns.
+  const here = redirect?.via === "callback" || /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(host);
+  // Connect refuses from an address its client can't return to: the steps say so, with the reason, instead of describing a callback that can't happen.
+  const note = si?.via === "none" ? `Connect won't start from this address (${si.why ?? "its client can't return here"}): open the board at its own address and press Connect there.` : here ? SIGNIN_RETURNS_TO_BOARD : SIGNIN_LOOPBACK_PAGE;
+  const fill = (t: string) => t.split("{redirect_url}").join(redirect?.url ?? "the address its sign-in returns to").split("{callback_note}").join(note);
+  return { module, ...(redirect ? { redirect } : {}), flows: f.map((w) => ({ ...w, steps: w.steps.map((x) => (x.text ? { ...x, text: fill(x.text) } : x)) })) };
+}
+
 export type ConnectionDeps = {
   store: Store;
   settings: Pick<Settings, "read" | "checkSecret" | "ownerSave">;
@@ -444,21 +469,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     async handle(ctx) {
       if (!d.setup) return notWired("setup");
       const module = ctx.params.module ?? "";
-      const f = d.setup.flows(ctx.ws, module);
-      if (!f) return refuse("unknown_module", `no module ${module} with a setup`);
-      // The address its sign-in returns to: the answer Connect itself acts on, for the host this page was opened by.
-      const host = new URL(ctx.req.url).host;
-      const connection = decls(ctx.ws).find((c) => c.module === module && c.signin)?.name;
-      const st = connection && d.signin ? SigninAnswer.safeParse(await d.signin.status(connection, host)) : undefined;
-      const si = st?.success ? st.data.signin : undefined;
-      const redirect = si?.redirect && (si.via === "callback" || si.via === "loopback") ? { url: si.redirect, via: si.via } : undefined;
-      // A browser already on the loopback address lands back on the board whichever way the sign-in returns.
-      const here = redirect?.via === "callback" || /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(host);
-      // Connect refuses from an address its client can't return to: the steps say so, with the reason, instead of describing a callback that can't happen.
-      const note = si?.via === "none" ? `Connect won't start from this address (${si.why ?? "its client can't return here"}): open the board at its own address and press Connect there.` : here ? SIGNIN_RETURNS_TO_BOARD : SIGNIN_LOOPBACK_PAGE;
-      const fill = (t: string) => t.split("{redirect_url}").join(redirect?.url ?? "the address its sign-in returns to").split("{callback_note}").join(note);
-      const flows = f.map((w) => ({ ...w, steps: w.steps.map((x) => (x.text ? { ...x, text: fill(x.text) } : x)) }));
-      return { module, ...(redirect ? { redirect } : {}), flows };
+      const g = await setupGuide({ flows: (m) => d.setup?.flows(ctx.ws, m), connection: (m) => decls(ctx.ws).find((c) => c.module === m && c.signin)?.name, ...(d.signin ? { status: d.signin.status } : {}) }, module, new URL(ctx.req.url).host);
+      return g ?? refuse("unknown_module", `no module ${module} with a setup`);
     },
   });
 

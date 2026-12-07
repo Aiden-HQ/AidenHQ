@@ -28,13 +28,27 @@ import {
 } from "../work/index.ts";
 import { GRANTED_TOOLS, SETTLER_TOOLS } from "./core-sets.ts";
 import { isPdf, pdfText } from "./pdf.ts";
-import { error, Num, ok, taskByNumber, type CoreResult, type ToolEnv } from "./core-kit.ts";
+import { error, Num, ok, taskByNumber, type CoreResult, type SetupGuide, type ToolEnv } from "./core-kit.ts";
 import { cap, FENCE_OPEN, stripHidden } from "./fence.ts";
 
 // The core's task tools beyond create, comment, assign, list, get, search and close: editing and planning a task, its
 // files, blockers and hand-backs, joining the owner's task, the cards filed on it, recurring work, merges, passing on the
 // owner's own words, and the chief of staff's fleet reads and controls. Each acts through the work module's own ops in one
 // journaled step that still holds this run's task, so a replay acts once.
+
+/** A module's setup as chat reads it: its ways first, then one way's steps (the step markers `{#id}` dropped, the board links kept). */
+function setupText(module: string, g: SetupGuide, way: string | undefined): string {
+  const plain = (t: string) => t.replace(/\{#[a-z_]+\} ?/g, "");
+  const chosen = way ? g.flows.find((f) => f.id === way) : g.flows.length === 1 ? g.flows[0] : undefined;
+  if (way && !chosen) return `error: unknown_way: ${module} has no way ${way.slice(0, 60)}; its ways: ${g.flows.map((f) => f.id).join(", ")}`;
+  if (!chosen) return [`${module} can be set up these ways: ask the owner which fits, then read one with query "${module}/<way>".`, ...g.flows.map((f) => `- ${f.id}: ${f.label} (${f.steps.length} steps)`)].join("\n");
+  // The steps carry the address to register for the Board's configured address; the setup page shows the one for the address the owner opened it at.
+  const returns = g.redirect ? "\nAn address a step names to register is the one for the Board's configured address; the setup page shows the one for the address the owner opened the Board at (a tunnel on localhost differs): tell them to register what the page shows." : "";
+  return [
+    `${module}, way ${chosen.id} (${chosen.label}). The owner pastes secrets and presses the buttons on the board's setup page #/connections/setup/${module}?flow=${chosen.id}, never in chat.${returns}`,
+    ...chosen.steps.map((s, i) => `\nStep ${i + 1}: ${s.title ?? s.id} (${s.kind}${s.secret ? `, pastes ${s.secret}` : ""}${s.kind === "action" ? ", a button the owner presses on the board's setup page" : ""})${s.text ? `\n${plain(s.text)}` : ""}`),
+  ].join("\n");
+}
 
 const Day = z.iso.date();
 const CommentId = z.uuid();
@@ -76,7 +90,7 @@ export const TASK_SCHEMAS = {
   task_merge: z.object({ task: Num, into: Num }),
   task_pass_on: z.object({ comment: CommentId, to: AgentKey.optional(), task: Num.optional() }),
   fleet_costs: z.object({ days: z.number().int().min(1).max(31).optional() }),
-  fleet_catalog: z.object({ section: z.enum(CATALOG_SECTIONS).optional(), query: z.string().max(100).optional() }),
+  fleet_catalog: z.object({ section: z.enum([...CATALOG_SECTIONS, "setup"]).optional(), query: z.string().max(100).optional() }),
   fleet_control: z.object({ action: z.literal("run_routine"), routine: z.string().min(1).max(200), quote: z.string().min(12).max(2_000) }),
   chat_open: z.object({ comment: CommentId, agent: AgentKey }),
   app_request_from_owner: z.object({ comment: CommentId, app: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/) }),
@@ -149,7 +163,7 @@ export const TASK_DESCRIPTIONS: Record<TaskToolName, Desc> = {
     text: "Pass one of the owner's own comments (its id from task_get) on, word for word, as the owner's: `to` an agent (it lands on that agent's part of the owner's task, made if needed), or `task` an open task another agent holds (the owner's go-ahead or answer it waits on). You choose the comment and where, never the words. Once per comment and place.",
   },
   fleet_costs: { access: "read", fenced: true, text: "Model spend per agent per day (UTC) over the last `days` (default 7, at most 31): calls, dollars and tokens. A call priced at nothing adds nothing, so rely on calls and tokens for volume." },
-  fleet_catalog: { access: "read", fenced: true, text: "What the fleet can do and who owns what: its agents (id, key, description, module, who they report to, their routines with each schedule id, cron, tz, paused and the revision of each), modules, apps and connections. `section` picks one; `query` filters rows by text." },
+  fleet_catalog: { access: "read", fenced: true, text: "What the fleet can do and who owns what: its agents (id, key, description, module, who they report to, their routines with each schedule id, cron, tz, paused and the revision of each), modules, apps and connections. `section` picks one; `query` filters rows by text. `section: \"setup\"` with `query: \"<module>\"` reads how to set that module's connection up (its ways to do it; `query: \"<module>/<way>\"` gives one way's steps), for walking the owner through it in chat." },
   fleet_control: {
     access: "write",
     fenced: false,
@@ -619,6 +633,14 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
     }
     case "fleet_catalog": {
       const p = TASK_SCHEMAS.fleet_catalog.parse(raw);
+      if (p.section === "setup") {
+        const [module = "", way] = (p.query ?? "").trim().split("/");
+        if (!module) return error("need_module", "name the module in `query`: \"google\", or \"google/create\" for one way's steps");
+        // Journaled like every read here: a resumed attempt sees the guide its model turn saw.
+        const port = e.setupGuide;
+        const guide = port ? await a.step(name, () => port(module)) : undefined;
+        return guide ? ok(setupText(module, guide, way)) : error("unknown_module", `no module ${module.slice(0, 60)} with setup steps`);
+      }
       const all = await read((tx) => fleetCatalog(tx, ws));
       const q = p.query?.toLowerCase();
       const keep = (rows: unknown[]) => (q ? rows.filter((r) => JSON.stringify(r).toLowerCase().includes(q)) : rows);

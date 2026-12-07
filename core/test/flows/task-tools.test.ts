@@ -1,10 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parse } from "yaml";
 import { z } from "zod";
+import { setupGuide } from "../../src/board/index.ts";
 import { AttemptId, TaskId, type Actor, type AgentId, type Authority } from "../../src/kinds/index.ts";
 import { isolatedRunner } from "../../src/modhost/index.ts";
 import { block, close, comment, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
+import type { SetupGuidePort } from "../../src/loop/index.ts";
 import { until } from "../until.ts";
 
 // The core's task tools beyond the basics, on the real loop: each acts once through the work model and keeps the
@@ -482,3 +487,43 @@ test("Open Loops' sweep: it joins the owner's task, drafts on its part, hands th
   await l.settled(part, 1);
 }, 30_000);
 
+
+test("fleet_catalog reads a module's setup for chat: its ways first, one way's steps with the redirect filled and no step markers, and nothing for an unknown module", async () => {
+  const Flows = z.object({ setup_flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), secret: z.string().optional() }).loose()) })) }).loose();
+  const manifestOf = (module: string) => Flows.parse(parse(readFileSync(join(import.meta.dir, "../../modules", module, "manifest.yaml"), "utf8")));
+  const manifest = manifestOf("google");
+  const slack = manifestOf("slack");
+  const guide: SetupGuidePort = (module) =>
+    setupGuide({ flows: (m) => (m === "google" ? manifest.setup_flows : m === "slack" ? slack.setup_flows : undefined), connection: () => "google_workspace", status: async () => ({ signin: { via: "callback", redirect: "https://board.example.test/google/callback" } }) }, module, "board.example.test");
+  w = await loopWorld({ setupGuide: guide });
+  const l = w;
+  const aiden = await l.agent("chief-of-staff");
+  await grantCore(l, aiden, "fleet_catalog");
+  const r = await run(
+    l,
+    aiden,
+    () => agentTask(l, aiden),
+    ["fleet_catalog", { section: "setup", query: "google" }],
+    ["fleet_catalog", { section: "setup", query: "google/create" }],
+    ["fleet_catalog", { section: "setup", query: "google/nope" }],
+    ["fleet_catalog", { section: "setup", query: "nothing" }],
+    ["fleet_catalog", { section: "setup" }],
+    ["fleet_catalog", { section: "setup", query: "slack/slack" }],
+  );
+  // The ways come first, so Aiden can ask which fits.
+  for (const way of ["colleague", "create", "personal"]) expect(r.out[0]).toContain(`- ${way}:`);
+  expect(r.out[0]).not.toContain("Web application");
+  // One way's steps: the board's redirect address is in the text, the step markers are gone, pasting stays on the board.
+  expect(r.out[1]).toContain("`https://board.example.test/google/callback`");
+  // One address, from the steps; the line after it only says the page shows the right one for the host the owner is on.
+  expect(r.out[1]?.match(/board\.example\.test\/google\/callback/g)).toHaveLength(1);
+  expect(r.out[1]).toContain("the setup page shows the one for the address the owner opened the Board at");
+  expect(r.out[1]).toContain("Web application");
+  expect(r.out[1]).not.toMatch(/\{#[a-z_]+\}|\{redirect_url\}/);
+  expect(r.out[1]).toContain("#/connections/setup/google?flow=create");
+  expect(r.out[2]).toContain("unknown_way");
+  expect(r.out[3]).toContain("unknown_module");
+  expect(r.out[4]).toContain("need_module");
+  // An action step is a button on the board's setup page, said so.
+  expect(r.out[5]).toContain("create_app (action, a button the owner presses on the board's setup page)");
+}, 30_000);
