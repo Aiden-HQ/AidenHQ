@@ -146,6 +146,25 @@ test("Tips: one dismissed, all hidden and brought back, kept per user", async ()
   expect(await x.call("POST", "/api/get-started/tips", { input: { dismiss: "No Way!" } }).catch((e: unknown) => e)).toBeInstanceOf(InputError);
 });
 
+test("Home says a live provider plan limit is a quota pause, from the run's own wait record", async () => {
+  const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: [] }) } } });
+  const agent = await x.agent("asker");
+  // The agent holds its attempt, so the row is running while the test writes the pause onto its own wait record.
+  const g = Promise.withResolvers<void>();
+  gates.push(g.resolve);
+  x.bodies.set(agent, async () => (await g.promise, {}));
+  const task = await x.task(agent, { title: "A chat" });
+  await until("a running attempt", async () => (await x.attempts(task)).some((a) => a.state === "running"));
+  const state = async () => z.object({ getStarted: z.object({ model: z.object({ state: z.string() }) }) }).parse((await x.call("GET", "/api/home")).body).getStarted.model.state;
+  expect(await state()).toBe("ready");
+  await x.q(
+    "update core.attempts set waiting = $3 where workspace_id = $1 and task_id = $2 and state = 'running'",
+    [x.ws, task, JSON.stringify({ kind: "timer", name: "pause:m1:1", expires_at: new Date().toISOString(), pause: { kind: "model", state: "quota", message: "the key's credit or spend limit is reached" } })],
+  );
+  expect(await state()).toBe("quota");
+  g.resolve();
+});
+
 test("Get started: a step skipped and brought back, per user, and the teammate's first look", async () => {
   const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: ["gmail"] }) } } });
   const mailer = await x.agent("mailer");

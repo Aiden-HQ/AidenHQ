@@ -72,7 +72,8 @@ export type AttemptCtx = {
   act(name: string, fn: (w: W, by: { actor: Actor; authority: Authority; effect: { key: string; item: string } }) => Promise<unknown>): Promise<unknown>;
   /** `operator`: the owner's operator posted the answer for them. */
   ask(name: string, question: string): Promise<{ reply: string; operator?: true } | "expired">;
-  sleepUntil(name: string, at: Date): Promise<void>;
+  // `pause`: the provider pause this sleep is (a plan limit), so the attempt's wait record says why it waits.
+  sleepUntil(name: string, at: Date, pause?: { kind: "model"; state: "quota" | "auth"; message: string }): Promise<void>;
   // The work item's wait-name prefix: a wait `<origKey>:<kind>:<key>` is found by every retry and successor of the item.
   origKey: string;
   // Suspends on `<origKey>:sandbox:<key>` until `resumeWait` stores its result (the sandbox's exit) or `expiresAt`.
@@ -411,12 +412,17 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       });
       return Expired.safeParse(got).success ? "expired" : o.schema.parse(got);
     },
-    async sleepUntil(name, when) {
-      await local(`sleep:${name}`, (w) =>
-        w.tx.query("update core.attempts set waiting = $3 where workspace_id = $1 and id = $2", [w.ws, ref.attempt, JSON.stringify({ kind: "timer", name, expires_at: when })]),
-      );
+    async sleepUntil(name, when, pause) {
+      await local(`sleep:${name}`, async (w) => {
+        await w.tx.query("update core.attempts set waiting = $3 where workspace_id = $1 and id = $2", [w.ws, ref.attempt, JSON.stringify({ kind: "timer", name, expires_at: when, ...(pause ? { pause } : {}) })]);
+        // A plan-limit pause shows on the chat at once (the Board's task view reads the wait record), not at the next reconcile.
+        if (pause) await emit(w, "attempt.paused", { task: ref.task, body: { state: pause.state }, sourceId: `attempt.paused:${ref.attempt}:${name}` });
+      });
       await ctx.sleepUntil(name, when);
-      await local(`sleep:${name}:woke`, (w) => w.tx.query("update core.attempts set waiting = null where workspace_id = $1 and id = $2", [w.ws, ref.attempt]));
+      await local(`sleep:${name}:woke`, async (w) => {
+        await w.tx.query("update core.attempts set waiting = null where workspace_id = $1 and id = $2", [w.ws, ref.attempt]);
+        if (pause) await emit(w, "attempt.resumed", { task: ref.task, sourceId: `attempt.resumed:${ref.attempt}:${name}` });
+      });
     },
   };
 

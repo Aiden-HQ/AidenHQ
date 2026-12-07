@@ -221,6 +221,11 @@ export const IssueView = Card.extend({
   /** The side chat about this task, and (on a side chat) the task it is about. */
   aside: TaskRef.nullable(),
   asideOf: TaskRef.nullable(),
+  /**
+   * The provider pause a live run is in (the plan limit it is sleeping off): the chat's live row says why the run waits
+   * instead of "is working". Null while no attempt waits on the provider.
+   */
+  modelPaused: z.object({ state: z.enum(["quota", "auth"]), message: z.string() }).nullable(),
   /** One line per module read declared under `board.task_lines` that has something to say about this task. */
   lines: z.array(z.object({ id: z.string(), label: z.string(), text: z.string(), tone: z.enum(["ok", "bad", "warn"]).optional() })),
 });
