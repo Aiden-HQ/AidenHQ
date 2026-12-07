@@ -603,7 +603,9 @@ function mapChecks(L: Obj, f: Findings, out: Obj, assets: string[]): void {
       if (!isObj(job)) continue;
       f.closed(["check_jobs", id], job, new Set([...CHECK_JOB_KEYS, "dir"]));
       const dir = str(job.dir);
-      checks[id] = { ...(dir === undefined ? {} : { recipe: dir }), ...pick(job, CHECK_JOB_KEYS) };
+      // The recipe's folder is laid read-only at /aidenhq-judge in the new core's check box (legacy copied it to /aidenhq-out/recipe).
+      const argv = Array.isArray(job.argv) ? job.argv.map((a) => (typeof a === "string" ? a.replace(/^\/aidenhq-out\/recipe\//, "/aidenhq-judge/") : a)) : job.argv;
+      checks[id] = { ...(dir === undefined ? {} : { recipe: dir }), ...pick(job, CHECK_JOB_KEYS), ...(argv === undefined ? {} : { argv }) };
       if (dir !== undefined) assets.push(dir);
     }
     out.checks = checks;

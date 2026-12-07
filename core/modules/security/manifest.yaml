@@ -111,7 +111,7 @@ checks:
     recipe: recipe
     argv:
       - bun
-      - /aidenhq-out/recipe/scan.ts
+      - /aidenhq-judge/scan.ts
     timeout_min: 180
     title: scan what runs for known vulnerabilities
     result: true

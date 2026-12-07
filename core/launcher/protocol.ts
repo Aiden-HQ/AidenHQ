@@ -158,6 +158,10 @@ export const LaunchSpec = z.discriminatedUnion("kind", [
       head: sha.optional(),
       // An SBOM of every image a running container uses, and of this check's own, read-only at /aidenhq-images.
       images: z.literal(true).optional(),
+      // A model check's sandbox token: its only credential, which opens the box listener's model routes and nothing else.
+      token: z.string().min(1).optional(),
+      // The folder inside the workspace the recipe runs in.
+      cwd: z.string().regex(/^(?!.*(^|\/)\.\.(\/|$))[\w.-]+(\/[\w.-]+)*$/, "a folder inside the workspace").optional(),
     })
     .strict(),
   // `base`: an image of the launcher's Docker the Dockerfile builds `FROM base` (laid as an OCI layout: a build box reaches no registry).

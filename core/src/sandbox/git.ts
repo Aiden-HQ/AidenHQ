@@ -32,6 +32,8 @@ export type GitCache = {
   descends(repo: string, base: string, head: string): Promise<boolean>;
   // The merge base of `head` and the cached branch `onto`, or null when the branch does not exist or shares nothing.
   mergeBase(repo: string, head: string, onto: string): Promise<string | null>;
+  // The merge base of two commits (each fetched by its sha if missing), or null when they share nothing.
+  commonBase(repo: string, a: string, b: string): Promise<string | null>;
   // What `head` changes against each of `from` (commits; null: the empty tree): the paths, and the unified diff with
   // every file's content (a binary one as a base85 patch), cut past `max` characters and never buffered past that. A failed diff throws.
   publishes(repo: string, head: string, from: (string | null)[], max: number): Promise<{ files: string[]; diff: string; cut: boolean }>;
@@ -260,6 +262,12 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       }),
     async descends(repo, base, head) {
       return SHA.test(base) && SHA.test(head) && (await git(repo, ["merge-base", "--is-ancestor", base, head])).code === 0;
+    },
+    async commonBase(repo, a, b) {
+      if (!SHA.test(a) || !SHA.test(b)) return null;
+      for (const sha of [a, b]) if (!(await has(repo, sha))) await fetchRepo(repo, sha);
+      const mb = (await git(repo, ["merge-base", a, b])).out.toString("utf8").trim();
+      return SHA.test(mb) ? mb : null;
     },
     async mergeBase(repo, head, onto) {
       if (!SHA.test(head) || !(await has(repo, `refs/heads/${onto}`))) return null;

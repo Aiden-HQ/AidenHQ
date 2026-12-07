@@ -14,7 +14,7 @@ import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, reviewWr
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
-import { checkResult, CODE, codePush, codeSession, gitCache, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
+import { checkResult, CODE, codePush, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, startConsumer, startScheduler, taskWaits, type AttemptBody, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
@@ -25,6 +25,7 @@ import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
 import { bindCodeHostFns, moduleFacts } from "./codehost.ts";
+import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
 
 export { declsOf, type BoardOpts } from "./board.ts";
 export { retireApps, type AppImages } from "./apps.ts";
@@ -35,12 +36,6 @@ export { moduleFacts } from "./codehost.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined> };
-// Check runs, for module workers through the host API (phase 3b): run a recipe, read its record, verify a receipt.
-type Checks = {
-  run(b: CheckRequest): Promise<SandboxId>;
-  result(tx: Tx, ws: WorkspaceId, id: SandboxId): Promise<CheckView | undefined>;
-  verify(receipt: unknown, binding: Binding): { ok: true } | { ok: false; why: string };
-};
 type CoreDeps = {
   // A scripted body (tests), or `loop`, which builds the body and its siblings once the store exists.
   body?: AttemptBody;
@@ -207,6 +202,12 @@ export async function startCore(
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
   const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
   const now = deps.now ?? (() => new Date());
+  // Check runs (phase 6), served to the modules that declare `checks:` (and the local code host's merges) through the host API.
+  const checks: Checks | undefined = sb ? { run: (b) => runCheck(store, b, { now: now(), limits }), result: checkResult, verify: (receipt, binding) => verifyReceipt(deps.secret("receipt_secret"), receipt, binding) } : undefined;
+  if (host && sb && checks) {
+    bindCheckFns(host, { store, ws: host.registry.ws, checks, codeHost: sb.codeHost, listed: sb.scope.listed });
+    if (sb.localRepos) bindLocalRepoFns(host, { store, ws: host.registry.ws, changes: localChanges(sb.localRepos), checks });
+  }
   const code =
     sb && git && launcher
       ? codeSession({ store, codeHost: sb.codeHost, git, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, limits, launcher, boxUrl: sb.launcher.boxUrl, baseImage: sb.image, now, ...(sb.harness ? { harness: sb.harness } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) })
@@ -627,7 +628,7 @@ export async function startCore(
             pass: reconciler.pass,
             wake: reconciler.wake,
             prebuild: async () => await prebuilder?.pass(),
-            checks: { run: (b) => runCheck(store, b, now()), result: checkResult, verify: (receipt, binding) => verifyReceipt(deps.secret("receipt_secret"), receipt, binding) },
+            checks: checks ?? { run: (b) => runCheck(store, b, { now: now(), limits }), result: checkResult, verify: (receipt, binding) => verifyReceipt(deps.secret("receipt_secret"), receipt, binding) },
           },
         }
       : {}),

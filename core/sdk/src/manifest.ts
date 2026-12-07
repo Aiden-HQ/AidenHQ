@@ -512,8 +512,39 @@ const Provides = z.array(z.enum(["publish_facts", "review_gate", "fleet_ops"])).
 // agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
 const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });
 // Keys the module ports (phase 3b) carry until their owners (the code host, the service placement, Flow) replace them.
-const portShape = { checks: Later, journeys: Later, codehost: Later, isolation: Later };
+const portShape = { journeys: Later, codehost: Later, isolation: Later };
 const LATER_KEYS = Object.keys({ pages: Pages, ...laterShape, ...portShape });
+
+// How a check's spec field is written (legacy `checkjobs.ts` KINDS): a commit, a repo, a policy hash, a folder in the
+// workspace, a whole number, dollars, short text, a JSON object, an uploaded input's sha256. `merge_base`: a commit the head
+// is compared against; the kernel lays the merge base of it and the head (a branch tip stands for its PR's base).
+export const CHECK_SPEC_KINDS = ["sha", "merge_base", "slug", "policy", "dir", "int", "usd", "text", "json", "input"] as const;
+export type CheckSpecKind = (typeof CHECK_SPEC_KINDS)[number];
+// A check recipe the kernel runs in a credential-free box (phase 6's `runCheck`), started through the host function `checks.run`:
+// `recipe` is the module's folder laid read-only at /aidenhq-judge, `argv` the command, `spec` the typed inputs the box reads at
+// $AIDENHQ_SPEC (every field always given). `model`: a model credential for this check alone, billed to its own envelope;
+// `result`: the recipe writes one JSON object to $AIDENHQ_RESULT, whose sha256 the receipt binds; `cwd_from`: the `dir` field
+// naming the folder it runs in; `images` (product-only): the box also reads an SBOM of every running image; `keep`: one file
+// the recipe leaves for its module (not served yet).
+export const CheckRecipe = z.strictObject({
+  recipe: z.string().regex(/^[\w.-]+(\/[\w.-]+)*$/, "a folder inside the module").refine((d) => !d.split("/").includes(".."), "a folder inside the module"),
+  argv: z.array(text).min(1),
+  timeout_min: z.number().int().positive().max(24 * 60),
+  title: text,
+  spec: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,40}$/, "a spec field: lowercase letters, digits and _"), z.enum(CHECK_SPEC_KINDS)).optional(),
+  model: z.literal(true).optional(),
+  result: z.literal(true).optional(),
+  keep: z.literal(true).optional(),
+  cwd_from: z.string().optional(),
+  images: z.literal(true).optional(),
+});
+export type CheckRecipe = z.infer<typeof CheckRecipe>;
+const Checks = z.record(name, CheckRecipe).superRefine((cs, ctx) => {
+  for (const [id, c] of Object.entries(cs)) {
+    if (c.cwd_from !== undefined && c.spec?.[c.cwd_from] !== "dir") ctx.addIssue({ code: "custom", path: [id, "cwd_from"], message: `cwd_from names a dir field of ${id}'s spec` });
+    if (c.spec && ["repo", "head"].some((k) => Object.hasOwn(c.spec ?? {}, k))) ctx.addIssue({ code: "custom", path: [id, "spec"], message: "repo and head are the kernel's own spec fields" });
+  }
+});
 
 export const Manifest = z.strictObject({
   protocol: z.literal(2, { error: "set protocol: 2 (a legacy module.yaml is not a protocol 2 manifest)" }),
@@ -560,6 +591,9 @@ export const Manifest = z.strictObject({
   pages: Pages.optional(),
   provides: Provides.optional(),
   publish_scope: PublishScope.optional(),
+  checks: Checks.optional(),
+  // The local code host's powers: create repos of org `local` and open and merge their change requests (product-only).
+  local_repos: z.literal(true).optional(),
   ...laterShape,
   ...portShape,
 }).superRefine((m, ctx) => {
@@ -633,6 +667,8 @@ export const PRODUCT_ONLY = [
   "publish_scope",
   "hub: true",
   "apps_host: true",
+  "local_repos: true",
+  "checks.<name>.images: true",
   "prompts and default_grants entries that reach other modules' agents (open: when.fields.module is the module's own name)",
 ] as const;
 
@@ -651,6 +687,8 @@ function productOnlyUses(m: Manifest): string[] {
   if (m.publish_scope !== undefined) out.push("publish_scope");
   if (m.hub) out.push("hub: true");
   if (m.apps_host) out.push("apps_host: true");
+  if (m.local_repos) out.push("local_repos: true");
+  for (const [id, c] of Object.entries(m.checks ?? {})) if (c.images) out.push(`checks.${id}.images: true`);
   const own = (e: unknown) => isMap(e) && isMap(e.when) && isMap(e.when.fields) && e.when.fields.module === m.name;
   for (const k of ["prompts", "default_grants"] as const) {
     asList(m[k]).forEach((e, i) => {

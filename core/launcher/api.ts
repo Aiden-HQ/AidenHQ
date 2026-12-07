@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -292,10 +292,13 @@ export function controlServer(cfg: Config, runtime: string) {
         if (resume) await stageCheckpoint(id, gen, resume.sandbox, resume.checkpoint);
         writeFileSync(join(out, "session.json"), JSON.stringify(spec.sessionJson));
       }
-      const envFile = spec.kind === "session" ? join(cfg.state, "env", `${id}-g${gen}.env`) : undefined;
-      if (envFile && spec.kind === "session") {
+      // A check's spec and the trees its spec names, sent in its context under out/, start in its out folder.
+      if (spec.kind === "check" && existsSync(join(inDir(cfg.state, id), "out"))) cpSync(join(inDir(cfg.state, id), "out"), out, { recursive: true });
+      const token = spec.kind === "session" || spec.kind === "check" ? spec.token : undefined;
+      const envFile = token ? join(cfg.state, "env", `${id}-g${gen}.env`) : undefined;
+      if (envFile && token) {
         mkdirSync(join(cfg.state, "env"), { recursive: true, mode: 0o700 });
-        writeFileSync(envFile, Object.entries(sessionSecrets(spec.token)).map(([k, v]) => `${k}=${v}\n`).join(""), { mode: 0o600 });
+        writeFileSync(envFile, Object.entries(sessionSecrets(token)).map(([k, v]) => `${k}=${v}\n`).join(""), { mode: 0o600 });
       }
       try {
         const r = await docker(runArgs(id, gen, spec, { ...ctx(), ...(envFile ? { envFile } : {}), ...(app ? { hosts: app.hosts } : {}), ...(spec.kind === "build" && spec.base ? { baseDigest: baseDigest(id) } : {}) }), { timeoutMs: RUN_MS });

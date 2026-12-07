@@ -126,47 +126,47 @@ journeys:
 checks:
   code-review:
     recipe: recipe
-    argv: [ node, /aidenhq-out/recipe/review.ts ]
+    argv: [ node, /aidenhq-judge/review.ts ]
     timeout_min: 180
     title: the code review
     # target: pr, or tree (the whole repo at head); the spec carries the merge base, the repo's ignore globs and max_nits, and the
     # PR's still-open findings (previous*) for a recheck. `result` is the Review JSON.
-    spec: { base: sha, run: text, incremental_from: sha, pr: text, target: text, option: text, lens: text, combo: json, focus: text, previous: json, previous_b: json, previous_c: json, previous_d: json, previous_e: json, previous_f: json, intent: text, threads: text, area: json, area_map: json, unseen: json }
+    spec: { base: merge_base, run: text, incremental_from: merge_base, pr: text, target: text, option: text, lens: text, combo: json, focus: text, previous: json, previous_b: json, previous_c: json, previous_d: json, previous_e: json, previous_f: json, intent: text, threads: text, area: json, area_map: json, unseen: json }
     model: true
     result: true
     keep: true
   code-review-plan:
     recipe: recipe
-    argv: [ node, /aidenhq-out/recipe/plan.ts ]
+    argv: [ node, /aidenhq-judge/plan.ts ]
     timeout_min: 20
     title: the repo review's area plan
-    spec: { base: sha, run: text, model: text, stacks: json }
+    spec: { base: merge_base, run: text, model: text, stacks: json }
     model: true
     result: true
     keep: true
   code-review-tools:
     recipe: recipe
-    argv: [ node, /aidenhq-out/recipe/tools.ts ]
+    argv: [ node, /aidenhq-judge/tools.ts ]
     timeout_min: 180
     title: the code review tools
-    spec: { base: sha, options: json, run: text }
+    spec: { base: merge_base, options: json, run: text }
     result: true
   # Runs the repo's code, so it has no `model` line and no model token.
   code-review-ui:
     recipe: recipe
-    argv: [ node, /aidenhq-out/recipe/ui.ts ]
+    argv: [ node, /aidenhq-judge/ui.ts ]
     timeout_min: 60
     title: the UI design scan
-    spec: { base: sha, run: text, option: text, model: text }
+    spec: { base: merge_base, run: text, option: text, model: text }
     result: true
     keep: true
   # Reads the capture bundle and runs no repo code.
   code-review-ui-review:
     recipe: recipe
-    argv: [ node, /aidenhq-out/recipe/ui-review.ts ]
+    argv: [ node, /aidenhq-judge/ui-review.ts ]
     timeout_min: 20
     title: the UI design review
-    spec: { base: sha, run: text, option: text, model: text, effort: text, ui: input }
+    spec: { base: merge_base, run: text, option: text, model: text, effort: text, ui: input }
     model: true
     result: true
 agents:

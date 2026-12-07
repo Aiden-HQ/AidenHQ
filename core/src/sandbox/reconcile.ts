@@ -261,8 +261,12 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       }
       contexted.add(key);
     }
-    const { command, timeoutMs, readOnly, images } = spec.recipe;
-    const out = await launch_(r, gen, { kind: "check", image: d.image(), command, timeoutMs, readOnly, repo: spec.repo, head: spec.sha, ...(judge ? { judge: "judge" } : {}), ...(images ? { images } : {}) });
+    const { command, timeoutMs, readOnly, images, model, cwdFrom } = spec.recipe;
+    const cwd = cwdFrom === undefined ? undefined : spec.spec[cwdFrom];
+    const out = await launch_(r, gen, {
+      kind: "check", image: d.image(), command, timeoutMs, readOnly, repo: spec.repo, head: spec.sha,
+      ...(judge ? { judge: "judge" } : {}), ...(images ? { images } : {}), ...(model ? { token: d.mint(r.id, gen) } : {}), ...(cwd && cwd !== "." ? { cwd } : {}),
+    });
     if (out !== false) contexted.delete(key);
     return out;
   }
@@ -433,15 +437,39 @@ function completion(kind: Row["kind"], raw: unknown): Completion | null {
   return parsed?.success ? parsed.data : null;
 }
 
-// The snapshot's tar file with the pinned `judge/` folder (the kernel's own tar of the module's files) appended.
+// The snapshot's tar file with the pinned `judge/` folder (the kernel's own tar of the module's files) appended, and `out/`:
+// the spec at `out/spec.json` (with the repo and head, each `merge_base` field resolved to the merge base of it and the
+// head) and each commit the spec names laid once as `out/<field>/` (legacy `checkjobs.ts` inBox), which start in the box's
+// out folder. A commit the repo can't give is no snapshot: the check ends with no receipt.
 async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null): Promise<{ file: string; done(): void }> {
   const tree = await git.archive(spec.repo, spec.sha, "ws/");
-  if (!judge) return tree;
   const root = mkdtempSync(join(tmpdir(), "ahq-chk-"));
   try {
-    writeFileSync(join(root, "judge.tar"), judge);
-    await run(["tar", "-xf", join(root, "judge.tar"), "-C", root]);
-    await run(["tar", "-rf", tree.file, "-C", root, "judge"]);
+    if (judge) {
+      writeFileSync(join(root, "judge.tar"), judge);
+      await run(["tar", "-xf", join(root, "judge.tar"), "-C", root]);
+      await run(["tar", "-rf", tree.file, "-C", root, "judge"]);
+    }
+    const values = { ...spec.spec };
+    const seen = new Set<string>();
+    mkdirSync(join(root, "out"));
+    for (const [field, kind] of Object.entries(spec.recipe.kinds ?? {})) {
+      if (kind !== "sha" && kind !== "merge_base") continue;
+      const given = values[field] ?? "";
+      const sha = kind === "merge_base" ? await git.commonBase(spec.repo, given, spec.sha) : given;
+      if (!sha) throw new Error(`${spec.repo} has no merge base of ${given.slice(0, 12)} and the head`);
+      values[field] = sha;
+      if (seen.has(sha)) continue;
+      seen.add(sha);
+      const t = await git.archive(spec.repo, sha, `out/${field}/`);
+      try {
+        await run(["tar", "-xf", t.file, "-C", root]);
+      } finally {
+        t.done();
+      }
+    }
+    writeFileSync(join(root, "out", "spec.json"), JSON.stringify({ ...values, repo: spec.repo, head: spec.sha }));
+    await run(["tar", "-rf", tree.file, "-C", root, "out"]);
     return tree;
   } catch (e) {
     tree.done();
