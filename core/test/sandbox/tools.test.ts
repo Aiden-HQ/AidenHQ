@@ -53,7 +53,9 @@ test("gh api works with a token the kernel narrowed to the repo the call names",
   expect(res("noRepo").code).toBe(0);
   // The kernel was asked with the box's sandbox token, for exactly the repo each call reads.
   expect(new Set(got.asked.map((a) => a.auth))).toEqual(new Set([`Bearer ${SBX}`]));
-  expect([...new Set(got.asked.map((a) => a.repo))]).toEqual(["acme/app", "acme/lib", "evil/x"]);
+  expect([...new Set(got.asked.map((a) => a.repo))]).toEqual(["acme/app", "acme/lib", "evil/x", "acme/other"]);
+  // A self-contained flag (`--json=name`) does not hide the repo word after it.
+  expect(got.asked.at(-1)?.repo).toBe("acme/other");
   // GitHub saw each read with that repo's token.
   expect(got.seen.filter((s) => s.path === "/repos/acme/lib/pulls/2").map((s) => s.auth)).toEqual([`token ${tokenOf("acme/lib")}`]);
 });

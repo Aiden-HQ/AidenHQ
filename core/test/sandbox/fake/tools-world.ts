@@ -73,6 +73,7 @@ await run("authStatus", ["gh", "auth", "status", "--show-token"]);
 await run("outside", ["gh", "api", "repos/evil/x/pulls/1"]);
 await run("write", ["gh", "api", "-X", "POST", "repos/acme/app/issues/1/comments", "-f", "body=hi"]);
 await run("noRepo", ["env", "-u", "GH_REPO", "gh", "api", "repos/acme/app/pulls/1"]);
+await run("flagValue", ["gh", "repo", "view", "--json=name", "acme/other"]);
 await run("browser", ["chromium", "--dump-dom", "http://127.0.0.1:4173/"]);
 
 writeFileSync(`${OUT}/results.json`, JSON.stringify({ results, asked, seen }));

@@ -30,7 +30,9 @@ for a in "$@"; do
     git@github.com:*/*) [ "${1:-}" = repo ] && [ -z "$found" ] && found="${a#git@github.com:}";;
     -*|*/*/*|*:*) ;;
     # Not after a flag: it may be that flag's value.
-    ?*/?*) case "$prev" in -*) ;; *) [ "${1:-}" = repo ] && [ "$n" -ge 3 ] && [ -z "$found" ] && found="$a";; esac;;
+    # A self-contained flag (`--json=name`) takes no next word.
+    ?*/?*) case "$prev" in -*=*|"") take=1;; -*) take=;; *) take=1;; esac
+      [ -n "$take" ] && [ "${1:-}" = repo ] && [ "$n" -ge 3 ] && [ -z "$found" ] && found="$a";;
   esac
   prev="$a"
 done
