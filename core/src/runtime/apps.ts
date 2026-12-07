@@ -3,6 +3,7 @@ import { AppSpec, type AppPort } from "../../launcher/protocol.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import type { Store } from "../store/index.ts";
+import { bindLegacyGate } from "./apps-legacy.ts";
 
 // The apps platform's host functions (phase 3b Task 9): the declared apps run on the deploy port (`AppPort`, the
 // launcher's `app` kind). The app's spec is assembled here from its live declaration and the vault, never from the
@@ -74,6 +75,7 @@ export function healthOf(d: Decl): { port: number; health: string } {
 }
 
 export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
+  bindLegacyGate(host, d);
   const declared = (m: LoadedModule) => m.manifest.apps_host === true;
   // The app's live declaration, refused for a caller that is neither its owner nor one of the apps platform's own agents.
   // The caller is the attempt's agent, or the agent a call outside an attempt was filed as (a module write, an app's call,
