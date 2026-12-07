@@ -44,7 +44,7 @@ const finish = async (x: HostWorld, run: string, findings: unknown[]) => {
   await finishCheck(x, run, { findings });
   await postOutcome(x, run);
 };
-const imp = (id: string) => ({ id, severity: "important", path: "src/a.ts", line: 3, title: `bug ${id}`, why: "w", evidence: "e" });
+const imp = (id: string, over: Record<string, unknown> = {}) => ({ id, severity: "important", path: "src/a.ts", line: 3, ...over, title: `bug ${id}`, why: "w", evidence: "e" });
 
 test("a PR is reviewed once per round and a push round is capped", async () => {
   h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
@@ -216,28 +216,40 @@ test("a review diffs against the PR's base branch as it stands when the check is
   expect((await h.core.store.pool.query("select spec->'spec'->>'base' as base from core.sandboxes where kind = 'check'")).rows).toEqual([{ base: "main" }]);
 });
 
-test("a post GitHub can't place on the diff goes once more with every finding in its body; any other refusal is final", async () => {
+test("a line comment GitHub can't place falls into a follow-up comment; the review and the run's post stand", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5, patch: "@@ -1,3 +1,4 @@\n a\n+b\n c\n d" }]);
+  const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
+  const filed = (await finishCheck(h, run, { findings: [imp("f1"), imp("f2", { line: 99 })] })) as { tool?: string; ref?: string; args: Record<string, unknown> }[];
+  // The review is the body alone; each finding on the diff is its own line comment call.
+  const review = filed.find((e) => e.tool === "github_pr_review")!;
+  expect(review.args.comments).toBeUndefined();
+  expect(review.args.body).toContain("bug f2");
+  const lines = filed.filter((e) => e.tool === "github_pr_line_comment");
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatchObject({ ref: `${run}:line:f1`, args: { repo: REPO, number: 7, commit_id: A, path: "src/a.ts", line: 3 } });
+  const outcome = (ref: string, tool: string, o: string, why?: string) => op(h!, "subscriber:code-review.on_post_outcome", { events: [{ position: String(pos++), kind: "call.outcome", body: { ref, connection: "github", tool, outcome: o, ...(why ? { why } : {}) } }] }) as Promise<{ tool?: string; ref?: string; args?: { body: string } }[]>;
+  const unplaced = 'the vendor refused the write: 422 {"message":"Validation Failed","errors":[{"resource":"PullRequestReviewComment","field":"line"}]}';
+  // The review's own outcome settles the run, whatever happens to its line comments.
+  expect(await outcome(run, "github_pr_review", "delivered")).toEqual([]);
+  expect(await rows(h, `select posted from ${T}.runs where id = '${run}'`)).toEqual([{ posted: "posted" }]);
+  const late = (await outcome(`${run}:line:f1`, "github_pr_line_comment", "failed", unplaced)).filter((e) => e.tool === "github_issue_comment");
+  expect(late).toHaveLength(1);
+  expect(late[0]).toMatchObject({ ref: `${run}:late:f1`, args: { repo: REPO, number: 7 } });
+  expect(late[0]!.args!.body).toContain("bug f1");
+  expect(await rows(h, `select posted from ${T}.runs where id = '${run}'`)).toEqual([{ posted: "posted" }]);
+  // A comment that was delivered, or whose delivery is unknown (it may be on the PR), is never repeated; the follow-up's own outcome is not a post.
+  expect(await outcome(`${run}:line:f1`, "github_pr_line_comment", "delivered")).toEqual([]);
+  expect(await outcome(`${run}:line:f1`, "github_pr_line_comment", "unknown")).toEqual([]);
+  expect(await outcome(`${run}:late:f1`, "github_issue_comment", "failed", "403")).toEqual([]);
+});
+
+test("a review GitHub refuses is refused, never resent", async () => {
   h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
   await finishCheck(h, run, { findings: [imp("f1")] });
-  const outcome = (ref: string, o: string, why?: string) => op(h!, "subscriber:code-review.on_post_outcome", { events: [{ position: String(pos++), kind: "call.outcome", body: { ref, connection: "github", tool: "github_pr_review", outcome: o, ...(why ? { why } : {}) } }] }) as Promise<{ tool?: string; ref?: string; args?: { body: string; comments?: unknown[] } }[]>;
-  const unplaced = 'the vendor refused the write: 422 {"message":"Unprocessable Entity","errors":["Path could not be resolved"]}';
-  const resent = (await outcome(run, "failed", unplaced)).filter((e) => e.tool === "github_pr_review");
-  expect(resent).toHaveLength(1);
-  expect(resent[0]).toMatchObject({ ref: `${run}:body` });
-  expect(resent[0]!.args!.comments).toBeUndefined();
-  expect(resent[0]!.args!.body).toContain("bug f1");
-  expect(await rows(h, `select posted from ${T}.runs where id = '${run}'`)).toEqual([{ posted: "pending" }]);
-  // The body-only post refused too is final: the run is refused and nothing goes a third time.
-  expect((await outcome(`${run}:body`, "failed", unplaced)).filter((e) => e.tool === "github_pr_review")).toEqual([]);
+  const out = (await op(h, "subscriber:code-review.on_post_outcome", { events: [{ position: String(pos++), kind: "call.outcome", body: { ref: run, connection: "github", tool: "github_pr_review", outcome: "failed", why: "the vendor refused the write: 403 Resource not accessible" } }] })) as { tool?: string }[];
+  expect(out.filter((e) => e.tool === "github_pr_review")).toEqual([]);
   expect(await rows(h, `select posted from ${T}.runs where id = '${run}'`)).toEqual([{ posted: "refused" }]);
-  // Any other 4xx is refused at once, never resent.
-  await h.close();
-  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const run2 = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
-  await finishCheck(h, run2, { findings: [imp("f1")] });
-  expect((await outcome(run2, "failed", "the vendor refused the write: 403 Resource not accessible")).filter((e) => e.tool === "github_pr_review")).toEqual([]);
-  expect(await rows(h, `select posted from ${T}.runs where id = '${run2}'`)).toEqual([{ posted: "refused" }]);
 });
 
 test("the reviewer reads the PR's title and description as data", async () => {
