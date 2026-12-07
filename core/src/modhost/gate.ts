@@ -4,7 +4,7 @@ import type { Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { accessView, knownRoles, setDefault, setRole, type AccessView } from "./app-roles.ts";
+import { accessView, knownRoles, lockRole, setDefault, setRole, type AccessView } from "./app-roles.ts";
 import type { Vault } from "./moddb.ts";
 
 // The kernel's half of the apps gate (phase 3b Task 9; the gate itself is core/modules/apps-platform/gate). The gate holds no
@@ -228,8 +228,7 @@ type Failure = { status: 400 | 401 | 403 | 404; why: string };
  * app now (the owner is one of every app; anyone else by their own `admin` role; a disabled account is nobody). The app must be
  * shared at a host of its own.
  */
-async function adminOf(d: GateDeps, q: AccessWho, app: string, tx?: Exec): Promise<{ email: string; host: string } | Failure> {
-  const t = await gateTable(d);
+async function adminOf(d: GateDeps, q: AccessWho, app: string, t: GateTable, tx?: Exec): Promise<{ email: string; host: string } | Failure> {
   if (!t.my_apps || t.my_apps.host !== q.host) return { status: 403, why: "forbidden: this host lists no apps" };
   const x = tx ?? d.store.pool;
   const v = await visitorOf(d, q, false, x);
@@ -252,7 +251,7 @@ async function adminOf(d: GateDeps, q: AccessWho, app: string, tx?: Exec): Promi
 
 /** The Access page's data for `app`, or why not. */
 async function accessPageFor(d: GateDeps, q: AccessWho, app: string): Promise<AccessView | Failure> {
-  const a = await adminOf(d, q, app);
+  const a = await adminOf(d, q, app, await gateTable(d));
   return "status" in a ? a : accessView(d.store.pool, d.ws, app, a.host);
 }
 
@@ -263,8 +262,15 @@ const EMAIL = /^[^@\s]+@[^@\s]+$/;
  * admin. Logged with the admin's email.
  */
 async function accessChangeFor(d: GateDeps, q: AccessWho, app: string, c: { email: string; role: string | null } | { default: string }): Promise<{ ok: true } | Failure> {
+  // The caller first, from the pool: the transaction then takes the caller's and the target's locks in one fixed order (two admins
+  // changing each other, or the Board changing either, never wait on each other in a circle), and decides again under them.
+  const t = await gateTable(d);
+  const pre = await adminOf(d, q, app, t);
+  if ("status" in pre) return pre;
+  const subject = "default" in c ? "(default)" : c.email.trim().toLowerCase();
   return d.store.tx(async (tx) => {
-    const a = await adminOf(d, q, app, tx);
+    for (const s of [...new Set([pre.email, subject])].sort()) await lockRole(tx, d.ws, app, s);
+    const a = await adminOf(d, q, app, t, tx);
     if ("status" in a) return a;
     const known = await knownRoles(tx, d.ws, app);
     if ("default" in c) {

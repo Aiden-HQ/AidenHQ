@@ -192,8 +192,14 @@ test("My apps: an app's Access page is for its admins, who set roles and the def
   expect((await page("ann@x.test")).body.log[0]).toMatchObject({ subject: "(default)", before: "viewer", after: "member", by: "ann@x.test" });
   // A change on another app by that app's non-admin is refused whole.
   expect((await role("ann@x.test", "dan@x.test", "member", "beta")).status).toBe(403);
-  // The Board's own changes and the maintaining agent's land in the same log.
   expect((await g.q("select by from core.app_access_log where app = 'alpha' order by id")).map((r) => r.by)).toEqual(["ann@x.test", "ann@x.test", "ann@x.test", "ann@x.test"]);
+  // Two admins changing each other at once: each is answered (the second may find it is no longer one), nobody deadlocks.
+  await g.q("update core.app_roles set role = 'admin' where app = 'alpha' and email = 'bob@x.test'");
+  const both = await Promise.all(Array.from({ length: 6 }, (_, i) => (i % 2 ? role("bob@x.test", "ann@x.test", "admin") : role("ann@x.test", "bob@x.test", "admin"))));
+  expect(both.every((r) => r.status === 200 || r.status === 403)).toBe(true);
+  const swap = await Promise.all([role("ann@x.test", "bob@x.test", "member"), role("bob@x.test", "ann@x.test", "member")]);
+  expect(swap.map((r) => r.status).sort()).toContain(200);
+  expect(swap.every((r) => r.status === 200 || r.status === 403)).toBe(true);
 });
 
 test("My apps: the Board hands a signed-in person a code for the My apps host, whose session lists their apps", async () => {
