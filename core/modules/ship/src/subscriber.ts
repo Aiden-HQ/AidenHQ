@@ -40,10 +40,10 @@ export const call = (position: string, t: { connection: string; tool: string }, 
 const Value = z.object({ value: z.unknown(), rev: z.number().optional() }).optional();
 /** Ship's settings from one read: the values, and the revisions they are at (a change computed from them is pinned to those). */
 export async function readConfig(ctx: HostApi): Promise<{ raw: unknown; paused: boolean; fleet: string[]; revs: Record<string, number> }> {
-  const got = z.record(z.string(), Value).parse(await ctx.host("settings.read", { keys: ["ship", "ship_paused", "ship_fleet", "github_fleet_org", "github_product_repo"] }));
-  // The fleet's own repos are Ship's with no entry: the agents org and the product repo (the github module's settings), and what the owner lists.
+  const got = z.record(z.string(), Value).parse(await ctx.host("settings.read", { keys: ["ship", "ship_paused", "ship_fleet", "github_fleet_org"] }));
+  // The fleet's own repos are Ship's with no entry: the agents org (the github module's `github_fleet_org`, whose repos the change feed watches), and what the owner lists.
   const text = (key: string) => z.string().trim().min(1).catch("").parse(got[key]?.value);
-  const own = [text("github_fleet_org") ? `${text("github_fleet_org")}/*` : "", text("github_product_repo")].filter(Boolean);
+  const own = text("github_fleet_org") ? [`${text("github_fleet_org")}/*`] : [];
   return { raw: got.ship?.value, paused: got.ship_paused?.value === true, fleet: [...z.array(z.string()).catch([]).parse(got.ship_fleet?.value), ...own], revs: Object.fromEntries(Object.entries(got).map(([k, v]) => [k, v?.rev ?? 0])) };
 }
 export type Cfg = Awaited<ReturnType<typeof readConfig>>;

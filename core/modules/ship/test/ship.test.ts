@@ -158,7 +158,7 @@ test("a PR the kernel opened for the owner's app code is adopted when it opens, 
   expect(await rows(h, "select number from mod_ship.watched where number = 46")).toEqual([{ number: 46 }]);
 });
 
-test("the agents org and the product repo are Ship's with no entry of their own, so a publication in a fresh app repository is adopted", async () => {
+test("the agents org is Ship's with no entry of its own, so a publication in a fresh app repository is adopted", async () => {
   h = await shipWorld();
   await h.facts({ published: true, checks: { state: "pending", failing: 0 } });
   // Nothing names the repository yet: Ship leaves its PR alone.

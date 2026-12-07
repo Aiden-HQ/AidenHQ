@@ -38,10 +38,6 @@ settings:
     default: ""
     read_by: [ship]
     writers: [owner]
-  github_product_repo:
-    title: Product repo
-    read_by: [ship]
-    writers: [owner]
 migrations: true
 worker: { entry: src/main.ts }`,
     main: `export default { tools: { github: {
