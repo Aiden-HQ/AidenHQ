@@ -12,7 +12,7 @@ import { appsAccess, type Apps } from "./apps.ts";
 import type { AppMint } from "./app-account.ts";
 import { credentialStore, type CredentialStore } from "./credentials.ts";
 import { createExecutor } from "./executor.ts";
-import { hostFns, ownSourceRead, type Credentials } from "./host-api.ts";
+import { hostFns, ownSourceRead, localComputeRead, type Credentials } from "./host-api.ts";
 import { createMcp } from "./mcp.ts";
 import { modDb, type Vault } from "./moddb.ts";
 import { netPolicy, type NetPolicy } from "./netpolicy.ts";
@@ -25,6 +25,7 @@ import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, serviceFns } from "./services.ts";
 import { answerFns } from "./answers.ts";
+import { stagedFns } from "./staged.ts";
 import { pairing, pairingFns, type Pairing } from "./pairing.ts";
 import { signins, type Signin } from "./signin.ts";
 import { shareFns, type MarketplaceHeads, type RepoTrees } from "./share.ts";
@@ -480,6 +481,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     if (ownSourceRead(registry, call, c) && call.bound) {
       return toolHost.readFor(undefined, { ...c, account: call.bound.account, uncapped: true }, call);
     }
+    if (localComputeRead(registry, call, c)) return toolHost.readFor(undefined, { ...c, account: "default", uncapped: true, ownTimeout: true }, call);
     const as = call.module.manifest.calls?.as;
     if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
     return readAs({ module: call.module.name, agent: as }, c, "external", call);
@@ -545,6 +547,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl })) fns.set(k, f);
   for (const [k, f] of Object.entries(pairingFns({ store, ws: o.ws, registry }))) fns.set(k, f);
   for (const [k, f] of Object.entries(answerFns({ store, ws: o.ws }))) fns.set(k, f);
+  for (const [k, f] of Object.entries(stagedFns({ store, ws: o.ws }))) fns.set(k, f);
   // The entries other modules contribute to one of the calling module's own points.
   fns.set("points.read", {
     args: z.object({ point: z.string() }),
