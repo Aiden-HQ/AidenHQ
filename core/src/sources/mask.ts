@@ -96,16 +96,14 @@ function jwtIn(text: string): boolean {
   return false;
 }
 
-/** Whether `value` under the key `name` is a literal credential: a credential name, and 16 characters or more that are no
- *  placeholder or property read (ASSIGNMENT's rule, for a parsed document). */
-export const literalCredential = (name: string, value: string) => new RegExp(CREDENTIAL_WORD.source, "i").test(name) && value.length >= 16 && !isReference(value);
-
 /** Whether text holds a literal credential (legacy's gate on proposed code): a known key shape, a bearer or basic value, or
- *  (unless `assignments` is false: a module manifest is checked field by field instead) an assignment to a credential
- *  name whose value is not a reference. */
-export function secretIn(text: string, o: { assignments?: boolean } = {}): boolean {
+ *  an assignment to a credential name whose value is not a reference. `declared` are the names a module manifest's
+ *  reference fields hold (`secret: slack_bot_token`, an OAuth endpoint): one assigned, or as a key (`secrets:` then
+ *  `slack_bot_token:`), names a credential rather than holding one. */
+export function secretIn(text: string, o: { declared?: ReadonlySet<string> } = {}): boolean {
   if (jwtIn(text) || PATTERNS.some((p) => p !== JWT && new RegExp(p.source, p.flags.replace("g", "")).test(text))) return true;
   for (const m of text.matchAll(BEARER)) if (!isReference(m[2] ?? "")) return true;
-  if (o.assignments !== false) for (const v of assignedValues(text)) if (!isReference(v)) return true;
+  const declared = (v: string) => o.declared?.has((/^["'`]/.test(v) ? v.slice(1, -1) : v).replace(/:$/, "")) === true;
+  for (const v of assignedValues(text)) if (!isReference(v) && !declared(v)) return true;
   return false;
 }
