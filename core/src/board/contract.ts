@@ -714,8 +714,8 @@ export const ConnectionTile = z.object({
   accounts: z.array(ConnAccount).nullable(),
   connectedAt: z.string().nullable(),
   lastOkAt: z.string().nullable(),
-  /** `groups`: optional scope groups Connect may ask for (`readOnly`: the organisation's read-only app is the client, so none is asked); `many`: Connect may name another account to add. */
-  signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean(), phone: z.boolean(), groups: z.array(ScopeGroupView), readOnly: z.boolean(), many: z.boolean() }).nullable(),
+  /** `groups`: optional scope groups Connect may ask for (`granted`: per account, the groups its grant holds, where it records them; `readOnly`: the organisation's read-only app is the client, so none is asked); `many`: Connect may name another account to add. */
+  signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean(), phone: z.boolean(), groups: z.array(ScopeGroupView), granted: z.record(z.string(), z.array(z.string())), readOnly: z.boolean(), many: z.boolean() }).nullable(),
   setup: z.object({ flow: z.string(), done: z.boolean() }).nullable(),
   /** The "Ingest everything" toggle (phase 4 reads it). */
   bulkIngest: z.boolean(),

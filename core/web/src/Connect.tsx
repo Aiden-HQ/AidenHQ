@@ -90,7 +90,9 @@ export function ConnectButton({ c, variant, size, word, onClose }: { c: Connecta
 /** What the product may do as the owner: the optional scope groups, the kernel's recommended ones ticked. Whatever is unticked is never asked of the vendor. */
 function ScopePicker({ c, onCancel, onContinue }: { c: Connectable; onCancel: () => void; onContinue: (groups: string[]) => void }) {
   const groups = c.signin?.groups ?? [];
-  const [on, setOn] = useState(() => new Set(groups.filter((g) => g.on).map((g) => g.id)));
+  // Reconnecting one account starts from what that account's grant holds; otherwise from the tile's own start.
+  const held = c.account ? c.signin?.granted?.[c.account] : undefined;
+  const [on, setOn] = useState(() => new Set(held ?? groups.filter((g) => g.on).map((g) => g.id)));
   const toggle = (id: string, checked: boolean) => setOn((cur) => new Set(checked ? [...cur, id] : [...cur].filter((x) => x !== id)));
   return (
     <Dialog open onClose={onCancel} title={`Connect ${c.label}`} actions={<><Button onClick={onCancel}>Cancel</Button><Button variant="primary" onClick={() => onContinue(groups.filter((g) => on.has(g.id)).map((g) => g.id))}>Continue</Button></>}>

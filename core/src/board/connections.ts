@@ -229,13 +229,14 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     return out;
   }
 
-  const tile = (j: Joined & { bulk: boolean }, users: Map<string, ConnectionTile["usedBy"]>, access: Map<string, { readOnly: boolean; granted?: string[] }>): ConnectionTile => {
+  const tile = (j: Joined & { bulk: boolean }, users: Map<string, ConnectionTile["usedBy"]>, access: Map<string, { readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string }>): ConnectionTile => {
     const decl = j.decl;
     const view = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, decl ?? {});
     const held = access.get(j.name);
     // With the organisation's read-only app in place there is no access to change: it is a plain Reconnect. A grant that records its scopes starts the picker from them.
     const shown = held?.readOnly && view.action?.label === "Change access" ? { ...view, action: { ...view.action, label: "Reconnect" } } : view;
-    const groups = (decl?.signin?.groups ?? []).map((g) => (held?.granted ? { ...g, on: held.granted.includes(g.id) } : g));
+    const start = held?.defaultAccount ? held.granted?.[held.defaultAccount] : undefined;
+    const groups = (decl?.signin?.groups ?? []).map((g) => (start ? { ...g, on: start.includes(g.id) } : g));
     return {
       name: j.name,
       module: decl?.module ?? "",
@@ -247,7 +248,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       accounts: j.row.accounts,
       connectedAt: j.row.connected_at?.toISOString() ?? null,
       lastOkAt: j.row.last_ok_at?.toISOString() ?? null,
-      signin: decl?.signin ? { id: decl.signin.id, mode: decl.signin.mode, offer: decl.signin.offer ?? false, phone: decl.signin.phone ?? false, groups, readOnly: held?.readOnly === true, many: decl.many === true } : null,
+      signin: decl?.signin ? { id: decl.signin.id, mode: decl.signin.mode, offer: decl.signin.offer ?? false, phone: decl.signin.phone ?? false, groups, granted: held?.granted ?? {}, readOnly: held?.readOnly === true, many: decl.many === true } : null,
       setup: decl?.setup ?? null,
       bulkIngest: j.bulk,
       usedBy: users.get(j.name) ?? [],

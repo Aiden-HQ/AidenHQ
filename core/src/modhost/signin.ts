@@ -49,8 +49,8 @@ export type Signin = {
   // Every path a vendor may return to: each sign-in's `callback_path`, default `/<id>/callback`.
   callbackPaths(): string[];
   // What Connect may ask for this connection: `readOnly`, the organisation's read-only shared app is its client in place (no optional scope group is asked), and
-  // `granted`, the optional groups its default account's grant already holds (the picker starts from them), when the grant records its scopes.
-  access(connection: string): Promise<{ readOnly: boolean; granted?: string[] }>;
+  // `granted`, per account, the optional groups its grant already holds (the picker starts from the account being connected), for the grants that record their scopes.
+  access(connection: string): Promise<{ readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string }>;
   stop(): void;
 };
 
@@ -493,10 +493,15 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       if (!("m" in t)) return { readOnly: false };
       const readOnly = (await sharedOf(t))?.read_only === true;
       const optional = t.oauth.scopes.optional ?? {};
-      // A group is held when every scope in it is among the grant's own.
-      const held = await d.creds.grantedScopes(connection);
-      const scope = held ? new Set(held) : undefined;
-      return { readOnly, ...(scope ? { granted: Object.entries(optional).filter(([, list]) => list.every((x) => scope.has(x))).map(([g]) => g) } : {}) };
+      // A group is held when every scope in it is among that account's grant.
+      const accounts = await d.creds.accounts(connection);
+      const granted: Record<string, string[]> = {};
+      for (const a of accounts) {
+        const scopes = await d.creds.grantedScopes(connection, a.account);
+        if (scopes) granted[a.account] = Object.entries(optional).filter(([, list]) => list.every((x) => scopes.includes(x))).map(([g]) => g);
+      }
+      const defaultAccount = accounts.find((a) => a.isDefault)?.account;
+      return { readOnly, ...(Object.keys(granted).length ? { granted } : {}), ...(defaultAccount ? { defaultAccount } : {}) };
     },
     stop() {
       for (const r of devices.values()) r.cancel();

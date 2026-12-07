@@ -33,8 +33,8 @@ export type CredentialStore = Credentials & {
   // Deletes the account and returns the token it held, so the caller can revoke it at the vendor.
   remove(connection: string, account: string): Promise<StoredToken | undefined>;
   accounts(connection: string): Promise<{ account: string; isDefault: boolean }[]>;
-  // The scopes the default account's saved grant records, read as saved (nothing is refreshed, no status moves); undefined with no grant or none recorded.
-  grantedScopes(connection: string): Promise<string[] | undefined>;
+  // The scopes an account's (default: the default account's) saved grant records, read as saved (nothing is refreshed, no status moves); undefined with no grant or none recorded.
+  grantedScopes(connection: string, account?: string): Promise<string[] | undefined>;
   // Whether the connection's calls carry a sign-in or key (its own or the one it borrows); false for `auth: none` and
   // pairing, whose callers name no saved account.
   signsIn(connection: string): boolean;
@@ -306,9 +306,9 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       const t = account ? read(connection, account) : undefined;
       return !t || !bound(connection, t);
     },
-    async grantedScopes(borrower) {
+    async grantedScopes(borrower, which) {
       const connection = lender(borrower);
-      const account = await resolve(connection);
+      const account = await resolve(connection, which);
       const t = account ? read(connection, account) : undefined;
       const scopes = t?.scope ? t.scope.split(/[\s,]+/).filter(Boolean) : [];
       return scopes.length ? scopes : undefined;

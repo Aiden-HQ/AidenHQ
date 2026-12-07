@@ -110,7 +110,7 @@ function fakeSignin() {
   const device: { attempt?: Awaited<ReturnType<Signin["device"]>>; asked?: string | undefined } = {};
   const port: Pick<Signin, "start" | "callback" | "check" | "device" | "status" | "disconnect" | "pairStatus" | "submit" | "cancel" | "access"> = {
     // The organisation's read-only app is Jira's client here, and glean's grant already holds the `write` group.
-    access: async (connection) => (connection === "jira" ? { readOnly: true } : connection === "glean" ? { readOnly: false, granted: ["write"] } : { readOnly: false }),
+    access: async (connection) => (connection === "jira" ? { readOnly: true } : connection === "glean" ? { readOnly: false, granted: { default: ["write"], work: [] }, defaultAccount: "default" } : { readOnly: false }),
     // As 3a's status for a request to `host`: the board's own callback from the board's host, the loopback address from any other.
     async status(connection, host) {
       const board = host === "board.test";
@@ -184,7 +184,7 @@ test("a tile says when the organisation's read-only app is the client, so the pi
   const c = await setup([{ ...glean, signin: { ...glean.signin!, groups: [group], offer: true } }, { ...jira, signin: { ...jira.signin!, groups: [group], offer: true } }]);
   const tiles = (await listed_(c)).tiles;
   // Glean's grant holds the group already, so the picker starts ticked; Jira's organisation app is read only: nothing to pick, a plain Reconnect.
-  expect(tiles.find((t) => t.name === "glean")?.signin).toMatchObject({ readOnly: false, groups: [{ ...group, on: true }] });
+  expect(tiles.find((t) => t.name === "glean")?.signin).toMatchObject({ readOnly: false, groups: [{ ...group, on: true }], granted: { default: ["write"], work: [] } });
   expect(tiles.find((t) => t.name === "jira")?.signin).toMatchObject({ readOnly: true });
 });
 
@@ -193,7 +193,7 @@ test("Connect passes the chosen scope groups, another account and the paste way;
   const c = await setup([many, jira]);
   const tile = (await listed_(c)).tiles.find((t) => t.name === "glean");
   // Glean's grant holds `write` only, so that is what the picker starts from, whatever the manifest recommends.
-  expect(tile?.signin).toEqual({ id: "glean", mode: "redirect", offer: true, phone: false, groups: [{ id: "write", label: "Change things as you", scopes: ["post"], on: true }, { id: "admin", label: "Administer", scopes: ["root"], on: false }], readOnly: false, many: true });
+  expect(tile?.signin).toEqual({ id: "glean", mode: "redirect", offer: true, phone: false, groups: [{ id: "write", label: "Change things as you", scopes: ["post"], on: true }, { id: "admin", label: "Administer", scopes: ["root"], on: false }], granted: { default: ["write"], work: [] }, readOnly: false, many: true });
   expect((await listed_(c)).tiles.find((t) => t.name === "jira")?.signin).toMatchObject({ groups: [], readOnly: false, many: false });
 
   const started = await c.call("POST", "/api/connections/:id/connect", { params: { id: "glean" }, input: { account: "work", groups: ["write"], returnTo: "/#/connections" } });

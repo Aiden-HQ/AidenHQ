@@ -470,10 +470,10 @@ test("access() says which optional groups the saved grant already holds, read as
   // No grant, nothing to start the picker from.
   expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false });
   await credentials.put("sgn-dialect", "default", { access_token: "tok-1234567890-1234567890", scope: "read,more,offline_access" });
-  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false, granted: [] });
+  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false, granted: { default: [] }, defaultAccount: "default" });
   await credentials.put("sgn-dialect", "default", { access_token: "tok-1234567890-1234567890", scope: "read,more,post,offline_access" });
-  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false, granted: ["write"] });
+  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false, granted: { default: ["write"] }, defaultAccount: "default" });
   // A grant that records no scopes says nothing (the recommended set stands in).
   await credentials.put("sgn-dialect", "default", { access_token: "tok-1234567890-1234567890" });
-  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false });
+  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false, defaultAccount: "default" });
 });
