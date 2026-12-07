@@ -116,9 +116,20 @@ export function spendSpike(r: SpendRead, t: number, tz = "UTC"): Incident[] {
   return [{ key: "spike", refresh: true, reason: `billed spend on ${day} is $${spent.toFixed(2)}, ${(spent / avg).toFixed(1)}x the $${avg.toFixed(2)} daily average of the prior ${n} days.\nTop components: ${list(r.spend_components)}.\nTop subjects:\n${fence(list(r.spend_subjects), "spend.subjects")}` }];
 }
 
-type ShortScope = { source: string; scope: string; total: number; fetched: number };
+type ShortScope = { source: string; scope: string; total: number; fetched: number; latest_at?: string | Date | null; latest_finished?: boolean | null; detail?: string | null; last_finished_at?: string | Date | null };
+/** A scope whose last two finished passes were both short: the reason names its current state (when the latest pass ran, that it
+ * was cut and why, and the last finished pass), keeping the counts as the evidence. `detail` is the writer's own text, so it is
+ * fenced like any other ingest row's. */
 export function shortScopes(rows: ShortScope[]): { key: string; reason: string }[] {
-  return rows.map((x) => ({ key: `${x.source}:${x.scope}:incomplete`, reason: `source src_${x.source}, scope ${x.scope}: its last two completed passes fetched fewer records than the source reported (${x.fetched} of ${x.total} in the latest): records are being missed (paging, a filter or a cap in the writer)` }));
+  const at = (t: string | Date | null | undefined) => (t ? new Date(t).toISOString() : "an unrecorded time");
+  return rows.map((x) => {
+    const since = x.last_finished_at ? `no finished pass since ${at(x.last_finished_at)}` : "no finished pass recorded";
+    const detail = String(x.detail ?? "").trim();
+    const latest = x.latest_finished === true
+      ? `the latest pass at ${at(x.latest_at)} finished`
+      : detail ? `the latest pass at ${at(x.latest_at)} was cut; why:\n${fence(detail, "ingest.detail")}` : `the latest pass at ${at(x.latest_at)} was cut for a reason not recorded`;
+    return { key: `${x.source}:${x.scope}:incomplete`, reason: `source src_${x.source}, scope ${x.scope}: its last two completed passes fetched fewer records than the source reported (${x.fetched} of ${x.total} in the latest), so records are being missed (paging, a filter or a cap in the writer); ${since}; ${latest}` };
+  });
 }
 
 type Probe = { ok?: boolean; state?: string; detail?: string };

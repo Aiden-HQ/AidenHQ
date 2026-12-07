@@ -57,6 +57,33 @@ it("the short list compares only finished passes: an unfinished pass between two
   expect(out.short.map((r) => r.scope).sort()).toEqual(["org:between", "org:plain"]);
 });
 
+it("a short scope's row carries its latest pass and cut reason and its last finished pass", async () => {
+  const { run, deps } = await setup();
+  // Two finished short passes, then a cut pass that names its reason: the scope is still short, and the row says what its
+  // current state is rather than only the counts from the finished passes.
+  await run("org:cut", 30, { total: 558, fetched: 520, finished: true });
+  await run("org:cut", 20, { total: 558, fetched: 540, finished: true });
+  await run("org:cut", 3, { total: 558, fetched: 558, finished: false, detail: "the rate reserve ended this pass" });
+  // Its twin with a gap marker after the cut pass: a gap is not a pass, so the cut pass is still the latest one.
+  await run("org:gapped", 30, { total: 10, fetched: 8 });
+  await run("org:gapped", 20, { total: 10, fetched: 8 });
+  await run("org:gapped", 3, { total: 10, fetched: 8, finished: false, detail: "a releases/deployments batch was refused" });
+  await run("org:gapped", 1, { status: "gap", detail: "feed gap" });
+
+  const out = await scopeIssues(deps);
+  const cut = out.short.find((r) => r.scope === "org:cut")!;
+  expect(cut).toMatchObject({ source: "github", scope: "org:cut", total: 558, fetched: 540 });
+  expect(cut.latest_finished).toBe(false);
+  expect(cut.detail).toBe("the rate reserve ended this pass");
+  // The latest pass is the cut one, 3 hours ago; the last finished one is the short pass 20 hours ago.
+  const hours = (d: unknown) => Math.round((Date.now() - new Date(d as Date).getTime()) / H);
+  expect(hours(cut.latest_at)).toBe(3);
+  expect(hours(cut.last_finished_at)).toBe(20);
+  const gapped = out.short.find((r) => r.scope === "org:gapped")!;
+  expect(gapped).toMatchObject({ latest_finished: false, detail: "a releases/deployments batch was refused" });
+  expect(hours(gapped.latest_at)).toBe(3);
+});
+
 it("a re-added scope starts fresh: failures and short passes from before its retirement never reopen its key", async () => {
   const { run, deps } = await setup();
   // Failed for days, retired, then re-added minutes ago and its first pass failed: not yet 24 hours of failures.

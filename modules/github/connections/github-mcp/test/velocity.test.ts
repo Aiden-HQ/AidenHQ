@@ -434,16 +434,20 @@ it("velocity: a baseline the rate limit interrupts resumes from its saved place,
   const pass: any = {};
   await syncVelocity(store, gh, "o", { coverage: ["o/a"], now: NOW, pass });
   expect([...tables.get("pr_stat")!.keys()]).toEqual(["o/a/1"]);
-  expect(pass).toMatchObject({ total: 1, fetched: 0, finished: false });
+  // The cut is recorded on the pass itself, naming the rate reserve, so the row says why it is unfinished.
+  expect(pass).toMatchObject({ total: 1, fetched: 0, finished: false, detail: "the rate reserve ended this pass" });
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs).toMatchObject({ after: "cur1" });
   expect(scopes.get("velocity:o/a")!.baselined).toBe(false);
 
   limit = false;
   queries.length = 0;
-  await syncVelocity(store, gh, "o", { coverage: ["o/a"], now: NOW + 900_000, pass });
+  const whole: any = {};
+  await syncVelocity(store, gh, "o", { coverage: ["o/a"], now: NOW + 900_000, pass: whole });
   expect([...tables.get("pr_stat")!.keys()].sort()).toEqual(["o/a/1", "o/a/2"]);
   expect(queries.filter((q) => q.includes("pullRequests(first:")).length).toBe(1); // only the rest
-  expect(pass).toMatchObject({ fetched: 1, finished: true });
+  // A fully-read pass is finished and carries no cut reason.
+  expect(whole).toMatchObject({ fetched: 1, finished: true });
+  expect(whole.detail).toBeUndefined();
   expect(scopes.get("velocity:o/a")!.baselined).toBe(true);
 });
 
