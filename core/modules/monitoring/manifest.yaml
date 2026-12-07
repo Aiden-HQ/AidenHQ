@@ -11,10 +11,11 @@ description: Keeps an eye on this server and your agents. Every alert opens a ta
 requires:
   - chief-of-staff
 settings:
-  # mcp-grafana's MCP address on the module network (the release names the service and may alias it).
+  # mcp-grafana's MCP address: the kernel's address for the service on the module's network (`serviceName`), which the release's
+  # `--allowed-hosts` names too.
   mcp_grafana_url:
     title: Local Grafana MCP address
-    default: http://mcp-grafana:8000/mcp
+    default: http://aidenhq-monitoring-mcp-grafana-c0342eb0cf6cfd16:8000/mcp
     type: url
   # Grafana's https address on the tailnet, e.g. https://host.tailnet.ts.net:8444. Links in Grafana use it; empty = http://localhost:3131.
   grafana_root_url:

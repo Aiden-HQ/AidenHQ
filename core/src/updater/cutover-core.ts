@@ -3,7 +3,7 @@
 // The two installs share the compose project `aidenhq`, so before reopen only `postgres` and `kernel` are ever named (never a bare
 // `up`, `stop` or `down`, never `--remove-orphans`), Docker's daemon.json is left alone (its runsc runtime is legacy's computers'),
 // and the vault is the new core's own (`aidenhq-core-vault*`) without Docker requiring it yet.
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeSync, statSync } from "node:fs";
+import { chownSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type CoreManifest, type UpdaterState } from "./decide.ts";
 import { z } from "zod";
@@ -14,6 +14,7 @@ import { type Exec, writeWhole } from "./host.ts";
 import type { LegacyHost, LegacyMounts } from "./legacy-host.ts";
 import type { Host } from "./run.ts";
 import type { StateStore } from "./state.ts";
+import { carryServices, servicePlans } from "./services-carry.ts";
 
 /** The cutover's working paths (the argv contract with the importer). `dir` is root's (the held kernel mounts it read-only at the
  * same path, so nothing the kernel runs can redirect root's writes there); the vault view is mounted at its own path too. */
@@ -66,6 +67,9 @@ export interface CoreSide {
   appsPlan(release: CoreManifest, facts: AppHostFacts, held: boolean): Promise<AppsPlanOut["apps"]>;
   /** A legacy app's volume copied into the new app's own (made again whole, so a repeat converges); legacy's stays as it is. */
   copyAppVolume(release: CoreManifest, app: string, from: { name: string; kind: "volume" | "dir" }): Promise<void>;
+  /** With legacy stopped and its vault unpacked: each official module's services' data and keys legacy kept (self-hosted Primer's
+   * database and documents), into the release's volumes and the new vault. One line per module. */
+  carryServices(release: CoreManifest, legacyData: string): Promise<string[]>;
   /** Each adapter's session and generated keys carried from legacy (stopped by now: one client per session) into the adapter's volume
    * and the vault, so it starts signed in; returns one line per adapter. Needs legacy's vault unpacked (`legacyVault`). `data` is legacy's data directory. */
   carryAdapters(release: CoreManifest, data: string): Promise<string[]>;
@@ -223,7 +227,8 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
     rmSync(P.archive, { force: true });
   };
 
-  // In place, never a rename: a container that mounted the file keeps reading the same inode. A nested name's folders are made.
+  // In place, never a rename: a container that mounted the file keeps reading the same inode. A nested name's folders are made. The
+  // file is the kernel uid's, as the vault's own are (a module service reads its own through the vault's group).
   async function vaultWrite(name: string, text: string) {
     mkdirSync(dirname(vaultFile(name)), { recursive: true, mode: 0o700 });
     const fd = openSync(vaultFile(name), "w", 0o600);
@@ -232,6 +237,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
     } finally {
       closeSync(fd);
     }
+    if (process.getuid?.() === 0) chownSync(vaultFile(name), UID, UID);
   }
 
   // An adapter's `/data` volume made again whole under the name and labels compose gives it, then each session folder copied in by the
@@ -334,6 +340,16 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       else if (!/no such volume/i.test(have.err)) throw new Error(`reading ${to} failed (exit ${have.code}): ${have.err.trim().slice(0, 200)}`);
       await ok(["docker", "volume", "create", "--label", `aidenhq.app=app-${app}`, "--label", `${CUTOVER_VOLUME}=1`, to], `making ${to}`);
       await ok(["docker", "run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "cp", "-v", `${from.name}:/from:ro`, "-v", `${to}:/to`, image, "-a", "/from/.", "/to/"], `copying ${app}'s volume`);
+    },
+
+    async carryServices(release, legacyData) {
+      const image = release.images.postgres;
+      if (!image) throw new Error(`${release.release} pins no postgres image`);
+      // Regular files only: a link in legacy's vault is never followed.
+      const vaultNames = existsSync(P.vault) ? readdirSync(P.vault).filter((n) => lstatSync(join(P.vault, n)).isFile()) : [];
+      const plans = servicePlans(release, { dataHas: (rel) => existsSync(join(legacyData, rel)), vaultNames });
+      const legacyVault = { read: (name: string) => (vaultNames.includes(name) ? readFileSync(join(P.vault, name), "utf8") : null) };
+      return carryServices({ exec: run, image, legacyData, legacyVault, vaultWrite, label: CUTOVER_VOLUME }, plans);
     },
 
     // With legacy stopped (never two clients of one session) and its vault unpacked: the generated keys into the new vault, in place, and

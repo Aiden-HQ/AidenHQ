@@ -188,7 +188,7 @@ afterAll(async () => {
   proc?.kill();
   await kernel.stop();
   for (const n of [...names(), ...sh("docker", ["ps", "-aq", "--filter", `name=aidenhq-sbx-app-${RUN}`]).split("\n").filter(Boolean)]) sh("docker", ["rm", "-f", "-v", n]);
-  for (const n of sh("docker", ["network", "ls", "-q", "--filter", "label=aidenhq.app"]).split("\n").filter(Boolean)) {
+  for (const n of sh("docker", ["network", "ls", "-q", "--filter", "label=aidenhq.app"]).split("\n").concat(sh("docker", ["network", "ls", "-q", "--filter", "label=aidenhq.canary"]).split("\n")).filter(Boolean)) {
     if (!sh("docker", ["network", "inspect", "-f", "{{.Name}}", n]).includes(RUN)) continue;
     for (const c of [GATE, PG]) spawnSync("docker", ["network", "disconnect", "-f", n, c]);
     spawnSync("docker", ["network", "rm", n]);
@@ -565,6 +565,27 @@ test("an app reaches its gate and Postgres by name and nothing else, and the gat
   await port.stop(other, 1, { remove: true });
 }, 180_000);
 
+test("the kernel's request reaches the running generation at the address the launcher inspects, and no other", async () => {
+  const name = `${RUN}r`, port = apps();
+  await port.start(name, 1, appSpec(appImage(6)));
+  await appLog(name, "app up");
+  const send = port.request;
+  if (!send) throw new Error("the launcher port sends no requests");
+  // Another generation than the running one is refused before anything is sent.
+  expect(send(name, 2, { method: "GET", path: "/echo", headers: {} })).rejects.toThrow("not_running");
+  expect(send(name, 1, { method: "GET", path: "//evil.example/x", headers: {} })).rejects.toThrow("400");
+  // The host reaches an app's address only on Linux (a Docker VM's bridge is not routable from the Mac).
+  if (linux) {
+    const r = await send(name, 1, { method: "POST", path: "/echo?x=1", headers: { "x-aidenhq-identity": "tok", "content-type": "application/json" }, body: '{"a":1}' });
+    expect(r).toMatchObject({ status: 201, headers: { "set-cookie": ["a=1", "b=2"] } });
+    expect(JSON.parse(r.body)).toEqual({ method: "POST", url: "/echo?x=1", identity: "tok", body: '{"a":1}' });
+    const big = await send(name, 1, { method: "GET", path: "/big", headers: {} });
+    expect(big.body.length).toBe(50_000);
+    expect(big.cut).toBe(true);
+  }
+  await port.stop(name, 1, { remove: true });
+}, 180_000);
+
 test("a replacement that does not start leaves the running generation serving", async () => {
   const name = `${RUN}u`, port = apps();
   await port.start(name, 1, appSpec(appImage(4)));
@@ -626,6 +647,40 @@ test("a job joins a running app's network and reaches it; an app with no network
   const gone = await put(`${RUN}jn`, { gen: 1, spec: { kind: "job", image: IMAGE, command: ["true"], input: "{}", timeoutMs: 60_000, network: { app: name } } });
   expect(gone.status).toBe(409);
   expect(await gone.text()).toContain("no_app_network");
+}, 180_000);
+
+// app_page_canary's browser: its own internal network from the canary range, the gate its one other member.
+const CANARY_PROBE = `const net = require("node:net"), fs = require("node:fs"), dns = require("node:dns").promises;
+const input = JSON.parse(fs.readFileSync("/aidenhq-in/input.json", "utf8"));
+const tcp = (t) => new Promise((ok) => { const i = t.lastIndexOf(":"); const s = net.connect({ host: t.slice(0, i), port: Number(t.slice(i + 1)), timeout: 3000 }); s.on("connect", () => { s.destroy(); ok(true); }); s.on("error", () => ok(false)); s.on("timeout", () => { s.destroy(); ok(false); }); });
+const reach = {};
+for (const t of input.targets) reach[t] = await tcp(t);
+const gate = await dns.lookup("gate", { family: 4 }).then((a) => a.address, () => "");
+const lookup = await dns.lookup("example.com").then(() => true, () => false);
+fs.writeFileSync("/aidenhq-out/result.json", JSON.stringify({ reach, gate, lookup, resolv: fs.readFileSync("/etc/resolv.conf", "utf8").trim() }));`;
+
+test("a canary's job reaches the gate on its own internal network and nothing else, and the network goes with it", async () => {
+  const name = `${RUN}c`, port = apps();
+  await port.start(name, 1, appSpec(appImage(7)));
+  const address = (await until("an address", async () => (await port.status(name))?.address ?? undefined)) ?? "";
+  const pgCore = sh("docker", ["inspect", "-f", `{{(index .NetworkSettings.Networks "${CORE_NET}").IPAddress}}`, PG]).trim();
+  const pgApp = sh("docker", ["inspect", "-f", `{{(index .NetworkSettings.Networks "aidenhq-app-${name}").IPAddress}}`, PG]).trim();
+  const targets = ["gate:7000", `${address}`, `${pgApp}:5432`, `${pgCore}:5432`, "1.1.1.1:443", "8.8.8.8:53"];
+  const r = await jobs().run({ image: IMAGE, command: ["bun", "-e", CANARY_PROBE], input: JSON.stringify({ targets }), timeoutMs: 60_000, network: { canary: name }, resultMax: 64 * 1024 });
+  const out = JSON.parse(r.output ?? "null");
+  expect(out.reach).toEqual(Object.fromEntries(targets.map((t, i) => [t, i === 0])));
+  // The gate is the canary range's .2 (the pool's top /20), no name leaves the box, and the resolver answers nothing.
+  expect(Number(String(out.gate).split(".")[2])).toBeGreaterThanOrEqual(240);
+  expect(String(out.gate).split(".")[3]).toBe("2");
+  expect(out.lookup).toBe(false);
+  expect(out.resolv).toBe("nameserver 127.0.0.1");
+  // Purged with its job: no canary network is left, and the gate stays on the app's own.
+  expect(sh("docker", ["network", "ls", "-q", "--filter", "label=aidenhq.canary"]).trim()).toBe("");
+  expect(sh("docker", ["inspect", "-f", `{{with index .NetworkSettings.Networks "aidenhq-app-${name}"}}ok{{end}}`, GATE]).trim()).toBe("ok");
+  // An app that isn't running has no network to sit beside.
+  await port.stop(name, 1, { remove: true });
+  const gone = await put(`${RUN}cn`, { gen: 1, spec: { kind: "job", image: IMAGE, command: ["true"], input: "{}", timeoutMs: 60_000, network: { canary: name } } });
+  expect(gone.status).toBe(409);
 }, 180_000);
 
 test("the sweep removes a job long past its deadline and keeps a fresh one", async () => {

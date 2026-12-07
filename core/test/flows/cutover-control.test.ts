@@ -25,7 +25,7 @@ function control(i: Imported, o: { isOpen?: boolean; failing?: string } = {}): C
     work: { engine: i.w.core.engine, now: () => new Date(), attests: (c) => c === CONN },
     isOpen: () => o.isOpen ?? false,
     credentials: i.deps.credentials,
-    signin: { serves: (c) => c !== "openrouter", check: async (c) => (c === o.failing ? { ok: false as const, problem: "token revoked", fix: "reconnect" } : { ok: true as const }) },
+    signin: { serves: (c) => c !== "openrouter", ownService: () => false, check: async (c) => (c === o.failing ? { ok: false as const, problem: "token revoked", fix: "reconnect" } : { ok: true as const }) },
     now: () => new Date(),
   };
 }
@@ -95,5 +95,17 @@ describe("the cutover's kernel verbs", () => {
     expect(await signinCheck({ ...control(open, { failing: "chat" }) })).toEqual([{ connection: "chat", problem: "token revoked" }]);
     const [told] = await open.q("select body from events.log where source = 'import' and source_id = 'signin-check'");
     expect(told?.body).toMatchObject({ kind: "alert", text: expect.stringContaining("chat") });
+  });
+
+  test("a connection to its module's own service is asked again until that service has started, and named only if it never answers", async () => {
+    open = await importedWorld();
+    const base = control(open);
+    let calls = 0;
+    // Its server starts after the core opens: the first two checks find nothing listening.
+    const late = { ...base, signin: { serves: () => true, ownService: (c: string) => c === "chat", check: async (c: string) => (c === "chat" && ++calls < 3 ? { ok: false as const, problem: "connection refused", fix: "reconnect" } : { ok: true as const }) } };
+    expect(await signinCheck(late, { ownWaitMs: 5_000, pollMs: 10 })).toEqual([]);
+    expect(calls).toBe(3);
+    const never = { ...base, signin: { ...late.signin, check: async () => ({ ok: false as const, problem: "connection refused", fix: "reconnect" }) } };
+    expect((await signinCheck(never, { ownWaitMs: 50, pollMs: 10 })).map((f) => f.connection)).toContain("chat");
   });
 });

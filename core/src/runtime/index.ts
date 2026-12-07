@@ -7,7 +7,7 @@ import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { installLocalTools, resultText, type HostPorts } from "../loop/index.ts";
 import { refuse, WorkspaceId, type Actor, type AttemptRef, type Refusal, type SandboxId } from "../kinds/index.ts";
-import { appSources, appUrl, appUrls, asText, createGate, identityKeys, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { appSources, appUrl, appUrls, asText, createGate, gateSecret, identityKeys, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
@@ -28,17 +28,19 @@ import { bindAppDataHostFns } from "./apps-data.ts";
 import { mountAppRequests, ownerAppRequest } from "./app-requests.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
+import { boxAppSessions } from "./app-sessions.ts";
 import { bindBoxOps } from "./box-ops.ts";
 import { bindCodeHostFns, bindRepairFn, moduleFacts, securityPrsFrom } from "./codehost.ts";
 import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
 
 export { declsOf, type BoardOpts } from "./board.ts";
 export { retireApps, type AppImages } from "./apps.ts";
+export { CANARY_DISCOVERY, CANARY_SCRIPT } from "./canary.ts";
 export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
-export type { AppTransport } from "./apps-data.ts";
 // The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
 export { launcherApps, launcherClient, launcherJobs } from "../sandbox/index.ts";
 export { workerSourceCalls } from "./sources.ts";
+export { boxAppSessions } from "./app-sessions.ts";
 export { moduleFacts, securityPrsFrom } from "./codehost.ts";
 export { bindCheckFns, bindLocalRepoFns, recipeOf, type Checks } from "./checks.ts";
 
@@ -96,7 +98,7 @@ type CoreDeps = {
   // runs on its worker. Absent both, no source runs.
   // The apps platform's deploy port (the launcher's `app` kind), its image builder and the app-facing caller address;
   // absent, the `apps.*` host functions are not registered and no app runs.
-  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "transport" | "jobs" | "renderImage" | "lookup" | "agentsOrgs">;
+  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs">;
   sources?: {
     ws: WorkspaceId;
     loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: { react?: string | undefined; by_entry?: Record<string, string> | undefined } }[];
@@ -249,7 +251,16 @@ export async function startCore(
   // Without the install's publish settings (the protected repos) no PR opens, as no push lands.
   // A maintained repo's `security_prs` entry decides where security fixes open PRs; the install's list covers the rest.
   const publish = sb?.publish ? { ...sb.publish, securityPrs: securityPrsFrom(host, sb.publish.securityPrs) } : undefined;
-  const boxOp = host && deps.modules ? bindBoxOps(host, deps.modules.vault, store, limits) : undefined;
+  // A box's app session goes through the gate (only it reaches an app's network), opened at the box listener's port.
+  const boxPort = deps.sandbox ? new URL(deps.sandbox.launcher.boxUrl).port : "";
+  const appSessions =
+    host && deps.modules
+      ? boxAppSessions({ store, vault: deps.modules.vault, limits, gateSecret: () => gateSecret(deps.modules!.vault), gateUrl: deps.appsGate?.url ?? "http://gate:3130", origin: (app) => `http://${app}.app-session.localhost${boxPort ? `:${boxPort}` : ""}` })
+      : undefined;
+  const boxOp =
+    host && deps.modules
+      ? bindBoxOps(host, deps.modules.vault, store, limits, { ...(deps.apps?.jobs ? { jobs: deps.apps.jobs } : {}), ...(deps.apps?.renderImage ? { image: deps.apps.renderImage } : {}), ...(appSessions ? { appSessions } : {}) })
+      : undefined;
   if (host) bindCodeHostFns(host, store, host.registry.ws, publish && sb ? { ...publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
   if (host && git && sb) bindRepairFn(host, git, sb.scope.listed);
@@ -312,7 +323,7 @@ export async function startCore(
   if (host) registerSourceOps(host);
   // The apps gate's view of the install (its route table, who a visitor is): the deployed apps' keys and addresses come from it too.
   const gateDeps: GateDeps | undefined = host && deps.modules
-    ? { store, ws: host.registry.ws, vault: deps.modules.vault, signin: () => deps.board?.origin ?? http?.url ?? "", ...(deps.appsGate?.appOrigin ? { appOrigin: deps.appsGate.appOrigin } : {}), setting: (k) => view.get(host.registry.ws, k), session: (c) => identity.session(c) }
+    ? { store, ws: host.registry.ws, vault: deps.modules.vault, ...(appSessions ? { boxSession: appSessions.check } : {}), signin: () => deps.board?.origin ?? http?.url ?? "", ...(deps.appsGate?.appOrigin ? { appOrigin: deps.appsGate.appOrigin } : {}), setting: (k) => view.get(host.registry.ws, k), session: (c) => identity.session(c) }
     : undefined;
   if (host && deps.apps && gateDeps) {
     const db = String((await store.pool.query("select current_database() as db")).rows[0]?.db);
@@ -324,7 +335,7 @@ export async function startCore(
   const srcCfg = deps.sources ?? (host && deps.modules ? { ws: host.registry.ws, vault: deps.modules.vault, calls: workerSourceCalls(host), loaded: [] } : undefined);
   const schemaDeps = srcCfg ? { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
   if (host && deps.apps && deps.modules && schemaDeps) {
-    bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps), ...(deps.apps.transport ? { transport: deps.apps.transport } : {}) });
+    bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps) });
   }
   if (srcCfg && schemaDeps) {
     for (const l of srcCfg.loaded) {
@@ -684,6 +695,7 @@ export async function startCore(
       gateway: { limits, price: sb.price, openrouterKey: sb.openrouterKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) },
       wake: reconciler.wake,
       ...(boxOp ? { boxOp } : {}),
+      ...(appSessions ? { appRelay: appSessions.relay } : {}),
     });
     // The listener's reopen gate answers 503 before it is open: nothing bills spend from a held kernel, and the harness retries.
     for (const r of routes) http.route(r.method, r.pattern, r.handler, { ...(r.maxBody ? { maxBody: r.maxBody } : {}), ...(r.stream ? { stream: true } : {}) });

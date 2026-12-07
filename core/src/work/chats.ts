@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AgentId, refuse, TaskId, type Actor, type Refusal } from "../kinds/index.ts";
+import { maskSecrets } from "../text/index.ts";
 import { authorityFor, comment, createTask, emit, type W } from "./tasks.ts";
 
 // The owner's chats: a chat is a task that names the agent it is with (`chat_agent`), and an agent has as many as the owner
@@ -16,7 +17,8 @@ export type Said = { task: TaskId; comment: string };
 export async function startChat(w: W, agent: AgentId, by: Actor, first: string, request?: string): Promise<Said | Refusal> {
   const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, agent]);
   if (!rows[0]) return refuse("agent_off", "this teammate is turned off");
-  const line = first.split("\n")[0]?.trim() || `Chat with ${z.string().parse(rows[0].name)}`;
+  // Masked before the title is cut, so a key straddling the cut is never half posted.
+  const line = (by.kind === "user" || by.kind === "connector" ? maskSecrets(first) : first).split("\n")[0]?.trim() || `Chat with ${z.string().parse(rows[0].name)}`;
   const key = request ? `chat.start:${request}` : undefined;
   const task = await createTask(w, { title: line.length > 120 ? `${line.slice(0, 117)}...` : line, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, ...(key ? { effect: { key, item: key } } : {}) });
   return { task, comment: await comment(w, task, { body: first, by, ...(key ? { effect: { key: `${key}:first`, item: key } } : {}) }) };

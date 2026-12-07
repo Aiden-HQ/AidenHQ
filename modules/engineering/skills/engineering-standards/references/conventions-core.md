@@ -178,13 +178,16 @@ cite them) for any change under `core/`.
   left. The exceptions. A box's `gh` (legacy parity): per call it is handed the code
   host's token narrowed to one repo in the legacy scope (never the instance repo) and to contents and pull requests
   read, one hour at most, only into the real gh process's environment and only while the session is trusted
-  (`/sandbox/git-token`); it is never a write token. A login the owner supplied for a site, not a vendor connection: a
-  module's box op (`/v1/jobtools/module/<m>/<op>`, `core/src/runtime/box-ops.ts`) may name one entry of its own `box: true`
-  map secret, and the kernel releases that entry's declared fields to a trusted session only as the module decides from the
-  kernel's record of the attempt holding it and its task, each op authorized as that attempt's `code.code_session` call
-  (Design's app login for its own running pass, owner 2026-12-07; shipped off until the box gets only cookies); the answer
-  is never logged, stored or a tool result. An untrusted session (its task's code came from outside the repository) gets no
-  read tools and is never pushed.
+  (`/sandbox/git-token`); it is never a write token. An untrusted session (its task's code came from outside the
+  repository) gets no read tools and is never pushed.
+  A login the owner supplied for a site never enters a box: a module's box op (`/v1/jobtools/module/<m>/<op>`,
+  `core/src/runtime/box-ops.ts`) may name one entry of its own `box: true` map secret, and the kernel signs in with it in a
+  one-shot job of the computer image and hands the trusted session on the app's own repo only the signed-in browser state,
+  cut to the login's site (refused whole if it holds a hidden field). An AidenHQ app's session is a cookie the kernel's relay checks per request
+  (`core/src/runtime/app-sessions.ts`: GET/HEAD only, the read-only member identity added kernel-side). Both are decided by
+  the module from the kernel's record of the attempt, its task (filed by that module's subscriber) and its session (repo,
+  default-branch base), each op authorized as that attempt's `code.code_session` call (Design's pass sign-in, owner
+  2026-12-07); no login is logged, stored or a tool result.
   The owner's Claude plan login lives in the launcher's tool-less claude box; a Claude-harness session on OpenRouter calls
   the gateway with its sandbox token. The last exception (owner, 2026-12-07; legacy engine-claude parity): a session on the
   owner's Claude plan, opt-in by choosing Claude as the model provider, gets that login folder mounted read-write at
@@ -221,6 +224,8 @@ cite them) for any change under `core/`.
   `reportStatus` (which appends `connection.status`), and "what to do" is derived once by the pure `connectionView`. Every
   surface (Connections, the banner, Get started, the owner MCP) reads that row. Enforced by:
   `core/test/flows/connection-status.test.ts`.
-- **[R:core.migration-order]** The migrator applies every unapplied migration in number order, even one numbered below the
-  newest applied (lanes merge in parallel), and refuses one whose applied file was edited; numbers are unique. Enforced by:
+- **[R:core.migration-order]** The migrator applies every unapplied migration in file-name order, even one that sorts below the
+  newest applied (lanes merge in parallel), and refuses one whose applied file was edited. New migrations are named
+  `core/migrations/YYYYMMDDHHMM_name.sql` (UTC, when you create the file), so two lanes never take the same name; the
+  `NNNN_` files stop at 0096 and sort first. A migration that needs another of yours takes a later minute than it. The ledger is keyed by file name. Enforced by:
   `core/test/flows/store.test.ts`, `core/test/flows/migrations.test.ts`.

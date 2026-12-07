@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import { Actor, Authority, HostConfig, HostResult, WorkspaceId } from "../kinds/index.ts";
-import { moduleServices } from "../modhost/index.ts";
+import { asEnv, moduleServices, SERVICE_CORE_SETTINGS } from "../modhost/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { SettingsPorts } from "./kinds.ts";
 import { ctxOf, HOST_KEYS, hostSubject, lockSubjects, save } from "./revisions.ts";
@@ -89,6 +89,13 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
         env[name] = Array.isArray(v) ? v.join(",") : typeof v === "string" ? v : v === null || v === undefined ? "" : JSON.stringify(v);
       }
       foreignEnv[m.name] = env;
+    }
+    // An enabled official module's own services fill `${settings.<key>}` (and test `when`) in the release's entries: the values of the
+    // settings their manifest reads, its own and the owner's name and email, by key, in the same channel.
+    for (const m of ports.modules(ws).filter((x) => x.tier === "official" && foreign.includes(x.name) && !x.adapterEnv && x.serviceSettings?.length)) {
+      const values: Record<string, string> = {};
+      for (const k of m.serviceSettings ?? []) if (ctx.catalog.decl(k)?.module === m.name || SERVICE_CORE_SETTINGS.includes(k)) values[k] = asEnv(await asOf(k));
+      foreignEnv[m.name] = values;
     }
     // A module's own service reads only settings the catalog gives that module, as of r.
     const services = await moduleServices(tx, ws, own, async (module, key) => (ctx.catalog.decl(key)?.module === module ? asOf(key) : undefined));

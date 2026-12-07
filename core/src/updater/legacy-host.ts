@@ -326,9 +326,9 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       const set = envValue("AIDENHQ_INSTANCE_DIR");
       const instance = set ? (isAbsolute(set) ? set : join(root, set)) : null;
       const logs = await runnerLogs();
-      const linked = existsSync(join(root, "data")) ? realpathSync(join(root, "data")) : null;
       const notes = await notesVault(envValue("VAULT_DIR"));
-      return { root, uid: st.uid, gid: st.gid, instance: instance && existsSync(instance) ? instance : null, logs: existsSync(logs) ? logs : null, data: linked && linked !== join(root, "data") ? linked : null, notes };
+      return { root, uid: st.uid, gid: st.gid, instance: instance && existsSync(instance) ? instance : null, logs: existsSync(logs) ? logs : null, // Legacy's data directory as aidenhq-freeze resolves it (`AIDENHQ_DATA_DIR`, a symlinked `data/` followed), when it is not `<root>/data`.
+      data: data !== join(root, "data") ? data : null, notes };
     },
     async exposureMode() {
       const file = join(root, "config", "exposure");

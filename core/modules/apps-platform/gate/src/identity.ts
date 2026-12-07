@@ -11,6 +11,8 @@ const LEEWAY_S = 60;
 
 /** A person's stable, opaque id: the same under every sign-in method, from the email that method verified. */
 export const subOf = (email: string) => `u_${createHash("sha256").update(`aidenhq-user:${email.trim().toLowerCase()}`).digest("base64url").slice(0, 22)}`;
+/** The test user's own id (legacy testSubOf): never a person's `subOf`, whatever email the owner gives it. */
+export const testSubOf = (email: string) => `u_${createHash("sha256").update(`aidenhq-test-user:${email.trim().toLowerCase()}`).digest("base64url").slice(0, 22)}`;
 
 export type Signer = { key: KeyObject; kid: string };
 /** The gate's Ed25519 signing key (PKCS#8 PEM) and its kid: the first 16 characters of base64url(sha256(raw public key)). */
@@ -20,7 +22,7 @@ export function signer(pem: string): Signer {
   return { key, kid: createHash("sha256").update(Buffer.from(x, "base64url")).digest("base64url").slice(0, 16) };
 }
 
-export type Person = { email: string; name: string; role: string; idp: string };
+export type Person = { email: string; name: string; role: string; idp: string; sub?: string };
 /** The token the app sees for one request: iss aidenhq-gate, aud the app, five minutes. */
 export function mint(s: Signer, app: string, p: Person, now = Date.now()): Promise<string> {
   const iat = Math.floor(now / 1000);
@@ -28,7 +30,7 @@ export function mint(s: Signer, app: string, p: Person, now = Date.now()): Promi
     .setProtectedHeader({ alg: "EdDSA", kid: s.kid, typ: "JWT" })
     .setIssuer("aidenhq-gate")
     .setAudience(app)
-    .setSubject(subOf(p.email))
+    .setSubject(p.sub ?? subOf(p.email))
     .setIssuedAt(iat)
     .setExpirationTime(iat + TTL_S)
     .sign(s.key);

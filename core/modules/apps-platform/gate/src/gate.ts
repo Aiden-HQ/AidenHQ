@@ -6,8 +6,8 @@
 //   network pool is refused here, and /apps/v1/* never passes, so no app reaches another app or the kernel through it.
 // - the app door (:3131, reached only from an app network): /apps/v1/* to the kernel with the app's own Authorization and the
 //   gate secret, and nothing else. The kernel's app caller route checks the app's token (core/src/modhost/apps.ts).
-// App sessions (<app>.app-session.internal, relayed by the kernel for the owner's own Claude) carry X-AidenHQ-App-Session,
-// which the kernel checks for that app. Every inbound identity header and auth cookie is stripped before an app sees anything.
+// App sessions (<app>.app-session.internal, relayed by the kernel for the owner's own Claude, or for a box's read-only session)
+// carry X-AidenHQ-App-Session, which the kernel checks for that app; a box's session reads only, as the identity the kernel signed. Every inbound identity header and auth cookie is stripped before an app sees anything.
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import { isIPv4 } from "node:net";
@@ -19,7 +19,7 @@ import { cookieName, cookies, forwardable, proxyHttp, proxyUpgrade, refuseSocket
 
 const APP_SESSION_HOST = /^([a-z0-9][a-z0-9-]{0,39})\.app-session\.internal$/;
 const APP_SESSION_HEADER = "x-aidenhq-app-session";
-const APP_SESSION_SHAPE = /^ahqs_[A-Za-z0-9_-]{43}$/;
+const APP_SESSION_SHAPE = /^ahq[sb]_[A-Za-z0-9_-]{43}$/;
 // The gate's own session cookie on an app host: host-only (__Host- forbids Domain), its own name so no Board cookie is touched.
 export const SESSION_COOKIE = "__Host-aidenhq-gate.session";
 // The handoff's browser binding (login CSRF): a random nonce set here and sent as `state`; the kernel binds the code to it.
@@ -44,6 +44,11 @@ export function parsePool(v: string): Pool {
 const inPool = (ip: string, p: Pool) => {
   const v = ip.replace(/^::ffff:/, "");
   return isIPv4(v) && v.startsWith(`${p.a}.${p.b}.`);
+};
+/** The canary range: the top /20 of the app pool (`a.b.240.0/20`), the launcher's per-run canary networks, never an app's. */
+export const inCanary = (ip: string, p: Pool) => {
+  const v = ip.replace(/^::ffff:/, "");
+  return isIPv4(v) && v.startsWith(`${p.a}.${p.b}.`) && Number(v.split(".")[2]) >= 240;
 };
 /** An app's address (`ip:port`) only when it lies inside the pool: the gate is never pointed at the host or a core service. */
 export function target(address: string | null, p: Pool): { host: string; port: number } | undefined {
@@ -185,7 +190,8 @@ export function accessPage(p: AccessPage): string {
 const no = (status: number, msg: string, extra: Omit<Refusal, "status" | "msg"> = {}): Decision => ({ refuse: { status, msg, ...extra } });
 export type Log = (o: Record<string, unknown>) => void;
 
-export type GateDeps = { kernel: Kernel; signer: () => Signer; pool: Pool; log?: Log; front?: (token: string, aud: string, f: FrontDoor) => Promise<string> };
+// `secret`: the gate secret, which the kernel's box relay sends with a box's session (`ahqb_`); absent, no box session passes.
+export type GateDeps = { kernel: Kernel; signer: () => Signer; pool: Pool; secret?: () => string; log?: Log; front?: (token: string, aud: string, f: FrontDoor) => Promise<string> };
 
 /** The visitor door (:3130). */
 export function createGate(d: GateDeps): Server {
@@ -306,13 +312,19 @@ export function createGate(d: GateDeps): Server {
   async function appSession(req: IncomingMessage, t: Table, app: string, r: { norm: URL; raw: string; read: boolean; upgrade: boolean }): Promise<Decision> {
     const presented = req.headers[APP_SESSION_HEADER];
     if (typeof presented !== "string" || !APP_SESSION_SHAPE.test(presented)) return no(401, "unauthorized: no app session");
+    // A box's session comes only through the kernel's box relay, which proves itself with the gate secret.
+    const kernelSent = typeof req.headers[GATE_HEADER] === "string" && !!d.secret && safeEqual(String(req.headers[GATE_HEADER]), d.secret());
+    if (presented.startsWith("ahqb_") && !kernelSent) return no(401, "unauthorized: no app session");
     const s = await d.kernel.appSession({ token: presented, app });
     if (!s) return no(401, "unauthorized: this app session has ended: call app_session again");
     if (under(r.norm, r.raw, "auth") || under(r.norm, r.raw, "aidenhq")) return no(404, "not found");
+    if ("read_only" in s && (r.upgrade || !r.read)) return no(405, "read-only: this session may only GET and HEAD");
     if ((r.upgrade || !r.read) && req.headers.origin !== undefined && req.headers.origin !== s.origin) return no(403, "forbidden: cross-origin");
     const at = Object.hasOwn(t.apps, app) ? target(t.apps[app]?.address ?? null, d.pool) : undefined;
     if (!at) return no(404, "not found: the app isn't running");
-    return { pass: { app, at, token: await signFor(app, s, "app-session"), host: new URL(s.origin).host, proto: "https", ...(t.identity ? { strip: t.identity.header } : {}) } };
+    const origin = new URL(s.origin);
+    const token = "read_only" in s ? s.identity : await signFor(app, s, "app-session");
+    return { pass: { app, at, token, host: origin.host, proto: origin.protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}) } };
   }
 
   const plain = (res: ServerResponse, status: number, msg: string, headers: OutgoingHttpHeaders = {}) =>
@@ -461,7 +473,8 @@ export function createAppDoor(d: { kernel: string; secret: () => string; pool: P
   const k = new URL(d.kernel);
   const server = createServer((req, res) => {
     const path = String(req.url ?? "").split("?")[0] ?? "";
-    if (!inPool(peerOf(req), d.pool)) return void res.writeHead(403, { "content-type": "text/plain" }).end("forbidden: the app door is for apps\n");
+    // The canary range (test-door.ts) is the canary browser's, never an app's: it reaches the test door alone.
+    if (!inPool(peerOf(req), d.pool) || inCanary(peerOf(req), d.pool)) return void res.writeHead(403, { "content-type": "text/plain" }).end("forbidden: the app door is for apps\n");
     if (!path.startsWith("/apps/v1/") || ENCODED.test(path) || path.includes("/../") || path.endsWith("/..")) return void res.writeHead(404, { "content-type": "text/plain" }).end("not found\n");
     const h: OutgoingHttpHeaders = { host: k.host, [GATE_HEADER]: d.secret() };
     for (const name of ["authorization", "content-type", "content-length", "accept"]) {

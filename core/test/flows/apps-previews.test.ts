@@ -92,12 +92,12 @@ async function previewWorld() {
   const pr = (kind: string, number: number, head: string, more: Record<string, unknown> = {}) => invoke("on_github", [event(kind, number, head, more)]);
   const tick = () => invoke("on_previews", [{ position: String(++n), kind: "apps-platform.tick", body: { name: "previews" } }]);
   const rows = async () => (await w.q("select name, sha, state, reason, address from core.app_previews where workspace_id = $1 order by name", [w.ws])).map((r) => ({ ...r }));
-  const settled = (names: string[]) => until(`previews ${names.join(", ")} settled`, async () => {
+  const upNow = (names: string[]) => until(`previews ${names.join(", ")} upNow`, async () => {
     const r = await rows();
     return names.every((x) => r.some((p) => p.name === x && (p.state === "healthy" || p.state === "failed"))) && r;
   });
   const gate = (settings: Record<string, unknown>): GateDeps => ({ store: w.core.store, ws: w.ws, vault: w.vault.vault, signin: () => "https://board.example.com", setting: (k) => settings[k], session: async () => undefined });
-  return { ...w, fake, built, held, setting, share, event, pr, tick, take, invoke, rows, settled, gate };
+  return { ...w, fake, built, held, setting, share, event, pr, tick, take, invoke, rows, upNow, gate };
 }
 
 test("a shared app's newest three same-repository PRs into its branch preview at their heads, as the parent with the overrides", async () => {
@@ -109,11 +109,11 @@ test("a shared app's newest three same-repository PRs into its branch preview at
   await a.share("dash", "dash.example.com", "aud-dash");
   await a.setting("app_previews", true);
   await until("previews on", async () => (await a.tick(), (await a.rows()).length > 0));
-  await a.settled(["dash-pr-1"]);
+  await a.upNow(["dash-pr-1"]);
 
   // PRs 2 to 5 into main from the same repository, 6 from a fork, 7 into another branch: the newest three of 1-5 preview.
   await a.invoke("on_github", [...[2, 3, 4, 5].map((x) => a.event("pull_request.opened", x, sha(String(x)))), a.event("pull_request.opened", 6, sha("6"), { fork: true }), a.event("pull_request.opened", 7, sha("7"), { base_ref: "dev" })]);
-  await a.settled(["dash-pr-3", "dash-pr-4", "dash-pr-5"]);
+  await a.upNow(["dash-pr-3", "dash-pr-4", "dash-pr-5"]);
   await until("dash-pr-1 removed", async () => (await a.rows()).length === 3);
   expect((await a.rows()).map((r) => r.name)).toEqual(["dash-pr-3", "dash-pr-4", "dash-pr-5"]);
   // Built from the parent's repository and branch at the PR's head.
@@ -164,7 +164,7 @@ test("a shared app's newest three same-repository PRs into its branch preview at
   await until("dash-pr-4 removed", async () => !(await a.rows()).some((r) => r.name === "dash-pr-4"));
   expect(a.fake.stops).toContainEqual({ name: "dash-pr-4", gen: 1, remove: true });
   expect((await a.q("select 1 from pg_roles where rolname = $1", [await a.host.apps.login("dash-pr-4")])).length).toBe(0);
-  await a.settled(["dash-pr-2"]);
+  await a.upNow(["dash-pr-2"]);
 
   // The gate: each preview at pr-<n>.<host> with the parent's audience, and only while previews are on.
   const on = await gateTable(a.gate({ app_previews: true }));
@@ -183,7 +183,7 @@ test("the gate opens a preview with its parent's role, never lists it on My apps
   await a.share("dash", "dash.example.com");
   await a.setting("app_previews", true);
   await a.pr("pull_request.opened", 9, sha("9"));
-  await a.settled(["dash-pr-9"]);
+  await a.upNow(["dash-pr-9"]);
   await a.q("insert into core.app_roles (workspace_id, app, email, role) values ($1, 'dash', 'ann@example.test', 'member')", [a.ws]);
   const g = a.gate({ app_previews: true, my_apps: { host: "apps.example.com" } });
   // The parent's role, answered for the preview: its identity token is for the preview alone.
@@ -213,7 +213,7 @@ test("a preview that fails says why on its PR and never holds up a production de
   await a.pr("pull_request.opened", 12, sha("f"));
   a.fake.bad.add(digest(sha("d")));
   await a.pr("pull_request.opened", 13, sha("d"));
-  const r = await a.settled(["dash-pr-12", "dash-pr-13"]);
+  const r = await a.upNow(["dash-pr-12", "dash-pr-13"]);
   expect(r.find((x) => x.name === "dash-pr-12")).toMatchObject({ state: "failed", reason: "it couldn't be built or started (npm ci failed)", address: null });
   expect(r.find((x) => x.name === "dash-pr-13")).toMatchObject({ state: "failed", address: null });
   expect(a.fake.stops).toContainEqual({ name: "dash-pr-13", gen: 1, remove: false });

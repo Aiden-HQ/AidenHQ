@@ -44,7 +44,8 @@ function redactOutcome(r: McpOutcome, secrets: readonly string[]): McpOutcome {
     }
   }
 }
-type McpTarget = { url: string; headers: Record<string, string>; credential: boolean; timeoutMs: number };
+// `own`: the address is one of the connection's own module's services (`ownServiceUrl`): plain http on its module network.
+type McpTarget = { url: string; headers: Record<string, string>; credential: boolean; timeoutMs: number; own?: boolean };
 export type Mcp = {
   // `write`: a lost request is never sent again; a read is retried once on a new session.
   // `timeoutMs` and `signal` bound the whole request (a caller's own deadline); the connection's timeout otherwise.
@@ -147,6 +148,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
           timeoutMs: Math.max(1, w.deadline - Date.now()),
           maxBytes: MAX_REPLY,
           signal: ctrl.signal,
+          ...(t.own ? { own: true } : {}),
           onConnect: () => {
             if (mine) w.sent = true;
           },
@@ -239,7 +241,7 @@ export function createMcp(d: { target(connection: string): McpTarget | undefined
       if (!URL.canParse(target.url) || hasSettingRef(target.url) || Object.values(target.headers).some(hasSettingRef)) return { kind: "not_sent", why: `${connection} has a setting still to fill in: set it in Settings → Connections` };
       if (target.credential) {
         // A credential goes only over https (tests' net policy may allow plain http).
-        if (new URL(target.url).protocol !== "https:" && !d.net.allowHttp) return { kind: "not_sent", why: `${connection}'s server is not https, so its credential is not sent` };
+        if (new URL(target.url).protocol !== "https:" && !d.net.allowHttp && !target.own) return { kind: "not_sent", why: `${connection}'s server is not https, so its credential is not sent` };
         // The lookup (a refresh, perhaps) is held to the call's deadline and end like the exchange itself.
         const h = await bounded(
           d.credentials.headers({ connection, account }).catch((err: unknown) => {

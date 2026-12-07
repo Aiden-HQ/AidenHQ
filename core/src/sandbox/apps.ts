@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AppRun, type AppPort, type AppSpec, AppStatus, appRunId } from "../../launcher/protocol.ts";
+import { APP_REQUEST_MAX, AppRequestRefused, AppResponse, AppRun, type AppPort, type AppSpec, AppStatus, appRunId } from "../../launcher/protocol.ts";
 
 // The launcher's implementation of the apps platform's deploy port, over its control API.
 export function launcherApps(o: { url: string; key: string }): AppPort {
@@ -29,6 +29,17 @@ export function launcherApps(o: { url: string; key: string }): AppPort {
       const r = await call(`/runs/${appRunId(name)}/exec`, { method: "POST", body: JSON.stringify({ gen, script, timeoutMs }) });
       if (r === undefined) throw new Error(`app ${name} has no run to exec in`);
       return AppRun.parse(r);
+    },
+    async request(name, gen, request, { timeoutMs = 5 * 60_000 } = {}) {
+      const body = JSON.stringify({ gen, request });
+      if (timeoutMs <= 0) throw new AppRequestRefused("the call's time ran out before it was sent");
+      if (Buffer.byteLength(body) > APP_REQUEST_MAX) throw new AppRequestRefused(`the request is over ${APP_REQUEST_MAX} bytes`);
+      // Ends with the caller's own call: the launcher sends nothing once this connection is gone.
+      const r = await fetch(`${o.url}/runs/${appRunId(name)}/request`, { method: "POST", body, headers: { authorization: `Bearer ${o.key}`, "content-type": "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
+      // Refused before sending (no such run, another generation, a bad request): the app never saw it.
+      if ([400, 404, 409].includes(r.status)) throw new AppRequestRefused(`the launcher didn't send it (${r.status}): ${(await r.text()).slice(0, 500)}`);
+      if (!r.ok) throw new Error(`the launcher's request to ${name} failed (${r.status}): ${(await r.text()).slice(0, 500)}`);
+      return AppResponse.parse(await r.json());
     },
     async logs(name) {
       const r = await call(`/runs/${appRunId(name)}/logs`);

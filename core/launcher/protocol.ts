@@ -147,7 +147,30 @@ export type AppPort = {
   // `npm run <script>` once inside the running generation `gen`, killed at `timeoutMs`; argv only, no shell. A deployer that
   // cannot run commands in an app leaves it out.
   run?(name: string, gen: number, script: string, timeoutMs: number): Promise<AppRun>;
+  // One HTTP request to the running generation `gen`, sent by the deployer from where the app's own network is reached, to the
+  // address it inspects itself (never one the caller names). A deployer that cannot reach an app leaves it out.
+  request?(name: string, gen: number, req: AppRequest, o?: { timeoutMs?: number }): Promise<AppResponse>;
 };
+// What the kernel sends an app (`app_query`, `app_api`, app_check's schema probe) and what comes back, its body capped.
+export const APP_REQUEST_TIMEOUT_MS = 30_000;
+export const APP_BODY_CAP = 50_000;
+// The launcher's limit on one request's JSON envelope, in bytes; the kernel refuses a larger one before sending.
+export const APP_REQUEST_MAX = 4 * 1024 * 1024;
+export const AppRequest = z
+  .object({
+    method: z.enum(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
+    // A plain path with its query, always under the app's own origin.
+    path: z.string().regex(/^\/(?!\/)[\x21-\x7e]*$/, "a path starting with a single /").max(2000),
+    headers: z.record(z.string().regex(/^[a-z0-9-]{1,64}$/), z.string().max(8192)).refine((h) => Object.keys(h).length <= 8, "at most 8 headers"),
+    body: z.string().max(1024 * 1024).optional(),
+  })
+  .strict();
+export type AppRequest = z.infer<typeof AppRequest>;
+export const AppResponse = z.object({ status: z.number().int(), headers: z.record(z.string(), z.union([z.string(), z.array(z.string())])), body: z.string(), cut: z.literal(true).optional(), interrupted: z.literal(true).optional() }).strict();
+// `cut`: the body reached APP_BODY_CAP; `interrupted`: the app stopped sending partway (what arrived is the body).
+export type AppResponse = z.infer<typeof AppResponse>;
+/** The deployer refused the request before sending it (another generation runs, a bad path): the app never saw it. */
+export class AppRequestRefused extends Error {}
 export const AppRun = z.object({ exitCode: z.number().int().nullable(), timedOut: z.boolean(), output: z.string() }).strict();
 export type AppRun = z.infer<typeof AppRun>;
 
@@ -163,7 +186,8 @@ export const JobSpec = z
     command: z.array(z.string()).min(1).max(16),
     input: z.string().max(JOB_INPUT_MAX),
     timeoutMs: z.number().int().positive().max(10 * 60_000),
-    network: z.union([z.literal("boxes"), z.object({ app: AppName }).strict()]),
+    // `canary`: app_page_canary's browser, on a network of its own whose one other member is the gate's test door.
+    network: z.union([z.literal("boxes"), z.object({ app: AppName }).strict(), z.object({ canary: AppName }).strict()]),
   })
   .strict();
 export type JobSpec = z.infer<typeof JobSpec>;

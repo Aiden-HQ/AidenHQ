@@ -7,8 +7,8 @@
 //   open --release <r>          insert core_meta.reopened for <r> (idempotent) and wake the held kernel
 //   ready                       exit 0 when the kernel is open and ready
 //   sandbox-args official [-- <cmd...>]   print, as JSON, the bwrap argv the bundled worker's sandbox builds for <cmd>
-//   provision [--gate] [<adapter>...]   create the vault files a container mounts (adapter bearers, the send key, the gate's secret and key)
-//   setup-link [--hash h] [--email e]   a one-time /setup?token= path (--hash stores the caller's own token hash instead)
+//   provision [--gate] [--generate f,..] [--empty f,..] [--shared f,..] [--identity-keys] [<adapter>...]   create the vault files a container mounts (adapter bearers, the send key, the gate's secret and key, module services' keys)
+//   setup-link [--hash h] [--email e] [--name n]   a one-time /setup?token= path (--hash stores the caller's own token hash instead)
 //   reset <email>               end the account's sessions, clear its authenticator, print a setup link bound to its email
 //   verify --from <legacy root> [--pc-schema s] [--warehouse-url u]   check the imported core against the frozen legacy stores
 //                               (the warehouse URL defaults to AIDENHQ_LEGACY_WAREHOUSE_URL); prints the report JSON,
@@ -33,7 +33,7 @@ import { bwrapSandbox, fileVault } from "../src/modhost/index.ts";
 import { openStore } from "../src/store/index.ts";
 
 const [cmd, ...args] = process.argv.slice(2);
-const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u] | import (--check | --apps | --connections-plan | --stage-copy | --stage <s> | --report --post) … | accounts --live | signin-check | launcher";
+const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] [--name n] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u] | import (--check | --apps | --connections-plan | --stage-copy | --stage <s> | --report --post) … | accounts --live | signin-check | launcher";
 const flag = (name: string) => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
@@ -86,7 +86,8 @@ switch (cmd) {
     };
     const hash = value("--hash");
     const email = value("--email");
-    const out = await runSetupLink(process.env, { ...(hash ? { hash } : {}), ...(email ? { email } : {}) });
+    const name = value("--name");
+    const out = await runSetupLink(process.env, { ...(hash ? { hash } : {}), ...(email ? { email } : {}), ...(name ? { name } : {}) });
     console.log(out);
     break;
   }
@@ -97,7 +98,11 @@ switch (cmd) {
     break;
   }
   case "provision": {
-    const made = runProvision(process.env, { gate: args.includes("--gate"), adapters: args.filter((a) => !a.startsWith("--")) });
+    // `--generate a,b` and `--empty a,b` take a value; every other bare word is an adapter spec.
+    const valued = new Set(["--generate", "--empty", "--shared"]);
+    const list = (f: string) => (args[args.indexOf(f) + 1] ?? "").split(",").filter(Boolean);
+    const adapters = args.filter((a, i) => !a.startsWith("--") && !valued.has(args[i - 1] ?? ""));
+    const made = runProvision(process.env, { gate: args.includes("--gate"), adapters, generate: args.includes("--generate") ? list("--generate") : [], empty: args.includes("--empty") ? list("--empty") : [], shared: args.includes("--shared") ? list("--shared") : [], identityKeys: args.includes("--identity-keys") });
     console.log(made.length ? `provisioned ${made.join(", ")}` : "nothing to provision");
     break;
   }

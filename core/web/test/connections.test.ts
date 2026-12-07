@@ -177,9 +177,61 @@ describe("Reconnect banner", () => {
     expect(el.textContent).toContain("GitHub needs reconnecting");
     expect(el.querySelector("a")?.getAttribute("href")).toBe("#/connections");
   });
+
+  it("offers a quiet button: the page's one filled button stays elsewhere", async () => {
+    const { el } = await mount(createElement(ReconnectBanner), { "GET /api/connections/banner": () => ({ rows: [{ connection: "github", name: "GitHub" }] }) });
+    const link = el.querySelector("a[href='#/connections']");
+    expect(link?.classList.contains("btn")).toBe(true);
+    expect(link?.classList.contains("primary")).toBe(false);
+  });
 });
 
 describe("Setup flow", () => {
+  it("shows each step's own title and instructions: marked list items, a Copy chip on the redirect address, no raw markers", async () => {
+    const text = "1. {#client} Open [the console](https://console.example.test/clients), add this redirect: `https://board.example.test/google/callback`\n2. {#paste} Paste the **Client ID** below.";
+    const guide = { module: "google", redirect: { url: "https://board.example.test/google/callback", via: "callback" }, flows: [{ id: "create", label: "Create one", steps: [{ id: "google_client_id", kind: "paste", secret: "google_client_id", title: "Make a Google app", text }] }] };
+    const { el } = await mount(createElement(SetupFlow, { module: "google", onDone: () => {}, onSignIn: () => {} }), { "GET /api/connections": () => list, "GET /api/connections/setup/google": () => guide });
+    expect(el.querySelector(".setup-step h2")?.textContent).toContain("Make a Google app");
+    expect(el.querySelector(".setup-steps")?.textContent).toContain("Open the console");
+    expect(el.textContent).not.toContain("{#");
+    expect(el.querySelector("#step-client")).not.toBeNull();
+    expect(el.querySelector(".setup-chip code")?.textContent).toBe("https://board.example.test/google/callback");
+    expect(el.querySelector(".setup-chip .setup-copy")?.textContent).toBe("Copy");
+    expect(el.querySelector("a.setup-link-btn")?.getAttribute("href")).toBe("https://console.example.test/clients");
+  });
+
+  it("a recovery link that names a step opens the way holding it, and keeps its instructions in view once done", async () => {
+    location.hash = "#/connections/setup/google?step=audience";
+    const guide = {
+      module: "google",
+      flows: [
+        { id: "colleague", label: "I already have a client", steps: [{ id: "google_client_id", kind: "paste", secret: "google_client_id", title: "Ask for the client", text: "1. {#client} Ask a colleague." }] },
+        { id: "create", label: "Create one", steps: [{ id: "google_client_id", kind: "paste", secret: "google_client_id", title: "Make a Google app", text: "1. {#audience} Pick the audience." }, { id: "connect", kind: "wait", title: "Connect Google", text: "Redo the [audience step](#/connections/setup/google?step=audience)." }] },
+      ],
+    };
+    const { el } = await mount(createElement(SetupFlow, { module: "google", onDone: () => {}, onSignIn: () => {} }), { "GET /api/connections": () => list, "GET /api/connections/setup/google": () => guide });
+    expect(el.querySelector(".setup-step h2")?.textContent).toContain("Make a Google app");
+    expect(el.querySelector("#step-audience")?.textContent).toContain("Pick the audience.");
+    // The same link followed inside the open page, from another way.
+    location.hash = "";
+    await act(async () => {
+      el.querySelectorAll<HTMLButtonElement>("[role=radio], button").forEach((b) => b.textContent === "I already have a client" && b.click());
+    });
+    await settle();
+    expect(el.querySelector(".setup-step h2")?.textContent).toContain("Ask for the client");
+    location.hash = "#/connections/setup/google?step=audience";
+    await act(async () => void window.dispatchEvent(new Event("hashchange")));
+    await settle();
+    location.hash = "";
+    expect(el.querySelector(".setup-step h2")?.textContent).toContain("Make a Google app");
+  });
+
+  it("titles a step by its id when the module wrote no title", async () => {
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), { "GET /api/connections": () => list, "GET /api/connections/setup/slack": () => ({ module: "slack", flows: [{ id: "bot", label: "Bot", steps: [{ id: "slack_config_token", kind: "paste", secret: "slack_config_token" }] }] }) });
+    expect(el.querySelector(".setup-step h2")?.textContent).toContain("Slack config token");
+    expect(el.querySelector(".setup-steps")).toBeNull();
+  });
+
   const flows = { module: "slack", flows: [{ id: "bot", label: "Bot", steps: [{ id: "token", kind: "paste", secret: "bot_token" }, { id: "sign_in", kind: "wait" }] }] };
   it("sends the pasted value to the step, then finishes once this module's connection reads connected", async () => {
     let done = false;

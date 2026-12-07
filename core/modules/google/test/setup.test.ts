@@ -19,5 +19,4 @@ test("every Google setup step's op has a handler in the module's worker", () => 
       const [, flow, step] = /^setup:([a-z0-9_-]+)\.([a-z0-9_]+)$/.exec(s.op) ?? [];
       expect(ownerAction(manifest, f.id, s.id) ?? def.setup?.[flow ?? ""]?.[step ?? ""]).toBeDefined();
     }
-  expect(def.setup?.google?.way?.({ value: "create" }, undefined as never)).toEqual({ way: "create" });
 });

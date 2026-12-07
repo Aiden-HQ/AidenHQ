@@ -2,7 +2,7 @@
 
 The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with its own `bun.lock`, like `kernel/`.
 
-- Layout: `src/<module>/` is a module with one public entry, `index.ts`; `migrations/NNNN_name.sql` are forward-only;
+- Layout: `src/<module>/` is a module with one public entry, `index.ts`; `migrations/YYYYMMDDHHMM_name.sql` (UTC time you create the file; never the next number: the old `NNNN_` files stop at 0096) are forward-only;
   tests and the harness live in `test/` and import modules through their entries only.
 - `bun run check` is the fast rung (typecheck). `bun run db` starts Postgres 18 (`compose.dev.yaml`); `bun run test` runs
   the flow tests on real Postgres through `DATABASE_URL` (default `postgres://postgres:postgres@127.0.0.1:54318/postgres`).
@@ -33,7 +33,12 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   service `gate`. Its visitor door (:3130) is Caddy's target for app hosts (and for a front door: setting `app_front`
   publishes `<tailnet IP>:<port>` in every exposure mode through its own host-network Caddy, the compose service `front`); its app door (:3131) is the only way an app reaches
   the kernel (`/apps/v1/*`, with the gate secret). It holds no state: the route table, who a visitor is, handoffs and app
-  sessions are the kernel's (`src/modhost/gate.ts`, every route behind the vault's `gate/secret`).
+  sessions are the kernel's (`src/modhost/gate.ts`, every route behind the vault's `gate/secret`). Its test door (:3132,
+  `gate/src/test-door.ts`) serves only `app_page_canary`'s browser: the owner's test user (setting `test_user { email, apps }`),
+  minted by the kernel's `apps.canary` (`src/runtime/apps.ts`, its own renderer in `src/runtime/canary/`) for the calling
+  agent's own open task, checked on every request and revoked after the run (`src/modhost/test-sessions.ts`,
+  `core.test_sessions` is also the audit). The browser runs on a per-run Docker internal network from the app pool's top /20
+  whose one other member is the gate (`launcher/appnet.ts` `ensureCanaryNetwork`); the visitor and app doors refuse that range.
 - Check runs (`src/runtime/checks.ts`): a module that declares `checks:` (a strict schema in `sdk/src/manifest.ts`) gets the host functions `checks.run` (only a recipe's name: its command, folder and hash come from the caller's installed manifest and files, the repo must be in the install's scope), `checks.result` (its own checks only), `checks.verify` (the hash must be its recipe's as installed now) and `checks.kept` (the file a finished `keep: true` recipe left at `/aidenhq-out/keep`, its own checks only, never while the box runs). A recipe's typed `spec:` lands at `$AIDENHQ_SPEC` with each named commit's tree once, under `/aidenhq-out/<field>/` of the first field naming it (a `merge_base` field is resolved against the head; an `input` field names a file the module uploaded with `checks.input { content } -> { sha256 }` (2 MiB at most; kept under the module in `core.staged_files`, so it lives a day; a `files.stage` key can never be one) and is laid whole as a copy, mode 0444, at `/aidenhq-out/<field>` (not `home`, `keep` or `sbom`); a link or submodule is a file holding its target or commit; `repo` and `head` are the run's own), its folder at `/aidenhq-judge`, and `model: true` gives the box a token that opens only the model routes, billed to the check's own envelope. `check.finished` (id and verdict only) reaches a module subscriber on `core`. `local_repos: true` (product-only) adds `codehost.local_{create,open,read,merge}` over the bare repos of org `local` (`src/sandbox/local-changes.ts`): a merge lands only the head whose named check's receipt the kernel verifies, under the repo's lock (`core/modules/codehost-local/`).
 - Ship's conflict repair (`core/modules/ship/src/repair.ts`, `repairConflict`): its `ship-repair` check (no model, no credential) merges the base's live tip into the PR's head and regenerates generated paths and conflicted lockfiles; what it kept becomes the code host's gated `github.pr_apply_repair` (`core/modules/github/src/repair.ts`): the kernel makes git's merge in its cache and lays the kept files over it only on generated paths and conflicted lockfiles (`codehost.repair_merge`, `src/sandbox/repair.ts`), and GitHub gets that exact tree as one commit on the head and the base's tip, with a fast-forward of the PR's branch (checked again right before sending), never on a fork. Only an official module makes a gated write with no review (`runtime/routing.ts`). Leftover conflicts and a stopped generator go to the Engineer; a repair not landed five minutes after it began holds the PR.
 - The apps platform's Board pages are React, in `core/web/src/modules/apps-platform/` (`pages: apps`, drawn by the Board itself in
@@ -44,7 +49,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   app starter and design system are kits copied from `modules/apps-platform/` (`starter/` has its own package, tests and CI area,
   outside core's `bun test`).
 - The apps platform's data tools (`core/modules/apps-platform/src/data.ts`): `app_query` and `app_api` (the kernel checks the caller and
-  paths against the app's `api`, `src/runtime/app-api.ts`, signs the identity token and sends; `AppsHost.transport` is the seam),
+  paths against the app's `api`, `src/runtime/app-api.ts`, signs the identity token and sends it through the deploy port's `request`: the launcher, which reaches every app network from the host, sends it to the routed generation at the address it inspects itself, `POST /runs/<id>/request`), app_check's agent probe (`apps.agent_probe`: the declaration's `checks.agent` or `<first api path>/schema`, GET as the platform's `deploy-check`, only the status and whether it was JSON come back),
   `warehouse_query`, `source_new` and `source_ack` (the kernel's `warehouse.read` runs one statement as the `agents_open` reader login,
   `warehouseReader` in `src/sources/schema.ts`; cursors are the module's own table), in-app requests (the gate's `/.aidenhq/ask` and `/.aidenhq/requests` forward each, with the visitor it verified, to
   `/v1/gate/app-request/{new,one,mine}`, `src/runtime/app-requests.ts`: one child task per viewer under the app's durable task),
@@ -92,13 +97,19 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   you like me to do" notice, an agent's tells its asker (`greetEmpty`). Chats, held inputs and explicit inputs are exempt. A core service stopped for
   5 minutes (the updater's health loop, `composeServices`) reaches the kernel as the `host.alert` event, which the monitoring module files for the
   fleet's operator like any alert (a core service also tells the owner once).
-- A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` and
+- A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` (with the
+  values of the settings their services read, `foreign_settings`: their own, `when` keys, and the owner's name and email) and
   local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by
-  `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call`.
+  `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call`, and an
+  MCP connection may name one of its own module's services at the kernel's address for it (`ownServiceUrl`: the one plain-http,
+  private address allowed). An official module's services are the release's `foreign.<module>.services` in `release-pins.json`
+  (`src/updater/module-services.ts`: images, vault files, read-only host mounts, loopback ports, volume owners, and what a cutover
+  carries from legacy, `src/updater/services-carry.ts`); `test/updater/module-services.test.ts` keeps them in step with the manifests.
 - The release image and the kernel's lifecycle (phase 7): `Dockerfile` (build context: the repository root; `bun run build:image`) holds the
   kernel, the module host, the Board web and the launcher entry behind `ENTRYPOINT aidenhq` (`bin/aidenhq.ts`: `kernel`, `migrate`,
   `schema --packaged`, `prepared`, `open --release <r>`, `ready`, `sandbox-args`, `launcher`). `src/lifecycle/` is the reopen gate (a kernel
   starts held and opens only when `core_meta.reopened` has a row for its release), the SIGTERM drain and the update review.
-  `release-pins.json` pins the upstream images a release names (`release-core.yml` adds the aidenhq image). `src/updater/` also renders the
+  `release-pins.json` pins the upstream and official-module images a release names (`release-core.yml` adds the aidenhq image and the
+  ones it builds: the adapters, the gate, the computer, monitoring's Prometheus and Alertmanager). `src/updater/` also renders the
   compose file (`compose.ts`) and runs the host (`host.ts`: dump, restore, pull, up, prune; the kernel's AppArmor and seccomp profiles are
   in `src/updater/profiles/`). `bun run test:image` builds the image and proves the worker boundary (Linux, AppArmor; CI job `core-image`).

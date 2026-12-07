@@ -84,7 +84,7 @@ test("Slack's events mode is what legacy used: its own slack_events, else legacy
 test("legacy's front door for shared apps becomes the new core's settings; what has no home is listed", async () => {
   const identity = { header: "x-front-identity", issuer: "https://auth.example.test", jwks_url: "https://auth.example.test/jwks", auth_method: "okta" };
   const x = await open({
-    instance: `settings:\n  edge:\n    identity: ${JSON.stringify(identity)}\n    team_domain: team.cloudflareaccess.com\n    front: { address: 100.64.0.1, port: 8443 }\n    my_apps: { host: aidenhq-apps.app.example.test, aud: aud-apps }\n    previews: true\n`,
+    instance: `settings:\n  edge:\n    identity: ${JSON.stringify(identity)}\n    team_domain: team.cloudflareaccess.com\n    front: { address: 100.64.0.1, port: 8443 }\n    my_apps: { host: aidenhq-apps.app.example.test, aud: aud-apps }\n    previews: true\n    test_user: { email: canary@aidenhq.test, apps: [site] }\n`,
   });
   const report = await x.run();
   // Legacy's sign-in for shared apps was Cloudflare Access when app_login was unset.
@@ -95,13 +95,15 @@ test("legacy's front door for shared apps becomes the new core's settings; what 
   expect(await x.w.value("app_front")).toBe("100.64.0.1:8443");
   // The My apps host, as legacy named it.
   expect(await x.w.value("my_apps")).toEqual({ host: "aidenhq-apps.app.example.test", aud: "aud-apps" });
+  // The identity app_page_canary signs in as, and its apps, carried as they were.
+  expect(await x.w.value("test_user")).toEqual({ email: "canary@aidenhq.test", apps: ["site"] });
   expect((await x.w.q("select r.host_state from core.revisions r join core.revision_changes c on c.revision_id = r.id where c.subject_key = 'setting:app_front'"))[0]).toEqual({ host_state: "pending" });
   // Pull request previews, a host setting too (the tunnel routes each shared app's *.<host>).
   expect(await x.w.value("app_previews")).toBe(true);
   expect(report.listed.filter((l) => l.ref.startsWith("edge.")).map((l) => l.ref)).toEqual([]);
   expect(report.listed.some((l) => l.ref === "edge")).toBe(false);
   await x.run();
-  expect((await x.w.q("select 1 from core.revisions")).length).toBe(6);
+  expect((await x.w.q("select 1 from core.revisions")).length).toBe(7);
 });
 
 test("a front door identity whose keys aren't https is refused and listed, never saved", async () => {

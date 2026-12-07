@@ -17,7 +17,7 @@ import { nextSlot, validCron, validZone } from "../schedule/index.ts";
 
 /** A value the loader writes that the owner may also change (phase 5's subjects, same shapes). */
 export type Subject =
-  | { kind: "agent"; agent: AgentId; field: "name" | "models" | "enabled" | "handbook" | "max_parallel" }
+  | { kind: "agent"; agent: AgentId; field: "name" | "models" | "enabled" | "handbook" | "max_parallel" | "title" | "description" }
   | { kind: "grant"; agent: AgentId; connection: string }
   | { kind: "schedule"; schedule: string; field: "cron" | "tz" | "paused" };
 /** The loader's one way to write a manifest value: settings' `seedDefault`, which keeps a value the owner saved. */
@@ -128,7 +128,7 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
     const handbook = [readFileSync(inside(m, `agents/${key}/AGENTS.md`, `agent ${key}'s handbook`), "utf8").trim(), o.instance?.agentRules[key]?.trim()].filter(Boolean).join("\n\n");
     const up = await tx.query(
       `insert into core.agents (workspace_id, key, name, model, effort, skills, module, description) values ($1, $2, $3, $4, $5, $6, $7, $8)
-       on conflict (workspace_id, key) do update set model = excluded.model, effort = excluded.effort, skills = excluded.skills, description = excluded.description
+       on conflict (workspace_id, key) do update set model = excluded.model, effort = excluded.effort, skills = excluded.skills
        where core.agents.module = excluded.module
        returning id`,
       [ws, key, a.name, a.model ?? "role:default", a.effort ?? null, [...new Set([...(a.skills ?? []), ...extraOf(key)])], m.name, a.description ?? ""],
@@ -140,6 +140,9 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
       ["enabled", a.enabled ?? true],
       ["handbook", handbook],
       ["max_parallel", a.max_parallel ?? 1],
+      // Routing reads the description: the module's text, until the instance overrides it (a republish keeps the override).
+      ["title", a.title ?? ""],
+      ["description", a.description ?? ""],
     ];
     for (const [field, value] of seeds) await o.seed(tx, ws, { kind: "agent", agent: id, field }, value);
   }
@@ -692,6 +695,7 @@ const TeamTemplate = z.object({
   effort: z.string().nullable(),
   skills: z.array(z.string()),
   description: z.string(),
+  title: z.string(),
   handbook: z.string(),
   models: z.unknown(),
   max_parallel: z.coerce.number(),
@@ -705,7 +709,7 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
   const listed = new Map<string, string[]>();
   for (const team of Object.values(teams)) {
     const [mod = "", key = ""] = team.template.split(".");
-    const got = (await tx.query("select id, key, module, model, effort, skills, description, handbook, models, max_parallel, enabled, reports_to from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ws, key, mod])).rows[0];
+    const got = (await tx.query("select id, key, module, model, effort, skills, description, title, handbook, models, max_parallel, enabled, reports_to from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ws, key, mod])).rows[0];
     // The template's module isn't loaded: its members wait for its publish.
     if (!got) continue;
     const tpl = TeamTemplate.parse(got);
@@ -720,7 +724,7 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
       // A member key an earlier import left as a plain, disabled agent is adopted; an agent in use, or another module's, never.
       const up = await tx.query(
         `insert into core.agents (workspace_id, key, name, model, effort, skills, module, description, template) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         on conflict (workspace_id, key) do update set model = excluded.model, effort = excluded.effort, skills = excluded.skills, description = excluded.description,
+         on conflict (workspace_id, key) do update set model = excluded.model, effort = excluded.effort, skills = excluded.skills,
            module = excluded.module, template = excluded.template
          where (core.agents.module = excluded.module and core.agents.template = excluded.template) or (core.agents.module is null and core.agents.template is null and not core.agents.enabled)
          returning id`,
@@ -739,7 +743,7 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
         (own.model || own.reasoning_effort) && base
           ? { ...models, openrouter: { model: base.replace(/^openrouter\//, ""), effort: own.reasoning_effort ?? or?.effort ?? tpl.effort ?? "high" } }
           : models;
-      for (const [field, value] of [["name", own.name ?? k], ["models", picks], ["enabled", tpl.enabled], ["handbook", handbook], ["max_parallel", own.max_parallel ?? tpl.max_parallel]] as const)
+      for (const [field, value] of [["name", own.name ?? k], ["models", picks], ["enabled", tpl.enabled], ["handbook", handbook], ["max_parallel", own.max_parallel ?? tpl.max_parallel], ["title", own.title?.trim() ?? tpl.title], ["description", own.description?.trim() ?? tpl.description]] as const)
         await seed(tx, ws, { kind: "agent", agent: id, field }, value);
       await tx.query("update core.agents set reports_to = $3 where workspace_id = $1 and id = $2", [ws, id, tpl.reports_to]);
       for (const g of grants) await seed(tx, ws, { kind: "grant", agent: id, connection: g.connection }, g.tools);

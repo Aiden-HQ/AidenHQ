@@ -1,9 +1,10 @@
 import { nextSlot, validCron, validZone } from "../schedule/index.ts";
 import { z } from "zod";
 import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import { AppIdentity, MyApps } from "../modhost/index.ts";
+import { AppIdentity, MyApps, TestUser } from "../modhost/index.ts";
 import { AgentModels } from "../models/index.ts";
 import type { Tx } from "../store/index.ts";
+import { agentTextProblem, type AgentTextField } from "../text/index.ts";
 import { resumeRoutineSubscriptions, teamsProblems } from "../work/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
 import { MarketplaceValue, ModuleValue, validateValue, type Subject } from "./decide.ts";
@@ -70,6 +71,12 @@ const setting: SubjectKind = {
       const r = MyApps.safeParse(after);
       if (!r.success) return refuse("invalid", `my_apps must be { host, aud? }: a lowercase DNS name and, when set, a non-empty audience (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
     }
+    if (s.kind === "setting" && s.key === "test_user" && after !== null) {
+      const r = TestUser.safeParse(after);
+      if (!r.success) return refuse("invalid", `test_user must be { email, apps }: an email address and a non-empty list of app names, each once (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
+      // The test user is never a real person: not the owner, not any account.
+      if (await one(tx, "select 1 from core.users where workspace_id = $1 and lower(email) = $2", [ws, r.data.email])) return refuse("invalid", "test_user's email is an account's: give the test user an address no account has (e.g. canary@aidenhq.test)");
+    }
     if (s.kind === "setting" && s.key === "organisation") return switchOrganisation(tx, ws, after, ctx);
     // A plan provider that isn't signed in can't run the agents: choosing it is refused.
     if (s.kind !== "setting" || s.key !== "model_provider" || (after !== "chatgpt" && after !== "claude")) return undefined;
@@ -130,6 +137,15 @@ async function teamsProblem(tx: Tx, ws: WorkspaceId, after: unknown): Promise<Re
   return undefined;
 }
 
+const agentText = (field: AgentTextField) =>
+  z
+    .string()
+    .superRefine((v, c) => {
+      // Blank is accepted so Undo can restore the empty text an agent made by hand started with; the Board's editor never sends it.
+      const why = v.trim() ? agentTextProblem(field, v) : null;
+      if (why) c.addIssue({ code: "custom", message: why });
+    })
+    .transform((v) => v.trim());
 const AGENT_SCHEMA = {
   name: z.string().trim().min(1).max(80),
   models: AgentModels,
@@ -137,10 +153,13 @@ const AGENT_SCHEMA = {
   handbook: z.string().max(120_000),
   rules: z.string().max(20_000).nullable(),
   max_parallel: z.number().int().min(1).max(10),
+  // How the agent is described (and routed to): the module's text unless the instance overrides it; a reset restores the module's.
+  title: agentText("title"),
+  description: agentText("description"),
 };
 const AGENT_BLANK: Partial<Record<keyof typeof AGENT_SCHEMA, { value: unknown }>> = { models: { value: {} }, handbook: { value: "" }, rules: { value: null }, max_parallel: { value: 1 } };
 // Column names are fixed here, never taken from input: the field enum above is the only way in.
-const AGENT_COLUMN: Record<keyof typeof AGENT_SCHEMA, string> = { name: "name", models: "models", enabled: "enabled", handbook: "handbook", rules: "rules", max_parallel: "max_parallel" };
+const AGENT_COLUMN: Record<keyof typeof AGENT_SCHEMA, string> = { name: "name", models: "models", enabled: "enabled", handbook: "handbook", rules: "rules", max_parallel: "max_parallel", title: "title", description: "description" };
 
 const agent: SubjectKind = {
   stored: "home",

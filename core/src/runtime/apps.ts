@@ -5,10 +5,10 @@ import type { JobPort } from "../sandbox/index.ts";
 import { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER } from "./app-identity.ts";
 import { plainPath, publicUrl, type Lookup } from "./app-render.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
+import { endTestSession, HostRefused, mintTestSession, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
+import { CANARY_SCRIPT, CANARY_TIMEOUT_MS, canaryOrigin, scrubHandoff } from "./canary.ts";
 import type { Store } from "../store/index.ts";
 import { bindLegacyGate } from "./apps-legacy.ts";
-import type { AppTransport } from "./apps-data.ts";
 
 // The apps platform's host functions (phase 3b Task 9): the declared apps run on the deploy port (`AppPort`, the
 // launcher's `app` kind). The app's spec is assembled here from its live declaration and the vault, never from the
@@ -28,8 +28,6 @@ export type AppsHost = {
   // How a web page's host resolves for the public-address check (default: the system resolver).
   lookup?: Lookup;
   images?: AppImages;
-  // How the apps platform's data tools reach an app's own API (`app_query`, `app_api`); absent, a plain fetch to its address.
-  transport?: AppTransport;
   // The app-facing address of the kernel's caller route (`/apps/v1`), through the gate; absent, an app with `calls` starts without it.
   toolsUrl?: string;
   // The database an app's own login connects to, and the host name its network gives Postgres.
@@ -246,13 +244,13 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       [d.ws, name],
     );
     if (!rows[0]) throw new HostRefused(`no enabled app ${name}: app_list names them`);
-    return { key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional() }).parse(rows[0].decl), address: z.string().nullable().parse(rows[0].address) };
+    return { key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address: z.string().nullable().parse(rows[0].address) };
   };
   // What a page check plans from: whether the app runs healthy, where its health answers, whether people open it, its agent API's paths.
   add("apps.facts", App, async (call, a) => {
     const v = await viewer(call, a.name);
     const s = await d.port.status(a.name);
-    return { name: a.name, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true, api_paths: v.decl.api?.paths ?? [] };
+    return { name: a.name, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true, api_paths: v.decl.api?.paths ?? [], render_paths: v.decl.checks?.render ?? null };
   });
   // One page render (or page probe) in the computer image: the module's script on the app's own network, signed in as a
   // member that may only read, or on the boxes network for a public web page. The kernel decides the network and the
@@ -338,6 +336,52 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     } catch (e) {
       throw new Error(redact(e instanceof Error ? e.message : String(e)));
     } finally {
+      done();
+    }
+  });
+  // app_page_canary (legacy apps-mcp canary.ts): one signed-in, page-level feedback submission as the owner's test user. Only
+  // the agent's own app_page_canary call, on its own open task, mints (the grant to that tool is the test-user role legacy
+  // called kernel.app-tester). The kernel runs its own renderer on the canary's own network with the one-time handoff code
+  // written only into the job's input, scrubs the code from the answer, and revokes the session whatever happened.
+  add("apps.canary", z.strictObject({ app: NAME, text: z.string().min(1).max(4000), path: z.string().max(2000).optional(), width: z.number().int().min(320).max(1920).optional() }), async (call, a) => {
+    if (!d.jobs || !d.renderImage) throw new HostRefused("this install renders no pages: it has no computer image");
+    const ref = call.ref;
+    if (call.op !== "tool:apps.app_page_canary" || !ref) throw new HostRefused("only an agent's own app_page_canary call, on its own task, signs in as the test user");
+    await viewer(call, a.app);
+    const done = await slot();
+    let session: { id: string; expires: string; revoked: boolean } | undefined;
+    let secrets: string[] = [];
+    const redact = (s: string) => scrubHandoff(secrets.reduce((x, v) => x.replaceAll(v, "***"), s));
+    try {
+      // Minted once the render has its slot, so the session's minutes cover the run, never the wait; a call that ended while
+      // it waited mints nothing.
+      if (call.ended) throw new HostRefused("the call ended before the browser started");
+      const m = await mintTestSession({ store: d.store, ws: d.ws }, { agent: ref.agent, task: ref.task, app: a.app, mode: "test-write" });
+      if ("kind" in m) throw new HostRefused(m.why);
+      session = { id: m.id, expires: m.expires, revoked: false };
+      secrets = [m.code, m.state];
+      // A call that ends (its caller gone) ends the session at once: the browser, if it still runs, is signed out.
+      const id = m.id;
+      call.cleanup.push(() => void endTestSession({ store: d.store, ws: d.ws }, id, "call-ended").catch((e: unknown) => console.error("apps: revoking a test session failed", e)));
+      if (call.ended) throw new HostRefused("the call ended before the browser started");
+      const input = JSON.stringify({ listener: canaryOrigin(a.app), path: a.path?.startsWith("/") ? a.path : "/", text: a.text, width: a.width ?? 1280, code: m.code, state: m.state });
+      const r = await d.jobs.run({ image: d.renderImage, command: ["node", "-e", CANARY_SCRIPT], input, timeoutMs: CANARY_TIMEOUT_MS, network: { canary: a.app }, resultMax: RENDER_RESULT_MAX });
+      let result: unknown = null;
+      if (r.output !== null) {
+        try {
+          result = JSON.parse(redact(r.output));
+        } catch {
+          // ignore: an answer that isn't JSON is no answer; the log says why
+          result = null;
+        }
+      }
+      return { result, timed_out: r.timedOut, log: redact(r.log).slice(-2000), session };
+    } catch (e) {
+      if (e instanceof HostRefused) throw e;
+      throw new Error(redact(e instanceof Error ? e.message : String(e)));
+    } finally {
+      // The session never outlives the run, whatever happened above (a refused mint has none to revoke).
+      if (session) session.revoked = await endTestSession({ store: d.store, ws: d.ws }, session.id, "run-finished").catch((e: unknown) => (console.error("apps: revoking a test session failed", e), false));
       done();
     }
   });

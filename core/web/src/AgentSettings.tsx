@@ -23,6 +23,7 @@ export function AgentSettings({ page, live, reload, onSignIn }: { page: AgentPag
     <div className="agp-settings">
       <Model page={page} live={live} onSignIn={onSignIn} />
       <Parallel page={page} live={live} />
+      <Described page={page} live={live} />
       <Routines page={page} live={live} reload={reload} onSignIn={onSignIn} />
       <AgentGrants page={page} live={live} />
     </div>
@@ -70,6 +71,65 @@ function Parallel({ page, live }: { page: AgentPage; live: ReturnType<typeof use
         <Input type="number" aria-label="Parallel jobs" min={1} max={10} step={1} aria-invalid={bad} value={n} onChange={(e) => setN(e.target.value)} />
         <Button variant="primary" disabled={!row || live.busy || bad || num === value} onClick={() => row && void live.save([{ subject: row.subject, value: num, base: row.rev }])}>Save</Button>
         {bad && <span className="live-note live-bad" role="alert">Use a whole number from 1 to 10.</span>}
+      </div>
+    </Section>
+  );
+}
+
+// What an instance may say about an agent: one trimmed line each, as the kernel checks (kinds/agent-text.ts).
+const DESCRIBED = [
+  { field: "title", label: "Title", max: 200, hint: "Its role in one line." },
+  { field: "description", label: "Description", max: 1000, hint: "What it is for: teammates read this to decide who gets a task." },
+] as const;
+const problem = (v: string, max: number) => (!v.trim() ? "Write at least a word." : /[\r\n]/.test(v) ? "Keep it to one line." : v.trim().length > max ? `Use at most ${max.toLocaleString("en-US")} characters.` : null);
+
+/** How the agent is described: the module's title and description, which the instance may replace (Reset brings the module's back). One Save sends what changed as one revision. */
+function Described({ page, live }: { page: AgentPage; live: ReturnType<typeof useLiveSave> }) {
+  const rows = DESCRIBED.map((d) => ({ ...d, row: field(page, d.field) }));
+  const current = (r: SettingRow | undefined) => (typeof r?.value === "string" ? r.value : "");
+  const [draft, setDraft] = useState<Record<string, string>>(() => Object.fromEntries(rows.map((r) => [r.field, current(r.row)])));
+  // What the page now holds for a field replaces that field's draft (after a save, an undo or a change from elsewhere); the other
+  // field's unsaved edit is kept.
+  const [shown, setShown] = useState<Record<string, string>>(() => Object.fromEntries(rows.map((r) => [r.field, `${r.row?.rev ?? 0}:${current(r.row)}`])));
+  useEffect(() => {
+    const changed = rows.filter((r) => shown[r.field] !== `${r.row?.rev ?? 0}:${current(r.row)}`);
+    if (!changed.length) return;
+    setShown((p) => ({ ...p, ...Object.fromEntries(changed.map((r) => [r.field, `${r.row?.rev ?? 0}:${current(r.row)}`])) }));
+    setDraft((p) => ({ ...p, ...Object.fromEntries(changed.map((r) => [r.field, current(r.row)])) }));
+  }, [rows, shown]);
+  if (rows.some((r) => !r.row)) return null;
+  const dirty = rows.filter((r) => draft[r.field] !== current(r.row));
+  const bad = dirty.map((r) => problem(draft[r.field] ?? "", r.max)).find(Boolean);
+  const send = (changes: { subject: SettingRow["subject"]; value: unknown; base: number }[]) => live.save(changes).catch((e: unknown) => live.fail(e));
+  return (
+    <Section title="How it is described" hint="Teammates read this to decide who gets a task. Your wording replaces the module's until you reset it.">
+      <div className="agp-described">
+        {rows.map(({ field: name, label, hint, row }) => {
+          // Reset needs a module default to go back to: an agent made by hand has none.
+          const def = typeof row?.default === "string" ? row.default : undefined;
+          return (
+            <div key={name} className="agp-described-row">
+              <label>
+                <span className="agp-described-label">{label}</span>
+                {name === "title" ? (
+                  <Input aria-label={label} maxLength={400} value={draft[name] ?? ""} onChange={(e) => setDraft({ ...draft, [name]: e.target.value })} />
+                ) : (
+                  <textarea className="ui-input agp-text" aria-label={label} rows={3} readOnly={live.busy} value={draft[name] ?? ""} onChange={(e) => setDraft({ ...draft, [name]: e.target.value.replace(/[\r\n]+/g, " ") })} />
+                )}
+              </label>
+              <div className="agp-described-note">
+                <span>{row?.overridden ? (def ? `The module says: ${def}` : "Your wording") : hint}</span>
+                {row?.overridden && def !== undefined && (
+                  <Button variant="quiet" disabled={live.busy} onClick={() => row && void send([{ subject: row.subject, value: null, base: row.rev }])}>Reset</Button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+        <div className="agp-field">
+          <Button variant="primary" disabled={live.busy || !dirty.length || Boolean(bad)} onClick={() => void send(dirty.flatMap((r) => (r.row ? [{ subject: r.row.subject, value: (draft[r.field] ?? "").trim(), base: r.row.rev }] : [])))}>Save</Button>
+          {bad && <span className="live-note live-bad" role="alert">{bad}</span>}
+        </div>
       </div>
     </Section>
   );

@@ -279,7 +279,7 @@ async function signedOut(root: string): Promise<{ connection: string; account: s
 }
 
 /** Whether the vault and the account row already hold exactly this token for the account (an earlier run of this stage saved it). */
-async function saved(ctx: StepCtx, connection: string, account: string, want: StoredToken): Promise<boolean> {
+export async function saved(ctx: StepCtx, connection: string, account: string, want: StoredToken): Promise<boolean> {
   const raw = ctx.vault?.get(`${connectionDir(ctx.ws, connection)}/${account}.json`);
   let have: unknown;
   try {
@@ -306,7 +306,7 @@ export const signingWith = (m: Manifest, name: string): string[] =>
     .map(([c]) => c);
 
 /** Records a carried sign-in (`<connection>/<account>`) by the legacy file it came from, for verification. */
-const carried = (ctx: StepCtx, legacy: string, ref: string) =>
+export const carried = (ctx: StepCtx, legacy: string, ref: string) =>
   ctx.owner.tx((tx) => tx.query("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, $2, $3, $4) on conflict (workspace_id, kind, legacy_id) do update set new_id = excluded.new_id", [ctx.ws, KIND.credential, legacy, ref]));
 
 /** The tail step: every legacy sign-in and pasted key the new core reads, carried into its vault through the module host. */
