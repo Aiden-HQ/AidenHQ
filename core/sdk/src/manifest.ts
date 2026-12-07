@@ -120,29 +120,33 @@ const Pointer = z.strictObject({ arg: text, at: text, each: text.optional(), rou
 // `recipient` lists several pointers for a message with To, Cc and Bcc; `raw` names the JSON body field that carries a
 // `mime` message as base64url; `related` is a multipart/related upload ({ metadata, media } as base64); a `fixed` key
 // `?name` pins a query parameter.
+const ArgWhen = z.strictObject({ arg: text, in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) });
+// A tool that sends two shapes names a raw per route (Gmail's messages/send at /raw, its drafts/send at /message/raw).
+const RoutedRaw = z.strictObject({ at: text, route: Regex });
 const Verify = z.strictObject({
   format: z.enum(["json", "mime", "form", "webpush", "related"]),
   recipient: z.union([Pointer, z.array(Pointer).min(1)]).optional(),
   // `clip`: the request carries the argument cut to that many bytes by `clipText` (a webpush payload's size limit).
   content: Pointer.extend({ clip: z.number().int().min(64).optional() }).optional(),
-  raw: text.optional(),
+  raw: z.union([text, z.array(RoutedRaw).min(1)]).optional(),
   // `METHOD /path` patterns (regular expressions, whole match) each request must fit: a tool reaches only its own routes.
-  // An entry `{ route, when: { arg, in } }` holds only when the argument has one of those values.
-  routes: z.array(z.union([Regex, z.strictObject({ route: Regex, when: z.strictObject({ arg: text, in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }) })])).min(1).optional(),
+  // An entry `{ route, when: { arg, in } }` holds only when the argument has one of those values; `{ route, when: { present } }`
+  // only while that argument is given (a draft's send only with a draft id, its plain send without).
+  routes: z.array(z.union([Regex, z.strictObject({ route: Regex, when: z.union([ArgWhen, z.strictObject({ present: text }), z.strictObject({ absent: text })]) })])).min(1).optional(),
   // A recipient the vendor resolves first (Slack's DM with a user): an earlier request on `route` whose body is exactly
   // `{ <at>: <the recipient argument> }`, and the recipient field of the request after it is a reference to that
   // request's answer at `answer`. The opening request carries nothing else.
   via: z.strictObject({ route: Regex, at: text, answer: text }).optional(),
   // The top-level body fields and query parameters a request may carry at all.
   only: z.strictObject({ body: z.array(text).optional(), query: z.array(text).optional() }).optional(),
-  // A body value, when present, must equal the argument or be one of its items.
-  member: z.array(Pointer).optional(),
+  // A body value, when present, must equal the argument or be one of its items; `when` names an argument it holds only while given.
+  member: z.array(Pointer.extend({ when: text.optional() })).optional(),
   // Patterns (regular expressions, whole match) for the values a body field may hold: a scalar or each item of a list.
   allowed: z.record(z.string(), z.array(Regex)).optional(),
   fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
   // The pins hold only on requests whose body value at `at` is one of `in`.
   fixed_when: z.strictObject({ at: text, in: z.array(z.union([z.string(), z.number(), z.boolean()])).min(1) }).optional(),
-}).refine((v) => (v.allowed === undefined && v.member === undefined && v.only?.body === undefined) || ["json", "form", "related"].includes(v.format), { message: "allowed, member and only.body check body fields: they apply to json, form and related requests", path: ["allowed"] })
+}).refine((v) => (v.allowed === undefined && v.member === undefined && v.only?.body === undefined) || ["json", "form", "related"].includes(v.format) || (v.format === "mime" && v.raw !== undefined), { message: "allowed, member and only.body check body fields: they apply to json, form and related requests, or a mime message carried in a JSON body (raw)", path: ["allowed"] })
   .refine((v) => v.content?.clip === undefined || v.format === "webpush", { message: "content.clip fits a push payload's size limit: it applies to webpush only", path: ["content", "clip"] });
 
 // Exactly one of signs, none, refuse; a flat object keeps the error path on the tool.

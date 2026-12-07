@@ -1,6 +1,6 @@
 ---
 name: gmail-writes
-description: "How to write email from the owner's Gmail: drafts, sends and replies, marking a thread read or unread, archiving or trashing it, restoring it from Trash or from an archive back to the Inbox, and a permanent delete (gmail_draft, gmail_send, gmail_mark_read, gmail_archive, gmail_restore_to_inbox, gmail_trash, gmail_untrash). Use before any Gmail write."
+description: "How to write email from the owner's Gmail: drafts, sends and replies, marking a thread read or unread, archiving or trashing it, restoring it from Trash or from an archive back to the Inbox, and a permanent delete (gmail_draft, gmail_send, gmail_draft_delete, gmail_mark_read, gmail_archive, gmail_restore_to_inbox, gmail_trash, gmail_untrash). Use before any Gmail write."
 ---
 
 # Writing email from the owner's Gmail
@@ -19,6 +19,11 @@ meeting: skill `scheduling`'s `references/email-thread.md` has you send the conf
   when he asked you to send ("send it", "reply and tell her yes"), when a brief delegates the follow-up or send, or with
   approved text you showed him on the task. When the owner's setting for email sends is on, the send waits for his approval
   card (the call says so); nothing else changes for you.
+- **Sending a draft you created.** If you drafted the approved text with `gmail_draft`, pass that call's `draft_id` to
+  `gmail_send`: it sends the approved text through the draft (Gmail's `drafts/send`, keeping the draft's thread and
+  subject) and removes the draft as it sends, so no stray draft is left in Drafts to be sent a second time. Do not send the
+  same email twice — once by `gmail_send` and once from the leftover draft. To drop a draft without sending it, use
+  `gmail_draft_delete` with its `draft_id`: it deletes exactly that draft and touches no message or thread.
 - **Replies.** Read the thread with `gmail_read_thread` first, then pass its `thread_id` and the same `account`, and no
   `subject`: the reply takes the thread's, so Gmail keeps it in the conversation. Put the recipients in `to` and `cc` yourself: usually the
   sender of the message he is answering, plus whoever he names.

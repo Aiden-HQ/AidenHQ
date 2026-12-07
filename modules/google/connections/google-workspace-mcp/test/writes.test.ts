@@ -55,7 +55,7 @@ describe("module.yaml: the write tools are reviewed records", () => {
   const yaml = readFileSync(join(import.meta.dirname, "../../../module.yaml"), "utf8");
   const list = (tag: string) => (new RegExp(`^\\s+${tag}: \\[([^\\]]*)\\]`, "m").exec(yaml)?.[1] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   it("tags every calendar, Gmail, Docs, Sheets and Slides write destructive, and only gmail_label and gmail_mark_read unreviewed", () => {
-    expect(list("destructive").sort()).toEqual(["calendar_create_event", "calendar_delete_event", "calendar_respond", "calendar_update_event", "docs_write", "drive_create_file", "gmail_archive", "gmail_draft", "gmail_label", "gmail_mark_read", "gmail_restore_to_inbox", "gmail_send", "gmail_trash", "gmail_untrash", "sheets_share", "sheets_write", "slides_write"]);
+    expect(list("destructive").sort()).toEqual(["calendar_create_event", "calendar_delete_event", "calendar_respond", "calendar_update_event", "docs_write", "drive_create_file", "gmail_archive", "gmail_draft", "gmail_draft_delete", "gmail_label", "gmail_mark_read", "gmail_restore_to_inbox", "gmail_send", "gmail_trash", "gmail_untrash", "sheets_share", "sheets_write", "slides_write"]);
     expect(list("unreviewed")).toEqual(["gmail_label", "gmail_mark_read"]);
     expect(list("write")).toEqual([]);
   });
@@ -227,6 +227,46 @@ describe("Gmail writes", () => {
     const before = g.calls.length;
     await expect(ws.gmailSend({ to: ["dana@example.com"], subject: "Hi\r\nBcc: spy@example.com", body: "x" })).rejects.toThrow(/line break/);
     expect(g.calls.length).toBe(before);
+  });
+
+  it("sends a plain gmail_send to messages/send, and a draft_id send through drafts/send so Gmail consumes the draft", async () => {
+    const held = { message: { threadId: "t9", payload: { headers: [{ name: "Subject", value: "Agenda" }, { name: "Message-ID", value: "<d@x>" }] } } };
+    const g = google({ [`POST ${GM}/messages/send`]: { id: "s1", threadId: "t1" }, [`GET ${GM}/drafts/d9`]: held, [`POST ${GM}/drafts/send`]: { id: "s9", threadId: "t9" } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    // No draft_id: a new message still goes to messages/send, exactly as before.
+    await ws.gmailSend({ to: ["dana@example.com"], subject: "Plan", body: "See you at five." });
+    expect(g.calls.filter((c) => c.method === "POST").map((c) => c.url.pathname)).toEqual([`${GM}/messages/send`]);
+    const plain = mime(String(g.calls.at(-1)!.body!.raw));
+    expect(plain).toContain("Subject: Plan\r\n");
+
+    // draft_id: the approved text goes through drafts/send, addressed to the draft by id, keeping its thread; Gmail removes the draft.
+    g.calls.length = 0;
+    expect(await ws.gmailSend({ to: ["dana@example.com"], body: "Yes, Thursday works.", draft_id: "d9" })).toMatchObject({ message_id: "s9", thread_id: "t9" });
+    expect(g.calls.map((c) => `${c.method} ${c.url.pathname}`)).toEqual([`GET ${GM}/drafts/d9`, `POST ${GM}/drafts/send`]);
+    const sent = g.calls.at(-1)!.body as { id: string; message: { raw: string; threadId?: string } };
+    expect(sent.id).toBe("d9");
+    expect(sent.message.threadId).toBe("t9");
+    // The sent message carries the approved text under the draft's own subject.
+    const text = mime(sent.message.raw);
+    expect(text).toContain("Subject: Agenda\r\n");
+    expect(Buffer.from(text.split("\r\n\r\n")[1]!, "base64").toString("utf8")).toBe("Yes, Thursday works.");
+  });
+
+  it("gmail_send with a draft_id refuses a subject or a thread that is not the draft's, sending nothing", async () => {
+    const held = { message: { threadId: "t9", payload: { headers: [{ name: "Subject", value: "Agenda" }] } } };
+    const g = google({ [`GET ${GM}/drafts/d9`]: held, [`POST ${GM}/drafts/send`]: { id: "s9", threadId: "t9" } });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    await expect(ws.gmailSend({ to: ["dana@example.com"], subject: "Other", body: "x", draft_id: "d9" })).rejects.toThrow(/keeps the draft's own subject/);
+    await expect(ws.gmailSend({ to: ["dana@example.com"], body: "x", thread_id: "t1", draft_id: "d9" })).rejects.toThrow(/is in thread t9, not t1/);
+    expect(g.calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("deletes exactly one draft by its id, and nothing else", async () => {
+    const g = google({ [`DELETE ${GM}/drafts/d9`]: null });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    expect(await ws.gmailDraftDelete("d9")).toEqual({ draft_id: "d9", deleted: true, account: "me@work.com" });
+    expect(g.calls.map((c) => `${c.method} ${c.url.pathname}`)).toEqual([`DELETE ${GM}/drafts/d9`]);
   });
 
   it("sends an agent signature's markdown link as readable words, and leaves a draft's body as written", async () => {
@@ -1413,6 +1453,15 @@ describe("the write tools over MCP", () => {
     await client.connect(ct);
 
     const tools = (await client.listTools()).tools;
+    // A single draft is deleted by its own id, destructive like the rest and reviewed first.
+    const del = tools.find((t) => t.name === "gmail_draft_delete")!;
+    expect(del).toBeDefined();
+    expect(del.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    expect((del.inputSchema.required as string[])).toEqual(["draft_id"]);
+    // gmail_send takes the draft id gmail_draft returned; the schema says it consumes that draft.
+    const send = tools.find((t) => t.name === "gmail_send")!;
+    expect((send.inputSchema.properties as Record<string, unknown>).draft_id).toMatchObject({ type: "string" });
+    expect((send.description ?? "")).toContain("removes the draft");
     for (const name of ["gmail_archive", "gmail_restore_to_inbox", "gmail_trash", "gmail_untrash"]) {
       const tool = tools.find((t) => t.name === name)!;
       expect(tool).toBeDefined();
