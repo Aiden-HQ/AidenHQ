@@ -65,7 +65,7 @@ group is checked again whenever a member's verdict changes.
 ## Teardown order
 
 The check is required, so if the module is down a PR waits (fail-closed). Stop requiring the check, then turn the module off,
-then remove the App.
+then remove the App. A check the module left failed on an open PR's head stays red until that PR gets a new commit or its checks re-run; Ship, finding the module no longer enforcing, stops treating it as work and the code host's merge rule reports it as a failed check for a person.
 
 ## New installs
 

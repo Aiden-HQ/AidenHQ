@@ -14,8 +14,6 @@ const REVIEW_STATUS = "aidenhq/review";
 export type Review = { verdict: "pass" } | { verdict: "wait"; reasons: string[] } | "unchecked";
 /** What `decide` says of a PR that merges on GitHub's side when code review was not asked. */
 export const UNCHECKED = "code review's verdict was not asked";
-/** The checks approval-carry posts: the required one, and its observe twin. */
-const APPROVAL_CHECKS = new Set(["aidenhq/approval-holds", "aidenhq/approval-holds (observe)"]);
 /** The aggregate check a repository's CI may end with (the product's `ci-required`). */
 const GATE_CHECK = "ci-required";
 /** The label that holds a PR from every automatic merge. */
@@ -201,8 +199,7 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
   if ((pr.labels?.nodes ?? []).some((l) => l.name === HOLD_LABEL)) return { do: "wait", why: `it carries the \`${HOLD_LABEL}\` label: merged once the label is removed` };
   const rollup = rollupOf(pr);
   if (rollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its head, so not all of them can be read" };
-  // The approval carry-forward checks are judged by GitHub's own required-check rule and, before a merge, by approval-carry's verdict (Ship asks it): a stale failure from a module since turned off must not hold a merge.
-  const all = contextChecks(rollup).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status") && !APPROVAL_CHECKS.has(c.name));
+  const all = contextChecks(rollup).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status"));
   // The base is read only to tell whether an aggregate gate is still to come on a head that lacks it.
   if (!all.some((c) => c.name === GATE_CHECK) && pr.baseRef?.target?.statusCheckRollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its base, so its aggregate gate can't be ruled out" };
   // The base's rollup has the aggregate gate and the head's does not yet: its jobs are still running.
