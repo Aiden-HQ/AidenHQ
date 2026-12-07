@@ -18,6 +18,19 @@ export type AppRequestPort = (a: { id: string; app: string; email: string; text:
 /** A module's setup steps as a person reads them here (the Board's setup page answer): the address its sign-in returns to, and each way's steps with their text. */
 export type SetupGuide = { redirect?: { url: string; via: "callback" | "loopback" } | undefined; flows: { id: string; label: string; steps: { id: string; kind: string; title?: string | undefined; text?: string | undefined; secret?: string | undefined }[] }[] };
 export type SetupGuidePort = (module: string) => Promise<SetupGuide | undefined>;
+/** The live deploy as the updater reports it: the release running, its product commit, whether it is healthy, the updater's
+ * `phase`, when its last update run began, the release before it, a newer release waiting and the last update's error. */
+export type Deploy = {
+  release: string | null;
+  product: string | null;
+  healthy: boolean;
+  phase: string;
+  since: string | null;
+  previous: string | null;
+  update_waiting: { release: string; product: string } | null;
+  last_error: string | null;
+};
+export type DeployPort = () => Promise<Deploy>;
 export type ToolEnv = {
   a: AttemptCtx;
   store: Store;
@@ -35,12 +48,15 @@ export type ToolEnv = {
   isolated?: IsolatedRun;
   appRequest?: AppRequestPort;
   setupGuide?: SetupGuidePort;
+  // The updater's view of the live deploy; absent where the install has no updater (a development run).
+  deploy?: DeployPort;
   // Rebuilt in the same order on every replay, so they count what the journal holds.
   counters: { created: number };
 };
 // `error` marks the core's own typed error, which is never fenced; anything else a fenced tool returns is.
 // `images`: data URLs the model sees after this batch of calls (the Responses `input_image` part).
-export type CoreResult = { text: string; error?: true; close?: Status; note?: string; images?: string[] };
+// `reply`: words that are this run's reply when it ends with no final of its own (a `report` on a task with no parent).
+export type CoreResult = { text: string; error?: true; close?: Status; note?: string; images?: string[]; reply?: string };
 
 export const error = (code: string, why: string): CoreResult => ({ text: `error: ${code}: ${why}`, error: true });
 export const ok = (text: string): CoreResult => ({ text });

@@ -22,8 +22,10 @@ calls that are theirs, through `notify` as step 2 says.
 
 Recording a standing decision (the owner decides something that should hold from now on: a rule, a trade-off, a "we're not
 doing X", in chat or on a card): `record_decision` with `decision: "<decision> (<date>, <task>)"`, adding
-`replaces: "<the line it supersedes>"` when it replaces one. The core writes it under "Owner decisions" in the owner's
-profile, which every agent reads with `owner_profile` before it asks anyone. The AI reviewer reads each one first, so it is a task's work, not a chat's: in the owner's chat, `task_create` a task for yourself (`assignee: chief-of-staff`) carrying their words, and record it from that task.
+`replaces: "<the line it supersedes>"` when it replaces one, and `owner_words` their words it rests on, copied exactly from
+their message (or their answer to your question) in this run, wherever you are, the chat included. The core writes it under
+"Owner decisions" in the owner's profile, which every agent reads with `owner_profile` before it asks anyone. Only the
+owner's own words make a decision: what you conclude from a read is not one.
 
 ## App incidents and resource alerts
 

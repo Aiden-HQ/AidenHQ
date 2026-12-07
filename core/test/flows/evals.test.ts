@@ -8,7 +8,7 @@ import { answers, callSubjects, latestObject, recordedRead, shellSubjects } from
 import { agentGrants, checkIns, defaultGrants, moduleTools } from "../../evals/schemas.ts";
 import { evalModels, offered, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
-import { evalDatabases, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
+import { deployOf, evalDatabases, operatorMarked, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
 import { action, coverage, effectful, sideEffect, toolMap } from "../../evals/tool-map.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
@@ -781,4 +781,10 @@ test("a legacy heartbeat replays as the agent's check-in routine when its module
     rmSync(cdir, { recursive: true, force: true });
     rmSync(mods, { recursive: true, force: true });
   }
+test("a recorded legacy generation read answers the core's deploy, even cut short, and an operator's post is marked again", () => {
+  const read = 'Output:\n<untrusted-data source="fleet_steward.fleet_generation_status">\n{"pin":"bbbb","generations":[{"n":1021,"at":"2026-12-07T13:44:49.510Z","product":"aaaa","health":"good","reason":null,"log":null},{"n":1020,"at":"2026-12-07T12:31:30.316Z","product":"cccc","health":"good","reason":null,"lo';
+  expect(deployOf(read)).toEqual({ release: "generation 1021", product: "aaaa", healthy: true, phase: "good", since: "2026-12-07T13:44:49.510Z", previous: "generation 1020", update_waiting: { release: "pinned", product: "bbbb" }, last_error: null });
+  expect(deployOf('{"unchanged":true,"since":"2026-12-04T16:11:58.980Z"}')).toBeUndefined();
+  expect(operatorMarked("Hold fleet work there.\n\n(Sent by Claude, Mudit's operator, on his behalf.)")).toEndWith("<!-- aidenhq-from:operator -->");
+  expect(operatorMarked("Hold fleet work there.")).toBe("Hold fleet work there.");
 });

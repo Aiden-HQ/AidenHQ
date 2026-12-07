@@ -85,7 +85,7 @@ export const isLocalCore = (tool: string): boolean => isName(tool) || isTaskTool
 const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fenced: boolean }> = {
   task_create: { access: "write", fenced: false, text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. `markers` (such as source:<conversation>) let a later run find it with task_search. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none." },
   task_comment: { access: "write", fenced: false, text: "Comment on a task (by number; this task when omitted): its agent reads it as new input. The answer says when it starts no work there (only the task's asker, the owner or a fleet overseer start work). task_get reads a task's comments." },
-  report: { access: "write", fenced: false, text: "Report on the task this one is part of (its parent), without waking anyone: how a reminder, check or follow-up delivers its note." },
+  report: { access: "write", fenced: false, text: "Report on the task this one is part of (its parent), without waking anyone: how a reminder, check or follow-up delivers its note. On a task that is part of none, it is your reply here." },
   team: { access: "read", fenced: true, text: "The enabled agents, by key and name, each with what it does (as its module describes it)." },
   notify: {
     access: "write",
@@ -110,7 +110,7 @@ const DESCRIPTIONS: Record<Name, { text: string; access: "read" | "write"; fence
   fleet_status: {
     access: "read",
     fenced: true,
-    text: "The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), connected sources that failed 3 passes in a row or need a resync, scopes whose last two finished passes read fewer records than the source held (`incomplete_sources`: counts, the last finished pass and the newest pass's own words, as data), and modules that report their own work failing (`degraded_modules`, their words as data). The fleet's settler may pass `agent` (a key) for that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
+    text: "The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), connected sources that failed 3 passes in a row or need a resync, scopes whose last two finished passes read fewer records than the source held (`incomplete_sources`: counts, the last finished pass and the newest pass's own words, as data), and modules that report their own work failing (`degraded_modules`, their words as data). `deploy` is the live deploy, read from the updater now: the release running and its `product` commit, `healthy`, `phase`, `since` (when the last update run began), the `previous` release, an `update_waiting`, and the last update's error. The fleet's settler may pass `agent` (a key) for that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
   },
 };
 
@@ -206,8 +206,10 @@ const agentTask = async (store: Store, ws: string, task: TaskId) =>
   ((await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id is not null", [ws, task]))).rowCount ?? 0) > 0;
 // A fleet read stays whole JSON inside one tool reply: the longest list gives up its last rows (marked `more`) until it fits.
 const FLEET_REPLY_MAX = 14_000;
-function fitted(v: unknown): string {
-  let text = JSON.stringify(v);
+// `first`: fields shown first and never cut (the live deploy).
+function fitted(v: unknown, first: Record<string, unknown> = {}): string {
+  const whole = (lists: unknown) => JSON.stringify(typeof lists === "object" && lists !== null ? { ...first, ...lists } : lists);
+  let text = whole(v);
   const lists = z.record(z.string(), z.object({ items: z.array(z.unknown()), more: z.boolean() })).safeParse(v);
   if (!lists.success) return text;
   const out = lists.data;
@@ -216,7 +218,7 @@ function fitted(v: unknown): string {
     if (!longest.items.length) break;
     longest.items.pop();
     longest.more = true;
-    text = JSON.stringify(out);
+    text = whole(out);
   }
   return text;
 }
@@ -274,7 +276,8 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
     case "report": {
       const p = Schemas.report.parse(raw);
       const parent = (await store.tx((tx) => tx.query("select parent_id from core.tasks where workspace_id = $1 and id = $2", [ws, a.task]))).rows[0]?.parent_id;
-      if (!parent) return error("no_parent", "this task is not part of another task; end with your reply instead");
+      // A task with no parent (your chat, a task of your own) has nowhere else to report: the words are this run's reply here.
+      if (!parent) return { text: "this task is part of no other task, so this is your reply here; end with exactly NO_REPLY unless you have more to say", reply: p.body };
       await a.notice(name, p.body, TaskId.parse(parent));
       return ok("reported");
     }
@@ -510,17 +513,23 @@ export async function runCore(e: ToolEnv, name: string, tool: string, raw: unkno
       const p = Schemas.fleet_status.parse(raw);
       // One transaction: the attempt still holds its task and its agent is still the settler when the read is taken, and a
       // replay returns the journaled answer of that same check.
-      const out = await read(async (tx) => {
+      const fleetRead = async (tx: Tx) => {
         if (!(await holds(tx, refOf(a)))) throw stale();
         if (p.agent === undefined) return { status: await fleetStatus(tx, ws, e.now(), p.owner_after) };
         const settler = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, a.agent]);
         if (!settler.rowCount) return { refused: true };
         return { agent: (await agentReview(tx, ws, p.agent, (id) => memoryView(tx, ws, AgentId.parse(id)))) ?? null };
+      };
+      // The fleet read carries the live deploy: the updater's answer, read in the same journaled step.
+      const out = await a.step(name, async () => {
+        const deploy = p.agent === undefined && e.deploy ? await e.deploy().catch((err: unknown) => `unreadable: ${err instanceof Error ? err.message.slice(0, 200) : "the updater did not answer"}`) : null;
+        const r = await store.tx(fleetRead);
+        return "status" in r ? { ...r, deploy } : r;
       });
-      const r = z.object({ refused: z.literal(true).optional(), status: z.unknown().optional(), agent: z.unknown().optional() }).parse(out);
+      const r = z.object({ refused: z.literal(true).optional(), status: z.unknown().optional(), agent: z.unknown().optional(), deploy: z.unknown().optional() }).parse(out);
       if (r.refused) return error("not_the_settler", "only the fleet's settler reviews one agent");
       if (p.agent !== undefined && r.agent === null) return error("unknown_agent", `no agent with key ${p.agent.slice(0, 60)}; core__team lists them`);
-      return ok(fitted(p.agent === undefined ? r.status : r.agent));
+      return ok(p.agent === undefined ? fitted(r.status, { deploy: r.deploy ?? "not known: this install has no updater" }) : fitted(r.agent));
     }
     case "fanout_map": {
       const p = Schemas.fanout_map.parse(raw);

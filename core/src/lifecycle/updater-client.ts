@@ -4,6 +4,7 @@
 import { z } from "zod";
 import { compareCore, inNightWindow } from "../updater/index.ts";
 import { HostResult, type HostConfig, type UpdaterClient } from "../settings/index.ts";
+import type { DeployPort } from "../loop/index.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
@@ -11,6 +12,8 @@ const Alert = z.object({ id: z.string(), text: z.string(), at: z.string() });
 export const UpdaterStatus = z.object({
   running: z.string().nullable(),
   running_kernel: z.string().nullable(),
+  // An updater from before this field answers without it: unknown.
+  at: z.string().nullable().default(null),
   good: z.string().nullable(),
   previous: z.string().nullable(),
   available: Available.nullable(),
@@ -28,6 +31,16 @@ export type FullClient = UpdaterClient & {
   update(o: { release?: string; force?: boolean; review: { manifest_sha256: string; verdict: "approved" } }): Promise<{ started: string } | { refused: string }>;
   ack(ids: string[]): Promise<void>;
 };
+
+/** The live deploy for the agents' fleet read (`fleet_status`'s `deploy`), from the updater's own status. An update that failed
+ * and was rolled back (`failed`) leaves the release before it running as it was: healthy, with the failure as `last_error`. */
+export function deployPort(client: Pick<FullClient, "state">): DeployPort {
+  return async () => {
+    const s = await client.state();
+    const waiting = s.available && s.available.release !== s.running ? { release: s.available.release, product: s.available.kernel } : null;
+    return { release: s.running, product: s.running_kernel, healthy: s.phase === "good" || s.phase === "failed", phase: s.phase, since: s.at, previous: s.previous, update_waiting: waiting, last_error: s.last_run.error ?? null };
+  };
+}
 
 /** The client over the socket; `fetcher` is Bun's `fetch` with the socket path (tests pass a handler instead). */
 export function updaterClient(call: (method: string, path: string, body?: unknown) => Promise<{ status: number; body: unknown }>): FullClient {

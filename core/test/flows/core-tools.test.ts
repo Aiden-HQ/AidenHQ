@@ -283,6 +283,40 @@ test("a standing task only ends the turn", async () => {
   expect((await w.q("select status from core.tasks where id = $1", [ordinary]))[0]?.status).toBe("done");
 });
 
+test("a report on a task that is part of none is the run's reply there", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w, "aiden");
+  w.replyAs(agent, { events: calls(call("r1", "core__report", { body: "Generation 5 is live and healthy." })) }, { events: answer("NO_REPLY") });
+  await say(w, chat, "tell me when it is live");
+  await w.settled(chat, 2);
+  expect(outputs(w.bodies().at(-1))[0]).not.toStartWith("error:");
+  expect((await w.comments(chat)).filter((c) => c.author.kind === "agent").map((c) => c.body)).toContain("Generation 5 is live and healthy.");
+});
+
+test("a run woken by its reminder that would end silent with nothing armed goes back once; the owner's word never does", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w, "aiden");
+  const at = new Date(Date.now() + 3_600_000);
+  w.replyAs(agent, { events: calls(call("c1", "core__remind_at", { at: at.toISOString(), note: "check the deploy" })) }, { events: answer("Reminder set.") });
+  await say(w, chat, "check the deploy in an hour");
+  await w.settled(chat, 2);
+  // The reminder comes due: the first silent end goes back with what is missing, the second ends the run.
+  w.replyAs(agent, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") });
+  const before = w.bodies(agent).length;
+  w.clock.offsetMs = 3_601_000;
+  await w.core.pass();
+  await w.settled(chat, 3);
+  const after = w.bodies(agent).slice(before);
+  expect(after).toHaveLength(2);
+  expect(JSON.stringify(inputOf(after[1]))).toContain("nothing armed to wake you");
+  // The owner's "thanks" needs no answer: one silent end, no second turn.
+  w.replyAs(agent, { events: answer("NO_REPLY") });
+  const thanked = w.bodies(agent).length;
+  await say(w, chat, "thanks");
+  await w.settled(chat, 4);
+  expect(w.bodies(agent).length - thanked).toBe(1);
+}, 20_000);
+
 test("a task filed with a priority has it from the start, and an unknown priority files nothing", async () => {
   w = await loopWorld();
   const agent = await w.agent("filer");
