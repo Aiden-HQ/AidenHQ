@@ -112,7 +112,8 @@ function script(body: Record<string, unknown>): Reply | undefined {
     if (s.includes("itm-one"))
       return [
         { events: calls(call("a", "intake__intake_items", { batch: "b1" }), call("b", "core__team", {}), call("c", "core__task_create", { title: "Confirm the date", assignee: "owner", markers: ["source:conv-alpha"] })) },
-        { events: calls(call("d", "intake__intake_decide", { decisions: [{ item: "itm-one", outcome: "owner", task: 2 }] })) },
+        // A retry with another outcome changes nothing: the first decision is the one Intake keeps and the one scored.
+        { events: calls(call("d", "intake__intake_decide", { decisions: [{ item: "itm-one", outcome: "owner", task: 2 }, { item: "itm-one", outcome: "nothing" }] })) },
         { events: answer("NO_REPLY") },
       ][n === 0 ? 0 : n === 3 ? 1 : 2];
     if (s.includes("itm-two"))

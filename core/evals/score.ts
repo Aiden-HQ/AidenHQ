@@ -107,7 +107,7 @@ export function closedOnEvidence(outcomes: Store["outcomes"], agent: string): Se
 const Decide = z.object({ decisions: z.array(z.looseObject({ item: z.string(), outcome: z.string(), agent: z.string().optional(), task: z.union([z.string(), z.number()]).optional() })) });
 type NewDecision = { outcome: string; agent?: string; task?: number };
 
-/** The new loop's decision per item, from the `intake.intake_decide` writes it made (a later one wins). */
+/** The new loop's decision per item, from the `intake.intake_decide` writes it made: the first stands, as Intake keeps it (a retry is `already`). */
 function decisionsOf(run: CaseRun): Map<string, NewDecision> {
   const out = new Map<string, NewDecision>();
   for (const w of run.writes) {
@@ -116,7 +116,7 @@ function decisionsOf(run: CaseRun): Map<string, NewDecision> {
     if (!p.success) continue;
     for (const d of p.data.decisions) {
       const task = Number(String(d.task ?? "").replace(/^#/, ""));
-      out.set(d.item, { outcome: d.outcome, ...(d.agent ? { agent: d.agent } : {}), ...(Number.isFinite(task) && task > 0 ? { task } : {}) });
+      if (!out.has(d.item)) out.set(d.item, { outcome: d.outcome, ...(d.agent ? { agent: d.agent } : {}), ...(Number.isFinite(task) && task > 0 ? { task } : {}) });
     }
   }
   return out;
