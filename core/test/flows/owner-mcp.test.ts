@@ -377,13 +377,17 @@ test("attach_file puts the owner's file on the task, and status reads the needs-
   const x = await setup();
   const mine = z.object({ id: z.string(), identifier: z.string() }).parse(await x.direct("POST", "/api/tasks", { input: { title: "Design reference", assignee: "me", bucket: "today" } }));
   const bytes = Buffer.from("fake png bytes");
-  const sent = z.object({ task: z.string(), file: z.string() }).parse(await x.data("attach_file", { id: mine.identifier, name: "mock.png", mime: "image/png", data: bytes.toString("base64") }));
+  const sent = z.object({ task: z.string(), id: z.string() }).parse(await x.data("attach_file", { id: mine.identifier, name: "mock.png", mime: "image/png", data: bytes.toString("base64") }));
   expect(sent.task).toBe(mine.id);
+  expect(sent.id).toMatch(/^[0-9a-f-]{36}$/);
   expect((await x.w.q("select name, mime, bytes from core.attachments where task_id = $1", [mine.id]))[0]).toMatchObject({ name: "mock.png", mime: "image/png", bytes });
   // Past the listener's small default body: the advertised 25 MB goes through.
   const big = Buffer.alloc(3 * 1024 * 1024, 7);
-  expect(z.object({ file: z.string() }).parse(await x.data("attach_file", { id: mine.identifier, name: "big.png", mime: "image/png", data: big.toString("base64") }))).toBeTruthy();
+  expect(z.object({ id: z.string() }).parse(await x.data("attach_file", { id: mine.identifier, name: "big.png", mime: "image/png", data: big.toString("base64") }))).toBeTruthy();
   expect((await x.w.q("select length(bytes)::int n from core.attachments where task_id = $1 and name = 'big.png'", [mine.id]))[0]).toMatchObject({ n: big.length });
+  // An image past what agents view is attached, with a note saying so.
+  const huge = Buffer.alloc(5 * 1024 * 1024 + 1024, 7).toString("base64");
+  expect(await x.data("attach_file", { id: mine.identifier, name: "huge.png", mime: "image/png", data: huge })).toMatchObject({ note: expect.stringContaining("5 MB") });
   expect((await x.tool("attach_file", { id: mine.identifier, name: "x.png", mime: "image/png", data: "" })).isError).toBe(true);
   expect((await x.tool("attach_file", { id: "T-999999", name: "x.png", mime: "image/png", data: "AA==" })).structuredContent).toMatchObject({ code: "not_found" });
   // The needs rows come from the Board's own paging route, and past the end the answer says there is no more.

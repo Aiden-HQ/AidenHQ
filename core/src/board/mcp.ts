@@ -467,7 +467,9 @@ function boardTools(): OwnerTool[] {
         if (fail(id)) return id;
         const r = await c.call("POST", "/api/tasks/:id/attachments", { params: { id }, input: { name: a.name, mime: a.mime, data: a.data } });
         if (fail(r)) return r;
-        return { text: `Attached a file to ${a.id}.`, data: { task: id, file: z.object({ id: z.string() }).parse(r).id } };
+        // Agents view images up to 5 MB (task_file_read): a larger one is attached all the same, and the answer says so.
+        const big = a.mime.startsWith("image/") && (a.data.length * 3) / 4 > 5 * 1024 * 1024;
+        return { text: `Attached a file to ${a.id}.`, data: { task: id, id: z.object({ id: z.string() }).parse(r).id, ...(big ? { note: "attached, but agents view images up to 5 MB and this one is larger" } : {}) } };
       },
     }),
     ownerTool({
