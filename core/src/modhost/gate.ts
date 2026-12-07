@@ -4,6 +4,7 @@ import type { Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
+import { accessView, knownRoles, lockRole, setDefault, setRole, type AccessView } from "./app-roles.ts";
 import type { Vault } from "./moddb.ts";
 
 // The kernel's half of the apps gate (phase 3b Task 9; the gate itself is core/modules/apps-platform/gate). The gate holds no
@@ -162,13 +163,14 @@ export async function whoIs(d: GateDeps, q: { host: string; email?: string; sess
   return { email, name, role, app: site.app };
 }
 
+type Exec = { query: Store["pool"]["query"] };
 type Visitor = { user: z.infer<typeof UserRow> | undefined; email: string; name: string };
 /** Who a session (bound to its host) or a verified email names; a disabled account and, at a door, anyone but the owner, is refused. */
-async function visitorOf(d: GateDeps, q: { host: string; email?: string; session?: string }, door: boolean): Promise<Visitor | { status: 401 | 403; why: string }> {
+async function visitorOf(d: GateDeps, q: { host: string; email?: string; session?: string }, door: boolean, x: Exec = d.store.pool): Promise<Visitor | { status: 401 | 403; why: string }> {
   let user: z.infer<typeof UserRow> | undefined;
   let email: string;
   if (q.session !== undefined) {
-    const { rows } = await d.store.pool.query(
+    const { rows } = await x.query(
       `${userQuery} and id = (select user_id from core.gate_sessions where token_hash = $2 and host = $3 and workspace_id = $1 and expires_at > now())`,
       [d.ws, sha256(q.session), q.host],
     );
@@ -178,7 +180,7 @@ async function visitorOf(d: GateDeps, q: { host: string; email?: string; session
   } else {
     email = (q.email ?? "").trim().toLowerCase();
     if (!email.includes("@")) return { status: 401, why: "unauthorized" };
-    const { rows } = await d.store.pool.query(`${userQuery} and lower(email) = $2`, [d.ws, email]);
+    const { rows } = await x.query(`${userQuery} and lower(email) = $2`, [d.ws, email]);
     user = rows[0] ? UserRow.parse(rows[0]) : undefined;
   }
   if (user && !user.live) return { status: 403, why: "forbidden: this account is disabled" };
@@ -187,8 +189,8 @@ async function visitorOf(d: GateDeps, q: { host: string; email?: string; session
 }
 
 /** `email`'s role on each of `apps`: its assignment, the app's default, else blocked (a role that isn't a role name is blocked too). */
-async function rolesOf(d: GateDeps, email: string, apps: string[]): Promise<Map<string, string>> {
-  const { rows } = await d.store.pool.query(
+async function rolesOf(d: GateDeps, email: string, apps: string[], x: Exec = d.store.pool): Promise<Map<string, string>> {
+  const { rows } = await x.query(
     `select a.app, coalesce(r.role, a.default_role, 'blocked') as role
        from core.app_access a left join core.app_roles r on r.workspace_id = a.workspace_id and r.app = a.app and r.email = $3
       where a.workspace_id = $1 and a.app = any($2::text[])`,
@@ -216,6 +218,74 @@ export async function myAppsFor(d: GateDeps, q: { host: string; email?: string; 
     .filter((a) => a.role !== "blocked")
     .sort((x, y) => x.app.localeCompare(y.app));
   return { email: v.email, name: v.name, apps };
+}
+
+type AccessWho = { host: string; email?: string; session?: string };
+type Failure = { status: 400 | 401 | 403 | 404; why: string };
+
+/**
+ * The Access page's gate on the My apps host (legacy's /access): the visitor is named as on My apps, and must be an admin of this
+ * app now (the owner is one of every app; anyone else by their own `admin` role; a disabled account is nobody). The app must be
+ * shared at a host of its own.
+ */
+async function adminOf(d: GateDeps, q: AccessWho, app: string, t: GateTable, tx?: Exec): Promise<{ email: string; host: string } | Failure> {
+  if (!t.my_apps || t.my_apps.host !== q.host) return { status: 403, why: "forbidden: this host lists no apps" };
+  const x = tx ?? d.store.pool;
+  const v = await visitorOf(d, q, false, x);
+  if ("status" in v) return v;
+  const shared = Object.entries(t.hosts).find(([, h]) => h.app === app && !h.door);
+  if (!shared) return { status: 404, why: "no such app" };
+  // In a transaction (a change), the caller's account and role rows are held until it ends: a revocation either lands before this
+  // check or waits for the change, never in between.
+  if (tx) {
+    await tx.query("select 1 from core.users where workspace_id = $1 and lower(email) = $2 for share", [d.ws, v.email]);
+    await tx.query("select 1 from core.app_roles where workspace_id = $1 and app = $2 and email = $3 for share", [d.ws, app, v.email]);
+    const again = await visitorOf(d, q, false, tx);
+    if ("status" in again) return again;
+    if (again.user?.role !== "owner" && (await rolesOf(d, again.email, [app], tx)).get(app) !== "admin") return { status: 403, why: "only this app's admins manage its access" };
+    return { email: again.email, host: shared[0] };
+  }
+  if (v.user?.role !== "owner" && (await rolesOf(d, v.email, [app], x)).get(app) !== "admin") return { status: 403, why: "only this app's admins manage its access" };
+  return { email: v.email, host: shared[0] };
+}
+
+/** The Access page's data for `app`, or why not. */
+async function accessPageFor(d: GateDeps, q: AccessWho, app: string): Promise<AccessView | Failure> {
+  const a = await adminOf(d, q, app, await gateTable(d));
+  return "status" in a ? a : accessView(d.store.pool, d.ws, app, a.host);
+}
+
+const EMAIL = /^[^@\s]+@[^@\s]+$/;
+/**
+ * An app admin's change on the Access page: a person's role (or removal: `role: null`) or the app's default. Refused (400): an
+ * address that isn't one, the owner (an admin of every app, whatever a row says), a role this app doesn't have, and a default of
+ * admin. Logged with the admin's email.
+ */
+async function accessChangeFor(d: GateDeps, q: AccessWho, app: string, c: { email: string; role: string | null } | { default: string }): Promise<{ ok: true } | Failure> {
+  // The caller first, from the pool: the transaction then takes the caller's and the target's locks in one fixed order (two admins
+  // changing each other, or the Board changing either, never wait on each other in a circle), and decides again under them.
+  const t = await gateTable(d);
+  const pre = await adminOf(d, q, app, t);
+  if ("status" in pre) return pre;
+  const subject = "default" in c ? "(default)" : c.email.trim().toLowerCase();
+  return d.store.tx(async (tx) => {
+    for (const s of [...new Set([pre.email, subject])].sort()) await lockRole(tx, d.ws, app, s);
+    const a = await adminOf(d, q, app, t, tx);
+    if ("status" in a) return a;
+    const known = await knownRoles(tx, d.ws, app);
+    if ("default" in c) {
+      if (c.default === "admin") return { status: 400 as const, why: "the default can't be admin" };
+      if (!known.includes(c.default)) return { status: 400 as const, why: `${app} has no role ${c.default}` };
+      await setDefault(tx, d.ws, app, c.default, a.email);
+      return { ok: true as const };
+    }
+    const email = c.email.trim().toLowerCase();
+    if (!EMAIL.test(email) || email.length > 200) return { status: 400 as const, why: "not an email address" };
+    if ((await tx.query("select 1 from core.users where workspace_id = $1 and lower(email) = $2 and role = 'owner'", [d.ws, email])).rowCount) return { status: 400 as const, why: "that's an AidenHQ admin: they're an admin of every app" };
+    if (c.role !== null && !known.includes(c.role)) return { status: 400 as const, why: `${app} has no role ${c.role}` };
+    await setRole(tx, d.ws, app, email, c.role, a.email);
+    return { ok: true as const };
+  });
 }
 
 // ---- App sessions (the owner's own Claude) ----
@@ -318,6 +388,30 @@ export function createGate(d: GateDeps) {
         if (!q || (q.email === undefined) === (q.session === undefined)) return json(400, { why: "send host and one of email or session" });
         const w = await myAppsFor(d, { host: q.host, ...(q.email !== undefined ? { email: q.email } : {}), ...(q.session !== undefined ? { session: q.session } : {}) });
         return "status" in w ? json(w.status, { why: w.why }) : json(200, w);
+      });
+      const AccessQ = z.object({ host: z.string(), email: z.string().optional(), session: z.string().optional(), app: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/) });
+      const who = (q: z.infer<typeof AccessQ>): AccessWho => ({ host: q.host, ...(q.email !== undefined ? { email: q.email } : {}), ...(q.session !== undefined ? { session: q.session } : {}) });
+      const named = (q: { email?: string | undefined; session?: string | undefined }) => (q.email === undefined) !== (q.session === undefined);
+      http.route("POST", "/v1/gate/access/page", async (req) => {
+        if (!isGate(req)) return hidden();
+        const q = await bodyOf(req, AccessQ);
+        if (!q || !named(q)) return json(400, { why: "send host, app and one of email or session" });
+        const r = await accessPageFor(d, who(q), q.app);
+        return "status" in r ? json(r.status, { why: r.why }) : json(200, r);
+      });
+      http.route("POST", "/v1/gate/access/role", async (req) => {
+        if (!isGate(req)) return hidden();
+        const q = await bodyOf(req, AccessQ.extend({ target: z.string().max(400), role: z.string().regex(ROLE).nullable() }));
+        if (!q || !named(q)) return json(400, { why: "send host, app, target, role and one of email or session" });
+        const r = await accessChangeFor(d, who(q), q.app, { email: q.target, role: q.role });
+        return "status" in r ? json(r.status, { why: r.why }) : json(200, r);
+      });
+      http.route("POST", "/v1/gate/access/default", async (req) => {
+        if (!isGate(req)) return hidden();
+        const q = await bodyOf(req, AccessQ.extend({ role: z.string().regex(ROLE) }));
+        if (!q || !named(q)) return json(400, { why: "send host, app, role and one of email or session" });
+        const r = await accessChangeFor(d, who(q), q.app, { default: q.role });
+        return "status" in r ? json(r.status, { why: r.why }) : json(200, r);
       });
       http.route("POST", "/v1/gate/handoff", async (req) => {
         if (!isGate(req)) return hidden();

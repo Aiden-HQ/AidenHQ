@@ -1,36 +1,52 @@
-// The only place Ship names the code host's tools (the github module's code host, C1):
-//   facts   `github.pr_state({ repo, number })`: a read of one PR's merge-relevant state at its current head, with the code
-//           host's own merge verdict (`merge`: merge, wait, fail or done), which already weighs checks, review and receipts.
-//   merge   `github.pr_merge({ repo, number, head })`: the destructive, synchronous merge bound to the reviewed head. It
-//           refuses with "wait: ..." or "fail: ..." until the merge rule holds, so Ship asks once the verdict says merge,
-//           as its own module write: the github module declares it gated by that rule (`tools.gated`).
-//   tier    `code_review.code_review_gate({ repo, number, head })`: code review's tier for the head, read once the PR is
-//           ready to merge, for the repo's `by_tier` rule.
-//   close   `github.pr_close({ repo, number })`.
-//   member  `github_official.list_repository_collaborators({ owner, repo })`: who holds write access, for a `ship` label.
-// Open findings and member comments are not in pr_state (C1b): Ship reads them as zero.
+// The only place Ship names the code host's tools (the github module's code host):
+//   facts    `github.pr_state({ repo, number, comments? })`: one PR's merge-relevant state at its current head, with the code
+//            host's own merge verdict (`merge`: merge, wait (maybe with `retarget`), fail or done), code review's open
+//            findings and tier, and with `comments` the members' review threads and comments nobody answered.
+//   writes   Ship's own module calls: the gated, head-bound `pr_merge`, `pr_update_branch`, `pr_rerun`, `pr_close` and
+//            `branch_delete` (each checked again right before sending), and the reversible `pr_retarget`, `pr_update`
+//            (a title), `pr_note` (the status note) and `pr_assign`.
+//   member   `github.repo_permission({ repo, login })`: whether a login holds write access, for a hand-off.
+//   regen    `github.workflow_run({ repo, head, workflow })`: the newest run of the workflow that makes generated paths again.
 import { z, type HostApi } from "@aidenhq/core-sdk";
 
 export const AGENT = "ship";
 const STATE = { connection: "github", tool: "pr_state" } as const;
-export const MERGE = { connection: "github", tool: "pr_merge" } as const;
-/** The quiet-PR close: the code host's own PR close (`github.pr_close({ repo, number })`, destructive); an issue update refuses PRs. */
-export const CLOSE = { connection: "github", tool: "pr_close" } as const;
+const githubTool = <T extends string>(t: T) => ({ connection: "github", tool: t }) as const;
+export const MERGE = githubTool("pr_merge");
+export const CLOSE = githubTool("pr_close");
+export const RETARGET = githubTool("pr_retarget");
+export const UPDATE_BRANCH = githubTool("pr_update_branch");
+export const RERUN = githubTool("pr_rerun");
+export const RETITLE = githubTool("pr_update");
+export const NOTE = githubTool("pr_note");
+export const ASSIGN = githubTool("pr_assign");
+const SWEEP = githubTool("branch_sweep");
+export const DELETE_BRANCH = githubTool("branch_delete");
+const PERMISSION = githubTool("repo_permission");
+const WORKFLOW_RUN = githubTool("workflow_run");
 
+const TIERS = ["skip", "trivial", "standard", "sensitive"] as const;
 const State = z.object({
   state: z.enum(["OPEN", "MERGED", "CLOSED"]),
   head: z.string().min(1),
   head_ref: z.string().nullish().transform((v) => v ?? ""),
+  title: z.string().nullish().transform((v) => v ?? ""),
+  author: z.string().nullish().transform((v) => v ?? ""),
   draft: z.boolean().default(false),
   fork: z.boolean().default(false),
+  head_repo: z.string().nullish().transform((v) => v ?? null),
+  can_modify: z.boolean().default(false),
   labels: z.array(z.string()).default([]),
   merge_state: z.string().nullish().transform((v) => v ?? ""),
+  review_requested: z.boolean().default(false),
+  changes_requested: z.boolean().default(false),
   // The task that opened the PR (the code host's pr_tasks record), when an agent's task did: a fleet task PR.
   task: z.string().nullable().default(null),
   checks: z.array(z.object({ name: z.string(), status: z.string() })).default([]),
-  // Not in pr_state today (code review's op and C1b); read as zero until the code host adds them.
+  open_findings: z.number().int().min(0).nullish().transform((v) => v ?? 0),
+  tier: z.enum(TIERS).nullish().transform((v) => v ?? null).catch(null),
   member_comments: z.number().int().min(0).default(0),
-  merge: z.object({ do: z.enum(["merge", "wait", "fail", "done"]) }).loose(),
+  merge: z.object({ do: z.enum(["merge", "wait", "fail", "done"]), why: z.string().optional(), retarget: z.string().optional() }).loose(),
 });
 
 /** What Ship reads of a PR: the code host's state, reduced to the facts the rounds judge. */
@@ -38,19 +54,30 @@ export type Facts = {
   state: "open" | "closed" | "merged";
   head: string;
   headRef: string;
+  title: string;
+  author: string;
   draft: boolean;
-  /** The head lives in another repository: Ship files no repair work for it. */
+  /** The head lives in another repository; `canModify`: its author lets maintainers push there. */
   fork: boolean;
+  headRepo: string | null;
+  canModify: boolean;
   labels: string[];
   /** The task that opened the PR: set for a fleet task PR, which Ship adopts when it opens. */
   task: string | null;
   /** The code host's verdict at the head is `merge`: checks, review and receipts all pass. */
   ready: boolean;
+  /** The stacked PR's parent merged: move it onto this branch. */
+  retarget: string | null;
   /** GitHub cannot merge it as it stands: a conflict with the base. */
   dirty: boolean;
-  checks: { state: "green" | "red" | "pending"; failing: number };
-  tier: "skip" | "trivial" | "standard" | "sensitive" | null;
-  review: { passed: boolean; open_findings: number };
+  /** GitHub says the branch must take its base first (a branch that requires up-to-date PRs). */
+  behind: boolean;
+  /** A review is asked of someone, and a reviewer's latest verdict asks for changes. */
+  reviewRequested: boolean;
+  changesRequested: boolean;
+  checks: { state: "green" | "red" | "pending"; failing: string[] };
+  tier: (typeof TIERS)[number] | null;
+  open_findings: number;
   member_comments: number;
 };
 
@@ -58,22 +85,29 @@ const FAILED = new Set(["failure", "error", "cancelled", "timed_out", "action_re
 const DONE = new Set(["success", "neutral", "skipped"]);
 
 function factsOf(s: z.infer<typeof State>): Facts {
-  const failing = s.checks.filter((c) => FAILED.has(c.status.toLowerCase())).length;
+  const failing = s.checks.filter((c) => FAILED.has(c.status.toLowerCase())).map((c) => c.name);
   const pending = s.checks.some((c) => !FAILED.has(c.status.toLowerCase()) && !DONE.has(c.status.toLowerCase()));
   return {
     state: s.state === "OPEN" ? "open" : s.state === "MERGED" ? "merged" : "closed",
     head: s.head,
     headRef: s.head_ref,
+    title: s.title,
+    author: s.author,
     draft: s.draft,
     fork: s.fork,
+    headRepo: s.head_repo,
+    canModify: s.can_modify,
     labels: s.labels,
     task: s.task,
     ready: s.merge.do === "merge",
+    retarget: s.merge.do === "wait" && s.merge.retarget ? s.merge.retarget : null,
     dirty: s.merge_state.toUpperCase() === "DIRTY",
-    checks: { state: failing ? "red" : pending ? "pending" : "green", failing },
-    tier: null,
-    // The code host's verdict weighs review and receipts: only "merge" (or already merged) means they passed.
-    review: { passed: s.merge.do === "merge" || s.merge.do === "done", open_findings: 0 },
+    behind: s.merge_state.toUpperCase() === "BEHIND",
+    reviewRequested: s.review_requested,
+    changesRequested: s.changes_requested,
+    checks: { state: failing.length ? "red" : pending ? "pending" : "green", failing },
+    tier: s.tier,
+    open_findings: s.open_findings,
     member_comments: s.member_comments,
   };
 }
@@ -87,22 +121,31 @@ async function read(ctx: HostApi, connection: string, tool: string, args: unknow
   throw new Error(`${connection} ${tool}: ${a.kind === "refused" ? `${a.code}: ${a.why}` : a.kind === "failed" ? a.error : "no answer"}`);
 }
 
-const TIERS = ["skip", "trivial", "standard", "sensitive"] as const;
-const Gate = z.object({ tier: z.enum(TIERS).optional() }).loose();
 
-export async function readFacts(ctx: HostApi, repo: string, number: number): Promise<Facts> {
-  const f = factsOf(State.parse(await read(ctx, STATE.connection, STATE.tool, { repo, number })));
-  // Only a PR ready to merge needs its tier: a repo code review doesn't watch answers none, and its `unwatched` rule applies.
-  if (!f.ready) return f;
-  return { ...f, tier: Gate.parse(await read(ctx, "code_review", "code_review_gate", { repo, number, head: f.head })).tier ?? null };
+/** Members' comments since the hand-off: `since`, the PR author's own and the repo's ignored logins left out. */
+export type Comments = { since: string; author?: string; ignore: string[] };
+
+export async function readFacts(ctx: HostApi, repo: string, number: number, comments?: Comments): Promise<Facts> {
+  const args = { repo, number, ...(comments ? { comments: { since: comments.since, ...(comments.author ? { author: comments.author } : {}), ...(comments.ignore.length ? { ignore: comments.ignore } : {}) } } : {}) };
+  return factsOf(State.parse(await read(ctx, STATE.connection, STATE.tool, args)));
 }
 
-const Collaborators = z.array(z.object({ login: z.string(), permissions: z.object({ admin: z.boolean().optional(), maintain: z.boolean().optional(), push: z.boolean().optional() }).optional() }).loose());
-/** Whether `login` may hand a PR to Ship: a collaborator with push (write) access or more, never a bot. */
+/** A branch-sweep page: the branches the code host says may go, each at the tip to delete it from. */
+export async function sweepPage(ctx: HostApi, repo: string, after?: string): Promise<{ branches: { branch: string; tip: string }[]; next?: string }> {
+  const r = z.object({ branches: z.array(z.object({ branch: z.string(), tip: z.string() }).loose()), next: z.string().optional() }).parse(await read(ctx, SWEEP.connection, SWEEP.tool, { repo, ...(after ? { after } : {}) }));
+  return { branches: r.branches.map((b) => ({ branch: b.branch, tip: b.tip })), ...(r.next ? { next: r.next } : {}) };
+}
+
+/** Whether `login` may hand a PR to Ship: write access or more in the repository, never a bot. */
 export async function isMember(ctx: HostApi, repo: string, login: string): Promise<boolean> {
-  if (login.endsWith("[bot]")) return false;
-  const [owner = "", name = ""] = repo.split("/");
-  const list = Collaborators.parse(await read(ctx, "github_official", "list_repository_collaborators", { owner, repo: name }));
-  const c = list.find((x) => x.login.toLowerCase() === login.toLowerCase());
-  return Boolean(c?.permissions?.admin || c?.permissions?.maintain || c?.permissions?.push);
+  if (!login || login.endsWith("[bot]")) return false;
+  return z.object({ member: z.boolean() }).loose().parse(await read(ctx, PERMISSION.connection, PERMISSION.tool, { repo, login })).member;
+}
+
+/** The newest run of one workflow at a head: done (succeeded), failed (ended any other way), running, or none yet. */
+export async function workflowRun(ctx: HostApi, repo: string, head: string, workflow: string): Promise<"done" | "failed" | "running" | "none"> {
+  const r = z.object({ run: z.object({ status: z.string(), conclusion: z.string().nullable().optional() }).loose().nullable() }).loose().parse(await read(ctx, WORKFLOW_RUN.connection, WORKFLOW_RUN.tool, { repo, head, workflow }));
+  if (!r.run) return "none";
+  if (r.run.status !== "completed") return "running";
+  return r.run.conclusion === "success" ? "done" : "failed";
 }

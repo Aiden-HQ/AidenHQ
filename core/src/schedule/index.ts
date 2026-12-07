@@ -44,6 +44,11 @@ export const validCron = (cron: string): boolean => {
 };
 
 
+/** The latest slot at or before `at` (computed directly, never by walking the missed ones), or undefined when there is none. */
+export function lastSlot(cron: string, tz: string, at: Date): Date | undefined {
+  return new Cron(cron, { timezone: tz, paused: true, domAndDow: true }).previousRuns(1, new Date(at.getTime() + 1))[0];
+}
+
 /** The first slot after `after`, or `NEVER` for a one-off (no cron or zone). */
 export function nextSlot(cron: string | null, tz: string | null, after: Date): Date {
   if (cron === null || tz === null) return NEVER;

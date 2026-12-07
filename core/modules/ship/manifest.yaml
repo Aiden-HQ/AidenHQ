@@ -16,16 +16,15 @@ connections:
     transport: { kind: worker }
     returns: untrusted
     tools:
-      read: [ship_config, ship_status, ship_quiet]
-      write: [ship_configure, ship_quiet_done]
+      read: [ship_config, ship_status]
+      write: [ship_configure]
     sends:
       ship_configure: { none: "changes Ship's own settings; nothing leaves the workspace" }
-      ship_quiet_done: { none: "records a nudge or close in Ship's own store; nothing leaves the workspace" }
 settings:
   # The per-repo ship settings: { defaults: cautious | full | { preset, ...fields }, repos: { owner/name: cautious | full |
   # { preset?, enabled, handoff: none|label|all, rebase: conflict|behind, generated: { globs, command } or { globs, ci: <workflow
   # file> }, fix: [conflicts, ci, review], protected: [globs], ignore_authors: [logins], stop_label, dependabot: off|failing|all,
-  # quiet_pr_days: null | days, caps: { wakes_per_head, ci_rounds, same_check_heads, rounds, usd, requeue_on_timeout }, by_tier:
+  # quiet_pr_days: null | days, caps: { wakes_per_head, ci_rounds, rounds }, by_tier:
   # { skip|trivial|standard|sensitive: { merge: off|ready } }, unwatched: { merge: off|ready } } } }. `repos` is Ship's own list
   # (adding one is the owner's); the fleet's own repos (ship_fleet) are Ship's without an entry. Agents change it with
   # ship_configure, and only tighten: a change that loosens anything is the owner's own save.
@@ -51,28 +50,37 @@ settings:
 # The push gate asks every module providing this for who owns a PR's branch (op codehost:facts).
 provides: [publish_facts]
 migrations: true
+legacy_import:
+  files: [data/modules/ship/ship/state.json]
 worker: { entry: src/worker.ts }
-# Ship's own calls outside an attempt. The merge and the conflict repair are the code host's gated writes (`tools.gated`):
-# the merge rule at the head Ship names, and the repair's merge with its check's files on generated paths only, are checked at
-# intent and again right before sending, so they go with no agent and no review (src/repair.ts).
+# The board's page: per-repo settings, the kill switch and the PRs on hold. `ship` and `ship_paused` are edited here alone (the
+# page only proposes: the owner's Save applies it, and a loosening is the owner's own save).
+pages:
+  ship:
+    title: Ship
+    icon: rocket
+    order: 10
+    connection: ship
+    view: ui://ship/page
+    tools: [ship_config, ship_configure, ship_status]
+    settings: [ship, ship_paused]
+# Ship's own calls outside an attempt. The merge, the conflict repair and its upkeep writes are the code host's gated writes
+# (`tools.gated`): each is bound to the head Ship names and checked at intent and again right before sending, so they go with
+# no agent and no review (src/repair.ts for the repair).
 calls:
   as: ship
   paused_by: ship_paused
-  github: [pr_state, pr_merge, pr_repair_plan, pr_apply_repair]
-  code_review: [code_review_gate]
-  github_official: [list_repository_collaborators]
+  github: [pr_state, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_close, branch_sweep, branch_delete]
 agents:
   ship:
     name: Sam
     title: Talks about and sets up how your pull requests ship.
-    description: "Ship's teammate: answers the owner about a PR's merge state, holds and the release queue, changes Ship's per-repo settings when the owner asks (one reviewed settings change; a loosening is the owner's own save) and posts the quiet-PR nudges."
+    description: "Ship's teammate: answers the owner about a PR's merge state, holds and the release queue, changes Ship's per-repo settings when the owner asks (one reviewed settings change; a loosening is the owner's own save)."
     reports_to: chief-of-staff
     skills: []
     connections:
-      ship: [ship_config, ship_status, ship_configure, ship_quiet, ship_quiet_done]
-      github: [github_issue_read, github_issue_comment, pr_close, pr_state, pr_merge, pr_repair_plan, pr_apply_repair]
-      code_review: [code_review_gate]
-      github_official: [list_repository_collaborators]
+      ship: [ship_config, ship_status, ship_configure]
+      github: [github_issue_read, pr_close, pr_state, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, branch_sweep, branch_delete]
       apps?: [app_view, web_view]
     teammate:
       job: Release manager
@@ -80,22 +88,18 @@ agents:
       controls: [ship, ci?]
       face: { hair: short, accessory: cap, body: none, skin: 4, hair_color: 4, palette: 4 }
     effort: high
-routines:
-  quiet-prs:
-    title: Quiet pull requests
-    agent: ship
-    description: |
-      Today is {{date}}. Read `ship_quiet`. For each PR under `nudge`, comment on it with `github_issue_comment` in these words (fill the blanks): "This pull request has been quiet for <quiet_days> days. It will be closed in <close_after_days> more days unless there is new activity from <author>." then call `ship_quiet_done` with action nudged. For each PR under `close`, comment "Closing: no activity since the reminder. Reopen it any time." and close it with `pr_close` (repo and number), and only once that succeeded call `ship_quiet_done` with action closed. Say nothing else on a PR and never write anything of your own into a comment: the words above are the whole text. Close this task with a count line.
-    concurrency: skip_if_active
-    needs: [github]
-    schedules:
-      - { schedule: "20 7 * * *", timezone: "${settings.timezone}", label: daily }
+# Ship's clock, with no agent and no review: the PRs waiting on time (a merge to ask again, a re-run past its grace, a
+# wedged run) and, once a day, the quiet-PR nudges and closes and the branch sweep (src/duties.ts).
+ticks:
+  minute:
+    schedule: "* * * * *"
 subscribes:
   # The core's own task events: a fix task's id is learned from its marker (the push gate's `filedOn`).
+  # A fix task that ended rounds its PR again (its fix may have pushed nothing); so does Ship's repair check ending.
   core:
     handler: on_task
     filter:
-      kind: [task.created]
+      kind: [task.created, task.done, task.cancelled, check.finished]
   github:
     handler: on_github
     filter:
@@ -116,7 +120,14 @@ subscribes:
         - status
         - push
         - github.resync
+        # The code host's own merge, close or retarget, said at once.
+        - codehost.pr_changed
       resource: "*"
+  # Ship's own events: its tick (`ticks:` above), and the kernel's word on one of its writes that did not deliver.
+  ship:
+    handler: on_ship
+    filter:
+      kind: [ship.tick, call.outcome]
 # The deterministic repair, no model and no credential: the PR's head merged with its base, generated paths and conflicted
 # lockfiles regenerated (recipe/repair.ts; src/repair.ts starts it and reads what it kept with checks.kept). base: the base
 # tip; merge_base: the head's merge base with it; base_ref: its name; plan: { globs, commands }; attempt: 2 is the one retry

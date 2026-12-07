@@ -22,6 +22,18 @@ type Proposal = { changes: { key: string; value: unknown }[] };
 const proposalOf = (items: unknown[]): Proposal["changes"] =>
   items.flatMap((x) => (typeof x === "object" && x !== null && "key" in x && typeof x.key === "string" ? [{ key: x.key, value: "value" in x ? x.value : null }] : []));
 const plain = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v, null, 2));
+/** What the kernel's page route answers (the tool's structured answer, or its text) as the MCP CallToolResult the frame's kit reads. */
+const ENVELOPE_KEYS = new Set(["content", "structuredContent", "isError", "_meta"]);
+const PART_TYPES = new Set(["text", "image", "audio", "resource", "resource_link"]);
+/** An upstream MCP CallToolResult: MCP part types in `content`, a structured answer or an error flag, and no other keys. A tool's own data with a `content` field is not one. */
+const isEnvelope = (v: unknown): boolean =>
+  typeof v === "object" && v !== null && !Array.isArray(v) && "content" in v && Array.isArray(v.content)
+  && v.content.every((c) => typeof c === "object" && c !== null && PART_TYPES.has(String((c as { type?: unknown }).type)))
+  && ("structuredContent" in v || "isError" in v || v.content.length > 0) && Object.keys(v).every((k) => ENVELOPE_KEYS.has(k));
+const callResult = (v: unknown) =>
+  isEnvelope(v)
+    ? v
+    : { content: [{ type: "text", text: plain(v) }], ...(typeof v === "object" && v !== null && !Array.isArray(v) ? { structuredContent: v } : {}) };
 
 /** The MCP Apps style variables a page uses, from the board's tokens (ui/tokens.css) as written: light-dark() values resolve in
  *  the frame by the `theme` the view sets as its color-scheme. */
@@ -125,7 +137,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   const [titles, setTitles] = useState<Record<string, string>>({});
   const module = page?.module;
   useEffect(() => {
-    if (module) void settingsApi.read(module).then((r) => setTitles(Object.fromEntries(r.rows.flatMap((x) => (x.subject.kind === "setting" && x.decl ? [[x.subject.key, x.decl.title]] : [])))), () => {});
+    if (module) void settingsApi.read(module, id).then((r) => setTitles(Object.fromEntries(r.rows.flatMap((x) => (x.subject.kind === "setting" && x.decl ? [[x.subject.key, x.decl.title]] : [])))), () => {});
   }, [module]);
   // Saved from the bar, the page starts over from the live settings (a save is live at once; Undo is on the receipt).
   const [attempt, setAttempt] = useState(0);
@@ -189,7 +201,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         flushable.current = (m.params as { appCapabilities?: { flush?: unknown } } | undefined)?.appCapabilities?.flush === true;
         navigable.current = (m.params as { appCapabilities?: { navigate?: unknown } } | undefined)?.appCapabilities?.navigate === true;
         if (module && !basis.current) {
-          const read = settingsApi.read(module).then((r) => new Map(r.rows.flatMap((x) => (x.subject.kind === "setting" ? [[x.subject.key, x.rev] as const] : []))));
+          const read = settingsApi.read(module, id).then((r) => new Map(r.rows.flatMap((x) => (x.subject.kind === "setting" ? [[x.subject.key, x.rev] as const] : []))));
           read.catch(() => {});
           basis.current = read;
         }
@@ -262,7 +274,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       })();
       inflight.current.add(work);
       const r = await work.finally(() => inflight.current.delete(work));
-      if (live && loads.current <= 1) answer(m, r.error ? { error: { code: r.error.code ?? -32000, message: String(r.error.message ?? "failed") } } : { result: r.result });
+      if (live && loads.current <= 1) answer(m, r.error ? { error: { code: r.error.code ?? -32000, message: String(r.error.message ?? "failed") } } : { result: callResult(r.result) });
     }
     window.addEventListener("message", onMessage);
     return () => (live = false, window.removeEventListener("message", onMessage), dark.removeEventListener("change", restyle), unTheme(), box?.removeEventListener("scroll", moved), window.removeEventListener("scroll", moved), window.removeEventListener("resize", moved), window.visualViewport?.removeEventListener("resize", moved), window.visualViewport?.removeEventListener("scroll", moved), cancelAnimationFrame(queued));
@@ -303,7 +315,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       const latestProposal = newest.current === undefined ? proposal : newest.current;
       if (!latestProposal) return;
       // Each key on the revision the page showed it at (read when it started); only the proposal's own keys are sent (the kernel limits them to this page's).
-      const rows = await (basis.current ??= settingsApi.read(page!.module).then((r) => new Map(r.rows.flatMap((x) => (x.subject.kind === "setting" ? [[x.subject.key, x.rev] as const] : [])))));
+      const rows = await (basis.current ??= settingsApi.read(page!.module, page!.id).then((r) => new Map(r.rows.flatMap((x) => (x.subject.kind === "setting" ? [[x.subject.key, x.rev] as const] : [])))));
       const changes = latestProposal.changes.map((c) => ({ subject: { kind: "setting" as const, key: c.key }, value: c.value, base: rows.get(c.key) ?? 0 }));
       // A newer proposal arrived during that read: it was not the one sent.
       if ((newest.current === undefined ? proposal : newest.current) !== latestProposal) return setSaid("Not saved: the page changed its proposal while saving. Press Save again.");

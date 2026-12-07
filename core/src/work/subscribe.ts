@@ -141,6 +141,10 @@ const Body = z.looseObject({ resource: z.string().optional(), kind: z.string().o
 // The connection an event came from: a connector's own, or the one a released copy hands back.
 // An event a module subscriber's `emit` effect wrote: system-authored under the module's name, keyed by its effect.
 const emitted = (e: Pick<Logged, "actor" | "sourceId">) => e.actor.kind === "system" && e.sourceId.startsWith("sub:");
+/** A tick event's source id prefix (`tick:<name>:<slot>`, posted by scheduler.ts `ticks`). */
+export const TICK = "tick:";
+// The scheduler's tick for a module: it reaches only that module's own subscriber.
+const ticked = (e: Pick<Logged, "actor" | "sourceId" | "source">, module: string) => e.actor.kind === "system" && e.sourceId.startsWith(TICK) && e.source === module;
 
 export function connectionOf(e: Pick<Logged, "source" | "actor">): string | undefined {
   if (e.source.startsWith(RELEASE)) return e.source.slice(RELEASE.length);
@@ -325,7 +329,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       // A module's emitted events are selected only by naming their producer: a `*` selector never takes them, so an
       // emitting wildcard subscriber cannot feed itself. Other host bookkeeping (notices, settings) reaches no module.
       const source = kernel ? undefined : connectionOf(e);
-      if (!kernel && source === undefined && !(emitted(e) && s.filter.connection === e.source)) continue;
+      if (!kernel && source === undefined && !((emitted(e) || ticked(e, s.module)) && s.filter.connection === e.source)) continue;
       const connection = kernel ? "core" : (source ?? e.source);
       if (!matches(s.filter, selected(e, connection))) continue;
       if (source !== undefined) {

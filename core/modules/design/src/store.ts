@@ -75,14 +75,23 @@ export async function runOf(q: Query, run: string): Promise<{ run: unknown; repo
   return { run: head(rest), report: report ?? null, files, issues };
 }
 
-export async function image(q: Query, run: string, name: string, part?: { offset: number; length: number }): Promise<{ data: string; type: string; size: number }> {
+const TEXT = new Set(["json", "md", "diff"]);
+
+/** A run's file: a picture or recording as base64 `data`, a report, notes or diff as `text` (a model reads it as it is). */
+export async function image(q: Query, run: string, name: string, part?: { offset: number; length: number }): Promise<{ data: string; type: string; size: number } | { text: string; type: string; size: number; next: number }> {
   if (!NAME.test(name)) throw new Error("no such file");
   const r = (await q("select data from evidence where run = $1 and name = $2", [run, name])).rows[0];
   if (typeof r?.data !== "string") throw new Error(`run ${run} has no ${name}`);
   const data = Buffer.from(r.data, "base64");
   const at = Math.max(0, Math.trunc(part?.offset ?? 0));
   const slice = part ? data.subarray(at, at + Math.max(0, Math.trunc(part.length))) : data;
-  return { data: slice.toString("base64"), type: TYPES[name.slice(name.lastIndexOf(".") + 1)] ?? "application/octet-stream", size: data.length };
+  const ext = name.slice(name.lastIndexOf(".") + 1);
+  const type = TYPES[ext] ?? "application/octet-stream";
+  if (!TEXT.has(ext)) return { data: slice.toString("base64"), type, size: data.length };
+  // A part never splits a character: it ends before one that runs past it, and `next` is where the following part starts.
+  let end = at + slice.length;
+  while (end > at && end < data.length && ((data[end] ?? 0) & 0xc0) === 0x80) end--;
+  return { text: data.subarray(at, end).toString("utf8"), type, size: data.length, next: end };
 }
 
 export async function noteIssue(q: Query, i: { app: string; marker: string; repo: string; number: number }) {

@@ -27,6 +27,7 @@ import { bindAppDataHostFns } from "./apps-data.ts";
 import { mountAppRequests, ownerAppRequest } from "./app-requests.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders, startBoard, type BoardOpts } from "./board.ts";
+import { bindBoxOps } from "./box-ops.ts";
 import { bindCodeHostFns, bindRepairFn, moduleFacts, securityPrsFrom } from "./codehost.ts";
 import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
 
@@ -153,6 +154,8 @@ export async function startCore(
   settings: Settings;
   view: SettingsView;
   modules?: ModuleHost;
+  // A module's box op as a session's box asks it (box-ops.ts), the same function the box route calls.
+  boxOp?: ReturnType<typeof bindBoxOps>;
   notices?: Notices;
   http?: Http;
   sources?: SourcesApi;
@@ -182,7 +185,7 @@ export async function startCore(
     await installCoreTools(tx);
     await installLocalTools(tx);
   });
-  // The code tools' rows before the modules load, so a default grant naming one (the tasks module's library_change) seeds on the first start.
+  // The code tools' rows before the modules load, so a default grant naming one (the tasks module's library_change) or a module agent's optional `code?` grant finds them on the first start.
   if (deps.sandbox) {
     const { rows } = await store.pool.query("select id from core.workspaces");
     for (const r of rows) await store.tx((tx) => installCodeTools(tx, WorkspaceId.parse(r.id)));
@@ -245,6 +248,7 @@ export async function startCore(
   // Without the install's publish settings (the protected repos) no PR opens, as no push lands.
   // A maintained repo's `security_prs` entry decides where security fixes open PRs; the install's list covers the rest.
   const publish = sb?.publish ? { ...sb.publish, securityPrs: securityPrsFrom(host, sb.publish.securityPrs) } : undefined;
+  const boxOp = host && deps.modules ? bindBoxOps(host, deps.modules.vault, store, limits) : undefined;
   if (host) bindCodeHostFns(host, store, host.registry.ws, publish && sb ? { ...publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
   const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
   if (host && git && sb) bindRepairFn(host, git, sb.scope.listed);
@@ -676,6 +680,7 @@ export async function startCore(
       render: resultText,
       gateway: { limits, price: sb.price, openrouterKey: sb.openrouterKey, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) },
       wake: reconciler.wake,
+      ...(boxOp ? { boxOp } : {}),
     });
     // The listener's reopen gate answers 503 before it is open: nothing bills spend from a held kernel, and the harness retries.
     for (const r of routes) http.route(r.method, r.pattern, r.handler, { ...(r.maxBody ? { maxBody: r.maxBody } : {}), ...(r.stream ? { stream: true } : {}) });
@@ -689,6 +694,7 @@ export async function startCore(
     settings,
     view,
     ...(host ? { modules: host } : {}),
+    ...(boxOp ? { boxOp } : {}),
     ...(notices ? { notices } : {}),
     ...(sd && listeners ? { sources: sourcesApi(sd, listeners) } : {}),
     ...(http ? { http } : {}),

@@ -154,6 +154,19 @@ test("frame CSP is exact", async () => {
   expect(await wrong.text()).not.toContain(HTML);
 });
 
+test("the frame inlines the shared page kit where a view puts its markers, and nowhere else", async () => {
+  const b = await setup();
+  const view = "<!doctype html><style>/*kit:css*/ .x{}</style><script>/*kit:js*/ start()</script>";
+  b.host.serve = async () => ({ ok: true, value: { contents: [{ uri: "ui://kit/page", mimeType: "text/html;profile=mcp-app", text: view }] } });
+  const html = await (await b.get("/api/pages/kit/frame")).text();
+  expect(html).not.toContain("/*kit:");
+  // The kit's bridge (it answers the host's ui/flush and speaks tools/call) and its stylesheet are in the page, around the view's own parts.
+  expect(html).toContain("ui/initialize");
+  expect(html).toContain(".card {");
+  expect(html).toContain(".x{}");
+  expect(html).toContain("start()");
+});
+
 test("undeclared tool refused", async () => {
   const b = await setup();
   const call = (tool: string) => b.post(`/api/pages/kit/tools/${tool}`, { arguments: {}, request: "req-00000001" });

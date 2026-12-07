@@ -11,7 +11,7 @@ export type Change = { subject: SettingSubject; value: unknown; base: number };
 
 export const settingsApi = {
   /** The rows one scope (a module, or `core`) declares, with their revisions. */
-  read: (scope: string) => kernel.get<SettingsRead>("/api/settings", { scope }),
+  read: (scope: string, page?: string) => kernel.get<SettingsRead>("/api/settings", { scope, ...(page ? { page } : {}) }),
   /** One revision for every touched subject, each on the `base` the page showed; `page` limits a module page's proposal to its own keys. */
   save: (changes: Change[], page?: string) => kernel.post<Saved>("/api/settings", { changes, ...(page ? { page } : {}) }),
   undo: (revision: string) => kernel.post<Saved>("/api/settings/undo", { revision }),

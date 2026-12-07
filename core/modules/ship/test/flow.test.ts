@@ -1,0 +1,179 @@
+import { afterEach, expect, test } from "bun:test";
+import { append } from "../../../src/events/index.ts";
+import type { Seen } from "../../../test/fakes/http-vendor.ts";
+import { githubWorld, type GithubWorld } from "../../../test/github-world.ts";
+import { until } from "../../../test/until.ts";
+
+// Ship on the real github and code-review modules, over a fake GitHub, with its effects applied by the kernel: a member's
+// `ship` label adopts a PR, a green verdict merges it through the code host's gated pr_merge (no agent run, no review), and
+// a red check is re-run once and then becomes the Engineer's fix task. Synthetic data only.
+
+let g: GithubWorld | undefined;
+afterEach(async () => {
+  await g?.close();
+  g = undefined;
+}, 30_000);
+
+const HEAD = "a".repeat(40);
+const path = (r: Seen) => r.path.split("?")[0] ?? "";
+const json = (r: Seen): Record<string, unknown> => JSON.parse(r.body.toString("utf8") || "null") as Record<string, unknown>;
+const STUBS = {
+  engineering: { manifest: "agents:\n  engineer: { name: Engineer }", agent: "engineer" },
+  board: { manifest: "" },
+  "chief-of-staff": { manifest: "agents:\n  chief-of-staff: { name: Aiden }", agent: "chief-of-staff" },
+};
+
+// GitHub's merge state for one PR at HEAD on main, its `ci` check as given.
+const mergeState = (number: number, ci: string) => ({
+  data: {
+    repository: {
+      defaultBranchRef: { name: "main" }, mergeQueue: null, squashMergeAllowed: true, mergeCommitAllowed: false, rebaseMergeAllowed: false,
+      pullRequest: {
+        number, state: "OPEN", title: "feat: a change", author: { login: "zed" }, maintainerCanModify: false, headRepository: { nameWithOwner: "acme/api" },
+        isDraft: false, isCrossRepository: false, headRefName: `topic-${number}`, headRefOid: HEAD, baseRefName: "main", isInMergeQueue: false, mergeStateStatus: ci === "SUCCESS" ? "CLEAN" : "UNSTABLE",
+        reviewDecision: null, labels: { nodes: [{ name: "ship" }] }, latestOpinionatedReviews: { nodes: [] }, files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "src/a.ts", changeType: "MODIFIED" }] },
+        commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", databaseId: 10, name: "ci", status: "COMPLETED", conclusion: ci, startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" }] } } } }] },
+        baseRef: { target: { statusCheckRollup: { contexts: { nodes: [] } } } },
+      },
+    },
+  },
+});
+const noComments = { data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasPreviousPage: false }, nodes: [] }, comments: { pageInfo: { hasPreviousPage: false }, nodes: [] } } } } };
+
+// `comments`: each PR's conversation comments as GitHub lists them; `reviews` counts the AI reviewer's calls.
+async function shipWorld(ci: (n: number) => string, o: { ship?: unknown; comments?: Record<number, unknown[]> } = {}) {
+  const reviews = { n: 0 };
+  // The comments posted through the fake GitHub, read back as the connection's own.
+  const posted: Record<number, Record<string, unknown>[]> = {};
+  g = await githubWorld({ publish: {}, modules: ["ship", "code-review", "tasks"], stubs: STUBS, review: async () => void reviews.n++ });
+  const w = g;
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/graphql") {
+      const body = json(r);
+      const q = String(body.query);
+      const n = Number((body.variables as Record<string, unknown> | undefined)?.number);
+      return { status: 200, body: q.includes("reviewThreads") ? noComments : mergeState(n, ci(n)) };
+    }
+    if (p === "/repos/acme/api/collaborators/maya/permission") return { status: 200, body: { permission: "write" } };
+    if (p === "/user") return { status: 200, body: { login: "owner" } };
+    const issue = /^\/repos\/acme\/api\/issues\/(\d+)\/comments$/.exec(p);
+    if (issue) {
+      const n = Number(issue[1]);
+      if (r.method === "GET") return { status: 200, body: [...(o.comments?.[n] ?? []), ...(posted[n] ?? [])] };
+      const at = new Date().toISOString();
+      (posted[n] ??= []).push({ id: 100 + n, user: { login: "owner" }, body: json(r).body, created_at: at, updated_at: at });
+      return { status: 201, body: { id: 100 + n } };
+    }
+    if (/^\/repos\/acme\/api\/pulls\/\d+\/comments$/.test(p)) return { status: 200, body: [] };
+    if (/^\/repos\/acme\/api\/pulls\/\d+$/.test(p)) return { status: 200, body: { state: "open", user: { login: "zed" }, head: { sha: HEAD, repo: { full_name: "acme/api" } } } };
+    if (p === "/repos/acme/api/actions/runs") return { status: 200, body: { workflow_runs: [{ id: 77, workflow_id: 1, event: "pull_request", status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD }] } };
+    if (/^\/repos\/acme\/api\/pulls\/\d+\/merge$/.test(p) && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
+    if (p.endsWith("/check-runs")) return { status: 200, body: { check_runs: [] } };
+    if (p.endsWith("/rerun-failed-jobs")) return { status: 201, body: {} };
+    return { status: 404, body: { message: "Not Found" } };
+  };
+  await w.setting("ship", o.ship ?? { defaults: "cautious", repos: { "acme/api": "cautious" } });
+  return Object.assign(w, { reviews, posted });
+}
+
+// One change-feed event, as the github source posts it.
+let id = 0;
+const feed = (w: GithubWorld, kind: string, data: Record<string, unknown>) =>
+  w.h.tx((x) => append(x.tx, x.ws, { source: "github", sourceId: `flow:${++id}`, kind, actor: { kind: "connector", connection: "github", externalId: "github", attestedOwner: false }, body: { resource: "acme/api", id: `flow:${id}`, kind, author: "zed", data } }));
+const sent = (w: GithubWorld, p: RegExp) => w.vendor.seen.filter((r) => r.method !== "GET" && p.test(path(r)));
+
+test("a member's ship label adopts a green PR and it merges through the gated pr_merge, with no agent run and no review", async () => {
+  const w = await shipWorld(() => "SUCCESS");
+  await feed(w, "pull_request.labeled", { number: 7, label: "ship", actor: "maya", head: HEAD });
+  const merges = await until("the merge", async () => (sent(w, /\/pulls\/7\/merge$/).length ? sent(w, /\/pulls\/7\/merge$/) : undefined), 60_000);
+  expect(merges).toHaveLength(1);
+  expect(json(merges[0] as Seen)).toMatchObject({ sha: HEAD, merge_method: "squash" });
+  // The hand-off's status note went out signed as Ship's own agent.
+  const note = await until("the status note", async () => sent(w, /\/issues\/7\/comments$/)[0], 30_000);
+  expect(String(json(note).body)).toMatch(/^<!-- aidenhq-ship -->\n[\s\S]*aidenhq\.ai/);
+  // A round whose status is unchanged posts nothing more, and no note is ever edited.
+  const delivered = async () => (await w.h.db.owner.pool.query("select 1 from mod_ship.deliveries")).rows.length;
+  const before = await delivered();
+  await feed(w, "check_run.completed", { head: HEAD, prs: [7] });
+  await until("the round", async () => ((await delivered()) > before ? true : undefined), 30_000);
+  expect(sent(w, /\/issues\/7\/comments$/)).toHaveLength(1);
+  expect(sent(w, /\/issues\/comments\//)).toEqual([]);
+  const attempts = await w.h.q("select count(*)::int as n from core.attempts a join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where g.key = 'ship'");
+  expect(attempts[0]?.n).toBe(0);
+  expect(await w.h.q("select tool, state from core.writes where tool = 'pr_merge'")).toEqual([{ tool: "pr_merge", state: "delivered" }]);
+}, 180_000);
+
+test("a red check is re-run once at its head, then becomes the Engineer's fix task", async () => {
+  const w = await shipWorld(() => "FAILURE");
+  await feed(w, "pull_request.labeled", { number: 8, label: "ship", actor: "maya", head: HEAD });
+  await until("the re-run", async () => (sent(w, /\/actions\/runs\/77\/rerun-failed-jobs$/).length ? true : undefined), 60_000);
+  // Past the re-run's grace, still red: one fix task for the Engineer, keyed to the head.
+  await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes'");
+  await feed(w, "check_run.completed", { head: HEAD, prs: [8] });
+  const task = await until("the fix task", async () => (await w.h.q("select t.title, a.key from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where m.marker like 'ship:fix:%'"))[0], 60_000);
+  expect(task).toMatchObject({ key: "engineer", title: expect.stringContaining("fix ci on acme/api#8") });
+  expect(sent(w, /rerun-failed-jobs$/)).toHaveLength(1);
+}, 180_000);
+
+test("a merge GitHub refuses holds the PR, said on it, and wakes nobody: the open fix task's agent gets no comment and no run", async () => {
+  let ci = "FAILURE";
+  const w = await shipWorld(() => ci);
+  await feed(w, "pull_request.labeled", { number: 9, label: "ship", actor: "maya", head: HEAD });
+  await until("the re-run", async () => (sent(w, /\/actions\/runs\/77\/rerun-failed-jobs$/).length ? true : undefined), 60_000);
+  await w.h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes'");
+  await feed(w, "check_run.completed", { head: HEAD, prs: [9] });
+  const fix = await until("the fix task", async () => (await w.h.q("select t.id from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where m.marker like 'ship:fix:acme/api#9:%'"))[0]?.id, 60_000);
+  const seen = async () => ({
+    attempts: Number((await w.h.q("select count(*)::int as n from core.attempts where task_id = $1", [fix]))[0]?.n),
+    inputs: Number((await w.h.q("select count(*)::int as n from core.inputs where task_id = $1", [fix]))[0]?.n),
+    comments: Number((await w.h.q("select count(*)::int as n from core.comments where task_id = $1", [fix]))[0]?.n),
+  });
+  // The fix task's own first run starts on its creation; what follows must add nothing to it.
+  await until("the fix task's run", async () => ((await seen()).attempts > 0 ? true : undefined), 60_000);
+  const before = await seen();
+  // A person fixed it and approved; GitHub refuses the merge Ship asks for.
+  const answer = w.vendor.state.answer;
+  w.vendor.state.answer = (r, n) => (r.method === "PUT" && /\/pulls\/9\/merge$/.test(path(r)) ? { status: 405, body: { message: "Required status check \"deploy\" is expected." } } : answer(r, n));
+  ci = "SUCCESS";
+  await feed(w, "check_run.completed", { head: HEAD, prs: [9] });
+  await until("the refused merge", async () => ((await w.h.q("select 1 from core.writes where tool = 'pr_merge' and state = 'failed'")).length ? true : undefined), 60_000);
+  await until("the hold", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.adoptions where number = 9 and state = 'held'")).rows.length ? true : undefined), 60_000);
+  const note = await until("the hold note", async () => sent(w, /\/issues\/9\/comments$/).find((r) => String(json(r).body).includes("GitHub refused the merge")), 60_000);
+  expect(String(json(note).body)).toContain("Required status check");
+  // The write was Ship's own (no task): its outcome reached Ship alone, and the fix task's agent was not woken.
+  expect(await w.h.q("select task_id from core.writes where tool = 'pr_merge'")).toEqual([{ task_id: null }]);
+  expect(await seen()).toEqual(before);
+  expect(sent(w, /\/pulls\/9\/merge$/)).toHaveLength(1);
+}, 240_000);
+
+// Ship's tick, made due now (the kernel's own scheduler posts it), with its daily duties due again.
+const tickNow = async (w: GithubWorld) => {
+  await w.h.db.owner.pool.query("update mod_ship.duties set at = now() - interval '2 days'");
+  await w.h.q("update core.module_ticks set next_at = now() - interval '1 second' where module = 'ship'");
+};
+
+test("the tick nudges a quiet PR, then closes it through the gated pr_close with no agent run and no review; an author reply stops a close", async () => {
+  // Both wait on their author (a red check).
+  const w = await shipWorld(() => "FAILURE", { ship: { defaults: "cautious", repos: { "acme/api": { quiet_pr_days: 7 } } }, comments: { 13: [{ id: 50, user: { login: "zed" }, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), body: "still on it" }] } });
+  for (const n of [12, 13]) await feed(w, "pull_request.opened", { number: n, head: HEAD });
+  await until("both PRs watched", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.watched")).rows.length === 2 ? true : undefined), 60_000);
+  await w.h.db.owner.pool.query("update mod_ship.watched set activity = now() - interval '8 days'");
+  await tickNow(w);
+  const nudge = await until("the nudge", async () => sent(w, /\/issues\/12\/comments$/)[0], 60_000);
+  expect(String(json(nudge).body)).toMatch(/^<!-- aidenhq-ship-quiet -->\nThis pull request has been quiet for 8 days/);
+  // Quiet as long again after the nudge: #12 is closed; #13's author wrote since its quiet spell began, so it stays open.
+  await until("both nudges", async () => (w.posted[12]?.length && w.posted[13]?.length ? true : undefined), 60_000);
+  await w.h.db.owner.pool.query("update mod_ship.watched set nudged_at = now() - interval '8 days', close_by = now() - interval '1 day'");
+  const long = new Date(Date.now() - 8 * 86_400_000).toISOString();
+  for (const c of [...(w.posted[12] ?? []), ...(w.posted[13] ?? [])]) Object.assign(c, { created_at: long, updated_at: long });
+  await tickNow(w);
+  await until("the close", async () => (sent(w, /\/pulls\/12$/).length ? true : undefined), 60_000);
+  expect(json(sent(w, /\/pulls\/12$/)[0] as Seen)).toEqual({ state: "closed" });
+  // The confirmed close brings the closing words.
+  await until("the closing note", async () => (sent(w, /\/issues\/12\/comments$/).some((r) => String(json(r).body).startsWith("<!-- aidenhq-ship-closed -->")) ? true : undefined), 60_000);
+  await until("the refused close", async () => ((await w.h.q("select 1 from core.dispositions where why like '%pr_close%author wrote%'")).length ? true : undefined), 60_000);
+  expect(sent(w, /\/pulls\/13$/)).toEqual([]);
+  expect(w.reviews.n).toBe(0);
+  expect((await w.h.q("select count(*)::int as n from core.attempts a join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where g.key = 'ship'"))[0]?.n).toBe(0);
+}, 240_000);

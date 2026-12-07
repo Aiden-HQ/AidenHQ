@@ -64,8 +64,9 @@ export function waitFacts(why = ""): Facts {
   if (/^waiting for required review/.test(why)) return { kind: "review" };
   if (/^its approval is on an earlier commit/.test(why)) return { kind: "approval" };
   if (/^required check\(s\) never reported/.test(why)) return { kind: "checks" };
-  // Code review's own wait for findings (not its pending classification or an outage: those need no one).
+  // Code review's own wait for findings to fix; any other code review wait (still running, not in yet, an outage) needs no one and reads as checks running.
   if (/^code review: \d+ important finding/.test(why)) return { kind: "findings" };
+  if (/^code review/.test(why)) return { kind: "checks_running" };
   const stacked = /^waiting on #(\d+)/.exec(why)?.[1];
   if (stacked) return { kind: "stacked", text: `Waiting for #${stacked}, the PR below it in the stack, to merge.` };
   if (/^non-default base unsupported/.test(why)) return { kind: "base" };

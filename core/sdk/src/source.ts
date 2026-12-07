@@ -129,6 +129,9 @@ export const Page = z.strictObject({
   next: Cursor.optional(),
   done: z.boolean(),
   retryAfterMs: z.number().int().min(0).optional(),
+  // Nothing was read from the vendor (the module held its own read back): the page only waits, so it proves nothing about
+  // the vendor, such as an authorization the scope is waiting on.
+  unread: z.literal(true).optional(),
   state: z.strictObject({ set: z.record(z.string(), Json).optional(), del: z.array(z.string()).optional() }).optional(),
   lost: z.strictObject({ from: iso, to: iso }).optional(),
   measured: z.strictObject({ total: z.number().int().min(0).optional(), fetched: z.number().int().min(0).optional() }).optional(),

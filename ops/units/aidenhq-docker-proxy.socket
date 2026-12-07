@@ -1,0 +1,12 @@
+[Unit]
+Description=AidenHQ Docker socket proxy (the only socket apps-mcp reaches): a private directory the apps service mounts
+
+[Socket]
+# The instance user's own directory, holding this one socket. apps-mcp mounts it read-only, never /var/run, so it reaches no
+# other host socket (systemd's, tailscaled's). compose.yaml mounts the same directory at /run/docker-host.
+ListenStream=%h/.local/state/aidenhq/docker-proxy/docker.sock
+DirectoryMode=0700
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target

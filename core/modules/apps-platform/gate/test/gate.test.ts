@@ -25,6 +25,7 @@ let kernelSeen: { path: string; gate: string | null; body: unknown; headers: Hea
 let table: Table;
 let whoAnswer: { status: number; body: unknown } = { status: 200, body: { email: "o@x.test", name: "Owner", role: "admin" } };
 let mineAnswer: { status: number; body: unknown } = { status: 200, body: { email: "o@x.test", name: "Owner", apps: [] } };
+let accessAnswer: { status: number; body: unknown } = { status: 200, body: {} };
 let appCookies: string[] = [];
 let clock = 0;
 
@@ -58,6 +59,7 @@ beforeAll(async () => {
       if (u.pathname === "/v1/gate/routes") return Response.json(table);
       if (u.pathname === "/v1/gate/who") return Response.json(whoAnswer.body, { status: whoAnswer.status });
       if (u.pathname === "/v1/gate/mine") return Response.json(mineAnswer.body, { status: mineAnswer.status });
+      if (u.pathname.startsWith("/v1/gate/access/")) return Response.json(accessAnswer.body, { status: accessAnswer.status });
       if (u.pathname === "/v1/gate/handoff") return body.code === "good" ? Response.json({ token: "t".repeat(43) }) : Response.json({ why: "used" }, { status: 403 });
       if (u.pathname === "/v1/gate/sign-out") return Response.json({ ok: true });
       if (u.pathname === "/v1/gate/app-session") return body.token === `ahqs_${"a".repeat(43)}` && body.app === "alpha" ? Response.json({ email: "o@x.test", name: "Owner", role: "member", origin: "https://alpha.app-session.invalid", until: Date.now() + 60_000 }) : Response.json({ why: "ended" }, { status: 401 });
@@ -352,6 +354,7 @@ test("My apps: the my-apps host signs in like an app host and lists the apps the
   expect(ok.status).toBe(200);
   expect(ok.headers["content-type"]).toContain("text/html");
   expect(ok.headers["cache-control"]).toBe("no-store");
+  expect(ok.headers["clear-site-data"]).toBe('"storage"');
   expect(ok.body).toContain("Signed in as o@x.test.");
   expect(ok.body).toContain('<a href="https://alpha.example.com/">alpha</a> <span class="muted">admin</span>');
   expect(ok.body).toContain('<a href="https://beta.example.com/">beta</a> <span class="muted">viewer</span>');
@@ -398,4 +401,64 @@ test("My apps behind a front door: its token for the my-apps audience names the 
   table.my_apps = { host: "apps.example.com" };
   clock += 10_000;
   expect((await hit({ host: "apps.example.com", headers: { "x-front-identity": await token("aud-apps") } })).status).toBe(401);
+});
+
+const accessData = {
+  app: "alpha", host: "alpha.example.com", default: "viewer",
+  roles: [{ name: "blocked", meaning: "No." }, { name: "member", meaning: "Yes." }, { name: "viewer", meaning: "Reads <b>only</b>." }],
+  assignments: [{ email: "ann@x.test", role: "member", set_by: "o@x.test" }],
+  log: [{ at: "2026-12-07T10:00:00.000Z", subject: "ann@x.test", before: null, after: "member", by: "o@x.test", asked_by: null, request_id: null }],
+};
+const formPost = (fields: Record<string, string>, headers: Record<string, string> = {}) =>
+  hit({ host: "apps.example.com", path: "/access", method: "POST", headers: { ...session, "content-type": "application/x-www-form-urlencoded", origin: "https://apps.example.com", ...headers }, body: new URLSearchParams(fields).toString() });
+
+test("My apps: an admin's Access page lists roles, people and changes, escaped, and links from the list", async () => {
+  accessAnswer = { status: 200, body: accessData };
+  const list = await hit({ host: "apps.example.com", headers: session });
+  expect(list.body).toContain('href="/access?app=alpha"');
+  expect(list.body).not.toContain('href="/access?app=beta"');
+  const page = await hit({ host: "apps.example.com", path: "/access?app=alpha", headers: session });
+  expect(page.status).toBe(200);
+  expect(page.headers["content-security-policy"]).toContain("form-action 'self'");
+  expect(page.body).toContain("<h1>alpha: access</h1>");
+  expect(page.body).toContain("ann@x.test");
+  expect(page.body).toContain("none → member");
+  expect(page.body).not.toContain("<b>only</b>");
+  expect(kernelSeen.find((k) => k.path === "/v1/gate/access/page")?.body).toEqual({ host: "apps.example.com", session: "s".repeat(43), app: "alpha" });
+  // The kernel's refusal (not an admin of that app, no such app) is the answer.
+  accessAnswer = { status: 403, body: { why: "only this app's admins manage its access" } };
+  const no = await hit({ host: "apps.example.com", path: "/access?app=alpha", headers: session });
+  expect([no.status, no.body]).toEqual([403, "only this app's admins manage its access\n"]);
+  accessAnswer = { status: 404, body: { why: "no such app" } };
+  expect((await hit({ host: "apps.example.com", path: "/access?app=ghost", headers: session })).status).toBe(404);
+  // Signed out, a visitor goes to sign in first.
+  expect((await hit({ host: "apps.example.com", path: "/access?app=alpha" })).status).toBe(302);
+});
+
+test("My apps: the Access form posts a role, a removal or the default from exactly this origin, as the visitor the gate named", async () => {
+  accessAnswer = { status: 200, body: { ok: true } };
+  const who = { host: "apps.example.com", session: "s".repeat(43), app: "alpha" };
+  const set = await formPost({ action: "role", app: "alpha", email: "bob@x.test", role: "member" });
+  expect([set.status, set.headers.location]).toEqual([303, "/access?app=alpha"]);
+  expect(kernelSeen.find((k) => k.path === "/v1/gate/access/role")?.body).toEqual({ ...who, target: "bob@x.test", role: "member" });
+  await formPost({ action: "remove", app: "alpha", email: "bob@x.test" });
+  expect(kernelSeen.findLast((k) => k.path === "/v1/gate/access/role")?.body).toEqual({ ...who, target: "bob@x.test", role: null });
+  await formPost({ action: "default", app: "alpha", role: "viewer" });
+  expect(kernelSeen.find((k) => k.path === "/v1/gate/access/default")?.body).toEqual({ ...who, role: "viewer" });
+  // Another origin, none, a JSON body, an unknown action: nothing reaches the kernel.
+  // A page that sends no referrer posts `Origin: null`: accepted only with the browser's own same-origin proof.
+  expect((await formPost({ action: "default", app: "alpha", role: "viewer" }, { origin: "null", "sec-fetch-site": "same-origin" })).status).toBe(303);
+  const calls = kernelSeen.filter((k) => k.path.startsWith("/v1/gate/access/")).length;
+  expect((await formPost({ action: "role", app: "alpha", email: "x@x.test", role: "admin" }, { origin: "https://alpha.example.com" })).status).toBe(403);
+  expect((await hit({ host: "apps.example.com", path: "/access", method: "POST", headers: { ...session, "content-type": "application/x-www-form-urlencoded", "sec-fetch-site": "same-origin" }, body: "action=role" })).status).toBe(403);
+  expect((await formPost({ action: "default", app: "alpha", role: "viewer" }, { origin: "null", "sec-fetch-site": "cross-site" })).status).toBe(403);
+  expect((await formPost({ action: "default", app: "alpha", role: "viewer" }, { origin: "null" })).status).toBe(403);
+  expect((await formPost({ action: "other", app: "alpha" })).status).toBe(400);
+  expect((await hit({ host: "apps.example.com", path: "/access", method: "POST", headers: { ...session, "content-type": "application/json", origin: "https://apps.example.com" }, body: "{}" })).status).toBe(400);
+  expect((await hit({ host: "apps.example.com", path: "/access", method: "POST", headers: { origin: "https://apps.example.com", "content-type": "application/x-www-form-urlencoded" }, body: "action=role" })).status).toBe(401);
+  expect(kernelSeen.filter((k) => k.path.startsWith("/v1/gate/access/")).length).toBe(calls);
+  // A change the kernel refuses says why and changes nothing here.
+  accessAnswer = { status: 400, body: { why: "alpha has no role boss" } };
+  const bad = await formPost({ action: "role", app: "alpha", email: "bob@x.test", role: "boss" });
+  expect([bad.status, bad.body]).toEqual([400, "alpha has no role boss\n"]);
 });
