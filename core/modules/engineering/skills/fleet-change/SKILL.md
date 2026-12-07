@@ -25,7 +25,7 @@ Only these files; a branch touching anything else can't be applied.
 - `modules/<name>/`: a local module, the instance's own agents, skills, routines and code, with an official module's
   schema (modules/AGENTS.md): `module.yaml` (each agent's identity on its entry), `agents/<key>/AGENTS.md` (plain Markdown, no
   frontmatter), `skills/<name>/SKILL.md`, and its services', apps' and connections' code, written exactly as designed (the
-  Agent Architect's for an agent; template: `modules/agent-builder/templates/pr-review-chaser/`); add no grants. Each
+  Agent Architect's for an agent; kit: `build_kit` kind `pr-review-chaser`); add no grants. Each
   routine names the `agent` it runs as. Code lands the same way: no hidden file but `.dockerignore`, no `node_modules` or
   `dist`, and it builds in a build box from the commit. The card shows a lockfile as one line; a change over the card's
   60,000-character diff or 200 files lands in several applies: code first, with `services:` and the connection added in the

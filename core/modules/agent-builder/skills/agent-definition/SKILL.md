@@ -5,8 +5,8 @@ description: "What an agent's design contains: its definition, grants, handbook 
 
 # Designing the agent
 
-Start from the closest template in `modules/agent-builder/templates/` (its `README.md` lists them; each is a complete
-`module.yaml` and handbook the Engineer can copy) and the closest agents in `team`. The design has:
+Start from the closest build kit (`modules/agent-builder/templates/README.md` lists the teammate templates; `build_kit` serves
+each as a complete module and handbook the Engineer can copy) and the closest agents in `team`. The design has:
 
 - **Definition**: a local module, `modules/<key>/module.yaml` in the instance repo, with `name: <key>`, a one-line module
   `description`, and the agent under `agents: { <key>: … }`: `name`; `description` (one sentence: the routing contract, what

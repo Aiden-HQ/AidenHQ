@@ -5,7 +5,9 @@ import { join, relative } from "node:path";
 // complete module named `kit`. Served under the builder's chosen name, so a template proposed unchanged loads as that
 // module: the name `kit` is replaced as a whole word in every path and text (`kit-bot`, `kit.kit-howto`, connection
 // `kit`), and never inside a longer name (`kit_note`, a tool's id). A setting key is global to the install, so a kit's own are hyphenated (`kit-url`) and take the module's name.
-export const KIT_KINDS = ["connection", "agent", "feature", "app", "service", "recipe"] as const;
+// Archetypes first, then the named teammate templates (the Agent Architect starts a teammate from the closest): every kind is a
+// folder `kits/<kind>/`, served by the one mechanism.
+export const KIT_KINDS = ["connection", "agent", "feature", "app", "service", "recipe", "pr-review-chaser", "digest-writer", "triage-bot"] as const;
 export type KitKind = (typeof KIT_KINDS)[number];
 const NAME = /^[a-z][a-z0-9-]{0,40}$/;
 const TOKEN = /(?<![A-Za-z0-9_])kit(?![A-Za-z0-9_])/g;

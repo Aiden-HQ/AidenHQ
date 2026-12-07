@@ -1,17 +1,16 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgentId } from "../../src/kinds/index.ts";
-import { kitFiles, netPolicy, type KitKind } from "../../src/modhost/index.ts";
+import { KIT_KINDS, kitFiles, netPolicy, type KitKind } from "../../src/modhost/index.ts";
+import { proposalRefusal } from "../../src/sandbox/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { fakeMcp } from "../fakes/mcp-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
 // Every build kit, served under a new name and written unchanged as a local module, loads and runs its own step.
-// (`app` waits for the apps platform port and `service` for its published test image; the proposal path for
-// phase 6's code.propose_module.)
 
 const worlds: HostWorld[] = [];
 afterEach(async () => {
@@ -33,7 +32,7 @@ function local(kind: KitKind, name: string): string {
   }
   return root;
 }
-// The agents a recipe runs as, standing in for chief-of-staff.
+// The agents a kit runs under, standing in for chief-of-staff.
 function chief(): string {
   const root = mkdtempSync(join(tmpdir(), "ahq-chief-"));
   const dir = join(root, "chief-of-staff");
@@ -42,6 +41,10 @@ function chief(): string {
     writeFileSync(join(dir, "agents", key, "AGENTS.md"), `${key}, a stand-in.\n`);
   }
   writeFileSync(join(dir, "manifest.yaml"), "protocol: 2\nname: chief-of-staff\ntitle: Chief of staff\ndescription: Stand-in.\nagents:\n  chief-of-staff: { name: Aiden }\n  assistant: { name: Researcher }\n");
+  // The shared skill the teammate kits list,.
+  mkdirSync(join(root, "tasks/skills/delegate-work"), { recursive: true });
+  writeFileSync(join(root, "tasks/skills/delegate-work/SKILL.md"), "---\nname: delegate-work\ndescription: Stand-in.\n---\nDelegate.\n");
+  writeFileSync(join(root, "tasks/manifest.yaml"), "protocol: 2\nname: tasks\ntitle: Tasks\ndescription: Stand-in.\n");
   return root;
 }
 
@@ -105,3 +108,40 @@ test("a name YAML would read as a boolean or null is still a module's name", asy
     expect(w.host.registry.modules.get(name)?.manifest.name).toBe(name);
   }
 }, 60_000);
+
+test("every kit, as served and proposed unchanged, passes the proposal's own checks", () => {
+  const kinds = readdirSync(join(hub, "kits"));
+  expect(kinds.length).toBeGreaterThan(5);
+  for (const kind of kinds) {
+    expect(KIT_KINDS as readonly string[]).toContain(kind);
+    const k = kitFiles(hub, kind as KitKind, "my-mod");
+    if ("refused" in k) throw new Error(`${kind}: ${k.refused}`);
+    const files = Object.fromEntries(k.files.map((f) => [f.path, f.text]));
+    expect(proposalRefusal({ name: "my-mod", base: "a".repeat(40), files, plan: "A plan." })).toBeUndefined();
+    // The builder's name replaces the kit's whole word everywhere, and nothing is left of it.
+    expect(JSON.stringify(files)).not.toMatch(/(?<![A-Za-z0-9_])kit(?![A-Za-z0-9_])/);
+  }
+});
+
+test("the service kit's worker reaches its own container", async () => {
+  const container = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => new Response(`hello ${new URL(req.url).pathname}`) });
+  try {
+    const w = await start("service", "my-box", { serviceUrl: () => container.url.href });
+    expect(w.host.registry.modules.get("my-box")?.manifest.services?.["my-box"]?.port).toBe(80);
+    const bot = await agentOf(w, "my-box");
+    const out = await call(w, bot, { connection: "my-box", tool: "kit_get", args: { path: "/x" } });
+    expect(out).toMatchObject({ kind: "ok", result: { status: 200, body: "hello /x" } });
+  } finally {
+    await container.stop(true);
+  }
+}, 60_000);
+
+test("a teammate kit loads as the builder's agent and routine", async () => {
+  for (const [kind, routine] of [["pr-review-chaser", "sweep"], ["digest-writer", "digest"], ["triage-bot", "sweep"]] as const) {
+    const w = await start(kind, "my-mate");
+    expect((await w.q("select key from core.agents where key = 'my-mate'")).length).toBe(1);
+    expect(await w.q("select key from core.schedules where key = $1", [`my-mate.my-mate-${routine}`])).toHaveLength(1);
+    const [row] = await w.q("select name from core.agents where key = 'my-mate'");
+    expect(row?.name).toBeTruthy();
+  }
+}, 120_000);
