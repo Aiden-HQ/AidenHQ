@@ -364,11 +364,15 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     // One reading of the runtimes renders the file and picks what starts and what goes; it counts as made only once all of it is done.
     await render(running, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, modules, runsc);
     const placed = placeModuleServices(modules, { paths, runsc, log: null });
+    // A third-party service the host can no longer sandbox is removed first, whatever else fails: by the project's and service's labels,
+    // since compose no longer knows a service the file omits (never the rest of the project).
+    for (const d of placed.disabled) {
+      const name = serviceName(d.module, d.service);
+      const ids = (await ok(["docker", "ps", "-aq", "--filter", `label=com.docker.compose.project=${project}`, "--filter", `label=com.docker.compose.service=${name}`], `finding ${d.module}/${d.service}`)).out.split("\n").map((l) => l.trim()).filter(Boolean);
+      if (ids.length) await ok(["docker", "rm", "-f", ...ids], `removing ${d.module}/${d.service}, which this host cannot sandbox`);
+    }
     const names = Object.keys(placed.services);
     if (names.length) await ok([...compose, "up", "-d", ...names], "placing the module services");
-    // A third-party service the host can no longer sandbox is stopped and removed, as a render without it would (never the rest of the project).
-    const off = placed.disabled.map((d) => serviceName(d.module, d.service));
-    if (off.length) await ok([...compose, "rm", "-sf", ...off], "removing the module services the host cannot sandbox");
     renderedRunsc = runsc;
   }
 

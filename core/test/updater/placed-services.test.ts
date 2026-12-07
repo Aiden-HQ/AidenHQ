@@ -148,6 +148,7 @@ test("a docker that does not answer is not a host without runsc: nothing is drop
 test("services placed without runsc are placed again once the host has it, only they are started, and a failed start is tried again", async () => {
   let runsc = false;
   let upFails = false;
+  let deployed = false;
   const calls: string[] = [];
   const dir = mkdtempSync(join(tmpdir(), "ahq-placed-"));
   const paths = { ...Paths, opt: dir, data: join(dir, "data"), secrets: join(dir, "secrets"), dumps: join(dir, "dumps"), run: join(dir, "run") };
@@ -156,7 +157,9 @@ test("services placed without runsc are placed again once the host has it, only 
   const exec: Exec = async (argv) => {
     calls.push(argv.join(" "));
     if (argv[1] === "info") return { code: 0, out: runsc ? '{"runsc":{}}' : '{"runc":{}}', err: "" };
+    if (argv[1] === "ps" && argv.some((x) => x.endsWith(`service=${serviceName("beta", "tool")}`))) return { code: 0, out: deployed ? "beta-container\n" : "", err: "" };
     if (argv.includes("up") && upFails) return { code: 1, out: "", err: "pull failed" };
+    if (argv.includes("up") && runsc) deployed = true;
     return { code: 0, out: "", err: "" };
   };
   const tool = spec("beta", "tool", { tier: "third-party" });
@@ -178,10 +181,12 @@ test("services placed without runsc are placed again once the host has it, only 
   expect(ups()).toHaveLength(3);
   await h.reconcilePlacement();
   expect(ups()).toHaveLength(3);
-  // gVisor goes again: the third-party service is stopped and removed, the rest of the project is left alone.
+  // gVisor goes again: the third-party service's container is found by its labels and removed (compose no longer knows it), and the
+  // rest of the project is left alone, even when starting the enabled one fails.
   runsc = false;
-  await h.reconcilePlacement();
-  // (The first call, without gVisor, removed it too: nothing was there.)
-  expect(calls.filter((c) => c.includes(" rm "))).toEqual(Array(2).fill(`docker compose rm -sf ${serviceName("beta", "tool")}`));
+  upFails = true;
+  await expect(h.reconcilePlacement()).rejects.toThrow("placing the module services");
+  expect(calls.filter((c) => c.startsWith("docker rm "))).toEqual(["docker rm -f beta-container"]);
+  expect(calls.filter((c) => c.includes("compose rm"))).toEqual([]);
   expect(Object.keys(doc(readFileSync(join(paths.opt, "compose.yaml"), "utf8")).services)).not.toContain(serviceName("beta", "tool"));
 });
