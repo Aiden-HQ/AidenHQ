@@ -1,9 +1,9 @@
 // Stale-while-revalidate for the board's pages, on TanStack Query: a view shows the last good response at once (from memory, or from
 // localStorage after a reload), marks it as updating, then swaps in the fresh one. Keyed per route (with its params).
-// Persisted entries belong to the signed-in account (`setAccount`: the persister's buster carries it); signing out, or any 401, clears
-// them. Only display data is persisted: callers pass `persist: false` for anything a decision is made on (approvals) or private chat
+// Persisted entries belong to the signed-in account (`setAccount`: the persister's buster carries it); signing out clears them (a 401
+// reaches the view's `onSignIn`, which signs out). Only display data is persisted: callers pass `persist: false` for anything a decision is made on (approvals) or private chat
 // text, or a function giving the part that may be kept (the chat list without any message text).
-import { QueryCache, QueryClient, hydrate, notifyManager, useQuery, type Query as RQuery } from "@tanstack/react-query";
+import { QueryClient, hydrate, notifyManager, useQuery, type Query as RQuery } from "@tanstack/react-query";
 import { persistQueryClientSubscribe } from "@tanstack/react-query-persist-client";
 import { createSyncStoragePersister } from "@tanstack/query-sync-storage-persister";
 import { useCallback, useEffect, useRef } from "react";
@@ -28,7 +28,6 @@ export type Persist = boolean | ((data: any) => unknown);
 notifyManager.setScheduler(queueMicrotask);
 
 export const queryClient = new QueryClient({
-  queryCache: new QueryCache({ onError: (e) => signedOut(e) && clearCache() }),
   defaultOptions: { queries: { retry: false, gcTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } },
 });
 
@@ -43,6 +42,17 @@ const persistOf = (q: { meta?: Record<string, unknown> }) => (q.meta?.persist ??
 
 let account: string | null = null;
 let stopSaving = () => {};
+/** `s` that stops writing once `live()` is false: the persister's throttled save may still be queued when it is detached. */
+const whileLive = (s: Storage, live: () => boolean): Storage => ({
+  get length() {
+    return s.length;
+  },
+  key: (i) => s.key(i),
+  getItem: (k) => s.getItem(k),
+  removeItem: (k) => s.removeItem(k),
+  clear: () => s.clear(),
+  setItem: (k, v) => void (live() && s.setItem(k, v)),
+});
 
 /** Paint what this account's storage holds, then keep it written: one blob, dropped whole when its schema or account differs. */
 function attach() {
@@ -50,6 +60,7 @@ function attach() {
   stopSaving = () => {};
   const s = storage();
   if (!s || !account) return;
+  let live = true;
   try {
     // The per-key entries an older board wrote.
     for (let i = s.length - 1; i >= 0; i--) if (s.key(i)?.startsWith(PREFIX) && ![ACCOUNT_KEY, DATA_KEY].includes(s.key(i)!)) s.removeItem(s.key(i)!);
@@ -57,14 +68,15 @@ function attach() {
   } catch {}
   const buster = `${SCHEMA}:${account}`;
   const persister = createSyncStoragePersister({
-    storage: s,
+    storage: whileLive(s, () => live),
     key: DATA_KEY,
     serialize: (client) => {
       // Memory-only entries and oversized ones stay out; a function keeps only the part it returns.
       const queries = client.clientState.queries.flatMap((q) => {
         const persist = persistOf(q);
         if (persist === false) return [];
-        const kept = { ...q, state: { ...q.state, data: typeof persist === "function" ? persist(q.state.data) : q.state.data } };
+        // A failed refresh keeps its last good data on the device, without the failure.
+        const kept = { ...q, state: { ...q.state, status: "success", error: null, fetchFailureCount: 0, fetchFailureReason: null, data: typeof persist === "function" ? persist(q.state.data) : q.state.data } };
         return JSON.stringify(kept).length > MAX_BYTES ? [] : [kept];
       });
       return JSON.stringify({ ...client, clientState: { ...client.clientState, queries } });
@@ -78,7 +90,11 @@ function attach() {
     }
   // ignore: unreadable storage: nothing is painted
   } catch {}
-  stopSaving = persistQueryClientSubscribe({ queryClient, persister, buster, dehydrateOptions: { shouldDehydrateQuery: (q) => q.state.status === "success" && persistOf(q) !== false } });
+  const stop = persistQueryClientSubscribe({ queryClient, persister, buster, dehydrateOptions: { shouldDehydrateQuery: (q) => q.state.data !== undefined && persistOf(q) !== false } });
+  stopSaving = () => {
+    live = false;
+    stop();
+  };
 }
 
 /** Whose cache this is: the signed-in account's id (null signs out: everything cached is dropped). */
@@ -88,8 +104,8 @@ export function setAccount(id: string | null) {
     before = storage()?.getItem(ACCOUNT_KEY) ?? null;
   // ignore: no storage: no stored account
   } catch {}
-  // Nothing to drop when there was no account (a member's session asks again on every render).
-  if ((id === null && (account !== null || before !== null)) || (before && before !== id)) clearCache();
+  // Nothing to drop when there was no account (a member's session asks again on every render); another tab may have moved the stored marker on, so the account held here counts too.
+  if (id === null ? account !== null || before !== null : (account !== null && account !== id) || (before !== null && before !== id)) clearCache();
   if (id !== account) {
     account = id;
     attach();
@@ -150,8 +166,15 @@ export function prefetch(key: string, fetcher: () => Promise<unknown>, persist: 
   void queryClient.prefetchQuery({ queryKey: [key], queryFn: fetcher, staleTime: 15_000, meta: { persist } });
 }
 
+/** Read `key` again so the answer sees a change just made: a first read still running began before it, so wait for that one, then fetch. */
+async function refresh(key: string) {
+  const running = queryClient.getQueryCache().find({ queryKey: [key] });
+  if (running?.state.data === undefined) await running?.promise?.then(noop, noop);
+  await queryClient.refetchQueries({ queryKey: [key], type: "active" });
+}
+
 /** Every mounted view's refetch, so a live-stream `reset` (events.ts) can refetch them all. */
-export const reloadMounted = () => void queryClient.invalidateQueries();
+export const reloadMounted = () => void Promise.all(queryClient.getQueryCache().findAll({ type: "active" }).map((q) => refresh(String(q.queryKey[0]))));
 
 export interface Cached<T> {
   data: T | undefined;
@@ -182,8 +205,7 @@ export function useCached<T>(key: string, fetcher: () => Promise<T>, opts: { per
   const q = useQuery({ queryKey: [key], queryFn: fetcher, meta: { persist: opts.persist ?? true }, refetchInterval: retryIn }, queryClient);
   useEffect(() => void (q.error && signedOut(q.error) && onSignIn.current?.()), [q.error]);
   // Stale: loaded before this view opened (an earlier visit, or storage), until a load that lands after.
-  const refetch = q.refetch;
-  const reload = useCallback(() => refetch().then(noop), [refetch]);
+  const reload = useCallback(() => refresh(key), [key]);
   const opened = useRef({ key, at: Date.now() });
   if (opened.current.key !== key) opened.current = { key, at: Date.now() };
   return {
