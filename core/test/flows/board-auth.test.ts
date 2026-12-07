@@ -695,6 +695,21 @@ test("a new invitation for an address replaces the older link", async () => {
   expect((await b.post("/api/invites/accept", "", { ...sam, code: other })).status).toBe(200);
 });
 
+test("a link replaced while its holder's account is being made creates no account", async () => {
+  const b = await setup();
+  const cookie = await b.signIn();
+  const mint = async () => decodeURIComponent(((await (await b.post("/api/invites", cookie, { email: "ray@example.com" })).json()) as { link: string }).link.split("#/invite/")[1] ?? "");
+  const old = await mint();
+  // The old link's password hashing takes a while; the replacement lands inside it (or before it: refused either way).
+  const racing = b.post("/api/invites/accept", "", { code: old, name: "Ray", password: "ray chose this one" });
+  await new Promise((r) => setTimeout(r, 5));
+  const fresh = await mint();
+  const lost = await racing;
+  expect([lost.status, (await lost.json()).code]).toEqual([422, "invalid_invite"]);
+  expect((await b.w.core.store.pool.query("select 1 from core.users where email = 'ray@example.com'")).rowCount).toBe(0);
+  expect((await b.post("/api/invites/accept", "", { code: fresh, name: "Ray", password: "ray chose this one" })).status).toBe(200);
+});
+
 test("sessions mark this browser, the session names its build, and a new password ends other sessions", async () => {
   const b = await setup();
   const first = await b.signIn();

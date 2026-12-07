@@ -112,7 +112,7 @@ test("teammates come from manifests: the list, the roster's card, and start resu
   // Without a model nothing resumes and no first look is owed: the owner is told to connect one.
   expect((await start()).body).toMatchObject({ code: "model_not_ready" });
   expect(await looks()).toEqual([]);
-  expect(await x.q("select count(*)::int as n from core.schedules where workspace_id = $1 and not paused", [x.ws])).toEqual([{ n: 0 }]);
+  expect(await x.q("select count(*)::int as n from core.schedules where workspace_id = $1 and (not paused or cardinality(owed) > 0)", [x.ws])).toEqual([{ n: 0 }]);
   modelReady = true;
   expect(await start()).toEqual({ status: 200, body: { resumed: 2 } });
   expect(await x.q("select key, paused from core.schedules where workspace_id = $1 order by key", [x.ws])).toEqual([
@@ -120,6 +120,8 @@ test("teammates come from manifests: the list, the roster's card, and start resu
     { key: "probe.own", paused: false },
     { key: "probe.staff", paused: false },
   ]);
+  // Another module's routine of the same agent was never owed a trial.
+  expect(await x.q("select owed from core.schedules where workspace_id = $1 and key = 'other.elsewhere'", [x.ws])).toEqual([{ owed: [] }]);
   const filed = [{ marker: "run:trial:probe.own" }, { marker: "run:trial:probe.staff" }];
   expect((await looks()).sort((a, b) => a.marker.localeCompare(b.marker))).toEqual(filed);
   expect(await start()).toEqual({ status: 200, body: { resumed: 0 } });

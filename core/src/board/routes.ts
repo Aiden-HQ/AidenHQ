@@ -580,8 +580,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         if (!ctx.user) return noOwner;
         const user = ctx.user;
         // Setting a teammate up waits for a model, as chat does ("Connect a model first"), so its schedules stay paused until then.
-        const facts = await ports?.status?.facts(ctx.ws);
-        if (facts && !facts.model.ready) return refuse("model_not_ready", "Connect a model first");
+        if (!ports?.status) return refuse("not_wired", "the connection status is not available in this build");
+        if (!(await ports.status.facts(ctx.ws)).model.ready) return refuse("model_not_ready", "Connect a model first");
         const found = await store.tx(async (tx) => {
           const row = (await teammates(tx, ctx.ws, registry(ctx.ws))).rows.find((r) => r.ref === ctx.params.ref);
           if (!row) return notFound("teammate");
@@ -594,18 +594,16 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
             [ctx.ws, row.module, keys],
           );
           const agents = (await tx.query("select id from core.agents where workspace_id = $1 and key = any($2)", [ctx.ws, keys])).rows.map((r) => AgentId.parse(r.id));
-          const trial = { module: row.module, agents };
-          // The first look is owed before the routines resume, so a restart between the two still files it (the scheduler files what is owed).
-          await runTrial(w(tx, ctx.ws), trial.module, trial.agents);
-          return { trial, paused: rows.map((r) => z.object({ id: z.string(), rev: z.coerce.number() }).parse(r)) };
+          return { trial: { module: row.module, agents }, paused: rows.map((r) => z.object({ id: z.string(), rev: z.coerce.number() }).parse(r)) };
         });
         if ("kind" in found) return found;
         if (found.paused.length) {
           const saved = await settings.ownerSave(ctx.ws, user, found.paused.map((s) => ({ subject: { kind: "schedule" as const, schedule: s.id, field: "paused" as const }, value: false, base: s.rev })), ctx.via);
           if ("kind" in saved) return saved;
-          // Resumed, a routine's owed first look files now (once ever: its marker is the receipt).
-          await store.tx((tx) => runTrial(w(tx, ctx.ws), found.trial.module, found.trial.agents));
         }
+        // The first look of the teammate's routines, once ever (its marker is the receipt); a refused save above files nothing.
+        // Start is idempotent: if the kernel stops right here, pressing it again files it.
+        await store.tx((tx) => runTrial(w(tx, ctx.ws), found.trial.module, found.trial.agents));
         return { resumed: found.paused.length };
       },
     }),
