@@ -1,0 +1,194 @@
+// Ship's subscriber on the GitHub change feed. One event is handled once, by its position (`deliveries`): the rows it
+// changes and the effects it owes commit together, so a re-delivery returns exactly what the first one did.
+//   hand-off   a member's `ship` label or `/ship` comment adopts a PR (a new generation); the stop label, a draft or a close
+//              stops it; the fleet's own task PRs and Dependabot's (by the repo's setting) are adopted when opened.
+//   round      an adopted PR's facts decide: a fix is a keyed task for the Engineer (code_session work), a green PR is
+//              merged through the code host's `pr_merge`, a cap holds it for a person.
+//   quiet      a person's open PR is tracked for the quiet-PR duty (tools.ts `ship_quiet`).
+import type { HostApi } from "@aidenhq/core-sdk";
+import { z } from "@aidenhq/core-sdk";
+import { isMember, MERGE, readFacts, type Facts } from "./codehost.ts";
+import { parseEvent, prsOf, type Ev } from "./events.ts";
+import { decide, type Book, type Fix } from "./round.ts";
+import { effective, type Settings } from "./settings.ts";
+
+type Query = HostApi["db"]["query"];
+export const ENGINEER = "engineer";
+
+export type Effect =
+  | { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] }
+  | { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown> };
+const Stored = z.array(z.union([
+  z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) }),
+  z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()) }),
+]));
+
+const Value = z.object({ value: z.unknown() }).optional();
+export async function readConfig(ctx: HostApi): Promise<{ raw: unknown; paused: boolean; fleet: string[] }> {
+  const got = z.record(z.string(), Value).parse(await ctx.host("settings.read", { keys: ["ship", "ship_paused", "ship_fleet"] }));
+  return { raw: got.ship?.value, paused: got.ship_paused?.value === true, fleet: z.array(z.string()).catch([]).parse(got.ship_fleet?.value) };
+}
+
+type Row = { state: Book["state"]; via: string; head: string; generation: number; wakes: number; rounds: number; merge_asked: string | null };
+async function adoption(q: Query, repo: string, number: number): Promise<Row | undefined> {
+  const r = (await q("select state, via, head, generation, wakes, rounds, merge_asked from adoptions where repo = $1 and number = $2", [repo, number])).rows[0];
+  if (!r) return undefined;
+  return z.object({ state: z.enum(["active", "stopped", "held", "closed"]), via: z.string(), head: z.string(), generation: z.number(), wakes: z.number(), rounds: z.number(), merge_asked: z.string().nullable() }).parse(r);
+}
+
+const url = (repo: string, n: number) => `https://github.com/${repo}/pull/${n}`;
+const WORDS: Record<Fix, string> = {
+  conflicts: "it conflicts with its base branch: merge the base in and resolve the conflicts",
+  ci: "its checks are failing: read the failing runs, fix the cause and push",
+  review: "members' review comments or code review's findings are unanswered: address each and reply",
+};
+
+function fixTask(e: Ev, n: number, head: string, fix: Fix, s: Settings): Effect {
+  const guard = s.protected.length ? ` Do not change these paths: ${s.protected.join(", ")}.` : "";
+  return {
+    position: e.position,
+    kind: "create_task",
+    agent: ENGINEER,
+    title: `Ship: fix ${fix} on ${e.repo}#${n}`,
+    body: `Ship works ${url(e.repo, n)} (head ${head.slice(0, 12)}): ${WORDS[fix]}. Check the branch out and publish to that same branch with code_session; do not open a new PR. Follow your ship skill.${guard}`,
+    markers: [`ship:fix:${e.repo.toLowerCase()}#${n}:${head}:${fix}`],
+  };
+}
+
+/** Hand a PR to Ship: a new generation, with its counters reset. */
+async function adopt(q: Query, e: Ev, n: number, via: string, by: string | null): Promise<void> {
+  await q(
+    `insert into adoptions (repo, number, state, via, head, handed_by) values ($1, $2, 'active', $3, $4, $5)
+     on conflict (repo, number) do update set state = 'active', via = excluded.via, handed_by = excluded.handed_by, generation = adoptions.generation + 1,
+       wakes = 0, rounds = 0, merge_asked = null, held_why = null, at = now()`,
+    [e.repo.toLowerCase(), n, via, e.data.head ?? "", by],
+  );
+}
+
+const isHuman = (e: Ev) => !["bot", "fleet"].includes(e.data.author_kind ?? "");
+const isDependabot = (e: Ev) => e.author.toLowerCase().startsWith("dependabot");
+const AUTHORED = new Set(["pull_request.synchronize", "issue_comment.created", "pull_request_review_comment.created"]);
+
+/** The quiet-PR bookkeeping: a person's open PR, and when its author last did anything. */
+async function watch(q: Query, e: Ev, n: number): Promise<void> {
+  const repo = e.repo.toLowerCase();
+  if (e.kind === "pull_request.closed") return void (await q("delete from watched where repo = $1 and number = $2", [repo, n]));
+  if (e.kind === "pull_request.opened" && isHuman(e) && !isDependabot(e)) {
+    await q("insert into watched (repo, number, author, draft, activity) values ($1, $2, $3, $4, now()) on conflict do nothing", [repo, n, e.author.toLowerCase(), e.data.draft === true]);
+  } else if (e.kind === "pull_request.converted_to_draft" || e.kind === "pull_request.ready_for_review") {
+    await q("update watched set draft = $3 where repo = $1 and number = $2", [repo, n, e.kind === "pull_request.converted_to_draft"]);
+  } else if (AUTHORED.has(e.kind)) {
+    await q("update watched set activity = now(), nudged_at = null where repo = $1 and number = $2 and author = $3", [repo, n, e.author.toLowerCase()]);
+  }
+}
+
+type Cfg = Awaited<ReturnType<typeof readConfig>>;
+
+async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise<Effect[]> {
+  await watch(q, e, n);
+  if (cfg.paused) return [];
+  const s = effective(cfg.raw, e.repo, cfg.fleet);
+  if (!s) return [];
+  const repo = e.repo.toLowerCase();
+  const out: Effect[] = [];
+  let row = await adoption(q, repo, n);
+  const stopLabel = s.stop_label;
+  switch (e.kind) {
+    case "pull_request.opened":
+      if (e.data.author_kind === "fleet") await adopt(q, e, n, "task", null);
+      else if (isDependabot(e) && s.dependabot !== "off") {
+        await adopt(q, e, n, "dependabot", null);
+        if (s.dependabot === "all") out.push({ position: e.position, kind: "create_task", agent: ENGINEER, title: `Ship: take the Dependabot bump ${e.repo}#${n}`, body: `Dependabot opened ${url(e.repo, n)}. Follow your dependabot skill to get it green, publishing to its own branch with code_session.`, markers: [`ship:dependabot:${repo}#${n}`] });
+      } else if (s.handoff === "all" && isHuman(e)) await adopt(q, e, n, "label", e.author);
+      break;
+    case "pull_request.labeled": {
+      const label = e.data.label ?? "";
+      if (label === "ship" && s.handoff !== "none" && !(await isStopped(q, repo, n)) && (await isMember(ctx, e.repo, e.data.actor ?? ""))) await adopt(q, e, n, "label", e.data.actor ?? null);
+      else if (label === stopLabel && row) await q("update adoptions set state = 'stopped' where repo = $1 and number = $2 and state <> 'closed'", [repo, n]);
+      break;
+    }
+    case "pull_request.unlabeled":
+      if (e.data.label === stopLabel && row?.state === "stopped") await q("update adoptions set state = 'active' where repo = $1 and number = $2", [repo, n]);
+      break;
+    case "issue_comment.created":
+      if (e.text.trim().startsWith("/ship") && s.handoff !== "none" && e.data.author_kind === "owner") await adopt(q, e, n, "comment", e.author);
+      break;
+    case "pull_request.converted_to_draft":
+      if (row) await q("update adoptions set state = 'stopped' where repo = $1 and number = $2 and state <> 'closed'", [repo, n]);
+      break;
+    case "pull_request.ready_for_review":
+      if (row?.state === "stopped") await q("update adoptions set state = 'active' where repo = $1 and number = $2", [repo, n]);
+      break;
+    case "pull_request.closed":
+      if (row) await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [repo, n]);
+      return out;
+    case "pull_request.reopened":
+      if (row?.state === "closed") await q("update adoptions set state = 'active' where repo = $1 and number = $2", [repo, n]);
+      break;
+    default:
+  }
+  row = await adoption(q, repo, n);
+  if (!row || row.state === "closed") return out;
+  return [...out, ...(await round(q, ctx, e, n, s, cfg, row))];
+}
+
+// A stop label that is on the PR keeps a `ship` label from adopting it: the stop wins until someone removes it.
+async function isStopped(q: Query, repo: string, n: number): Promise<boolean> {
+  return (await q("select 1 from adoptions where repo = $1 and number = $2 and state = 'stopped'", [repo, n])).rowCount > 0;
+}
+
+async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Settings, cfg: Cfg, row: Row): Promise<Effect[]> {
+  const repo = e.repo.toLowerCase();
+  const f: Facts = await readFacts(ctx, e.repo, n);
+  let r = row;
+  // A new head starts its own counters; a stop that its own cause lifted (a draft made ready) is read from the facts.
+  if (f.head !== r.head) {
+    await q("update adoptions set head = $3, wakes = 0, merge_asked = null where repo = $1 and number = $2", [repo, n, f.head]);
+    r = { ...r, head: f.head, wakes: 0, merge_asked: null };
+  }
+  const ci = (await q("select count(*)::int as n from fixes where repo = $1 and number = $2 and marker like '%:ci'", [repo, n])).rows[0];
+  const book: Book = { state: r.state, head: r.head, wakes: r.wakes, rounds: r.rounds, mergeAsked: r.merge_asked, ciRounds: z.number().catch(0).parse(ci?.n) };
+  const d = decide(s, book, f, cfg.paused);
+  if (d.kind === "done") {
+    await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [repo, n]);
+    return [];
+  }
+  if (d.kind === "hold") {
+    await q("update adoptions set state = 'held', held_why = $3 where repo = $1 and number = $2", [repo, n, d.why]);
+    return [];
+  }
+  if (d.kind === "merge") {
+    await q("update adoptions set merge_asked = $3 where repo = $1 and number = $2", [repo, n, f.head]);
+    return [{ position: e.position, kind: "call", connection: MERGE.connection, tool: MERGE.tool, args: { repo: e.repo, number: n, head_sha: f.head } }];
+  }
+  if (d.kind === "fix") {
+    const task = fixTask(e, n, f.head, d.fix, s);
+    const first = task.kind === "create_task" ? await q("insert into fixes (marker, repo, number, head) values ($1, $2, $3, $4) on conflict do nothing returning marker", [task.markers[0], repo, n, f.head]) : undefined;
+    if (!first?.rowCount) return [];
+    await q("update adoptions set wakes = wakes + 1, rounds = rounds + 1 where repo = $1 and number = $2", [repo, n]);
+    return [task];
+  }
+  return [];
+}
+
+export async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Effect[]> {
+  if (handler !== "on_github") throw new Error(`ship has no subscriber ${handler}`);
+  const raw = z.object({ events: z.array(z.unknown()) }).safeParse(input);
+  const events = (raw.success ? raw.data.events : []).flatMap((v) => parseEvent(v) ?? []);
+  const cfg = await readConfig(ctx);
+  return ctx.db.tx(async ({ query: q }) => {
+    const all: Effect[] = [];
+    for (const e of events) {
+      const prior = (await q("select effects from deliveries where position = $1", [e.position])).rows[0];
+      let out: Effect[];
+      if (prior) out = Stored.parse(prior.effects);
+      else {
+        out = [];
+        for (const n of prsOf(e)) out.push(...(await onPr(q, ctx, e, n, cfg)));
+        await q("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(out)]);
+      }
+      all.push(...out);
+    }
+    return all;
+  });
+}

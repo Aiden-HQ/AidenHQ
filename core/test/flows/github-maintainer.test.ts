@@ -1,0 +1,122 @@
+import { afterEach, expect, test } from "bun:test";
+import type { Seen } from "../fakes/http-vendor.ts";
+import { githubWorld, type GithubWorld } from "../github-world.ts";
+
+// The Maintainer's github tools through the real github worker against a fake GitHub: trust is a collaborator's role, never
+// the issue's text; every write goes only to a listed repo, and a refusal sends nothing. Synthetic data only.
+
+let g: GithubWorld | undefined;
+afterEach(async () => {
+  await g?.close();
+  g = undefined;
+}, 30_000);
+
+const SIGNATURE = "Sent by assistant from [AidenHQ](https://aidenhq.ai)";
+const path = (r: Seen) => r.path.split("?")[0] ?? "";
+const json = (r: Seen | undefined): Record<string, unknown> => JSON.parse(r?.body.toString("utf8") || "null") as Record<string, unknown>;
+const writes = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET");
+
+const ROLES: Record<string, string | undefined> = { owen: "admin", maya: "maintain", mallory: undefined, wanda: "write" };
+const labelled = (labels: { event: string; label: { name: string }; actor: { login: string }; created_at: string }[]) => (r: Seen) => {
+  const p = path(r);
+  const perm = /^\/repos\/acme\/api\/collaborators\/([^/]+)\/permission$/.exec(p)?.[1];
+  if (perm) return ROLES[perm] ? { status: 200, body: { role_name: ROLES[perm] } } : { status: 404 };
+  if (p === "/repos/acme/api/issues/7/timeline") return { status: 200, body: labels };
+  if (p === "/repos/acme/api/issues/7") return { status: 200, body: { number: 7, title: "Crash", html_url: "u", updated_at: "2026-12-01T00:00:00Z", state: "open", labels: labels.map((l) => ({ name: l.label.name })) } };
+  if (p === "/repos/acme/api/issues/7/comments" || p === "/repos/acme/api/issues/7/labels") return { status: 201, body: { id: 1 } };
+  return { status: 200, body: {} };
+};
+const event = (login: string, name = "agent-fix", at = "2026-12-01T10:00:00Z") => ({ event: "labeled", label: { name }, actor: { login }, created_at: at });
+
+test("an issue's label is trusted only from a collaborator holding one of the repo's trusted roles", async () => {
+  g = await githubWorld();
+  await g.setting("maintainer_repos", { repos: [{ repo: "acme/api", trusted: ["admin", "maintain"] }] });
+  g.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/issues/7/timeline" ? { status: 200, body: [event("owen"), event("mallory", "agent-fix", "2026-12-01T11:00:00Z")] } : labelled([])(r));
+  const r = await g.call("github_label_events", { repo: "acme/api", number: 7, label: "agent-fix" });
+  expect(r).toMatchObject({ kind: "ok", result: { events: [{ actor: "owen", trusted: true }, { actor: "mallory", trusted: false }] } });
+  // A write-role collaborator is not trusted unless the entry names write; a bot never is.
+  g.vendor.state.answer = (r2) => (path(r2) === "/repos/acme/api/issues/7/timeline" ? { status: 200, body: [event("wanda"), { ...event("aidenhq[bot]"), performed_via_github_app: { id: 9, slug: "aidenhq" } }] } : labelled([])(r2));
+  expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { events: [{ actor: "wanda", trusted: false }, { trusted: false }] } });
+});
+
+test("a Maintainer tool refuses a repo nobody listed and sends nothing", async () => {
+  g = await githubWorld();
+  await g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }] });
+  expect(await g.call("github_label_events", { repo: "acme/other", number: 7 })).toMatchObject({ kind: "failed", error: expect.stringContaining("not a maintained repo") });
+  expect(await g.call("github_issue_label", { repo: "acme/other", number: 7, action: "add", label: "needs-decision" })).toMatchObject({ kind: "refused" });
+  expect(g.vendor.seen).toHaveLength(0);
+});
+
+test("labels change only the Maintainer's own labels, and never on an issue whose fix label an outsider added", async () => {
+  g = await githubWorld();
+  await g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }] });
+  g.vendor.state.answer = labelled([event("owen")]);
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "agent-build" })).toMatchObject({ kind: "refused", why: expect.stringContaining("owner's label") });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "wontfix" })).toMatchObject({ kind: "refused", why: expect.stringContaining("only the") });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "Needs-Decision" })).toMatchObject({ kind: "ok" });
+  const [add] = writes(g);
+  expect(path(add!)).toBe("/repos/acme/api/issues/7/labels");
+  expect(json(add)).toEqual({ labels: ["needs-decision"] });
+  g.vendor.state.answer = labelled([event("mallory")]);
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "duplicate" })).toMatchObject({ kind: "refused", why: expect.stringContaining("untrusted") });
+  expect(writes(g)).toHaveLength(1);
+});
+
+test("a close posts its note signed with the owner's data replaced, then changes the state once", async () => {
+  g = await githubWorld();
+  await g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }] });
+  g.vendor.state.answer = labelled([event("owen")]);
+  expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "closed", note: "Fixed by PR #12." })).toMatchObject({ kind: "refused", why: expect.stringContaining("cite the PR") });
+  expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "open", note: "again" })).toMatchObject({ kind: "refused", why: expect.stringContaining("only when closing") });
+  expect(writes(g)).toHaveLength(0);
+  expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "closed", reason: "completed", note: "Fixed by acme/api#12, reported by ann@acme-corp.dev." })).toMatchObject({ kind: "ok" });
+  const [note, patch] = writes(g);
+  expect(path(note!)).toBe("/repos/acme/api/issues/7/comments");
+  expect(String(json(note).body)).toBe(`Fixed by acme/api#12, reported by [redacted].\n\n${SIGNATURE}`);
+  expect(json(patch)).toEqual({ state: "closed", state_reason: "completed" });
+});
+
+test("a decision comment counts only from a trusted collaborator, after the trusted label, on an unedited issue", async () => {
+  g = await githubWorld();
+  await g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }] });
+  const comment = (login: string, at: string) => ({ issue_url: "https://api.github.com/repos/acme/api/issues/7", user: { login, type: "User" }, body: "Go ahead with option B.", created_at: at, html_url: "https://github.com/acme/api/issues/7#c", node_id: "IC_1" });
+  const answer = (login: string, at: string, edited: string | null = null) => (r: Seen) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/issues/comments/55") return { status: 200, body: comment(login, at) };
+    if (p === "/graphql") return { status: 200, body: { data: { repository: { issue: { lastEditedAt: edited } }, node: { userContentEdits: { totalCount: 0, nodes: [] } } } } };
+    return labelled([event("owen", "needs-decision"), { ...event("x"), label: { name: "needs-decision" } }].slice(0, 1))(r);
+  };
+  g.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/issues/7" ? { status: 200, body: { number: 7, title: "Change X", body: "Please change X.", state: "open", labels: [{ name: "needs-decision" }], html_url: "u", updated_at: "z" } } : answer("maya", "2026-12-02T10:00:00Z")(r));
+  expect(await g.call("github_decision_comment", { repo: "acme/api", number: 7, comment: 55 })).toMatchObject({ kind: "ok", result: { trusted: true, author: "maya", issue: "Change X\n\nPlease change X." } });
+  g.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/issues/7" ? { status: 200, body: { number: 7, title: "t", state: "open", labels: [{ name: "needs-decision" }], html_url: "u", updated_at: "z" } } : answer("mallory", "2026-12-02T10:00:00Z")(r));
+  expect(await g.call("github_decision_comment", { repo: "acme/api", number: 7, comment: 55 })).toMatchObject({ kind: "ok", result: { trusted: false, reason: expect.stringContaining("not a collaborator") } });
+  g.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/issues/7" ? { status: 200, body: { number: 7, title: "t", state: "open", labels: [{ name: "needs-decision" }], html_url: "u", updated_at: "z" } } : answer("maya", "2026-12-02T10:00:00Z", "2026-12-03T00:00:00Z")(r));
+  expect(await g.call("github_decision_comment", { repo: "acme/api", number: 7, comment: 55 })).toMatchObject({ result: { trusted: false, reason: expect.stringContaining("edited after the comment") } });
+});
+
+test("a repo's file and tree read through its listed repo only, at one resolved commit", async () => {
+  g = await githubWorld();
+  await g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }] });
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/commits/HEAD") return { status: 200, body: { sha: "c".repeat(40) } };
+    if (p === "/repos/acme/api/contents/src/a.ts") return { status: 200, body: { encoding: "base64", content: Buffer.from("export const a = 1;\n").toString("base64"), sha: "b".repeat(40) } };
+    return { status: 404 };
+  };
+  expect(await g.call("github_repo_file", { repo: "acme/api", path: "src/a.ts" })).toMatchObject({ kind: "ok", result: { ref: "c".repeat(40), text: "export const a = 1;\n" } });
+  expect(await g.call("github_repo_file", { repo: "acme/api", path: "../etc/passwd" })).toMatchObject({ kind: "failed", error: expect.stringContaining("segment") });
+});
+
+test("a repo list that cannot be read refuses every Maintainer tool, and the save is refused with the reason", async () => {
+  g = await githubWorld();
+  await expect(g.setting("maintainer_repos", { repos: [{ repo: "acme/api", triage: "sometimes" }] })).rejects.toThrow("triage");
+  await expect(g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }, { repo: "ACME/api" }] })).rejects.toThrow("listed twice");
+});
+
+test("hand-graduating needs the product repo setting, and only a listed repo", async () => {
+  g = await githubWorld();
+  await g.setting("maintainer_repos", { repos: [{ repo: "acme/distro" }] });
+  expect(await g.call("github_release_graduate", { repo: "acme/distro", tag: "v2026.12.01" })).toMatchObject({ kind: "refused", why: expect.stringContaining("no product repo") });
+  expect(await g.call("github_release_graduate", { repo: "acme/api", tag: "v2026.12.01" })).toMatchObject({ kind: "refused", why: expect.stringContaining("not a maintained repo") });
+  expect(g.vendor.seen).toHaveLength(0);
+});

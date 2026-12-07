@@ -17,13 +17,13 @@ const path = (r: Seen) => r.path.split("?")[0] ?? "";
 const json = (r: Seen | undefined): Record<string, unknown> => JSON.parse(r?.body.toString("utf8") || "null") as Record<string, unknown>;
 const writes = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET" && !(path(r) === "/graphql" && String(json(r).query).startsWith("query")));
 
-test("every tool is described, every write declares a checked send, and a Maintainer tool refuses until its port", async () => {
+test("every tool is described, every write declares a checked send, and a Maintainer tool refuses a repo nobody listed", async () => {
   g = await githubWorld();
   const rows = await g.h.q("select tool, access, sends from core.tools where connection = $1", [CONN]);
-  expect(rows).toHaveLength(24);
+  expect(rows).toHaveLength(25);
   for (const r of rows) if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
   expect(await g.call("github_repo_file", { repo: "acme/api", path: "README.md" })).toMatchObject({ kind: expect.stringMatching(/failed|refused/) });
-  expect(await g.call("github_issue_label", { repo: "acme/api", number: 1, action: "add" })).toMatchObject({ kind: "refused", why: expect.stringContaining("Maintainer's port") });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 1, action: "add" })).toMatchObject({ kind: "refused", why: expect.stringContaining("maintainer_repos") });
   expect(g.vendor.seen).toHaveLength(0);
 }, 60_000);
 

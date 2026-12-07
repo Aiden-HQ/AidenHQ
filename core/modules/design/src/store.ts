@@ -1,0 +1,120 @@
+// Runs, evidence and issue notes in mod_design (ported from modules/design/service/src/store.ts: SQLite and a volume became tables).
+import { randomBytes } from "node:crypto";
+import type { HostApi } from "@aidenhq/core-sdk";
+
+type Query = HostApi["db"]["query"];
+export const PASS_MS = 2 * 3_600_000;
+const RETENTION_DAYS = 30;
+const MAX_PUT_BYTES = 8 * 1024 * 1024;
+const NAME = /^[\w-][\w.-]{0,119}\.(png|jpg|webp|json|md|diff|webm)$/;
+const TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", webp: "image/webp", json: "application/json", md: "text/markdown", diff: "text/x-diff", webm: "video/webm" };
+const MARKER = /^aidenhq-ui:(design:([a-z][a-z0-9-]{1,30})|bug:([a-z][a-z0-9-]{1,30}):[0-9a-f]{12})$/;
+const REPO = /^[\w.-]+\/[\w.-]+$/;
+const KINDS = ["review", "scan", "pass"];
+const HEAD = "id, target, kind, app, task, agent, model, status, started, ended, cost_usd, depth, mode, trigger, why, slot";
+
+const newId = () => `r-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
+const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v === null || v === undefined ? null : String(v));
+const head = (r: Record<string, unknown>) => ({ ...r, started: iso(r.started), ended: iso(r.ended) });
+
+/** A review an agent starts. An app's pass waiting for its reviewer (filed, no agent yet) is claimed instead of a second run. */
+export async function startRun(q: Query, a: { target: string; kind: string; model: string; app?: string; task?: string; agent: string }): Promise<{ run: string }> {
+  if (!a.target || !a.model) throw new Error("target and model are required");
+  if (!KINDS.includes(a.kind)) throw new Error(`kind is one of ${KINDS.join(", ")}`);
+  if (a.app) {
+    const bound = await q("update runs set agent = $2, task = $3, model = $4, target = $5 where kind = 'pass' and slot = 1 and app = $1 and agent = '' returning id", [a.app, a.agent, a.task ?? null, a.model, a.target]);
+    if (bound.rowCount) return { run: String(bound.rows[0]?.id) };
+  }
+  const id = newId();
+  await q("insert into runs (id, target, kind, app, task, agent, model, status) values ($1,$2,$3,$4,$5,$6,$7,'running')", [id, a.target, a.kind, a.app ?? null, a.task ?? null, a.agent, a.model]);
+  return { run: id };
+}
+
+async function own(q: Query, run: string, agent: string) {
+  const r = (await q("select agent, status from runs where id = $1", [run])).rows[0];
+  if (!r) throw new Error(`no run ${run}`);
+  if (r.agent !== agent) throw new Error(`run ${run} belongs to another agent`);
+  if (r.status !== "running") throw new Error(`run ${run} is finished`);
+}
+
+export async function putEvidence(q: Query, run: string, agent: string, files: { name: string; data: string }[]): Promise<{ stored: number }> {
+  await own(q, run, agent);
+  if (!files.length) throw new Error("files is a list of { name, data }");
+  const decoded = files.map((f) => {
+    if (!NAME.test(f.name)) throw new Error(`file name ${f.name.slice(0, 60)} isn't allowed (letters, digits, . _ -, ending .png .jpg .webp .json .md .diff or .webm)`);
+    return { name: f.name, bytes: Buffer.from(f.data, "base64") };
+  });
+  if (decoded.reduce((n, f) => n + f.bytes.length, 0) > MAX_PUT_BYTES) throw new Error("a call takes at most 8 MB; put fewer files per call");
+  for (const f of decoded) await q("insert into evidence (run, name, data) values ($1,$2,$3) on conflict (run, name) do update set data = excluded.data", [run, f.name, f.bytes.toString("base64")]);
+  return { stored: decoded.length };
+}
+
+/** Ends the run with its report; a pass frees its app's slot. */
+export async function finishRun(q: Query, run: string, agent: string, report: Record<string, unknown>): Promise<{ url: string }> {
+  await own(q, run, agent);
+  const cost = typeof report.cost_usd === "number" ? report.cost_usd : null;
+  await q("update runs set status = 'done', ended = now(), cost_usd = $2, report = $3, slot = null where id = $1", [run, cost, JSON.stringify(report)]);
+  return { url: `/design/runs/${run}` };
+}
+
+export async function runs(q: Query, a: { app?: string; limit?: number }): Promise<{ runs: unknown[] }> {
+  const n = Math.min(Math.max(Math.trunc(a.limit ?? 20) || 20, 1), 200);
+  const rows = a.app ? await q(`select ${HEAD} from runs where app = $1 order by started desc limit $2`, [a.app, n]) : await q(`select ${HEAD} from runs order by started desc limit $1`, [n]);
+  return { runs: rows.rows.map(head) };
+}
+
+export async function runOf(q: Query, run: string): Promise<{ run: unknown; report: unknown; files: string[]; issues: unknown[] }> {
+  const r = (await q(`select ${HEAD}, report from runs where id = $1`, [run])).rows[0];
+  if (!r) throw new Error(`no run ${run}`);
+  const { report, ...rest } = r;
+  const files = (await q("select name from evidence where run = $1 order by name", [run])).rows.map((x) => String(x.name));
+  const issues = typeof rest.app === "string" ? (await q("select app, repo, marker, number from issues where app = $1 order by marker", [rest.app])).rows : [];
+  return { run: head(rest), report: report ?? null, files, issues };
+}
+
+export async function image(q: Query, run: string, name: string, part?: { offset: number; length: number }): Promise<{ data: string; type: string; size: number }> {
+  if (!NAME.test(name)) throw new Error("no such file");
+  const r = (await q("select data from evidence where run = $1 and name = $2", [run, name])).rows[0];
+  if (typeof r?.data !== "string") throw new Error(`run ${run} has no ${name}`);
+  const data = Buffer.from(r.data, "base64");
+  const at = Math.max(0, Math.trunc(part?.offset ?? 0));
+  const slice = part ? data.subarray(at, at + Math.max(0, Math.trunc(part.length))) : data;
+  return { data: slice.toString("base64"), type: TYPES[name.slice(name.lastIndexOf(".") + 1)] ?? "application/octet-stream", size: data.length };
+}
+
+export async function noteIssue(q: Query, i: { app: string; marker: string; repo: string; number: number }) {
+  const m = MARKER.exec(i.marker);
+  if (!m || (m[2] ?? m[3]) !== i.app) throw new Error(`marker is aidenhq-ui:design:${i.app.slice(0, 40)} or aidenhq-ui:bug:${i.app.slice(0, 40)}:<12 hex>, as ui-review issue-body prints it`);
+  if (!REPO.test(i.repo)) throw new Error("repo is owner/name");
+  const repo = i.repo.toLowerCase();
+  await q("insert into issues (app, repo, marker, number) values ($1,$2,$3,$4) on conflict (app, repo, marker) do update set number = excluded.number", [i.app, repo, i.marker, i.number]);
+  return { app: i.app, repo, marker: i.marker, number: i.number };
+}
+
+/** The pass holding an app's slot, if any. A pass past PASS_MS no longer holds it. */
+export async function claimPass(q: Query, a: { app: string; target: string; model: string; depth: string; mode: string; trigger: string }): Promise<{ run: string } | { running: string }> {
+  await q("update runs set status = 'failed', why = 'it ran past two hours', ended = now(), slot = null where kind = 'pass' and slot = 1 and started < now() - ($1 || ' milliseconds')::interval", [String(PASS_MS)]);
+  const id = newId();
+  const r = await q("insert into runs (id, target, kind, app, model, status, depth, mode, trigger, slot) values ($1,$2,'pass',$3,$4,'running',$5,$6,$7,1) on conflict (app) where kind = 'pass' and slot = 1 do nothing returning id", [id, a.target, a.app, a.model, a.depth, a.mode, a.trigger]);
+  if (r.rowCount) return { run: id };
+  const active = (await q("select id from runs where kind = 'pass' and slot = 1 and app = $1", [a.app])).rows[0];
+  return { running: String(active?.id) };
+}
+
+/** Frees an app's pass slot: a stop. Returns the run, or undefined when none holds it. */
+export async function stopPass(q: Query, app: string): Promise<string | undefined> {
+  const r = await q("update runs set status = 'stopped', why = 'stopped by the owner', ended = now(), slot = null where kind = 'pass' and slot = 1 and app = $1 returning id", [app]);
+  return r.rowCount ? String(r.rows[0]?.id) : undefined;
+}
+
+/** Older than 30 days goes, except each app's (or, with no app, each target's) latest finished run. */
+export async function sweep(q: Query): Promise<void> {
+  await q(
+    `delete from runs where started < now() - ($1 || ' days')::interval and id not in (
+       select id from (select id, row_number() over (partition by coalesce(app, target) order by started desc) as n from runs where status = 'done') x where n = 1)`,
+    [String(RETENTION_DAYS)],
+  );
+}
+
+export { isMap };

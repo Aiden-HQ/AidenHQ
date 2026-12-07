@@ -1,0 +1,83 @@
+// Loads the real ship module beside stand-ins for the modules it names. The github stand-in answers `pr_facts` from a
+// file the test rewrites and records every `pr_merge`; `github_official` lists one member and one outsider.
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import type { Facts } from "../src/codehost.ts";
+
+const here = new URL("..", import.meta.url).pathname;
+
+const stubs = (files: { facts: string; merges: string }): Record<string, { manifest: string; main?: string; agent?: string }> => ({
+  github: {
+    manifest: `connections:
+  github:
+    transport: { kind: worker }
+    tools:
+      read: [pr_facts, github_issue_read]
+      write: []
+      destructive: [pr_merge, github_issue_comment, github_issue_update, github_branch_sweep]
+      review: { pr_merge: none, github_issue_comment: none, github_issue_update: none, github_branch_sweep: none }
+    sends:
+      pr_merge: { none: "merges a reviewed PR" }
+      github_issue_comment: { none: "posts a comment on a PR" }
+      github_issue_update: { none: "updates an issue or PR" }
+      github_branch_sweep: { none: "deletes merged branches" }
+worker: { entry: src/main.ts }`,
+    main: `import { appendFileSync, readFileSync } from "node:fs";
+export default { tools: { github: {
+  pr_facts: () => JSON.parse(readFileSync(${JSON.stringify(files.facts)}, "utf8")),
+  github_issue_read: () => ({}),
+  pr_merge: (a) => { appendFileSync(${JSON.stringify(files.merges)}, JSON.stringify(a) + "\\n"); return { merged: true }; },
+  github_issue_comment: () => ({}), github_issue_update: () => ({}), github_branch_sweep: () => ({ deleted: 0 }),
+} } };`,
+  },
+  github_official: {
+    manifest: `connections:
+  github_official:
+    transport: { kind: worker }
+    tools: { read: [list_repository_collaborators], write: [], destructive: [] }
+worker: { entry: src/main.ts }`,
+    main: `export default { tools: { github_official: { list_repository_collaborators: () => [{ login: "maya", permissions: { push: true } }, { login: "rando", permissions: { pull: true } }] } } };`,
+  },
+  "code-review": { manifest: "" },
+  engineering: { manifest: `agents:\n  engineer: { name: Engineer }`, agent: "engineer" },
+  board: { manifest: "" },
+  apps: { manifest: `connections:\n  apps:\n    transport: { kind: worker }\n    tools: { read: [app_view, web_view] }\nworker: { entry: src/main.ts }`, main: "export default { tools: { apps: { app_view: () => ({}), web_view: () => ({}) } } };" },
+  "chief-of-staff": { manifest: `agents:\n  chief-of-staff: { name: Aiden }`, agent: "chief-of-staff" },
+});
+
+const FACTS_OK: Facts = { state: "open", head: "h1", draft: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
+
+export type ShipWorld = HostWorld & { facts(f: Partial<Facts>): void; merges(): Record<string, unknown>[]; setting(key: string, value: unknown): Promise<void> };
+
+export async function shipWorld(): Promise<ShipWorld> {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-ship-"));
+  const files = { facts: join(dir, "facts.json"), merges: join(dir, "merges.log") };
+  writeFileSync(files.facts, JSON.stringify(FACTS_OK));
+  writeFileSync(files.merges, "");
+  cpSync(here, join(dir, "ship"), { recursive: true, filter: (p) => !p.includes("/test") });
+  for (const [name, s] of Object.entries(stubs(files))) {
+    mkdirSync(join(dir, name, "src"), { recursive: true });
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "src", "main.ts"), s.main ?? "export default { tools: {} };\n");
+    if (s.agent) {
+      mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
+      writeFileSync(join(dir, name, "agents", s.agent, "AGENTS.md"), "A stand-in agent.\n");
+    }
+  }
+  mkdirSync(join(dir, "engineering", "skills", "ship"), { recursive: true });
+  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 5_000 });
+  const refused = h.host.registry.refused.get("ship");
+  if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("ship")) throw new Error(`ship did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
+  return Object.assign(h, {
+    facts: (f: Partial<Facts>) => writeFileSync(files.facts, JSON.stringify({ ...FACTS_OK, ...f })),
+    merges: () => readFileSync(files.merges, "utf8").split("\n").filter(Boolean).map((l): Record<string, unknown> => JSON.parse(l)),
+    async setting(key: string, value: unknown) {
+      const subject = { kind: "setting" as const, key };
+      const rev = (await h.core.settings.read(h.ws, [subject]))[0]?.rev ?? 0;
+      const r = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject, value, base: rev }], "board");
+      if ("kind" in r && r.kind === "refused") throw new Error(`setting ${key}: ${JSON.stringify(r)}`);
+    },
+  });
+}

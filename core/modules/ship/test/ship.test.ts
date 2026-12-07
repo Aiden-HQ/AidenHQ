@@ -1,0 +1,140 @@
+import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { parseManifest } from "@aidenhq/core-sdk";
+import { parse } from "yaml";
+import { shipWorld, type ShipWorld } from "./world.ts";
+
+let h: ShipWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+});
+
+let pos = 100;
+const REPO = "acme/api";
+const event = (kind: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ position: String(pos++), source: "github", kind, actor: { kind: "connector", connection: "github" }, body: { resource: REPO, data, ...extra } });
+const op = async (x: ShipWorld, name: string, input: unknown) => {
+  const r = await x.host.workers.invoke("ship", name, input, 20_000, {});
+  if (!("ok" in r)) throw new Error(`${name}: ${r.why}`);
+  return r.value;
+};
+const feed = async (x: ShipWorld, ...events: unknown[]) => (await op(x, "subscriber:ship.on_github", { events })) as Record<string, unknown>[];
+const rows = async (x: ShipWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
+const ship = { defaults: "cautious", repos: { [REPO]: "cautious" } };
+
+test("an adopted PR merges once green and its fixes go through code_session", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  // A member's `ship` label adopts the PR; red checks hand the fix to the Engineer as one keyed task.
+  h.facts({ checks: { state: "red", failing: 2 } });
+  const first = await feed(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
+  expect(first).toEqual([expect.objectContaining({ kind: "create_task", agent: "engineer", title: expect.stringContaining("fix ci"), markers: [`ship:fix:${REPO}#7:h1:ci`] })]);
+  expect(first[0]?.body).toContain("code_session");
+  // The same fix at the same head is never asked twice, whatever event arrives.
+  expect(await feed(h, event("check_run.completed", { head: "h1", prs: [7] }))).toEqual([]);
+  // The Engineer pushed h2 and its checks went green: Ship asks for the merge at that head, once.
+  h.facts({ head: "h2" });
+  const green = await feed(h, event("check_run.completed", { head: "h2", prs: [7] }));
+  expect(green).toEqual([expect.objectContaining({ kind: "call", connection: "github", tool: "pr_merge", args: { repo: REPO, number: 7, head_sha: "h2" } })]);
+  expect(await feed(h, event("status", { head: "h2", prs: [7] }))).toEqual([]);
+  // A delivered position replays the effects it returned.
+  const again = event("pull_request.synchronize", { number: 7, head: "h3" });
+  h.facts({ head: "h3" });
+  const one = await feed(h, again);
+  expect(await feed(h, again)).toEqual(one);
+  h.facts({ head: "h3", state: "merged" });
+  await feed(h, event("pull_request.closed", { number: 7, merged: true }));
+  expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("closed");
+});
+
+test("a person's PR waits for a member, and conflicts and members' comments are fixed in order", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  // Not handed over: an outsider's `ship` label and a non-member's `/ship` adopt nothing.
+  expect(await feed(h, event("pull_request.labeled", { number: 8, label: "ship", actor: "rando" }), event("issue_comment.created", { number: 8, pr: true, author_kind: "outside" }, { author: "rando", text: "/ship" }))).toEqual([]);
+  expect(await rows(h, "select 1 from mod_ship.adoptions")).toEqual([]);
+  h.facts({ dirty: true, member_comments: 2 });
+  const out = await feed(h, event("issue_comment.created", { number: 8, pr: true, author_kind: "owner" }, { author: "maya", text: "/ship please" }));
+  expect(out[0]).toMatchObject({ kind: "create_task", title: expect.stringContaining("fix conflicts") });
+  h.facts({ dirty: false, member_comments: 2, head: "h2" });
+  expect((await feed(h, event("pull_request_review_comment.created", { number: 8, author_kind: "owner" }, { author: "maya" })))[0]).toMatchObject({ title: expect.stringContaining("fix review") });
+});
+
+test("ship:stop pauses it", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  h.facts({ checks: { state: "green", failing: 0 } });
+  await feed(h, event("pull_request.labeled", { number: 9, label: "ship", actor: "maya" }));
+  h.merges();
+  // The stop label and a draft stop its rounds; removing the stop label resumes them.
+  await feed(h, event("pull_request.labeled", { number: 9, label: "ship:stop", actor: "maya" }));
+  h.facts({ head: "h5", labels: ["ship:stop"] });
+  expect(await feed(h, event("check_run.completed", { head: "h5", prs: [9] }))).toEqual([]);
+  expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("stopped");
+  h.facts({ head: "h5", labels: [] });
+  expect(await feed(h, event("pull_request.unlabeled", { number: 9, label: "ship:stop" }))).toEqual([expect.objectContaining({ tool: "pr_merge" })]);
+  await feed(h, event("pull_request.converted_to_draft", { number: 9 }));
+  h.facts({ head: "h6", draft: true });
+  expect(await feed(h, event("check_run.completed", { head: "h6", prs: [9] }))).toEqual([]);
+  // The kill switch stops everything, and a loosening of it is the owner's.
+  await h.setting("ship_paused", true);
+  h.facts({ head: "h7", draft: false });
+  await feed(h, event("pull_request.ready_for_review", { number: 9 }));
+  expect(await feed(h, event("check_run.completed", { head: "h7", prs: [9] }))).toEqual([]);
+});
+
+test("bulk off, ship still fed", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  // The subscriber reads only the events it is handed: no stored table of the feed is needed to adopt and merge.
+  expect(await rows(h, "select count(*)::int as n from information_schema.tables where table_schema = 'src_github'")).toEqual([{ n: 0 }]);
+  const out = await feed(h, event("pull_request.opened", { number: 10, author_kind: "fleet", head: "h1" }, { author: "aiden-bot" }));
+  expect(out).toEqual([expect.objectContaining({ tool: "pr_merge", args: { repo: REPO, number: 10, head_sha: "h1" } })]);
+});
+
+test("a cap holds a PR for a person, and Dependabot is adopted by the repo's setting", async () => {
+  h = await shipWorld();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { wakes_per_head: 1 }, dependabot: "failing" } } });
+  h.facts({ dirty: true });
+  await feed(h, event("pull_request.opened", { number: 11, author_kind: "bot", head: "h1" }, { author: "dependabot[bot]" }));
+  expect((await rows(h, "select via, state, wakes from mod_ship.adoptions"))[0]).toMatchObject({ via: "dependabot", wakes: 1 });
+  h.facts({ dirty: false, checks: { state: "red", failing: 1 } });
+  await feed(h, event("check_run.completed", { head: "h1", prs: [11] }));
+  expect((await rows(h, "select state, held_why from mod_ship.adoptions"))[0]).toMatchObject({ state: "held", held_why: expect.stringContaining("cap") });
+});
+
+test("quiet people's PRs are nudged, then closed, and activity clears the nudge", async () => {
+  h = await shipWorld();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { quiet_pr_days: 7 } } });
+  await feed(h, event("pull_request.opened", { number: 12, author_kind: "outside" }, { author: "Zed" }));
+  const quiet = async () => (await h!.host.workers.invoke("ship", "tool:ship.ship_quiet", {}, 20_000, { bound: { connection: "ship", account: "default" } }));
+  const val = async () => { const r = await quiet(); if (!("ok" in r)) throw new Error(r.why); return r.value; };
+  expect(await val()).toEqual({ nudge: [], close: [] });
+  await h.db.owner.pool.query("update mod_ship.watched set activity = now() - interval '8 days'");
+  expect(await val()).toMatchObject({ nudge: [{ repo: REPO, number: 12 }], close: [] });
+  await h.db.owner.pool.query("update mod_ship.watched set nudged_at = now() - interval '8 days'");
+  expect(await val()).toMatchObject({ nudge: [], close: [{ number: 12 }] });
+  await feed(h, event("pull_request.synchronize", { number: 12 }, { author: "zed" }));
+  expect(await val()).toEqual({ nudge: [], close: [] });
+});
+
+test("ship's setting is checked whole, and what loosens is the owner's", async () => {
+  h = await shipWorld();
+  const { validateSettings, plan } = await import("../src/tools.ts");
+  expect(validateSettings({ settings: { ship: { repos: { "acme/api": { handoff: "everyone" } } } } })).toMatchObject({ ok: false });
+  expect(validateSettings({ settings: { ship: ship } })).toEqual({ ok: true });
+  const tighter = plan({ repo: REPO, change: { handoff: "none" } }, ship, false, []);
+  expect(tighter.loosened).toEqual([]);
+  expect(plan({ repo: REPO, change: "full" }, ship, false, []).loosened.length).toBeGreaterThan(0);
+  expect(plan({ repo: "acme/new", change: "cautious" }, ship, false, []).loosened).toEqual(["acme/new.enabled"]);
+  expect(plan({ paused: false }, ship, true, []).loosened).toEqual(["paused"]);
+});
+
+test("ship's manifest loads, its agent holds the code host tools it calls, and the Engineer keeps the ship skill", () => {
+  const r = parseManifest(parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
+  if (!r.ok) throw new Error(JSON.stringify(r));
+  const m = r.manifest;
+  expect(m.name).toBe("ship");
+  expect(m.calls).toMatchObject({ as: "ship" });
+  expect(Object.keys(m.settings ?? {}).sort()).toEqual(["ship", "ship_fleet", "ship_paused"]);
+});

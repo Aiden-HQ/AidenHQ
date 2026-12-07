@@ -20,7 +20,7 @@ http:
   read_posts:
     - host: api.github.com
       path: /graphql
-      graphql: [project_read, project_meta, issue_closer, review_threads]
+      graphql: [project_read, project_meta, issue_closer, review_threads, issue_edited, comment_edits]
 connections:
   github:
     transport:
@@ -59,6 +59,7 @@ connections:
         - github_pr_files
         - github_pr_threads
         - github_product_issue_status
+        - github_maintained_repos
         - github_issue_list
         - github_label_events
         - github_decision_comment
@@ -78,6 +79,7 @@ connections:
         - github_issue_state
         - github_release_graduate
       named:
+        - github_maintained_repos
         - github_issue_list
         - github_label_events
         - github_decision_comment
@@ -172,18 +174,30 @@ connections:
           format: json
           routes:
             - POST /repos/[^/]+/[^/]+/issues/\d+/labels
+            - DELETE /repos/[^/]+/[^/]+/issues/\d+/labels/[^/]+
+          only: { body: [labels] }
       github_issue_state:
-        none: closes or reopens an issue; its comment, when it has one, goes through github_issue_comment
+        signs: note
         verify:
           format: json
           routes:
+            - POST /repos/[^/]+/[^/]+/issues/\d+/comments
             - PATCH /repos/[^/]+/[^/]+/issues/\d+
+          content: { arg: note, at: /body, route: "POST /repos/[^/]+/[^/]+/issues/\\d+/comments" }
+          only: { body: [body, state, state_reason] }
+          allowed:
+            /state: [open, closed]
+            /state_reason: [completed, not_planned]
       github_release_graduate:
-        none: promotes a stalled pre-release to a full release; it carries no message text
+        none: promotes a stalled pre-release to a full release, closes the graduation issues it settles and mirrors the release; the comments it posts are fixed words naming the tag and the failed run
         verify:
           format: json
           routes:
             - PATCH /repos/[^/]+/[^/]+/releases/\d+
+            - POST /repos/[^/]+/[^/]+/releases
+            - POST /repos/[^/]+/[^/]+/issues/\d+/comments
+            - PATCH /repos/[^/]+/[^/]+/issues/\d+
+          only: { body: [prerelease, make_latest, body, state, state_reason, tag_name, name, target_commitish] }
   # A product-bug report as a prefilled "new issue" link, for an install where GitHub isn't connected: no credential.
   github_report_link:
     transport: { kind: worker }
@@ -231,6 +245,14 @@ connections:
       write: []
       destructive: []
 settings:
+  # The Maintainer's repos, `{ repos: [ { repo, fixes, triage, features, trusted, … } ] }` (an entry may be a bare owner/name):
+  # the Maintainer tools act on these repos only. The Maintainer page proposes changes.
+  maintainer_repos:
+    title: Repos the Maintainer looks after
+    type: object
+    default: { repos: [] }
+    writers:
+      - owner
   # Where github_product_issue files the fleet's product bugs (owner/repo); unset, nothing is filed.
   github_product_repo:
     title: Product repo for bug reports

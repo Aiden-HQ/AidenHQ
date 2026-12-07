@@ -1,6 +1,6 @@
 import { defineModule, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
 import { client, GITHUB, Refused, type Api } from "./client.ts";
-import { maintainerReads, maintainerWrites } from "./maintainer.ts";
+import { maintainerReads, maintainerWrites, validateRepos } from "./maintainer.ts";
 import { linkReads, productReads, productWrites } from "./product.ts";
 import { reads as coreReads } from "./reads.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
@@ -34,6 +34,7 @@ export function github(api: Api): ModuleDef {
     },
     plans: { [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])) },
     hooks: {
+      validate: async (input) => validateRepos(input),
       tools: () => ({
         [CONNECTION]: Object.fromEntries([...Object.entries(reads), ...Object.entries(writes)].map(([name, t]) => [name, describe(t)])),
         [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, describe(t)])),
