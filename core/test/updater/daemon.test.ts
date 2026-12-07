@@ -52,3 +52,28 @@ test("the host writes the merge, reloads docker once, and does nothing when conv
   expect(await host.applyDaemonConfig(RUNSC)).toBe(false);
   expect(calls).toEqual(["systemctl reload docker"]);
 });
+
+test("networkUp lays the CI runners' network beside the computers': legacy's values, no host port, no app rules", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-net-"));
+  const calls: { argv: string[]; env?: Record<string, string> }[] = [];
+  const exec: Exec = async (argv, o = {}) => (calls.push({ argv, ...(o.env ? { env: o.env } : {}) }), { code: 0, out: "", err: "" });
+  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, daemonFile: join(dir, "daemon.json"), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: true }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  await host.networkUp();
+  expect(calls.map((c) => [c.argv.join(" "), c.env ?? null])).toEqual([
+    [`bash ${join(dir, "computer-net.sh")}`, null],
+    [`bash ${join(dir, "computer-net.sh")}`, { NET: "aidenhq-ci", BRIDGE: "ahq-ci", SUBNET: "10.231.4.0/24", GATEWAY: "10.231.4.1", GATEWAY_PORT: "", APP_BRIDGES: "", TABLE: "aidenhq_ci" }],
+  ]);
+});
+
+test("computer-net.sh with the CI values opens no host port and writes no app rule", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-nft-"));
+  writeFileSync(join(dir, "nft"), `#!/bin/sh\ncat > ${dir}/rules\n`, { mode: 0o755 });
+  writeFileSync(join(dir, "docker"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const r = Bun.spawnSync(["bash", join(import.meta.dir, "../../launcher/computer-net.sh")], { env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}`, NET: "aidenhq-ci", BRIDGE: "ahq-ci", SUBNET: "10.231.4.0/24", GATEWAY: "10.231.4.1", GATEWAY_PORT: "", APP_BRIDGES: "", TABLE: "aidenhq_ci" } });
+  expect(r.exitCode).toBe(0);
+  const rules = readFileSync(join(dir, "rules"), "utf8");
+  expect(rules).not.toMatch(/dport/);
+  expect(rules).not.toContain("ahqa");
+  expect(rules).toContain('iifname "ahq-ci" counter drop');
+  expect(rules).toContain('iifname "ahq-ci" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } counter drop');
+});

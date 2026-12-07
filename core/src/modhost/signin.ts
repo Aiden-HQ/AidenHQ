@@ -155,8 +155,9 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
   };
   const scopesOf = (t: Target, groups: string[] | undefined, shared: Shared) => {
     const optional = t.oauth.scopes.optional ?? {};
-    // Optional scopes are opt-in: a Connect that names no group asks for the always scopes only, and a read-only shared app gets no group.
-    const picked = shared?.read_only ? [] : (groups ?? []);
+    // Optional scopes are opt-in: a Connect that names no group asks for the always scopes and the groups named for a module that
+    // is on (github's `ci: [admin:org]` while the ci module runs its runners, as legacy asked), and a read-only shared app gets no group.
+    const picked = shared?.read_only ? [] : (groups ?? Object.keys(optional).filter((g) => d.registry.modules.has(g)));
     return [...new Set([...t.oauth.scopes.always, ...picked.flatMap((g) => optional[g] ?? [])])];
   };
   const discoverFor = (t: Target) => discover(net, { ...(t.mcpUrl ? { mcpUrl: t.mcpUrl } : {}), ...(t.headers ? { headers: t.headers } : {}), resource: t.oauth.resource !== false, ...(t.oauth.endpoints ? { endpoints: t.oauth.endpoints } : {}) });
