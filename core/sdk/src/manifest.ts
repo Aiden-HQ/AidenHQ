@@ -522,7 +522,7 @@ export const CHECK_SPEC_KINDS = ["sha", "merge_base", "slug", "policy", "dir", "
 export type CheckSpecKind = (typeof CHECK_SPEC_KINDS)[number];
 // A check recipe the kernel runs in a credential-free box (phase 6's `runCheck`), started through the host function `checks.run`:
 // `recipe` is the module's folder laid read-only at /aidenhq-judge, `argv` the command, `spec` the typed inputs the box reads at
-// $AIDENHQ_SPEC (every field always given). `model`: a model credential for this check alone, billed to its own envelope;
+// $AIDENHQ_SPEC (every field always given, beside the run's own `repo` and `head`). `model`: a model credential for this check alone, billed to its own envelope;
 // `result`: the recipe writes one JSON object to $AIDENHQ_RESULT, whose sha256 the receipt binds; `cwd_from`: the `dir` field
 // naming the folder it runs in; `images` (product-only): the box also reads an SBOM of every running image; `keep`: one file
 // the recipe leaves for its module (not served yet).
@@ -542,6 +542,8 @@ export type CheckRecipe = z.infer<typeof CheckRecipe>;
 const Checks = z.record(name, CheckRecipe).superRefine((cs, ctx) => {
   for (const [id, c] of Object.entries(cs)) {
     if (c.cwd_from !== undefined && c.spec?.[c.cwd_from] !== "dir") ctx.addIssue({ code: "custom", path: [id, "cwd_from"], message: `cwd_from names a dir field of ${id}'s spec` });
+    // spec.json carries the run's own repo and head under these names.
+    for (const f of ["repo", "head"]) if (c.spec?.[f] !== undefined) ctx.addIssue({ code: "custom", path: [id, "spec", f], message: `${f} is the run's own (spec.json carries it): name the field otherwise` });
   }
 });
 

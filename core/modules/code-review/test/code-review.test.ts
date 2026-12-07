@@ -172,6 +172,36 @@ test("a review that withheld important findings did not finish, and the gate wai
   expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait", reasons: [{ code: "failed" }] });
 });
 
+test("a review that left part of the change unread passes the head, said as partial coverage", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [t] = await deliver(h, event("pull_request.opened", A));
+  const run = t!.markers[0]!.replace("review:", "");
+  await finishCheck(h, run, { findings: [], coverage: { reviewed: [], excluded: [], incomplete: "src/a.ts was not read" } });
+  await tool(h, "code_review_posted", { run, state: "posted" });
+  expect((await gate(h, A)).ok).toMatchObject({ verdict: "pass" });
+  const status = await until("the partial status", async () => (await rows(h!, "select args->>'description' as d from core.writes where tool = 'github_commit_status' order by created_at desc"))[0]?.d.includes("partial") || undefined);
+  expect(status).toBe(true);
+});
+
+test("each review's post carries the findings it reported, even ones a later review filed again", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const opened = (await deliver(h, event("pull_request.opened", A))).map((e) => e.markers[0]!.replace("review:", ""));
+  const pushed = (await deliver(h, event("pull_request.synchronize", B))).map((e) => e.markers[0]!.replace("review:", ""));
+  await finishCheck(h, opened[0]!, { findings: [imp("f1")] });
+  await finishCheck(h, pushed[0]!, { findings: [imp("f1"), imp("f2")] });
+  const ids = async (run: string) => ((await tool(h!, "code_review_findings", { repo: REPO, number: 7, run })) as { ok: { findings: { id: string }[] } }).ok.findings.map((f) => f.id);
+  expect(await ids(opened[0]!)).toEqual(["f1"]);
+  expect(await ids(pushed[0]!)).toEqual(["f1", "f2"]);
+});
+
+test("the reviewer reads the PR's title and description as data", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const e = event("pull_request.opened", A);
+  await deliver(h, { ...e, body: { ...e.body, text: "Fix the gate\r\n\r\nIt now waits." } });
+  const spec = (await h.core.store.pool.query("select spec->'spec'->>'intent' as intent from core.sandboxes where kind = 'check'")).rows;
+  expect(spec).toEqual([{ intent: "Fix the gate\n\nIt now waits." }]);
+});
+
 test("self-review asks which reviews gate its change, and the status is no agent's to write", async () => {
   h = await reviewWorld({ code_review: WATCHED });
   const got = await tool(h, "code_review_combos", { repo: REPO, base: "main", files: [{ path: "src/a.ts", additions: 4, deletions: 1 }] });
@@ -222,6 +252,8 @@ test("the catalog lists the ready-made reviewers, says which fit a repo, and an 
   expect(run).toMatchObject({ ok: { runs: [{ target: "cor.codex-native" }] } });
   // A tool or a skill needs its own recipe, not wired yet: it queues nothing.
   expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.govulncheck"], paths: ["go.mod"] })).toMatchObject({ error: expect.stringContaining("can't run yet") });
+  // An engine that needs inputs the kernel doesn't serve yet is refused, never run as another engine under its name.
+  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["sec.deepsec"], paths: ["go.mod"] })).toMatchObject({ error: expect.stringContaining("the deepsec engine") });
   expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["maint.vulture"], paths: ["go.mod"] })).toMatchObject({ error: expect.stringContaining("Needs Python files") });
   expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, options: ["nope.x"] })).toMatchObject({ error: expect.stringContaining("no review option") });
   expect(await rows(h, `select why from ${T}.runs`)).toEqual([{ why: "audit:cor.codex-native" }]);

@@ -607,7 +607,10 @@ function mapChecks(L: Obj, f: Findings, out: Obj, assets: string[]): void {
       const dir = str(job.dir) ?? todo(`the folder (inside the module) that holds ${id}'s recipe`);
       // The recipe's folder is laid read-only at /aidenhq-judge in the new core's check box (legacy copied it to /aidenhq-out/recipe).
       const argv = Array.isArray(job.argv) ? job.argv.map((a) => (typeof a === "string" ? a.replace(/^\/aidenhq-out\/recipe\//, "/aidenhq-judge/") : a)) : job.argv;
-      checks[id] = { recipe: dir, ...pick(job, CHECK_JOB_KEYS.filter((k) => k !== "judged" && k !== "declares")), ...(argv === undefined ? {} : { argv }) };
+      // spec.json carries the run's own repo and head: a legacy field of either name is dropped (the run's value stood in it anyway).
+      const spec = isObj(job.spec) ? Object.fromEntries(Object.entries(job.spec).filter(([k]) => k !== "repo" && k !== "head")) : job.spec;
+      if (isObj(job.spec) && ("repo" in job.spec || "head" in job.spec)) f.note(["check_jobs", id, "spec"], "repo and head are the run's own in spec.json: the spec fields of those names are dropped", "read the run's repo and head from spec.json");
+      checks[id] = { recipe: dir, ...pick(job, CHECK_JOB_KEYS.filter((k) => k !== "judged" && k !== "declares")), ...(argv === undefined ? {} : { argv }), ...(spec === undefined ? {} : { spec }) };
       if (!dir.startsWith(PORT_TODO)) assets.push(dir);
     }
     out.checks = checks;

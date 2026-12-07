@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { z } from "zod";
 import type { CheckRecipe } from "@aidenhq/core-sdk";
@@ -45,28 +45,30 @@ export function recipeOf(m: LoadedModule, name: string): { decl: CheckRecipe; di
   }
   if (!dir.startsWith(`${root}${sep}`) || !lstatSync(dir).isDirectory()) throw new HostRefused(`check ${name}'s recipe is not a folder inside module ${m.name}`);
   const h = createHash("sha256").update(JSON.stringify([m.name, name, decl])).update("\0");
-  // Regular files only, as the box gets them (a link is never followed): each path and its bytes, in path order.
+  // Regular files only, as the box gets them (a link is never followed): each path, whether it is executable, its size and its bytes, in path order.
   const walk = (d: string): string[] =>
     readdirSync(d, { withFileTypes: true })
       .flatMap((e) => (e.isSymbolicLink() ? [] : e.isDirectory() ? walk(join(d, e.name)) : e.isFile() ? [join(d, e.name)] : []))
       .sort();
-  for (const f of walk(dir)) h.update(relative(dir, f)).update("\0").update(readFileSync(f)).update("\0");
+  for (const f of walk(dir)) {
+    const st = statSync(f);
+    h.update(relative(dir, f)).update(`\0${st.mode & 0o111 ? "x" : "-"}${st.size}\0`).update(readFileSync(f));
+  }
   return { decl, dir, hash: h.digest("hex") };
 }
 
 const declaresChecks = (m: { manifest: { checks?: unknown } }) => m.manifest.checks !== undefined;
 
-export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceId; checks: Checks; codeHost: CodeHost; listed(repo: string): boolean; instanceRepo?(): string | undefined }): void {
+export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceId; checks: Checks; codeHost: CodeHost; listed(repo: string): boolean }): void {
   host.registerHostFn(
     "checks.run",
     RunArgs,
     async (call, args) => {
       const a = RunArgs.parse(args);
       const { decl, dir, hash } = recipeOf(call.module, a.check);
-      // An official module may check any repo the code host reaches (code review's watched repos), but never the instance repo;
-      // any other only the install's own repos.
-      const instance = d.instanceRepo?.()?.toLowerCase();
-      const listed = call.module.tier === "official" ? (repo: string) => repo.toLowerCase() !== instance : (repo: string) => d.listed(repo) && repo.toLowerCase() !== instance;
+      // An official module may check any repo the code host reaches (legacy code review's `*/*` snapshot grant); any other only
+      // the install's own repos.
+      const listed = call.module.tier === "official" ? () => true : d.listed;
       if (!(await repoScope(a.repo, { codeHost: d.codeHost, listed }))) throw new HostRefused(`${a.repo} is not a repository this install's checks may read`);
       const spec = a.spec ?? {};
       // Uploaded inputs are not served yet: a recipe that needs one can't run, said loudly.

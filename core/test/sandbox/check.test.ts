@@ -42,7 +42,7 @@ const judge = join(data, "judge");
 let kernelPort = 0, controlPort = 0, boxPort = 0, hostIp = "", proc: ReturnType<typeof Bun.spawn> | undefined;
 let head = "";
 
-// `local/demo` at one commit: a lockfile syft inventories, and a link out of the repo, which a snapshot leaves out.
+// `local/demo` at one commit: a lockfile syft inventories, and a link out of the repo, which a snapshot carries as a file holding its target.
 function makeRepo() {
   const work = join(data, "work");
   mkdirSync(work, { recursive: true });
@@ -142,9 +142,11 @@ async function check(x: World, command: string[], o: { timeoutMs?: number; readO
 test("a check sees only its snapshot and judge", async () => {
   const x = await kernel();
   const probe = `fetch('${boxUrl()}/api/v1/responses',{method:'POST',body:'{}'}).then(r=>String(r.status),()=>'unreachable').then(s=>require('fs').writeFileSync('/aidenhq-out/net.txt',s))`;
-  const script = ["ls -A / > /aidenhq-out/root.txt", "ls -A /workspace > /aidenhq-out/ws.txt", "env > /aidenhq-out/env.txt", "cat /aidenhq-judge/rule.txt > /aidenhq-out/judge.txt", "touch /workspace/x 2>/dev/null && echo yes > /aidenhq-out/wrote.txt", `node -e "${probe}"`, "true"].join("; ");
+  const script = ["ls -A / > /aidenhq-out/root.txt", "ls -A /workspace > /aidenhq-out/ws.txt", "env > /aidenhq-out/env.txt", "cat /aidenhq-judge/rule.txt > /aidenhq-out/judge.txt", "[ -f /workspace/outside ] && [ ! -L /workspace/outside ] && cat /workspace/outside > /aidenhq-out/link.txt", "touch /workspace/x 2>/dev/null && echo yes > /aidenhq-out/wrote.txt", `node -e "${probe}"`, "true"].join("; ");
   const { id, view, checks } = await check(x, ["sh", "-c", script], { judge: true });
-  expect(await text(id, "ws.txt")).toBe(".gitattributes\nVERSION\npackage-lock.json\npackage.json\n");
+  expect(await text(id, "ws.txt")).toBe(".gitattributes\nVERSION\noutside\npackage-lock.json\npackage.json\n");
+  // The link is inert data: a regular file holding its target, never followed.
+  expect(await text(id, "link.txt")).toBe("/etc/hostname");
   expect(await text(id, "judge.txt")).toBe("the recipe's own file\n");
   expect(await text(id, "wrote.txt")).toBe("");
   const env = await text(id, "env.txt");
@@ -182,7 +184,7 @@ test("a check gets its spec and the trees it names, and a model check's token op
   }, 20 * 60_000);
   expect(view.receipt).toMatchObject({ verdict: "pass" });
   expect(JSON.parse(await text(id, "spec-copy.txt"))).toEqual({ base: head, note: "hello", repo: "local/demo", head });
-  expect(await text(id, "base.txt")).toBe(".gitattributes\nVERSION\npackage-lock.json\npackage.json\n");
+  expect(await text(id, "base.txt")).toBe(".gitattributes\nVERSION\noutside\npackage-lock.json\npackage.json\n");
   expect(await text(id, "net.txt")).toBe("400 403");
   // The check's envelope closed with it.
   expect(await x.q("select status from core.spend where workspace_id = $1 and effect_key like $2 and parent_id is null", [x.ws, `envelope:check:${id}:%`])).toEqual([{ status: "settled" }]);

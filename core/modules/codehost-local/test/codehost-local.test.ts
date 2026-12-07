@@ -35,7 +35,7 @@ async function localWorld(instanceRepo?: string) {
   const repos = join(root, "repos");
   const store = x.core.store, limits = x.core.settings.limits;
   const checks = { run: (b: Parameters<typeof runCheck>[1]) => runCheck(store, b, { limits }), result: checkResult, verify: (r: unknown, b: Parameters<typeof verifyReceipt>[2]) => verifyReceipt(SIGNER, r, b) };
-  bindCheckFns(x.host, { store, ws: x.ws, checks, codeHost: localCodeHost(repos), listed: (r) => r.startsWith("local/"), ...(instanceRepo ? { instanceRepo: () => instanceRepo } : {}) });
+  bindCheckFns(x.host, { store, ws: x.ws, checks, codeHost: localCodeHost(repos), listed: (r) => r.startsWith("local/") });
   const agent = await x.agent("engineer");
   // The platform role publishes outside a task's branch namespace.
   const platform = await x.agent("platform");
@@ -142,7 +142,7 @@ test("a local change request merges after its check passes, and only at that hea
   expect((await merge(h2)).error).toContain("is merged");
 }, 300_000);
 
-test("the instance repo is never created, changed or checked here", async () => {
+test("the instance repo is never created or changed here (legacy plan.ts rules)", async () => {
   const { x, agent } = await localWorld(REPO);
   expect((await call(x, agent, "repo_create", () => ({ repo: REPO }))).error).toContain("changes only through apply");
   expect((await call(x, agent, "change_open", (n) => ({ repo: REPO, branch: `agent/${n}/fix` }))).error).toContain("changes only through apply");

@@ -1,8 +1,8 @@
-import { cpSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { BuildResult, CheckResult, SessionResult, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
+import { BuildResult, CheckResult, CONTEXT_MAX, SessionResult, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
 import type { Engine } from "../engine/index.ts";
 import { append } from "../events/index.ts";
 import { SandboxId, TaskId, WorkspaceId } from "../kinds/index.ts";
@@ -439,8 +439,8 @@ function completion(kind: Row["kind"], raw: unknown): Completion | null {
 
 // The snapshot's tar file with the pinned `judge/` folder (the kernel's own tar of the module's files) appended, and `out/`:
 // the spec at `out/spec.json` (with the repo and head, each `merge_base` field resolved to the merge base of it and the
-// head) and each commit the spec names laid as `out/<field>/` (legacy `checkjobs.ts` inBox), which start in the box's
-// out folder. A commit the repo can't give is no snapshot: the check ends with no receipt.
+// head) and each commit the spec names laid once, as `out/<field>/` of the first field naming it (legacy `checkjobs.ts` inBox),
+// which start in the box's out folder. A commit the repo can't give is no snapshot: the check ends with no receipt.
 async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null): Promise<{ file: string; done(): void }> {
   const tree = await git.archive(spec.repo, spec.sha, "ws/");
   const root = mkdtempSync(join(tmpdir(), "ahq-chk-"));
@@ -452,12 +452,16 @@ async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null
     }
     const values = { ...spec.spec };
     mkdirSync(join(root, "out"));
+    const laid = new Set<string>();
     for (const [field, kind] of Object.entries(spec.recipe.kinds ?? {})) {
       if (kind !== "sha" && kind !== "merge_base") continue;
       const given = values[field] ?? "";
       const sha = kind === "merge_base" ? await git.commonBase(spec.repo, given, spec.sha) : given;
       if (!sha) throw new Error(`${spec.repo} has no merge base of ${given.slice(0, 12)} and the head`);
       values[field] = sha;
+      // Each commit once, under the first field naming it (legacy): a recipe compares the spec's shas to find the others.
+      if (laid.has(sha)) continue;
+      laid.add(sha);
       const t = await git.archive(spec.repo, sha, `out/${field}/`);
       try {
         await run(["tar", "-xf", t.file, "-C", root]);
@@ -467,6 +471,8 @@ async function checkContext(git: GitCache, spec: CheckSpec, judge: Buffer | null
     }
     writeFileSync(join(root, "out", "spec.json"), JSON.stringify({ ...values, repo: spec.repo, head: spec.sha }));
     await run(["tar", "-rf", tree.file, "-C", root, "out"]);
+    // One the launcher would refuse ends the check here, never retried as it is.
+    if (statSync(tree.file).size > CONTEXT_MAX) throw new Error(`the check's context is over ${CONTEXT_MAX / 1024 ** 3} GiB`);
     return tree;
   } catch (e) {
     tree.done();

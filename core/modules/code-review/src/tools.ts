@@ -87,7 +87,10 @@ export const codeReviewFindings = async (a: unknown, ctx: HostApi) => {
   if (run !== undefined) {
     const head = (await ctx.db.query("select head from runs where id = $1 and repo = $2 and number = $3 and receipt is not null", [run, at.repo, at.number])).rows[0]?.head;
     if (typeof head !== "string") throw new Error(`no recorded review ${run} on ${at.repo}#${at.number}`);
-    const { rows } = await ctx.db.query("select id, severity, path, line, title, why, evidence, outcome from findings where repo = $1 and number = $2 and run = $3 order by id", [at.repo, at.number, run]);
+    const { rows } = await ctx.db.query(
+      "select rf.id, rf.severity, rf.path, rf.line, rf.title, rf.why, rf.evidence, f.outcome from run_findings rf join findings f on f.repo = $1 and f.number = $2 and f.id = rf.id where rf.run = $3 order by rf.id",
+      [at.repo, at.number, run],
+    );
     return { run, head, findings: rows };
   }
   const { rows } = await ctx.db.query("select id, severity, path, line, title, outcome, outcome_reason from findings where repo = $1 and number = $2 order by (outcome is null) desc, id", [at.repo, at.number]);

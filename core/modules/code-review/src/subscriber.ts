@@ -87,13 +87,13 @@ async function carry(tx: Tx, p: Pr, from: string): Promise<boolean> {
   // Only a head whose mandatory reviews are all finished and posted can stand for this one: else this head is reviewed on its own.
   const open = (await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff' and not (status = 'done' and posted = 'posted') limit 1", [p.repo, p.number, from])).rowCount;
   if (open) return false;
-  const { rows } = await tx.query("select id, moment, engine, model, effort from runs where repo = $1 and number = $2 and head = $3 and mandatory and status = 'done' and posted = 'posted' and kind <> 'oneoff'", [p.repo, p.number, from]);
+  const { rows } = await tx.query("select id, moment, engine, model, effort, partial from runs where repo = $1 and number = $2 and head = $3 and mandatory and status = 'done' and posted = 'posted' and kind <> 'oneoff'", [p.repo, p.number, from]);
   for (const r of rows) {
     const combo = { engine: text(r.engine), model: text(r.model), effort: text(r.effort) };
     const id = `cr-${createHash("sha256").update(JSON.stringify([p.repo, p.number, p.head, "carried", text(r.id)])).digest("hex").slice(0, 16)}`;
     await tx.query(
-      "insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, posted, why, ended_at) values ($1, $2, $3, $4, $5, 'carried', $6, $7, $8, true, 'done', 'posted', 'carried: only the base was merged', now()) on conflict do nothing",
-      [id, p.repo, p.number, p.head, text(r.moment), combo.engine, combo.model, combo.effort],
+      "insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, posted, why, partial, ended_at) values ($1, $2, $3, $4, $5, 'carried', $6, $7, $8, true, 'done', 'posted', 'carried: only the base was merged', $9, now()) on conflict do nothing",
+      [id, p.repo, p.number, p.head, text(r.moment), combo.engine, combo.model, combo.effort, typeof r.partial === "string" ? r.partial : null],
     );
   }
   return rows.length > 0;
@@ -114,14 +114,18 @@ async function owed(tx: Tx, cfg: TierCfg, p: Pr, moment: Moment): Promise<{ comb
   return [...opening, ...push];
 }
 
+/** The PR's title and description as the opening event carries them (the feed's text; other events carry the title alone). */
+const intentOf = (e: Delivered): string | null => (e.kind === "pull_request.opened" && isMap(e.body) && typeof e.body.text === "string" ? e.body.text.slice(0, 4000) : null);
+
 async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<Effect[]> {
   const p = prOf(e.body, e.kind);
   if (!p || !entry) return [];
   await tx.query(
-    `insert into prs (repo, number, head, base_ref, draft, fork, author, association, own, open, merged, base_sha) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+    `insert into prs (repo, number, head, base_ref, draft, fork, author, association, own, open, merged, base_sha, intent) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      on conflict (repo, number) do update set head = excluded.head, base_ref = excluded.base_ref, draft = excluded.draft, fork = excluded.fork, author = excluded.author,
-       association = excluded.association, own = excluded.own, open = excluded.open, merged = excluded.merged, base_sha = coalesce(excluded.base_sha, prs.base_sha), updated_at = now()`,
-    [p.repo, p.number, p.head, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged, p.base],
+       association = excluded.association, own = excluded.own, open = excluded.open, merged = excluded.merged, base_sha = coalesce(excluded.base_sha, prs.base_sha),
+       intent = coalesce(excluded.intent, prs.intent), updated_at = now()`,
+    [p.repo, p.number, p.head, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged, p.base, intentOf(e)],
   );
   if (e.kind === "pull_request.closed" || !p.open) return [];
   // A head the batch's later event has already replaced is neither classified nor reviewed (and takes no push round): the later event is the PR's head.
@@ -236,7 +240,8 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
     }
     return out;
   });
-  out.push(...(await statusFor(ctx, await startQueued(ctx), events.at(-1)?.position)));
+  const started = await startQueued(ctx, events.at(-1)?.position);
+  out.push(...started.posts, ...(await statusFor(ctx, started.heads, events.at(-1)?.position)));
   return out;
 }
 
@@ -272,6 +277,8 @@ export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effe
     return out;
   });
   const last = events.at(-1);
-  out.push(...(await statusFor(ctx, await startQueued(ctx), isMap(last) ? text(last.position) || undefined : undefined)));
+  const position = isMap(last) ? text(last.position) || undefined : undefined;
+  const started = await startQueued(ctx, position);
+  out.push(...started.posts, ...(await statusFor(ctx, started.heads, position)));
   return out;
 }

@@ -14,6 +14,6 @@ checks:
     timeout_min: 60
     title: the reviewer eval
     # prompt: core/prompts/reviewer.md at the commit under test, laid beside the recipe as an uploaded input.
-    spec: { repo: text, subject_commit: sha, prompt: input }
+    spec: { subject_commit: sha, prompt: input }
     model: true
     result: true

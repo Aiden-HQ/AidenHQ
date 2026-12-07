@@ -20,7 +20,7 @@ function runOf(r: Record<string, unknown>): Run {
   return {
     engine: r.engine === "codex" || r.engine === "claude-code" || r.engine === "codegenie" || r.engine === "codex-native" ? r.engine : "codex",
     model: text(r.model), effort: text(r.effort), moment: r.moment === "push" ? "push" : "open", head: text(r.head), status, posted,
-    why: typeof r.why === "string" ? r.why : null, created: new Date(String(r.created_at)).getTime(),
+    why: typeof r.why === "string" ? r.why : null, partial: typeof r.partial === "string" ? r.partial : null, created: new Date(String(r.created_at)).getTime(),
   };
 }
 
@@ -77,6 +77,7 @@ export async function recordReview(tx: Tx, run: string, review: unknown, o: { cl
   const mandatory = (await tx.query("select mandatory from runs where id = $1", [run])).rows[0]?.mandatory === true;
   let filed = 0;
   for (const f of review.findings.flatMap((x) => finding(x) ?? [])) {
+    await tx.query("insert into run_findings (run, id, severity, path, line, title, why, evidence) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing", [run, f.id, f.severity, f.path, f.line, f.title, f.why ?? null, f.evidence ?? null]);
     const n = await tx.query(
       `insert into findings (repo, number, id, run, severity, path, line, title, why, evidence) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        on conflict (repo, number, id) do update set run = case when $11 then excluded.run else findings.run end, severity = case when $11 then excluded.severity else findings.severity end, path = case when $11 then excluded.path else findings.path end,
@@ -92,7 +93,11 @@ export async function recordReview(tx: Tx, run: string, review: unknown, o: { cl
   // gate waits on it as a failed run, never passes the head as clean.
   const lost = isMap(review.withheld) ? num(review.withheld.important) || 0 : 0;
   if (lost > 0) await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1", [run, `the review withheld ${lost} important finding${lost === 1 ? "" : "s"}: it did not finish`]);
-  else await tx.query("update runs set status = 'done', posted = 'pending', ended_at = now() where id = $1", [run]);
+  else {
+    // Partial coverage is said, never waited on (legacy): the next review of the PR reads it whole.
+    const partial = isMap(review.coverage) && typeof review.coverage.incomplete === "string" && review.coverage.incomplete ? review.coverage.incomplete.slice(0, 500) : null;
+    await tx.query("update runs set status = 'done', posted = 'pending', partial = $2, ended_at = now() where id = $1", [run, partial]);
+  }
   return { filed, fixed: closed.rowCount };
 }
 

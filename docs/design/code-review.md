@@ -18,7 +18,10 @@ Rules that bind (owner and design):
 the module's `code-review` check through the kernel's `checks.run` (the PR's merge base laid at `/aidenhq-out/base`, a model token
 for that check alone). On `check.finished` the module reads the check from the kernel, verifies its receipt against its recipe,
 the head and the result's bytes, then records the review; the PR reviewer is filed one task to post it, and `code_review_posted`
-settles only a review recorded that way. Incremental reviews, check inputs and kept files (deepsec's records) are not ported yet.
+settles only a review recorded that way, and posts the findings that run reported. The PR's title and description go to the
+reviewer as `intent` (data); a review that left part of the change unread passes the head as "code review passed, with partial
+coverage" (legacy). Incremental reviews, check inputs and kept files (deepsec's records) are not ported yet, so an audit refuses
+the engines that need them.
 ## Components
 
 | Part | What it does |
