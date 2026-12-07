@@ -259,8 +259,8 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
       if (!chat) await listed(tx, ws, ctx.stage, { kind: "chat", ref: ref(issue), why: "imported as a task: its agent is not in the new core" });
     }
     const parent = issue.parent_id ? await mapped(tx, ws, KIND.task, issue.parent_id) : undefined;
-    // An open task legacy left on a team's address (never placed) goes to a member now, as new work to it would.
-    if ("agent" in assignee && status === "open") assignee = { agent: (await routeTo(tx, ws, assignee.agent, { title: issue.title, body: issue.description ?? "", parent: parent ? TaskId.parse(parent) : null })).agent };
+    // An open task (not a chat) legacy left on a team's address (never placed) goes to a member now, as new work to it would.
+    if ("agent" in assignee && status === "open" && !chat) assignee = { agent: (await routeTo(tx, ws, assignee.agent, { title: issue.title, body: issue.description ?? "", parent: parent ? TaskId.parse(parent) : null })).agent };
     if (issue.project && !projects.has(issue.project))
       await listed(tx, ws, ctx.stage, { kind: "task.project", ref: ref(issue), why: `project "${issue.project}" has no core.projects row; imported without a project` });
     const found = status === "open" ? openOwnerWait(issue.id, factsByTask.get(issue.id) ?? []) : undefined;

@@ -151,6 +151,8 @@ export async function routeTo(tx: Tx, ws: WorkspaceId, agent: AgentId, t: { titl
   const found = a && Object.entries(teams).find(([, x]) => x.template === `${a.module}.${a.key}`);
   if (!a || !found) return { agent };
   const [name, team] = found;
+  // The task-number lock first, the order createTask takes it in, so routing work for two teams never deadlocks.
+  await tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [ws]);
   await tx.query("select pg_advisory_xact_lock(hashtext('core.team:' || $1 || ':' || $2))", [ws, name]);
   const repos = await namedRepos(tx, ws, `${t.title}\n${t.body}`);
   const { rows } = await tx.query(

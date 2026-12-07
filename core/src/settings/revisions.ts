@@ -175,7 +175,8 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
   // so a claim either commits first or waits and reads the new value (index.ts `autonomy`).
   if (plan.some((p) => p.key === "setting:autonomy")) await tx.query("select pg_advisory_xact_lock(hashtext('core.autonomy:' || $1))", [ws]);
   // The team members the `teams` setting lists are agents: written now, so a saved team routes its next task.
-  if (plan.some((p) => p.key === "setting:teams")) await syncTeams(tx, ws, seedDefault);
+  // A template's handbook or grants changing reaches its members in the same save.
+  if (plan.some((p) => p.key === "setting:teams" || p.key.startsWith("agent:") || p.key.startsWith("grant:"))) await syncTeams(tx, ws, seedDefault);
   await append(tx, ws, { source: "core", sourceId: `settings.changed:${revision}`, kind: "settings.changed", actor: b.by, body: { revision, subjects: plan.map((p) => p.key) } });
   // The module host starts or stops a module, or loads its new source, from this event.
   for (const p of plan) {

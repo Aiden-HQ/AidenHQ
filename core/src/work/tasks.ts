@@ -552,7 +552,9 @@ export const reopen = (w: W, task: TaskId, b: { by: Actor; authority: Authority 
 export async function assign(w: W, task: TaskId, b: { to: Assignee; by: Actor; authority: Authority }) {
   if (!("agent" in b.to)) return applyTask(w, task, { kind: "assign", ...b }, b.by);
   // Work given to a team's address goes to one of its members.
-  const t = z.object({ title: z.string(), body: z.string(), parent_id: TaskId.nullable() }).parse((await w.tx.query("select title, body, parent_id from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]);
+  const t = z.object({ title: z.string(), body: z.string(), parent_id: TaskId.nullable(), chat: z.boolean() }).parse((await w.tx.query("select title, body, parent_id, chat_agent is not null as chat from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]);
+  // A chat stays with the agent it is with.
+  if (t.chat) return applyTask(w, task, { kind: "assign", ...b }, b.by);
   const routed = await routeTo(w.tx, w.ws, b.to.agent, { title: t.title, body: t.body, parent: t.parent_id, task });
   const out = await applyTask(w, task, { kind: "assign", ...b, to: { agent: routed.agent } }, b.by);
   if (routed.decision) await notice(w, task, { body: routed.decision, by: b.by, effectKey: `routed:${task}:${routed.agent}` });

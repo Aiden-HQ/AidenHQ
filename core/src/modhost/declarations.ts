@@ -695,6 +695,8 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
   const { rows } = await tx.query("select id, key, module, template from core.agents where workspace_id = $1 and template is not null and enabled", [ws]);
   for (const r of rows.map((x) => z.object({ id: AgentId, key: z.string(), module: z.string(), template: z.string() }).parse(x))) {
     if (listed.get(`${r.module}.${r.template}`)?.includes(r.key)) continue;
+    // Off whatever was saved on it: a member gone from its team takes no more work, as legacy retired it.
     await seed(tx, ws, { kind: "agent", agent: r.id, field: "enabled" }, false);
+    await tx.query("update core.agents set enabled = false where workspace_id = $1 and id = $2", [ws, r.id]);
   }
 }
