@@ -158,11 +158,14 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     }
     const workspace = plan.adapters.length ? await workspaceId() : undefined;
     // The release before this one stays beside it (its images are kept by a prune); Caddy's file exists before Docker could make a directory of it.
+    // Everything is rendered first (renderCompose can refuse), then written: a refused render leaves the files of the running release alone.
+    const compose_ = renderCompose(release, exposure, { launcher, foreignEnabled: enabled, ...(workspace ? { workspace } : {}) }, paths);
+    const caddy = renderCaddy(exposure);
     const current = join(paths.opt, "manifest.json");
     if (existsSync(current) && JSON.parse(readFileSync(current, "utf8")).release !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), readFileSync(current, "utf8"));
+    writeWhole(join(paths.opt, "Caddyfile"), caddy);
+    writeWhole(composeFile, compose_);
     writeWhole(current, `${JSON.stringify(release)}\n`);
-    writeWhole(join(paths.opt, "Caddyfile"), renderCaddy(exposure));
-    writeWhole(composeFile, renderCompose(release, exposure, { launcher, foreignEnabled: enabled, ...(workspace ? { workspace } : {}) }, paths));
   }
 
   // The install's one workspace row, read inside the postgres container.
