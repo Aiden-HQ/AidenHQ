@@ -223,6 +223,8 @@ export const ChatMessage = z.object({ body: z.string().trim().min(1).max(20_000)
 // What was not right, tied to the agent reply it corrects (a comment on the task) when the owner names one.
 export const NotRight = z.object({ text: z.string().trim().min(1).max(500), reply: z.uuid().optional() });
 export const Stopped = z.object({ stopped: z.boolean() });
+export const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional() });
+export const NewChatOut = z.object({ identifier: z.string() });
 export const Posted = z.object({ task: Id, comment: Id });
 export const Resolved = z.object({ id: Id });
 export const RunStarted = z.object({ task: Id });
@@ -672,6 +674,8 @@ export const PairState = z.object({ state: z.enum(["waiting", "linked", "failed"
 export const PairSubmit = z.object({ value: z.string().min(1).max(256) });
 /** `code`: what the vendor showed after sign-in (Claude's paste-back). */
 export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional() });
+// A one-time pairing code: the owner sends it from their own account (Telegram's `/start <code>`) within 15 minutes.
+export const PairCode = z.object({ code: z.string(), expires_at: z.string() });
 export const ConnectionTested = z.object({ state: z.enum(["pending", "connected", "checked"]), status: z.string().optional(), account: z.string().optional(), problem: z.string().nullable().optional() });
 export const ConnectionSetupFlows = z.object({
   module: z.string(),

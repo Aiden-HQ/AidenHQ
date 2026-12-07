@@ -4,10 +4,10 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, skipStep, snooze, stop, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, skipStep, snooze, stop, stopRun, type Plan, type W } from "../work/index.ts";
 import {
   Agents, AgentPage as AgentPageOut, Board, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
-  TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
+  NewChat, NewChatOut, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
   AgentMemory, AgentStop, AgentStopped, ModuleContents, Scorecard, Teammates, TeammateStarted,
 } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
@@ -468,6 +468,25 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     }),
     route({
       method: "POST",
+      path: "/api/chats",
+      auth: "session",
+      input: NewChat,
+      output: NewChatOut,
+      // Ask Aiden (or the named teammate): a new task for that agent, the owner's own words as its body; its answer is the thread.
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const { rows: found } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ctx.ws, ctx.input.agent ?? "chief-of-staff"]);
+          const agent = AgentId.safeParse(found[0]?.id);
+          if (!agent.success) return refuse("unknown_agent", "no such teammate");
+          const x = w(tx, ctx.ws);
+          const first = ctx.input.text.split("\n")[0] ?? ctx.input.text;
+          const id = await createTask(x, { title: first.length > 120 ? `${first.slice(0, 117)}...` : first, body: ctx.input.text, assignee: { agent: agent.data }, by: o.by, authority: await authorityFor(x, o.by) });
+          const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, id]);
+          return { identifier: identifier(Num.parse(rows[0]?.number)) };
+        }),
+    }),
+    route({
+      method: "POST",
       path: "/api/agents/:key/chat",
       auth: "session",
       input: ChatMessage,
@@ -476,22 +495,11 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       // message makes the chat (its creation input held, so the message's input starts the one run).
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
-          const agentRow = (lock: string) => tx.query(`select id, name, chat_task from core.agents where workspace_id = $1 and key = $2 ${lock}`, [ctx.ws, ctx.params.key ?? ""]);
-          let { rows } = await agentRow("");
+          const { rows } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2", [ctx.ws, ctx.params.key ?? ""]);
           if (!rows[0]) return notFound("agent");
-          let chat = TaskId.safeParse(rows[0].chat_task);
-          // Only the first message locks the agent's row (to make one chat); later ones take only the task's lock, as runs do.
-          if (!chat.success) ({ rows } = await agentRow("for update"));
-          chat = TaskId.safeParse(rows[0]?.chat_task);
-          if (!chat.success && rows[0]) {
-            const x = w(tx, ctx.ws);
-            const agent = AgentId.parse(rows[0].id);
-            const made = await createTask(x, { title: `Chat with ${String(rows[0].name)}`, assignee: { agent }, by: o.by, authority: await authorityFor(x, o.by), hold: true });
-            await tx.query("update core.agents set chat_task = $3 where workspace_id = $1 and id = $2", [ctx.ws, agent, made]);
-            chat = TaskId.safeParse(made);
-          }
-          if (!chat.success) return refuse("no_chat", "this teammate has no chat yet");
-          const t = await taskIn(tx, ctx.ws, chat.data);
+          const chat = await chatTask(w(tx, ctx.ws), AgentId.parse(rows[0].id), o.by);
+          if (!chat) return refuse("agent_off", "this teammate is turned off");
+          const t = await taskIn(tx, ctx.ws, chat);
           if (!t) return notFound("chat");
           // A resent send claims the same key, so it returns the message it already posted.
           const key = ctx.input.request ? `chat:${t.id}:${ctx.input.request}` : undefined;
