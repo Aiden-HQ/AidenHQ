@@ -32,6 +32,16 @@ const stubs = (): Record<string, { manifest: string; main?: string; agent?: stri
       pr_note: { none: "posts a status note" }
       pr_assign: { none: "assigns a person" }
       pr_resolve_thread: { none: "resolves a review thread" }
+settings:
+  github_fleet_org:
+    title: Fleet org
+    default: ""
+    read_by: [ship]
+    writers: [owner]
+  github_product_repo:
+    title: Product repo
+    read_by: [ship]
+    writers: [owner]
 migrations: true
 worker: { entry: src/main.ts }`,
     main: `export default { tools: { github: {

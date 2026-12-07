@@ -158,6 +158,18 @@ test("a PR the kernel opened for the owner's app code is adopted when it opens, 
   expect(await rows(h, "select number from mod_ship.watched where number = 46")).toEqual([{ number: 46 }]);
 });
 
+test("the agents org and the product repo are Ship's with no entry of their own, so a publication in a fresh app repository is adopted", async () => {
+  h = await shipWorld();
+  await h.facts({ published: true, checks: { state: "pending", failing: 0 } });
+  // Nothing names the repository yet: Ship leaves its PR alone.
+  await feed(h, event("pull_request.opened", { number: 90, head: "h1" }, { author: "mudit" }));
+  expect(await rows(h, "select number from mod_ship.adoptions where number = 90")).toEqual([]);
+  // The fleet's org is the github module's setting: its repositories are Ship's (legacy's `SHIP_FLEET_ORG`).
+  await h.setting("github_fleet_org", "acme");
+  await feed(h, event("pull_request.opened", { number: 91, head: "h1" }, { author: "mudit" }));
+  expect(await rows(h, "select number, via from mod_ship.adoptions where number = 91")).toEqual([{ number: 91, via: "task" }]);
+});
+
 test("members' comments and code review's findings file one review fix per head, counted from the hand-off without ignored logins", async () => {
   h = await shipWorld();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { ignore_authors: ["deploy-bot"] } } });

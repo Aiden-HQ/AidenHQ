@@ -741,6 +741,9 @@ settings:
   github_product_repo:
     title: Product repo for bug reports
     pattern: ^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$
+    # Ship works the product repo with no entry of its own, like the fleet's org.
+    read_by:
+      - ship
     writers:
       - owner
   # Words that name the owner (hosts, org and account names) the public-text scrub refuses, beside owner_name and owner_email.
@@ -761,6 +764,8 @@ settings:
       - security
       # Code review reviews a repo of this org with its default settings unless the code_review setting lists the repo.
       - code-review
+      # Ship works a repo of this org with no entry of its own.
+      - ship
     writers:
       - owner
   github_orgs:
