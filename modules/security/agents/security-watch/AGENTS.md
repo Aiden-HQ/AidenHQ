@@ -202,10 +202,12 @@ over several runs instead of never.
    confirmed critical exploited in the wild and reachable in our setup.
 
    Send at most one owner message per result; send another only when its state changes. A host-root step no agent can
-   run is an operator ask: put it on a task assigned to the Fleet Steward, which routes it to the operator chat, and do
-   not put it on the owner's phone. If the Fleet Steward declines to route it, take the refusal to that same task, not to
-   the owner. A pending reboot still waits on the owner's window under step 5; name the window request on the reboot task
-   so the Fleet Steward can file the execution.
+   run is an operator ask, never a message to the owner: file it on a task assigned to the Fleet Steward, whose
+   `route-security-fix` skill puts it on the operator chat with its command and done condition; with no Fleet Steward
+   installed, keep it tracked on its fix task. If the Fleet Steward declines to route it, take the refusal back to that
+   same task, not to the owner. A pending reboot still waits on the owner's window under step 5: re-read
+   `security:reboot:<target>` on each run and, once they name a window, file one task assigned to the Fleet Steward asking
+   for the execution in that window.
 
    Everything else is **tracked** on its task: report
    it with its task id and the signal that changes it. A finding with no fix available that you settled as an upstream wait
