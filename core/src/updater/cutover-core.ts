@@ -3,7 +3,7 @@
 // The two installs share the compose project `aidenhq`, so before reopen only `postgres` and `kernel` are ever named (never a bare
 // `up`, `stop` or `down`, never `--remove-orphans`), Docker's daemon.json is left alone (its runsc runtime is legacy's computers'),
 // and the vault is the new core's own (`aidenhq-core-vault*`) without Docker requiring it yet.
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, writeSync, statSync } from "node:fs";
+import { chownSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type CoreManifest, type UpdaterState } from "./decide.ts";
 import { APP_HOST_ENV, type AppHostFacts, AppsPlanOut, type Connections } from "./decide-cutover.ts";
@@ -12,6 +12,7 @@ import { type Exec, writeWhole } from "./host.ts";
 import type { LegacyHost, LegacyMounts } from "./legacy-host.ts";
 import type { Host } from "./run.ts";
 import type { StateStore } from "./state.ts";
+import { carryServices, servicePlans } from "./services-carry.ts";
 
 /** The cutover's working paths (the argv contract with the importer). `dir` is root's (the held kernel mounts it read-only at the
  * same path, so nothing the kernel runs can redirect root's writes there); the vault view is mounted at its own path too. */
@@ -64,6 +65,9 @@ export interface CoreSide {
   appsPlan(release: CoreManifest, facts: AppHostFacts, held: boolean): Promise<AppsPlanOut["apps"]>;
   /** A legacy app's volume copied into the new app's own (made again whole, so a repeat converges); legacy's stays as it is. */
   copyAppVolume(release: CoreManifest, app: string, from: { name: string; kind: "volume" | "dir" }): Promise<void>;
+  /** With legacy stopped and its vault unpacked: each official module's services' data and keys legacy kept (self-hosted Primer's
+   * database and documents), into the release's volumes and the new vault. One line per module. */
+  carryServices(release: CoreManifest, legacyData: string): Promise<string[]>;
   /** Where the importer reads and writes (`--from`, `--ddl`, `--runner-logs`, `--connections`, `--legacy-vault`). */
   readonly cutoverPaths: CutoverPaths;
   /** The operator's connections map, written where the importer reads it (again before each stage: a discard removes it). */
@@ -296,6 +300,20 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       else if (!/no such volume/i.test(have.err)) throw new Error(`reading ${to} failed (exit ${have.code}): ${have.err.trim().slice(0, 200)}`);
       await ok(["docker", "volume", "create", "--label", `aidenhq.app=app-${app}`, "--label", `${CUTOVER_VOLUME}=1`, to], `making ${to}`);
       await ok(["docker", "run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "cp", "-v", `${from.name}:/from:ro`, "-v", `${to}:/to`, image, "-a", "/from/.", "/to/"], `copying ${app}'s volume`);
+    },
+
+    async carryServices(release, legacyData) {
+      const image = release.images.postgres;
+      if (!image) throw new Error(`${release.release} pins no postgres image`);
+      const vaultNames = existsSync(P.vault) ? readdirSync(P.vault).filter((n) => statSync(join(P.vault, n)).isFile()) : [];
+      const plans = servicePlans(release, { dataHas: (rel) => existsSync(join(legacyData, rel)), vaultNames });
+      const legacyVault = { read: (name: string) => (existsSync(join(P.vault, name)) ? readFileSync(join(P.vault, name), "utf8") : null) };
+      // Each carried file is the kernel uid's, as provision's own are: its services read it through the vault's group.
+      const vaultWrite = async (name: string, text: string) => {
+        await this.vaultWrite(name, text);
+        if (process.getuid?.() === 0) chownSync(vaultFile(name), UID, UID);
+      };
+      return carryServices({ exec: run, image, legacyData, legacyVault, vaultWrite, label: CUTOVER_VOLUME }, plans);
     },
 
     async connections(map: Connections) {

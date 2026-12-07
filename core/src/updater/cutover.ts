@@ -139,6 +139,9 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         for (const a of await core.appsPlan(s.to, facts, true)) if (a.copy) await core.copyAppVolume(s.to, a.app, a.copy);
         await legacy.archiveVault(P.archive);
         await core.legacyVault(P.archive);
+        // Legacy's own services are stopped now: their data and keys go to the release's before anything provisions new ones.
+        const legacyMounts = await legacy.mounts();
+        for (const line of await core.carryServices(s.to, legacyMounts.data ?? join(legacyMounts.root, "data"))) d.say?.(`cutover: ${line}`);
         await core.kernel([...importArgs(s, P, "tail"), "--legacy-vault", P.vault], s.to, { [APP_HOST_ENV]: JSON.stringify(facts) });
         return { ok: true, interrupted: [...new Set([...s.interrupted, ...killed])].sort() };
       }
