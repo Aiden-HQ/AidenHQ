@@ -555,6 +555,7 @@ function TaskDrawer({ card, board, t, section, mergeTargets, onClose, onAssign, 
             {mine && <LaterButton card={card} t={t} board={board} />}
             {mine && <MergeButton card={card} targets={mergeTargets} onPick={(into) => (onClose(), void t.actions.merge(card, into))} />}
             {w?.failed && <Button onClick={() => void t.actions.retry(card)}>Try again</Button>}
+            {w?.lane === "working" && <Button variant="danger" onClick={() => void t.actions.stop(card)}>Stop</Button>}
             <span className="tk-grow" />
             <Button onClick={() => (onClose(), void t.actions.dismiss(card))}>Dismiss</Button>
           </div>

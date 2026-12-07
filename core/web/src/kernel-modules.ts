@@ -23,7 +23,7 @@ export const modulesApi = {
   /** A module page's Contents: its connections, routines (with their revisions) and README. */
   contents: (name: string) => kernel.get<ModuleContents>(path`/api/modules/${name}/contents`),
   /** Installs a marketplace listing at its pin and turns it on: a settings revision, so Undo works. */
-  install: (marketplace: string, name: string) => kernel.post<Saved>("/api/library/install", { marketplace, name } satisfies In<typeof C.LibraryInstall>),
+  install: (marketplace: string, name: string, sha: string) => kernel.post<Saved>("/api/library/install", { marketplace, name, sha } satisfies In<typeof C.LibraryInstall>),
   /** Moves an installed module to the commit its marketplace pins now (`ModuleRow.update`), keeping it on or off: a settings revision, so Undo works. */
   update: (name: string) => kernel.post<Saved>(path`/api/modules/${name}/update`),
   secretMaps: (page: string) => kernel.get<SecretMaps>(path`/api/pages/${page}/secret-maps`),

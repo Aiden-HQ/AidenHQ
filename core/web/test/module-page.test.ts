@@ -217,8 +217,8 @@ describe("module page", () => {
 
 // ------------------------------------------------------------------ Modules
 
-const mod = (name: string, over: Record<string, unknown> = {}) => ({ name, title: name.toUpperCase(), description: `${name} module`, tier: "official", on: true, running: true, why: null, source: null, rev: 3, ...over });
-const listing = { name: "extra", marketplace: "acme-market", title: "Extra", description: "An extra module", sha: "0123456789abcdef0123456789abcdef01234567" };
+const mod = (name: string, over: Record<string, unknown> = {}) => ({ name, title: name.toUpperCase(), description: `${name} module`, tier: "official", on: true, running: true, why: null, source: null, rev: 3, requires: [], neededBy: [], advisories: [], newer: false, ...over });
+const listing = { name: "extra", marketplace: "acme-market", title: "Extra", description: "An extra module", sha: "0123456789abcdef0123456789abcdef01234567", from: { url: "https://github.com/acme/mods", path: "extra" }, consent: { lines: [{ text: "Extra can read and change github", class: "serious" }], needs: ["github"], settings: [], sample: "", recipe: false } };
 
 describe("Agents › Modules", () => {
   it("turns a module on at once with Undo, and asks before turning one off", async () => {
@@ -258,9 +258,18 @@ describe("Agents › Modules", () => {
     const el = await mount(createElement(LibraryView, { onSignIn: () => {}, entry: "extra@acme-market" }));
     await settle();
     expect(document.body.textContent).toContain("Install Extra");
-    await act(async () => button(document.body as unknown as Element, "Install and turn on").click());
+    // The consent: what it can do (serious first), what it needs, the source to read; a source the owner added asks for a tick.
+    expect(document.body.textContent).toContain("Extra can read and change github");
+    expect(document.body.textContent).toContain("Serious");
+    expect(document.body.textContent).toContain("Not written by AidenHQ");
+    expect(document.body.querySelector("a[href='https://github.com/acme/mods/tree/0123456789abcdef0123456789abcdef01234567/extra']")).not.toBeNull();
+    const install = button(document.body as unknown as Element, "Install and turn on") as HTMLButtonElement;
+    expect(install.disabled).toBe(true);
+    await act(async () => document.body.querySelector<HTMLInputElement>(".lib-understand input")!.click());
+    expect(install.disabled).toBe(false);
+    await act(async () => install.click());
     await settle();
-    expect(sent.find((s) => s.path === "/api/library/install")!.body).toEqual({ marketplace: "acme-market", name: "extra" });
+    expect(sent.find((s) => s.path === "/api/library/install")!.body).toEqual({ marketplace: "acme-market", name: "extra", sha: "0123456789abcdef0123456789abcdef01234567" });
     expect(el.textContent).toContain("Saved");
   });
 });

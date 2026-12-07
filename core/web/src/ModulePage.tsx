@@ -8,7 +8,7 @@ import { modulesApi, type ModuleContents } from "./kernel-modules";
 import { cronText } from "./settings-format";
 import { useEvents } from "./events";
 import { ModuleSettings } from "./module-settings";
-import { ModuleStatus, moduleState, pinned, publisher, useModuleSwitch } from "./ModuleParts";
+import { AdvisoryBanner, ModuleStatus, moduleState, pinned, publisher, useModuleSwitch } from "./ModuleParts";
 import { SavedReceipt, type useLiveSave } from "./live-save";
 import { QUERIES, useQuery } from "./queries";
 import { SkeletonLines } from "./Skeleton";
@@ -76,6 +76,12 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
       />
       {sw.dialog}
       {m.why && <Banner tone="danger">{m.why}</Banner>}
+      {m.advisories.map((a) => <AdvisoryBanner key={a.id} m={m} a={a} />)}
+      {m.newer && (
+        <Banner action={<Button size="sm" variant="primary" disabled={updating} onClick={() => void update()}>{updating ? "Updating…" : "Update"}</Button>}>
+          A newer version of {m.title} is available from its marketplace. Updating keeps it {m.on ? "on" : "off"} and you can undo it for 30 seconds.
+        </Banner>
+      )}
       <div className="mod-saved"><SavedReceipt live={sw.live} /></div>
       <div>
         <Tabs<ModuleTab> label="Section" value={tab} tabs={TABS} href={(k) => `#/agents/modules/${m.name}${k === "overview" ? "" : `/${k}`}`} />
@@ -100,7 +106,13 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
           <div className="mod-side">
             <Card title="If you turn it off">
               <p>Its agents, routines and connections stop. Their tasks and the module's data are kept; turning it back on resumes.</p>
+              {m.neededBy.length > 0 && <p><b>Also stops:</b> {m.neededBy.map((n, i) => <span key={n}>{i > 0 && ", "}<a href={`#/agents/modules/${n}`}>{n}</a></span>)}, which {m.neededBy.length > 1 ? "need" : "needs"} it.</p>}
             </Card>
+            {m.requires.length > 0 && (
+              <Card title="Needs">
+                <p>{m.requires.map((n, i) => <span key={n}>{i > 0 && ", "}<a href={`#/agents/modules/${n}`}>{n}</a></span>)}: {m.requires.length > 1 ? "they have" : "it has"} to stay on for this one to work.</p>
+              </Card>
+            )}
             <Card title="Details">
               <Disclosure summary="Where it comes from">
                 <dl className="mod-facts">

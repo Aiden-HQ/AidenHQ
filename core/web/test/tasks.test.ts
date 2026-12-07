@@ -372,6 +372,26 @@ describe("the task drawer", () => {
   });
   const routes = (path: string, method: string) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue()) : undefined);
 
+  it("edits the title and description on the task page with one Save, sending only what changed", async () => {
+    const { sent } = await mount("task", routes);
+    await click([...document.querySelectorAll<HTMLButtonElement>(".drawer-head button")].find((b) => b.textContent === "Edit"));
+    const title = document.querySelector<HTMLInputElement>(".tk-edit input")!;
+    const save = [...document.querySelectorAll<HTMLButtonElement>(".tk-edit button")].find((b) => b.textContent === "Save")!;
+    expect(save.disabled).toBe(true);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(title, "Triage the shared inbox");
+      title.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(save);
+    expect(posts(sent).find((p) => p.path.endsWith("/edit"))).toEqual({ path: `/api/tasks/${uuid(1)}/edit`, body: { title: "Triage the shared inbox" } });
+  });
+
+  it("stops a working agent task from its page", async () => {
+    const { sent } = await mount("task", (path, method) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ lane: "working", assignee: "agent-1", assigneeName: "Iris" })) : undefined));
+    await click([...document.querySelectorAll<HTMLButtonElement>(".drawer-head button")].find((b) => b.textContent === "Stop"));
+    expect(posts(sent).find((p) => p.path.endsWith("/stop"))?.path).toBe(`/api/tasks/${uuid(1)}/stop`);
+  });
+
   it("links a comment's URL, keeps a notice plain, and fences words that aren't the owner's", async () => {
     const { el } = await mount("mine", routes);
     await click(section(el, "New").querySelector(".ui-digest-open"));

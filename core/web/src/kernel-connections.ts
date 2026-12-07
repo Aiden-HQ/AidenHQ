@@ -22,6 +22,8 @@ export const connectionsApi = {
   pairSubmit: (id: string, value: string) => kernel.post<Of<typeof C.Ok>>(path`/api/connections/${id}/pair/submit`, { value } satisfies In<typeof C.PairSubmit>),
   pairCancel: (id: string) => kernel.post<Of<typeof C.Ok>>(path`/api/connections/${id}/pair/cancel`),
   /** `revoked` says whether the vendor revoked the grant too; disconnecting succeeds either way, so the page says only "Disconnected." */
+  /** Makes one saved account the main one: calls naming no account (Calendar, meeting notes, writes) use it. */
+  primary: (id: string, account: string) => kernel.post<Of<typeof C.Ok>>(path`/api/connections/${id}/primary`, { account } satisfies In<typeof C.PrimaryInput>),
   disconnect: (id: string, account?: string) => kernel.post<Of<typeof C.Disconnected>>(path`/api/connections/${id}/disconnect`, (account ? { account } : {}) satisfies In<typeof C.DisconnectInput>),
   /** `account`: the one a device sign-in was started for, so its dialog reads its own attempt. */
   test: (id: string, code?: string, account?: string) => kernel.post<ConnectionTested>(path`/api/connections/${id}/test`, { ...(code ? { code } : {}), ...(account ? { account } : {}) } satisfies In<typeof C.ConnectionTestInput>),

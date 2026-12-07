@@ -260,7 +260,7 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
                 {thread.decisions.map((d) => <ApprovalCard key={d.id} d={d} open={(id) => go(`#/t/${id}`)} inline hold={hold} />)}
               </ul>
             )}
-            {state === "asking" && lastAgent && <AnswerForm key={thread.waiting?.since} questions={[{ question: "Your reply", options: [] }]} askedAbove onAnswer={answer} />}
+            {state === "asking" && lastAgent && <AnswerForm key={thread.waiting?.since} questions={thread.waiting?.questions?.length ? thread.waiting.questions : [{ question: "Your reply", options: [] }]} askedAbove onAnswer={answer} />}
             {sending.map((p) => (
               <div key={p.id} className="msg owner pending sending">
                 <div className="bubble">{p.text || p.files.join(", ")}</div>

@@ -438,6 +438,17 @@ function RowActions({ row, timezone, acts, onOpen }: { row: NeedRow; timezone: s
         {later}
       </>
     );
+  // An ask with one single-choice question is answered on the row: its first three options (the first is the agent's recommendation), a longer reply in the drawer.
+  if (row.kind === "answer" && row.questions.length === 1 && !row.questions[0]!.multi && row.options.length)
+    return (
+      <>
+        {row.options.slice(0, 3).map((o, i) => (
+          <Button key={o} size="sm" variant={i === 0 ? "primary" : undefined} className="press" title={o} disabled={busy} onClick={run(() => acts.answer(row, o))}>{o}</Button>
+        ))}
+        <Button size="sm" variant="quiet" className="press" disabled={busy} onClick={onOpen}>Other…</Button>
+        {later}
+      </>
+    );
   return (
     <>
       <Button size="sm" variant="primary" className="press" onClick={onOpen}>{row.kind === "answer" ? "Answer" : "Check"}</Button>

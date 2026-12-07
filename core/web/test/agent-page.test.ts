@@ -61,7 +61,7 @@ const posts = (sent: Sent[], path: string) => sent.filter((s) => s.path === path
 const profile = { id: "id-iris", key: "iris", name: "Iris", model: "openai/gpt-luna-latest", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 2, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true };
 const field = (name: string, value: unknown, rev: number) => ({ subject: { kind: "agent", agent: "id-iris", field: name }, key: `agent:id-iris:${name}`, value, rev, overridden: false, active: true });
 const agentPage = (over: Record<string, unknown> = {}) => ({
-  profile, handbook: "How Iris works", rules: "Be brief", grants: [], activity: [], tasks: [], behind: [], chatTask: "t-chat",
+  profile, handbook: "How Iris works", rules: "Be brief", grants: [], runs: [], tasks: [], behind: [], chatTask: "t-chat",
   settings: [field("name", "Iris", 1), field("models", { openrouter: { model: "deepseek-flash", effort: "high" } }, 3), field("enabled", true, 2), field("handbook", "How Iris works", 5), field("rules", "Be brief", 6), field("max_parallel", 2, 4)],
   ...over,
 });
@@ -82,6 +82,26 @@ describe("agent page", () => {
     await act(async () => button(el, "Undo").click());
     await settle();
     expect(posts(sent, "/api/settings/undo")[0]!.body).toEqual({ revision: "rev-1" });
+  });
+
+  it("Activity lists each run with how it ended, how long it took, what it cost, its error and its writes, and links to the run", async () => {
+    const now = new Date().toISOString();
+    const runs = [
+      { id: "r-2", task: { id: "t-2", identifier: "WOR-2", title: "Reply to Dana" }, state: "failed", startedAt: now, endedAt: now, durationMs: 4200, usd: 0.0312, why: { text: "slack refused the post", untrusted: true }, writes: [{ id: "w-1", connection: "slack", tool: "post_message", state: "failed" }] },
+      { id: "r-1", task: { id: "t-1", identifier: "WOR-1", title: "Digest" }, state: "done", startedAt: now, endedAt: now, durationMs: 185_000, usd: 0.4, why: null, writes: [] },
+    ];
+    kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ runs }) : undefined)));
+    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "activity", onSignIn: () => {} }));
+    const cards = [...el.querySelectorAll<HTMLElement>(".tl-card")];
+    expect(cards).toHaveLength(2);
+    expect(cards[0]!.textContent).toContain("Failed");
+    expect(cards[0]!.textContent).toContain("4.2s");
+    expect(cards[0]!.textContent).toContain("$0.03");
+    expect(cards[0]!.textContent).toContain("slack refused the post");
+    expect(cards[0]!.textContent).toContain("slack.post_message");
+    expect(cards[0]!.querySelector<HTMLAnchorElement>("a[href='#/r/r-2']")?.textContent).toBe("Open run");
+    expect(cards[1]!.textContent).toContain("3m 5s");
+    expect(el.querySelector("[aria-label='Summary of these runs']")?.textContent).toBe("$0.43 spent · 1 write · 1 failed");
   });
 
   it("checks parallel jobs before saving", async () => {
