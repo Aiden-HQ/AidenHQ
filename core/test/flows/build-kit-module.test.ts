@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildKit } from "../../src/board/build-kit.ts";
+import { buildKit } from "../../src/board/index.ts";
 import { KIT_KINDS, kitFiles } from "../../src/modhost/index.ts";
 import { instanceModule } from "../../src/runtime/index.ts";
 import { gitCache, localCodeHost } from "../../src/sandbox/index.ts";
