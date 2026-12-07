@@ -73,7 +73,7 @@ export function instanceDir(root: string): string | undefined {
 }
 // ---- teams
 
-const readInstance = (root: string) => {
+export const readInstance = (root: string) => {
   const dir = instanceDir(root);
   return dir && existsSync(join(dir, "instance.yaml")) ? Instance.parse(Bun.YAML.parse(readFileSync(join(dir, "instance.yaml"), "utf8")) ?? {}) : undefined;
 };
