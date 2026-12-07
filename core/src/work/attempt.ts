@@ -492,14 +492,16 @@ export function boxAttempt(deps: AttemptDeps): (ref: AttemptRef, item: string, s
       // And only to the box's generation that asked: a relaunch retires the old one, reads included.
       if (!(await boxHolds(tx, ref))) return undefined;
       const { rows } = await tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [ref.ws, item]);
-      return { inputs: rows.map((x) => Input.parse(x)), origKey, name: z.string().parse(meta.rows[0]?.name) };
+      const inputs = rows.map((x) => Input.parse(x));
+      return { inputs, authority: lowest([ref.authority, ...inputs.map((n) => n.authority)]), origKey, name: z.string().parse(meta.rows[0]?.name) };
     });
     if (!r) return undefined;
+    // As the attempt handler lowers it: an input that joined the item while the box ran lowers what its calls may do.
     const never = (): never => {
       throw new Error("a call from a box never waits: its tools detach (ADR 0024)");
     };
     const ctx: CtxStep = { runId: ref.attempt, origKey: r.origKey, step: (_name, fn) => fn(), heartbeat: async () => {}, waitFor: never, sleepUntil: never };
-    return contextFor(deps, { replyExpiryMs, i: { ws: ref.ws, agent: ref.agent, task: ref.task, item }, ref: { ...ref }, agentName: r.name, inputs: r.inputs, ctx });
+    return contextFor(deps, { replyExpiryMs, i: { ws: ref.ws, agent: ref.agent, task: ref.task, item }, ref: { ...ref, authority: r.authority }, agentName: r.name, inputs: r.inputs, ctx });
   };
 }
 

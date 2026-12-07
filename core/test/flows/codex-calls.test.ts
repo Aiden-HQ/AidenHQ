@@ -130,3 +130,20 @@ test("a handoff that gives the owner's task back is acknowledged, not refused", 
   expect(r.text).toContain("back with the owner");
   expect(await l.q("select assignee_user_id from core.tasks where id = $1", [task])).toEqual([{ assignee_user_id: l.ownerId }]);
 }, 30_000);
+
+test("an input that joins the item while the box runs lowers what its calls may do, as the attempt handler lowers it", async () => {
+  const sent: string[] = [];
+  w = await loopWorld({ executor: { execute: async (x) => (sent.push(x.tool), { outcome: "delivered", result: "ok" }) } });
+  const l = w;
+  const { ac, caller, task, agent, item, onBox } = await waiting(l);
+  await onBox();
+  // Someone else's words join the run's item: its calls now act with external authority.
+  const rev = Number((await l.q("select coalesce(max(revision), 0) + 1 as r from core.inputs where agent_id = $1 and task_id = $2", [agent, task]))[0]?.r);
+  await l.q("insert into core.inputs (workspace_id, agent_id, task_id, revision, sender, authority, body) values ($1, $2, $3, $4, '{\"kind\":\"system\"}', 'external', '{\"kind\":\"comment\",\"body\":\"from outside\"}')", [l.ws, agent, task, rev]);
+  await l.q("update core.work_items set to_rev = $2 where id = $1", [item, rev]);
+  // A tool only the owner's word may use is refused it now.
+  await l.q("update core.tools set needs_owner = true where connection = 'gh' and tool = 'pr_comment'");
+  const r = await ac.call(caller(), "gh__pr_comment", { q: "hi" });
+  expect(sent).toEqual([]);
+  expect(r.text).toContain("needs_owner_authority");
+}, 30_000);

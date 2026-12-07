@@ -70,7 +70,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       const before = await readState(caller.ws, caller.sandbox);
       env.counters.created = before.created;
       env.counters.advice = before.advice;
-      // No call is replayed, so each is its own step; every effect it makes is keyed, so asking twice acts once.
+      // Each call is its own step, never replayed: a second call is a second action, as a call to legacy's MCP was.
       let r: Awaited<ReturnType<typeof runCall>>;
       try {
         r = await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: `mcp:${randomUUID()}`, tool, args: parsed.data, detach: true });
