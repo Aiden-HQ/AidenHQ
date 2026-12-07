@@ -3,9 +3,9 @@ import { createPublicKey, verify } from "node:crypto";
 import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
+import { AppRequestRefused, type AppPort, type AppSpec, type AppStatus } from "../../launcher/protocol.ts";
 import { GATE_HEADER, appTokenSecret, gateSecret, identityKeys } from "../../src/modhost/index.ts";
-import type { AppImages, AppTransport } from "../../src/runtime/index.ts";
+import type { AppImages } from "../../src/runtime/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
 
@@ -19,7 +19,7 @@ const OFFICIAL = join(fixtures, "apps-run/official");
 const LOCAL = join(fixtures, "apps-data/local");
 const noCalls = { scopes: async () => [], start: async () => ({}), fetch: async () => ({}), summonCheck: async () => "ok", webhook: async () => ({}), listen: async () => ({}) };
 
-type Sent = { url: string; method: string; headers: Record<string, string>; body?: string };
+type Sent = { url: string; method: string; headers: Record<string, string>; body?: string; gen: number };
 const usersDecl = (name: string) => ({
   name,
   tables: [{ name: "user", key: ["user_id"], cols: { user_id: "text", email: "text", display_name: "text", handle: "text", is_bot: "boolean" }, tracked: [] }],
@@ -43,7 +43,6 @@ async function dataWorld(o: { run?: boolean } = {}) {
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
   const sent: Sent[] = [];
   const answer = { status: 200, headers: { "content-type": "application/json", "set-cookie": "sid=secret", "x-app": "1" } as Record<string, string | string[]>, body: JSON.stringify({ items: [{ id: 1 }] }) };
-  const transport: AppTransport = async (r) => (sent.push(r), { ...answer });
   const ran: { name: string; gen: number; script: string; timeoutMs: number }[] = [];
   const status: AppStatus = { gen: 3, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: "10.232.0.5:8090", startedAt: new Date().toISOString() };
   const port: AppPort = {
@@ -51,6 +50,12 @@ async function dataWorld(o: { run?: boolean } = {}) {
     stop: async () => undefined,
     status: async () => status,
     logs: async () => "",
+    // The launcher sends to the address it inspects; the routed address stands in for it here.
+    request: async (_n, gen, r) => {
+      if (r.path.startsWith("/api/agent/gone")) throw new AppRequestRefused("app run app-tracker is not running generation 3");
+      sent.push({ url: `http://10.232.0.5:8080${r.path}`, method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), gen });
+      return { ...answer };
+    },
     ...(o.run === false ? {} : { run: async (name, gen, script, timeoutMs) => (ran.push({ name, gen, script, timeoutMs }), { exitCode: 0, timedOut: false, output: `ran ${script}` }) }),
   };
   const images: AppImages = { image: async () => ({ image: `example.test/x@sha256:${"a".repeat(64)}`, sha: "a".repeat(40) }) };
@@ -59,14 +64,14 @@ async function dataWorld(o: { run?: boolean } = {}) {
     http: true,
     livenessMs: 20_000,
     dirs: { official, local: LOCAL },
-    apps: { port, images, toolsUrl: "http://gate:3130/apps/v1", transport },
+    apps: { port, images, toolsUrl: "http://gate:3130/apps/v1" },
     sources: { loaded: [{ module: "tracker", connection: "apps", decl: testDecl() }, { module: "tracker", connection: "apps", decl: usersDecl("slack") }, { module: "tracker", connection: "apps", decl: usersDecl("github") }], calls: noCalls, vault: sourceVault },
   });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   const http = w.core.http;
   if (!http) throw new Error("no listener");
-  await w.q("update core.apps set address = '10.232.0.5:8080' where workspace_id = $1 and name = 'tracker'", [w.ws]);
+  await w.q("update core.apps set address = '10.232.0.5:8080', gen = 3 where workspace_id = $1 and name = 'tracker'", [w.ws]);
   let n = 0;
   const as = (agent: string, module = "tracker") => ({ module, agent });
   const read = async (tool: string, args: Record<string, unknown>, by = as("reader-bot")) => {
@@ -118,6 +123,8 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   expect(a.sent.map((r) => `${r.method} ${r.url}`)).toEqual(["GET http://10.232.0.5:8080/api/read/items?status=open"]);
   const first = a.sent[0];
   if (!first) throw new Error("nothing sent");
+  // To the routed generation, which the launcher checks is the one running.
+  expect(first.gen).toBe(3);
   expect(claims(first)).toMatchObject({ iss: "aidenhq-apps", aud: "tracker", sub: "agent:reader-bot", kind: "agent", role: "member", methods: ["GET"], path: "/api/read/items" });
   expect(signedByApps(a, first.headers["x-aidenhq-identity"] ?? "")).toBe(true);
   // Never outside the read prefixes, never a traversal, never an app that serves none, nor one that isn't running.
@@ -126,8 +133,11 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   expect(await a.fails(() => a.read("app_query", { name: "ledger", path: "/api/read" }))).toContain("serves no read API");
   await a.q("update core.apps set address = null where workspace_id = $1 and name = 'tracker'", [a.ws]);
   expect(await a.fails(() => a.read("app_query", { name: "tracker", path: "/api/read/items" }))).toContain("isn't running");
-  await a.q("update core.apps set address = '10.232.0.5:8080' where workspace_id = $1 and name = 'tracker'", [a.ws]);
+  await a.q("update core.apps set address = '10.232.0.5:8080', gen = 3 where workspace_id = $1 and name = 'tracker'", [a.ws]);
   expect(a.sent).toHaveLength(1);
+
+  // A request the launcher refused before sending is a refusal, never a write of unknown outcome.
+  expect(await a.write("app_api", { name: "tracker", method: "POST", path: "/api/agent/gone", body: {} })).toMatchObject({ ok: false, error: expect.stringContaining("not sent") });
 
   // A long answer is paged and fenced; the token and the app's session headers never reach the agent.
   a.answer.body = "x".repeat(9000);

@@ -8,7 +8,7 @@ import { AppName, fenced, parse } from "./util.ts";
 const QUERY_PAGE = 8000;
 export const Refused = z.object({ refused: z.string() });
 const Query = z.strictObject({ name: AppName, path: z.string().max(2000), cursor: z.number().int().min(0).optional() });
-const Reply = z.object({ status: z.number(), headers: z.record(z.string(), z.union([z.string(), z.array(z.string())])), body: z.unknown(), cut: z.boolean().optional() });
+const Reply = z.object({ status: z.number(), headers: z.record(z.string(), z.union([z.string(), z.array(z.string())])), body: z.unknown(), cut: z.boolean().optional(), interrupted: z.string().optional() });
 
 /** GET under the app's `api.reads`, as a read-only identity, for any agent granted `app_query`; paged, and fenced as app data. */
 export async function appQuery(input: unknown, ctx: HostApi): Promise<string> {
@@ -17,7 +17,7 @@ export async function appQuery(input: unknown, ctx: HostApi): Promise<string> {
   const text = typeof r.body === "string" ? r.body : JSON.stringify(r.body);
   const from = a.cursor ?? 0;
   const next = from + QUERY_PAGE;
-  const end = next < text.length ? `\nmore: cursor ${next}` : r.cut ? "\nThe app's answer was cut at 50,000 characters: narrow the query or use the app's own paging." : "";
+  const end = next < text.length ? `\nmore: cursor ${next}` : r.interrupted ? "\nThe app stopped sending partway: this is only what arrived." : r.cut ? "\nThe app's answer was cut at 50,000 characters: narrow the query or use the app's own paging." : "";
   return `${a.name} GET ${a.path} -> ${r.status}\n${fenced(text.slice(from, next), `${a.name} app data`)}${end}`;
 }
 

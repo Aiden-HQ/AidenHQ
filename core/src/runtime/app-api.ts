@@ -87,3 +87,16 @@ export function checkRead(app: ApiDecl, path: string): void {
   const only = plainPath(path);
   if (!reads.some((r) => under(only, r))) throw new Error(`${path} isn't under ${app.name}'s read paths (${reads.join(", ")})`);
 }
+
+/**
+ * app_check's agent probe (legacy checks.ts `plan` and `agentProbeScope`): the app's declared `checks.agent` paths, or the
+ * guessed `<first api path>/schema`, each under the app's agent API paths. The paths come from the declaration, never a caller.
+ */
+export function agentProbes(app: ApiDecl & { checks?: { agent?: string[] | undefined } | undefined }): { path: string; declared: boolean }[] {
+  const api = app.api;
+  if (!api) return [];
+  const declared = app.checks?.agent;
+  const list = declared ? declared.map((path) => ({ path, declared: true })) : [{ path: `${(api.paths[0] ?? "").replace(/\/$/, "")}/schema`, declared: false }];
+  for (const p of list) if (!api.paths.some((root) => under(plainPath(p.path), root))) throw new Error(`${p.path} isn't under ${app.name}'s agent API paths (${api.paths.join(", ")})`);
+  return list;
+}

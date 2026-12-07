@@ -9,7 +9,6 @@ import { endTestSession, HostRefused, mintTestSession, type LiveCall, type Loade
 import { CANARY_SCRIPT, CANARY_TIMEOUT_MS, canaryOrigin, scrubHandoff } from "./canary.ts";
 import type { Store } from "../store/index.ts";
 import { bindLegacyGate } from "./apps-legacy.ts";
-import type { AppTransport } from "./apps-data.ts";
 
 // The apps platform's host functions (phase 3b Task 9): the declared apps run on the deploy port (`AppPort`, the
 // launcher's `app` kind). The app's spec is assembled here from its live declaration and the vault, never from the
@@ -29,8 +28,6 @@ export type AppsHost = {
   // How a web page's host resolves for the public-address check (default: the system resolver).
   lookup?: Lookup;
   images?: AppImages;
-  // How the apps platform's data tools reach an app's own API (`app_query`, `app_api`); absent, a plain fetch to its address.
-  transport?: AppTransport;
   // The app-facing address of the kernel's caller route (`/apps/v1`), through the gate; absent, an app with `calls` starts without it.
   toolsUrl?: string;
   // The database an app's own login connects to, and the host name its network gives Postgres.
@@ -242,13 +239,13 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       [d.ws, name],
     );
     if (!rows[0]) throw new HostRefused(`no enabled app ${name}: app_list names them`);
-    return { key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional() }).parse(rows[0].decl), address: z.string().nullable().parse(rows[0].address) };
+    return { key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address: z.string().nullable().parse(rows[0].address) };
   };
   // What a page check plans from: whether the app runs healthy, where its health answers, whether people open it, its agent API's paths.
   add("apps.facts", App, async (call, a) => {
     const v = await viewer(call, a.name);
     const s = await d.port.status(a.name);
-    return { name: a.name, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true, api_paths: v.decl.api?.paths ?? [] };
+    return { name: a.name, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true, api_paths: v.decl.api?.paths ?? [], render_paths: v.decl.checks?.render ?? null };
   });
   // One page render (or page probe) in the computer image: the module's script on the app's own network, signed in as a
   // member that may only read, or on the boxes network for a public web page. The kernel decides the network and the
