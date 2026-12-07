@@ -150,6 +150,9 @@ test("a Telegram link: the QR, then the two-step password, then linked and recor
   expect((await call("GET", PAIR, { id: "pair_tg" })).body).toEqual({ state: "linked", account: "telegram:42" });
   expect(await row("pair_tg")).toEqual({ status: "connected", account: "telegram:42" });
   expect((await row("pair_wa")).status).toBe("needs_connect");
+  // The status event is what makes an open Board refresh: the tile moves to Connected without a reload.
+  const seen = await h!.core.store.pool.query("select 1 from events.log where kind = 'connection.status' and body->>'connection' = 'pair_tg' and body->>'status' = 'connected'");
+  expect(seen.rows).toHaveLength(1);
 });
 
 test("a WhatsApp link by QR, and by a code typed in WhatsApp for a number", async () => {
