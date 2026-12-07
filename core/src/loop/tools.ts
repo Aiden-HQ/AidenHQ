@@ -4,7 +4,7 @@ import { z } from "zod";
 import { OwnerNotice, recordNotice } from "../events/index.ts";
 import { AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note } from "../memory/index.ts";
-import { recentNotices } from "../notify/index.ts";
+import { NOTICE_CURSOR, recentNotices } from "../notify/index.ts";
 import { ModelError, modelCall, Turn, type Models, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, PolicyRefused, releaseUnstarted, stampGeneration, TASK_USD, type BilledOpts } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -69,7 +69,7 @@ const Schemas = {
   team: z.object({}),
   notify: z.object(OwnerNotice.shape),
   // `before`: the `more_before` of the previous page.
-  notify_recent: z.object({ before: z.string().max(60).optional() }),
+  notify_recent: z.object({ before: z.string().regex(NOTICE_CURSOR, "before is the more_before of an earlier page").optional() }),
   task_assign: z.object({ task: Num, to: z.string().min(1) }),
   // `questions`: choices the owner can answer with one tap (recommended option first); they may always answer in their own words.
   ask: z.object({

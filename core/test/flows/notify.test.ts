@@ -228,12 +228,12 @@ test("slack and push deliver notices", async () => {
   const [write] = await x.q("select rendered from core.writes where workspace_id = $1 and connection = 'push'", [x.ws]);
   expect(JSON.stringify(write?.rendered)).not.toContain(vapid.privateKey);
   // A notice longer than a push payload holds goes clipped, and verify accepts exactly that clip.
-  await notice(x, { kind: "alert", text: `Long report: ${"é".repeat(1_900)}` });
+  await notice(x, { kind: "alert", text: `Long report: ${'é"\\\n'.repeat(700)}` });
   await pass(x);
   expect((await notices(x))[4]?.state).toBe("delivered");
   const [long] = await x.q("select rendered from core.writes where workspace_id = $1 and connection = 'push' order by created_at desc limit 1", [x.ws]);
   const clipped = z.object({ requests: z.array(z.object({ webpush: z.object({ payload: z.object({ body: z.string() }) }) })) }).parse(long?.rendered).requests[0]?.webpush.payload.body ?? "";
-  expect([Buffer.byteLength(clipped) <= 2_400, clipped.endsWith("…")]).toEqual([true, true]);
+  expect([Buffer.byteLength(JSON.stringify(clipped)) <= 2_402, clipped.endsWith("…")]).toEqual([true, true]);
 }, 90_000);
 
 test("slack create-app is an owner write", async () => {

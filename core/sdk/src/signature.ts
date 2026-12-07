@@ -19,15 +19,17 @@ export function endsSigned(signature: string, text: string): boolean {
   return (!before || before.endsWith("\n\n")) && !/^\s*>/.test(lastLine(t)) && !openQuote(before);
 }
 
-/** `text` cut to at most `bytes` UTF-8 bytes on a character boundary, ending in an ellipsis when cut: the one clip a
- *  module and the kernel's `verify.content.clip` agree on (a push payload has a hard size limit). */
+/** `text` cut so that it takes at most `bytes` UTF-8 bytes inside a JSON string (escapes counted), on a character
+ *  boundary, ending in an ellipsis when cut: the one clip a module and the kernel's `verify.content.clip` agree on (a
+ *  push payload is JSON with a hard size limit). */
 export function clipText(text: string, bytes: number): string {
   const enc = new TextEncoder();
-  if (enc.encode(text).length <= bytes) return text;
+  const size = (s: string) => enc.encode(JSON.stringify(s)).length - 2;
+  if (size(text) <= bytes) return text;
   let out = "";
   let n = 0;
   for (const ch of text) {
-    const b = enc.encode(ch).length;
+    const b = size(ch);
     if (n + b > bytes - 3) break;
     out += ch;
     n += b;

@@ -70,10 +70,13 @@ function channelOrder(setting: unknown, connected: Channel[], kind: NoticeKind, 
   return kind === "decision" || kind === "alert" ? [...to.filter((c) => !c.silent), ...to.filter((c) => c.silent)] : to;
 }
 
+/** A `recentNotices` cursor: a notice's creation in microseconds and its id. */
+export const NOTICE_CURSOR = /^(\d{1,17}):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
 /** What the owner was told in the last 14 days (`core__notify_recent`), newest first; `before` is an earlier row's
  *  `cursor` (its exact microsecond and id, so a page boundary inside one millisecond skips nothing). */
 export async function recentNotices(tx: Tx, ws: WorkspaceId, now: Date, limit: number, before?: string): Promise<{ cursor: string; notice: { at: string; kind: string; text: string; task?: string; state: string; channel?: string } }[]> {
-  const [us = null, id = null] = before?.match(/^(\d{1,17}):([0-9a-f-]{36})$/)?.slice(1) ?? [];
+  const [us = null, id = null] = before?.match(NOTICE_CURSOR)?.slice(1) ?? [];
   if (before !== undefined && us === null) throw new Error("before is the more_before of an earlier page");
   const { rows } = await tx.query(
     `select (extract(epoch from created_at) * 1000000)::bigint::text as us, id, created_at, kind, text, task_id, state, channel from core.notices

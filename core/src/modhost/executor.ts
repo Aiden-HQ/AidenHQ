@@ -233,6 +233,10 @@ export function createExecutor(d: Deps): Executor {
     // The whole fan-out keeps to the plan deadline, so it ends well inside the write's abandonment window.
     const deadline = Date.now() + PLAN_MS;
     for (const { webpush: p } of list) {
+      if (Date.now() >= deadline) {
+        why.push(`device ${p.subscription} was not tried: the push ran out of time`);
+        continue;
+      }
       const built = await buildPush(p);
       if (typeof built === "string") {
         why.push(built);
