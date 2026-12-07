@@ -4,7 +4,7 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, skipStep, snooze, stop, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, markRead, merge, plan, RECORD_DAYS, recur, reopen, retry, runNow, seen, skipStep, snooze, stop, stopRun, type Plan, type W } from "../work/index.ts";
 import {
   Agents, AgentPage as AgentPageOut, Board, ChatMessage, GetStartedSkip, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskMerge, TaskPlan, Chats, CostLedger, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
@@ -145,6 +145,11 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         asOwner(ctx, async (tx, o) => {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
           if (!t) return notFound("task");
+          // An answer names the wait it answers; one the task has moved past (answered, replaced) is refused, not applied.
+          if (ctx.input.wait !== undefined) {
+            const on = await tx.query("select waiting_on->>'wait' as wait from core.tasks where workspace_id = $1 and id = $2 and waiting_on->>'kind' = 'reply' and waiting_on->'requester'->>'kind' = 'owner' for no key update", [ctx.ws, t.id]);
+            if (on.rows[0]?.wait !== ctx.input.wait) return refuse("stale", "this question was already answered or replaced");
+          }
           return { task: t.id, comment: await comment(w(tx, ctx.ws), t.id, { body: ctx.input.body, by: o.by }) };
         }),
     }),
@@ -471,22 +476,11 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       // message makes the chat (its creation input held, so the message's input starts the one run).
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
-          const agentRow = (lock: string) => tx.query(`select id, name, chat_task from core.agents where workspace_id = $1 and key = $2 ${lock}`, [ctx.ws, ctx.params.key ?? ""]);
-          let { rows } = await agentRow("");
+          const { rows } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2", [ctx.ws, ctx.params.key ?? ""]);
           if (!rows[0]) return notFound("agent");
-          let chat = TaskId.safeParse(rows[0].chat_task);
-          // Only the first message locks the agent's row (to make one chat); later ones take only the task's lock, as runs do.
-          if (!chat.success) ({ rows } = await agentRow("for update"));
-          chat = TaskId.safeParse(rows[0]?.chat_task);
-          if (!chat.success && rows[0]) {
-            const x = w(tx, ctx.ws);
-            const agent = AgentId.parse(rows[0].id);
-            const made = await createTask(x, { title: `Chat with ${String(rows[0].name)}`, assignee: { agent }, by: o.by, authority: await authorityFor(x, o.by), hold: true });
-            await tx.query("update core.agents set chat_task = $3 where workspace_id = $1 and id = $2", [ctx.ws, agent, made]);
-            chat = TaskId.safeParse(made);
-          }
-          if (!chat.success) return refuse("no_chat", "this teammate has no chat yet");
-          const t = await taskIn(tx, ctx.ws, chat.data);
+          const chat = await chatTask(w(tx, ctx.ws), AgentId.parse(rows[0].id), o.by);
+          if (!chat) return refuse("agent_off", "this teammate is turned off");
+          const t = await taskIn(tx, ctx.ws, chat);
           if (!t) return notFound("chat");
           // A resent send claims the same key, so it returns the message it already posted.
           const key = ctx.input.request ? `chat:${t.id}:${ctx.input.request}` : undefined;
@@ -691,7 +685,12 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         if (!ctx.user) return noOwner;
         const c = ports?.models?.catalog();
         if (!c) return refuse("not_wired", "the model catalog is not available in this build");
-        return c === "cold" ? refuse("not_ready", "the model list isn't loaded yet; try again in a moment") : c;
+        if (c === "cold") return refuse("not_ready", "the model list isn't loaded yet; try again in a moment");
+        // Newest first (a list with no release time last, by id); a provider's missing field is null or false, not a guess.
+        const models = c.models
+          .map(({ created, context, name, tools, reasoning, ...price }) => ({ ...price, name: name ?? price.id, context: context ?? null, created: created === undefined ? null : new Date(created * 1000).toISOString(), tools: tools ?? false, reasoning: reasoning ?? false }))
+          .sort((a, b) => (b.created ?? "").localeCompare(a.created ?? "") || a.id.localeCompare(b.id));
+        return { provider: c.provider, models };
       },
     }),
     route({
