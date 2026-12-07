@@ -100,6 +100,17 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   const done = z.object({ id: TaskId }).parse(await post("/api/tasks", { title: "Send the signed NDA", assignee: "me", bucket: "today" }));
   await w.tx((x) => close(x, done.id, "done", w.owner));
 
+  // A week of billed calls, denser today: Costs draws them by model, agent and hour, and drills into each. Some name no task.
+  const attempts = await w.q("select id from core.attempts where workspace_id = $1 order by started_at", [w.ws]);
+  const models = ["~openai/gpt-luna-latest", "~deepseek/deepseek-flash-latest", "~openai/gpt-sol-latest"];
+  for (let h = 1; h < 168; h += h < 30 ? 1 : 5)
+    for (const [i, a] of attempts.entries()) {
+      if ((h + i) % 3 !== 0) continue;
+      await w.q(
+        "insert into core.spend (workspace_id, attempt_id, effect_key, step, status, reserved_usd, cost_usd, model, tokens, at) values ($1, $2, $3, 'turn', 'settled', $4, $4, $5, $6::jsonb, now() - $7 * interval '1 hour')",
+        [w.ws, (h + i) % 7 === 0 ? null : a.id, `seed-${h}-${i}`, Number((0.04 * (1 + ((h * 7 + i) % 9))).toFixed(3)), models[(h * 7 + i * 3) % models.length], JSON.stringify({ input: 4000 + h * 11, cached: 9000 + i * 700, output: 600 + h * 3 }), h],
+      );
+    }
   // Outside systems in each state the Connections door and the reconnect banner show: one that worked and stopped, one
   // connected, the rest never connected. The module host declared the rows; nothing here reaches a vendor.
   const mark = (name: string, status: string, lastOk: string | null) =>

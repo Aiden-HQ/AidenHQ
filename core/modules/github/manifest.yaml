@@ -668,13 +668,18 @@ connections:
       write: []
       destructive: []
 # `github_wait`'s end: a pull request or issue the feed saw close or merge, or the default branch's move that brought a
-# commit, comments on the task waiting on it.
+# commit, comments on the task waiting on it; a settled deploy (the kernel's `deploy.settled`) wakes the tasks waiting for one.
 subscribes:
   github:
     handler: on_wait
     filter:
       kind: [pull_request.closed, issues.closed, codehost.pr_changed, push]
       resource: "*"
+  core:
+    handler: on_deploy
+    filter: { kind: [deploy.settled] }
+    # The live deploy is known only from this event: a module enabled after the release settled reads the retained one.
+    history: true
 # The fleet's own PR changes (merged, closed, retargeted), said at once (codehost.ts `announce`).
 events:
   kinds:
@@ -747,6 +752,8 @@ settings:
     # The App Auditor step audits only this org's repos.
     read_by:
       - security
+      # Code review reviews a repo of this org with its default settings unless the code_review setting lists the repo.
+      - code-review
     writers:
       - owner
   github_orgs:

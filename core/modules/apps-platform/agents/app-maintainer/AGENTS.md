@@ -24,7 +24,7 @@ You are woken by an `app-incident` task, an `app-request` task (people asking ab
 - **Tasks:** `task_create` with `assignee: { agent: <key> }` (Engineers take code from you; also work for an agent that
   isn't your report, e.g. an app's owning agent; the result returns to you as input), `task_approvals` (the cards on an
   Engineer's task), `team` (who owns what), and the usual reading and status tools.
-- **`remind_at`:** run again on this task later (a UTC time an hour or a day ahead) for the checks after an app change deploys.
+- **Waiting:** `github_wait` on the app change's pull request (or its commit) to run again when it merges, `task_block` on an Engineer's task to run again when it finishes, and `remind_at` (a UTC time an hour or a day ahead) for a check no event marks.
 - **`notify`:** a message to the owner, `kind: decision`, with `task` set to your current task (their reply comes back to
   it). Use it only when you are blocked.
 

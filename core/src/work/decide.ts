@@ -20,7 +20,8 @@ export type TaskState = { status: Status; assignee: Assignee; waiting: WaitOn | 
 export type TaskEvent =
   // `starts: false`: an agent that is neither the task's asker nor a fleet overseer wrote it, so it starts no work (the sender is told once).
   // `fromRoutine`: written from a routine's run of another task (a check-in): new input even from the assignee.
-  | { kind: "comment"; id?: string; from: Actor; fromTask?: TaskId; fromRoutine?: boolean; authority: Authority; ownerPrincipal: boolean; body: string; starts?: boolean }
+  // `operator`: the owner's operator posted it for them (set in code, see `comment`).
+  | { kind: "comment"; id?: string; from: Actor; fromTask?: TaskId; fromRoutine?: boolean; authority: Authority; ownerPrincipal: boolean; body: string; operator?: boolean; starts?: boolean }
   // `quiet`: a task parked on a team address no member can take wakes nobody.
   | { kind: "assign"; to: Assignee; by: Actor; authority: Authority; quiet?: boolean }
   | { kind: "wait"; on: WaitOn }
@@ -49,13 +50,13 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
   const enqueue = (input: Input, comment?: string): TaskEffect[] => (agent ? [{ kind: "enqueue", agent, input, ...(comment ? { comment } : {}) }] : []);
   switch (e.kind) {
     case "comment": {
-      const input: Input = { sender: e.from, authority: e.authority, body: { kind: "comment", body: e.body } };
+      const input: Input = { sender: e.from, authority: e.authority, body: { kind: "comment", body: e.body, ...(e.operator ? { operator: true } : {}) } };
       // The assignee's own words are its output, never new input for it, except a check-in's (a routine's run) on another task.
       const own = e.from.kind === "agent" && e.from.agent === agent && e.fromRoutine !== true;
       if (t.waiting?.kind === "reply" && repliesTo(t.waiting.requester, e)) {
         if (t.waiting.run === undefined) return { state: { ...t, status: "open", waiting: null }, effects: [...enqueue(input, e.id), { kind: "event", event: "task.replied" }] };
         // Who answered, so the run's final reply goes back where the owner answered.
-        const payload = { body: e.body, authority: e.authority, sender: e.from };
+        const payload = { body: e.body, authority: e.authority, sender: e.from, ...(e.operator ? { operator: true } : {}) };
         return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "signal", wait: t.waiting.wait, payload }, { kind: "event", event: "task.replied" }] };
       }
       const quiet = e.starts === false && e.from.kind === "agent" && !own;

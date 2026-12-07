@@ -376,6 +376,13 @@ test("ask reaches a teammate before it has a chat", async () => {
   const first = z.object({ chat: z.string(), replied: z.boolean(), reply: z.string().nullable() }).parse(unfence(await x.data("ask", { agent: "solo", text: "First?", wait_seconds: 20 })));
   expect(first).toMatchObject({ replied: true, reply: "answer 1" });
   expect((await x.w.q("select chat_task from core.agents where id = $1", [solo]))[0]?.chat_task).toEqual(expect.any(String));
+  // A message through the owner MCP is the owner's operator's (their own Claude), labelled in code; the board's is the owner's own.
+  const chat = (await x.w.q("select chat_task from core.agents where id = $1", [solo]))[0]?.chat_task;
+  await x.direct("POST", "/api/tasks/:id/comments", { params: { id: String(chat) }, input: { body: "Typed on the board." } });
+  expect(await x.w.q("select body, operator from core.comments where task_id = $1 and author->>'kind' = 'user' order by at", [chat])).toEqual([
+    { body: "First?", operator: true },
+    { body: "Typed on the board.", operator: false },
+  ]);
 });
 
 test("attach_file puts the owner's file on the task, and status reads the needs-you rows from an offset", async () => {

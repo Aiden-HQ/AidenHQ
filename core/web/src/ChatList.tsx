@@ -35,6 +35,7 @@ export function ChatList({ agent, chats, href, onPick, selected, archive }: Prop
             <b>{c.task.title}</b>
             <time>{ago(c.updatedAt)}</time>
           </a>
+          {c.link && <a className="link-btn" href={c.link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>Open in Slack</a>}
         </li>
       ))}
     </ul>
