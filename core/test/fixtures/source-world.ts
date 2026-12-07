@@ -55,6 +55,8 @@ export async function sourceWorld(o: {
   const vault = memVault();
   const ref: { read?: ReturnType<typeof sourceReader>; ws?: WorkspaceId; w?: World } = {};
   const requests: Request[] = [];
+  // What the source asked the host to tell the owner (`ctx.notify`), by key.
+  const notices: { text: string; key: string; kind?: "alert" | "info" }[] = [];
   const now = () => new Date(ref.w?.clock.frozenAt ?? Date.now() + (ref.w?.clock.offsetMs ?? 0));
   const streams: Stream[] = [];
   // The clock moves by the injected offset, or (pinned) by the frozen time.
@@ -71,7 +73,7 @@ export async function sourceWorld(o: {
     http: { fetch: o.http ?? unavailable("http.fetch") },
     stream: { open: unavailable("stream.open"), send: unavailable("stream.send") },
     secret: { header: unavailable("secret.header"), sign: unavailable("secret.sign") },
-    notify: unavailable("notify"),
+    notify: async (text, n) => void notices.push({ text, ...n }),
     services: { call: unavailable("services.call") },
     tools: {
       async call(connection, tool, args) {
@@ -165,6 +167,7 @@ export async function sourceWorld(o: {
     api: w.core.sources,
     // The lease keeper's pass: it starts a `listen` for each live account.
     keep: () => api.keep(),
+    notices,
     now,
     connection: o.connection,
     connect: () => api.connect(w.ws, impl.decl.name, "acct"),

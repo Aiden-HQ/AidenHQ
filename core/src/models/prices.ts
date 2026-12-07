@@ -16,6 +16,9 @@ const perM = (v: unknown) => {
 const Tier = z.record(z.string(), z.unknown());
 const Entry = z.looseObject({
   id: z.string(),
+  name: z.unknown().optional(),
+  created: z.unknown().optional(),
+  supported_parameters: z.unknown().optional(),
   context_length: z.unknown().optional(),
   pricing: z.looseObject({ overrides: z.array(Tier).optional() }).optional(),
   top_provider: z.looseObject({ max_completion_tokens: z.unknown().optional() }).nullish(),
@@ -41,12 +44,19 @@ export function openRouterModel(raw: unknown): CatalogModel | undefined {
   // An explicit cache-read price of 0 is a price, not a missing one.
   const reads = tiers.map((t) => perM(t["input_cache_read"])).filter((n): n is number => n !== undefined);
   const ceiling = Number(e.top_provider?.max_completion_tokens) || Number(e.context_length) || MAX_OUTPUT;
+  const supports = Array.isArray(e.supported_parameters) ? e.supported_parameters : undefined;
+  const context = Number(e.context_length);
+  const created = Number(e.created);
   return {
     id: e.id,
     in: most(["prompt", "input_cache_write", "input_cache_write_1h"]),
     cachedIn: reads.length ? Math.max(...reads) : prompt,
     out: most(["completion"]),
     output: Math.min(MAX_OUTPUT, Math.max(1, Math.floor(ceiling))),
+    ...(typeof e.name === "string" && e.name ? { name: e.name } : {}),
+    ...(Number.isFinite(context) && context > 0 ? { context } : {}),
+    ...(Number.isFinite(created) && created > 0 && created < 8.64e12 / 1000 ? { created } : {}),
+    ...(supports ? { tools: supports.includes("tools"), reasoning: supports.includes("reasoning") } : {}),
   };
 }
 

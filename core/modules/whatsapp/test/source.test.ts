@@ -1,0 +1,52 @@
+import { expect, test } from "bun:test";
+import { readGolden } from "../../../test/fixtures/compare-mappers.ts";
+import { portSuite, withWorld, type PortSuite } from "../../../test/fixtures/port-suite.ts";
+import relations from "./tapes/relations.legacy.json" with { type: "json" };
+
+import { whatsapp } from "../src/source.ts";
+import { T0, whatsappVendor } from "./vendor.ts";
+
+const golden = readGolden(new URL("./tapes/scenario.legacy.json", import.meta.url).pathname);
+const MIN = 60_000;
+const suite: PortSuite<ReturnType<typeof whatsappVendor>> = {
+  module: "whatsapp",
+  connection: "whatsapp_account",
+  impl: whatsapp,
+  vendor: () => whatsappVendor(),
+  at: T0,
+  async play(w, v) {
+    await w.connect();
+    await w.settle();
+    v.live();
+    for (let i = 0; i < 4; i++) await w.advance(MIN);
+  },
+  golden,
+  relations,
+};
+
+portSuite(suite);
+
+test("the link-time history sync is stored as baseline and never posted; a muted group posts only what tags or replies to the owner", () =>
+  withWorld(suite, async (w, v) => {
+    await suite.play(w, v);
+    const events = (await w.events()).map((e) => String(e.source_id));
+    expect(events).not.toContain("5551@s.whatsapp.net:D0");
+    expect(events).not.toContain("1203-1@g.us:G1");
+    expect(events).toContain("1203-1@g.us:G3");
+    expect((await w.rows("message")).map((r) => r.message_id)).toContain("D0");
+  }), 120_000);
+
+test("a revoke blanks the message under the addresses it is stored under, and only those", () =>
+  withWorld(suite, async (w, v) => {
+    await suite.play(w, v);
+    const rows = await w.rows("message");
+    expect(rows.find((r) => r.chat_jid === "lid9@lid" && r.message_id === "X1")).toMatchObject({ deleted: true, text: "" });
+    expect(rows.some((r) => r.chat_jid === "lid0@lid")).toBe(false);
+  }), 120_000);
+
+test("a session notice is raised to the owner under its key", () =>
+  withWorld(suite, async (w, v) => {
+    v.notices.push({ key: "whatsapp:session:1", kind: "alert", text: "WhatsApp ended the link." });
+    await suite.play(w, v);
+    expect(w.notices.at(-1)).toEqual({ text: "WhatsApp ended the link.", key: "whatsapp:session:1", kind: "alert" });
+  }), 120_000);
