@@ -64,7 +64,8 @@ function said(own: string, want: string): boolean {
   }
   return false;
 }
-// The owner's own prose in a message: without hidden comments, fenced data, code (blocks and inline) and quoted lines.
+// The owner's own prose in a message: without hidden comments, fenced data, code blocks and quoted lines. Inline code stays: it
+// is part of their sentence, and a quote must be whole sentences, so a pasted phrase in backticks is never one on its own.
 // What it takes out leaves a break no quote can span, so the words on either side never join into a sentence they did not write.
 const BREAK = " \u0000 ";
 const prose = (text: string) =>
@@ -74,7 +75,6 @@ const prose = (text: string) =>
     .map((part, i) => (i === 0 ? part : part.slice(part.indexOf(FENCE_CLOSE) < 0 ? part.length : part.indexOf(FENCE_CLOSE) + FENCE_CLOSE.length)))
     .join(BREAK)
     .replace(/(```|~~~)[\s\S]*?(\1|$)/g, BREAK)
-    .replace(/`[^`\n]*`/g, BREAK)
     .split("\n")
     .map((l) => (/^\s*>/.test(l) ? BREAK : l))
     .join("\n");

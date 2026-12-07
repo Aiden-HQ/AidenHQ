@@ -416,6 +416,7 @@ test("record_decision records only the owner's own words from the run's input", 
   // Their own message carrying it, or a whole short one: recorded.
   expect(await decide$("backups stay off by default", "Decision: backups stay off by default.")).toMatchObject({ kind: "ok" });
   expect(await decide$("Use UTC.", "Use  UTC.")).toMatchObject({ kind: "ok" });
+  expect(await decide$("Name reports `weekly-<date>`.", "Name reports `weekly-<date>`.")).toMatchObject({ kind: "ok" });
   expect(await x.value("owner_profile")).toContain("Use UTC.");
 });
 
