@@ -112,8 +112,7 @@ export async function runKernel(env: Env): Promise<void> {
       log: (m, f) => console.error(m, f ?? ""),
       ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })) } } } : {}),
     });
-  await models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
-  const loop = createLoop({
+XX = createLoop({
     models,
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => new Map(),
@@ -141,7 +140,7 @@ export async function runKernel(env: Env): Promise<void> {
   });
   view = core.view;
   // A restart with a plan provider already chosen loads its price list before any work uses it.
-  await models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
+  void models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable yet", err));
   // A new provider's price list loads now, not at the next hourly refresh.
   view.onChange((w, keys) => {
     if (w === ws && keys.some((k) => k === "model_provider" || k === "model_picks")) void models.refresh().catch((err: unknown) => console.error("kernel: the model catalog is not reachable", err));
