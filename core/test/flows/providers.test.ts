@@ -61,7 +61,7 @@ function world(o: { active?: string; token?: () => unknown; expiresAt?: number; 
   const providers: Provider[] = [
     createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url }),
     createChatGPT({ store, log: () => undefined, now: Date.now, apiBase: codex.url, issuer: codex.url }),
-    createClaude({ spawn: box.spawn, startBox: async () => undefined, log: () => undefined, now: Date.now }),
+    createClaude({ spawn: box.spawn, log: () => undefined, now: Date.now }),
   ];
   const models = createModels({ providers, active: () => (active ? { provider: active } : undefined), log: () => undefined });
   stop.push(async () => {

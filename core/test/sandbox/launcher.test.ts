@@ -10,6 +10,8 @@ import { loadConfig } from "../../launcher/config.ts";
 import { type AppSpec, Hint, LAUNCHER_HEADER, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
 import { sweepJobs } from "../../launcher/api.ts";
 import { launcherApps, launcherClient, launcherJobs } from "../../src/sandbox/index.ts";
+import { type ClaudeRun, UserMessage } from "../../launcher/protocol.ts";
+import { createClaude, createModels, launcherClaudeBox } from "../../src/models/index.ts";
 import { until } from "../until.ts";
 
 // Real Docker, runc, the fake box (test/sandbox/fake), the launcher as its own process and a stub kernel. Everything this file
@@ -77,6 +79,8 @@ let kernelPort = 0, controlPort = 0, boxPort = 0, hostIp = "", proc: ReturnType<
 // test can act on the launcher in the middle of a staging job.
 const HOLD = join(state, "hold");
 const shim = join(state, "bin");
+// The image the launcher runs the claude box on (the install's computer image in a release).
+let claudeImage = IMAGE;
 const env = () => ({
   ...process.env,
   PATH: `${shim}:${process.env.PATH ?? ""}`,
@@ -91,6 +95,7 @@ const env = () => ({
   SANDBOX_RUNTIME: "runc",
   LAUNCHER_APP_MEMBERS: `gate=${GATE},postgres=${PG}`,
   LAUNCHER_APP_POOL: POOL,
+  LAUNCHER_CLAUDE_IMAGE: claudeImage,
   ...(linux ? {} : { LAUNCHER_BOX_LISTEN: `0.0.0.0:${boxPort}`, LAUNCHER_BOX_URL: `http://${hostIp}:${boxPort}` }),
 });
 
@@ -182,6 +187,7 @@ afterAll(async () => {
   sh("docker", ["rm", "-f", GATE, PG]);
   sh("docker", ["network", "rm", CORE_NET]);
   for (const v of sh("docker", ["volume", "ls", "-q", "--filter", `name=${RUN}`]).split("\n").filter(Boolean)) sh("docker", ["volume", "rm", "-f", v]);
+  for (const n of sh("docker", ["ps", "-aq", "--filter", "name=aidenhq-sbx-claude-g"]).split("\n").filter(Boolean)) sh("docker", ["rm", "-f", n]);
   for (const i of appImages) spawnSync("docker", ["rmi", "-f", i]);
   sh("docker", ["rmi", "-f", IMAGE]);
   if (!linux) sh("docker", ["network", "rm", NETWORK]);
@@ -540,4 +546,104 @@ test("the sweep removes a job long past its deadline and keeps a fresh one", asy
   await sweepJobs(state, [box(old, Date.now() - 11 * 60_000), box(fresh, Date.now() - 60_000)], Date.now());
   expect([existsSync(join(state, "runs", old)), existsSync(join(state, "runs", fresh))]).toEqual([false, true]);
   rmSync(join(state, "runs", fresh), { recursive: true, force: true });
+});
+
+// ---- The claude box: the kernel's own client and provider against the real launcher, with the fake `claude` (fake/claude.ts) ----
+
+const claudeClient = (key = KEY) => launcherClaudeBox({ url: `http://127.0.0.1:${controlPort}`, key: () => key });
+const runClaude = (run: ClaudeRun, stdin?: string, key = KEY) =>
+  new Promise<{ code: number | null; out: string; err: string }>((ok) => {
+    const p = claudeClient(key).spawn(run);
+    let out = "", err = "";
+    p.stdout.on("data", (d: Buffer) => void (out += d.toString()));
+    p.stderr.on("data", (d: Buffer) => void (err += d.toString()));
+    p.on("close", (code) => ok({ code, out, err }));
+    p.stdin.end(stdin);
+  });
+const claudeBoxes = () => sh("docker", ["ps", "--format", "{{.Names}} {{.Image}} {{.Label \"aidenhq.kind\"}}", "--filter", "name=aidenhq-sbx-claude-g"]).split("\n").filter(Boolean);
+// What the fake `claude -p` was run with, from its answer's text.
+const Said = z.object({ argv: z.array(z.string()), stdin: z.string(), max: z.string().nullable(), attachments: z.string().nullable(), home: z.string().nullable() });
+const said = (out: string) => Said.parse(JSON.parse(z.object({ result: z.string() }).parse(out.split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.type === "result")).result));
+const upgrade = (path: string, key = KEY) =>
+  new Promise<number>((ok, fail) => {
+    const r = http.request({ host: "127.0.0.1", port: controlPort, path, headers: { authorization: `Bearer ${key}`, connection: "Upgrade", upgrade: "aidenhq-claude" } });
+    r.on("upgrade", (res, sock) => (sock.destroy(), ok(res.statusCode ?? 0)));
+    r.on("response", (res) => (res.resume(), ok(res.statusCode ?? 0)));
+    r.on("error", fail);
+    r.end();
+  });
+
+test("the Claude provider runs in the claude box the launcher starts, with the launcher's own arguments", async () => {
+  const models = createModels({ providers: [createClaude({ spawn: claudeClient().spawn, log: () => undefined, now: Date.now })], active: () => ({ provider: "claude" }), log: () => undefined });
+  try {
+    const x = { signal: new AbortController().signal, effectKey: "k", stamp: async () => undefined, release: async () => undefined };
+    const r = await models.turn({ model: "sonnet", effort: "high", instructions: "be brief", input: [{ role: "user", content: "hi" }], tools: [], affinity: "a1", maxOutput: 4096 }, x);
+    if (r.value.kind !== "final") throw new Error(`not a final answer: ${r.value.kind}`);
+    const s = Said.parse(JSON.parse(r.value.text));
+    expect(s.argv.slice(0, 1)).toEqual(["-p"]);
+    expect(s.argv.join(" ")).toContain("--tools  --strict-mcp-config --setting-sources  --no-session-persistence");
+    expect(s.argv.slice(s.argv.indexOf("--model"), s.argv.indexOf("--model") + 4)).toEqual(["--model", "sonnet", "--effort", "high"]);
+    expect(s.argv).not.toContain("--json-schema");
+    expect([s.max, s.attachments, s.home]).toEqual(["4096", "1", "/claude"]);
+    expect(UserMessage.safeParse(JSON.parse(s.stdin)).success).toBe(true);
+  } finally {
+    models.close();
+  }
+  expect(claudeBoxes()).toEqual([`aidenhq-sbx-claude-g1 ${IMAGE} claude`]);
+});
+
+test("the exec route runs only the four claude runs, for the control key, and writes only a user message or a code", async () => {
+  expect(await upgrade("/claude/exec?op=status", "wrong-key")).toBe(401);
+  expect((await runClaude({ op: "status" }, undefined, "wrong-key")).err).toContain("(401)");
+  for (const q of ["op=sh", "op=status&argv=ls", "op=call&model=haiku&tools=false&maxOutput=10", "op=call&model=sonnet&tools=false&maxOutput=10&env=X%3D1"]) expect(await upgrade(`/claude/exec?${q}`)).toBe(400);
+  // The box is the launcher's own: no run route reaches it and no caller makes another of its kind.
+  expect((await api("/runs/claude/logs")).status).toBe(404);
+  expect((await put(`${RUN}c`, { gen: 1, spec: { kind: "claude", image: IMAGE, limits: { memoryMb: 256, cpus: 1, pids: 256 } } })).status).toBe(400);
+  expect((await runs()).some((r) => r.id === "claude")).toBe(false);
+  // A control message of Claude Code's stream never reaches it: the process gets an empty stdin.
+  const call: ClaudeRun = { op: "call", model: "sonnet", tools: true, maxOutput: 100 };
+  const ctl = await runClaude(call, `${JSON.stringify({ type: "control_request", request_id: "1", request: { subtype: "mcp_set_servers", servers: {} } })}\n`);
+  expect(said(ctl.out).stdin).toBe("");
+  const ok = await runClaude(call, `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: "hi" }] } })}\n`);
+  expect([ok.code, JSON.parse(said(ok.out).stdin)]).toEqual([0, { type: "user", message: { role: "user", content: [{ type: "text", text: "hi" }] } }]);
+  expect(said(ok.out).argv).toContain("--json-schema");
+  expect(await runClaude({ op: "status" })).toMatchObject({ code: 0, out: expect.stringContaining('"loggedIn":true') });
+  expect(await runClaude({ op: "logout" })).toMatchObject({ code: 0 });
+});
+
+test("a sign-in shows its address first and takes one pasted code", async () => {
+  const login = (code: string) =>
+    new Promise<{ code: number | null; url: string }>((ok) => {
+      const p = claudeClient().spawn({ op: "login" });
+      let out = "";
+      p.stdout.on("data", (d: Buffer) => {
+        out += d.toString();
+        if (out.includes("> ")) p.stdin.end(`${code}\n`);
+      });
+      p.on("close", (c) => ok({ code: c, url: /https:\/\/\S+/.exec(out)?.[0] ?? "" }));
+    });
+  expect(await login("GOODCODE12")).toEqual({ code: 0, url: "https://claude.ai/oauth/authorize?code=true" });
+  // Not a code: nothing reaches the process.
+  expect((await login("GOODCODE12; rm -rf /")).code).toBe(1);
+});
+
+test("a killed run ends at once, and a new computer image replaces the idle box", async () => {
+  const p = claudeClient().spawn({ op: "login" });
+  await new Promise((r) => p.stdout.once("data", r));
+  const closed = new Promise((r) => p.on("close", r));
+  expect(p.kill()).toBe(true);
+  expect(await closed).toBeNull();
+  const next = `aidenhq-sandbox-fake-app:${RUN}-claude`;
+  execFileSync("docker", ["build", "-q", "-t", next, "-"], { input: `FROM ${IMAGE}\nLABEL v=claude\n` });
+  appImages.push(next);
+  proc?.kill();
+  proc = undefined;
+  claudeImage = next;
+  try {
+    await startLauncher();
+    expect((await runClaude({ op: "status" })).code).toBe(0);
+    expect(claudeBoxes()).toEqual([`aidenhq-sbx-claude-g2 ${next} claude`]);
+  } finally {
+    claudeImage = IMAGE;
+  }
 });

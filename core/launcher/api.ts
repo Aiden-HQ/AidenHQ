@@ -10,8 +10,9 @@ import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { ensureAppNetwork, memberHosts, removeAppNetwork } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
-import { type AppSpec, type AppStatus, appRunId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
+import { type AppSpec, type AppStatus, appRunId, BuildResult, CheckpointManifest, CheckResult, CLAUDE_RUN, containerName, CONTEXT_MAX, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
+import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
 
 class Problem extends Error {
   status: number;
@@ -263,89 +264,93 @@ export function controlServer(cfg: Config, runtime: string) {
   }
   const baseDigest = (id: string) => z.object({ manifests: z.array(z.object({ digest: z.string() })).min(1) }).parse(JSON.parse(readFileSync(join(baseDir(cfg.state, id), "index.json"), "utf8"))).manifests[0]?.digest ?? "";
 
+  // The kernel's runs. The claude box is the launcher's own (claude-box.ts): no caller names it or makes another box of its kind.
   async function put(id: string, raw: unknown) {
-    const { gen, spec } = PutRun.parse(raw);
-    return serial(id, async () => {
-      const have = await boxes(id);
-      if (have.some((b) => b.gen > gen)) throw new Problem(409, "stale_gen", `run ${id} is at a higher generation`);
-      const same = have.find((b) => b.gen === gen);
-      // A container that never started (the launch was cut off) is removed and run again.
-      if (same && same.state !== "created") return view(same);
-      // A repo image is local only: one Docker lost is refused (the kernel falls back to the computer image), never pulled
-      // from a registry. Any other missing image is pulled, and a failed pull is retried.
-      // A job joins an app's network only while the app has one: the launcher never makes one for it.
-      if (spec.kind === "job" && spec.network !== "boxes" && (await docker(["network", "inspect", appNetwork(appRunId(spec.network.app))])).exitCode !== 0)
-        throw new Problem(409, "no_app_network", `app ${spec.network.app} has no network: it isn't running`);
-      if ((spec.kind === "session" || spec.kind === "check" || spec.kind === "job") && (await docker(["image", "inspect", spec.image])).exitCode !== 0) {
-        if (spec.image.startsWith(REPO_IMAGE)) throw new Problem(400, "no_image", `${spec.image} is not in Docker`);
-        const p = await docker(["pull", spec.image], { timeoutMs: RUN_MS });
-        if (p.exitCode !== 0) throw new Problem(503, "busy", `pulling ${spec.image}: ${p.stderr.trim().slice(0, 300)}`);
+    const run = PutRun.parse(raw);
+    if (id === CLAUDE_RUN || run.spec.kind === "claude") throw new Problem(400, "refused", "the claude box is the launcher's own");
+    return serial(id, () => launch(id, run));
+  }
+
+  async function launch(id: string, { gen, spec }: PutRun) {
+    const have = await boxes(id);
+    if (have.some((b) => b.gen > gen)) throw new Problem(409, "stale_gen", `run ${id} is at a higher generation`);
+    const same = have.find((b) => b.gen === gen);
+    // A container that never started (the launch was cut off) is removed and run again.
+    if (same && same.state !== "created") return view(same);
+    // A repo image is local only: one Docker lost is refused (the kernel falls back to the computer image), never pulled
+    // from a registry. Any other missing image is pulled, and a failed pull is retried.
+    // A job joins an app's network only while the app has one: the launcher never makes one for it.
+    if (spec.kind === "job" && spec.network !== "boxes" && (await docker(["network", "inspect", appNetwork(appRunId(spec.network.app))])).exitCode !== 0)
+      throw new Problem(409, "no_app_network", `app ${spec.network.app} has no network: it isn't running`);
+    if ((spec.kind === "session" || spec.kind === "check" || spec.kind === "job") && (await docker(["image", "inspect", spec.image])).exitCode !== 0) {
+      if (spec.image.startsWith(REPO_IMAGE)) throw new Problem(400, "no_image", `${spec.image} is not in Docker`);
+      const p = await docker(["pull", spec.image], { timeoutMs: RUN_MS });
+      if (p.exitCode !== 0) throw new Problem(503, "busy", `pulling ${spec.image}: ${p.stderr.trim().slice(0, 300)}`);
+    }
+    // A check runs only on the snapshot the kernel sent; without it the run is refused, never started on an empty tree.
+    if (spec.kind === "check" && !existsSync(join(inDir(cfg.state, id), "ws"))) throw new Problem(409, "no_context", `run ${id} has no workspace snapshot`);
+    if (spec.kind === "build" && spec.base && !existsSync(join(baseDir(cfg.state, id), "index.json"))) {
+      if (!staging.has(id)) startStaging(id, (t) => stageBase(id, spec.base ?? "", t), "the base");
+      throw new Problem(503, "busy", "staging the base image");
+    }
+    if (spec.kind === "check" && spec.images && !existsSync(join(imagesDir(cfg.state, id), "index.tsv"))) {
+      if (!staging.has(id)) startStaging(id, (t) => stageImages(id, spec.image, t), "images");
+      throw new Problem(503, "busy", "staging the images to scan");
+    }
+    // A running app keeps serving until its replacement's image, network, volume and secrets are ready.
+    const app = spec.kind === "app" ? await prepareApp(id, gen, spec) : undefined;
+    if (spec.kind === "app" && spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
+    // A generation that will not stop never runs beside the next (an app's would share its volume). A stopped app is kept
+    // until its replacement starts, and started again if it does not; anything else goes now.
+    const kept = have.filter((b) => b.kind === "app" && b.state !== "created");
+    for (const b of kept) await stopBox(b.name);
+    for (const b of have.filter((x) => !kept.includes(x))) await rmBox(b.name);
+    const out = freshOut(id, gen, spec.kind);
+    if (spec.kind === "job") {
+      // The input may carry a short-lived credential: a file only the job and the launcher read, gone with the run.
+      const file = join(inDir(cfg.state, id), "input.json");
+      writeFileSync(file, spec.input, { mode: 0o444 });
+      chmodSync(file, 0o444);
+      chmodSync(inDir(cfg.state, id), 0o755);
+      // Only the launcher passes through the run folder on the host; the job sees its mounts whatever this mode is.
+      chmodSync(runDir(cfg.state, id), 0o700);
+    }
+    if (spec.kind === "session") {
+      const resume = spec.sessionJson.resumeFrom;
+      if (resume) await stageCheckpoint(id, gen, resume.sandbox, resume.checkpoint);
+      writeFileSync(join(out, "session.json"), JSON.stringify(spec.sessionJson));
+    }
+    // A check's spec and the trees its spec names, sent in its context under out/, start in its out folder.
+    if (spec.kind === "check") {
+      if (existsSync(join(inDir(cfg.state, id), "out"))) cpSync(join(inDir(cfg.state, id), "out"), out, { recursive: true });
+      // The recipe's HOME, its own to write.
+      mkdirSync(join(out, "home"), { recursive: true });
+      chmodSync(join(out, "home"), 0o777);
+    }
+    const token = spec.kind === "session" || spec.kind === "check" ? spec.token : undefined;
+    const envFile = token ? join(cfg.state, "env", `${id}-g${gen}.env`) : undefined;
+    if (envFile && token) {
+      mkdirSync(join(cfg.state, "env"), { recursive: true, mode: 0o700 });
+      writeFileSync(envFile, Object.entries(sessionSecrets(token)).map(([k, v]) => `${k}=${v}\n`).join(""), { mode: 0o600 });
+    }
+    try {
+      const r = await docker(runArgs(id, gen, spec, { ...ctx(), ...(envFile ? { envFile } : {}), ...(app ? { hosts: app.hosts } : {}), ...(spec.kind === "build" && spec.base ? { baseDigest: baseDigest(id) } : {}) }), { timeoutMs: RUN_MS });
+      if (r.exitCode !== 0) {
+        await removeBox(containerName(id, gen));
+        throw new Problem(500, "docker_run_failed", r.stderr.trim());
       }
-      // A check runs only on the snapshot the kernel sent; without it the run is refused, never started on an empty tree.
-      if (spec.kind === "check" && !existsSync(join(inDir(cfg.state, id), "ws"))) throw new Problem(409, "no_context", `run ${id} has no workspace snapshot`);
-      if (spec.kind === "build" && spec.base && !existsSync(join(baseDir(cfg.state, id), "index.json"))) {
-        if (!staging.has(id)) startStaging(id, (t) => stageBase(id, spec.base ?? "", t), "the base");
-        throw new Problem(503, "busy", "staging the base image");
-      }
-      if (spec.kind === "check" && spec.images && !existsSync(join(imagesDir(cfg.state, id), "index.tsv"))) {
-        if (!staging.has(id)) startStaging(id, (t) => stageImages(id, spec.image, t), "images");
-        throw new Problem(503, "busy", "staging the images to scan");
-      }
-      // A running app keeps serving until its replacement's image, network, volume and secrets are ready.
-      const app = spec.kind === "app" ? await prepareApp(id, gen, spec) : undefined;
-      if (spec.kind === "app" && spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
-      // A generation that will not stop never runs beside the next (an app's would share its volume). A stopped app is kept
-      // until its replacement starts, and started again if it does not; anything else goes now.
-      const kept = have.filter((b) => b.kind === "app" && b.state !== "created");
-      for (const b of kept) await stopBox(b.name);
-      for (const b of have.filter((x) => !kept.includes(x))) await rmBox(b.name);
-      const out = freshOut(id, gen, spec.kind);
-      if (spec.kind === "job") {
-        // The input may carry a short-lived credential: a file only the job and the launcher read, gone with the run.
-        const file = join(inDir(cfg.state, id), "input.json");
-        writeFileSync(file, spec.input, { mode: 0o444 });
-        chmodSync(file, 0o444);
-        chmodSync(inDir(cfg.state, id), 0o755);
-        // Only the launcher passes through the run folder on the host; the job sees its mounts whatever this mode is.
-        chmodSync(runDir(cfg.state, id), 0o700);
-      }
-      if (spec.kind === "session") {
-        const resume = spec.sessionJson.resumeFrom;
-        if (resume) await stageCheckpoint(id, gen, resume.sandbox, resume.checkpoint);
-        writeFileSync(join(out, "session.json"), JSON.stringify(spec.sessionJson));
-      }
-      // A check's spec and the trees its spec names, sent in its context under out/, start in its out folder.
-      if (spec.kind === "check") {
-        if (existsSync(join(inDir(cfg.state, id), "out"))) cpSync(join(inDir(cfg.state, id), "out"), out, { recursive: true });
-        // The recipe's HOME, its own to write.
-        mkdirSync(join(out, "home"), { recursive: true });
-        chmodSync(join(out, "home"), 0o777);
-      }
-      const token = spec.kind === "session" || spec.kind === "check" ? spec.token : undefined;
-      const envFile = token ? join(cfg.state, "env", `${id}-g${gen}.env`) : undefined;
-      if (envFile && token) {
-        mkdirSync(join(cfg.state, "env"), { recursive: true, mode: 0o700 });
-        writeFileSync(envFile, Object.entries(sessionSecrets(token)).map(([k, v]) => `${k}=${v}\n`).join(""), { mode: 0o600 });
-      }
-      try {
-        const r = await docker(runArgs(id, gen, spec, { ...ctx(), ...(envFile ? { envFile } : {}), ...(app ? { hosts: app.hosts } : {}), ...(spec.kind === "build" && spec.base ? { baseDigest: baseDigest(id) } : {}) }), { timeoutMs: RUN_MS });
-        if (r.exitCode !== 0) {
-          await removeBox(containerName(id, gen));
-          throw new Problem(500, "docker_run_failed", r.stderr.trim());
-        }
-      } catch (e) {
-        const back = latest(kept);
-        if (back) await docker(["start", back.name], { timeoutMs: 30_000 });
-        throw e instanceof Refused ? new Problem(400, "refused", e.message) : e;
-      } finally {
-        if (envFile) rmSync(envFile, { force: true });
-      }
-      for (const b of kept) await rmBox(b.name);
-      const made = latest(await boxes(id));
-      if (!made) throw new Problem(500, "docker_run_failed", "the container is gone");
-      if (app) for (const g of listConfined(join(runDir(cfg.state, id), "app"), "")) if (g !== `g${gen}`) rmSync(join(runDir(cfg.state, id), "app", g), { recursive: true, force: true });
-      return view(made);
-    });
+    } catch (e) {
+      const back = latest(kept);
+      if (back) await docker(["start", back.name], { timeoutMs: 30_000 });
+      throw e instanceof Refused ? new Problem(400, "refused", e.message) : e;
+    } finally {
+      if (envFile) rmSync(envFile, { force: true });
+    }
+    for (const b of kept) await rmBox(b.name);
+    const made = latest(await boxes(id));
+    if (!made) throw new Problem(500, "docker_run_failed", "the container is gone");
+    if (app) for (const g of listConfined(join(runDir(cfg.state, id), "app"), "")) if (g !== `g${gen}`) rmSync(join(runDir(cfg.state, id), "app", g), { recursive: true, force: true });
+    return view(made);
   }
 
   async function prepareApp(id: string, gen: number, spec: AppSpec) {
@@ -454,6 +459,7 @@ export function controlServer(cfg: Config, runtime: string) {
 
   // Where the run's ttyd is: the box's address, and the credential its runner wrote to term.json (the box's own address field is not trusted).
   const target = async (id: string) => {
+    if (id === CLAUDE_RUN) return undefined;
     const b = latest((await boxes(id)).filter((x) => x.state === "running"));
     if (!b) return undefined;
     const t = TermJson.safeParse(readConfinedJson(dir(b), "term.json", 64 * 1024));
@@ -495,7 +501,7 @@ export function controlServer(cfg: Config, runtime: string) {
     if (m === "GET" && p === "/runs") {
       const by = new Map<string, Box[]>();
       // Apps are listed through their own port (status per app), so a sandbox reconciler never sees one.
-      for (const b of await boxes()) if (b.kind !== "app") by.set(b.id, [...(by.get(b.id) ?? []), b]);
+      for (const b of await boxes()) if (b.kind !== "app" && b.kind !== "claude") by.set(b.id, [...(by.get(b.id) ?? []), b]);
       return json(res, 200, [...by.values()].flatMap((l) => (latest(l) ? [view(latest(l)!)] : [])).sort((a, b) => a.id.localeCompare(b.id)));
     }
     if (TERM_ROUTE.test(p)) return term.http(req, res);
@@ -511,6 +517,7 @@ export function controlServer(cfg: Config, runtime: string) {
     const r = /^\/runs\/([^/]+)(?:\/(context|result|progress|app|logs|exec|files\/.+))?$/.exec(p);
     if (!r) throw new Problem(404, "not_found");
     const id = RunId.parse(r[1]), sub = r[2];
+    if (id === CLAUDE_RUN) throw new Problem(404, "not_found");
     if (m === "PUT" && !sub) return json(res, 200, await put(id, JSON.parse((await body(req, JSON_MAX)).toString("utf8"))));
     if (m === "PUT" && sub === "context") return await putContext(id, req), json(res, 200, { ok: true });
     if (m === "DELETE" && !sub) {
@@ -612,14 +619,17 @@ export function controlServer(cfg: Config, runtime: string) {
       json(res, 500, { error: "internal", message: e instanceof Error ? e.message : String(e) });
     });
   });
+  const claude = claudeBox({ image: cfg.claudeImage, serial, launch, log: console.error });
   server.on("upgrade", (req, socket, head) => {
-    if (!authorized(req) || !TERM_ROUTE.test(req.url ?? "")) return void socket.end("HTTP/1.1 401 Unauthorized\r\nconnection: close\r\ncontent-length: 0\r\n\r\n");
+    const url = req.url ?? "";
+    if (!authorized(req) || !(TERM_ROUTE.test(url) || EXEC_ROUTE.test(url))) return void socket.end("HTTP/1.1 401 Unauthorized\r\nconnection: close\r\ncontent-length: 0\r\n\r\n");
     // A failed lookup (Docker restarting) ends this socket only, never the launcher.
-    term.upgrade(req, socket, head).catch((e: unknown) => {
-      console.error("launcher: terminal upgrade:", e);
+    (EXEC_ROUTE.test(url) ? claude.upgrade(req, socket, head) : term.upgrade(req, socket, head)).catch((e: unknown) => {
+      console.error("launcher: upgrade:", e instanceof Error ? e.message : String(e));
       socket.destroy();
     });
   });
+  server.on("close", () => claude.close());
   return server;
 }
 

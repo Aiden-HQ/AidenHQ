@@ -27,6 +27,8 @@ const Env = z.object({
   LAUNCHER_APP_MEMBERS: z.string().optional(),
   // Where app networks (/28 each) come from: disjoint from the computers network and Docker's own pools.
   LAUNCHER_APP_POOL: z.string().default("10.232.0.0/16"),
+  // The install's computer image: the claude box runs it (the kernel never names it). Unset: no claude box.
+  LAUNCHER_CLAUDE_IMAGE: z.string().min(1).optional(),
 });
 
 const addr = (v: string) => {
@@ -50,6 +52,7 @@ export function loadConfig(env: Record<string, string | undefined>) {
     key,
     kernelUrl: e.KERNEL_URL.replace(/\/$/, ""),
     runtime: e.SANDBOX_RUNTIME,
+    claudeImage: e.LAUNCHER_CLAUDE_IMAGE,
     apps: { members: parseMembers(e.LAUNCHER_APP_MEMBERS), pool: parsePool(e.LAUNCHER_APP_POOL) },
     network: { name: e.LAUNCHER_NETWORK, bridge: e.LAUNCHER_NET_BRIDGE, subnet: e.LAUNCHER_NET_SUBNET, gateway: e.LAUNCHER_NET_GATEWAY },
   };
