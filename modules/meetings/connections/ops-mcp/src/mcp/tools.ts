@@ -190,11 +190,14 @@ export function buildServer(deps: ToolDeps): McpServer {
     },
     wrap("obsidian_list", (a: { since?: string; prefix?: string; after?: string; hash: boolean; limit: number }) => {
       const { entries, more } = vault.list(a);
+      const page = (list: typeof entries) => {
+        const next = more || list.length < entries.length ? list[list.length - 1]?.path : undefined;
+        return next ? { entries: list, next } : { entries: list };
+      };
       let kept = entries;
-      // The reply must stay under the engine's ~8k cut: drop entries rather than let it truncate a page.
-      while (kept.length > 1 && JSON.stringify(kept).length > 7000) kept = kept.slice(0, -1);
-      const next = more || kept.length < entries.length ? kept[kept.length - 1]?.path : undefined;
-      return next ? { entries: kept, next } : { entries: kept };
+      // The engine cuts a reply over ~8k characters without saying so, so a page measures its rendered form.
+      while (kept.length > 1 && JSON.stringify(page(kept), null, 2).length > 7000) kept = kept.slice(0, -1);
+      return page(kept);
     }),
   );
 
