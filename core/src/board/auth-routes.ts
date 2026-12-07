@@ -344,7 +344,8 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
               // (A decided one is refused by the decision itself: the write may have changed as it was sent.)
               if (call.data.push && call.data.pending) {
                 const { rows } = await tx.query(
-                  `select w.args, w.rendered, w.account, x.reason, n.text from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id
+                  `select w.args, w.rendered, w.account, n.text,
+                   (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id
                    join core.notices n on n.workspace_id = x.workspace_id and n.decision_id = x.id where x.workspace_id = $1 and x.id = $2`,
                   [ws, id],
                 );

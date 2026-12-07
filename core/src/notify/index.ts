@@ -93,7 +93,8 @@ function sends(rendered: unknown, args: unknown): string {
 }
 
 /**
- * A decision notice's text on a channel: the kernel's summary, the reviewer's reason and the request whole (the arguments,
+ * A decision notice's text on a channel: the kernel's summary, the reviewer's reason (from `decision.opened`: the
+ * decision's own `reason` column takes the owner's word once decided) and the request whole (the arguments,
  * the account, and what each vendor request does), or a pointer to the Board when it won't
  * fit one notification (`whole: false`, so no buttons). A phone's tap is checked against this same text.
  */
@@ -300,7 +301,8 @@ export function createNotices(d: Deps) {
     if (!id) return undefined;
     return d.store.tx(async (tx) => {
       const { rows } = await tx.query(
-        `select x.write_id, x.digest, x.state = 'pending' and x.expires_at > now() as open, w.connection, w.tool, w.args, w.rendered, w.account, x.reason from core.decisions x
+        `select x.write_id, x.digest, x.state = 'pending' and x.expires_at > now() as open, w.connection, w.tool, w.args, w.rendered, w.account,
+         (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.decisions x
          join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id where x.workspace_id = $1 and x.id = $2`,
         [d.ws, id],
       );
