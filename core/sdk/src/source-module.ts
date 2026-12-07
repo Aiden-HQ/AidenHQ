@@ -5,7 +5,8 @@ import { Envelope, JsonSchema, type FetchFrom, type FetchResult, type Page, type
 // What a module's source implements, and the one adapter that serves it as the `source` ops the kernel invokes. A
 // source maps vendor answers to items; the kernel owns cursors, history, the store and events.
 
-export type SourceScope = { account: string; scope: string };
+// `now`: the kernel's clock for a `start` (the runner sends it, so a first cursor and the time scope `live_since` agree).
+export type SourceScope = { account: string; scope: string; now?: Date };
 
 export type SourceImpl = {
   decl: SourceDecl;
@@ -37,7 +38,7 @@ export class ShapeError extends Error {}
 
 const Account = z.strictObject({ account: z.string().min(1) });
 const Scoped = Account.extend({ scope: z.string().min(1) });
-const Start = Scoped.extend({ since: z.union([z.literal("now"), z.iso.datetime({ offset: true })]) });
+const Start = Scoped.extend({ since: z.union([z.literal("now"), z.iso.datetime({ offset: true })]), now: z.iso.datetime({ offset: true }).optional() });
 const From = z.union([
   z.strictObject({ since: z.string(), until: z.string(), page: z.string().exactOptional() }),
   z.strictObject({ since: z.string(), page: z.string().exactOptional() }),
@@ -66,7 +67,7 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
         return impl.scopes(Account.parse(input).account, ctx);
       case "start": {
         const a = Start.parse(input);
-        return impl.start(a, a.since === "now" ? "now" : new Date(a.since), ctx);
+        return impl.start({ account: a.account, scope: a.scope, ...(a.now === undefined ? {} : { now: new Date(a.now) }) }, a.since === "now" ? "now" : new Date(a.since), ctx);
       }
       case "fetch": {
         const a = Fetch.parse(input);

@@ -14,13 +14,17 @@ const id = (v: unknown) => (typeof v === "string" && ID.test(v) ? v : undefined)
 const BACKOFF_MIN_MS = 1000;
 const BACKOFF_MAX_MS = 60_000;
 
-const Frame = z.looseObject({ type: z.string().optional(), namespace: z.string().optional(), documentId: z.string().optional(), id: z.string().optional(), payload: z.looseObject({}).optional() });
+const Frame = z.looseObject({ type: z.string().optional(), namespace: z.string().optional(), documentId: z.string().optional(), id: z.union([z.string(), z.number()]).optional(), payload: z.looseObject({}).optional() });
+// What the host hands over for an event-stream frame: its data, and the `event:` name and `id:` the stream gave it; or the end of the stream.
 const Closed = z.object({ closed: z.string() });
+const Sse = z.object({ data: z.string(), event: z.string().optional(), id: z.string().optional() });
+// What `listen` pushes: the account, the frame's data and the stream's own `event` and `id`.
+const Delivery = z.object({ account: z.string().min(1), frame: Frame, event: z.string().optional(), id: z.string().optional() });
 
 // `primer.comment.created` with its payload as the frame, or Primer's event row `{ namespace, type, payload, documentId }`.
-function typed(frame: z.infer<typeof Frame>): { type: string; data: Record<string, unknown> } {
+function typed(frame: z.infer<typeof Frame>, event?: string): { type: string; data: Record<string, unknown> } {
   const t = frame.type ?? "";
-  const type = frame.namespace !== undefined && !t.startsWith(`${frame.namespace}.`) ? `${frame.namespace}.${t}` : t;
+  const type = event ?? (frame.namespace !== undefined && !t.startsWith(`${frame.namespace}.`) ? `${frame.namespace}.${t}` : t);
   return { type, data: { ...(frame.documentId === undefined ? {} : { document_id: frame.documentId }), ...(frame.payload ?? frame) } };
 }
 
@@ -57,12 +61,13 @@ export function primerSource({ now }: Deps) {
     fetch: unpolled,
     // One frame the listen pushed: the account is the one the kernel bound the call to, which `listen` carries in.
     async webhook(envelope: Envelope): Promise<WebhookResult> {
-      const p = z.object({ account: z.string().min(1), frame: Frame }).safeParse(envelope.payload);
+      const p = Delivery.safeParse(envelope.payload);
       if (!p.success) throw new Error("a primer delivery names its account and carries a frame");
-      const { type, data } = typed(p.data.frame);
+      const { type, data } = typed(p.data.frame, p.data.event);
       const event = eventOf(type, data);
       const items: Item[] = event ? [{ at: now().toISOString(), events: [event] }] : [];
-      const position = id(p.data.frame.id);
+      // The stream's own `id:` is the resume point; a row that carries one in its data does the same.
+      const position = id(p.data.id ?? (p.data.frame.id === undefined ? undefined : String(p.data.frame.id)));
       return { account: p.data.account, scope: "events", items, ...(position ? { position } : {}) };
     },
     async listen({ account, position }: { account: string; position: string | null }, ctx: ListenCtx) {
@@ -78,27 +83,34 @@ export function primerSource({ now }: Deps) {
           signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
         });
       while (!signal.aborted) {
-        // Events are pushed in order, one at a time; the stream ends with a `{ closed }` frame saying why.
+        // Events are pushed in order, one at a time, each only after the one before it committed; the stream ends with a `{ closed }` frame.
         let chain: Promise<void> = Promise.resolve();
+        let failure: Error | undefined;
         let ended: (why: string) => void = () => undefined;
         const closed = new Promise<string>((resolve) => (ended = resolve));
         const onFrame = (raw: unknown) => {
           const end = Closed.safeParse(raw);
           if (end.success) return void chain.then(() => ended(end.data.closed));
           chain = chain.then(async () => {
+            if (failure) return;
+            const sse = Sse.safeParse(raw);
+            if (!sse.success) return;
             let frame: Json;
             try {
-              frame = typeof raw === "string" ? JSON.parse(raw) : raw;
+              frame = JSON.parse(sse.data.data);
             } catch {
               return;
             }
-            const f = Frame.safeParse(frame);
-            if (!f.success) return;
-            const envelope: Envelope = { type: "primer.event", payload: { account, frame } };
-            await ctx.host("sources.push", envelope);
-            // Only a committed event moves the resume point and resets the backoff.
-            const next = id(f.data.id);
-            if (next) pos = next;
+            if (!Frame.safeParse(frame).success) return;
+            const envelope: Envelope = { type: "primer.event", payload: { account, frame, ...(sse.data.event ? { event: sse.data.event } : {}), ...(sse.data.id ? { id: sse.data.id } : {}) } };
+            // A frame that did not commit stops the listen: the next holder resumes from the last committed position, never past it.
+            const pushed = z.object({ committed: z.literal(true) }).safeParse(await ctx.host("sources.push", envelope));
+            if (!pushed.success) {
+              failure = new Error("a primer frame did not commit");
+              ended("a frame did not commit");
+              return;
+            }
+            if (sse.data.id) pos = sse.data.id;
             wait = BACKOFF_MIN_MS;
           });
         };
@@ -108,7 +120,8 @@ export function primerSource({ now }: Deps) {
         } catch {
           // A stream that would not open waits at the backoff's pace.
         }
-        await chain.catch(() => undefined);
+        await chain.catch((err: unknown) => void (failure ??= err instanceof Error ? err : new Error(String(err))));
+        if (failure) throw failure;
         if (signal.aborted) return;
         await sleep(wait);
         wait = Math.min(wait * 2, BACKOFF_MAX_MS);

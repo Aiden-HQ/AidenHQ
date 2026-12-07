@@ -273,7 +273,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       onEvent: (m) => {
         if (ctrl.signal.aborted) return;
         if (m.data.length > MAX_EVENT) ctrl.abort();
-        else if (m.data) call.data(m.data);
+        else if (m.data) call.data({ data: m.data, ...(m.event ? { event: m.event } : {}), ...(m.id ? { id: m.id } : {}) });
       },
       onError: (e) => {
         if (e.type === "max-buffer-size-exceeded") ctrl.abort();

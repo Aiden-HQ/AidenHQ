@@ -1,4 +1,4 @@
-import { CursorInvalid, RateLimited, type FetchFrom, type HostApi, type HttpRequest, type HttpResponse, type Item, type Json, type Page, type ScopeDecl, type SourceDecl, type SourceEvent, type StartResult } from "@aidenhq/core-sdk";
+import { CursorInvalid, RateLimited, z, type FetchFrom, type HostApi, type HttpRequest, type HttpResponse, type Item, type Json, type Page, type ScopeDecl, type SourceDecl, type SourceEvent, type StartResult } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 
 // Microsoft 365 as a source (phase 4, ported from the legacy feed): Outlook mail (Inbox and Sent Items) and OneDrive
@@ -42,20 +42,27 @@ class GraphError extends Error {
 // Graph refused a saved delta link: the folder (or drive) must be read again from a known point.
 const lostDelta = (e: unknown) => e instanceof GraphError && (e.status === 410 || /syncStateNotFound|resyncRequired|syncStateInvalid/i.test(e.code ?? ""));
 
-type DriveItem = {
-  id: string; name?: string; webUrl?: string; cTag?: string; eTag?: string; lastModifiedDateTime?: string; deleted?: unknown; folder?: unknown;
-  file?: { mimeType?: string }; lastModifiedBy?: { user?: { email?: string; displayName?: string } };
-};
-type Address = { emailAddress?: { address?: string; name?: string } };
-type Message = {
-  id: string; receivedDateTime?: string; sentDateTime?: string; conversationId?: string; subject?: string; from?: Address; toRecipients?: Address[]; ccRecipients?: Address[];
-  isDraft?: boolean; inferenceClassification?: string; internetMessageHeaders?: { name?: string; value?: string }[]; uniqueBody?: { content?: string }; webLink?: string;
-};
-type Delta<T> = { value?: T[]; "@odata.nextLink"?: string; "@odata.deltaLink"?: string };
+// Graph's answers, parsed where they enter: a delta page without its `value` list is a malformed answer, never an empty page.
+const str = z.string().optional();
+const Addr = z.looseObject({ emailAddress: z.looseObject({ address: str, name: str }).optional() });
+const DriveItem = z.looseObject({
+  id: z.string(), name: str, webUrl: str, cTag: str, eTag: str, lastModifiedDateTime: str, deleted: z.unknown().optional(), folder: z.unknown().optional(),
+  file: z.looseObject({ mimeType: str }).optional(), lastModifiedBy: z.looseObject({ user: z.looseObject({ email: str, displayName: str }).optional() }).optional(),
+});
+type DriveItem = z.infer<typeof DriveItem>;
+const Message = z.looseObject({
+  id: z.string(), receivedDateTime: str, sentDateTime: str, conversationId: str, subject: str, from: Addr.optional(), toRecipients: z.array(Addr).optional(), ccRecipients: z.array(Addr).optional(),
+  isDraft: z.boolean().optional(), inferenceClassification: str, internetMessageHeaders: z.array(z.looseObject({ name: str, value: str })).optional(), uniqueBody: z.looseObject({ content: str }).optional(), webLink: str,
+});
+const Links = { "@odata.nextLink": str, "@odata.deltaLink": str };
+const MailDelta = z.looseObject({ value: z.array(z.looseObject({ id: z.string() })), ...Links });
+const DriveDelta = z.looseObject({ value: z.array(DriveItem), ...Links });
+const Me = z.looseObject({ mail: str, userPrincipalName: str });
+const Latest = z.looseObject({ "@odata.deltaLink": z.string() });
 
 const hash = (...parts: string[]) => createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 40);
 const short = (s: string | undefined, max: number) => (s && s.length <= max ? s : undefined);
-const addresses = (list: Address[] | undefined) => (list ?? []).map((r) => String(r.emailAddress?.address ?? "").toLowerCase()).filter(Boolean);
+const addresses = (list: z.infer<typeof Addr>[] | undefined) => (list ?? []).map((r) => String(r.emailAddress?.address ?? "").toLowerCase()).filter(Boolean);
 
 const NO_REPLY = /^(?:.*[-_.+])?(?:no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounces?|notifications?|notify|alerts?)(?:[-_.+].*)?$/i;
 // Automated mail, from its headers and sender (the same classes Gmail's source uses); undefined for a person's mail.
@@ -77,11 +84,14 @@ const folderOf = (scope: string): Folder => {
 };
 
 function microsoftFns(http: Http, { now }: Deps) {
-  async function get<T>(path: string): Promise<T> {
+  async function get<S extends z.ZodType>(schema: S, path: string): Promise<z.infer<S>> {
     const url = path.startsWith("https://") ? path : `${GRAPH}${path}`;
     const res = await http({ url, headers: { accept: "application/json", prefer: PREFER }, credential: true });
-    // as: the caller names the vendor's documented shape; the kernel parses every item this produces before using it
-    if (res.status >= 200 && res.status < 300) return JSON.parse(res.body) as T;
+    if (res.status >= 200 && res.status < 300) {
+      const parsed = schema.safeParse(JSON.parse(res.body));
+      if (!parsed.success) throw new Error(`Microsoft Graph answered in an unexpected shape: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ").slice(0, 300)}`);
+      return parsed.data;
+    }
     let body: { error?: { message?: string; code?: string } } = {};
     try {
       body = JSON.parse(res.body);
@@ -95,7 +105,7 @@ function microsoftFns(http: Http, { now }: Deps) {
   // The mailbox's address names every event, as legacy did.
   async function accountOf(state: Record<string, Json>) {
     if (typeof state.email === "string") return { email: state.email, learned: false };
-    const me = await get<{ mail?: string; userPrincipalName?: string }>("/me?$select=mail,userPrincipalName");
+    const me = await get(Me, "/me?$select=mail,userPrincipalName");
     const email = String(me.mail || me.userPrincipalName || "").toLowerCase();
     if (!email) throw new Error("Microsoft Graph answered no address for the signed-in account");
     return { email, learned: true };
@@ -103,9 +113,9 @@ function microsoftFns(http: Http, { now }: Deps) {
 
   // One message as its event; undefined for a draft, a message gone meanwhile, or an agent's own send.
   async function message(email: string, id: string, folder: Folder): Promise<Item | undefined> {
-    let m: Message;
+    let m: z.infer<typeof Message>;
     try {
-      m = await get<Message>(`/me/messages/${encodeURIComponent(id)}?$select=${SELECT}`);
+      m = await get(Message, `/me/messages/${encodeURIComponent(id)}?$select=${SELECT}`);
     } catch (err) {
       // Gone meanwhile, or refused for good: skipped, so one message never blocks the folder. Anything else is retried.
       if (err instanceof GraphError && [400, 403, 404, 410].includes(err.status)) return undefined;
@@ -168,18 +178,18 @@ function microsoftFns(http: Http, { now }: Deps) {
     async scopes() {
       return scopes;
     },
-    async start(_account: string, scope: string, since: Date | "now"): Promise<StartResult> {
+    async start(_account: string, scope: string, since: Date | "now", at?: Date): Promise<StartResult> {
       if (scope === "drive") {
         // `latest` is the feed's position now: a first connect posts no history. A repair lists the whole drive and keeps
         // what changed since; the delta link it ends on is the new position.
         if (since === "now") {
-          const r = await get<{ "@odata.deltaLink"?: string }>("/me/drive/root/delta?token=latest");
-          return { kind: "token", token: String(r["@odata.deltaLink"] ?? "") };
+          const r = await get(Latest, "/me/drive/root/delta?token=latest");
+          return { kind: "token", token: r["@odata.deltaLink"] };
         }
         return { kind: "token", token: "/me/drive/root/delta", repair: { since: since.toISOString() } };
       }
       // Mail asks for messages received from `since` on (now, on a first connect): reading that link ends on a delta link.
-      return { kind: "token", token: mailSince(folderOf(scope), (since === "now" ? now() : since).toISOString()) };
+      return { kind: "token", token: mailSince(folderOf(scope), (since === "now" ? (at ?? now()) : since).toISOString()) };
     },
     async fetch(_account: string, scope: string, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>): Promise<Page> {
       try {
@@ -191,35 +201,47 @@ function microsoftFns(http: Http, { now }: Deps) {
           if (!("until" in from)) throw new Error("a history read names a window");
           const filter = encodeURIComponent(`receivedDateTime ge ${from.since} and receivedDateTime lt ${from.until}`);
           const url = from.page ?? (scope === "drive" ? "/me/drive/root/delta" : `/me/mailFolders/${folderOf(scope)}/messages?$select=id&$filter=${filter}`);
-          const r = await get<Delta<Message & DriveItem>>(url);
           const items: Item[] = [];
-          if (scope === "drive") items.push(...files(email, r.value ?? [], Date.parse(from.since)));
-          else for (const id of new Set((r.value ?? []).map((m) => m.id))) {
-            const it = await message(email, id, folderOf(scope));
-            if (it) items.push(it);
+          let next: string | undefined;
+          if (scope === "drive") {
+            const r = await get(DriveDelta, url);
+            items.push(...files(email, r.value, Date.parse(from.since)));
+            next = r["@odata.nextLink"];
+          } else {
+            const r = await get(MailDelta, url);
+            next = r["@odata.nextLink"];
+            for (const id of new Set(r.value.map((m) => m.id))) {
+              const it = await message(email, id, folderOf(scope));
+              if (it) items.push(it);
+            }
           }
-          const next = r["@odata.nextLink"];
           return { items, done: next === undefined, ...(next ? { next: { kind: "token" as const, token: "history", page: next } } : {}), ...patch };
         }
         if (!("token" in from)) throw new Error("the Microsoft source reads token cursors in a live walk");
         const repair = "repair" in from ? from.repair : undefined;
-        const r = await get<Delta<Message & DriveItem>>(repair?.page ?? ("page" in from ? from.page : undefined) ?? from.token);
+        const url = repair?.page ?? ("page" in from ? from.page : undefined) ?? from.token;
         const items: Item[] = [];
-        if (scope === "drive") items.push(...files(email, r.value ?? [], repair ? Date.parse(repair.since) : 0));
-        else {
+        let nextLink: string | undefined;
+        let link: string | undefined;
+        if (scope === "drive") {
+          const r = await get(DriveDelta, url);
+          items.push(...files(email, r.value, repair ? Date.parse(repair.since) : 0));
+          nextLink = r["@odata.nextLink"];
+          link = r["@odata.deltaLink"];
+        } else {
+          const r = await get(MailDelta, url);
           const folder = folderOf(scope);
-          const ids = [...new Set((r.value ?? []).filter((m) => !("@removed" in m) && m.id).map((m) => m.id))];
-          for (const id of ids) {
+          for (const id of new Set(r.value.filter((m) => !("@removed" in m)).map((m) => m.id))) {
             const it = await message(email, id, folder);
             if (it) items.push(it);
           }
+          nextLink = r["@odata.nextLink"];
+          link = r["@odata.deltaLink"];
         }
-        const nextLink = r["@odata.nextLink"];
         if (nextLink) {
           const next = repair ? { kind: "token" as const, token: from.token, repair: { since: repair.since, page: nextLink } } : { kind: "token" as const, token: from.token, page: nextLink };
           return { items, next, done: false, ...patch };
         }
-        const link = r["@odata.deltaLink"];
         if (!link) throw new Error("Graph's delta answer had neither a next nor a delta link");
         return { items, next: { kind: "token", token: link }, done: true, ...patch };
       } catch (err) {
@@ -237,7 +259,7 @@ export function microsoftSource(deps: Deps) {
   return {
     decl: microsoftDecl,
     scopes: async (_account: string, ctx: Ctx) => fns(ctx).scopes(),
-    start: (k: { account: string; scope: string }, since: Date | "now", ctx: Ctx) => fns(ctx).start(k.account, k.scope, since),
+    start: (k: { account: string; scope: string; now?: Date }, since: Date | "now", ctx: Ctx) => fns(ctx).start(k.account, k.scope, since, k.now),
     fetch: (k: { account: string; scope: string }, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>, ctx: Ctx) => fns(ctx).fetch(k.account, k.scope, from, mode, state),
   };
 }

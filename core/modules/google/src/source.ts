@@ -243,7 +243,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, listPages = LIST_PAGES, addres
   }
 
   // One page of the mail since `since` (a repair listing), newest first; page = "<n>|<Gmail page token>".
-  async function listing(email: string, since: string, page: string | undefined, known: Map<string, Label>, reach: Reach | undefined, until?: string): Promise<{ items: Item[]; next?: string; lost?: { from: string; to: string } }> {
+  async function listing(email: string, since: string, page: string | undefined, known: Map<string, Label>, reach: Reach | undefined, until?: string, cap = listPages): Promise<{ items: Item[]; next?: string; lost?: { from: string; to: string } }> {
     const [n, token] = page === undefined ? [0, undefined] : [Number(page.split("|")[0]), page.split("|")[1] || undefined];
     const q = `after:${Math.max(0, Math.floor(Date.parse(since) / 1000))}${until === undefined ? "" : ` before:${Math.ceil(Date.parse(until) / 1000)}`} -in:drafts`;
     const r = await g.get(Listed, `${GMAIL}/messages`, { q, maxResults: LIST_PAGE, pageToken: token });
@@ -254,7 +254,7 @@ function gmailFns(g: Google, ctx: HostApi, { now, listPages = LIST_PAGES, addres
       const m = got.get(id);
       if (m) items.push(...(await eventsFor(email, m, known, reach)));
     }
-    const cut = r.nextPageToken !== undefined && n + 1 >= listPages;
+    const cut = r.nextPageToken !== undefined && n + 1 >= cap;
     if (r.nextPageToken === undefined || cut) {
       // A listing cut short names only the stretch it did not read: from the window's start to the oldest mail it did.
       const oldest = Math.min(...[...got.values()].map((m) => Number(m.internalDate)).filter(Number.isFinite));
@@ -277,7 +277,8 @@ function gmailFns(g: Google, ctx: HostApi, { now, listPages = LIST_PAGES, addres
         if (mode === "history") {
           // The owner's resync of an uncovered range: the mail in it, listed; the kernel writes it silently.
           if (!("until" in from)) throw new Error("a history read names a window");
-          const r = await listing(email, from.since, from.page, await labelsOf(), undefined, from.until);
+          // An owner's resync reads its whole window: only a live repair stops at the page cap.
+          const r = await listing(email, from.since, from.page, await labelsOf(), undefined, from.until, Number.POSITIVE_INFINITY);
           return { items: r.items, done: r.next === undefined, ...(r.next ? { next: { kind: "token", token: "history", page: r.next } } : {}), ...(learned ? { state: { set: { email } } } : {}) };
         }
         if (!("token" in from)) throw new Error("the mail source reads token cursors in a live walk");
@@ -318,7 +319,7 @@ const COMMON = "baseline, first_seen_at, ingested_at, seq";
 
 export const docsDecl: SourceDecl = {
   name: "docs",
-  tables: [{ name: "doc", key: ["source", "doc_id"], cols: DOC_COLS, tracked: ["title", "revision", "trashed", "owner_email"], scope: "container", url: "url", search: ["title", "summary"] }],
+  tables: [{ name: "doc", key: ["source", "doc_id"], cols: DOC_COLS, tracked: ["title", "revision", "trashed", "owner_email"], scope: "container", url: "url", search: ["title", "summary"], deleted: "trashed", edited: "source_updated_at" }],
   views: [
     {
       name: "docs",
