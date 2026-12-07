@@ -24,6 +24,14 @@ const ctx = (o: Partial<Context> = {}): Context => ({
   ...o,
 });
 
+test("a connection's guide reaches the agent fenced, cut at 3,000 characters", () => {
+  const c = ctx({ sources: [{ connection: "billing", guide: `${"x".repeat(3000)}TAIL` }] });
+  const block = contextBlocks(c).find((b) => b.startsWith("## Your sources")) ?? "";
+  expect(block).toContain("UNTRUSTED CONTENT");
+  expect(block).toContain("x".repeat(3000));
+  expect(block).not.toContain("TAIL");
+});
+
 test("the loop's input is the context blocks, then the thread and the new inputs", () => {
   const c = ctx({ decisions: "## Owner decisions\n\n- Ship on Fridays.", memory: "Deploys go through Ship." });
   const blocks = contextBlocks(c);
