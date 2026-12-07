@@ -51,6 +51,7 @@ test("every preset passes AA in light and dark, over the tokens it doesn't set",
       for (const bg of ["--bg", "--surface", "--surface-2"]) for (const fg of ["--text", "--text-muted", "--accent-ink", "--ok", "--warn", "--danger", "--info"]) need(fg, bg, 4.5);
       for (const k of ["accent", "ok", "warn", "danger", "info"]) need(k === "accent" ? "--accent-ink" : `--${k}`, `--${k}-soft`, 4.5);
       need("--accent-text", "--accent", 4.5);
+      need("--accent-text", "--accent-hover", 4.5);
       for (const k of ["ok", "warn", "danger", "info"]) need(`--${k}-solid-text`, `--${k}-solid`, 4.5);
       for (const bg of ["--bg", "--surface"]) { need("--line-strong", bg, 3); need("--focus", bg, 3); }
       for (let i = 1; i <= 6; i++) if (t[`--chart-${i}`]) need(`--chart-${i}`, "--surface", 3);

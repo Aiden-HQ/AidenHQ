@@ -33,5 +33,7 @@ export function writePresets() {
   mkdirSync(out, { recursive: true });
   // A preset renamed or removed in the data leaves no sheet behind.
   for (const f of readdirSync(out)) if (f.endsWith(".css") && !Object.hasOwn(presets, f.slice(0, -4))) rmSync(new URL(f, out));
+  // Every preset in one import, for the catalog.
+  writeFileSync(new URL("../presets.css", out), Object.keys(presets).map((n) => `@import "./presets/${n}.css";\n`).join(""));
   for (const [name, p] of Object.entries(presets)) writeFileSync(new URL(`${name}.css`, out), presetCss(name, p));
 }

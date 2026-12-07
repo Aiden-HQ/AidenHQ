@@ -19,7 +19,7 @@
     "dark": {
       "bg": "#0f1012", "surface": "#151619", "surface-2": "#1c1d21", "surface-hover": "#23242a",
       "surface-active": "#2a2c32", "line": "#2b2d33", "line-strong": "#6b6e78", "text": "#ececef",
-      "text-muted": "#a1a3ad", "accent-hover": "#6f7ae0", "accent-soft": "#1d2040", "accent-line": "#363c7a",
+      "text-muted": "#a1a3ad", "accent-hover": "#535db9", "accent-soft": "#1d2040", "accent-line": "#363c7a",
       "accent-ink": "#a7aeff", "focus": "#7b86ec", "chart-1": "#7b86ec", "ok": "#58e0a6", "ok-soft": "#06291c",
       "ok-line": "#1b6b4a", "ok-solid": "#2fc58a", "ok-solid-text": "#04150e", "warn": "#ffd04a", "warn-soft": "#2e2000",
       "warn-line": "#7a5600", "warn-solid": "#f6b81a", "warn-solid-text": "#1a1200", "danger": "#ff949d",
@@ -139,7 +139,7 @@
     "dark": {
       "bg": "#0d0d1f", "surface": "#13132a", "surface-2": "#1a1a36", "surface-hover": "#212142",
       "surface-active": "#29294f", "line": "#2b2b52", "line-strong": "#7072a3", "text": "#ecebff",
-      "text-muted": "#a9a9d0", "accent": "#5a5de8", "accent-hover": "#6b6ef0", "accent-soft": "#22205a",
+      "text-muted": "#a9a9d0", "accent": "#5a5de8", "accent-hover": "#4f52cc", "accent-soft": "#22205a",
       "accent-line": "#3f3c9e", "accent-ink": "#b4b5ff", "focus": "#818cf8", "chart-1": "#818cf8", "chart-2": "#22b8d6",
       "chart-3": "#fb923c", "chart-4": "#f472b6", "chart-5": "#4ade80", "chart-6": "#c084fc", "sidebar-bg": "#0b0a24",
       "sidebar-hover": "#1d1b45", "sidebar-line": "#23214f", "ok": "#7fe0c0", "ok-soft": "#0b2a22", "ok-line": "#276b55",
@@ -169,7 +169,7 @@
     "dark": {
       "bg": "#171717", "surface": "#1c1c1c", "surface-2": "#242424", "surface-hover": "#2b2b2b",
       "surface-active": "#333333", "line": "#404040", "line-strong": "#7a7a7a", "text": "#e5e5e5",
-      "text-muted": "#a8a8a8", "accent-hover": "#3b82f6", "accent-soft": "#172554", "accent-line": "#1e3a8a",
+      "text-muted": "#a8a8a8", "accent-hover": "#2157cf", "accent-soft": "#172554", "accent-line": "#1e3a8a",
       "accent-ink": "#93c5fd", "chart-1": "#3b82f6", "ok": "#a3c9ab", "ok-soft": "#161d18", "ok-line": "#41604a",
       "ok-solid": "#82ae8e", "ok-solid-text": "#0d150f", "warn": "#dcc48e", "warn-soft": "#201b10",
       "warn-line": "#625028", "warn-solid": "#cfaa5c", "warn-solid-text": "#17120a", "danger": "#e0a6a6",
@@ -230,7 +230,7 @@
     "dark": {
       "bg": "#0a1222", "surface": "#0f192c", "surface-2": "#162238", "surface-hover": "#1c2a43",
       "surface-active": "#23324e", "line": "#24324b", "line-strong": "#6c7a93", "text": "#e8edf5",
-      "text-muted": "#a3afc2", "accent": "#5e57e8", "accent-hover": "#6d67ee", "accent-soft": "#1f2050",
+      "text-muted": "#a3afc2", "accent": "#5e57e8", "accent-hover": "#534dcc", "accent-soft": "#1f2050",
       "accent-line": "#3b3a8f", "accent-ink": "#aeabff", "focus": "#8a85ff", "chart-1": "#8a85ff", "chart-2": "#22b8cf",
       "chart-3": "#ff8a3d", "chart-4": "#f06595", "chart-5": "#51cf66", "chart-6": "#9775fa", "sidebar-bg": "#07101f",
       "sidebar-hover": "#152139", "sidebar-line": "#1b2944", "ok": "#7fdc9c", "ok-soft": "#0b2916", "ok-line": "#276a3d",
@@ -290,7 +290,7 @@
     "dark": {
       "bg": "#131020", "surface": "#1a1629", "surface-2": "#221d34", "surface-hover": "#29243e",
       "surface-active": "#312b48", "line": "#342e4b", "line-strong": "#77708f", "text": "#efebfa",
-      "text-muted": "#b4adc9", "accent": "#7457e0", "accent-hover": "#8268e8", "accent-soft": "#2a2150",
+      "text-muted": "#b4adc9", "accent": "#7457e0", "accent-hover": "#664dc5", "accent-soft": "#2a2150",
       "accent-line": "#4b3c8f", "accent-ink": "#c4b3ff", "focus": "#9d85f4", "chart-1": "#9d85f4", "chart-2": "#4fc1b2",
       "chart-3": "#f08c6e", "chart-4": "#ec7aa8", "chart-5": "#86c262", "chart-6": "#74a3f0", "ok": "#a6dbb4",
       "ok-soft": "#14241a", "ok-line": "#3b6a4a", "ok-solid": "#74b98a", "ok-solid-text": "#0a150e", "warn": "#f6d092",
