@@ -2,7 +2,7 @@ import { createHash, generateKeyPairSync, randomBytes, timingSafeEqual, createPr
 import { z } from "zod";
 import type { Http } from "../http/index.ts";
 import type { Session } from "../identity/index.ts";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Vault } from "./moddb.ts";
 
@@ -170,8 +170,7 @@ export async function whoIs(d: GateDeps, q: { host: string; email?: string; sess
 
 // ---- App sessions (the owner's own Claude) ----
 
-// `live`: whether the owner MCP grant that minted it still holds (revoked or expired, the session ends with it).
-type AppSession = { user: string; email: string; name: string; app: string; role: string; until: number; live(): Promise<boolean> };
+type AppSession = { user: string; email: string; name: string; app: string; role: string; until: number };
 /** The made-up origin an app session's browser names the app by (the kernel relays it; it never resolves). */
 const appSessionOrigin = (app: string) => `https://${app}.app-session.invalid`;
 
@@ -198,15 +197,24 @@ export function createGate(d: GateDeps) {
   return {
     isGate,
     /**
-     * A session for the owner's own Claude on one app, as one role: at most an hour and never past the MCP grant that asked
-     * (`grantUntil`, `live`). The owner MCP's `app_session` tool calls this with its bearer's grant.
+     * A session for the owner's own Claude (the owner MCP's `app_session`) on one running app, as one role: an hour at most (the
+     * MCP's own access token lives an hour), and only while the owner's account stays live. Kept in memory: a restart ends it.
      */
-    appSession(o: { user: string; email: string; name: string; app: string; role: string; grantUntil: number; live(): Promise<boolean> }): { token: string; origin: string; expires_at: string } {
+    async appSession(ws: WorkspaceId, user: string, app: string, role: string): Promise<{ token: string; origin: string; expiresAt: string } | Refusal> {
+      const { rows } = await d.store.pool.query(
+        `select u.email, u.name, a.address is not null as running from core.users u
+           join core.apps a on a.workspace_id = u.workspace_id and a.name = $3 and a.enabled
+         where u.workspace_id = $1 and u.id = $2 and u.role = 'owner' and u.disabled_at is null`,
+        [ws, user, app],
+      );
+      const r = z.object({ email: z.string(), name: z.string(), running: z.boolean() }).optional().parse(rows[0]);
+      if (!r) return refuse("not_found", `no app ${app}: list the apps for their names`);
+      if (!r.running) return refuse("not_running", `${app} isn't running: deploy or restart it first`);
       for (const [k, s] of appSessions) if (s.until <= now()) appSessions.delete(k);
       const token = `ahqs_${randomBytes(32).toString("base64url")}`;
-      const until = Math.min(now() + APP_SESSION_MS, o.grantUntil);
-      appSessions.set(sha256(token), { user: o.user, email: o.email, name: o.name, app: o.app, role: o.role, until, live: o.live });
-      return { token, origin: appSessionOrigin(o.app), expires_at: new Date(until).toISOString() };
+      const until = now() + APP_SESSION_MS;
+      appSessions.set(sha256(token), { user, email: r.email, name: r.name, app, role, until });
+      return { token, origin: appSessionOrigin(app), expiresAt: new Date(until).toISOString() };
     },
     /**
      * The relay of the owner's own Claude (/mcp/apps/<app>/…) to the gate as <app>.app-session.internal: the request as it came,
@@ -285,7 +293,7 @@ export function createGate(d: GateDeps) {
         if (!q || !s || s.app !== q.app || s.until <= now()) return json(401, { why: "this app session has ended" });
         // Good only while its owner is: a disabled or demoted account ends every app session it holds.
         const live = await d.store.pool.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null", [d.ws, s.user]);
-        if (!live.rowCount || !(await s.live())) {
+        if (!live.rowCount) {
           appSessions.delete(sha256(q.token));
           return json(401, { why: "this app session has ended" });
         }

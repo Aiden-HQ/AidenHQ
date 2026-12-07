@@ -37,13 +37,16 @@ function useSubmit(run: () => Promise<void>) {
   return { busy, error, submit };
 }
 
-/** Where the gate sent a signed-out visitor to sign in (`#/sign-in?next=<path>`): the same-origin path to go back to, else undefined. */
-export function appNext(hash: string): string | undefined {
+/**
+ * Where the gate sent a signed-out visitor to sign in (`#/sign-in?next=/auth/app-handoff?…`): that handoff on this origin, as the
+ * browser itself resolves it, else undefined. Nothing else is followed.
+ */
+export function appNext(hash: string, origin: string): string | undefined {
   const m = /^#\/sign-in\?next=([^&]+)$/.exec(hash);
   if (!m?.[1]) return undefined;
   try {
-    const next = decodeURIComponent(m[1]);
-    return next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : undefined;
+    const u = new URL(decodeURIComponent(m[1]), origin);
+    return u.origin === origin && u.pathname === "/auth/app-handoff" ? `${u.pathname}${u.search}` : undefined;
   } catch {
     return undefined;
   }

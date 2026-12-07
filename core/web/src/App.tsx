@@ -895,7 +895,7 @@ export function App({ updateIn }: { updateIn?: string | null }) {
   const reloadPages = pagesQ.reload;
   useEffect(() => void (inTeam && reloadPages()), [inTeam, reloadPages]);
   // Signed in after the gate sent a visitor here to open an app: back to the gate's handoff.
-  const appBack = session?.account ? appNext(location.hash) : undefined;
+  const appBack = session?.account ? appNext(location.hash, location.origin) : undefined;
   useEffect(() => {
     if (appBack) location.replace(appBack);
   }, [appBack]);

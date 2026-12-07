@@ -17,6 +17,7 @@ import {
   startHub,
   startSearchIndexer,
   type ConnectionDecl,
+  type AppSessionsPort,
   type McpPorts,
   type ModelsPort,
   type PageDecl,
@@ -77,6 +78,8 @@ type Parts = {
   secret(name: string): string;
   modules?: ModuleHost;
   sources?: Pick<SourcesPort, "resync">;
+  // The apps gate's app sessions, for the owner MCP's `app_session`.
+  appSessions?: AppSessionsPort;
 };
 
 // The model providers' connections belong to the kernel: their rows hang off a module row with no folder.
@@ -154,8 +157,9 @@ const ConnRow = z.object({ name: z.string(), module: z.string(), status: z.enum(
 
 // The owner MCP's modules and connections: the rows the loader and `reportStatus` keep, titled from the manifests, and the
 // saved marketplaces' modules to browse (the Library's listing).
-function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["library"]): McpPorts {
+function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["library"], appSessions?: AppSessionsPort): McpPorts {
   return {
+    ...(appSessions ? { appSessions } : {}),
     modules: {
       async list(ws) {
         const { rows } = await store.pool.query("select name, tier, enabled, state, why from core.modules where workspace_id = $1 and digest <> $2 order by name", [ws, KERNEL_DIGEST]);
@@ -244,7 +248,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),
   ];
-  const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library) });
+  const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library, p.appSessions) });
   mountBoard(http, { store, identity: p.identity, writes: p.writes, ws: o.ws, settingOf: (ws, k) => p.view.get(ws, k), login: (tx, ws) => settings.login(tx, ws), secret: p.secret, origin, routes: [...routes, ...mcp.routes], build: buildIdOf(o.listen.webDir) });
   return {
     async close() {

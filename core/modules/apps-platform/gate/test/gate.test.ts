@@ -35,7 +35,7 @@ beforeAll(async () => {
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       seen.push({ method: req.method ?? "", url: req.url ?? "", headers: req.headers, body });
-      res.writeHead(200, { "content-type": "text/plain", "cache-control": "public, max-age=60", "cdn-cache-control": "max-age=600", ...(appCookies.length ? { "set-cookie": appCookies } : {}) }).end("from the app");
+      res.writeHead(200, { "content-type": "text/plain", "cache-control": "public, max-age=60", "cdn-cache-control": "max-age=600", "clear-site-data": '"cookies"', ...(appCookies.length ? { "set-cookie": appCookies } : {}) }).end("from the app");
     });
   });
   app.on("upgrade", (req, sock) => {
@@ -156,6 +156,7 @@ test("a signed-in visitor reaches the app with a fresh identity token and nothin
   expect(r).toMatchObject({ status: 200, body: "from the app" });
   expect(r.headers["cache-control"]).toBe("private, max-age=60");
   expect(r.headers["cdn-cache-control"]).toBeUndefined();
+  expect(r.headers["clear-site-data"]).toBeUndefined();
   expect(r.headers["set-cookie"]).toEqual(["theme=dark; Path=/"]);
   const got = seen[0]?.headers ?? {};
   expect(got.cookie).toBe("theme=light");

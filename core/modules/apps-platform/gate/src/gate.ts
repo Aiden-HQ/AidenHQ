@@ -269,6 +269,8 @@ export function createGate(d: GateDeps): Server {
       h["cache-control"] = privateCache(h["cache-control"]);
       delete h["cdn-cache-control"];
       delete h["cloudflare-cdn-cache-control"];
+      // It would clear the cookies and storage of every host on the same site: the Board's and the sibling apps'.
+      delete h["clear-site-data"];
       const kept = appCookies(h["set-cookie"]);
       if (kept.length) h["set-cookie"] = kept;
       else delete h["set-cookie"];
@@ -286,6 +288,7 @@ export function createGate(d: GateDeps): Server {
       let s = `HTTP/1.1 ${r.statusCode ?? 101} ${r.statusMessage ?? "Switching Protocols"}\r\n`;
       for (let i = 0; i < r.rawHeaders.length; i += 2) {
         const k = r.rawHeaders[i] ?? "", v = r.rawHeaders[i + 1] ?? "";
+        if (k.toLowerCase() === "clear-site-data") continue;
         if (k.toLowerCase() === "set-cookie") {
           if (AUTH_COOKIE.test(cookieName(v))) continue;
           s += `${k}: ${hostOnly(v)}\r\n`;

@@ -145,27 +145,25 @@ test("the Board hands a signed-in person one code for one host and browser, rede
   expect((await g.post("/v1/gate/who", { host: "alpha.team.example.com", session: second })).status).toBe(401);
 });
 
-test("an app session reaches one app as one role, while its owner and the grant that minted it are live", async () => {
+test("an app session reaches one running app as one role, while its owner stays live", async () => {
   const g = await gateWorld();
-  let grant = true;
-  const mint = async () => g.gate.appSession({ user: await ownerId(g), email: "o@x.test", name: "Owner", app: "alpha", role: "member", grantUntil: Date.now() + 86_400_000, live: async () => grant });
-  const s = await mint();
-  // Never past the grant's own end.
-  const short = g.gate.appSession({ user: await ownerId(g), email: "o@x.test", name: "Owner", app: "alpha", role: "admin", grantUntil: Date.now() + 60_000, live: async () => true });
-  expect(Date.parse(short.expires_at) - Date.now()).toBeLessThanOrEqual(60_000);
+  const owner = UserId.parse(await ownerId(g));
+  const ws = WorkspaceId.parse(g.ws);
+  expect(await g.gate.appSession(ws, owner, "alpha", "member")).toMatchObject({ kind: "refused", code: "not_running" });
+  expect(await g.gate.appSession(ws, owner, "nope", "admin")).toMatchObject({ kind: "refused", code: "not_found" });
+  await g.q("update core.apps set address = '10.232.0.8:8080' where workspace_id = $1 and name = 'alpha'", [g.ws]);
+  const s = await g.gate.appSession(ws, owner, "alpha", "member");
+  if ("kind" in s) throw new Error(s.why);
   expect(s.token).toMatch(/^ahqs_[A-Za-z0-9_-]{43}$/);
   expect(s.origin).toBe("https://alpha.app-session.invalid");
+  expect(Date.parse(s.expiresAt) - Date.now()).toBeLessThanOrEqual(3_600_000);
   const check = (token: string, app: string) => g.post("/v1/gate/app-session", { token, app });
   expect((await check(s.token, "alpha")).body).toMatchObject({ email: "o@x.test", role: "member", origin: "https://alpha.app-session.invalid" });
   expect((await check(s.token, "beta")).status).toBe(401);
   expect((await check(`ahqs_${"x".repeat(43)}`, "alpha")).status).toBe(401);
   expect((await g.post("/v1/gate/app-session", { token: s.token, app: "alpha" }, "wrong")).status).toBe(404);
-  grant = false;
-  expect((await check(s.token, "alpha")).status).toBe(401);
-  grant = true;
-  const t = await mint();
   await g.q("update core.users set disabled_at = now() where workspace_id = $1 and role = 'owner'", [g.ws]);
-  expect((await check(t.token, "alpha")).status).toBe(401);
+  expect((await check(s.token, "alpha")).status).toBe(401);
 });
 
 test("the app-session relay needs its header, reaches only the gate, and keeps app pages off the Board's origin", async () => {
