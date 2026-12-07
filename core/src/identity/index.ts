@@ -251,6 +251,36 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       return { code: invites.mint({ workspace: ws, email: key, until, issued }), expires: new Date(until).toISOString() };
     },
 
+    // A one-time link for a member who lost their password: the same signed code as an invitation, for an address that already has
+    // an account. A newer link for the address replaces the older one.
+    async resetLink(ws: WorkspaceId, email: string, now = Date.now()): Promise<{ code: string; expires: string } | Refusal> {
+      if (!(await exists(email.toLowerCase()))) return refuse("not_found", "no account has that address");
+      return this.invite(ws, email, now);
+    },
+
+    // The holder sets a new password: their sessions end, a sign-in lockout lifts, the authenticator stays, and the link is spent.
+    async acceptReset(ws: WorkspaceId, code: string, password: string, now = Date.now()): Promise<{ ok: true } | Refusal> {
+      const claim = invites.read(code);
+      const bad = refuse("invalid_invite", "this link is wrong, used or has expired: ask for a new one");
+      if (!claim || claim.workspace !== ws || claim.until < now) return bad;
+      const { minPasswordLength: min, maxPasswordLength: max } = (await auth.$context).password.config;
+      if (password.length < min || password.length > max) return refuse("weak_password", `the password must be ${min} to ${max} characters`);
+      return bounded(async () => {
+        const hash = await (await auth.$context).password.hash(password);
+        return store.tx(async (tx) => {
+          const link = await tx.query("select 1 from core.invites where workspace_id = $1 and email = $2 and issued = $3 for update", [ws, claim.email, claim.issued]);
+          if (!link.rowCount) return bad;
+          const { rows } = await tx.query("select id from core.users where workspace_id = $1 and email = $2 and role = 'member' and disabled_at is null for update", [ws, claim.email]);
+          if (!rows[0]) return bad;
+          await tx.query(`update auth.account set password = $2, "updatedAt" = now() where "userId" = $1 and "providerId" = 'credential'`, [rows[0].id, hash]);
+          await tx.query(`delete from auth.session where "userId" = $1`, [rows[0].id]);
+          await tx.query("delete from core.invites where workspace_id = $1 and email = $2", [ws, claim.email]);
+          fails.delete(claim.email);
+          return { ok: true as const };
+        });
+      });
+    },
+
     async acceptInvite(ws: WorkspaceId, code: string, b: { name: string; password: string }, now = Date.now()): Promise<UserId | Refusal> {
       const claim = invites.read(code);
       if (!claim || claim.workspace !== ws || claim.until < now) return refuse("invalid_invite", "this invitation is wrong or has expired");

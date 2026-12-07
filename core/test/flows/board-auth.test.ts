@@ -637,6 +637,29 @@ test("the owner resets a member's authenticator: their session ends, they enrol 
   expect((await b.post(`/api/people/${crypto.randomUUID()}/reset`, m.owned)).status).toBe(404);
 });
 
+test("the owner gives a member who lost their password a one-time link: it sets a new password, ends their sessions and is spent", async () => {
+  const b = await setup();
+  const m = await member(b);
+  const made = await b.post(`/api/people/${m.id}/link`, m.owned);
+  expect(made.status).toBe(200);
+  const first = ((await made.json()) as { link: string }).link.split("/#/reset/")[1] ?? "";
+  // A newer link replaces the older one.
+  const second = ((await (await b.post(`/api/people/${m.id}/link`, m.owned)).json()) as { link: string }).link.split("/#/reset/")[1] ?? "";
+  const reset = (code: string, password: string) => b.at("/api/password/reset", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code, password }) });
+  expect((await reset(first, "a brand new password")).status).toBe(422);
+  expect(await (await reset(second, "short")).json()).toMatchObject({ code: "weak_password" });
+  expect((await reset(second, "a brand new password")).status).toBe(200);
+  expect(await b.w.core.identity.session(m.theirs)).toBeUndefined();
+  // The link is spent; the new password signs in (with the authenticator they already had, so the password step alone is checked).
+  expect((await reset(second, "another password again")).status).toBe(422);
+  expect(await b.w.core.identity.checkPassword({ email: m.who.email, password: "a brand new password" })).toMatchObject({ enrolled: true });
+  expect(await b.w.core.identity.checkPassword({ email: m.who.email, password: m.who.password })).toMatchObject({ code: "invalid_credentials" });
+  // The owner has no such link, and nobody else does either.
+  const ownerId = (await b.w.core.store.pool.query("select id from core.users where role = 'owner'")).rows[0].id;
+  expect((await b.post(`/api/people/${ownerId}/link`, m.owned)).status).toBe(403);
+  expect((await b.post(`/api/people/${crypto.randomUUID()}/link`, m.owned)).status).toBe(404);
+});
+
 test("the owner disables and re-enables a member, and can't disable themselves", async () => {
   const b = await setup();
   const m = await member(b);

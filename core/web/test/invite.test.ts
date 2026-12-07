@@ -72,3 +72,30 @@ describe("invitation page", () => {
     expect(el.textContent).toContain("You're invited");
   });
 });
+
+describe("password reset page", () => {
+  it("sets a new password from the link, says a used link plainly, and points to sign-in", async () => {
+    const c = code({ workspace: "w", email: "kim@example.com", until: 1 });
+    const sent: { path: string; body: any }[] = [];
+    let first = true;
+    stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+      sent.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      const [status, body] = first ? ((first = false), [422, { code: "invalid_invite", why: "this link is wrong, used or has expired: ask for a new one" }]) : [200, { ok: true }];
+      return { ok: status < 400, status, text: async () => JSON.stringify(body) };
+    }));
+    const el = document.createElement("div");
+    document.body.append(el);
+    root = createRoot(el);
+    const { PasswordReset } = await import("../src/PasswordReset");
+    await act(async () => root!.render(createElement(PasswordReset, { code: c })));
+    expect(el.textContent).toContain("kim@example.com");
+    await set(el, "New password", "a long enough password");
+    await submit(el);
+    expect(sent[0]!.path).toBe("/api/password/reset");
+    expect(sent[0]!.body).toEqual({ code: c, password: "a long enough password" });
+    expect(el.querySelector("[role=alert]")?.textContent).toContain("ask for a new one");
+    await submit(el);
+    expect(el.textContent).toContain("Password changed");
+    expect(el.querySelector("a[href='#/sign-in']")).not.toBeNull();
+  });
+});

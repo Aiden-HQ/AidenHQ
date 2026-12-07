@@ -48,6 +48,8 @@ export const PersonChange = z.object({ disabled: z.boolean() });
 /** An invitation for one address: a link the owner passes on, which that person opens to choose their name and password, once, before it expires. */
 export const InviteCreate = z.object({ email: z.string().max(320) });
 export const Invite = z.object({ link: z.string(), expires: z.string() });
+/** A member's new password, with the one-time link the owner gave them. */
+export const PasswordReset = z.object({ code: z.string().min(1).max(1000), password: z.string().max(1024) });
 export const InviteAccept = z.object({ code: z.string().min(1).max(1000), name: z.string().trim().min(1).max(100), password: z.string().max(1024) });
 
 // --- Tasks: fields, search (Task 5) and the board (Task 7) ---

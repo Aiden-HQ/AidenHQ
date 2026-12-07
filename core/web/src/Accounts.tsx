@@ -31,6 +31,9 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
   const [notice, setNotice] = useState("");
   // The member whose authenticator the owner is about to reset.
   const [resetting, setResetting] = useState<Person | null>(null);
+  // A one-time link just made for a member who lost their password.
+  const [linked, setLinked] = useState<{ who: Person; link: string; expires: string } | null>(null);
+  const makeLink = (p: Person) => void accountApi.resetLink(p.id).then((r) => (setLinked({ who: p, link: r.link, expires: r.expires }), setCopied(false)), fail);
   const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e))), [onSignIn]);
 
   const load = useCallback(async () => {
@@ -151,6 +154,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
               <span className="muted">{p.email}</span>
               {p.role !== "owner" && (
                 <span className="st-device-acts">
+                  {!company && !p.disabled && <Button variant="quiet" size="sm" title="They lost their password: a one-time link lets them choose a new one; older links stop working" onClick={() => makeLink(p)}>New link</Button>}
                   {!company && p.enrolled && !p.disabled && <Button variant="quiet" size="sm" title="They lost their authenticator: it is removed and they set up a new one at sign-in" onClick={() => setResetting(p)}>Reset authenticator</Button>}
                   <Button variant="quiet" size="sm" onClick={act(() => accountApi.setDisabled(p.id, !p.disabled))}>{p.disabled ? "Turn on" : "Turn off"}</Button>
                 </span>
@@ -191,6 +195,18 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
         )}
         </div>
       </Group>
+
+      <Dialog open={linked !== null} onClose={() => setLinked(null)} title="Password link" actions={<Button onClick={() => setLinked(null)}>Done</Button>}>
+        {linked && (
+          <>
+            <p>Send this to {linked.who.name || linked.who.email}. It works once, until {new Date(linked.expires).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}; they choose a new password and keep their authenticator. A newer link stops this one.</p>
+            <div className="st-inline">
+              <Input readOnly aria-label="Password link" value={linked.link} onFocus={(e) => e.currentTarget.select()} />
+              <Button variant="primary" onClick={() => void navigator.clipboard?.writeText(linked.link).then(() => setCopied(true), () => undefined)}>{copied ? "Copied" : "Copy link"}</Button>
+            </div>
+          </>
+        )}
+      </Dialog>
 
       <Dialog
         open={resetting !== null}

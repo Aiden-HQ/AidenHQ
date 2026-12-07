@@ -24,6 +24,10 @@ export const accountApi = {
   /** Adds a member who signs in with this password and an authenticator they enrol; refused under a company sign-in. */
   addPerson: (body: NewPerson) => kernel.post<Of<typeof C.PersonAdded>>("/api/people", body),
   /** Turns a member off (their sessions end) or back on; refused for the owner. */
+  /** A link for a member who lost their password: it works once and replaces an older one. */
+  resetLink: (id: string) => kernel.post<Of<typeof C.Invite>>(path`/api/people/${id}/link`),
+  /** The member's own page, with no session. Answers 422 `invalid_invite` (wrong, used or expired) or `weak_password`. */
+  resetPassword: (body: In<typeof C.PasswordReset>) => kernel.post<Of<typeof C.Ok>>("/api/password/reset", body),
   /** A member's lost authenticator: their sessions end and the authenticator goes; they enrol again at the sign-in page. */
   resetAuthenticator: (id: string) => kernel.post<Of<typeof C.Ok>>(path`/api/people/${id}/reset`),
   setDisabled: (id: string, disabled: boolean) => kernel.post<Of<typeof C.Ok>>(path`/api/people/${id}`, { disabled } satisfies In<typeof C.PersonChange>),

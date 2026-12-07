@@ -151,6 +151,18 @@ describe("Accounts and devices", () => {
     expect(el.textContent).toContain("Lee is signed out.");
   });
 
+  it("makes a member a one-time password link and shows it with when it expires, never for the owner or a turned-off member", async () => {
+    const sent = kernel({ "POST /api/people/u4/link": [200, { link: "https://board.example/#/reset/ahqi_x.y", expires: "2026-12-12T08:00:00Z" }] });
+    const el = await mount();
+    const row = (name: string) => [...el.querySelectorAll(".st-device")].find((r) => r.textContent?.includes(name))!;
+    expect(row("Alex").textContent).not.toContain("New link");
+    expect(row("Sam").textContent).not.toContain("New link");
+    await press(button(row("Lee"), "New link"));
+    expect(sent.find((s) => s.path === "/api/people/u4/link")?.method).toBe("POST");
+    expect((document.querySelector("input[aria-label='Password link']") as HTMLInputElement).value).toBe("https://board.example/#/reset/ahqi_x.y");
+    expect(document.body.textContent).toContain("It works once");
+  });
+
   it("makes an invitation link, shows it with when it expires, and says a refusal plainly", async () => {
     let refuse = true;
     const sent = kernel();
