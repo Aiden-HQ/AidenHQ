@@ -24,7 +24,7 @@ Not in the default bundle. Nothing runs until the module is on and `ci_runners` 
 
 ## App CI template
 
-`template/` is what every app repo's CI starts from: the workflow on these runners (`tests`, `secrets`, `image-changes`, `image-scan`) and the supply-chain checks (`.github/supply-chain/`: the 7-day rule, pin checks, the version picker `best-version.ts`). The image bakes the checks for a local change's check from it. Its files are copies kept in step by `scripts/sync-shared.ts`.
+`template/` is what every app repo's CI starts from: the workflow on these runners (`tests`, `secrets`, `image-changes`, `image-scan`) and the supply-chain checks (`.github/supply-chain/`: the 7-day rule, pin checks, the version picker `best-version.ts`). The image carries the `.github/supply-chain` folder for a local change's check (as legacy mounted it); the workflow reaches an Engineer as files of the product repo. Its files are copies kept in step by `scripts/sync-shared.ts`.
 
 ## How it runs
 
