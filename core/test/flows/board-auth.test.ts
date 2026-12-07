@@ -700,14 +700,25 @@ test("a link replaced while its holder's account is being made creates no accoun
   const cookie = await b.signIn();
   const mint = async () => decodeURIComponent(((await (await b.post("/api/invites", cookie, { email: "ray@example.com" })).json()) as { link: string }).link.split("#/invite/")[1] ?? "");
   const old = await mint();
-  // The old link's password hashing takes a while; the replacement lands inside it (or before it: refused either way).
-  const racing = b.post("/api/invites/accept", "", { code: old, name: "Ray", password: "ray chose this one" });
-  await new Promise((r) => setTimeout(r, 5));
-  const fresh = await mint();
-  const lost = await racing;
-  expect([lost.status, (await lost.json()).code]).toEqual([422, "invalid_invite"]);
+  // The owner's replacement holds the invitation's row; the old link's check passes (it takes no lock), its account
+  // transaction then waits on that row (the barrier) and must find the replacement when the row is released.
+  const held = await b.w.core.store.pool.connect();
+  try {
+    await held.query("begin");
+    await held.query("select 1 from core.invites where email = 'ray@example.com' for update");
+    const racing = b.post("/api/invites/accept", "", { code: old, name: "Ray", password: "ray chose this one" });
+    for (let i = 0; i < 400; i++) {
+      if ((await b.w.core.store.pool.query("select 1 from pg_stat_activity where wait_event_type = 'Lock' and query like '%core.invites%for share%'")).rowCount) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await held.query("update core.invites set issued = issued + 1 where email = 'ray@example.com'");
+    await held.query("commit");
+    const lost = await racing;
+    expect([lost.status, (await lost.json()).code]).toEqual([422, "invalid_invite"]);
+  } finally {
+    held.release();
+  }
   expect((await b.w.core.store.pool.query("select 1 from core.users where email = 'ray@example.com'")).rowCount).toBe(0);
-  expect((await b.post("/api/invites/accept", "", { code: fresh, name: "Ray", password: "ray chose this one" })).status).toBe(200);
 });
 
 test("sessions mark this browser, the session names its build, and a new password ends other sessions", async () => {

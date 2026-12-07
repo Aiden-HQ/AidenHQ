@@ -250,11 +250,11 @@ export function createIdentity(store: Store, secret: (name: string) => string) {
       if (!claim || claim.workspace !== ws || claim.until < now) return refuse("invalid_invite", "this invitation is wrong or has expired");
       // The cheap check first; the account's own transaction takes the invitation's row (a replacement updates it) and checks again.
       const replaced = refuse("invalid_invite", "a newer invitation replaced this one: use the latest link");
-      const latest = (tx: Pick<Tx, "query">) => tx.query("select 1 from core.invites where workspace_id = $1 and email = $2 and issued = $3 for share", [ws, claim.email, claim.issued]);
+      const latest = (q: Pick<Tx, "query">, lock = "") => q.query(`select 1 from core.invites where workspace_id = $1 and email = $2 and issued = $3${lock}`, [ws, claim.email, claim.issued]);
       if (!(await latest(store.pool)).rowCount) return replaced;
       // A spent invitation is refused before any password hashing, and the hashing shares sign-in's bound.
       if (await exists(claim.email)) return refuse("email_taken", "that email already has an account");
-      return bounded(async () => this.signUp(claim.workspace, { email: claim.email, ...b }, "member", async (tx) => ((await latest(tx)).rowCount ? undefined : replaced)));
+      return bounded(async () => this.signUp(claim.workspace, { email: claim.email, ...b }, "member", async (tx) => ((await latest(tx, " for share")).rowCount ? undefined : replaced)));
     },
 
     // Starts enrolment; the first signIn with a code from this authenticator confirms it. Refused once one is confirmed.
