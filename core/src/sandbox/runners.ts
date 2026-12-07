@@ -78,7 +78,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
   const opened = d.whenOpen().then(() => {
     open = true;
   });
-  // Per org: the next wait, when the next mint may go, and when the refusals began.
+  // Per slot (legacy: per unit): the next wait, when the next start may go, and when the failures began.
   const backoff = new Map<string, { delay: number; next: number; since: number; told: boolean; last: number }>();
   // The line this kernel raised for each org's runners, so a line is written once and cleared once, not on every pass.
   const raised = new Map<string, string>();
@@ -98,15 +98,15 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
   /** A start that failed: no token, the launcher refused, or the runner ended within a few seconds of starting (GitHub refused its
    * registration). The org waits 1 s, doubling to a minute; a missing permission is the owner's to fix at once, anything else is
    * told after ten minutes of failures (an outage passes). */
-  async function failed(org: string, kind: "scope" | "other", why: string) {
+  async function failed(slot: string, org: string, kind: "scope" | "other", why: string) {
     const now = d.now();
-    const key = org.toLowerCase();
+    const key = slot;
     const was = backoff.get(key);
     const fresh = !was || now - was.last > BACKOFF_STALE_MS;
     const delay = fresh ? 1000 : Math.min(was.delay * 2, BACKOFF_MAX_MS);
     const b = { delay, next: now + delay, since: fresh ? now : was.since, told: fresh ? false : was.told, last: now };
     backoff.set(key, b);
-    console.error(`runners: ${org}: ${why}; the next attempt waits ${delay / 1000}s`);
+    console.error(`runners: ${slot}: ${why}; the next attempt waits ${delay / 1000}s`);
     if (kind === "scope" || (!b.told && now - b.since >= TELL_AFTER_MS)) {
       b.told = true;
       await raise(org, kind === "scope" ? { label: `CI runners for ${org}`, value: `Reconnect GitHub and allow it to manage ${org}'s runners (admin:org); you must be an owner of ${org}.` } : { label: `CI runners for ${org}`, value: `No runner has stayed up for ten minutes: ${why.slice(0, 150)}` });
@@ -148,28 +148,29 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
         // Up past the quick window: it registered, so the org is healthy again.
         if (at === undefined || now - at >= QUICK_MS) {
           started.delete(w.id);
-          backoff.delete(w.org.toLowerCase());
-          await raise(w.org, null);
+          backoff.delete(w.id);
+          // The org's line goes once none of its slots is failing.
+          if (!want.some((x) => x.org === w.org && backoff.has(x.id))) await raise(w.org, null);
         }
         continue;
       }
       if (at !== undefined) {
         started.delete(w.id);
-        if (now - at < QUICK_MS) await failed(w.org, "other", "a runner ended within seconds of starting (its registration was refused: check the runner group exists)");
+        if (now - at < QUICK_MS) await failed(w.id, w.org, "other", "a runner ended within seconds of starting (its registration was refused: check the runner group exists)");
       }
-      const b = backoff.get(w.org.toLowerCase());
+      const b = backoff.get(w.id);
       if (b && d.now() < b.next) continue;
       // The org's trust is read again right before each mint: a grant revoked during this pass mints nothing more.
       const fresh = desiredRunners(plan, await d.orgs().catch(() => ({ fleet: "", trusted: [] })));
       if (!fresh.want.some((x) => x.id === w.id && x.spec.config === w.spec.config)) continue;
       const m = await d.mint(w.org).catch((e: unknown): Mint => ({ refused: "other", why: e instanceof Error ? e.message : String(e) }));
       if ("refused" in m) {
-        await failed(w.org, m.refused, `no registration token (${m.why})`);
+        await failed(w.id, w.org, m.refused, `no registration token (${m.why})`);
         continue;
       }
       const r = await d.launcher.put(w.id, { gen: GEN, spec: { ...w.spec, token: m.token } }).catch((e: unknown) => ({ refused: e instanceof Error ? e.message : String(e) }));
-      if ("refused" in r) await failed(w.org, "other", `the launcher did not start it (${r.refused})`);
-      else if ("busy" in r) await failed(w.org, "other", "the launcher is busy (pulling the runner image, or the CI firewall is not in place)");
+      if ("refused" in r) await failed(w.id, w.org, "other", `the launcher did not start it (${r.refused})`);
+      else if ("busy" in r) await failed(w.id, w.org, "other", "the launcher is busy (pulling the runner image, or the CI firewall is not in place)");
       else started.set(w.id, d.now());
     }
     const asked = new Set(want.map((w) => w.org.toLowerCase()));

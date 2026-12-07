@@ -59,7 +59,7 @@ export async function runnerBusy(name: string): Promise<boolean> {
  * Creates the container, copies the start file in and starts it. The host copy of the file lives only for the copy, in the
  * launcher's 0700 state folder; a container that did not start is removed, so a retry never finds a half-made one.
  */
-export async function startRunner(o: { state: string; id: string; gen: number; spec: RunnerSpec; image: string; timeoutMs: number }): Promise<void> {
+export async function startRunner(o: { state: string; id: string; gen: number; spec: RunnerSpec; image: string; timeoutMs: number; firewall(): boolean }): Promise<void> {
   const name = containerName(o.id, o.gen);
   const dir = join(o.state, "env");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -74,6 +74,8 @@ export async function startRunner(o: { state: string; id: string; gen: number; s
     const cp = await docker(["cp", file, `${name}:${START_FILE}`], { timeoutMs: 60_000 });
     if (cp.exitCode !== 0) throw new Error(`docker cp: ${cp.stderr.trim().slice(0, 300)}`);
     rmSync(file, { force: true });
+    // The firewall rule again, right before the start: the updater removes every runner container (made ones too) when it fails to load it.
+    if (!o.firewall()) throw new Error("the CI firewall rule is not in place");
     const started = await docker(["start", name], { timeoutMs: 60_000 });
     if (started.exitCode !== 0) throw new Error(`docker start: ${started.stderr.trim().slice(0, 300)}`);
   } catch (e) {

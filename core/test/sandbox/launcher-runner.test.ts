@@ -62,7 +62,7 @@ test("the updater makes the network the launcher checks", () => {
 test("a runner registers with the right labels and group, and its token reaches nothing but config.sh", async () => {
   id = `ci-acme-${RUN}`;
   const spec = RunnerSpec.parse({ kind: "runner", org: "acme", group: "ex44", allowed: ["fleet/*", "acme/app"], token: TOKEN, config: "0123456789abcdef0123456789abcdef" });
-  await startRunner({ state, id, gen: 1, spec, image: IMAGE, timeoutMs: 120_000 });
+  await startRunner({ state, id, gen: 1, spec, image: IMAGE, timeoutMs: 120_000, firewall: () => true });
   await until("the runner's run.sh", async () => spawnSync("docker", ["exec", name(), "test", "-f", "/home/runner/env"]).status === 0, 30_000);
   const args = sh(["exec", name(), "cat", "/home/runner/args"]).trim().split("\n");
   expect(args).toEqual(["--unattended", "--ephemeral", "--disableupdate", "--url", "https://github.com/acme", "--name", expect.stringMatching(/^aidenhq-/), "--labels", "aidenhq", "--work", "_work", "--runnergroup", "ex44"]);
@@ -87,6 +87,13 @@ test("a runner registers with the right labels and group, and its token reaches 
   // Idle: Runner.Worker is not running.
   expect(await runnerBusy(name())).toBe(false);
 }, 180_000);
+
+test("no firewall rule, no start: the made container is removed", async () => {
+  const spec = RunnerSpec.parse({ kind: "runner", org: "acme", allowed: ["fleet/*"], token: TOKEN, config: "0123456789abcdef0123456789abcdef" });
+  const other = `ci-nofw-${RUN}`;
+  await expect(startRunner({ state, id: other, gen: 1, spec, image: IMAGE, timeoutMs: 120_000, firewall: () => false })).rejects.toThrow("firewall");
+  expect(spawnSync("docker", ["inspect", `aidenhq-sbx-${other}-g1`]).status).not.toBe(0);
+}, 120_000);
 
 test("the docker line names no host path, socket or secret", () => {
   const spec = RunnerSpec.parse({ kind: "runner", org: "acme", allowed: ["fleet/*"], token: TOKEN, config: "0123456789abcdef0123456789abcdef" });

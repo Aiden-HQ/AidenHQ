@@ -101,7 +101,7 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
           if (!(await ours(core, [s.coreLeft, s.attempt]))) return { ok: false, why: "the new-core data on this host was not laid out by this cutover: it is left as it is" };
           await core.discard();
         }
-        await core.layout(s.to, s.attempt);
+        await core.layout(s.to, s.attempt, (await ciArgs(legacy, s)).length > 0);
         // Board auth's key, before the kernel's first start (it signs cookies and decrypts the imported TOTP secrets).
         const secret = await legacy.authSecret();
         const have = await core.vaultRead("auth_secret");

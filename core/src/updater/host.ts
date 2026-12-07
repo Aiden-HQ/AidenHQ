@@ -103,7 +103,7 @@ const Services = z.object({ services: z.object({ kernel: z.object({ image: z.str
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<void>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
+export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   const composeFile = join(paths.opt, "compose.yaml");
@@ -151,24 +151,27 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
 
   // The computers network and its firewall rule (core/launcher/computer-net.sh, carried inside this binary): before every `up`, at every
   // install and upgrade, and when the updater service starts, so a reboot or a Docker restart gets the rule back. Idempotent.
-  async function networkUp(): Promise<void> {
+  async function networkUp(): Promise<{ ci: boolean }> {
     const script = o.computerNet ?? join(paths.opt, "computer-net.sh");
     if (!o.computerNet) writeWhole(script, computerNetScript, 0o755);
     await ok(["bash", script], "the computers network");
     // The CI runners' network (legacy aidenhq-ci's values, so a migrated host's is adopted): nothing on the host open to it, no app
     // rules. Its own failure stops only the runners: the marker the launcher starts a runner by is written only once the rule is in
-    // place this boot (/run is a tmpfs), and any runner left running is removed.
+    // place this boot (/run is a tmpfs), and every runner container, started or only created, is removed.
     const marker = ciFirewallMarker(paths);
     rmSync(marker, { force: true });
-    try {
-      await ok(["bash", script], "the CI runners' network", { env: CI_NET_ENV });
+    const ci = await run(["bash", script], { env: CI_NET_ENV });
+    if (ci.code === 0) {
       mkdirSync(dirname(marker), { recursive: true });
       writeWhole(marker, "ok\n");
-    } catch (e) {
-      console.error("updater: the CI runners' network did not come up; no runner starts until it does", e);
-      const ids = (await run(["docker", "ps", "-q", "--filter", "label=aidenhq.kind=runner"])).out.split("\n").filter(Boolean);
-      if (ids.length) await ok(["docker", "rm", "-f", ...ids], "removing the CI runners");
+      return { ci: true };
     }
+    console.error(`updater: the CI runners' network did not come up (${(ci.err || ci.out).trim().slice(0, 300)}); no runner starts until it does`);
+    const ps = await run(["docker", "ps", "-aq", "--filter", "label=aidenhq.kind=runner"]);
+    const ids = ps.out.split("\n").filter(Boolean);
+    const rm = ids.length ? await run(["docker", "rm", "-f", ...ids]) : { code: 0, err: "" };
+    if (ps.code !== 0 || rm.code !== 0) console.error("updater: the CI runners could not be removed", ps.err, rm.err);
+    return { ci: false };
   }
 
   // Seed the kernel's own secrets, provision the container-mounted vault files, learn the workspace an adapter needs, write the compose file and the manifest it is for.

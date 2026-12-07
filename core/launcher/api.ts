@@ -396,7 +396,7 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     for (const b of have) await rmBox(b.name);
     try {
-      await startRunner({ state: cfg.state, id, gen, spec, image, timeoutMs: RUN_MS });
+      await startRunner({ state: cfg.state, id, gen, spec, image, timeoutMs: RUN_MS, firewall: () => Boolean(cfg.ciFirewall && existsSync(cfg.ciFirewall)) });
     } catch (e) {
       throw new Problem(500, "docker_run_failed", e instanceof Error ? e.message : String(e));
     }

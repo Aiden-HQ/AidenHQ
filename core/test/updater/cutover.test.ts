@@ -868,8 +868,8 @@ describe("legacy host commands", () => {
     const root = mkdtempSync(join(tmpdir(), "ahq-drain-"));
     const host = legacyHost({ root, exec, sleep: async () => undefined });
     expect(await host.drainRunners(false)).toEqual({ stopped: ["aidenhq-ci-runner@Aiden-HQ-2.service"], busy: ["aidenhq-ci-runner@1.service"] });
-    // The busy unit's next start waits on its own backoff marker, so it takes no new job after this one.
-    expect(readFileSync(join(root, "data", "ci-runner", "1.backoff"), "utf8")).toBe("60\n");
+    // The busy unit's next start waits on its own backoff marker, so it takes no new job after this one; written as the legacy user.
+    expect(calls.find((c) => c[0] === "runuser")).toEqual(["runuser", "-u", "owner", "--", "sh", "-c", expect.stringContaining("mv -f"), "sh", join(root, "data", "ci-runner"), "1.backoff"]);
     expect(calls.filter((c) => c[0] === "docker" && c[1] === "top").map((c) => c[2])).toEqual(["aidenhq-ci-runner-1", "aidenhq-ci-runner-Aiden-HQ-2"]);
     expect(calls.some((c) => c.includes("disable"))).toBe(false);
     calls.length = 0;
