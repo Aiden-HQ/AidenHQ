@@ -279,6 +279,14 @@ async function importOwed(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<voi
   // The router leases a row for two minutes and deletes it on ack: unleased rows and rows whose lease lapsed are retried by
   // legacy, so they are owed; one taken a moment ago is being delivered.
   const notices = db.rows(Notify, "select id, msg from owner_notify where taken is null or taken < ? order by id", now.getTime() - 2 * 60_000);
+  // A row taken within the lease was being delivered at the freeze: it is neither retried nor lost silently, but listed.
+  const inFlight = db.rows(z.object({ id: z.number() }), "select id from owner_notify where taken >= ? order by id", now.getTime() - 2 * 60_000);
+  for (const n of inFlight) {
+    await store.tx(async (tx) => {
+      await listed(tx, ws, "tail", { kind: "notice", ref: String(n.id), why: "in flight at the freeze: its delivery is not known, so it is not sent again" });
+      await obligation(tx, ws, { key: `import:notify:${n.id}`, store: KERNEL, state: "owner_notify.in_flight", disposition: "history" });
+    });
+  }
   counts.legacy += notices.length;
   for (const n of notices) {
     await store.tx(async (tx) => {
