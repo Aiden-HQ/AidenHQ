@@ -264,7 +264,8 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
   const vaultDir = async () => {
     const env = existsSync(join(root, ".env")) ? readFileSync(join(root, ".env"), "utf8") : "";
     const set = [...env.matchAll(/^\s*AIDENHQ_SECRETS_DIR=["']?([^"'\n]+)["']?\s*$/gm)].pop()?.[1];
-    return set ?? join(await home(), ".config", "aidenhq");
+    // A relative setting is the checkout's own (bootstrap.sh makes it there), never the cutover's working directory.
+    return set ? (isAbsolute(set) ? set : join(root, set)) : join(await home(), ".config", "aidenhq");
   };
 
   // Each legacy app's persistent data: the named volumes of its compose project (mounted or not: `down` keeps them), and a kube

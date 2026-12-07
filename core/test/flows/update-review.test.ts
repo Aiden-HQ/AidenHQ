@@ -33,3 +33,17 @@ test("an escalation is not about intent and does not stop an update", async () =
   const w = world({ decision: "escalate", reason: "private_disclosure" });
   expect(await reviewUpdate(w.review, w.owner, target)).toBe("approved");
 });
+
+test("a retry whose review could not read it again keeps the refusal; an ordinary update still fails open", async () => {
+  const w = world({ decision: "approve", reason: "reviewer_failed: approved (fail open): provider down" });
+  const failOpen = { ...w, review: async (t: UpdateTarget) => (w.seen.push(t), { decision: "approve" as const, reason: "reviewer_failed: approved (fail open): provider down", failOpen: true }) };
+  const asked = { ...target, ownerRequested: true };
+  const added: string[] = [];
+  const refusals = { has: async () => false, add: async (t: UpdateTarget) => void added.push(t.manifestSha256), latest: async () => undefined };
+  // The owner's Retry is the one review that may not fail open: nothing new was read, so the refusal stands.
+  expect(await reviewUpdate(failOpen.review, w.owner, asked, refusals)).toEqual({ refused: expect.stringContaining("the refusal stands") });
+  expect(added).toEqual([]);
+  expect(w.told).toEqual([]);
+  // An update the owner did not ask for still fails open (the reviewer could not judge, and nothing was refused before).
+  expect(await reviewUpdate(failOpen.review, w.owner, target)).toBe("approved");
+});
