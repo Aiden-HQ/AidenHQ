@@ -354,7 +354,7 @@ export async function runTaskTool(e: ToolEnv, name: string, tool: TaskToolName, 
           if (!f.bytes || (!TEXTUAL.test(f.mime) && !/\.(txt|md|csv|json|ya?ml|log|xml|html?)$/i.test(f.name))) return { refused: `${plain(f.name)} (${plain(f.mime)}) can't be read here: ask the user for a PDF, text or image version` };
           return { text: pageOf(f.name, f.bytes.toString("utf8"), p.offset) };
         });
-        if (!("pdf" in found)) return found;
+        if (!("bytes" in found) || !found.bytes) return found;
         const text = await pdfText(found.bytes);
         return text ? { text: pageOf(found.pdf, text, p.offset, " (text version)") } : { refused: `${plain(found.pdf)} (application/pdf) can't be read here: ask the user for a PDF, text or image version` };
       });
