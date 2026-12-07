@@ -240,6 +240,9 @@ export type RunResult = z.infer<typeof RunResult>;
 export const Hint = z.object({ id: RunId, gen: z.number().int().positive(), exitCode: z.number().int().nullable() }).strict();
 export type Hint = z.infer<typeof Hint>;
 
+// Every prebuilt repo image's tag starts here: such an image is local only, never pulled.
+export const REPO_IMAGE = "aidenhq-repo/";
+
 // Rootless BuildKit, the build kind's builder (legacy services/computer/builder.ts's pin).
 export const BUILDKIT_IMAGE = "docker.io/moby/buildkit:v0.35.1-rootless@sha256:7d02292556e66feea6d2d89b7ec143503b57e4f59a4efc6b7ece8547e4d3e5be";
 

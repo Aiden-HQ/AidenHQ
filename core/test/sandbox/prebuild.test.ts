@@ -102,6 +102,7 @@ afterAll(() => {
 
 let w: World | undefined;
 afterEach(async () => {
+  limit.max = 4;
   await w?.close();
   w = undefined;
 });
@@ -163,6 +164,8 @@ async function prebuild(x: World) {
 
 test("a changed cache key builds once", async () => {
   const x = await kernel();
+  // One computer: a build that is staging its base holds it, and still starts on it once staged.
+  limit.max = 1;
   await prebuild(x);
   await prebuild(x);
   const first = await images(x);

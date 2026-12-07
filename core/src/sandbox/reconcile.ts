@@ -186,9 +186,11 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       if (e.kind === "stop") await d.launcher.stop(r.id, e.gen, "stop");
       if (e.kind === "ensure" || e.kind === "relaunch") {
         // A box waits for a computer, a relaunch too (its last one is gone); it stays launching until one frees.
-        if ((busy.get(r.workspace_id) ?? 0) >= d.computersMax(r.workspace_id)) continue;
+        // A run already staging holds its computer (counted above) and goes on to start on it.
+        const held = contexted.has(`${r.id}:${e.gen}`);
+        if (!held && (busy.get(r.workspace_id) ?? 0) >= d.computersMax(r.workspace_id)) continue;
         const out = await ensure(r, e.gen);
-        if (out === true || (out === false && contexted.has(`${r.id}:${e.gen}`))) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
+        if (!held && (out === true || (out === false && contexted.has(`${r.id}:${e.gen}`)))) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
       }
     }
   }

@@ -10,7 +10,7 @@ import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { ensureAppNetwork, memberHosts, removeAppNetwork } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
-import { type AppSpec, type AppStatus, BuildResult, CheckpointManifest, CheckResult, containerName, PutRun, type RunResult, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
+import { type AppSpec, type AppStatus, BuildResult, CheckpointManifest, CheckResult, containerName, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 
 class Problem extends Error {
@@ -185,7 +185,11 @@ export function controlServer(cfg: Config, runtime: string) {
   async function loadBuild(b: Box): Promise<{ tag: string | null; why?: string }> {
     const out = dir(b);
     if (b.exitCode !== 0 || !b.tag) return { tag: null };
-    if (existsSync(join(out, "loaded"))) return { tag: b.tag };
+    if (existsSync(join(out, "loaded"))) {
+      rmSync(join(out, "image.tar"), { force: true });
+      rmSync(baseDir(cfg.state, b.id), { recursive: true, force: true });
+      return { tag: b.tag };
+    }
     if (!existsSync(join(out, "image.tar"))) return { tag: null, why: "the build left no image" };
     const l = await docker(["load", "-q", "-i", join(out, "image.tar")], { timeoutMs: 20 * 60_000 });
     const loaded = /Loaded image(?: ID)?: (\S+)/.exec(l.stdout)?.[1];
@@ -206,9 +210,12 @@ export function controlServer(cfg: Config, runtime: string) {
       const same = have.find((b) => b.gen === gen);
       // A container that never started (the launch was cut off) is removed and run again.
       if (same && same.state !== "created") return view(same);
-      // A run's image is in Docker or can be pulled; one that is neither (a removed repo image) is refused, never retried.
-      if ((spec.kind === "session" || spec.kind === "check") && (await docker(["image", "inspect", spec.image])).exitCode !== 0 && (await docker(["pull", spec.image], { timeoutMs: RUN_MS })).exitCode !== 0) {
-        throw new Problem(400, "no_image", `${spec.image} is not in Docker and cannot be pulled`);
+      // A repo image is local only: one Docker lost is refused (the kernel falls back to the computer image), never pulled
+      // from a registry. Any other missing image is pulled, and a failed pull is retried.
+      if ((spec.kind === "session" || spec.kind === "check") && (await docker(["image", "inspect", spec.image])).exitCode !== 0) {
+        if (spec.image.startsWith(REPO_IMAGE)) throw new Problem(400, "no_image", `${spec.image} is not in Docker`);
+        const p = await docker(["pull", spec.image], { timeoutMs: RUN_MS });
+        if (p.exitCode !== 0) throw new Problem(503, "busy", `pulling ${spec.image}: ${p.stderr.trim().slice(0, 300)}`);
       }
       // A check runs only on the snapshot the kernel sent; without it the run is refused, never started on an empty tree.
       if (spec.kind === "check" && !existsSync(join(inDir(cfg.state, id), "ws"))) throw new Problem(409, "no_context", `run ${id} has no workspace snapshot`);

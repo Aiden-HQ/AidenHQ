@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { ComputerYaml, setupDecl } from "../../launcher/protocol.ts";
+import { ComputerYaml, REPO_IMAGE, setupDecl } from "../../launcher/protocol.ts";
 import { SandboxId, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { serialPass } from "../work/index.ts";
@@ -36,7 +36,7 @@ const KEEP = 2;
 const RECENT_DAYS = 14;
 
 // The tag a repo image gets: Docker's grammar, lowercase, one per repo and key.
-export const repoImageTag = (repo: string, key: string) => `aidenhq-repo/${repo.toLowerCase().replace(/[^a-z0-9._-]+/g, "-")}:${key.slice(0, 12)}`;
+export const repoImageTag = (repo: string, key: string) => `${REPO_IMAGE}${repo.toLowerCase().replace(/[^a-z0-9._-]+/g, "-")}:${key.slice(0, 12)}`;
 
 // The build's Dockerfile: the bundle cloned at the repo's default-branch head, setup run as a session would run it (network
 // on, no credential), the marker the runner reads, and a workspace any session uid may write.
