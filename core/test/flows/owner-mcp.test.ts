@@ -548,7 +548,7 @@ test("build_guide serves the product's files in pages, then the instance's facts
     // The base is the instance's main, as one bare 40-character commit (a fence would break the proposal's `base`).
     expect(r.structuredContent?.base).toBe(base);
     if (sc.facts) facts++;
-    else pages.push(r.content[0]?.text.split("\n{")[0] ?? "");
+    else pages.push((r.content[0]?.text ?? "").split("\n{")[0] ?? "");
     if (!sc.next_cursor) break;
     cursor = sc.next_cursor;
   }

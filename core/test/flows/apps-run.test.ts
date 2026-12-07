@@ -247,3 +247,25 @@ test("an install with no deploy port answers a deploy without starting anything"
   expect(await a.write("app_deploy", { name: "dash", image: digest(1) })).toMatchObject({ ok: false, app: "dash", detail: expect.stringContaining("apps.status") });
   expect(a.fake.starts).toEqual([]);
 }, 60_000);
+
+test("the owner's own page lists, reads and deploys every app, never as an agent, and a member's key reaches nothing", async () => {
+  const a = await runWorld();
+  h = a;
+  // The Board's page route: a read through the host's owner path, a write as the owner's own press (record, executor, receipt).
+  const press = (tool: string, args: Record<string, unknown>, key: string) => a.core.writes.ownerWrite(a.ws, { connection: "apps", tool, args, user: a.ownerId, key });
+  const deployed = await press("app_deploy", { name: "dash" }, "press-1");
+  expect(deployed).toMatchObject({ kind: "ok", result: { ok: true, app: "dash", gen: 1 } });
+  // The same press again answers the recorded outcome and starts nothing.
+  expect(await press("app_deploy", { name: "dash" }, "press-1")).toEqual(deployed);
+  expect(a.fake.starts).toHaveLength(1);
+  const listed = await a.host.readOwner({ connection: "apps", tool: "app_list", args: {} });
+  // Each row carries what the module declares for the page's Details (calls here), and no address while nothing shares or exposes it.
+  expect(listed).toMatchObject({ kind: "ok", result: [{ name: "dash", owner: "dash-bot", description: expect.any(String), calls: { apps: ["app_list"] }, status: { gen: 1 } }, { name: "pad", owner: "pad-bot", status: null }] });
+  if (listed.kind !== "ok" || !Array.isArray(listed.result)) throw new Error("no list");
+  expect(listed.result.map((r: { url?: string }) => r.url)).toEqual([undefined, undefined]);
+  expect(await a.host.readOwner({ connection: "apps", tool: "app_status", args: { name: "pad" } })).toMatchObject({ kind: "ok", result: { name: "pad", status: null } });
+  expect(await a.host.readOwner({ connection: "apps", tool: "app_logs", args: { name: "dash" } })).toMatchObject({ kind: "ok", result: { log: "dash log" } });
+  expect(await press("app_restart", { name: "dash" }, "press-2")).toMatchObject({ kind: "ok", result: { ok: true, gen: 2 } });
+  // An agent still acts only on what it owns: the owner's reach is not an agent's.
+  await expect(a.read("app_status", { name: "pad" }, { module: "dash", agent: "dash-bot" })).rejects.toThrow("only app pad's owner (pad-bot)");
+}, 60_000);

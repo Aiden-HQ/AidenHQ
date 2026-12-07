@@ -12,7 +12,7 @@ import { ownerTool, type OwnerTool, type ToolCtx } from "./mcp.ts";
 const fail = (r: unknown): r is Refusal => isRefusal(r);
 
 /** A reply stays under ~8k characters ([R:design.small-replies]): this many characters of guide text a page. */
-export const GUIDE_PAGE = 3500;
+const GUIDE_PAGE = 3500;
 
 export type AppsToolsDeps = {
   /** The apps platform's folder (core/modules/apps-platform): the other modules' files sit beside it. */
@@ -53,7 +53,7 @@ function section(text: string, heading: string): string | undefined {
 }
 
 /** Text cut into pages at line ends, losing nothing: the pages joined are the text exactly (a longer line is cut where the page ends). */
-export function paged(text: string, size = GUIDE_PAGE): string[] {
+function paged(text: string, size = GUIDE_PAGE): string[] {
   const out: string[] = [];
   let cur = "";
   for (let line of text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
@@ -70,7 +70,7 @@ export function paged(text: string, size = GUIDE_PAGE): string[] {
 }
 
 /** The guide's text for a kind: its process, then each piece of material under its source path. A file the product lacks is named, never skipped. */
-export function guideText(root: string, kind: "app" | "teammate"): { text: string } | { missing: string[] } {
+function guideText(root: string, kind: "app" | "teammate"): { text: string } | { missing: string[] } {
   const file = (rel: string) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : undefined);
   const guide = file(GUIDE);
   const material = MATERIAL[kind].map((s) => ({ s, text: file(s.file) }));
@@ -93,7 +93,7 @@ const tokens = (root: string): string[] => {
 
 const Obj = z.record(z.string(), z.unknown());
 // app_list answers the app rows alone (today), or the rows with the build records beside them.
-const Listed = z.union([z.array(z.unknown()).transform((apps) => ({ apps, builds: [] as unknown[] })), z.object({ apps: z.array(z.unknown()), builds: z.array(z.unknown()).default([]) })]);
+const Listed = z.union([z.array(z.unknown()).transform((apps): { apps: unknown[]; builds: unknown[] } => ({ apps, builds: [] })), z.object({ apps: z.array(z.unknown()), builds: z.array(z.unknown()).default([]) })]);
 const AppsAnswer = z.object({ result: z.unknown() });
 const Teammates = z.object({ rows: z.array(z.object({ name: z.string(), job: z.string(), onTeam: z.boolean() }).loose()).default([]) }).loose();
 const ConnRows = z.array(z.object({ connection: z.string(), tool: z.string(), access: z.string() }));

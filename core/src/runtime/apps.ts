@@ -27,6 +27,14 @@ export type AppsHost = {
 
 const NAME = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
 const IMAGE = AppSpec.shape.image;
+// What the app's list shows of its declaration (the page's Details).
+const Listed = z.object({
+  title: z.string().optional(),
+  description: z.string().optional(),
+  sources: z.array(z.string()).optional(),
+  calls: z.record(z.string(), z.array(z.string())).optional(),
+  actions: z.array(z.object({ name: z.string(), does: z.string(), inputs: z.array(z.string()).optional() })).optional(),
+});
 const Decl = z.object({
   repo: z.string().optional(),
   own_repo: z.string().optional(),
@@ -94,18 +102,34 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   const App = z.strictObject({ name: NAME });
   const Gen = z.strictObject({ name: NAME, gen: z.number().int().positive() });
 
-  // The apps this caller may act on.
+  // The apps this caller may act on, each with what its module declares (sources, calls, actions) and where people open it.
   add("apps.list", z.strictObject({}), async (call) => {
     const who = await callerOf(call);
     const { rows } = await d.store.pool.query(
-      `select a.name, a.module, a.owner, a.decl->>'title' as title, a.decl->>'description' as description from core.apps a
+      `select a.name, a.module, a.owner, a.decl from core.apps a
          join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
        where a.workspace_id = $1 and a.enabled order by a.name`,
       [d.ws],
     );
-    return rows
-      .filter((r) => mayAct(call, who, { name: String(r.name), owner: String(r.owner) }))
-      .map((r) => ({ name: String(r.name), module: String(r.module), owner: String(r.owner), title: r.title ?? String(r.name), description: String(r.description ?? "") }));
+    const shown = rows.filter((r) => mayAct(call, who, { name: String(r.name), owner: String(r.owner) }));
+    return Promise.all(
+      shown.map(async (r) => {
+        const decl = Listed.safeParse(r.decl);
+        const x = decl.success ? decl.data : {};
+        const url = await d.appUrl?.(String(r.name));
+        return {
+          name: String(r.name),
+          module: String(r.module),
+          owner: String(r.owner),
+          title: x.title ?? String(r.name),
+          description: x.description ?? "",
+          ...(x.sources?.length ? { sources: x.sources } : {}),
+          ...(x.calls && Object.keys(x.calls).length ? { calls: x.calls } : {}),
+          ...(x.actions?.length ? { actions: x.actions } : {}),
+          ...(url ? { url } : {}),
+        };
+      }),
+    );
   });
   add("apps.status", App, async (call, a) => (await live(call, a.name), d.port.status(a.name)));
   add("apps.logs", App, async (call, a) => (await live(call, a.name), { log: await d.port.logs(a.name) }));

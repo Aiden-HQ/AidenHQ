@@ -4,9 +4,11 @@ import { QUERIES, useQuery } from "../../queries";
 import { Banner, Button, Card, Facts, Field, Input, Select, Tag, Tags } from "../../ui";
 import type { AppAccess } from "./data";
 
-const DEFAULT_ROLES = [["blocked", "No one"], ["member", "Members"], ["viewer", "Viewers"]] as const;
-const PERSON_ROLES = [["member", "Member"], ["viewer", "Viewer"], ["admin", "Admin"], ["blocked", "Blocked"]] as const;
-const DEFAULT_WORD: Record<string, string> = { blocked: "No one else", member: "Everyone with an account, as a member", viewer: "Everyone with an account, as a viewer" };
+// The roles an app understands are its own (it keys its rules on `user.role`): these are the ones every app can use, and a role the
+// app's people already hold still shows as itself.
+const DEFAULT_ROLES = [["blocked", "No one"], ["member", "Everyone with an account"]] as const;
+const PERSON_ROLES = [["member", "Member"], ["admin", "Admin"], ["blocked", "Blocked"]] as const;
+const DEFAULT_WORD: Record<string, string> = { blocked: "No one else", member: "Everyone with an account, as a member" };
 
 /**
  * Who may open one app besides you: the address it is shared at, what everyone with an account gets, and the people with a
@@ -17,6 +19,7 @@ export function Sharing({ app, access, toast }: { app: string; access?: AppAcces
   const [editing, setEditing] = useState(false);
   const shown: AppAccess = access ?? { app, host: null, aud: null, default_role: "blocked", roles: [] };
   const [host, setHost] = useState("");
+  const [aud, setAud] = useState("");
   const [role, setRole] = useState("blocked");
   const [email, setEmail] = useState("");
   const [person, setPerson] = useState("member");
@@ -41,6 +44,7 @@ export function Sharing({ app, access, toast }: { app: string; access?: AppAcces
   }
   const open = () => {
     setHost(shown.host ?? "");
+    setAud(shown.aud ?? "");
     setRole(shown.default_role);
     setError("");
     setEditing(true);
@@ -63,11 +67,12 @@ export function Sharing({ app, access, toast }: { app: string; access?: AppAcces
           className="apps-share"
           onSubmit={(e) => {
             e.preventDefault();
-            void write(() => api.setAppAccess(app, { host: host.trim() || null, default_role: role }), "Sharing saved").then((ok) => ok && setEditing(false));
+            void write(() => api.setAppAccess(app, { host: host.trim() || null, aud: aud.trim() || null, default_role: role }), "Sharing saved").then((ok) => ok && setEditing(false));
           }}
         >
           <Field label="Address" help="The host people open it at, like tracker.example.com. Leave empty to share with no one.">{(id, note) => <Input id={id} aria-describedby={note} value={host} onChange={(e) => setHost(e.target.value)} placeholder="tracker.example.com" inputMode="url" autoCapitalize="none" spellCheck={false} />}</Field>
-          <Field label="Everyone else gets" help="Anyone with an account who has no role of their own.">{(id) => <Select id={id} value={role} options={DEFAULT_ROLES} onChange={setRole} />}</Field>
+          <Field label="Audience tag" help="Only when sign-in goes through Cloudflare Access or a front door: that host's audience tag. Leave empty for AidenHQ accounts.">{(id, note) => <Input id={id} aria-describedby={note} value={aud} onChange={(e) => setAud(e.target.value)} autoCapitalize="none" spellCheck={false} />}</Field>
+          <Field label="Everyone else gets" help="Anyone with an account who has no role of their own.">{(id) => <Select id={id} value={role} options={DEFAULT_ROLES.some(([v]) => v === role) ? DEFAULT_ROLES : [...DEFAULT_ROLES, [role, role]]} onChange={setRole} />}</Field>
           <div className="apps-share-actions">
             <Button type="submit" disabled={busy}>Save</Button>
             <Button variant="quiet" onClick={() => setEditing(false)} disabled={busy}>Cancel</Button>

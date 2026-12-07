@@ -79,13 +79,16 @@ export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
       if (typeof name !== "string") return name;
       const { host, aud, default_role: role } = ctx.input;
       if (host && host === board()) return refuse("host_taken", "that is the Board's own address");
-      const before = await read(ctx.ws, name);
-      const next = { host: host === undefined ? before.host : host, aud: aud === undefined ? before.aud : aud, role: role ?? before.default_role };
+      // One statement, so two overlapping saves each change only the fields they name: an omitted field keeps the row's value, an
+      // explicit null clears it, and an audience tag belongs to its host (a new host with none named drops the old one's).
       try {
         await pool.query(
-          `insert into core.app_access (workspace_id, app, host, aud, default_role) values ($1, $2, $3, $4, $5)
-           on conflict (workspace_id, app) do update set host = excluded.host, aud = excluded.aud, default_role = excluded.default_role`,
-          [ctx.ws, name, next.host, next.aud, next.role],
+          `insert into core.app_access (workspace_id, app, host, aud, default_role) values ($1, $2, $3, $4, coalesce($7, 'blocked'))
+           on conflict (workspace_id, app) do update set
+             host = case when $5 then excluded.host else core.app_access.host end,
+             aud = case when $6 then excluded.aud when $5 and excluded.host is distinct from core.app_access.host then null else core.app_access.aud end,
+             default_role = coalesce($7, core.app_access.default_role)`,
+          [ctx.ws, name, host ?? null, aud ?? null, host !== undefined, aud !== undefined, role ?? null],
         );
       } catch (err) {
         // core.app_access.host is unique across apps: one host opens one app.

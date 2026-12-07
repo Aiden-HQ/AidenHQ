@@ -132,10 +132,10 @@ describe("the sharing controls", () => {
       input.dispatchEvent(new Event(input instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
     };
     await act(async () => set(el.querySelector<HTMLInputElement>('input[placeholder="tracker.example.com"]')!, " alpha.team.example.com "));
-    await act(async () => set(el.querySelectorAll<HTMLSelectElement>("select")[0]!, "viewer"));
+    await act(async () => set(el.querySelectorAll<HTMLSelectElement>("select")[0]!, "member"));
     await act(async () => el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     await flush();
-    expect(sent[0]).toEqual({ path: "/api/apps/alpha/access", body: { host: "alpha.team.example.com", default_role: "viewer" } });
+    expect(sent[0]).toEqual({ path: "/api/apps/alpha/access", body: { host: "alpha.team.example.com", aud: null, default_role: "member" } });
     expect(toasts).toContain("Sharing saved");
     // A person is added through the roles route and removed with null.
     await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Change who can open it")!.click());

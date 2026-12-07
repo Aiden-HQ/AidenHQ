@@ -471,7 +471,7 @@ export const api = {
   appRun: (tool: "app_deploy" | "app_restart" | "app_rollback", name: string, request: string) => pageTool(APPS_PAGE, tool, { name }, request).then((r) => writeFailure(r.result)),
   /** The agents that build (the apps platform's, the agent builder's), found on the roster by their keys. */
   buildBuilders: () =>
-    api.roster().then(({ roster }) => {
+    api.agents().then(({ roster = [] }) => {
       const find = (key: string) => roster.find((a) => a.key === key);
       const pick = (key: string) => { const a = find(key); return a ? { key, name: a.name } : null; };
       return { app: pick(BUILDER_KEYS.app), teammate: pick(BUILDER_KEYS.teammate) };

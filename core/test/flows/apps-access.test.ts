@@ -45,6 +45,14 @@ test("the owner reads and changes an app's sharing; every write lands in the row
   await s.call("POST", "/api/apps/:app/roles", "alpha", { email: "ana@example.com", role: "viewer" });
   const after = await s.call("POST", "/api/apps/:app/roles", "alpha", { email: "bo@example.com", role: null });
   expect(after).toEqual({ app: "alpha", host: "alpha.team.example.com", aud: "aud-1", default_role: "blocked", roles: [{ email: "ana@example.com", role: "viewer" }] });
+  // An audience belongs to its host: a new host with none named drops the old one's; an audience alone keeps the host; null clears.
+  await s.call("POST", "/api/apps/:app/access", "alpha", { host: "alpha2.team.example.com" });
+  expect(await s.call("GET", "/api/apps/:app/access", "alpha", {})).toMatchObject({ host: "alpha2.team.example.com", aud: null, default_role: "blocked" });
+  await s.call("POST", "/api/apps/:app/access", "alpha", { aud: "aud-2" });
+  expect(await s.call("GET", "/api/apps/:app/access", "alpha", {})).toMatchObject({ host: "alpha2.team.example.com", aud: "aud-2" });
+  await s.call("POST", "/api/apps/:app/access", "alpha", { host: null });
+  expect(await s.call("GET", "/api/apps/:app/access", "alpha", {})).toMatchObject({ host: null, aud: null });
+  await s.call("POST", "/api/apps/:app/access", "alpha", { host: "alpha.team.example.com", aud: "aud-1" });
   // The list holds every enabled app (the launcher's cards), a disabled one left out.
   expect(await s.call("GET", "/api/app-access", "", {})).toEqual({ apps: [after, { app: "beta", host: null, aud: null, default_role: "blocked", roles: [] }] });
   // Another app's rows are never touched.
