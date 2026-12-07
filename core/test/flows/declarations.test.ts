@@ -161,6 +161,7 @@ test("after_setup runs once when Get started finishes, and a third-party routine
 
 test("a recipe run is held to its uses on every route", async () => {
   h = await world({ local: root({ kit, peer: join(decl, "peer"), "kit-recipe": join(decl, "kit-recipe") }) });
+  const x = h;
   const [s] = await h.q("select task_template, needs from core.schedules where key = 'kit-recipe.kit-digest'");
   expect(s?.task_template.tools).toEqual(["core.task_create", "kit.kit_list", "web.search"]);
   expect(s?.needs).toEqual(["kit"]);
@@ -174,7 +175,7 @@ test("a recipe run is held to its uses on every route", async () => {
   let other: TaskId | undefined;
   h.bodies.set(bot, async (a) => {
     // The kit's own daily routine is due on the same pass; only the recipe's digest (and what it files) is under test.
-    if (a.task === other || (await h.q("select 1 from core.tasks where id = $1 and title = 'Kit daily note'", [a.task])).length) return {};
+    if (a.task === other || (await x.q("select 1 from core.tasks where id = $1 and title = 'Kit daily note'", [a.task])).length) return {};
     if (child === undefined) {
       results.list = await a.tool("list", { connection: "kit", tool: "kit_list", args: {} });
       results.digest = await note(a);
