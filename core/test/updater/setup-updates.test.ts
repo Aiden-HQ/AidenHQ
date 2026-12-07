@@ -8,13 +8,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostSetup, type Exec, type Paths } from "../../src/updater/index.ts";
 
-function world() {
+function world(o: { own?: (path: string) => void } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "setup-updates-"));
   const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
   const roots = { etc: join(tmp, "etc"), home: join(tmp, "root"), run: join(tmp, "tmpfs") };
   const calls: string[] = [];
-  const run: Exec = async (argv) => (calls.push(argv.join(" ")), { code: 0, out: "", err: "" });
-  return { paths, roots, calls, setup: hostSetup({ run, paths, roots, log: () => undefined }) };
+  // The vault's commands are stubs: a TPM answer, a recovery key of the expected length, and a mounted view.
+  const run: Exec = async (argv) => {
+    calls.push(argv.join(" "));
+    if (argv[0] === "gocryptfs-xray") return { code: 0, out: `${"a".repeat(64)}\n`, err: "" };
+    if (argv[0] === "systemd-creds" && argv[1] === "encrypt") writeFileSync(argv.at(-1) ?? "", "");
+    return { code: 0, out: "", err: "" };
+  };
+  return { paths, roots, calls, setup: hostSetup({ run, paths, roots, log: () => undefined, ...(o.own ? { own: o.own } : {}) }) };
 }
 
 test("setup turns on unattended upgrades with no automatic reboot and the daily kernel timer", async () => {
@@ -52,4 +58,22 @@ test("the carried script refreshes, upgrades only the installed, unheld linux* p
     "-o DPkg::Lock::Timeout=600 -o Dir::Etc::preferences=/etc/apt/aidenhq-kernel-updates.preferences -o Dir::Etc::preferencesparts= -y --no-remove --mark-auto -o Dpkg::Options::=--force-confold install --only-upgrade linux-image-test",
     "-o DPkg::Lock::Timeout=600 -y autoremove --purge",
   ]);
+});
+
+test("a fresh vault hands its cipher folder to the containers' uid", async () => {
+  const owned: string[] = [];
+  const w = world({ own: (p) => void owned.push(p) });
+  mkdirSync(w.roots.home, { recursive: true });
+  await w.setup.vault();
+  expect(owned).toEqual([join(w.paths.data, "vault.enc")]);
+});
+
+test("a rerun on an initialised vault still hands its cipher folder to the containers' uid", async () => {
+  const owned: string[] = [];
+  const w = world({ own: (p) => void owned.push(p) });
+  const cipher = join(w.paths.data, "vault.enc");
+  mkdirSync(cipher, { recursive: true });
+  writeFileSync(join(cipher, "gocryptfs.conf"), "{}");
+  await w.setup.vault();
+  expect(owned).toEqual([cipher]);
 });

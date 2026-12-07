@@ -89,9 +89,10 @@ class SkipInit extends Error {}
 const releases: Record<string, { distro: string; apt: Record<string, string>; base?: Record<string, string> }> = pins.releases;
 export type Setup = ReturnType<typeof hostSetup>;
 
-export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void; tailscale?: boolean; mirror?: string; roots?: Roots }) {
+export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void; tailscale?: boolean; mirror?: string; roots?: Roots; own?(path: string): void }) {
   const paths = o.paths ?? Paths;
   const roots = o.roots ?? ROOTS;
+  const own = o.own ?? ((p: string) => { if (process.getuid?.() === 0) chownSync(p, UID, UID); });
   const sealed = join(roots.etc, "credstore.encrypted", "aidenhq-core-vault");
   const recovery = join(roots.home, "aidenhq-core-vault-recovery.txt");
   const unitDir = join(roots.etc, "systemd", "system");
@@ -266,6 +267,8 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       } finally {
         rmSync(tmp, { recursive: true, force: true });
       }
+      // gocryptfs creates entries with its caller's credentials, so uid 10001 needs the cipher folder: own it on every run (a rerun converges).
+      own(cipher);
       mkdirSync(paths.secrets, { recursive: true, mode: 0o700 });
       noRestarts();
       mkdirSync(unitDir, { recursive: true });
