@@ -716,7 +716,7 @@ export function createWrites(d: WriteDeps) {
     const wait = waitName(dec.origin_key, "decision", dec.id);
     await d.taskWaits.resumed(tx, ws, dec.task_id, wait, { decision: "expired" }, system);
     await d.engine.signal(tx, wait, { decision: "expired" });
-    await recordNotice(tx, ws, { source: "core", key: `decision.expired:${dec.id}`, actor: system, task: dec.task_id, notice: { kind: "info", text: "A decision you were asked for expired before you answered, so its write was cancelled." } });
+    await recordNotice(tx, ws, { source: "core", key: `decision.expired:${dec.id}`, actor: system, task: dec.task_id, notice: { kind: "alert", text: "A decision you were asked for expired before you answered, so its write was cancelled." } });
     return true;
   }
 
