@@ -36,7 +36,7 @@ export type ConnectRow = { module: string; connection: string; title: string; st
 /** Task 9's connection tiles (`GET /api/connections`) over 3a's `core.connections`. */
 export type ConnectPort = { tiles(ws: WorkspaceId): Promise<ConnectRow[]> };
 /** Phase 7's updater: Update now, and Retry of the refused update. `to: "retry"` re-runs the refused release itself. */
-export type UpdaterPort = { update(ws: WorkspaceId, to: "main" | "retry", by: Actor): Promise<{ said: string } | Refusal> };
+export type UpdaterPort = { update(ws: WorkspaceId, to: "main" | "retry", by: Actor, manifestSha256?: string): Promise<{ said: string } | Refusal> };
 export type McpPage = { id: string; module: string; title: string; view: string; tools: string[] };
 export type PageContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 export type PageAnswer = { content: PageContent[]; structuredContent?: Record<string, unknown>; isError?: boolean };
@@ -728,12 +728,12 @@ function boardTools(): OwnerTool[] {
     ownerTool({
       name: "update",
       description: "Update now (`main`) or retry the update the reviewer refused (`retry`). An update checks the release first and says why not when it refuses; a retry re-runs the refused release as your own request.",
-      input: z.object({ to: z.enum(["main", "retry"]) }),
+      input: z.object({ to: z.enum(["main", "retry"]), manifestSha256: z.string().optional() }),
       access: "destructive",
       async run(c, a) {
         const port = c.ports.updater;
         if (!port) return refuse("not_installed", "the updater is not installed");
-        const r = await port.update(c.ws, a.to, c.by);
+        const r = await port.update(c.ws, a.to, c.by, a.manifestSha256);
         return fail(r) ? r : { text: "The updater answered.", data: r };
       },
     }),

@@ -71,7 +71,7 @@ export type BoardOpts = {
   // More routes on the Board's gate (first run, today), beside sign-in's and the live streams.
   routes?: (p: Parts & { ws: WorkspaceId }) => AnyRoute[];
   // The update loop (Update now, Retry): absent, the owner's Update tool refuses `not_wired`.
-  updates?: { updateNow(): Promise<string>; retryRefused(): Promise<string>; refused(): Promise<{ release: string; reason: string; at: Date } | undefined> };
+  updates?: { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined> };
 };
 
 type Parts = {
@@ -204,7 +204,7 @@ const ConnRow = z.object({ name: z.string(), module: z.string(), status: z.enum(
 function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["library"], appSessions?: AppSessionsPort, updates?: BoardOpts["updates"]): McpPorts {
   return {
     ...(appSessions ? { appSessions } : {}),
-    ...(updates ? { updater: { update: async (_ws, to, _by) => (to === "main" ? { said: await updates.updateNow() } : { said: await updates.retryRefused() }) } } : {}),
+    ...(updates ? { updater: { update: async (_ws, to, _by, manifestSha256) => (to === "main" ? { said: await updates.updateNow() } : { said: await updates.retryRefused(manifestSha256) }) } } : {}),
     modules: {
       async list(ws) {
         const { rows } = await store.pool.query("select name, tier, enabled, state, why from core.modules where workspace_id = $1 and digest <> $2 order by name", [ws, KERNEL_DIGEST]);
@@ -326,9 +326,9 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
               updates: {
                 refused: async () => {
                   const r = await o.updates!.refused();
-                  return r ? { release: r.release, reason: r.reason, at: r.at.toISOString() } : undefined;
+                  return r ? { release: r.release, manifestSha256: r.manifestSha256, reason: r.reason, at: r.at.toISOString() } : undefined;
                 },
-                retry: () => o.updates!.retryRefused(),
+                retry: (manifestSha256: string) => o.updates!.retryRefused(manifestSha256),
               },
             }
           : {}),

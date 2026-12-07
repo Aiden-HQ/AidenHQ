@@ -2,7 +2,7 @@
 // finds updates, has the installed reviewer read each one and asks the updater to run only an approved one. The updater never calls
 // the kernel; the kernel never runs a host command.
 import { z } from "zod";
-import { inNightWindow } from "../updater/index.ts";
+import { compareCore, inNightWindow } from "../updater/index.ts";
 import { HostResult, type HostConfig, type UpdaterClient } from "../settings/index.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
 
@@ -116,9 +116,10 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
   async function consider(s: UpdaterStatus, now: boolean, retry?: RefusedUpdate, ownerAsked = false): Promise<string> {
     const a = retry ?? s.available;
     if (!a) return "nothing available";
-    // A retry or Update now names the release itself, so its upgrade mode is not what stands: the owner asked for it.
+    // A retry or Update now names the release itself, so its upgrade mode is not what stands: the owner asked for it. A manual
+    // release still needs the installer (the updater refuses it with origin "kernel"), so the owner is told that, not "started".
     const asked = Boolean(retry) || ownerAsked;
-    if (!asked && "upgrade" in a && a.upgrade === "manual") return `${a.release} needs the installer: run it again`;
+    if (!retry && "upgrade" in a && a.upgrade === "manual") return `${a.release} needs the installer: run it again`;
     const digest = retry ? retry.manifestSha256 : (a as { manifest_sha256: string }).manifest_sha256; // as: not a retry, `a` is the updater's Available
     const kernel = retry ? retry.kernel : (a as { kernel: string }).kernel; // as: not a retry, `a` is the updater's Available
     // A refusal is kept by digest in the database: a rejected release is never installed by forgetting. The owner's Retry
@@ -151,23 +152,30 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       }
     },
     /**
-     * Update now: check at once and take the newest approved update whatever the hour. A refused update is the owner's own
-     * request again, so Update now re-runs that one (the exact release and manifest) rather than whatever is newest.
+     * Update now: check at once and take the newest approved update whatever the hour. A refused update that is still newer
+     * than what runs is the owner's own request again, so Update now re-runs that one (the exact release and manifest) rather
+     * than whatever is newest. A refusal the running release already superseded is not re-run: it would only be refused as a
+     * downgrade, and would keep Update now stuck on it.
      */
     async updateNow(): Promise<string> {
       lastCheck = d.now().getTime();
       const refusedUpdate = await d.refusals.latest();
       const s = await d.client.check();
-      return consider(s, true, refusedUpdate, !refusedUpdate);
+      // A newer release is newer than the refused one: the owner's request is still the owner's, so the review is told so.
+      const newer = Boolean(refusedUpdate && s.available && compareCore(s.available.release, refusedUpdate.release) > 0);
+      const superseded = Boolean(refusedUpdate && s.running && compareCore(refusedUpdate.release, s.running) <= 0);
+      return consider(s, true, superseded ? undefined : refusedUpdate, newer || superseded);
     },
     /**
      * Retry a refused update: re-run that exact release and manifest through the review as the owner's own request, whatever
-     * the hour and even with auto-updates off. A failed (not refused) update has no retry here.
+     * the hour and even with auto-updates off. `manifestSha256` is the refusal the owner saw; a stale one (another refusal was
+     * recorded since) is refused rather than silently retrying the newer release. A failed (not refused) update has no retry.
      */
-    async retryRefused(): Promise<string> {
+    async retryRefused(manifestSha256?: string): Promise<string> {
       lastCheck = d.now().getTime();
       const r = await d.refusals.latest();
       if (!r) return "nothing was refused";
+      if (manifestSha256 && r.manifestSha256 !== manifestSha256) return "that refused update is no longer the newest; reload Settings › Updates and retry it again";
       const s = await d.client.state();
       return consider(s, true, r);
     },

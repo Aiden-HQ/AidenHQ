@@ -270,7 +270,7 @@ function NotificationsPage({ core, owner, onSignIn }: { core: SettingsHook; owne
 
 /** The update the reviewer refused, with Retry: the loop re-runs that release through the review as the owner's own request. */
 function RefusedUpdateRow({ onSignIn }: { onSignIn: () => void }) {
-  const [refused, setRefused] = useState<{ release: string; reason: string; at: string } | null | undefined>(undefined);
+  const [refused, setRefused] = useState<{ release: string; manifestSha256: string; reason: string; at: string } | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -285,12 +285,14 @@ function RefusedUpdateRow({ onSignIn }: { onSignIn: () => void }) {
   if (refused === undefined && !error) return null;
   if (!refused && !said && !error) return null;
   const retry = async () => {
+    if (!refused) return;
     setBusy(true);
     setError(null);
     try {
-      const r = await settingsApi.retryUpdate();
+      const r = await settingsApi.retryUpdate(refused.manifestSha256);
       setSaid(r.said);
-      setRefused(null);
+      // The updater may not have started it (busy, refused again): read the refusal again, so Retry stays only while it stands.
+      setRefused(await settingsApi.refusedUpdate());
     } catch (e) {
       if (e instanceof SignInRequired) return onSignIn();
       setError((e as Error).message);

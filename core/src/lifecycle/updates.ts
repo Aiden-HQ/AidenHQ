@@ -119,20 +119,21 @@ export function startUpdates(d: Deps) {
  * The owner's Retry on a refused update (Settings › Updates and the refusal's notice): re-runs the exact release and manifest
  * the reviewer refused through the review again, as the owner's own request, whatever the hour and with auto-updates off.
  */
-export function retryRefusedUpdate(d: Deps): () => Promise<string> {
-  return () => createUpdateLoop(loopDeps(d)).retryRefused();
+export function retryRefusedUpdate(d: Deps): (manifestSha256?: string) => Promise<string> {
+  return (manifestSha256?: string) => createUpdateLoop(loopDeps(d)).retryRefused(manifestSha256);
 }
 
+type Refused = { release: string; manifestSha256: string; reason: string; at: Date };
 /** The update loop's owner entry points for the Board: Update now, Retry, and the refusal Retry offers. */
-export function ownerUpdates(d: Deps): { updateNow(): Promise<string>; retryRefused(): Promise<string>; refused(): Promise<{ release: string; reason: string; at: Date } | undefined> } {
+export function ownerUpdates(d: Deps): { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<Refused | undefined> } {
   return {
     updateNow: () => createUpdateLoop(loopDeps(d)).updateNow(),
-    retryRefused: retryRefusedUpdate(d),
+    retryRefused: (manifestSha256?: string) => createUpdateLoop(loopDeps(d)).retryRefused(manifestSha256),
     refused: () => refusedUpdate(d),
   };
 }
 
-/** The newest refused update, for the Settings page's Retry control: the release and why it was refused, or nothing. */
-export function refusedUpdate(d: Pick<Deps, "store" | "ws">): Promise<{ release: string; reason: string; at: Date } | undefined> {
-  return updateRefusals(d.store, d.ws).latest().then((r) => (r ? { release: r.release, reason: r.reason, at: r.at } : undefined));
+/** The newest refused update, for the Settings page's Retry control: its release, why it was refused, and its manifest digest (the Retry names it), or nothing. */
+export function refusedUpdate(d: Pick<Deps, "store" | "ws">): Promise<Refused | undefined> {
+  return updateRefusals(d.store, d.ws).latest().then((r) => (r ? { release: r.release, manifestSha256: r.manifestSha256, reason: r.reason, at: r.at } : undefined));
 }

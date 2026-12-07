@@ -3,7 +3,7 @@ import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/in
 import { Subject, whenActive, type Change } from "../settings/index.ts";
 import type { Tx } from "../store/index.ts";
 import { NoInput, route, type Route } from "./route.ts";
-import { Marketplaces, RefusedUpdate, RevisionRow, Revisions, RevisionsQuery, SettingDeclWire, SettingRow, SettingsRead, SettingsSave, SettingsSaved, SettingsScope, SettingsUndo, UpdateRetry } from "./contract.ts";
+import { Marketplaces, RefusedUpdate, RevisionRow, Revisions, RevisionsQuery, SettingDeclWire, SettingRow, SettingsRead, SettingsSave, SettingsSaved, SettingsScope, SettingsUndo, UpdateRetried, UpdateRetry } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
 
 type Revs = Awaited<ReturnType<BoardDeps["settings"]["revisions"]>>;
@@ -158,7 +158,7 @@ export function settingsRoutes(d: BoardDeps): Route[] {
         if (!owner(ctx.user)) return noOwner;
         const port = d.ports?.updates;
         const r = port ? await port.refused() : undefined;
-        return r ? { release: r.release, reason: r.reason, at: r.at } : null;
+        return r ? { release: r.release, manifestSha256: r.manifestSha256, reason: r.reason, at: r.at } : null;
       },
     }),
     // The owner's Retry: the loop re-runs that refused update through the review as the owner's own request (never a bypass).
@@ -166,13 +166,13 @@ export function settingsRoutes(d: BoardDeps): Route[] {
       method: "POST",
       path: "/api/settings/updates/retry",
       auth: "session",
-      input: NoInput,
-      output: UpdateRetry,
+      input: UpdateRetry,
+      output: UpdateRetried,
       async handle(ctx) {
         if (!owner(ctx.user)) return noOwner;
         const port = d.ports?.updates;
         if (!port) return refuse("not_wired", "the updater is not installed");
-        return { said: await port.retry() };
+        return { said: await port.retry(ctx.input.manifestSha256) };
       },
     }),
   ];

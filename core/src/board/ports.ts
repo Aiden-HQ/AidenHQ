@@ -44,7 +44,7 @@ export type ModelsPort = { catalog(): { provider: string; models: CatalogModel[]
 type TaskLinesPort = { lines(ws: WorkspaceId, task: number): Promise<{ id: string; label: string; text: string; tone?: "ok" | "bad" | "warn" }[]> };
 
 /** The update loop: the refused update the owner may retry, and Retry itself (the loop re-runs it through the review). */
-type UpdatesPort = { refused(): Promise<{ release: string; reason: string; at: string } | undefined>; retry(): Promise<string> };
+type UpdatesPort = { refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: string } | undefined>; retry(manifestSha256: string): Promise<string> };
 export type BoardPorts = { today?: TodayPort; taskLines?: TaskLinesPort; status?: StatusPort; sources?: SourcesPort; pages?: PageKeysPort; search?: SearchPorts; afterSetup?: AfterSetupPort; modules?: RegistryPort; models?: ModelsPort; updates?: UpdatesPort };
 
 /** What `boardRoutes` binds: the store, the settings and write record from `startCore`, the work deps (engine, clock) and the ports. */

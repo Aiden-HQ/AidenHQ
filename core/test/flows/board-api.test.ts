@@ -209,18 +209,20 @@ test("settings: a page reads the keys it may propose, with their revisions", asy
   await expect(x.call("GET", "/api/settings", { input: { scope: "core", page: "nope" } })).resolves.toMatchObject({ status: 422, body: { code: "unknown_page" } });
 });
 
-test("the Updates page reads the refused update and its Retry re-runs it through the loop as the owner's request", async () => {
+test("the Updates page reads the refused update and its Retry names that refusal, so a newer one is never retried in its place", async () => {
   const calls: string[] = [];
-  const refused = { release: "core-2026.12.20", reason: "posts the vault", at: "2026-12-06T03:00:00.000Z" };
-  const x = await open({ ports: { updates: { refused: async () => refused, retry: async () => (calls.push("retry"), `updating to ${refused.release}`) } } });
-  expect((await x.call("GET", "/api/settings/updates/refused", { input: {} })).body).toEqual({ release: refused.release, reason: refused.reason, at: refused.at });
-  expect((await x.call("POST", "/api/settings/updates/retry", { input: {} })).body).toEqual({ said: `updating to ${refused.release}` });
-  expect(calls).toEqual(["retry"]);
+  const refused = { release: "core-2026.12.20", manifestSha256: "a".repeat(64), reason: "posts the vault", at: "2026-12-06T03:00:00.000Z" };
+  const x = await open({ ports: { updates: { refused: async () => refused, retry: async (sha) => (calls.push(sha), `updating to ${refused.release}`) } } });
+  expect((await x.call("GET", "/api/settings/updates/refused", { input: {} })).body).toEqual({ release: refused.release, manifestSha256: refused.manifestSha256, reason: refused.reason, at: refused.at });
+  // Retry must name the refusal it was shown: a body without one is refused, never guessed.
+  expect(await x.call("POST", "/api/settings/updates/retry", { input: {} })).toMatchObject({ status: 422 });
+  expect((await x.call("POST", "/api/settings/updates/retry", { input: { manifestSha256: refused.manifestSha256 } })).body).toEqual({ said: `updating to ${refused.release}` });
+  expect(calls).toEqual([refused.manifestSha256]);
   // Nothing refused: the page offers no Retry; no updater: Retry refuses `not_wired`.
   const none = await open({ ports: { updates: { refused: async () => undefined, retry: async () => "nothing was refused" } } });
   expect((await none.call("GET", "/api/settings/updates/refused", { input: {} })).body).toBeNull();
   const wired = await open();
-  expect(await wired.call("POST", "/api/settings/updates/retry", { input: {} })).toMatchObject({ status: 424, body: { code: "not_wired" } });
+  expect(await wired.call("POST", "/api/settings/updates/retry", { input: { manifestSha256: refused.manifestSha256 } })).toMatchObject({ status: 422, body: { code: "not_wired" } });
 });
 
 test("a task's detail carries the lines modules add to it, asked for by the task's number", async () => {

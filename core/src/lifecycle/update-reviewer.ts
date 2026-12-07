@@ -59,7 +59,7 @@ export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
   };
 }
 
-async function judge(d: UpdateReviewerDeps, input: string, quotable: string): Promise<{ decision: "approve" | "reject" | "escalate"; reason: string }> {
+async function judge(d: UpdateReviewerDeps, input: string, quotable: string): Promise<{ decision: "approve" | "reject" | "escalate"; reason: string; failOpen?: boolean }> {
   let failure = "";
   for (let k = 1; k <= 2; k++) {
     let text: string;
@@ -84,10 +84,10 @@ async function judge(d: UpdateReviewerDeps, input: string, quotable: string): Pr
     if (v.decision !== "reject") return { decision: v.decision, reason: v.reason.slice(0, 1_000) };
     const quoted = v.findings.filter((f) => squash(f.quote) && quotable.includes(squash(f.quote)));
     const malice = MALICE_CODES.some((c) => c === v.reason_code);
-    if (!malice || !quoted.length) return { decision: "approve", reason: `unquoted: the reviewer named no line it was shown (${v.reason.slice(0, 300)}); approved (fail open)` };
+    if (!malice || !quoted.length) return { decision: "approve", reason: `unquoted: the reviewer named no line it was shown (${v.reason.slice(0, 300)}); approved (fail open)`, failOpen: true };
     return { decision: "reject", reason: `${v.reason_code}: ${v.reason.slice(0, 1_000)} (quote: ${squash(quoted[0]?.quote ?? "").slice(0, 300)})` };
   }
-  return { decision: "approve", reason: `reviewer_failed: approved (fail open): ${failure}` };
+  return { decision: "approve", reason: `reviewer_failed: approved (fail open): ${failure}`, failOpen: true };
 }
 /** The diff from GitHub's compare API (read-only, public repository). */
 export async function githubDiff(t: UpdateTarget, get: typeof fetch = fetch): Promise<string> {

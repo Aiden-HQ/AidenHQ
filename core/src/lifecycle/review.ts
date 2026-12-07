@@ -13,7 +13,7 @@ export type UpdateTarget = {
   /** The owner asked for this update (Retry or Update now): the reviewer reads it as their own request and refuses only for malice. */
   ownerRequested?: boolean;
 };
-export type UpdateReviewer = (input: UpdateTarget) => Promise<{ decision: "approve" | "escalate" | "reject"; reason: string }>;
+export type UpdateReviewer = (input: UpdateTarget) => Promise<{ decision: "approve" | "escalate" | "reject"; reason: string; /** The reviewer could not judge (a failed call, an unreadable answer): it approves, but never clears a refusal. */ failOpen?: boolean }>;
 export type OwnerNotice = { once(id: string, text: string): Promise<void> };
 /** A refused update as the owner's Retry reads it back: the target the review judged, never "whatever is newest". */
 export type RefusedUpdate = Pick<UpdateTarget, "release" | "manifestSha256" | "kernel" | "manifest"> & { reason: string; at: Date };
@@ -32,10 +32,14 @@ const refusalId = (t: Pick<UpdateTarget, "release" | "manifestSha256">) => `upda
 export async function reviewUpdate(review: UpdateReviewer, owner: OwnerNotice, target: UpdateTarget, refusals?: Refusals): Promise<"approved" | { refused: string }> {
   const v = await review(target);
   // The reviewer's `reject` is a malice verdict (malicious, secret exfiltration, prompt injection); an escalation is not
-  // about intent and a failed reviewer fails open, so neither stops an update.
-  if (v.decision !== "reject") return "approved";
-  const text = `${target.release} was refused: the reviewer found it malicious (${v.reason}). It was not installed. If you disagree, Retry it from Settings › Updates: your retry is your own request, and the reviewer reads it again.`;
-  await refusals?.add(target, v.reason);
-  await owner.once(refusalId(target), text);
-  return { refused: v.reason };
+  // about intent and a failed reviewer fails open, so neither stops an update. A retry of a refusal is the one exception:
+  // a reviewer that could not read it again clears nothing, so the refusal stands until a real verdict approves it.
+  if (v.decision === "reject") {
+    const text = `${target.release} was refused: the reviewer found it malicious (${v.reason}). It was not installed. If you disagree, Retry it from Settings › Updates: your retry is your own request, and the reviewer reads it again.`;
+    await refusals?.add(target, v.reason);
+    await owner.once(refusalId(target), text);
+    return { refused: v.reason };
+  }
+  if (v.failOpen && target.ownerRequested) return { refused: `the reviewer could not read it again (${v.reason}); the refusal stands` };
+  return "approved";
 }
