@@ -43,7 +43,7 @@ export interface RoundDeps {
   updateBranch(repo: string, number: number, head: string): Promise<void>;
   assign(repo: string, number: number, logins: string[]): Promise<void>;
   unassign(repo: string, number: number, logins: string[]): Promise<void>;
-  comment(repo: string, number: number, body: string, id?: number): Promise<number>;
+  comment(repo: string, number: number, body: string, seq: number): Promise<number>;
   log(msg: string, f?: Record<string, unknown>): void;
   gh?: Gh;
 }
@@ -732,7 +732,7 @@ export async function tell(d: Pick<RoundDeps, "kernel" | "log">, a: Kept, pr: Pr
 
 const wakeKey = (identity: string) => `ship.${createHash("sha256").update(identity).digest("hex").slice(0, 32)}`;
 
-/** Says what a person must act on, or acknowledges a member's hand-off, in the PR's one comment (edited in place; the code host finds it by marker, so a lost id never makes a second). Answers the adoption with the comment's id in it so a later save can't drop it. A task's PR gets one only for what a person must do; a PR nobody must act on gets none unless its hand-off was explicit. A comment that exists is kept true. */
+/** Says what a person must act on, or acknowledges a member's hand-off, in a new comment on the PR each time the status changes (never an edit; an unchanged status posts nothing; a lost answer is found again by the sequence marker, so a retry never makes a second). Answers the adoption with the comment's id and count in it so a later save can't drop them. A task's PR gets one only for what a person must do; a PR nobody must act on gets none unless its hand-off was explicit. */
 export async function report(d: RoundDeps, a: Kept, pr: PrView, f: Facts): Promise<Kept> {
   const s = say(f);
   // A task's PR is its task's to hear about (a wake); a comment only for what a person must do. Any other PR shows its status as it
@@ -745,8 +745,9 @@ export async function report(d: RoundDeps, a: Kept, pr: PrView, f: Facts): Promi
     return stale ? kept : a;
   }
   try {
-    const id = await d.comment(pr.repo, pr.number, renderReport(text), a.report);
-    const next = { ...kept, report: id, said: text };
+    const seq = (a.posts ?? 0) + 1;
+    const id = await d.comment(pr.repo, pr.number, renderReport(text, seq), seq);
+    const next = { ...kept, report: id, posts: seq, said: text };
     d.state.put(next);
     return next;
   } catch (e) {

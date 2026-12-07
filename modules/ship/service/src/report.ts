@@ -1,5 +1,6 @@
-// The report: the one comment on an adopted PR, edited in place, in plain words, written by code. Only for what a person has to do (a hold, hand-back, code owner's or required review, approval, a merge Ship may not make) and the line acknowledging a member's hand-off; once it exists it is kept true, never added to. Nothing internal reaches it (no generation, hash, rule, counter, finding or agent instruction). Posted through the code host's `comment` op, which finds it by MARKER and adds the footer.
-export const MARKER = "<!-- aidenhq-ship -->";
+// The report: a status comment on an adopted PR, a new one each time the status changes (an earlier one is never edited), in plain words, written by code. Only for what a person has to do (a hold, hand-back, code owner's or required review, approval, a merge Ship may not make) and the line acknowledging a member's hand-off; an unchanged status posts nothing. Nothing internal reaches it (no generation, hash, rule, counter, finding or agent instruction). Posted through the code host's `comment` op, which adds the footer.
+/** Each status is its own comment, found again by its sequence number when a lost answer is retried (never an earlier status's comment: those are never edited). */
+export const marker = (seq: number) => `<!-- aidenhq-ship:${seq} -->`;
 
 export const ACK = "Ship has this PR: it will merge the base branch in when needed, fix CI and review comments, and merge when ready.";
 
@@ -73,4 +74,4 @@ export function waitFacts(why = ""): Facts {
   return { kind: "active" };
 }
 
-export const renderReport = (text: string) => `${MARKER}\n**Ship:** ${text}`;
+export const renderReport = (text: string, seq: number) => `${marker(seq)}\n**Ship:** ${text}`;

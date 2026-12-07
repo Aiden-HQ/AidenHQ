@@ -12,7 +12,7 @@ import { RISK, withRaw } from "./risk.ts";
 const round = ((d: any, pr: any, v: any, f: any = {}) => roundWith(d, pr, v, { risk: RISK, ...f })) as typeof roundWith;
 import { effective } from "../service/src/settings.ts";
 import { openState } from "../service/src/state.ts";
-import { MARKER } from "../service/src/report.ts";
+import { marker } from "../service/src/report.ts";
 
 const H1 = "1".repeat(40), H2 = "2".repeat(40), H3 = "3".repeat(40);
 const ROLES: Record<string, string> = { admin1: "admin", writer: "write", reader: "read", "acme-app[bot]": "admin" };
@@ -45,7 +45,7 @@ function world(raw: Record<string, unknown> = { repos: { "a/b": "cautious" } }) 
     unassign: async (_: string, __: number, logins: string[]) => void calls.push({ what: "unassign", logins }),
     assign: async (_: string, __: number, logins: string[]) => void calls.push({ what: "assign", logins }),
     updateBranch: async (_: string, __: number, head: string) => void calls.push({ what: "update", head }),
-    comment: async (_: string, __: number, body: string, id?: number) => (calls.push({ what: "comment", body, id }), id ?? 501),
+    comment: async (_: string, __: number, body: string, seq: number) => (calls.push({ what: "comment", body, seq }), 500 + seq),
   };
   const pr = (o: Partial<PrView> = {}): PrView => ({
     repo: "a/b", number: 7, url: "https://github.com/a/b/pull/7", head: H1, base: "main", defaultBranch: "main", author: "contrib", authorBot: false,
@@ -72,7 +72,7 @@ test("a member's ship label adopts once (one report; no task until a round needs
   await round(w.deps, p, { do: "wait", why: "1 required check(s) still running on its head" });
   await round(w.deps, p, { do: "wait", why: "1 required check(s) still running on its head" });
   assert.equal(w.of("comment").length, 1, "the acknowledgement is the one comment; a round with nothing new adds none");
-  assert.ok(String(w.of("comment")[0]!.body).startsWith(MARKER));
+  assert.ok(String(w.of("comment")[0]!.body).startsWith(marker(1)));
   assert.deepEqual(generationOf(w.state, false, "a/b", 7), { generation: 1, hold: null });
   assert.equal(generationOf(w.state, true, "a/b", 7).hold?.kind, "stopped", "a pause reads as a hold");
 });

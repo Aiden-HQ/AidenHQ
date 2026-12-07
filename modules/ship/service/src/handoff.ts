@@ -28,8 +28,9 @@ export type Kept = Adoption & {
   hold: (Adoption["hold"] & { at?: string }) | null;
   /** The logins ship assigned on a hold: a later trusted trigger unassigns exactly these. Assignees never stop ship. */
   assigned?: string[];
-  /** The report comment's id (edited in place), and the words it carries now (a same text is never written again). */
+  /** The latest report comment's id, how many report comments Ship has posted (the next one's sequence is one more), and the words of the last one (a same text is never posted again; every status change is a new comment). */
   report?: number;
+  posts?: number;
   said?: string;
   /** The head and facts of a report that failed to post or edit: the next pass at that head posts it again (the code host finds a comment a lost answer made). */
   reportStale?: { head: string; facts: import("./report.ts").Facts };
@@ -173,7 +174,7 @@ async function adopt(d: HandoffDeps, pr: PrView, was: Kept | undefined, trigger:
   const generation = (was?.generation ?? 0) + 1;
   for (const t of was ? tasksOf(was) : []) await closeTask(d, t, `${pr.url} was handed over again (generation ${generation}).`);
   if (was?.assigned?.length) await d.unassign(pr.repo, pr.number, was.assigned).catch((e) => d.log("unassign failed", { pr: pr.url, err: String((e as Error).message).slice(0, 200) }));
-  const a: Kept = { repo: pr.repo, number: pr.number, generation, trigger, owner: { kind: "member", login: trigger.actor }, hold: null, ...(pr.fork ? { fork: true as const } : {}), ...(was?.report ? { report: was.report } : {}), ...(was?.approve && !was.approve.why ? { approve: was.approve } : {}), did: [] };
+  const a: Kept = { repo: pr.repo, number: pr.number, generation, trigger, owner: { kind: "member", login: trigger.actor }, hold: null, ...(pr.fork ? { fork: true as const } : {}), ...(was?.report ? { report: was.report, ...(was.posts ? { posts: was.posts } : {}), ...(was.said ? { said: was.said } : {}) } : {}), ...(was?.approve && !was.approve.why ? { approve: was.approve } : {}), did: [] };
   if (late) {
     const held: Kept = { ...a, hold: { kind: "stopped", reason: HEAD_UNSEEN, at: new Date().toISOString() }, reportStale: { head: pr.head, facts: { kind: "hold", text: HEAD_UNSEEN } } };
     d.state.put(held);
@@ -191,9 +192,11 @@ async function adopt(d: HandoffDeps, pr: PrView, was: Kept | undefined, trigger:
 
 /** A member's hand-off is answered the moment it is adopted, with the PR's one report comment: nobody waits on a round to learn Ship saw it. A failed post is kept as a stale report for the next pass. */
 async function acknowledge(d: HandoffDeps, pr: PrView, a: Kept): Promise<Kept> {
+  if (a.report && a.said === ACK) return a;
   try {
-    const id = await d.comment(pr.repo, pr.number, renderReport(ACK), a.report);
-    const next: Kept = { ...a, report: id, said: ACK };
+    const seq = (a.posts ?? 0) + 1;
+    const id = await d.comment(pr.repo, pr.number, renderReport(ACK, seq), seq);
+    const next: Kept = { ...a, report: id, posts: seq, said: ACK };
     d.state.put(next);
     return next;
   } catch (e) {
