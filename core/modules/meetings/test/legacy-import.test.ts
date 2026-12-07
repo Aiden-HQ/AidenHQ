@@ -136,3 +136,16 @@ test("a task completed before the cutover with only a marker still counts as a f
     { meeting_id: "evt-1", key: KEY, task: "17" },
   ]);
 });
+
+test("a revision already published keeps no draft, so a re-render keeps the published extraction", async () => {
+  h = await meetingsWorld();
+  const mini = buildLegacyMini({ stores: [MEETINGS_DB] });
+  close = () => mini.close();
+  mini.insert(MEETINGS_DB, "drive_registrations", { file_id: "doc-8", revision: "r1", content: TEXT, updated_at: at });
+  mini.insert(MEETINGS_DB, "sources", {
+    id: "s8", source_type: "google_drive", external_id: "doc-8", content_hash: sha(TEXT), revision: 1, modified_at: at, first_seen_at: at, status: "processed",
+    metadata_json: JSON.stringify({ filename: "Done", drive: { version: "r1" }, pending_extraction: { extraction: JSON.stringify(EXTRACTION), hash: "h" } }),
+  });
+  expect(await legacyInvoke(h, "meetings", mini.root, [MEETINGS_DB])).toMatchObject({ ok: true });
+  expect(await store(h, "select draft from mod_meetings.sources")).toEqual([{ draft: null }]);
+});

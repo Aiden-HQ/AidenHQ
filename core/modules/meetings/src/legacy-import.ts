@@ -33,6 +33,8 @@ const SourceMeta = z.object({
   pending_extraction: z.object({ extraction: z.union([Extraction, z.string().transform((t) => Extraction.parse(JSON.parse(t)))]) }).optional(),
 });
 const STATUS = new Set(["pending", "matched", "needs_review", "unmatched", "processed", "failed", "superseded", "ignored"]);
+// A revision already published (or given up) has spent any draft it kept.
+const SPENT = new Set(["processed", "superseded", "ignored"]);
 // A source the scan still lists for work (tools.ts WORK): a failed or unmatched revision is given up after three tries.
 const owed = (status: string, attempts: number) => ["pending", "matched", "needs_review"].includes(status) || (["unmatched", "failed"].includes(status) && attempts < 3);
 
@@ -75,7 +77,7 @@ export default legacyImport("meetings", async (run) => {
       const { rowCount } = await q.query(
         `insert into sources (id, file_id, version, account, title, modified_at, web_link, content, content_hash, hints, status, detail, attempts, user_note, first_seen_at, draft)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, $14, $15, $16::jsonb) on conflict (file_id, content_hash) do nothing`,
-        [id, fileId, md.drive?.version ?? String(r.modified_at), md.drive?.account ?? null, title, r.modified_at ?? r.first_seen_at, md.drive?.web_link ?? null, doc, r.content_hash, JSON.stringify(hints), status, r.status_detail ?? null, r.attempts, md.user_note ?? null, r.first_seen_at, md.pending_extraction ? JSON.stringify(md.pending_extraction.extraction) : null],
+        [id, fileId, md.drive?.version ?? String(r.modified_at), md.drive?.account ?? null, title, r.modified_at ?? r.first_seen_at, md.drive?.web_link ?? null, doc, r.content_hash, JSON.stringify(hints), status, r.status_detail ?? null, r.attempts, md.user_note ?? null, r.first_seen_at, md.pending_extraction && !SPENT.has(status) ? JSON.stringify(md.pending_extraction.extraction) : null],
       );
       n("sources", rowCount);
       sources.set(String(r.id), { id, file_id: fileId, title, ...(md.drive?.web_link ? { web_link: md.drive.web_link } : {}), status, ...(md.pending_extraction ? { draft: md.pending_extraction.extraction } : {}) });
@@ -95,7 +97,7 @@ export default legacyImport("meetings", async (run) => {
     const behind = (legacyMeeting: string) => links.filter((l) => String(l.meeting_id) === legacyMeeting).flatMap((l) => sources.get(String(l.source_id)) ?? []);
     for (const m of meetingRows) {
       const id = String(m.calendar_event_id);
-      // The meeting's own extraction, else the draft a vault retry kept on one of its revisions (a revision not yet matched
+      // The meeting's own extraction, else the draft a vault retry kept on one of its revisions (a revision not yet published
       // keeps it on its source row, where a publish of that revision reuses it).
       const x = m.extraction_json ? Extraction.parse(JSON.parse(String(m.extraction_json))) : behind(String(m.id)).find((b) => b.draft)?.draft;
       const keyed = x && { ...x, actions: x.actions.map((a) => ({ ...a, key: a.key ?? actionKey(a.owner, a.action) })) };
