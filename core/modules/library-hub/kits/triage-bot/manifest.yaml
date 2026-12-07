@@ -6,7 +6,7 @@ requires: [chief-of-staff]
 agents:
   kit:
     name: Triage Bot
-    description: Sorts a named feed (a Slack channel or label) into act, delegate or ignore and files tasks for the ones that need action; does not do the work itself.
+    description: Sorts a named feed (a Slack channel) into act, delegate or ignore and files tasks for the ones that need action; does not do the work itself.
     reports_to: chief-of-staff
     skills: [tasks.delegate-work]
     connections:
