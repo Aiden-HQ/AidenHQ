@@ -142,11 +142,14 @@ export type PrFile = { filename: string; status: string; previous_filename?: str
 /** The PR's files as one unified diff in the shape `churn` reads. */
 export function diffOf(files: PrFile[]): string {
   return files
-    .filter((f) => f.patch)
+    .filter((f) => f.patch || (f.status === "renamed" && f.previous_filename))
     .map((f) => {
       const from = f.status === "added" ? null : (f.status === "renamed" ? f.previous_filename : undefined) ?? f.filename;
       const to = f.status === "removed" ? null : f.filename;
-      return [`diff --git a/${from ?? f.filename} b/${to ?? f.filename}`, `--- ${from === null ? "/dev/null" : `a/${from}`}`, `+++ ${to === null ? "/dev/null" : `b/${to}`}`, f.patch].join("\n");
+      const head = `diff --git a/${from ?? f.filename} b/${to ?? f.filename}`;
+      // A pure rename has no hunks: its lines only change path.
+      if (!f.patch) return [head, `rename from ${from}`, `rename to ${to}`].join("\n");
+      return [head, `--- ${from === null ? "/dev/null" : `a/${from}`}`, `+++ ${to === null ? "/dev/null" : `b/${to}`}`, f.patch].join("\n");
     })
     .join("\n");
 }

@@ -17,7 +17,6 @@ const DIFF_MAX = 4_000_000;
 const DAY = 86_400_000;
 const PER_TICK = 5;
 const TICK_BUDGET_MS = 12_000;
-const TRIES = 5;
 const Pull = z.looseObject({ merged_at: z.string().nullable(), merge_commit_sha: z.string().nullable(), base: z.looseObject({ ref: z.string(), repo: z.looseObject({ default_branch: z.string() }).nullable() }) });
 const Commit = z.looseObject({ files: z.array(z.looseObject({ filename: z.string(), status: z.string(), previous_filename: z.string().optional(), patch: z.string().optional() })).optional() });
 const Merge = z.object({ kind: z.string(), body: z.object({ resource: z.string(), data: z.looseObject({ number: z.number().int().optional(), merged: z.boolean().optional(), change: z.string().optional() }).optional() }) });
@@ -42,10 +41,12 @@ export async function queueMerges(events: unknown[], ctx: HostApi): Promise<void
   for (const m of mergesIn(events)) await ctx.db.query("insert into churn_queue (repo, number) values ($1, $2) on conflict do nothing", [m.repo, m.number]);
 }
 
-/** The tick's side: a few queued merges counted within the time budget; a failure is logged and the merge tried again on a later tick, a few times. */
+/** The tick's side: a few queued merges counted within the time budget. A failure is logged and the merge waits longer each time (5 minutes doubling to 6 hours: a rate limit or an outage that lasts is waited out); one queued over a week ago is dropped. The diffs kept past the churn window go, whether or not a repository still merges. */
 export async function churnTick(ctx: HostApi): Promise<void> {
   const until = Date.now() + TICK_BUDGET_MS;
-  const { rows } = await ctx.db.query("select repo, number from churn_queue where tries < $1 order by queued_at limit $2", [TRIES, PER_TICK]);
+  await ctx.db.query("delete from churn_queue where queued_at < now() - interval '7 days'");
+  await ctx.db.query("delete from churn_prs where merged_at < now() - make_interval(days => $1)", [WINDOW_DAYS + 1]);
+  const { rows } = await ctx.db.query("select repo, number, tries from churn_queue where retry_at <= now() order by queued_at limit $1", [PER_TICK]);
   for (const r of rows) {
     if (Date.now() >= until) return;
     const repo = String(r.repo);
@@ -54,8 +55,9 @@ export async function churnTick(ctx: HostApi): Promise<void> {
       await readTool(ctx, "github", "flow_churn_merge", { repo, number });
       await ctx.db.query("delete from churn_queue where repo = $1 and number = $2", [repo, number]);
     } catch (e) {
-      await ctx.db.query("update churn_queue set tries = tries + 1 where repo = $1 and number = $2", [repo, number]);
-      console.error(`github: churn for ${repo}#${number} was not counted (try ${Number(r.tries ?? 0) + 1}): ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
+      const tries = Number(r.tries) + 1;
+      await ctx.db.query("update churn_queue set tries = $3, retry_at = now() + make_interval(mins => $4) where repo = $1 and number = $2", [repo, number, tries, Math.min(5 * 2 ** (tries - 1), 360)]);
+      console.error(`github: churn for ${repo}#${number} was not counted (try ${tries}): ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
     }
   }
 }
@@ -90,8 +92,8 @@ async function churnMerge(repo: string, number: number, ctx: HostApi, gh: GitHub
     }
     await ctx.db.query("insert into churn_prs (repo, number, merged_at, diff) values ($1, $2, $3, $4) on conflict do nothing", [repo, number, new Date(pr.merged_at), diff]);
   }
-  await ctx.db.query("delete from churn_prs where repo = $1 and merged_at < $2", [repo, new Date(Date.parse(pr.merged_at) - (WINDOW_DAYS + 1) * DAY)]);
   const { rows } = await ctx.db.query("select number, merged_at, diff from churn_prs where repo = $1 order by merged_at, number", [repo]);
+  if (!rows.length) return true;
   const id = (n: number) => `${repo}#${n}`;
   const at = new Map(rows.map((r) => [id(Number(r.number)), new Date(String(r.merged_at)).toISOString()]));
   const out = churn(rows.map((r) => ({ pr: id(Number(r.number)), mergedAt: at.get(id(Number(r.number))) ?? "", diff: String(r.diff) })), { windowDays: WINDOW_DAYS, exclude: DEFAULT_CHURN_EXCLUDE });
@@ -99,6 +101,8 @@ async function churnMerge(repo: string, number: number, ctx: HostApi, gh: GitHub
     ...Object.entries(out.added).flatMap(([pr, lines]) => (lines && at.has(pr) ? [{ kind: "added" as const, pr, lines, merged_at: at.get(pr) ?? "" }] : [])),
     ...out.rewritten.flatMap((r) => (at.has(r.by_pr) ? [{ kind: "rewritten" as const, pr: r.pr, by_pr: r.by_pr, lines: r.lines, days: r.days, merged_at: at.get(r.by_pr) ?? "" }] : [])),
   ];
-  for (let i = 0; i < counted.length; i += 500) await ctx.host("flow.churn", { rows: counted.slice(i, i + 500) });
+  // The window's rewrite rows are replaced (a late merge can change which PR owns a removed line); added rows are put by key.
+  const from = rows[0] ? new Date(String(rows[0].merged_at)).toISOString() : undefined;
+  for (let i = 0; i < counted.length; i += 500) await ctx.host("flow.churn", { rows: counted.slice(i, i + 500), ...(i === 0 && from ? { replace: { repo, from } } : {}) });
   return true;
 }

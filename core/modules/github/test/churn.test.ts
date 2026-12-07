@@ -28,6 +28,14 @@ test("a later PR that removes an earlier PR's lines inside the window rewrites t
   expect(churn([{ pr: "a/b#4", mergedAt: DAYS(0), diff: lock }], { windowDays: 30, exclude: ["**/package-lock.json"] }).added).toEqual({ "a/b#4": 0 });
 });
 
+test("a pure rename moves a line's owner with the file", () => {
+  const added = diffOf([file("a.ts", `@@ -0,0 +1,1 @@\n+const alpha = compute(1);`, "added")]);
+  const renamed = diffOf([{ filename: "b.ts", previous_filename: "a.ts", status: "renamed" }]);
+  const edited = diffOf([file("b.ts", patch(1, ["const alpha = compute(1);"], ["const alpha = compute(2);"]))]);
+  const out = churn([{ pr: "a/b#1", mergedAt: DAYS(0), diff: added }, { pr: "a/b#2", mergedAt: DAYS(1), diff: renamed }, { pr: "a/b#3", mergedAt: DAYS(2), diff: edited }], { windowDays: 30, exclude: [] });
+  expect(out.rewritten).toEqual([{ pr: "a/b#1", by_pr: "a/b#3", lines: 1, days: 2 }]);
+});
+
 test("a merge event only queues the PR; the tick counts it from the merge commit's files and recounts the window, whatever order the merges came in", async () => {
   g = await githubWorld();
   const w = g;
@@ -69,4 +77,40 @@ test("a merge event only queues the PR; the tick counts it from the merge commit
   // Nothing is queued any more: a tick counts nothing and reads nothing.
   await tick("6");
   expect(reads).toBe(2);
+}, 120_000);
+
+test("a recount drops a stale rewrite row of the window; a failing read waits longer each time; a wait's batch counts nothing", async () => {
+  g = await githubWorld();
+  const w = g;
+  const merged_at = new Date(Date.now() - 86_400_000).toISOString();
+  let fail = true;
+  w.vendor.state.answer = (r) => {
+    const p = r.path.split("?")[0] ?? "";
+    if (fail) return { status: 500, body: {} };
+    if (p === "/repos/acme/api/pulls/1") return { status: 200, body: { merged_at, merge_commit_sha: "c".repeat(40), base: { ref: "main", repo: { default_branch: "main" } } } };
+    if (p === `/repos/acme/api/commits/${"c".repeat(40)}`) return { status: 200, body: { files: [file("a.ts", "@@ -0,0 +1,1 @@\n+const alpha = compute(1);", "added")] } };
+    return { status: 404, body: {} };
+  };
+  const deliver = async (position: string, events: { kind: string; body: unknown }[]) => {
+    const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: events.map((e, i) => ({ position: `${position}.${i}`, ...e })) }, 30_000, {});
+    if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+  };
+  const merged = { kind: "pull_request.closed", body: { resource: "Acme/Api", data: { number: 1, merged: true } } };
+  const tick = { kind: "github.tick", body: { name: "churn", slot: "s" } };
+  const queue = async () => (await w.h.db.owner.pool.query('select tries, retry_at > now() as later from "mod_github".churn_queue')).rows;
+  await deliver("1", [merged, tick]);
+  // The batch held a merge as well as the tick: it is queued, and nothing was read.
+  expect(await queue()).toMatchObject([{ tries: 0 }]);
+  await deliver("2", [tick]);
+  expect(await queue()).toMatchObject([{ tries: 1, later: true }]);
+  // Not due yet: another tick reads nothing and does not count another try.
+  await deliver("3", [tick]);
+  expect(await queue()).toMatchObject([{ tries: 1 }]);
+  // GitHub is back and the retry is due; a stale rewrite row of the window is replaced by the recount.
+  fail = false;
+  await w.h.db.owner.pool.query('update "mod_github".churn_queue set retry_at = now()');
+  await w.h.db.owner.pool.query("insert into core.flow_churn (workspace_id, key, kind, pr, by_pr, lines, days, merged_at) values ($1, 'rewritten:acme/api#1:acme/api#9', 'rewritten', 'acme/api#1', 'acme/api#9', 5, 1, now())", [w.h.ws]);
+  await deliver("4", [tick]);
+  expect(await queue()).toEqual([]);
+  expect((await w.h.q("select kind, pr, by_pr, lines from core.flow_churn order by key")).map((r) => [r.kind, r.pr, r.by_pr, r.lines])).toEqual([["added", "acme/api#1", null, 1]]);
 }, 120_000);
