@@ -67,7 +67,7 @@ function Lifecycles({ lifecycles }: { lifecycles: Lifecycle[] }) {
           <p className="flow-note">{l.open} in progress · {l.finished} finished{l.medianMs !== null ? ` · typically ${dur(l.medianMs)} to finish` : ""}</p>
           <ul className="flow-list">
             {l.rows.map((r) => (
-              <li key={r.subject}>
+              <li key={r.id}>
                 {r.url ? <a href={r.url} target="_blank" rel="noreferrer noopener" title={r.title ?? r.subject}>{r.subject}{r.title ? `: ${r.title}` : ""}</a> : <span title={r.title ?? r.subject}>{r.subject}{r.title ? `: ${r.title}` : ""}</span>}
                 <span className="flow-meta">{r.endedAt ? `Finished in ${dur(Date.parse(r.endedAt) - Date.parse(r.startedAt))}` : `In progress for ${dur(Date.now() - Date.parse(r.startedAt))}`}</span>
               </li>

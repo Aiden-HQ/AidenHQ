@@ -86,8 +86,8 @@ describe("agent page", () => {
 
   it("Flow's Overview shows a declared journey: how many are in progress or finished, how long they take, and the open ones first", async () => {
     const lifecycles = [{ name: "pull_request", label: "Pull request", open: 1, finished: 2, medianMs: 40 * 60_000, rows: [
-      { subject: "acme/api#3", title: "Fix the export", url: "https://github.com/acme/api/pull/3", startedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), endedAt: null },
-      { subject: "acme/api#1", title: null, url: null, startedAt: "2026-12-01T10:00:00Z", endedAt: "2026-12-01T11:00:00Z" },
+      { id: "github\u0000\u0000acme/api#3", subject: "acme/api#3", title: "Fix the export", url: "https://github.com/acme/api/pull/3", startedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), endedAt: null },
+      { id: "github\u0000\u0000acme/api#1", subject: "acme/api#1", title: null, url: null, startedAt: "2026-12-01T10:00:00Z", endedAt: "2026-12-01T11:00:00Z" },
     ] }];
     kernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles } : undefined));
     location.hash = "#/agents/flow";

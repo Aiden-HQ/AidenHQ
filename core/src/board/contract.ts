@@ -540,7 +540,8 @@ export const Lifecycle = z.object({
   finished: z.number(),
   medianMs: z.number().nullable(),
   /** In-progress ones first, the oldest start first, then the newest finished; at most 30. */
-  rows: z.array(z.object({ subject: z.string(), title: z.string().nullable(), url: z.string().nullable(), startedAt: At, endedAt: At.nullable() })),
+  /** `id`: stable per source, account and subject (two accounts may ingest one pull request); `subject` is what reads. */
+  rows: z.array(z.object({ id: z.string(), subject: z.string(), title: z.string().nullable(), url: z.string().nullable(), startedAt: At, endedAt: At.nullable() })),
 });
 export type Lifecycle = z.infer<typeof Lifecycle>;
 export const Flow = z.object({ journeys: z.array(Journey), lifecycles: z.array(Lifecycle) });

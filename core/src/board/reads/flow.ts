@@ -18,15 +18,15 @@ const Row = z.object({
   failed: Num,
 });
 
-/** A module's declared journey: the event kind that starts it and the one that ends it, among the events of the module's own connections. */
+/** A module's declared journey: the event kind that starts it and the one that ends it, among the events the module and its own connections record. */
 export type JourneyDecl = { name: string; label: string; start: string; end: string; sources: string[] };
 const Decl = z.record(z.string(), z.object({ label: z.string(), start: z.string(), end: z.string() }));
 /** The journeys the loaded modules declare (a malformed or foreign `journeys:` is left out). */
-export function declaredJourneys(modules: Iterable<{ manifest: { journeys?: unknown; connections?: Record<string, unknown> | undefined } }>): JourneyDecl[] {
+export function declaredJourneys(modules: Iterable<{ name: string; manifest: { journeys?: unknown; connections?: Record<string, unknown> | undefined } }>): JourneyDecl[] {
   const out = new Map<string, JourneyDecl>();
-  for (const { manifest: m } of modules) {
+  for (const { name: module, manifest: m } of modules) {
     const d = Decl.safeParse(m.journeys);
-    if (d.success) for (const [name, j] of Object.entries(d.data)) if (!out.has(name)) out.set(name, { name, label: j.label, start: j.start, end: j.end, sources: Object.keys(m.connections ?? {}) });
+    if (d.success) for (const [name, j] of Object.entries(d.data)) if (!out.has(name)) out.set(name, { name, label: j.label, start: j.start, end: j.end, sources: [module, ...Object.keys(m.connections ?? {})] });
   }
   return [...out.values()];
 }
@@ -43,14 +43,14 @@ export async function lifecycles(tx: Tx, ws: WorkspaceId, decls: JourneyDecl[], 
   for (const d of decls) {
     if (!d.sources.length) continue;
     const { rows } = await tx.query("select source, source_id, kind, at, body from events.log where workspace_id = $1 and at >= $2 and kind in ($3, $4) and source = any($5) order by position", [ws, since, d.start, d.end, d.sources]);
-    const subjects = new Map<string, { subject: string; title: string | null; url: string | null; startedAt: Date; endedAt: Date | null }>();
+    const subjects = new Map<string, { id: string; subject: string; title: string | null; url: string | null; startedAt: Date; endedAt: Date | null }>();
     for (const r of rows) {
       const e = Logged.parse(r);
       const b = Body.parse(e.body);
       const subject = subjectOf(e.source_id, b.account);
       const key = `${e.source}\0${b.account}\0${subject}`;
       const have = subjects.get(key);
-      if (e.kind === d.start && !have) subjects.set(key, { subject, title: text(b.text, 120) || null, url: b.url?.startsWith("https://") ? b.url : null, startedAt: e.at, endedAt: null });
+      if (e.kind === d.start && !have) subjects.set(key, { id: key, subject, title: text(b.text, 120) || null, url: b.url?.startsWith("https://") ? b.url : null, startedAt: e.at, endedAt: null });
       else if (e.kind === d.end && have && !have.endedAt) have.endedAt = e.at;
     }
     const all = [...subjects.values()];
@@ -64,7 +64,7 @@ export async function lifecycles(tx: Tx, ws: WorkspaceId, decls: JourneyDecl[], 
       open: open.length,
       finished: done.length,
       medianMs: mid,
-      rows: [...open, ...done].slice(0, 30).map((s) => ({ subject: s.subject, title: s.title, url: s.url, startedAt: iso(s.startedAt), endedAt: s.endedAt ? iso(s.endedAt) : null })),
+      rows: [...open, ...done].slice(0, 30).map((s) => ({ id: s.id, subject: s.subject, title: s.title, url: s.url, startedAt: iso(s.startedAt), endedAt: s.endedAt ? iso(s.endedAt) : null })),
     });
   }
   return out;
