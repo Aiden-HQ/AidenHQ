@@ -201,7 +201,9 @@ test("a product bug normalises the fingerprint before it is filed and dedupes ca
   // The kernel signs the body after the hook, so the fingerprint is the last paragraph before the signature.
   expect(opened?.body).toContain("\n\nproduct-bug:runner-rebase-asks\n\nSent by ");
   // The fleet's own spelling of it: normalised, so it is a comment on that issue rather than a second one.
-  expect(await g.call("github_product_issue", { fingerprint: "product-bug:runner_rebase asks", title: "Boot loop", body: "The kernel restarts in a loop.", evidence })).toMatchObject({ kind: "ok", result: { deduplicated: true, number: 12 } });
+  // A write answers with GitHub's own answer, so the dedupe shows as the comment filed on issue 12 and no second issue.
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:runner_rebase asks", title: "Boot loop", body: "The kernel restarts in a loop.", evidence })).toMatchObject({ kind: "ok", result: { html_url: "u12#c77" } });
+  expect(writes(g).filter((r) => path(r) === "/repos/acme/product/issues")).toHaveLength(1);
   expect(comment).toContain("\n\nproduct-bug:runner-rebase-asks\n\nSent by ");
 }, 60_000);
 
