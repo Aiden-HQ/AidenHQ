@@ -84,8 +84,13 @@ const shim = join(state, "bin");
 const CLAUDE_ID = `${RUN}claude`;
 // The image the launcher runs the claude box on (the install's computer image in a release).
 let claudeImage = IMAGE;
+// Vendor keys in the launcher's own environment, which no box may get.
+const VENDOR = `vendor-key-${RUN}`;
 const env = () => ({
   ...process.env,
+  ANTHROPIC_API_KEY: VENDOR,
+  CLAUDE_CODE_OAUTH_TOKEN: VENDOR,
+  OPENROUTER_API_KEY: VENDOR,
   PATH: `${shim}:${process.env.PATH ?? ""}`,
   LAUNCHER_STATE: state,
   LAUNCHER_KEY_FILE: join(state, "key"),
@@ -283,7 +288,7 @@ test("forwarder holds through a kernel restart", async () => {
 
 // [R:core.box-no-credentials] for the Claude harness: the owner's plan login lives in the launcher's claude-login folder, which
 // only the claude box mounts. A session box running the claude harness, and a model check, see their sandbox token and nothing of
-// the login or the launcher's key: not in their environment, not in any mount. The harness's calls go to the kernel with that token.
+// the login, the launcher's key or a vendor key in the launcher's environment: not in their environment, not in any mount. The harness's calls go to the kernel with that token.
 test("a claude-harness session and a model check hold no credential but their own sandbox token", async () => {
   const canary = `plan-login-canary-${RUN}`;
   const login = join(state, "claude-login");
@@ -303,6 +308,7 @@ test("a claude-harness session and a model check hold no credential but their ow
     for (const [k, x] of Object.entries(env)) {
       expect(`${k}=${x}`).not.toContain(canary);
       expect(`${k}=${x}`).not.toContain(KEY);
+      expect(`${k}=${x}`).not.toContain(VENDOR);
       if (/KEY|TOKEN|SECRET/.test(k)) expect([k, x]).toEqual([k, `token-${id}`]);
     }
   };
