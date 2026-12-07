@@ -180,4 +180,18 @@ describe("device cache", () => {
     await act(async () => void (await Promise.all([first, second, third])));
     expect(n).toBe(3);
   });
+
+  it("a read still running when the account signs out never lands under the next account", async () => {
+    setAccount("a");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const slow = load("board", async () => (await gate, { who: "a" })).catch(() => {});
+    clearCache();
+    setAccount("b");
+    release();
+    await slow;
+    await tick(1200);
+    expect(peek("board")).toBeUndefined();
+    expect(localStorage.getItem("aidenhq.cache.data") ?? "").not.toContain('"who":"a"');
+  });
 });
