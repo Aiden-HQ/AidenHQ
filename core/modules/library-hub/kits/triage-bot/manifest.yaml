@@ -21,12 +21,10 @@ routines:
     title: Triage the feed
     agent: kit
     description: |
-      Today is {{date}}. Follow "Each run" in your instructions for the feed named in your handbook.
+      Today is {{date}}. Follow "Each run" in your instructions for the feed items you were given.
     concurrency: skip_if_active
     # Fill `resource` with the feed (a Slack channel id).
     event:
       connection: slack
       resource: [CHANNEL_ID]
       kind: [message]
-    schedules:
-      - { schedule: "0 9,15 * * 1-5", timezone: "${settings.timezone}", label: "twice a weekday" }

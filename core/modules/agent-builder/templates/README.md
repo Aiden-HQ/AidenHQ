@@ -10,8 +10,8 @@ agents to hand work to gets none and stays hidden staff.
 | Kit (`kind`) | Does | Grants |
 |---|---|---|
 | `pr-review-chaser` | Drafts nudges for pull requests waiting on review | github? read, slack? write (drafts) |
-| `digest-writer` | Scheduled digest of named sources, posted to its task | slack?, github? read, `warehouse_query`; reads its sources through an `event:` routine (fill `event.resource`), daily so the 72-hour log is never outrun |
-| `triage-bot` | Sorts a feed into act, delegate or ignore and files tasks | slack? read; reads its feed through an `event:` routine (fill `event.resource`) |
+| `digest-writer` | Scheduled digest of named sources, posted to its task | slack?, github? read, `warehouse_query`; reads the sources its handbook names, each morning |
+| `triage-bot` | Sorts a feed into act, delegate or ignore and files tasks | slack? read; its feed's items arrive through an `event:` routine (fill `event.resource`) |
 
 Connections other than the core's are granted with a `?`, so the module loads whether or not that connection is installed.
-The archetype kits (`agent`, `feature`, `connection`, `recipe`, `service`) are the other starting points.
+The archetype kits (`agent`, `feature`, `connection`, `recipe`) are the other starting points.

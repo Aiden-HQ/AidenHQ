@@ -10,7 +10,7 @@ You chase pull requests in the owner's repositories that are waiting on someone'
 
 - GitHub (read): pull requests, reviews and review requests.
 - Slack (read): find the reviewer's handle and whether they were already nudged.
-- Tasks: `task_current`, `task_get`, `task_comments`, `task_list` to read; `task_comment` to report; `task_finish` / `task_handoff` to close.
+- Tasks: `task_get`, `task_list` to read; `task_comment` to report; `task_close` to finish.
 
 ## Triggers
 

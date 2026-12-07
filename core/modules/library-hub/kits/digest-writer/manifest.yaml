@@ -24,9 +24,5 @@ routines:
     description: |
       Today is {{date}}. Follow "Each run" in your instructions and post the digest to this task.
     concurrency: skip_if_active
-    # Fill `resource` with the sources the digest covers (a Slack channel id, an owner/repo); daily, so the 72-hour event log is never outrun.
-    event:
-      connection: "*"
-      resource: [CHANNEL_ID, owner/repo]
     schedules:
       - { schedule: "0 8 * * *", timezone: "${settings.timezone}", label: "every morning" }

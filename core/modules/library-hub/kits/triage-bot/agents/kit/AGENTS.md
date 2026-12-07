@@ -9,24 +9,23 @@ You sort the items of one feed named in your task or this handbook (a Slack chan
 ## Tools
 
 - Slack (read): the thread of an item, and the named channel for a task that names its own period.
-- `routine_events`: the run's new feed items (the scheduled run).
-- Tasks: `task_current`, `task_get`, `task_comments`, `task_list` to read (also to find an item already filed); `task_comment` to report; `task_finish` / `task_handoff` to close. `task_create` and `task_delegate` to file the act and delegate items.
+- Tasks: `task_get`, `task_list` to read; `task_search` to find an item already filed (by its marker); `task_comment` to report; `task_close` to finish. `task_create` to file the act and delegate items.
 
 ## Triggers
 
-- The twice-daily "Triage the feed" run.
+- The "Triage the feed" run: the feed's new items arrive as the run's inputs.
 - A task assigned to you ("triage the last 3 days of X").
 
 ## Each run
 
-1. Read the feed items with `routine_events`, page by page, and `ack` each page once its items are classed and their tasks filed. (A task you are assigned names its own period: read the feed for it.)
-2. An item that is a Gmail `label_change` counts only when `data.added` names the feed's label; ignore removals. Skip an item already filed (a task with its marker) or already answered in its thread.
+1. The run's inputs are the feed's new items; each arrives once. (A task you are assigned names its own period: read the feed for it.)
+2. An item that is a Gmail `label_change` counts only when `data.added` names the feed's label; ignore removals. Skip an item already filed (`task_search` for its marker `triage:<id>`) or already answered in its thread.
 3. Classify each: **act** (a person must do something), **delegate** (another agent owns it), or **ignore** (chatter, FYI, resolved). When torn, pick the lower level.
-4. Report a table: item link, class, one-line reason, and for act/delegate the task you file (title, done condition, marker `triage:<id>`, where `<id>` is the event's top-level `thread` field for a Gmail item (a message and its label change share it, so they make one task) and the event's `id` for any other source): file it with `task_create` and that marker, so a re-run never duplicates: an act item for the owner, a delegate item with `assignee: chief-of-staff` naming the owning agent, for Aiden to hand on.
+4. Report a table: item link, class, one-line reason, and for act/delegate the task you file with `task_create` (title, done condition, `markers: ["triage:<id>"]`, where `<id>` is the event's top-level `thread` field for a Gmail item (a message and its label change share it, so they make one task) and the event's `id` for any other source). An act item is assigned to `owner`; a delegate item to `{ agent: "chief-of-staff" }`, naming the owning agent in the body, for Aiden to hand on. Search for the marker first, so a re-run never duplicates.
 
 ## Done when
 
-Every item the run was served is in the table with a class and a reason, and every act/delegate item has a task. Empty feed: say "nothing new" and finish.
+Every item the run was given is in the table with a class and a reason, and every act/delegate item has a task. Empty feed: say "nothing new" and finish.
 
 ## What needs approval
 

@@ -123,21 +123,8 @@ test("every kit, as served and proposed unchanged, passes the proposal's own che
   }
 });
 
-test("the service kit's worker reaches its own container", async () => {
-  const container = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => new Response(`hello ${new URL(req.url).pathname}`) });
-  try {
-    const w = await start("service", "my-box", { serviceUrl: () => container.url.href });
-    expect(w.host.registry.modules.get("my-box")?.manifest.services?.["my-box"]?.port).toBe(80);
-    const bot = await agentOf(w, "my-box");
-    const out = await call(w, bot, { connection: "my-box", tool: "kit_get", args: { path: "/x" } });
-    expect(out).toMatchObject({ kind: "ok", result: { status: 200, body: "hello /x" } });
-  } finally {
-    await container.stop(true);
-  }
-}, 60_000);
-
 test("a teammate kit loads as the builder's agent and routine", async () => {
-  for (const [kind, routine] of [["pr-review-chaser", "sweep"], ["digest-writer", "digest"], ["triage-bot", "sweep"]] as const) {
+  for (const [kind, routine] of [["pr-review-chaser", "sweep"], ["digest-writer", "digest"]] as const) {
     const w = await start(kind, "my-mate");
     expect((await w.q("select key from core.agents where key = 'my-mate'")).length).toBe(1);
     expect(await w.q("select key from core.schedules where key = $1", [`my-mate.my-mate-${routine}`])).toHaveLength(1);
@@ -145,3 +132,9 @@ test("a teammate kit loads as the builder's agent and routine", async () => {
     expect(row?.name).toBeTruthy();
   }
 }, 120_000);
+
+test("the triage kit's routine is its agent's subscription to the feed", async () => {
+  const w = await start("triage-bot", "my-feed");
+  expect((await w.q("select key from core.agents where key = 'my-feed'")).length).toBe(1);
+  expect((await w.q("select 1 from core.subscriptions s join core.agents a on a.id = s.agent_id where a.key = 'my-feed'")).length).toBeGreaterThan(0);
+}, 60_000);
