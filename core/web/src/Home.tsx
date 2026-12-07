@@ -32,8 +32,8 @@ function needsLine(n: number): string {
 }
 /** What Later's toast says: "Hidden until tomorrow", else "Hidden until Fri". */
 const hiddenUntil = (today: string, date: string) => (date === addDays(today, 1) ? "Hidden until tomorrow" : `Hidden until ${untilLabel(today, date)}`);
-const hourIn = (tz: string, d = new Date()) => Number(new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", timeZone: tz }).format(d));
-const timeIn = (tz: string, d: Date) => new Intl.DateTimeFormat(undefined, { ...clockOpts(), timeZone: tz }).format(d);
+const hourIn = (tz: string | undefined, d = new Date()) => Number(new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", timeZone: tz }).format(d));
+const timeIn = (tz: string | undefined, d: Date) => new Intl.DateTimeFormat(undefined, { ...clockOpts(), timeZone: tz }).format(d);
 const faceState = (s: string): FaceState => (s === "working" || s === "queued" ? "working" : s === "failing" || s === "waiting" ? "needs" : "idle");
 const face = (t: FaceRef, size: number, state: FaceState = "idle") => <Face seed={t.key} state={state} size={size} label={t.name} />;
 /** The one line a row shows of someone's words. */
@@ -288,10 +288,11 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
   };
 
   const first = name?.split(/\s+/)[0];
-  const h = hourIn(timezone);
+  // The header is the viewer's own clock (the browser's zone), like every other time shown; the install's timezone is for schedules and days.
+  const h = hourIn(undefined);
   const hello = `Good ${h < 12 ? "morning" : h < 18 ? "afternoon" : "evening"}${first ? `, ${first}` : ""}. `;
   const now = new Date();
-  const date = `${now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", timeZone: timezone })} · ${timeIn(timezone, now)}`;
+  const date = `${now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })} · ${timeIn(undefined, now)}`;
 
   if (!data) return <HomeSkeleton error={q.error} retry={reload} />;
   const gs = data.getStarted;
@@ -384,7 +385,8 @@ function NeedLine({ row, i, active, pick, receipt, onOpen, timezone, acts }: { r
   const who = row.kind === "open" ? row.task.title : (row.agent?.name ?? "An agent");
   const text =
     row.kind === "open" ? "Waiting for your reply"
-    : row.kind === "answer" ? firstLine(row.question.text) || row.task.title
+    // With one-tap options the row says the question they answer, not only the ask's lead-in.
+    : row.kind === "answer" ? (oneTap(row) ? row.questions[0]!.question : firstLine(row.question.text)) || row.task.title
     : row.kind === "approval" ? `Approve ${asks(row.decision)}?`
     : row.kind === "failed" ? `Couldn't finish: ${row.task.title}`
     : `Did it arrive? ${row.task.title}`;
@@ -407,6 +409,9 @@ function NeedLine({ row, i, active, pick, receipt, onOpen, timezone, acts }: { r
     />
   );
 }
+
+/** An ask with one single-choice question: answered on the row. */
+const oneTap = (row: Extract<NeedRow, { kind: "answer" }>) => row.questions.length === 1 && !row.questions[0]!.multi && row.options.length > 0;
 
 /** A row's buttons: Review for a card (decided in its drawer), Done and Dismiss for a person waiting, Retry for failed work; Later hides it. Anything else is answered in the drawer the row opens. */
 function RowActions({ row, timezone, acts, onOpen }: { row: NeedRow; timezone: string; acts: Acts; onOpen: () => void }) {
@@ -435,6 +440,17 @@ function RowActions({ row, timezone, acts, onOpen }: { row: NeedRow; timezone: s
     return (
       <>
         <Button size="sm" variant="primary" className="press" disabled={busy} onClick={run(() => acts.retry(row))}>Retry</Button>
+        {later}
+      </>
+    );
+  // An ask with one single-choice question is answered on the row: its first three options (the first is the agent's recommendation), a longer reply in the drawer.
+  if (row.kind === "answer" && oneTap(row))
+    return (
+      <>
+        {row.options.slice(0, 3).map((o, i) => (
+          <Button key={o} size="sm" variant={i === 0 ? "primary" : undefined} className="press" title={o} disabled={busy} onClick={run(() => acts.answer(row, o))}>{o}</Button>
+        ))}
+        <Button size="sm" variant="quiet" className="press" disabled={busy} onClick={onOpen}>Other…</Button>
         {later}
       </>
     );
@@ -503,7 +519,8 @@ const groupsOf = (items: SinceItem[]) => {
   for (const i of items) by.set(i.agent?.key ?? "", [...(by.get(i.agent?.key ?? "") ?? []), i]);
   return [...by.values()];
 };
-const sinceFace = (a: FaceRef | null, size: number) => (a ? face(a, size) : <Monogram name="Tasks" size={size} />);
+/** A system notice has no teammate: it carries the AidenHQ mark, at the size of the face it stands in for. */
+const sinceFace = (a: FaceRef | null, size: number) => (a ? face(a, size) : <img className="home-since-mark" src="/icon.png" alt="" style={{ width: size, height: size }} />);
 
 /** The top of what changed, grouped by teammate; "All N" opens every item in place, under the card. */
 function SinceCard({ visit, reopen, markSeen }: { visit: Visit; reopen: (task: string) => Promise<unknown>; markSeen: () => Promise<unknown> }) {
@@ -613,7 +630,7 @@ function TodayCard({ today }: { today: NonNullable<Home["today"]> }) {
   return (
     <SectionCard title="Today" meta={`${today.events.length} event${today.events.length === 1 ? "" : "s"}`} flush>
       <DigestList
-        items={today.events.map((e) => ({ id: e.id, face: <span className="home-time">{e.all_day ? "All day" : timeIn(today.timezone, new Date(e.start))}</span>, text: e.title, ...(e.url ? { external: e.url } : {}), ...(e.prep ? { link: { label: "Prep ready", href: `#/t/${e.prep}` } } : {}) }))}
+        items={today.events.map((e) => ({ id: e.id, face: <span className="home-time">{e.all_day ? "All day" : timeIn(undefined, new Date(e.start))}</span>, text: e.title, ...(e.url ? { external: e.url } : {}), ...(e.prep ? { link: { label: "Prep ready", href: `#/t/${e.prep}` } } : {}) }))}
         limit={today.events.length}
       />
     </SectionCard>

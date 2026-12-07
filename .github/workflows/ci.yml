@@ -164,7 +164,8 @@ jobs:
           docker compose -f core/compose.dev.yaml up -d &
           pg=$!
           (
-            sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils
+            # The runner image's package lists are fresh enough to install from (the update is ~8 s); refresh them only if that fails.
+            sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils; }
             printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap
             sudo apparmor_parser -r /etc/apparmor.d/bwrap
           ) > "$RUNNER_TEMP/apt.log" 2>&1 &
@@ -189,7 +190,13 @@ jobs:
           # the fast tier: package.json's `test` files (found, as bun would) minus those timings.json measures over 3 s
           fast() {
             jq -r '.files | to_entries[] | select(.value > 3000) | "./" + .key' test/timings.json | sort > "$RUNNER_TEMP/slow"
-            find ./test/flows ./test/updater ./modules -name '*.test.ts' -not -path '*/node_modules/*' | sort | grep -vxFf "$RUNNER_TEMP/slow"
+            # the paths come from package.json's test script, so a file or directory it adds is picked up here too
+            find $(jq -r '.scripts.test' package.json | tr ' ' '\n' | grep '^\./') -name '*.test.ts' -not -path '*/node_modules/*' -not -path './modules/apps-platform/starter/*' | sort | grep -vxFf "$RUNNER_TEMP/slow" > "$RUNNER_TEMP/fast"
+            # A file timings.json has not measured runs in the fast tier, whatever it costs: say how many, so a stale list shows up here
+            # (59 unmeasured files once hid 800 s of slow tests in the PR tier and left one leg three times longer than the rest).
+            jq -r '.files | keys[] | "./" + .' test/timings.json | sort > "$RUNNER_TEMP/known"
+            echo "::notice::$(grep -cvxFf "$RUNNER_TEMP/known" "$RUNNER_TEMP/fast") fast-tier test files are not in test/timings.json" >&2
+            cat "$RUNNER_TEMP/fast"
           }
           case "$LEG" in
             fast-*) bun test --parallel=4 --timeout 30000 --timings test/timings.json --shard="${LEG#fast-}" $(fast) ;;

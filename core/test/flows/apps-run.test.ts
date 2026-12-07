@@ -75,10 +75,12 @@ async function runWorld(o: { launcher?: boolean; images?: AppImages } = {}) {
       return { image: digest(built), sha: sha ?? "a".repeat(40) };
     },
   };
-  const w = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { apps: { port: fake.port, images: o.images ?? images, toolsUrl: "http://gate:3130/apps/v1" } }) });
+  const w = await hostWorld({ livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { apps: { port: fake.port, images: o.images ?? images, toolsUrl: "http://gate:3130/apps/v1" } }) });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");
+  // The scheduler's own minute tick would land at a wall-clock minute inside a test and re-arm what it waits on: `tick()` is the only tick here.
+  await w.db.owner.pool.query("update core.module_ticks set next_at = now() + interval '1 day'");
   let n = 0;
   // The app builder's own write, through its grants, the write record and the executor, as any module write.
   const write = async (tool: string, args: Record<string, unknown>, as = { module: "apps-platform", agent: "app-maintainer" }) => {

@@ -16,7 +16,7 @@ import { cap, fence } from "./fence.ts";
 import { parse, type ParseTurn } from "./parse.ts";
 import { suspends, type Item, type ToolView } from "./render.ts";
 import type { CodeSession } from "../sandbox/index.ts";
-import type { AppRequestPort, DeployPort, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
+import type { DeployPort, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 import type { StreamBus } from "./stream.ts";
 import { billedTurn } from "./billing.ts";
 import { coreToolOf, refOf, runCore, sideCall, type BilledCall, type Status, type ToolEnv } from "./tools.ts";
@@ -33,6 +33,9 @@ export const PAUSE_MS = 5 * 60_000;
 // no work, so a report built from any other read (GitHub, Glean) is work. Its retries are legacy's six tries less the first.
 const NO_WORK_RETRIES = 5;
 const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: do the work now (run code_session), or close, block or hand off the task, and then report what you did.";
+// A model call the provider refused for its key or sign-in ends the run: waiting five minutes would only repeat it, and the chat would say "working" forever.
+class AuthEnd extends Error {}
+const AUTH_STOPPED = "I couldn't think just now: the model provider didn't accept its key or sign-in. Reconnect it in Settings > Model and provider, then send this again.";
 const NO_WORK_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, with no code change. Say continue to try again.";
 // A run ending with nothing said, closed or armed, on a task its agent still holds, after a wake or a refused call, goes back
 // once: the follow-up it was woken for, or the one a refused call left, would otherwise be dropped without a word.
@@ -60,15 +63,13 @@ type BodyDeps = ContextDeps & {
   // The coding tool, when the core runs a launcher: a granted tool whose call spans journal steps and a wait.
   code?: CodeSession;
   isolated?: IsolatedRun;
-  // Files the owner's access request for an app in the apps platform, when one is loaded.
-  appRequest?: AppRequestPort;
   setupGuide?: SetupGuidePort;
   fetchPage?: PageFetch;
   searchTasks?: TaskSearch;
   deploy?: DeployPort;
 };
 
-const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean() });
+const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), skills: z.array(z.string()), standing: z.boolean(), every: z.unknown(), executor: z.object({ model: z.string().optional(), effort: z.string().optional(), provider: z.string().optional() }).nullable() });
 const Called = z.union([z.object({ turn: Turn }), z.object({ paused: z.enum(["quota", "auth"]), message: z.string() })]);
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
 const user = (content: string): Item => ({ role: "user", content });
@@ -128,7 +129,7 @@ export function createBody(d: BodyDeps): AttemptBody {
       (
         await store.tx((tx) =>
           tx.query(
-            `select t.chat_agent is not null as chat, g.models, g.skills, (t.chat_agent is not null or exists (select 1 from core.subscriptions s where s.workspace_id = $1 and s.task_id = $3)) as standing
+            `select t.chat_agent is not null as chat, t.executor, (select value from core.settings s where s.workspace_id = $1 and s.key = 'agent_skills_all') as every, g.models, g.skills, (t.chat_agent is not null or exists (select 1 from core.subscriptions s where s.workspace_id = $1 and s.task_id = $3)) as standing
              from core.agents g join core.tasks t on t.workspace_id = g.workspace_id and t.id = $3 where g.workspace_id = $1 and g.id = $2`,
             [a.ws, a.agent, a.task],
           ),
@@ -167,7 +168,10 @@ export function createBody(d: BodyDeps): AttemptBody {
         input.push(user(`The owner approved the held write ${made.data.write}. Its result:\n${fence(resultText(r, { connection: "write", tool: "result", fenced: false }), "write result")}`));
       }
 
-      const pick = models.resolveAgent(AgentModels.parse(row.models ?? {}), chat ? "chat" : "default");
+      const own = models.resolveAgent(AgentModels.parse(row.models ?? {}), chat ? "chat" : "default");
+      // A model or effort the owner set on this task wins over its agent's pick, on the provider it was picked for.
+      const ex = row.executor && (!row.executor.provider || row.executor.provider === models.provider()) ? row.executor : undefined;
+      const pick = { model: ex?.model ?? own.model, effort: ex?.effort ?? own.effort };
       const offered = ctx.tools;
       const schemas = offered.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
       const env: ToolEnv = {
@@ -179,13 +183,12 @@ export function createBody(d: BodyDeps): AttemptBody {
         billedCall: d.billedCall,
         facts: d.facts,
         now: d.now,
-        agentSkills: row.skills,
+        agentSkills: [...new Set([...row.skills, ...z.array(z.string()).catch([]).parse(row.every)])],
         chat,
         standing,
         scope,
         ...(taskSince ? { taskSince } : {}),
         ...(d.isolated ? { isolated: d.isolated } : {}),
-        ...(d.appRequest ? { appRequest: d.appRequest } : {}),
         ...(d.setupGuide ? { setupGuide: d.setupGuide } : {}),
         ...(d.fetchPage ? { fetchPage: d.fetchPage } : {}),
         ...(d.searchTasks ? { searchTasks: d.searchTasks } : {}),
@@ -213,6 +216,25 @@ export function createBody(d: BodyDeps): AttemptBody {
             ),
           );
           if ("turn" in out) return out.turn;
+          if (out.paused === "auth") {
+            // Said once an hour on Home (and Get started asks for the model again), and logged for whoever reads the kernel. Journaled, so a replay
+            // of this attempt neither logs nor tells twice.
+            await a.step(`auth-notice:${label}`, async () => {
+              d.log("loop: a model call was refused for its key or sign-in; the run ends", { agent: a.agent, task: a.task, attempt: a.attempt, provider_said: out.message.slice(0, 200) });
+              const hour = d.now().toISOString().slice(0, 13);
+              await store.tx((tx) =>
+                recordNotice(tx, a.ws, {
+                  source: "core",
+                  key: `quota:auth:${hour}`,
+                  actor: { kind: "agent", agent: a.agent, attempt: a.attempt },
+                  task: a.task,
+                  notice: { kind: "alert", text: "Model calls are stopped: the model provider didn't accept its key or sign-in. Reconnect it in Settings > Model and provider." },
+                }),
+              );
+              return true;
+            });
+            throw new AuthEnd(out.message);
+          }
           // A plan or key limit: the owner hears once an hour per kind, and this same call runs again in 5 minutes.
           const hour = d.now().toISOString().slice(0, 13);
           await store.tx((tx) =>
@@ -246,7 +268,12 @@ export function createBody(d: BodyDeps): AttemptBody {
       for (;;) {
         const stalled = progress.check();
         if (stalled) throw new Error(stalled);
-        const turn = await call(label);
+        // A refused key ends the run, keeping a close this run already asked for.
+        const turn = await call(label).catch((e: unknown) => {
+          if (e instanceof AuthEnd) return { ended: { reply: AUTH_STOPPED, ...(close ? { close } : {}) } };
+          throw e;
+        });
+        if ("ended" in turn) return turn.ended;
         const action = next(state, parse(turn, offered));
         switch (action.kind) {
           case "run_tools": {

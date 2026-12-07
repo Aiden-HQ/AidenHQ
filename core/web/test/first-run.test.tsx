@@ -112,6 +112,57 @@ it("offers the setup key when the code cannot be scanned: shown on request, with
   expect(el.querySelectorAll(".btn.primary")).toHaveLength(1);
 });
 
+it("resumes at the model key after a reload that follows the authenticator, asking for the password and a code there", async () => {
+  sessionStorage.clear();
+  server();
+  await mount();
+  await type("Email", "me@example.com");
+  await type("Your name", "Me");
+  await type("Password", "correct horse battery");
+  await submit();
+  await type("6-digit code", "123456");
+  await submit();
+  expect(el.textContent).toContain("Step 3 of 4 · A model key");
+  // The tab reloads: the server still says the authenticator is unfinished, the tab remembers it got past it.
+  await act(async () => root?.unmount());
+  server({ state: { status: 200, body: { step: "totp", email: "me@example.com" } } });
+  await mount();
+  expect(el.textContent).toContain("Step 3 of 4 · A model key");
+  expect([...el.querySelectorAll("label")].map((l) => l.textContent)).toEqual(["OpenRouter key", "Password", "6-digit code"]);
+  sessionStorage.clear();
+});
+
+it("goes back from the model key to the authenticator, and never depends on browser storage", async () => {
+  sessionStorage.clear();
+  server();
+  await mount();
+  await type("Email", "me@example.com");
+  await type("Your name", "Me");
+  await type("Password", "correct horse battery");
+  await submit();
+  await type("6-digit code", "123456");
+  await submit();
+  expect(el.textContent).toContain("Step 3 of 4 · A model key");
+  await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Back to the authenticator")!.click());
+  expect(el.textContent).toContain("Step 2 of 4 · Your authenticator");
+  // Back at the authenticator it is the server's step again after a reload.
+  await act(async () => root?.unmount());
+  server({ state: { status: 200, body: { step: "totp", email: "me@example.com" } } });
+  await mount();
+  expect(el.textContent).toContain("Step 2 of 4 · Your authenticator");
+  // Storage blocked by the browser: the page still opens at the server's step.
+  await act(async () => root?.unmount());
+  const blocked = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+  Object.defineProperty(window, "sessionStorage", { configurable: true, get: () => { throw new DOMException("blocked", "SecurityError"); } });
+  try {
+    server({ state: { status: 200, body: { step: "totp", email: "me@example.com" } } });
+    await mount();
+    expect(el.textContent).toContain("Step 2 of 4 · Your authenticator");
+  } finally {
+    if (blocked) Object.defineProperty(window, "sessionStorage", blocked);
+  }
+});
+
 it("shows a bound email fixed, and resumes at the authenticator after a reload (asking for the password again)", async () => {
   server({ state: { status: 200, body: { step: "totp", email: "me@example.com" } } });
   await mount();

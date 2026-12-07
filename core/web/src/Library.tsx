@@ -9,13 +9,22 @@ import { SavedReceipt, useLiveSave } from "./live-save";
 import { QUERIES, useQuery } from "./queries";
 import { QueryPage } from "./QueryPage";
 import { titleOf } from "./shared/library-title";
-import { Banner, Button, Dialog, EmptyState, Input, PageHeader, Section, Tag, Tile, TileGrid } from "./ui";
+import { Banner, Button, Dialog, EmptyState, Input, PageHeader, safeHref, Section, Tag, Tile, TileGrid } from "./ui";
 import "./modules.css";
 import "./library.css";
 
 export { titleOf };
 const isEntry = (l: Listing, key: string) => l.name === key || `${l.name}@${l.marketplace}` === key;
 const market = (m: string) => (m === "aidenhq" ? "AidenHQ" : titleOf(m));
+const CLASS_WORD = { serious: "Serious", notable: "Reads or reaches out", plain: "Plain" } as const;
+/** The source at the pinned commit, for a person to read before they trust it (a GitHub repository only). */
+function sourceLink(l: Listing): string | undefined {
+  const repo = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(l.from.url)?.[1];
+  return repo ? `https://github.com/${repo}/tree/${l.sha}/${l.from.path}`.replace(/\/$/, "") : undefined;
+}
+/** What the owner read: the listing at its repository, folder and commit. The acknowledgment and the install are for exactly this. */
+const pinOf = (l: Listing) => ({ url: l.from.url, path: l.from.path, sha: l.sha });
+const pinKey = (l: Listing) => `${l.marketplace}/${l.name}@${l.from.url}#${l.from.path}@${l.sha}`;
 
 export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?: string }) {
   const q = useQuery(QUERIES.modules, onSignIn);
@@ -28,18 +37,24 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
   const [open, setOpen] = useState<string | null>(entry ?? null);
   const [installing, setInstalling] = useState(false);
   const [problem, setProblem] = useState("");
+  const [moved, setMoved] = useState(false);
+  // The listing (and commit) the owner ticked for: a refreshed library that pins another one asks again.
+  const [understood, setUnderstood] = useState("");
   useEffect(() => setOpen(entry ?? null), [entry]);
+  useEffect(() => (setMoved(false), setUnderstood(""), setProblem("")), [open]);
   const header = <PageHeader title="Library" sub="Modules your marketplaces list. Each is added at the commit its marketplace pins, and you connect what it needs afterwards." />;
   const install = async (l: Listing) => {
     setInstalling(true);
     setProblem("");
     try {
-      const r = await modulesApi.install(l.marketplace, l.name);
+      const r = await modulesApi.install(l.marketplace, l.name, pinOf(l));
       live.adopt(r.revision);
       setOpen(null);
       await q.reload();
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
+      // 409 `moved`: the marketplace pinned another commit while the owner read; the dialog reads the new one.
+      else if (e instanceof HttpStatusError && e.code === "moved") (setMoved(true), setUnderstood(""), await q.reload());
       else setProblem(e instanceof HttpStatusError ? e.body.why : (e as Error).message);
     } finally {
       setInstalling(false);
@@ -51,6 +66,8 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
         const needle = search.trim().toLowerCase();
         const shown = listings.filter((l) => !needle || `${l.name} ${l.title} ${l.description}`.toLowerCase().includes(needle));
         const target = open ? listings.find((l) => isEntry(l, open)) : undefined;
+        // A marketplace is a source the owner added, so nothing in it is AidenHQ's own: the serious things it can do are acknowledged.
+        const needsBox = !!target && target.consent.lines.some((l) => l.class === "serious");
         return (
           <>
             {problems.map((p) => <Banner key={p} tone="warn">{p}</Banner>)}
@@ -62,7 +79,7 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
               <Section title="Available to add" count={shown.length}>
                 <TileGrid>
                   {shown.map((l) => (
-                    <Tile key={`${l.marketplace}/${l.name}`} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} name={l.title} title={l.title} foot={`${market(l.marketplace)} marketplace`} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>Install</Button>}>
+                    <Tile key={`${l.marketplace}/${l.name}`} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} name={l.title} title={l.title} foot={`${market(l.marketplace)} marketplace${l.consent.needs.length ? ` · needs ${l.consent.needs.join(", ")}` : ""}`} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>Install</Button>}>
                       {l.description}
                     </Tile>
                   ))}
@@ -79,18 +96,45 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
               actions={target && (
                 <>
                   <Button variant="quiet" onClick={() => setOpen(null)}>Cancel</Button>
-                  <Button variant="primary" disabled={installing} onClick={() => void install(target)}>{installing ? "Installing…" : "Install and turn on"}</Button>
-          </>
-        )}
-      >
-        {target && (
-          <div className="lib-dialog">
-            <p>{target.description}</p>
-            <p className="mod-none">From the {market(target.marketplace)} marketplace. Its agents start with the permissions its manifest asks for; nothing is connected until you connect it. You can undo the install for 30 seconds.</p>
-            {problem && <Banner tone="danger">{problem}</Banner>}
-          </div>
-        )}
-      </Dialog>
+                  <Button variant="primary" disabled={installing || (needsBox && understood !== pinKey(target))} onClick={() => void install(target)}>{installing ? "Installing…" : "Install and turn on"}</Button>
+                </>
+              )}
+            >
+            {target && (
+              <div className="lib-dialog">
+                <Banner tone="warn" action={sourceLink(target) ? <a className="btn" href={safeHref(sourceLink(target)!)} target="_blank" rel="noreferrer noopener">See the code</a> : undefined}>
+                    <b>From a source you added: AidenHQ hasn't checked it.</b> It can do everything listed below with your accounts. Install only if you trust {market(target.marketplace)}.
+                  </Banner>
+                  {moved && <Banner tone="warn">This changed while you were reading. What is shown now is the new one: read it again before you install.</Banner>}
+                <p className="lib-dialog-desc">{target.description}</p>
+                {target.consent.sample && <blockquote className="lib-sample">{target.consent.sample}</blockquote>}
+                <section aria-label="What it can do">
+                  <h3 className="lib-h">What it can do</h3>
+                  <ul className="lib-plan">
+                    {target.consent.lines.map((l, i) => (
+                      <li key={i} className={`lib-line ${l.class}`}>
+                        <span className="lib-line-text">{l.text}</span>
+                        <span className="lib-line-class">{CLASS_WORD[l.class]}</span>
+                      </li>
+                    ))}
+                    {!target.consent.lines.length && <li className="lib-line plain"><span className="lib-line-text">Nothing beyond its own settings.</span></li>}
+                  </ul>
+                </section>
+                <div className="lib-facts">
+                    {target.consent.needs.length > 0 && <p className="mod-none">Needs {target.consent.needs.join(", ")} connected: you connect {target.consent.needs.length > 1 ? "them" : "it"} on Connections after installing.</p>}
+                    {target.consent.settings.length > 0 && <p className="mod-none">You set {target.consent.settings.map((x) => x.title).join(", ")} after installing.</p>}
+                    <p className="mod-none">From the {market(target.marketplace)} marketplace, at commit <code>{target.sha.slice(0, 10)}</code>. You can undo the install for 30 seconds.</p>
+                  </div>
+                  {needsBox && (
+                  <label className="lib-understand">
+                    <input type="checkbox" checked={understood === pinKey(target)} onChange={(e) => setUnderstood(e.target.checked ? pinKey(target) : "")} />
+                    <span>I understand it can do the serious things listed above, and I trust its source.</span>
+                  </label>
+                )}
+                {problem && <Banner tone="danger">{problem}</Banner>}
+              </div>
+            )}
+          </Dialog>
           </>
         );
       }}
@@ -140,7 +184,7 @@ function Sources({ rows, error, live, onSignIn }: { rows: MarketplaceRow[] | und
   return (
     <section className="lib-sources" aria-labelledby="library-sources-h">
       <h2 id="library-sources-h">Sources</h2>
-      <p className="lib-sources-built">AidenHQ, your modules and the Library update with AidenHQ. Each source you add is read at the commit its branch or tag names when you add it, and moves only when you move it.</p>
+      <p className="lib-sources-built">AidenHQ, your modules and the Library update with AidenHQ. Each source you add is read at the newest commit at least 7 days old on its branch or tag (a commit you name is used as given), and moves only when you move it.</p>
       {error && !rows && <Banner tone="danger">Couldn't load the sources: {error}</Banner>}
       {problem && <Banner tone="danger">{problem}</Banner>}
       {rows && (rows.length ? (

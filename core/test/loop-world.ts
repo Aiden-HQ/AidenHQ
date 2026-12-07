@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AgentId, type TaskId } from "../src/kinds/index.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR, type AppRequestPort, type DeployPort, type PageFetch, type SetupGuidePort, type SkillIndex, type TaskSearch, type StreamBus } from "../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type DeployPort, type PageFetch, type SetupGuidePort, type SkillIndex, type TaskSearch, type StreamBus } from "../src/loop/index.ts";
 import { isolatedRunner } from "../src/modhost/index.ts";
 import { createModels, createOpenRouter, OPENROUTER_PICKS } from "../src/models/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolPorts, ToolResult } from "../src/writes/index.ts";
@@ -34,8 +34,9 @@ export async function loopWorld(
     isolated?: ReturnType<typeof isolatedRunner>;
     ackAfterMs?: number;
     pauseMs?: number;
+    /** Collects every line the loop logs. */
+    logs?: string[];
     skills?: SkillIndex;
-    appRequest?: AppRequestPort;
     setupGuide?: SetupGuidePort;
     deploy?: DeployPort;
     fetchPage?: PageFetch;
@@ -60,7 +61,7 @@ export async function loopWorld(
     modules: () => [],
     attests: (c) => c === "attesting",
     now,
-    log: () => undefined,
+    log: (m, f) => void o.logs?.push(`${m} ${JSON.stringify(f ?? {})}`),
     heartbeatMs: o.heartbeatMs ?? 5_000,
     ...(isolated ? { isolated } : {}),
     ...(o.ackAfterMs ? { ackAfterMs: o.ackAfterMs } : {}),
@@ -73,7 +74,7 @@ export async function loopWorld(
     read: async (_ref, c) => (o.reads ? o.reads(c) : { kind: "ok", result: `read ${c.connection}.${c.tool}` }),
   };
   const w = await world({
-    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.appRequest || o.setupGuide ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), ...(o.appRequest ? { appRequest: o.appRequest } : {}), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}) } } : {}) }),
+    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}) } } : {}) }),
     tools,
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),

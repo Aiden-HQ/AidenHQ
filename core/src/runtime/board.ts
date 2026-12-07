@@ -45,12 +45,15 @@ import { whyNot, type WhyNot } from "../sources/index.ts";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
 import { ADDED_MODULE, KERNEL_DIGEST, KIT_KINDS, kitFiles, libraryListings, ownerAction, resolveRoute, savedMarketplaces, seedKernelModule, signinOrigin, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { MODULE_BOUNDS } from "../sandbox/index.ts";
-import { EMBEDDING_MODEL } from "../models/index.ts";
+import { EMBEDDING_MODEL, type Models } from "../models/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import { todayPort } from "./today.ts";
 import { resync as resyncSubscription, runAfterSetup, type WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
+
+/** The update loop as the Board asks it (lifecycle `ownerUpdates`). */
+export type OwnerUpdates = { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined>; status(): Promise<{ running: string | null; available: { release: string; notes: string[] } | null; phase: string; settled: boolean; error: string | null }> };
 
 export type BoardOpts = {
   // The one workspace this Board serves (the module host's, when one runs).
@@ -67,15 +70,15 @@ export type BoardOpts = {
   provider?: (store: Store) => ProviderSignin;
   // Agents › Modules and the Library: where fetched modules land and how git fetches them.
   library?: { root: string; fetch: FetchOpts };
-  // Task search's embeddings (`models.embed`); absent, search is keyword-only.
-  search?: { model?: string; embed?: SearchPorts["embed"] };
+  // Task search's embeddings (`models.embed`; absent, search is keyword-only) and, with `models`, its summaries (setting `search_summaries`).
+  search?: { model?: string; embed?: SearchPorts["embed"]; models?: Models; ready?: SearchPorts["ready"] };
   // The models' catalog (`models.catalog`) for the role picker; absent, its route refuses `not_wired`.
   models?: ModelsPort;
   pingMs?: number;
   // More routes on the Board's gate (first run, today), beside sign-in's and the live streams.
   routes?: (p: Parts & { ws: WorkspaceId }) => AnyRoute[];
   // The update loop (Update now, Retry): absent, the owner's Update tool refuses `not_wired`.
-  updates?: { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined> };
+  updates?: OwnerUpdates;
 };
 
 type Parts = {
@@ -126,8 +129,9 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
   return mods.flatMap((m) =>
     Object.entries(m.manifest.connections ?? {}).map(([name, c]): ConnectionDecl => {
       const added = m.name === ADDED_MODULE;
-      const pairs = (m.manifest.setup_flows ?? []).some((f) => f.steps.some((x) => x.pairs === name));
-      const base = { name, module: m.name, title: c.title ?? m.manifest.title, kind: "connection" as const, ...(pairs ? { pairs: true } : {}), ...(c.accounts === "many" ? { many: true } : {}), ...(added ? { added: true } : {}) };
+      // A pairing step waits on the connection it names in `pending_on`, else on the attesting one; its pairing is read from the attesting one.
+      const pending = (m.manifest.setup_flows ?? []).flatMap((f) => f.steps).find((x) => x.pairs !== undefined && (x.pending_on ?? x.pairs) === name);
+      const base = { name, module: m.name, title: c.title ?? m.manifest.title, kind: "connection" as const, ...(pending?.pairs ? { pairs: pending.pairs } : {}), ...(c.accounts === "many" ? { many: true } : {}), ...(added ? { added: true } : {}) };
       const s = (m.manifest.signins ?? []).find((x) => x.connection === name);
       if (!s) {
         const secret = pastedSecret(c);
@@ -164,7 +168,7 @@ function scopesOf(manifest: Manifest | undefined): string {
 /** A module's setup flows with each step's `{scopes}` filled: what the Board's setup page and the chief of staff's chat read. */
 export function setupFlows(m: ModuleHost, module: string): ReturnType<SetupPort["flows"]> {
   const loaded = m.registry.modules.get(module);
-  return loaded?.manifest.setup_flows?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: s.text.split("{scopes}").join(scopesOf(loaded.manifest)) } : {}), ...(s.pairs ? { pairs: s.pairs } : {}), ...(s.ask ? { ask: s.ask } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.values ? { values: s.values } : {}) })) }));
+  return loaded?.manifest.setup_flows?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: s.text.split("{scopes}").join(scopesOf(loaded.manifest)) } : {}), ...(s.pairs ? { pairs: s.pairs } : {}), ...(s.check ? { check: s.check } : {}), ...(s.ask ? { ask: s.ask } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.kind === "paste" && s.secret && m.secretSaved(module, s.secret) ? { saved: true } : {}), ...(s.values ? { values: s.values } : {}) })) }));
 }
 /** An action's fixed arguments with `{signin_url}` filled: where a vendor that refuses an IP host sends the browser back (signinOrigin of the board's https address); an argument that names it is dropped when the board has no https address. */
 export function setupArgs(args: Record<string, unknown> | undefined, https: URL | undefined): Record<string, unknown> {
@@ -258,7 +262,13 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
   const origin = o.origin ?? http.url;
   const https = origin.startsWith("https:") ? new URL(origin) : undefined;
   const hub = startHub(store, o.pingMs === undefined ? {} : { pingMs: o.pingMs });
-  const search: SearchPorts = { model: o.search?.model ?? EMBEDDING_MODEL, ...(o.search?.embed ? { embed: o.search.embed } : {}), billing: p.billing };
+  const search: SearchPorts = {
+    model: o.search?.model ?? EMBEDDING_MODEL,
+    ...(o.search?.embed ? { embed: o.search.embed } : {}),
+    ...(o.search?.ready ? { ready: o.search.ready } : {}),
+    ...(o.search?.models ? { summaries: { on: () => p.view.get(o.ws, "search_summaries") === "on", models: o.search.models } } : {}),
+    billing: p.billing,
+  };
   const indexer = startSearchIndexer(store, search);
   const m = p.modules;
   // The pages of the modules running now: a module turned off leaves the registry, and its pages with it.
@@ -340,7 +350,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
           resyncSubscription: async (tx, ws, subscription, by) => (await resyncSubscription({ ...p.work, tx, ws }, subscription, by)) ?? undefined,
           replay: p.sources?.replay ?? (async () => refuse("not_wired", "no consumer runs in this build")),
         },
-        ...(m ? { modules: { registry: (ws: WorkspaceId) => (ws === m.registry.ws ? m.registry : undefined) } } : {}),
+        ...(m ? { modules: { registry: (ws: WorkspaceId) => (ws === m.registry.ws ? m.registry : undefined) }, skills: { list: (ws: WorkspaceId) => (ws === m.registry.ws ? [...m.skills().entries()].map(([id, s]) => ({ id, summary: s.summary })).sort((a, b) => a.id.localeCompare(b.id)) : []) } } : {}),
         ...(o.models ? { models: o.models } : {}),
         // The Settings page's Retry: the refused update itself, and the loop's re-run of it as the owner's request.
         ...(o.updates
@@ -351,6 +361,8 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
                   return r ? { release: r.release, manifestSha256: r.manifestSha256, reason: r.reason, at: r.at.toISOString() } : undefined;
                 },
                 retry: (manifestSha256: string) => o.updates!.retryRefused(manifestSha256),
+                status: () => o.updates!.status(),
+                updateNow: () => o.updates!.updateNow(),
               },
             }
           : {}),
@@ -385,7 +397,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       ...(m ? { added: m.added, setup: setupPort(m, settings, p.writes, https), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),
     }),
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
-    ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws) }, fetch: o.library.fetch, root: o.library.root }) : []),
+    ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, marketplaces: (ws) => savedMarketplaces(store, ws), advisories: async () => { const got = await m.readOwner({ connection: "library_hub", tool: "advisories", args: {} }); return got.kind === "ok" ? got.result : []; } }, fetch: o.library.fetch, root: o.library.root }) : []),
   ];
   const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library, p.appSessions, o.updates) });
   // The apps tools: their text is the apps platform's own files (its folder, wherever the loader found it), the base the instance's main.
