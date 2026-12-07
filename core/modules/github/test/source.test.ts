@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { world } from "../../../test/fixture.ts";
 import { memVault } from "../../../test/sources-fixture.ts";
 import { until } from "../../../test/until.ts";
+import { forbiddenNeed } from "../src/api.ts";
 import { githubSource } from "../src/source.ts";
 import { config, fakeGithub } from "./fake-github.ts";
 
@@ -13,7 +14,7 @@ const HOST = ["baseline", "first_seen_at", "ingested_at", "seq", "tsv"];
 const tape = (name: string) => JSON.parse(readFileSync(new URL(`./tapes/${name}`, import.meta.url), "utf8"));
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
-type Opts = { bulk?: boolean; features?: string[]; orgs?: string[]; coverage?: string[]; repos?: string[]; page?: number; window?: number; searchPage?: number; searchPages?: number };
+type Opts = { bulk?: boolean; features?: string[]; orgs?: string[]; coverage?: string[]; repos?: string[]; page?: number; window?: number; searchPage?: number; searchPages?: number; origin?: string };
 async function setup(o: Opts = {}) {
   const gh = fakeGithub();
   const ref: { offsetMs: number } = { offsetMs: 0 };
@@ -35,6 +36,7 @@ async function setup(o: Opts = {}) {
   const w = await world({
     sources: { loaded: [{ module: "github", connection: "github", decl: source.decl }], calls, vault: memVault() },
     sourceNeeds: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: needs.features, appSources: [] }) },
+    ...(o.origin ? { board: { listen: { port: 0, hostname: "127.0.0.1" }, origin: o.origin } } : {}),
   });
   await w.db.owner.tx(async (tx) => {
     await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded')", [w.ws]);
@@ -477,8 +479,19 @@ test("a GraphQL SSO refusal names the org the query asked for, never a word from
     expect((await s.scope("org:o")).auth).toMatchObject({ cause: "sso", url: "https://github.com/orgs/o/sso" });
   }));
 
+test("a plain GraphQL refusal keeps GitHub's own words and names no org policy page", () => {
+  // A board the signed-in user lost access to answers a bare FORBIDDEN: no OAuth policy, no SSO, no IP allow-list. The need
+  // must not guess the org's OAuth policy page (it cannot restore the user's access), so it carries no `url` and the kernel
+  // falls back to the connection's Connect dialog. An OAuth restriction GitHub does name still gets the policy page.
+  const plain = forbiddenNeed({ type: "FORBIDDEN", message: "Resource not accessible by integration" }, "x", "o");
+  expect(plain).toMatchObject({ cause: "forbidden", message: "Resource not accessible by integration" });
+  expect(plain.url).toBeUndefined();
+  const oauth = forbiddenNeed({ type: "FORBIDDEN", message: "Resource not accessible by integration: OAuth App access restrictions" }, "x", "o");
+  expect(oauth).toMatchObject({ cause: "restricted", url: "https://github.com/orgs/o/settings/oauth_application_policy" });
+});
+
 test("a board the credential may no longer read is an authorization need with GitHub's own reason, not a failed pass", () =>
-  run({ orgs: ["o"] }, async (s) => {
+  run({ orgs: ["o"], origin: "https://board.example" }, async (s) => {
     serveOrg(s, tape("org.input.json"));
     await s.connect();
     await s.idle("org:o");
@@ -492,7 +505,9 @@ test("a board the credential may no longer read is an authorization need with Gi
     }
     const waiting = await s.scope("org:o");
     expect(waiting.state).toBe("needs_authorization");
-    expect(waiting.auth).toMatchObject({ cause: "restricted", message: expect.stringContaining("Resource not accessible by integration"), url: "https://github.com/orgs/o/settings/oauth_application_policy" });
+    // A plain refusal names no OAuth policy, so the need keeps GitHub's own words and no page: the kernel fills the board's
+    // Connect dialog for the connection (an org policy page cannot restore a board the account lost access to).
+    expect(waiting.auth).toMatchObject({ cause: "forbidden", message: expect.stringContaining("Resource not accessible by integration"), url: "https://board.example/#/settings/connections?connect=github" });
     // Nothing was marked removed by the unreadable board.
     expect(await s.w.q("select item_id, removed from src_github.project_item order by item_id")).toEqual(before);
   }));

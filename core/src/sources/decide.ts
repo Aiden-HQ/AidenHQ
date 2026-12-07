@@ -234,8 +234,10 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       const fails = (s.auth?.fails ?? 0) + 1;
       const wait = authBackoff(fails);
       const message = e.need.message.slice(0, 500);
-      // Under the bound the scope keeps its normal cadence; from it on it waits, on a backoff doubling to a day. A scope
-      // partway through a history walk keeps that walk (the state's constraint), so it still says `history` but is backed off.
+      // Under the bound the scope keeps its normal cadence (the streak is stored so it can reach the bound, but the state
+      // stays `live` and readers do not surface it until it does); from the bound on it waits, on a backoff doubling to a
+      // day. A scope partway through a history walk keeps that walk (the state's constraint), so it still says `history`
+      // but is backed off.
       const state = wait > 0 ? (s.history !== null ? "history" : "needs_authorization") : s.state;
       return {
         state: { ...s, state, liveRun: null, fails: s.fails + 1, lastError: message, auth: { ...e.need, message, fails, walk: e.walk }, nextAt: new Date(now.getTime() + (wait || s.everyMs)) },
@@ -243,10 +245,11 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       };
     }
     case "resume": {
-      // Nothing to clear: a healthy scope, or one still under the bound (which was never backed off).
-      if (s.state !== "needs_authorization" && !backedOff(s)) return { state: s, effects: [] };
-      // An owner's reconnect or explicit reset is the one proof a refusal is cleared: the scope polls at its normal cadence
-      // now. A history walk it was partway through is dropped (the live cursor is still good, so no range is lost).
+      // An owner's reconnect or explicit reset clears the run of refusals whether or not it reached the bound: a fresh sign-in
+      // after two refusals must not count the next one as the third. Nothing to clear when no run was stored.
+      if (s.auth === null) return { state: s, effects: [] };
+      // The scope polls at its normal cadence now. A history walk it was partway through is dropped (the live cursor is still
+      // good, so no range is lost).
       const state = s.state === "needs_authorization" ? "live" : s.state;
       return { state: { ...s, state, auth: null, fails: 0, lastError: null, history: state === "history" ? s.history : null, resync: state === "history" ? s.resync : null, nextAt: now }, effects: [] };
     }

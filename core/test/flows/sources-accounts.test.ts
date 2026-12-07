@@ -78,3 +78,45 @@ test("a saved sign-in clears a backoff only for the account it names", async () 
     await w.close();
   }
 }, 60_000);
+
+// A saved sign-in after two refusals clears the run even though the scope has not reached the bound: the next refusal under
+// the replacement credential is counted as the first, not the third that would stop the cadence.
+test("a saved sign-in clears a run of refusals before it reaches the bound", async () => {
+  const vendor = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 2, now: () => new Date() });
+  const decl = testDecl({ historyDays: 0 });
+  const w = await world({ sources: { loaded: [{ module: "test", connection: "test", decl }], calls: vendor.calls, vault: memVault() } });
+  try {
+    const src: LoadedSource = { module: "test", connection: "test", decl: SourceDecl.parse(decl), listen: false, reads: [] };
+    const deps: SourcesDeps = {
+      store: w.core.store,
+      engine: w.core.engine,
+      calls: vendor.calls,
+      needs: { bulkIngest: async () => true, enabled: async () => ({ features: [], appSources: [] }) },
+      now: () => new Date(),
+      attests: () => false,
+      source: (n) => (n === src.decl.name ? src : undefined),
+      loaded: () => [src],
+    };
+    // One connected account, still live, with two refusals stored but not yet backed off.
+    await w.db.owner.tx(async (tx) => {
+      await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'test', 'official', 'd', 'loaded')", [w.ws]);
+      await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'test', 'test', '{}', 'connected')", [w.ws]);
+      await tx.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'test', 'acct', now())", [w.ws]);
+      await tx.query(
+        `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, fails, last_error, next_at, auth)
+         values ($1, 'test', 'acct', 'c1', 'live', 'keep', '{"kind":"time","high":"2026-01-01T00:00:00.000Z"}', now(), 0, 60000, 2, 'Bad credentials', now() + interval '1 minute',
+                 '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/settings/connections?connect=test","fails":2,"walk":"live"}')`,
+        [w.ws],
+      );
+    });
+    const state = async () => (await w.q("select state, auth, next_at from core.source_scopes where account = 'acct'"))[0];
+    expect((await state()).auth).toMatchObject({ fails: 2 });
+    // The owner saves a sign-in for the account: the run is cleared and the scope is due now.
+    await syncAccounts(deps, w.ws, async () => ["acct"], undefined, ["acct"]);
+    expect((await state()).state).toBe("live");
+    expect((await state()).auth).toBeNull();
+    expect(new Date((await state()).next_at).getTime()).toBeLessThanOrEqual(Date.now());
+  } finally {
+    await w.close();
+  }
+}, 60_000);

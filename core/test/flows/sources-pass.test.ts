@@ -338,8 +338,10 @@ test("consecutive authorization refusals back off into one needs-authorization s
     v.script.push(() => ({ needsAuthorization: { cause: "expired" as const, message: "Bad credentials" } }));
     await duePass();
     expect((await s.scope()).state).toBe("live");
-    // The second refusal named no page: the kernel fills the board's Connect dialog for the connection.
+    // The second refusal named no page: the kernel fills the board's Connect dialog for the connection. It is stored so the
+    // run can reach the bound, but the scope still polls at its cadence and the fleet read does not surface it yet.
     expect((await s.scope()).auth).toMatchObject({ cause: "expired", message: "Bad credentials", url: "https://board.example/#/settings/connections?connect=test", fails: 2 });
+    expect(new Date((await s.scope()).next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);
     // The third refusal in a row (no good pass between) stops the normal cadence and exposes one waiting state, carrying
     // GitHub's own words and the page that fixes it.
     v.script.push(() => ({ needsAuthorization: sso }));

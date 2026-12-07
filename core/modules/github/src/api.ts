@@ -58,7 +58,9 @@ const deniedWhole = (body: unknown): boolean => {
 
 // The need a GraphQL `FORBIDDEN` means: an org's SSO, its IP allow-list or OAuth-app policy, or a plain refusal. `org` is
 // the organization the query named (its `org` variable), used only when the message does not name one itself: a bare word
-// in a sentence ("organization SAML enforcement") is never read as a login.
+// in a sentence ("organization SAML enforcement") is never read as a login. A plain refusal carries no page: the policy page
+// only fits a refusal GitHub names as an OAuth-policy restriction, so anything else keeps the provider's words and lets the
+// kernel fall back to the connection's Connect dialog (a board the account lost access to cannot be fixed on a policy page).
 export function forbiddenNeed(error: unknown, text: string, org?: unknown): AuthNeed {
   const message = str(dig(error, "message")) || text;
   const extensions = dig(error, "extensions");
@@ -67,7 +69,10 @@ export function forbiddenNeed(error: unknown, text: string, org?: unknown): Auth
   const who = named ?? (typeof org === "string" && org ? org : undefined);
   const sso = ext["saml_failure"] === true || /single sign-on|SAML/i.test(message);
   if (ext["ip_allow_list_failure"] === true) return { cause: "restricted", message, ...(who ? { url: `https://github.com/orgs/${who}/settings/security` } : {}) };
-  return { cause: sso ? "sso" : "restricted", message, ...(who ? { url: sso ? `https://github.com/orgs/${who}/sso` : `https://github.com/orgs/${who}/settings/oauth_application_policy` } : {}) };
+  if (sso) return { cause: "sso", message, ...(who ? { url: `https://github.com/orgs/${who}/sso` } : {}) };
+  if (/OAuth App access restrictions|OAuth application policy/i.test(message))
+    return { cause: "restricted", message, ...(who ? { url: `https://github.com/orgs/${who}/settings/oauth_application_policy` } : {}) };
+  return { cause: "forbidden", message };
 }
 
 const API = "https://api.github.com";

@@ -37,7 +37,8 @@ const FailingRoutine = Routine.extend({ last_why: z.string().nullable() });
 // A connected source that keeps failing, lost its place (`needs_resync`) or waits on the owner to authorize it
 // (`needs_authorization`): what the runner's own cursor repair or authorization backoff left.
 // `auth`: set while a scope waits on the owner to authorize it (the provider's own words and the page that fixes it), so a
-// refused credential is routed with its fix, not just its error.
+// refused credential is routed with its fix, not just its error. Only once the run of refusals reaches the bound: a single
+// refusal that recovers on its next poll is not an owner action, so it never reaches the settler as a source to reconnect.
 const Source = z.object({
   source: z.string(), account: z.string(), scope: z.string(), state: z.string(), fails: z.coerce.number(), last_error: z.string().nullable(), polled_at: z.date().nullable(),
   auth: z.object({ cause: z.string(), message: z.string(), url: z.string().optional(), fails: z.coerce.number() }).nullable(),
@@ -147,7 +148,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.polled_at, s.auth from core.source_scopes s
        join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
        where s.workspace_id = $1 and a.disconnected_at is null
-         and (s.state in ('needs_resync', 'needs_authorization') or s.auth is not null or (s.state <> 'retired' and s.fails >= ${SOURCE_FAILS}))
+         and (s.state in ('needs_resync', 'needs_authorization') or coalesce((s.auth->>'fails')::int, 0) >= ${SOURCE_FAILS} or (s.state <> 'retired' and s.fails >= ${SOURCE_FAILS}))
        order by s.source, s.account, s.scope`,
       [ws],
     ),
