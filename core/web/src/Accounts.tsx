@@ -37,6 +37,18 @@ function useSubmit(run: () => Promise<void>) {
   return { busy, error, submit };
 }
 
+/** Where the gate sent a signed-out visitor to sign in (`#/sign-in?next=<path>`): the same-origin path to go back to, else undefined. */
+export function appNext(hash: string): string | undefined {
+  const m = /^#\/sign-in\?next=([^&]+)$/.exec(hash);
+  if (!m?.[1]) return undefined;
+  try {
+    const next = decodeURIComponent(m[1]);
+    return next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Signing in, enrolling an authenticator and claiming a link happen on the kernel's admin pages; /auth/start then has the
  * kernel hand this board its own session (and sends the browser to sign in there first when it isn't).

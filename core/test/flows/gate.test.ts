@@ -160,7 +160,7 @@ test("an app session reaches one app as one role, while its owner and the grant 
 test("the app-session relay needs its header, reaches only the gate, and keeps app pages off the Board's origin", async () => {
   const g = await gateWorld();
   const seen: { host: string | null; url: string; session: string | null; auth: string | null }[] = [];
-  const fakeGate = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => (seen.push({ host: req.headers.get("host"), url: new URL(req.url).pathname + new URL(req.url).search, session: req.headers.get("x-aidenhq-app-session"), auth: req.headers.get("x-aidenhq-gate") }), new Response("<p>app</p>", { headers: { "content-type": "text/html" } })) });
+  const fakeGate = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => (seen.push({ host: req.headers.get("host"), url: new URL(req.url).pathname + new URL(req.url).search, session: req.headers.get("x-aidenhq-app-session"), auth: req.headers.get("x-aidenhq-gate") }), new Response(Bun.gzipSync("<p>app</p>"), { headers: { "content-type": "text/html", "content-encoding": "gzip" } })) });
   try {
     if (!extra) throw new Error("no listener");
     g.gate.relay(extra, `http://127.0.0.1:${fakeGate.port}`);
@@ -169,6 +169,7 @@ test("the app-session relay needs its header, reaches only the gate, and keeps a
     const ok = await relay("/mcp/apps/alpha/x/y?z=1", { "x-aidenhq-app-session": "ahqs_t", "x-aidenhq-gate": "forged" });
     expect(ok.status).toBe(200);
     expect(ok.headers.get("content-security-policy")).toBe("sandbox");
+    expect(await ok.text()).toBe("<p>app</p>");
     // A path that reads as another authority still goes to the gate, as a path.
     expect((await relay("/mcp/apps/alpha//evil.example.com/z", { "x-aidenhq-app-session": "ahqs_t" })).status).toBe(200);
     expect((await relay("/mcp/apps/alpha", { "x-aidenhq-app-session": "ahqs_t" })).status).toBe(200);

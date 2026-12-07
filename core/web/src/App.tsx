@@ -20,7 +20,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { flushSync } from "react-dom";
 import { SignInRequired, api, type Session } from "./api";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { SignInScreen } from "./Accounts";
+import { appNext, SignInScreen } from "./Accounts";
 import { SettingsView } from "./Settings";
 import { isCategory, type Category } from "./settings-layout";
 import { clearCache, load, peek, setAccount, subscribe as cacheSubscribe } from "./cache";
@@ -894,6 +894,11 @@ export function App({ updateIn }: { updateIn?: string | null }) {
   const inTeam = ["team", "agents", "apps", "modules", "page"].includes(view);
   const reloadPages = pagesQ.reload;
   useEffect(() => void (inTeam && reloadPages()), [inTeam, reloadPages]);
+  // Signed in after the gate sent a visitor here to open an app: back to the gate's handoff.
+  const appBack = session?.account ? appNext(location.hash) : undefined;
+  useEffect(() => {
+    if (appBack) location.replace(appBack);
+  }, [appBack]);
   // Signed out, or an admin without an authenticator yet: both are done on the kernel's sign-in pages.
   if (session && !session.account) return <SignInScreen />;
 

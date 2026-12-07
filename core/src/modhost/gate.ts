@@ -230,14 +230,17 @@ export function createGate(d: GateDeps) {
           const r = await fetch(to, { method: req.method, headers, redirect: "manual", ...(req.method === "GET" || req.method === "HEAD" ? {} : { body: req.body, duplex: "half" }) });
           const out = new Headers(r.headers);
           // Opened at the Board's own address, an app's page runs with an opaque origin: never the Board's authority.
-          out.set("content-security-policy", "sandbox");
+          out.append("content-security-policy", "sandbox");
           out.delete("clear-site-data");
+          // fetch hands back the decoded body: its encoding and length no longer describe what is sent.
+          out.delete("content-encoding");
+          out.delete("content-length");
           return new Response(r.body, { status: r.status, headers: out });
         } catch (e) {
           return new Response(`the gate isn't reachable (${e instanceof Error ? e.message : String(e)})\n`, { status: 502 });
         }
       };
-      for (const m of ["GET", "POST", "PUT", "PATCH", "DELETE"] as const) {
+      for (const m of ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const) {
         http.route(m, "/mcp/apps/:app", go, { maxBody: 32 * 1024 * 1024, stream: true });
         http.route(m, "/mcp/apps/:app/*", go, { maxBody: 32 * 1024 * 1024, stream: true });
       }
