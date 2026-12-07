@@ -88,6 +88,15 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   // connected, the rest never connected. The module host declared the rows; nothing here reaches a vendor.
   const mark = (name: string, status: string, lastOk: string | null) =>
     w.q("update core.connections set status = $3, last_ok_at = $4::timestamptz, connected_at = $4::timestamptz where workspace_id = $1 and name = $2", [w.ws, name, status, lastOk]);
+  // Feature pages: the repos Ship and the Maintainer work, the apps under UI testing, and a few holds and runs to read.
+  const save = (key: string, value: unknown) => post("/api/settings", { changes: [{ subject: { kind: "setting", key }, value, base: 0 }] });
+  await save("ship", { defaults: "cautious", repos: { "acme/api": "cautious", "acme/web": { preset: "full", dependabot: "failing", quiet_pr_days: 14 }, "acme/docs": { enabled: false } } });
+  await save("maintainer_repos", { repos: [{ repo: "acme/api" }, { repo: "acme/web", triage: "new+backlog", no_reply_days: 14 }] });
+  await save("ui_testing", { apps: [{ name: "acme-web", url: "https://app.acme.example", repo: "acme/web", spend: "standard" }, { name: "invoices", url: "https://invoices.acme.example", aidenhq_app: true }] });
+  const sha = "3f9c2a71b8d04e5a96c1d7f02b4e8a63c5d19e70";
+  for (const [repo, n, state, why] of [["acme/api", 412, "held", "CI failed on the same check for three heads in a row"], ["acme/web", 97, "stopped", "carries the ship:stop label"], ["acme/web", 103, "held", "the merge needs a person: a code owner has not approved"]] as const)
+    await w.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head, held_why) values ($1, $2, $3, 'label', $4, $5)", [repo, n, state, sha, why]);
+  await w.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, model, status, started, ended, cost_usd, report) values ('run-1', 'https://app.acme.example', 'pass', 'acme-web', '~openai/gpt-luna-latest', 'done', now() - interval '3 hours', now() - interval '2 hours 40 minutes', 1.42, '{\"summary\":\"Two contrast problems and one broken empty state.\"}'::jsonb), ('run-2', 'https://invoices.acme.example', 'pass', 'invoices', '~openai/gpt-luna-latest', 'done', now() - interval '2 days', now() - interval '2 days' + interval '14 minutes', 0.88, '{}'::jsonb)");
   // Setup is finished in the full state (no after-setup runner runs in the dev loop).
   await w.q("update core.workspaces set onboarded_at = now() where id = $1", [w.ws]);
   // The model provider is connected in the full state, so Get started reads as done (the fresh state shows it).

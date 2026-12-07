@@ -22,6 +22,11 @@ type Proposal = { changes: { key: string; value: unknown }[] };
 const proposalOf = (items: unknown[]): Proposal["changes"] =>
   items.flatMap((x) => (typeof x === "object" && x !== null && "key" in x && typeof x.key === "string" ? [{ key: x.key, value: "value" in x ? x.value : null }] : []));
 const plain = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v, null, 2));
+/** What the kernel's page route answers (the tool's structured answer, or its text) as the MCP CallToolResult the frame's kit reads. */
+const callResult = (v: unknown) =>
+  typeof v === "object" && v !== null && "content" in v && Array.isArray(v.content)
+    ? v
+    : { content: [{ type: "text", text: plain(v) }], ...(typeof v === "object" && v !== null && !Array.isArray(v) ? { structuredContent: v } : {}) };
 
 /** The MCP Apps style variables a page uses, from the board's tokens (ui/tokens.css) as written: light-dark() values resolve in
  *  the frame by the `theme` the view sets as its color-scheme. */
@@ -262,7 +267,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       })();
       inflight.current.add(work);
       const r = await work.finally(() => inflight.current.delete(work));
-      if (live && loads.current <= 1) answer(m, r.error ? { error: { code: r.error.code ?? -32000, message: String(r.error.message ?? "failed") } } : { result: r.result });
+      if (live && loads.current <= 1) answer(m, r.error ? { error: { code: r.error.code ?? -32000, message: String(r.error.message ?? "failed") } } : { result: callResult(r.result) });
     }
     window.addEventListener("message", onMessage);
     return () => (live = false, window.removeEventListener("message", onMessage), dark.removeEventListener("change", restyle), unTheme(), box?.removeEventListener("scroll", moved), window.removeEventListener("scroll", moved), window.removeEventListener("resize", moved), window.visualViewport?.removeEventListener("resize", moved), window.visualViewport?.removeEventListener("scroll", moved), cancelAnimationFrame(queued));
