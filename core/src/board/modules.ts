@@ -100,16 +100,16 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       auth: "session",
       input: NoInput,
       output: LibrarySuggestions,
-      // Official modules only (the registry's tier, not a marketplace): the off ones whose needs are all connected now.
+      // Official modules only (the catalogue the product ships, not a marketplace): the off ones whose needs are all connected now.
       async handle(ctx) {
         if (!ctx.user) return noOwner;
-        const { rows } = await d.store.pool.query(
-          "select m.name, m.enabled, exists (select 1 from core.connections c where c.workspace_id = m.workspace_id and c.module = m.name and c.status = 'connected') as connected from core.modules m where m.workspace_id = $1 and m.digest <> $2 and m.state = 'loaded'",
-          [ctx.ws, KERNEL_DIGEST],
-        );
-        const facts = rows.map((r) => z.object({ name: z.string(), enabled: z.boolean(), connected: z.boolean() }).parse(r));
-        const on = new Set(facts.filter((f) => f.enabled).map((f) => f.name));
-        return { suggestions: suggestions(d.modules.catalogue(), on, new Set(facts.filter((f) => f.enabled && f.connected).map((f) => f.name))) };
+        const q = (sql: string) => d.store.pool.query(sql, [ctx.ws]).then((r) => r.rows.map((x) => z.object({ name: z.string() }).parse(x).name));
+        const off = new Set(await q("select name from core.modules where workspace_id = $1 and tier = 'official' and not enabled"));
+        const connected = new Set(await q("select name from core.connections where workspace_id = $1 and status = 'connected'"));
+        const fit = suggestions(d.modules.catalogue(), off, connected);
+        // `rev` is the module setting's revision, so Turn on needs nothing from the marketplace-reading modules list.
+        const revs = new Map((await d.settings.read(ctx.ws, fit.map((f) => subject(f.name)))).map((r) => [r.key, r.rev]));
+        return { suggestions: fit.map((f) => ({ ...f, rev: revs.get(`module:${f.name}`) ?? 0 })) };
       },
     }),
     route({

@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { z } from "zod";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -404,7 +405,7 @@ test("a branch or commit of a marketplace resolves to the commit it names and it
     if (p.exitCode !== 0) throw new Error(p.stderr.toString());
     return Buffer.from(p.stdout);
   };
-  const route = moduleRoutes({ store: w.core.store, settings: w.core.settings, modules: { registry: () => undefined, marketplaces: async () => [] }, fetch: { ...w.fetch, run: local }, root: w.root }).find((r) => r.path === "/api/marketplaces/resolve");
+  const route = moduleRoutes({ store: w.core.store, settings: w.core.settings, modules: { registry: () => undefined, catalogue: () => [], marketplaces: async () => [] }, fetch: { ...w.fetch, run: local }, root: w.root }).find((r) => r.path === "/api/marketplaces/resolve");
   if (!route) throw new Error("no resolve route");
   const resolve = async (input: unknown, user: typeof w.ownerId | null = w.ownerId) => {
     const out = await route.handle({ ws: w.ws, ...(user ? { user } : {}), via: "board", input, params: {}, req: new Request("http://board.test/") });
@@ -545,50 +546,57 @@ test("a listing too long to pin is refused before anything is fetched or recorde
   expect(existsSync(join(w.root, "third-party", "gadget"))).toBe(false);
 });
 
-test("suggestions offer only official modules that are off and whose needs are connected", async () => {
+test("suggestions offer only official modules that are off, run something and whose needed connections are connected", async () => {
   const official = temp("ahq-cat-");
   const put = (name: string, extra: string) => {
     mkdirSync(join(official, name), { recursive: true });
     writeFileSync(join(official, name, "manifest.yaml"), manifest(name, extra));
   };
-  const conn = "connections:\n  gmail:\n    transport: { kind: http, base: 'https://x.test', auth: none }\n    tools: { read: [t] }\n";
-  put("mailbox", conn);
-  put("digest", "kind: recipe\nneeds: [mailbox]\n");
-  put("by-connection", "kind: recipe\nneeds: [gmail]\n");
-  put("optional-only", "kind: recipe\nneeds: [mailbox?]\n");
-  put("other", "kind: recipe\nneeds: [elsewhere]\n");
-  put("two", "kind: recipe\nneeds: [mailbox, elsewhere]\n");
+  const conn = (...names: string[]) => `connections:\n${names.map((n) => `  ${n}:\n    transport: { kind: http, base: 'https://x.test', auth: none }\n    tools: { read: [t] }\n`).join("")}`;
+  const routine = (status = "active") => `routines:\n  r:\n    title: R\n    agent: a\n    description: d\n    status: ${status}\n`;
+  put("mailbox", conn("gmail", "docs"));
+  put("digest", `kind: recipe\nneeds: [mailbox]\n${routine()}`);
+  put("by-connection", `kind: recipe\nneeds: [gmail]\n${routine()}`);
+  put("optional-only", `kind: recipe\nneeds: [mailbox?]\n${routine()}`);
+  put("other", `kind: recipe\nneeds: [elsewhere]\n${routine()}`);
+  put("two", `kind: recipe\nneeds: [mailbox, elsewhere]\n${routine()}`);
+  put("paused", `kind: recipe\nneeds: [mailbox]\n${routine("paused")}`);
   const facts = catalogue(official);
-  const on = new Set(["mailbox"]);
-  const names = (connected: string[]) => suggestions(facts, on, new Set(connected)).map((s) => s.name);
+  const off = new Set(facts.map((f) => f.name));
+  const names = (connected: string[], o = off) => suggestions(facts, o, new Set(connected)).map((s) => s.name);
   expect(names([])).toEqual([]);
-  expect(names(["mailbox"])).toEqual(["by-connection", "digest"]);
-  expect(suggestions(facts, on, new Set(["mailbox"])).find((s) => s.name === "digest")).toMatchObject({ title: "digest", because: ["mailbox"] });
+  // A module's need is every one of its connections: the module being on with one of two connected is not enough.
+  expect(names(["gmail"])).toEqual(["by-connection"]);
+  expect(names(["gmail", "docs"])).toEqual(["by-connection", "digest"]);
+  expect(suggestions(facts, off, new Set(["gmail", "docs"])).find((s) => s.name === "digest")).toMatchObject({ title: "digest", because: ["mailbox"] });
   // One already on is never offered again, and at most three are offered.
-  expect(suggestions(facts, new Set(["mailbox", "digest"]), new Set(["mailbox"])).map((s) => s.name)).toEqual(["by-connection"]);
-  for (const n of ["a", "b", "c"]) put(n, "kind: recipe\nneeds: [mailbox]\n");
-  expect(suggestions(catalogue(official), on, new Set(["mailbox"]))).toHaveLength(3);
+  expect(names(["gmail", "docs"], new Set(["by-connection"]))).toEqual(["by-connection"]);
+  for (const n of ["a", "b", "c"]) put(n, `kind: recipe\nneeds: [mailbox]\n${routine()}`);
+  expect(suggestions(catalogue(official), new Set(catalogue(official).map((f) => f.name)), new Set(["gmail", "docs"]))).toHaveLength(3);
 });
 
-test("GET /api/library/suggestions reads the catalogue, the enabled modules and their connections", async () => {
+test("GET /api/library/suggestions reads the catalogue, the off official modules and their connections", async () => {
   const w = await modulesWorld();
   const official = temp("ahq-cat-");
   mkdirSync(join(official, "mailbox"), { recursive: true });
   mkdirSync(join(official, "digest"), { recursive: true });
   writeFileSync(join(official, "mailbox", "manifest.yaml"), manifest("mailbox", "connections:\n  gmail:\n    transport: { kind: http, base: 'https://x.test', auth: none }\n    tools: { read: [t] }\n"));
-  writeFileSync(join(official, "digest", "manifest.yaml"), manifest("digest", "kind: recipe\nneeds: [mailbox]\n"));
+  writeFileSync(join(official, "digest", "manifest.yaml"), manifest("digest", "kind: recipe\nneeds: [mailbox]\nroutines:\n  r:\n    title: R\n    agent: a\n    description: d\n"));
   const routes = moduleRoutes({ store: w.core.store, settings: w.core.settings, modules: { registry: () => undefined, catalogue: () => catalogue(official), marketplaces: async () => [] }, fetch: w.fetch, root: w.root });
   const get = async () => {
     const r = routes.find((x) => x.method === "GET" && x.path === "/api/library/suggestions");
     if (!r) throw new Error("no route");
-    return r.output.parse(await r.handle({ ws: w.ws, user: w.ownerId, via: "board", input: {}, params: {}, req: new Request("http://board.test/") }));
+    return z.object({ suggestions: z.array(z.object({ name: z.string(), rev: z.number(), because: z.array(z.string()), title: z.string(), description: z.string() })) }).parse(await r.handle({ ws: w.ws, user: w.ownerId, via: "board", input: {}, params: {}, req: new Request("http://board.test/") }));
   };
-  const module = (name: string, enabled: boolean) => w.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, $2, 'official', 'd', 'loaded', $3)", [w.ws, name, enabled]);
+  const module = (name: string, enabled: boolean, tier = "official") => w.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, $2, $3, 'd', 'loaded', $4)", [w.ws, name, tier, enabled]);
   await module("mailbox", true);
   await module("digest", false);
   expect((await get()).suggestions).toEqual([]);
   await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'gmail', 'mailbox', '{\"kind\":\"kernel\"}', 'connected')", [w.ws]);
-  expect((await get()).suggestions.map((s) => s.name)).toEqual(["digest"]);
-  await w.q("update core.modules set enabled = true where workspace_id = $1 and name = 'digest'", [w.ws]);
+  expect((await get()).suggestions).toEqual([{ name: "digest", rev: 0, because: ["mailbox"], title: "digest", description: "A test module." }]);
+  // A module of the same name that is not official (local or third-party) is never offered.
+  await w.q("update core.modules set tier = 'local' where workspace_id = $1 and name = 'digest'", [w.ws]);
+  expect((await get()).suggestions).toEqual([]);
+  await w.q("update core.modules set tier = 'official', enabled = true where workspace_id = $1 and name = 'digest'", [w.ws]);
   expect((await get()).suggestions).toEqual([]);
 });

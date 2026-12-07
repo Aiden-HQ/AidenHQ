@@ -9,16 +9,12 @@ const list = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join
 
 export function Suggestions({ onSignIn }: { onSignIn: () => void }) {
   const q = useQuery(QUERIES.suggestions, onSignIn);
-  const modules = useQuery(QUERIES.modules, onSignIn);
-  const reload = () => Promise.all([q.reload(), modules.reload()]);
+  const reload = () => q.reload();
   useEvents(["connections", "settings"], reload);
   const live = useLiveSave(reload, onSignIn);
   const fits = q.data?.suggestions ?? [];
   if (!fits.length && !live.receipt) return null;
-  const turnOn = (name: string) => {
-    const row = modules.data?.modules.find((m) => m.name === name);
-    if (row) void live.save([{ subject: { kind: "module", module: name }, value: { on: true, ...(row.source ? { source: row.source } : {}) }, base: row.rev }]);
-  };
+  const turnOn = (name: string, base: number) => void live.save([{ subject: { kind: "module", module: name }, value: { on: true }, base }]);
   return (
     <Section title="Fits what you've connected" count={fits.length || undefined}>
       <SavedReceipt live={live} />
@@ -33,7 +29,7 @@ export function Suggestions({ onSignIn }: { onSignIn: () => void }) {
                 name={s.title}
                 title={s.title}
                 foot={`Uses ${list(s.because)}`}
-                action={<Button size="sm" disabled={live.busy || !modules.data} onClick={() => turnOn(s.name)}>Turn on</Button>}
+                action={<Button size="sm" disabled={live.busy} onClick={() => turnOn(s.name, s.rev)}>Turn on</Button>}
               >
                 {s.description}
               </Tile>
