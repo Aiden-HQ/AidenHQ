@@ -415,7 +415,6 @@ const summonOff = async (s: S) => {
   const subject = { kind: "setting" as const, key: "summon" };
   const cur = (await s.w.core.settings.read(s.w.ws, [subject]))[0];
   expect(await s.w.core.settings.ownerSave(s.w.ws, s.w.ownerId, [{ subject, value: "off", base: cur?.rev ?? 0 }], "board")).toMatchObject({ revision: expect.any(String) });
-  await until("the live setting is off", async () => s.w.core.view.get(s.w.ws, "summon") === "off");
 };
 
 test("with summons off, the owner's `cc <name>` goes to triage and the router records why", () =>
@@ -427,6 +426,25 @@ test("with summons off, the owner's `cc <name>` goes to triage and the router re
     expect(await s.tasksOf(s.ada)).toEqual([]);
     expect(await s.intakeInputs()).toHaveLength(1);
     expect((await s.dispositions()).filter((d) => d.outcome === "refused").map((d) => d.why)).toEqual([expect.stringContaining("summons are off")]);
+  }));
+
+test("with summons off, follow-ups on an open summons stay with it, and routing honours a save at once", () =>
+  run({}, async (s) => {
+    await s.post({ id: "f1", text: "cc Ada check the invoice", owner: true });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    await summonOff(s);
+    // The very next routed line sees the save, and an open summons still takes its conversation's lines.
+    await s.post({ id: "f2", text: "it's the March one", owner: true });
+    await pass(s.w);
+    const [task] = await s.tasksOf(s.ada);
+    expect((await s.comments(task.id)).map((c) => c.body).join("\n")).toContain("it's the March one");
+    expect(await s.intakeInputs()).toEqual([]);
+    // A new summons is refused.
+    await s.post({ id: "f3", text: "cc Ada and another thing", owner: true, resource: "D2" });
+    await pass(s.w);
+    expect(await s.claims()).toHaveLength(1);
+    expect(await s.intakeInputs()).toHaveLength(1);
   }));
 
 test("with summons off, mail to an agent's address goes to triage too, and a plain message records nothing", () =>

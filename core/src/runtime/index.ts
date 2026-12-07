@@ -9,7 +9,7 @@ import { resultText, type HostPorts } from "../loop/index.ts";
 import { refuse, WorkspaceId, type Actor, type AttemptRef, type Refusal, type SandboxId } from "../kinds/index.ts";
 import { appSources, mountAppCalls, mountSignin, startModuleHost, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
-import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, summonsOn, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
+import { CORE_CONNECTION, createSettings, NO_MODULES, reviewWrapper, signatureOf, startHostApply, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
@@ -326,7 +326,7 @@ export async function startCore(
         },
         body,
       );
-      const summon = settleSummon({ ...work, store, summonOf, summonsOn: (ws) => summonsOn(view, ws), signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
+      const summon = settleSummon({ ...work, store, summonOf, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x) });
       if (!runSources) return { attempt, summon };
       const s: SourcesDeps = { store, engine, calls: runSources.calls, needs: deps.sourceNeeds ?? loadedModules, now: base.now, attests, source: (n) => sourceList.get(n), loaded: () => [...sourceList.values()] };
       sourcesDeps = s;
@@ -408,7 +408,6 @@ export async function startCore(
     ...work,
     store,
     summonOf,
-    summonsOn: (ws) => summonsOn(view, ws),
     signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
     ...(sd ? { accountsChanged: async (tx: Tx, ws: WorkspaceId, connection: string, position: bigint) => void (sd.loaded().some((l) => l.connection === connection) && (await spawnAccountsSync(started.engine, tx, ws, connection, position.toString()))) } : {}),
   });

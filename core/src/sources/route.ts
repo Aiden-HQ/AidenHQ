@@ -3,9 +3,10 @@ import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/i
 import { append, read, type Logged } from "../events/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
+import { summonsOn } from "../settings/index.ts";
 import { authorityFor, comment, createTask, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
-import { matchSummons, route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
+import { route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
 import type { LoadedSource, SourceCalls } from "./pass.ts";
 
 // The router: one system subscription per workspace that reads the log in position order and, in one transaction per
@@ -18,8 +19,6 @@ export type RouterDeps = WorkDeps & {
   summonOf(connection: string): { src: LoadedSource; react: string | undefined } | undefined;
   // The workspace's agent signature template (an echo ends with it).
   signature(ws: WorkspaceId): string;
-  // The owner's `summon` setting, live: off sends every message that would summon to triage.
-  summonsOn(ws: WorkspaceId): boolean;
   // A sign-in saved or removed on a connection (`connection.account`), or its link recorded (`connection.status`): its sources' accounts follow. Absent when no
   // source runs.
   accountsChanged?(tx: Tx, ws: WorkspaceId, connection: string, position: bigint): Promise<void>;
@@ -103,12 +102,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   const account = f.account ?? "";
   const message = e.kind === "message" && f.bot !== true;
   const roster = await rosterOf(tx, ws);
-  const summons = message && d.summonOf(connection) !== undefined && f.id !== undefined;
-  // With the setting off no message summons: each goes to triage like any other, and one that would have summoned says so.
-  const summonable = summons && d.summonsOn(ws);
-  if (summons && !summonable && ((attests && typeof f.to_agent === "string") || (owner && matchSummons(f.text ?? "", roster).length > 0))) {
-    await eventDisposition(tx, ws, e, "refused", "summons are off (the setting `summon`): this message went to triage", { connection });
-  }
+  const summonable = message && d.summonOf(connection) !== undefined && f.id !== undefined;
   const echo = message && (await echoed(d, tx, ws, connection, f, owner, roster));
   let claims: (OpenClaim & { conversation: string; task: string | null })[] = [];
   let conversation = "";
@@ -126,7 +120,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   }
   // Agents a mail's address already gave the ask to (its mailbox copy names them) are not summoned a second time by name.
   const reached = attests ? (f.data?.agent_address ?? []) : [];
-  const r: Route = route({ released: false, attests, owner, summonable, echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster: roster.filter((t) => !reached.includes(t.key)) });
+  const r: Route = route({ released: false, attests, owner, summonable, on: await summonsOn(tx, ws), echo, fields: { from_owner: f.from_owner, to_agent: f.to_agent, entry: f.entry, ...(f.text === undefined ? {} : { text: f.text }) }, claims, roster: roster.filter((t) => !reached.includes(t.key)) });
   if (r.route === "released") return;
   if (r.strip) await eventDisposition(tx, ws, e, "refused", "unattested: owner fields from a connection that does not attest were dropped", { connection });
   if (r.route === "echo") {
@@ -141,7 +135,11 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     return;
   }
   for (const id of r.close) await tx.query("update core.summon_claims set state = 'closed' where workspace_id = $1 and id = $2", [ws, id]);
-  if (r.route === "deliver") return;
+  if (r.route === "deliver") {
+    // Summons are off and this message would have opened a claim: it goes to triage like any other, and says so.
+    if (r.declined) await eventDisposition(tx, ws, e, "refused", "summons are off (the setting `summon`): this message went to triage", { connection });
+    return;
+  }
   // Each filed teammate's task gets the line as a comment: the owner's words as the owner's, anyone else's fenced.
   const tasks: TaskId[] = [];
   for (const id of r.filed) {
