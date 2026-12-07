@@ -32,7 +32,7 @@ worker: { entry: src/main.ts }`,
 
 export type ReviewWorld = HostWorld;
 
-type FileStat = { filename: string; additions: number; deletions: number };
+type FileStat = { filename: string; additions: number; deletions: number; patch?: string };
 
 /** `files`: what the github stand-in answers for every PR (the module reads them to classify the head). */
 export async function reviewWorld(settings: Record<string, unknown>, files: FileStat[] = []): Promise<ReviewWorld> {

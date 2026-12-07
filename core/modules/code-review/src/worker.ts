@@ -4,7 +4,7 @@ import { configure } from "./configure.ts";
 import { overview } from "./overview.ts";
 import page from "./page.html" with { type: "text" };
 import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewPosted, codeReviewRecord, codeReviewResolve, gate } from "./tools.ts";
-import { onPullRequest } from "./subscriber.ts";
+import { onPullRequest, onSettings } from "./subscriber.ts";
 import { onHeadChanged } from "./status.ts";
 
 export default defineModule({
@@ -39,6 +39,7 @@ export default defineModule({
     subscriber: (rest, input, ctx) => {
       if (rest === "code-review.on_pull_request") return onPullRequest(input, ctx);
       if (rest === "code-review.on_head_changed") return onHeadChanged(input, ctx);
+      if (rest === "code-review.on_settings") return onSettings(input, ctx);
       throw new Error(`code-review has no subscriber ${rest}`);
     },
   },

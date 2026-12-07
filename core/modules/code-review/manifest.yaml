@@ -103,6 +103,12 @@ subscribes:
     filter:
       kind:
         - code_review.head_changed
+  # A change to settings.code_review queues the opening reviews a head newly owes, so no head waits for its next push.
+  core:
+    handler: on_settings
+    filter:
+      kind:
+        - settings.changed
   github:
     handler: on_pull_request
     filter:
@@ -114,8 +120,9 @@ subscribes:
         - pull_request.edited
         - pull_request.closed
         - pull_request.reopened
-        # `aiden review` from someone with write access runs the head's mandatory reviews again.
+        # `aiden review` (or `recheck`) runs the head's mandatory reviews again; `aiden why` asks the PR reviewer about a review.
         - issue_comment.created
+        - pull_request_review_comment.created
 # The PR's head, its tier and its review are one journey, correlated by subject (pr:<repo>#<n>) and head.
 journeys:
   review:
