@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { AttemptCtx } from "../work/index.ts";
 import type { CodeSession } from "../sandbox/index.ts";
 import type { ToolResult } from "../writes/index.ts";
@@ -26,7 +27,8 @@ export type CallOutcome = {
 
 // The core tools that arm a wake of the run's task when they go through.
 const ARMS = new Set(["remind_at", "task_block", "ask"]);
-const armedBy = (result: unknown) => typeof result === "object" && result !== null && (result as { armed?: unknown }).armed === true;
+const Armed = z.looseObject({ armed: z.literal(true) });
+const armedBy = (result: unknown) => Armed.safeParse(result).success;
 
 export type DispatchDeps = {
   // Keeps the run's lease while a long call runs.
