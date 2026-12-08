@@ -218,7 +218,7 @@ export function reviewModelsFrom(host: ModuleHost | undefined): () => Promise<st
     const m = [...(host?.registry.modules.values() ?? [])].find((x) => x.manifest.provides?.includes("review_gate"));
     if (!host || !m) return [];
     const r = await host.workers.invoke(m.name, "review:models", {}, FACTS_MS);
-    const list = "ok" in r ? z.array(z.string().min(1).max(200)).max(64).safeParse(r.value) : undefined;
+    const list = "ok" in r ? z.array(z.string().min(1).max(200)).max(1000).safeParse(r.value) : undefined;
     return list?.success ? list.data : [];
   };
 }

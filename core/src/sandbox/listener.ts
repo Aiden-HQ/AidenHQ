@@ -210,11 +210,14 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   const upload = box(async (who, req, params) => {
     const s = session(who);
     if (!s || s.spec.mode !== "agent" || s.c.untrusted) return status(403, "forbidden");
-    const repo = `${params["owner"] ?? ""}/${params["repo"] ?? ""}`;
+    const named = `${params["owner"] ?? ""}/${params["repo"] ?? ""}`;
     const branch = new URL(req.url).searchParams.get("branch") ?? "";
     if (!branchName(branch)) return status(400, "give the branch to publish (?branch=)");
     // The instance repository is staged only for `aidenhq apply` (code.apply, which lands one module's files); every other repository for a publish.
-    const instance = d.instanceRepo?.()?.toLowerCase() === repo.toLowerCase();
+    // Under its configured spelling, the one code.apply reads it by.
+    const configured = d.instanceRepo?.();
+    const instance = configured !== undefined && configured.toLowerCase() === named.toLowerCase();
+    const repo = instance ? configured : named;
     if (!instance && !(await repoScope(repo, d))) return status(403, `${repo} is not a repository this run may publish to`);
     // Only a run whose agent may publish code (or apply it, for the instance repository) stages anything in the kernel's cache.
     const granted = await store.pool.query(
