@@ -1,5 +1,6 @@
 import { readOwn, z, type HostApi } from "@aidenhq/core-sdk";
 import type { Config } from "./api.ts";
+import { entriesOf } from "./maintained.ts";
 import { watched } from "./needs.ts";
 import { rates } from "./rate.ts";
 import { githubSource } from "./source.ts";
@@ -18,13 +19,24 @@ export function configOf(ctx: HostApi): Config {
     const repos = z.object({ repos: z.record(z.string(), z.object({ enabled: z.boolean().optional(), mode: z.string().optional(), model: z.string().optional() }).loose()) }).safeParse(row);
     return repos.success ? Object.fromEntries(Object.entries(repos.data.repos).filter(([, v]) => v.enabled === true).map(([k, v]) => [k.toLowerCase(), `${v.mode ?? ""}:${v.model ?? ""}`])) : {};
   };
+  // The repos the install's features name (legacy watched them as the code host's managed repos and the subscribers' resources):
+  // the product repo, the Maintainer's, and those code review and Ship list. A feature's setting is read only while its module
+  // declares it `read_by: [github]`; one not installed reads as nothing.
+  const one = async (key: string): Promise<unknown> => z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: [key] }).catch(() => ({})))[key]?.value;
+  const named = async (): Promise<string[]> => {
+    const [product, maintained, review, ship] = await Promise.all(["github_product_repo", "maintainer_repos", "code_review", "ship"].map(one));
+    const reviewed = z.object({ repos: z.array(z.object({ repo: z.string() }).loose().catch({ repo: "" })) }).loose().safeParse(review).data?.repos.map((r) => r.repo) ?? [];
+    const shipped = Object.keys(z.object({ repos: z.record(z.string(), z.unknown()) }).loose().safeParse(ship).data?.repos ?? {});
+    const listed = entriesOf(maintained).map((e) => (typeof e === "string" ? e : z.object({ repo: z.string() }).loose().catch({ repo: "" }).parse(e).repo));
+    return [...(typeof product === "string" ? [product.trim()] : []), ...listed, ...reviewed, ...shipped].filter(Boolean);
+  };
   const deployBranches = async () => z.array(z.object({ repo: z.string(), branch: z.string() })).parse(await ctx.host("codehost.deploy_branches", {}));
   const fleetOrg = async () => {
     const v = z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: ["github_fleet_org"] }))["github_fleet_org"]?.value;
     return typeof v === "string" ? v : "";
   };
   const noEmail = async (after: string) => z.array(z.object({ user_id: z.string(), handle: z.string() })).parse(await readOwn(ctx, "no_email", [after]));
-  return { noEmail, fleetOrg, orgs: () => get("github_orgs"), coverage: () => get("github_warehouse_coverage"), repos: async () => [...new Set([...(await get("github_repos")), ...Object.keys(await enabled())])], queued: enabled, deployBranches };
+  return { noEmail, fleetOrg, orgs: () => get("github_orgs"), coverage: () => get("github_warehouse_coverage"), repos: async () => [...new Map([...(await named()), ...(await get("github_repos")), ...Object.keys(await enabled())].map((r) => [r.toLowerCase(), r])).values()], queued: enabled, deployBranches };
 }
 
 const Scoped = z.object({ account: z.string().optional(), scope: z.string() });
