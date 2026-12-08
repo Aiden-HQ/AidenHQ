@@ -54,11 +54,13 @@ function nameOf(input: unknown): string {
   if (typeof name !== "string" || !name) throw new Error("pass { name }: the app's name, as app_list shows it");
   return name;
 }
-/** Whether the app's declaration says it keeps data (`stateful`); an app the kernel won't speak of is not (the call that follows says why). */
+/** Whether the app's declaration says it keeps data (`stateful`). It throws when that can't be read: the caller refuses, never guesses. */
 async function statefulApp(ctx: HostApi, name: string): Promise<boolean> {
-  const facts = await ctx.host("apps.facts", { name }).catch(() => undefined);
-  return isMap(facts) && facts.stateful === true;
+  const facts = await ctx.host("apps.facts", { name });
+  if (!isMap(facts) || typeof facts.stateful !== "boolean") throw new Error(`could not read whether ${name} keeps data`);
+  return facts.stateful;
 }
+const unknownStateful = (name: string, err: unknown) => ({ ok: false, app: name, detail: `${message(err)}: nothing was started` });
 // A caller may shorten the wait (never lengthen it past the app's own grace).
 const shorterGrace = (input: unknown) => {
   const g = isMap(input) ? input.grace_sec : undefined;
@@ -317,8 +319,10 @@ export async function deploy(input: unknown, ctx: HostApi, o: { reviewed?: boole
   }
   // A stateful app's deploy by an agent is the reviewed one (`app_deploy_stateful`: the AI reviewer reads the change first, as legacy's
   // executor raised it). A waited ask is that deploy carried on after its build, the Board's owner is its own approval.
-  if (!o.reviewed && !waited && ctx.call.ref && (await statefulApp(ctx, name))) {
-    return { ok: false, app: name, detail: `${name} is stateful: its deploy is reviewed first, with the change since the running commit: use app_deploy_stateful` };
+  if (!o.reviewed && !waited && ctx.call.ref) {
+    const stateful = await statefulApp(ctx, name).catch((err: unknown) => unknownStateful(name, err));
+    if (typeof stateful !== "boolean") return stateful;
+    if (stateful) return { ok: false, app: name, detail: `${name} is stateful: its deploy is reviewed first, with the change since the running commit: use app_deploy_stateful` };
   }
   // The reconcile pass's own ask (its token, carried through any build hand-off): what the post-deploy watch may roll back.
   let autoAsk: string | null = null;
@@ -430,7 +434,11 @@ export async function restart(input: unknown, ctx: HostApi): Promise<unknown> {
 export async function rollback(input: unknown, ctx: HostApi): Promise<unknown> {
   const name = nameOf(input);
   // A stateful app's data may not fit the earlier image: an agent never rolls it back (legacy), the owner does, from the Board.
-  if (ctx.call.ref && (await statefulApp(ctx, name))) return { ok: false, app: name, detail: `${name} is stateful: rollback needs the owner's approval` };
+  if (ctx.call.ref) {
+    const stateful = await statefulApp(ctx, name).catch((err: unknown) => unknownStateful(name, err));
+    if (typeof stateful !== "boolean") return stateful;
+    if (stateful) return { ok: false, app: name, detail: `${name} is stateful: rollback needs the owner's approval` };
+  }
   const shorter = shorterGrace(input);
   const expected = isMap(input) && typeof input.gen === "number" ? input.gen : undefined;
   const byWatch = isMap(input) && input.watch === true;

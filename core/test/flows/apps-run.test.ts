@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
 import { BuildFailed, retireApps, type AppImages } from "../../src/runtime/index.ts";
+import type { ReviewHook } from "../../src/writes/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
@@ -69,7 +70,7 @@ afterEach(async () => {
 // The fakes' branch head: a push moves it (as the code host's branch moves before it announces the move).
 const branch = { head: "a".repeat(40) };
 
-async function runWorld(o: { launcher?: boolean; images?: AppImages } = {}) {
+async function runWorld(o: { launcher?: boolean; images?: AppImages; review?: ReviewHook } = {}) {
   branch.head = "a".repeat(40);
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-run-"));
   cpSync(join(RUN, "official"), official, { recursive: true });
@@ -83,7 +84,7 @@ async function runWorld(o: { launcher?: boolean; images?: AppImages } = {}) {
       return { image: digest(built), sha: sha ?? branch.head };
     },
   };
-  const w = await hostWorld({ livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { apps: { port: fake.port, images: o.images ?? images, toolsUrl: "http://gate:3130/apps/v1" } }) });
+  const w = await hostWorld({ ...(o.review ? { review: o.review } : {}), livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { apps: { port: fake.port, images: o.images ?? images, toolsUrl: "http://gate:3130/apps/v1" } }) });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");
@@ -865,4 +866,37 @@ test("a stateful app's deploy by an agent is the reviewed one: the hook pins the
   // Already running and healthy: nothing to deploy.
   expect((await hook("app_deploy_stateful", { name: "dash", sha: "a".repeat(40) }))?.refuse).toContain("already runs");
   expect(await call("app_deploy", { name: "dash", sha: "a".repeat(40) })).toMatchObject({ ok: true, value: { ok: true } });
+}, 120_000);
+
+test("an agent's stateful deploy goes through the reviewer with the pinned diff; a rejection starts nothing, an approval deploys", async () => {
+  const seen: { tool: string; args: Record<string, unknown> }[] = [];
+  let verdict: "approve" | "reject" = "reject";
+  const review: ReviewHook = async (r) => (seen.push({ tool: r.write.tool, args: r.write.args as Record<string, unknown> }), { decision: verdict, reason: "read the change" });
+  const images: AppImages = {
+    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
+    change: async () => ({ diff: "diff --git a/migrations/003.sql b/migrations/003.sql\n+alter table t add column c int;\n", truncated: false, subject: "Add c" }),
+    async image(_app, sha) {
+      return { image: digest(1), sha: sha ?? branch.head };
+    },
+  };
+  const a = await runWorld({ images, review });
+  h = a;
+  const agent = String((await a.q("select id from core.agents where workspace_id = $1 and key = 'app-maintainer'", [a.ws]))[0]?.id);
+  const results: unknown[] = [];
+  a.bodies.set(agent, async (at) => {
+    results.push(await at.tool("deploy", { connection: "apps", tool: "app_deploy_stateful", args: { name: "dash" } }));
+    return {};
+  });
+  const task = await a.task(agent as never);
+  await a.settled(task);
+  // The reviewer read the exact commit, the migration label and the diff; its rejection stopped the deploy.
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toMatchObject({ tool: "app_deploy_stateful", args: { name: "dash", sha: "a".repeat(40), migration: true, diff: expect.stringContaining("migrations/003.sql") } });
+  expect(a.fake.starts).toHaveLength(0);
+  // Approved, the same deploy runs.
+  verdict = "approve";
+  const task2 = await a.task(agent as never);
+  await a.settled(task2);
+  expect(seen).toHaveLength(2);
+  expect(a.fake.starts).toHaveLength(1);
 }, 120_000);
