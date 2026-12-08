@@ -10,6 +10,7 @@ import { createJobs } from "../src/jobs.ts";
 import { openRecords } from "../src/records.ts";
 import { createWork } from "../src/work.ts";
 import { openFacts } from "../src/facts.ts";
+import { keptProgress } from "../src/retention.ts";
 
 function setup() {
   const records = openRecords(join(mkdtempSync(join(tmpdir(), "kernel-work-")), "kernel.db"));
@@ -117,6 +118,20 @@ test("a run the box killed before its first step (failed, exit 137, zero steps) 
   assert.deepEqual(recent.map((r) => [r.id, r.exit, r.steps, r.acted, r.killed_before_start]), brief.map((j) => [j.id, j.exit, j.steps, j.acted, j.killed_before_start]), "and activity's recent list carries the same fields");
   // The row itself is kept whole: its state, exit and task are never rewritten.
   assert.deepEqual({ ...records.db.prepare("SELECT state, exit, task FROM jobs WHERE id = 'k-zero'").get() }, { state: "failed", exit: 137, task: "t1" });
+});
+
+test("a legacy row trimmed by retention keeps the evidence it acted: a plan-only or reply-only 137 kill is not pre-start", () => {
+  const { records, work } = setup();
+  records.db.exec("CREATE TABLE wakes (key TEXT PRIMARY KEY, task TEXT, agent TEXT, state TEXT, cause TEXT, at INTEGER, until INTEGER, job TEXT)");
+  const ins = records.db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, exit, progress, ended) VALUES (?, 'dispatch', 'a7', ?, 'claude', 1, '', '', 1, '[]', 0, 0, 'failed', 137, ?, 2)");
+  // Rows written before `acted` existed, with only a plan or only replies and no said and no step, then trimmed by retention.
+  ins.run("legacy-plan", "t1", keptProgress(JSON.stringify({ plan: [{ step: "read the test", done: false }] })));
+  ins.run("legacy-replies", "t2", keptProgress(JSON.stringify({ replies: [{ id: "prt_1", text: "turn" }] })));
+  // A trimmed row with nothing of the agent's stays a pre-start kill, and an untrimmed legacy plan row is acted already.
+  ins.run("legacy-none", "t3", keptProgress(JSON.stringify({ plan: [] })));
+  ins.run("legacy-raw-plan", "t4", JSON.stringify({ plan: [{ step: "read the test", done: false }] }));
+  const got = new Map(work.agent("a7", { since: 0, brief: true }).jobs.map((j) => [j.id, j.killed_before_start]));
+  assert.deepEqual(Object.fromEntries(got), { "legacy-plan": false, "legacy-replies": false, "legacy-none": true, "legacy-raw-plan": false });
 });
 
 test("the last-3 failing flag leaves a zero-step exit 137 kill out of the window, while a 137 run with steps still fills a slot", () => {
