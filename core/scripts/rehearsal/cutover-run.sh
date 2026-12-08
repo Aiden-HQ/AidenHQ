@@ -9,8 +9,10 @@ set -euo pipefail
 MODE="${1:?dry|run|drill}"; REL="${2:?release (core-...)}"; OWNER="${3:-}"
 REHEARSAL_USER="${REHEARSAL_USER:-$(ls -d /home/*/aidenhq 2>/dev/null | head -1 | cut -d/ -f3)}"; : "${REHEARSAL_USER:?no /home/<user>/aidenhq: set REHEARSAL_USER to the legacy service user}"
 U=$REHEARSAL_USER; BIN=/usr/local/lib/aidenhq/aidenhq-updater; ROOT=/home/$U/aidenhq; STATE=/var/lib/aidenhq/updater/cutover.json
+mkdir -p /srv/rehearsal
 LOG=/srv/rehearsal/cutover-$MODE-$(date +%H%M%S).log
-bash /root/nft-rehearsal.sh locked || { echo "egress is not LOCKED: refusing to run the cutover on restored data" >&2; exit 1; }
+NFT="${REHEARSAL_NFT:-/root/nft-rehearsal.sh}"; [ -r "$NFT" ] || NFT="$(cd "$(dirname "$0")" && pwd)/nft-rehearsal.sh"
+bash "$NFT" locked || { echo "egress is not LOCKED: refusing to run the cutover on restored data" >&2; exit 1; }
 phase() { [ -f "$STATE" ] && jq -r .phase "$STATE" 2>/dev/null || echo none; }
 if [ "$MODE" = dry ]; then "$BIN" cutover --legacy-root "$ROOT" --release "$REL" --dry-run 2>&1 | tee "$LOG"; exit "${PIPESTATUS[0]}"; fi
 [ -n "$OWNER" ] || { echo "owner email needed" >&2; exit 2; }
@@ -57,6 +59,7 @@ done
 if [ -z "${at[frozen]:-}" ] || [ -z "${at[good]:-}" ]; then echo "FAIL the freeze window could not be established from the polled phases (frozen: ${at[frozen]:-missed}, good: ${at[good]:-missed})"; exit 1; fi
 if [ -n "${at[frozen]:-}" ] && [ -n "${at[good]:-}" ]; then
   f=$(( at[good] - at[frozen] )); echo "writers frozen: ${f}s ($(( f / 60 )) min) — pass <= 600 s, fail > 1800 s"
+  jq -n --argjson f "${at[frozen]}" --argjson g "${at[good]}" '{frozen:$f,good:$g}' >/srv/rehearsal/freeze-window.json   # epoch seconds: scenario.sh check reads it
   [ "$f" -le 1800 ] || { echo "FAIL writers were frozen over 1800 s"; exit 1; }
 fi
 [ "$rc" = 0 ] && [ "$(phase)" = good ] || { echo "FAIL the cutover verb exited $rc and ended $(phase), not good"; exit 1; }

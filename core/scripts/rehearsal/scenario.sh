@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rehearsal scenario steps 1-3 (runbook R-5), on the restored legacy under the egress LOCK. Run as root on the rehearsal VM.
-#   scenario.sh setup [slack-channel-id]   before the cutover: a due routine, a pending owner decision, a send that crashes mid-way
+#   scenario.sh setup <slack-channel-id>   before the cutover (a channel the chosen agent may post to without owner review, i.e. on the Slack allowlist): a due routine, a pending owner decision, a send that crashes mid-way
 #   scenario.sh check                      after `good`: each one is where the core must have put it
 # State: /srv/rehearsal/scenario.json (ids and nonces, no secret). Counts and states only are printed.
 # The two writes are legacy `slack_post` records filed by a real agent job: a throwaway task titled TEST, assigned to an agent that holds
@@ -36,8 +36,9 @@ live_jobs() {
 }
 
 setup() {
-  CH="${1:-C0REHEARSAL}"; local n2 n3 cid rid cron slot key every agent t2 t3 id2 id3 st2 s3 was
+  CH="${1:-}"; local n2 n3 cid rid cron slot key every agent t2 t3 id2 id3 st2 s3 was
   n2="rehearsal-owner-$(date +%s)-$RANDOM"; n3="rehearsal-crash-$(date +%s)-$RANDOM"
+  [[ "$CH" =~ ^[CG][A-Z0-9]{8,}$ ]] || die "give a Slack channel id (C… or G…) the agent may post to without owner review: its posts to any other channel wait for the owner and the crash step never starts"
   [ -r "$KDB" ] || die "no legacy kernel database at $KDB"
   # The agent whose runs file the writes: SCENARIO_AGENT=<key>, else the first one granted slack_live.slack_post (grants.json is keyed by Paperclip id).
   agent="$(jq -r --arg k "${SCENARIO_AGENT:-}" '[.agents | to_entries[] | select((.value.tools.slack_live // []) | index("slack_post")) | select($k == "" or .value.key == $k)][0].key // empty' "$GR")"
@@ -86,7 +87,7 @@ setup() {
 
 check() {
   [ -s "$F" ] || die "no $F: run setup before the cutover"
-  local bad=0 p b n2 n3 key slot k2 k3 c0 c1
+  local bad=0 n2 n3 key slot k2 k3 c0 c1
   pass() { echo "PASS $*"; }; fail() { echo "FAIL $*"; bad=1; }
   n2="$(jq -r .owner.nonce "$F")"; n3="$(jq -r .crash.nonce "$F")"; key="$(jq -r .routine.key "$F")"; slot="$(jq -r .routine.slot "$F")"
   k2="$(jq -r .owner.record "$F")"; k3="$(jq -r .crash.record "$F")"
@@ -104,13 +105,20 @@ check() {
   # Diagnostic only: Socket Mode reconnects also count here, so a moved counter does not by itself mean a resend.
   echo "INFO Slack connection attempts dropped while the send waited: ${c0:-?} -> ${c1:-?}"
   # 1. Due routine: its slot was inside the freeze, so the core fires it once, after good.
-  p="$(sql "select to_char(last_slot at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') from core.schedules where key = '$key'")"
-  [ -n "$p" ] && [[ "$p" > "$slot" || "$p" == "$slot" ]] && pass "routine $key fired its frozen slot $slot (last slot $p)" || fail "routine $key: last slot '${p:-none}' is before $slot (wait one more cron period and run check again)"
-  b="$(sql "select count(*) from core.tasks t join core.schedules s on s.workspace_id = t.workspace_id where s.key = '$key' and t.created_at >= '$slot' and t.title = (s.task_template->>'title')")"
-  [ "${b:-0}" -ge 1 ] && pass "the routine filed a task for its frozen slot (after good)" || fail "the routine filed no task since its slot $slot"
-  [ "${b:-0}" -le 1 ] || echo "INFO $b tasks since the slot: another slot came due after good, or catch-up filed more than one; read the tasks' times"
+  local sid fw wf wg se cnt
+  # The slot must have fallen inside the freeze (the window cutover-run.sh recorded), and the scheduler filed exactly that slot: its input key is `schedule:<id>:<slot>`.
+  fw=/srv/rehearsal/freeze-window.json
+  [ -s "$fw" ] || { fail "no $fw: run the cutover with cutover-run.sh so the freeze window is known"; }
+  if [ -s "$fw" ]; then
+    wf="$(jq -r .frozen "$fw")"; wg="$(jq -r .good "$fw")"; se="$(date -u -d "$slot" +%s)"
+    [ "$se" -ge "$wf" ] && [ "$se" -le "$wg" ] && pass "slot $slot fell inside the freeze window" || fail "slot $slot is outside the freeze window ($(date -u -d "@$wf" +%T) to $(date -u -d "@$wg" +%T)): it proves nothing; choose another routine or run setup again"
+  fi
+  sid="$(sql "select id from core.schedules where key = '$key'")"
+  [ -n "$sid" ] || fail "no schedule '$key' in the core"
+  cnt="$(sql "select count(*) from core.inputs where key = 'schedule:$sid:${slot%Z}.000Z'")"
+  [ "$cnt" = 1 ] && pass "the scheduler filed exactly the frozen slot $slot once (input key schedule:$sid:$slot)" || fail "the frozen slot $slot was filed $cnt times (input key schedule:$sid:$slot; exactly one expected; if the key shape differs, read core/src/work/scheduler.ts fileRun)"
   echo "INFO vendor attempts (dropped): $(bash "$NFT" counters | tr '\n' ' ')"
   exit $bad
 }
 
-case "${1:-}" in setup) shift; setup "$@" ;; check) check ;; *) die "usage: scenario.sh setup [slack-channel-id] | check" ;; esac
+case "${1:-}" in setup) shift; setup "$@" ;; check) check ;; *) die "usage: scenario.sh setup <slack-channel-id> | check" ;; esac

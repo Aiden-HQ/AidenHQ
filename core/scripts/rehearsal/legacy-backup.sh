@@ -31,6 +31,10 @@ pc="$(docker ps -q --filter label=com.docker.compose.project=aidenhq --filter la
 docker run --rm --network "container:$pc" -e PGPASSWORD=paperclip "$PG18" \
   pg_dump -h 127.0.0.1 -p 54329 -U paperclip -d paperclip -Fc --no-owner --no-privileges </dev/null >"$dir/paperclip.dump.partial"
 [ -s "$dir/paperclip.dump.partial" ] && mv "$dir/paperclip.dump.partial" "$dir/paperclip.dump"
+# Every Paperclip table's exact row count, for the restore to compare after it imports the dump.
+docker run --rm --network "container:$pc" -e PGPASSWORD=paperclip "$PG18" psql -h 127.0.0.1 -p 54329 -U paperclip -d paperclip -At -F ' ' -v ON_ERROR_STOP=1 </dev/null -c \
+  "select table_schema || '.' || table_name, (xpath('/row/c/text()', query_to_xml('select count(*) c from ' || quote_ident(table_schema) || '.' || quote_ident(table_name), false, true, '')))[1]::text from information_schema.tables where table_type = 'BASE TABLE' and table_schema not in ('pg_catalog','information_schema') order by 1" >"$dir/paperclip.counts"
+[ -s "$dir/paperclip.counts" ] || { echo "no Paperclip row counts were written" >&2; exit 1; }
 chmod 0700 "$dir"
 echo "took $(( $(date +%s) - start )) s; size $(du -sh "$dir" | cut -f1)"
 ls -la "$dir"
