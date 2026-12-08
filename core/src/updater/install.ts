@@ -265,11 +265,11 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   track.enter(4);
   const args = ["setup-link", ...(f.oneClick && f.setupTokenHash ? ["--hash", f.setupTokenHash] : []), ...(f.ownerEmail ? ["--email", f.ownerEmail] : []), ...(f.ownerName ? ["--name", f.ownerName] : [])];
   const out = (await d.kernel(args)).trim().split("\n").pop() ?? "";
-  // A local board answers on this server only: the link opens on a laptop only through the tunnel, so the person is told so in
-  // words before the machine lines (legacy setup's ending), or the link they open answers nothing.
-  const tunnel = live.mode === "local" && !live.lan ? await d.sshTunnel() : undefined;
+  // A local board's link is a localhost address: it opens on a laptop only through the tunnel, so the person is told so in words
+  // before the machine lines (legacy setup's ending), or the link they open answers nothing.
+  const tunnel = live.mode === "local" ? await d.sshTunnel() : undefined;
   if (tunnel) {
-    d.say("The board listens on this server only. On your laptop, open this tunnel first and leave it running:");
+    d.say("The board's address is on this server only. On your laptop, open this tunnel first and leave it running (use the address you reach this server at, if it is another):");
     d.say(`  ${tunnel}`);
     if (!f.oneClick) d.say(`Then open the setup link on the laptop (it works once): ${url}${out}`);
   }

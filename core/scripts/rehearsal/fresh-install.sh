@@ -49,12 +49,15 @@ track_phases() {
 }
 redact() { sed -E 's/(token=)[^ &]+/\1<redacted>/g'; }
 ready() { docker exec aidenhq-kernel-1 aidenhq ready >/dev/null 2>&1 && pass "kernel ready" || bad "kernel not ready"; }
-# answers <url> <what>: the link is fetched on this host, as the person's browser would (through the tunnel when local): a printed
-# link that answers nothing is the failure a new install meets first.
+# answers <url> <what>: the link is fetched on this host, as the person's browser would (through the tunnel when local), and its token
+# is checked where the first-run page checks it (GET /v1/firstrun/state, which reads the token without using it): a printed link
+# that answers nothing is the failure a new install meets first. The URL goes to curl on stdin (-K -), never in argv.
 answers() {
-  local code; [ -n "$1" ] || { bad "$2: none printed"; return; }
-  code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "$1" 2>/dev/null)"
-  [ "$code" = 200 ] && pass "$2 answers (HTTP 200)" || bad "$2 ($(redact <<<"$1")) answers HTTP ${code:-none}"
+  local code state; [ -n "$1" ] || { bad "$2: none printed"; return; }
+  code="$(printf 'url = "%s"\n' "$1" | curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -K - 2>/dev/null)"
+  state="$(printf 'url = "%s/v1/firstrun/state?token=%s"\n' "${1%%/setup*}" "${1##*token=}" | curl -sS --max-time 15 -K - 2>/dev/null)"
+  if [ "$code" = 200 ] && jq -e '.step == "account"' <<<"$state" >/dev/null 2>&1; then pass "$2 answers (HTTP 200) and its token opens the first-run page"
+  else bad "$2 ($(redact <<<"$1")) answers HTTP ${code:-none}, first-run state: $(redact <<<"${state:0:120}")"; fi
 }
 link() { answers "$("$BIN" link 2>&1 | sed -n 's/^open \([^ ]*\).*/\1/p' | head -1)" "a new setup link (aidenhq-updater link)"; }
 

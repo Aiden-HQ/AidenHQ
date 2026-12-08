@@ -51,7 +51,7 @@ test("a fresh install runs the steps in order and prints only verified lines", a
   expect(w.out).toContain("AIDENHQ_SETUP_URL=http://localhost:3121/setup?token=abc");
   expect(w.out).toContain("AIDENHQ_SSH_TUNNEL=ssh -N -L 3121:localhost:3121 me@203.0.113.7");
   // A local board's link opens on a laptop only through the tunnel: the person is told so, with the command, before the machine lines.
-  const told = w.out.findIndex((l) => l.startsWith("The board listens on this server only"));
+  const told = w.out.findIndex((l) => l.startsWith("The board's address is on this server only"));
   expect(told).toBeGreaterThanOrEqual(0);
   expect(w.out[told + 1]).toBe("  ssh -N -L 3121:localhost:3121 me@203.0.113.7");
   expect(w.out[told + 2]).toContain("http://localhost:3121/setup?token=abc");
@@ -66,7 +66,7 @@ test("a verified public route is the printed address; no owner email and no term
   expect(w.log).toContain("switch public");
   expect(w.out).toContain("AIDENHQ_SETUP_URL=https://203.0.113.7/setup?token=abc");
   expect(w.out.some((l) => l.startsWith("AIDENHQ_SSH_TUNNEL="))).toBe(false);
-  expect(w.out.some((l) => l.startsWith("The board listens on this server only"))).toBe(false);
+  expect(w.out.some((l) => l.startsWith("The board's address is on this server only"))).toBe(false);
 });
 
 test("a failed public route ends in local, names the hop and exits 0; --one-click exits 1", async () => {

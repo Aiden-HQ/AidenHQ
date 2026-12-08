@@ -330,5 +330,8 @@ test("the printed tunnel names an address a laptop can reach: the operator's pub
   expect(sshTunnel({ ...base, sshConnection: "10.0.0.2 51000 10.0.0.9 2222" })).toBe("ssh -N -L 3121:localhost:3121 me@203.0.113.7");
   expect(sshTunnel({ ...base, sshConnection: "::1 51000 fd00::9 22" })).toBe("ssh -N -L 3121:localhost:3121 me@203.0.113.7");
   expect(sshTunnel({ ...base, sshConnection: undefined })).toBe("ssh -N -L 3121:localhost:3121 me@203.0.113.7");
+  // No public address at all: the private one the operator's session reached (same LAN or VPN), with its port; else the hostname.
+  expect(sshTunnel({ ...base, publicIPv4: null, sshConnection: "10.0.0.2 51000 10.0.0.9 2222" })).toBe("ssh -N -p 2222 -L 3121:localhost:3121 me@10.0.0.9");
+  expect(sshTunnel({ ...base, publicIPv4: null, sshConnection: "::1 51000 ::1 22" })).toBe("ssh -N -L 3121:localhost:3121 me@box.example");
   expect(sshTunnel({ ...base, publicIPv4: null })).toBe("ssh -N -L 3121:localhost:3121 me@box.example");
 });
