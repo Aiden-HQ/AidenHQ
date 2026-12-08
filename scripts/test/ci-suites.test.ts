@@ -79,8 +79,11 @@ test("a PR that touches a slow test file adds it to the fast pool", () => {
 });
 
 test("a PR that touches a module anywhere adds that module's slow test files", () => {
-  // A change to core/modules/design/manifest.yaml, not its test dir, must still run design.test.ts (64 s).
-  assert.deepEqual(slowFor(timings, ["core/modules/design/manifest.yaml"], roots), ["modules/design/test/design.test.ts", "modules/design/test/legacy-import.test.ts"]);
+  // A change to core/modules/design/manifest.yaml, not its test dir, must still run the module's slow tests. Fixed timings pin the
+  // rule; the real list below only has to contain design.test.ts.
+  const fixed = { "modules/design/test/design.test.ts": 9000, "modules/design/test/legacy-import.test.ts": 4000, "modules/google/test/source.test.ts": 5000 };
+  assert.deepEqual(slowFor(fixed, ["core/modules/design/manifest.yaml"], roots), ["modules/design/test/design.test.ts", "modules/design/test/legacy-import.test.ts"]);
+  assert.ok(slowFor(timings, ["core/modules/design/manifest.yaml"], roots).includes("modules/design/test/design.test.ts"));
   // The module's source, not only its manifest, selects its suite and the flow test named for it: gmail-writes.ts is the restore
   // regression, google.test.ts loads the module end to end.
   assert.ok(slowFor(timings, ["core/modules/google/src/gmail-writes.ts"], roots).includes("test/flows/google.test.ts"));

@@ -43,7 +43,8 @@ test("the PR title is judged by the title workflow alone, in this repo and in th
 test("core's PR fast tier reads its files from package.json's test script, minus the slow ones", () => {
   // The fast tier listed its directories by hand, so test/schedule.test.ts (named by the test script, outside them) ran only on
   // main. It now takes the roots from package.json: one list, so a root the test script adds shows up here too.
-  const step = workflow.jobs["core-pg"]!.steps!.find((s) => s.run?.includes("fast()"))!.run!;
+  // Only the fast() definition: the step's own case would run a real shard (bun test) for LEG=fast-1/4.
+  const step = workflow.jobs["core-pg"]!.steps!.find((s) => s.run?.includes("fast()"))!.run!.split('case "$LEG" in')[0]!;
   const out = execFileSync("bash", ["-c", `${step}\nfast`], {
     cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LEG: "none", RUNNER_TEMP: mkdtempSync(join(tmpdir(), "ci-fast-")) },
   });

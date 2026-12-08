@@ -173,8 +173,10 @@ jobs:
           printf '%s' "$SLOW" > "$RUNNER_TEMP/slow-added"
           echo "Added to a fast leg: $(tr '\n' ' ' < "$RUNNER_TEMP/slow-added")"
           # The phase 5 gate needs the web's build and a Chromium. bun's --shard picks which leg carries it, so every leg installs the
-          # browser when the diff adds it (they run side by side, so it costs one install's wall time, not four).
-          if grep -qx './test/flows/phase5-gate.test.ts' "$RUNNER_TEMP/slow-added" || [[ "$LEG" = all-* ]]; then echo "pw=1" >> "$GITHUB_OUTPUT"; fi
+          # browser when a pool can carry it: an all-* leg, a diff that adds it, or a timings refresh that dropped it under 3 s
+          # (then the fast tier holds it). They run side by side, so it costs one install's wall time, not four.
+          gate=$(jq -r '.files["test/flows/phase5-gate.test.ts"] // 0' core/test/timings.json)
+          if [[ "$LEG" = all-* ]] || grep -qx './test/flows/phase5-gate.test.ts' "$RUNNER_TEMP/slow-added" || [ "$gate" -le 3000 ]; then echo "pw=1" >> "$GITHUB_OUTPUT"; fi
       # Setup runs side by side: Postgres pulls and starts while bubblewrap installs and the packages install, then the
       # step waits for its health check. The module sandbox tests fail, never skip, on Linux without bubblewrap. Hosted
       # Ubuntu restricts unprivileged user namespaces through AppArmor, so bwrap gets a profile that lets it create them.
