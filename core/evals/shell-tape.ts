@@ -1,7 +1,6 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import type { SkillIndex } from "../src/loop/index.ts";
-import type { TapeCall } from "./cases.ts";
 import { ghSubjects, recordedRead, repoOf, sameObject, type StoredGithub, type Subject } from "./github.ts";
 import { commands, toolMap } from "./tool-map.ts";
 
@@ -18,6 +17,8 @@ type LineAnswer = { how: "served" | "skill" | "box"; exit: number; output: strin
 /** How one outside read inside a running line is answered: a recording of its object, a miss, the box's fixed answer (`gh auth
  * status`), or `run` (the box runs it: a `git` read of a checkout the box holds). `file` is where `curl -o` writes the body. */
 type ReadAnswer = { how: "served" | "missed" | "box" | "run"; exit: number; output: string; file?: { path: string; text: string } };
+/** A recorded call of a case's tape (cases.ts `TapeCall`; not imported, as cases.ts indexes the store with this file). */
+type TapeCall = { tool: string; args: unknown; result?: string | undefined; error?: string | undefined };
 /** A recorded shell call, by the objects its outside reads name. */
 export type StoredShell = { at: number; keys: string[]; result: string };
 
