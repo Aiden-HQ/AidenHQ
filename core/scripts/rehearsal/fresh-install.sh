@@ -16,7 +16,7 @@
 #                                                    Telegram, Meta and every vendor API are dropped and counted) so a carried session
 #                                                    can never connect
 # Env: AIDENHQ_DISTRO_REPO (default Aiden-HQ/aidenhq-distro), REHEARSAL_INSTALL_SH (restore: a local install.sh to use), REHEARSAL_USER (restore only: the legacy service user to create, default
-# aidenhq), FRESH_TIMEOUT (seconds to wait for `good`, default 1500).
+# the backup's own, from MANIFEST runner_state), FRESH_TIMEOUT (seconds to wait for `good`, default 1500).
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 NFT="${REHEARSAL_NFT:-/root/nft-rehearsal.sh}"; [ -r "$NFT" ] || NFT="$here/nft-rehearsal.sh"
@@ -105,7 +105,10 @@ restore() {
   bk="$(cd "${1:?restore <backup-dir> <core-release>}" && pwd)"; rel="${2:?restore <backup-dir> <core-release>}"
   [ -f "$bk/MANIFEST" ] || { bad "$bk is not an AidenHQ backup (no MANIFEST)"; done_; }
   [ -f "$bk/instance.bundle" ] && pass "the backup carries its instance repository" || info "the backup has no instance.bundle (install.sh --restore will need --legacy-release)"
-  svc="${REHEARSAL_USER:-aidenhq}"; id -u "$svc" >/dev/null 2>&1 || useradd -m -s /bin/bash "$svc"
+  # The backup's own service user: legacy's restore.sh writes the runner state back to the absolute path the backup recorded
+  # (MANIFEST runner_state, /home/<user>/...), so a restore under another user name cannot land it.
+  svc="${REHEARSAL_USER:-$(sed -n 's#^runner_state=/home/\([^/]*\)/.*#\1#p' "$bk/MANIFEST")}"; svc="${svc:-aidenhq}"
+  id -u "$svc" >/dev/null 2>&1 || useradd -m -s /bin/bash "$svc"
   IFS= read -r -s pw || true; [ -n "$pw" ] || { bad "PAPERCLIP_PASSWORD was not given on stdin"; done_; }
   bash "$NFT" apply open >/dev/null && pass "egress is open mode: vendors dropped and counted, builds allowed" || { bad "could not apply the open table"; done_; }
   # The carried sessions have no key in the fresh vault except WhatsApp's, which needs none: its (Meta's) and Telegram's published ranges
