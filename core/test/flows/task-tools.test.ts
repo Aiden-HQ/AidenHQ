@@ -499,3 +499,37 @@ test("fleet_catalog reads a module's setup for chat: its ways first, one way's s
   // An action step is a button on the board's setup page, said so.
   expect(r.out[5]).toContain("create_app (action, a button the owner presses on the board's setup page)");
 }, 30_000);
+
+test("task_list holds up to 200 tasks and pages with a cursor; task_get shows markers that task_search finds", async () => {
+  w = await loopWorld();
+  const l = w;
+  const rhea = await l.agent("rhea");
+  const nums: number[] = [];
+  let marked: TaskId | undefined;
+  for (let k = 0; k < 130; k++) {
+    const id = await l.tx((x) => createTask(x, { title: `Chore ${k} ${"x".repeat(60)}`, assignee: { user: l.ownerId }, by: l.owner, authority: "owner", ...(k === 0 ? { markers: ["source:security:floor:abc"] } : {}) }));
+    if (k === 0) marked = id;
+    nums.push(await numberOf(l, id));
+  }
+  const first = Math.max(...nums);
+  const { out } = await run(l, rhea, () => agentTask(l, rhea), ["task_list", {}], ["task_list", { limit: 3 }], ["task_get", { task: await numberOf(l, marked!) }], ["task_search", { marker: "source:security:floor:abc" }], ["task_list", { cursor: "nope" }]);
+  // The default holds 100 of the newest, in pages of about 4,000 characters, the page naming where the next starts.
+  expect(out[0]).toContain(`#${first + 1}`);
+  expect(out[0]).toMatch(/More: call again with cursor \d+\.\d+ for the next page/);
+  expect(out[1]?.split("\n").filter((x) => x.startsWith("#")).length).toBe(3);
+  expect(out[1]).toContain("holds more than its limit");
+  expect(out[2]).toContain("Markers: source:security:floor:abc");
+  expect(out[3]).toContain(`#${await numberOf(l, marked!)}`);
+  expect(out[4]).toContain("not one from a task_list");
+
+  // Paging reaches exactly `limit` tasks, each once.
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < 20; page++) {
+    const r = await run(l, rhea, () => agentTask(l, rhea), ["task_list", { limit: 120, ...(cursor ? { cursor } : {}) }]);
+    for (const m of r.out[0]!.matchAll(/^#(\d+) /gm)) seen.add(m[1]!);
+    cursor = /cursor (\d+\.\d+)/.exec(r.out[0]!)?.[1];
+    if (!cursor) break;
+  }
+  expect(seen.size).toBe(120);
+}, 120_000);

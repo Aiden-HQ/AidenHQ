@@ -42,6 +42,10 @@ const ADVISOR_CALLS = 5;
 const ADVISOR_BRIEF_MIN = 40;
 const FANOUT_RESULT_MAX = 2_000;
 const LIST_MAX = 50;
+// `task_list`, as legacy's: the whole list holds `limit` tasks (default 100, at most 200), read in pages of about 4,000 characters, whole tasks.
+const LIST_DEFAULT = 100;
+const LIST_LIMIT_MAX = 200;
+const LIST_PAGE_CHARS = 4_000;
 // A page of one comment, or of comments read on from a point, that `task_get` returns: a small reply (R:design.small-replies).
 const READ_FULL = 8_000;
 // A page of `memory_read` stays inside one fenced tool result.
@@ -324,10 +328,22 @@ ${fence(r.reply, "answer")}`);
   }),
   task_list: coreTool({
     access: "read", fenced: true,
-    text: "Open tasks, newest first: `mine` for those assigned to you, `due` for your own reminders and checks still to come, `label` for those carrying a label. `done_since` (a UTC instant) lists the tasks done since then instead.",
-    // `done_since`: tasks closed as done since that UTC instant, instead of open ones.
-    schema: z.object({ mine: z.boolean().optional(), due: z.boolean().optional(), label: z.string().min(1).max(60).optional(), done_since: z.iso.datetime({ offset: true }).optional() }),
+    text: "Open tasks, newest first: `mine` for those assigned to you, `due` for your own reminders and checks still to come, `label` for those carrying a label. `done_since` (a UTC instant) lists the tasks done since then instead. `limit` (default 100, at most 200) is how many tasks the whole list holds; it comes in pages, and a page that ends early names the `cursor` to pass back (with the same filters) for the next.",
+    // `done_since`: tasks closed as done since that UTC instant, instead of open ones. `limit`: the size of the whole list; `cursor`: the `more` note's, opaque.
+    schema: z.object({
+      mine: z.boolean().optional(),
+      due: z.boolean().optional(),
+      label: z.string().min(1).max(60).optional(),
+      done_since: z.iso.datetime({ offset: true }).optional(),
+      limit: z.number().int().min(1).max(LIST_LIMIT_MAX).optional(),
+      cursor: z.string().max(40).optional(),
+    }),
     run: async ({ e, a, ws, read }, p) => {
+      // Newest first by number, which never changes: a cursor is the last number served and how many of `limit` are left.
+      const at = p.cursor === undefined ? null : /^(\d{1,15})\.(\d{1,3})$/.exec(p.cursor);
+      if (p.cursor !== undefined && !at) return error("bad_cursor", "cursor is not one from a task_list `more` note: pass it back unchanged, or leave it out to read the list from its top");
+      const before = at ? Number(at[1]) : null;
+      const left = at ? Number(at[2]) : (p.limit ?? LIST_DEFAULT);
       const rows = await read(async (tx) => {
         const due = p.due === true;
         const { rows } = await tx.query(
@@ -338,17 +354,36 @@ ${fence(r.reply, "answer")}`);
              and ($2::boolean is not true or t.assignee_agent_id = $3)
              and ($4::boolean is not true or (t.assignee_agent_id = $3 and ((pe.due_at > $5 and pe.revision > pe.acked) or k.due_at is not null)))
              and ($6::text is null or $6 = any(t.labels))
-           order by t.number desc limit ${LIST_MAX}`,
-          [ws, p.mine === true || due, a.agent, due, e.now(), p.label ?? null, p.done_since ?? null],
+             and ($8::bigint is null or t.number < $8)
+           order by t.number desc limit $9`,
+          [ws, p.mine === true || due, a.agent, due, e.now(), p.label ?? null, p.done_since ?? null, before, left + 1],
         );
         return rows.map((r) => ({ number: Number(r.number), title: String(r.title), status: String(r.status), due: r.due_at instanceof Date ? r.due_at.toISOString() : null }));
       });
-      return ok(rows.map((r) => `#${r.number} [${r.status}]${r.due ? ` due ${r.due}` : ""} ${r.title}`).join("\n") || "No tasks.");
+      const inList = rows.slice(0, left);
+      const page: string[] = [];
+      let size = 0;
+      for (const r of inList) {
+        const line = `#${r.number} [${r.status}]${r.due ? ` due ${r.due}` : ""} ${r.title}`;
+        size += line.length + 1;
+        if (page.length && size > LIST_PAGE_CHARS) break;
+        page.push(line);
+      }
+      if (!page.length) return ok("No tasks.");
+      const rest = left - page.length;
+      // More inside the limit: the cursor. The limit reached with more behind it: say so, so a short list is not taken for the whole.
+      const note =
+        page.length < inList.length
+          ? `\n\nMore: call again with cursor ${inList[page.length - 1]?.number}.${rest} for the next page.`
+          : rows.length > left
+            ? `\n\nThe list holds more than its limit: pass a larger \`limit\` (at most ${LIST_LIMIT_MAX}) or a \`label\` to narrow it.`
+            : "";
+      return ok(page.join("\n") + note);
     },
   }),
   task_get: coreTool({
     access: "read", fenced: true, status: true,
-    text: "A task by number (this task when omitted): its title, status, the task it is part of, its body and latest comments (the latest 10, or `limit` of them, at most 100; the oldest drop first when the reply would pass about 14,000 characters), each with its id and who wrote it, cut at 1,000 characters. `comment` (an id) reads that one comment in full (a long one in pages: pass the `offset` the reply names). `since` (a UTC instant) reads every comment after it instead, oldest first, so none is missed when many arrived; the reply ends with the `after` (a comment id) to read on from, now or on a later check.",
+    text: "A task by number (this task when omitted): its title, status, the task it is part of, the markers it carries (such as source:<conversation>: where it came from, and what task_search finds it by), its body and latest comments (the latest 10, or `limit` of them, at most 100; the oldest drop first when the reply would pass about 14,000 characters), each with its id and who wrote it, cut at 1,000 characters. `comment` (an id) reads that one comment in full (a long one in pages: pass the `offset` the reply names). `since` (a UTC instant) reads every comment after it instead, oldest first, so none is missed when many arrived; the reply ends with the `after` (a comment id) to read on from, now or on a later check.",
     // `comment`: one comment in full, paged by `offset` (legacy task_comments `comment`); `since` or `after`: every comment after that instant or comment, oldest first.
     schema: z.object({
       task: Num.optional(),
@@ -362,6 +397,7 @@ ${fence(r.reply, "answer")}`);
       const out = await read(async (tx) => {
         const { rows } = await tx.query(
           `select t.id, t.number, t.title, t.body, t.status, t.assignee_agent_id::text as assignee, p.number as parent, s.id as schedule, s.cron, s.tz, s.paused,
+             array(select m.marker from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id order by m.marker) as markers,
              (select string_agg(split_part(r.subject_key, ':', 3) || ' ' || r.rev, ', ' order by r.subject_key) from core.subject_revs r
               where r.workspace_id = t.workspace_id and r.subject_key like 'schedule:' || lower(s.id::text) || ':%') as revs
            from core.tasks t left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id
@@ -389,6 +425,9 @@ ${fence(r.reply, "answer")}`);
         };
         return {
           head: `#${rows[0].number} [${rows[0].status}] ${rows[0].title}${rows[0].parent ? ` (part of #${Number(rows[0].parent)})` : ""}${
+            // The markers it carries (source:..., idempotency keys), as legacy's description showed them: where its item came from, and what task_search finds it by.
+            z.array(z.string()).parse(rows[0].markers).length ? `\nMarkers: ${cap(z.array(z.string()).parse(rows[0].markers).join(", "), 1_000)}` : ""
+          }${
             // What a change to its repeat through change_settings names: the schedule, its fields and their revisions (0 when never changed).
             rows[0].schedule ? `\nRepeats on schedule ${String(rows[0].schedule)}: cron ${String(rows[0].cron)}, tz ${String(rows[0].tz)}, paused ${String(rows[0].paused)}; revisions: ${String(rows[0].revs ?? "none changed yet")}` : ""
           }`,
