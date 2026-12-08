@@ -1,3 +1,4 @@
+import { canonicalJson } from "@aidenhq/core-sdk";
 import { join } from "node:path";
 import { z } from "zod";
 import { connectionTools } from "./schemas.ts";
@@ -40,6 +41,7 @@ const CORE: Record<string, string> = {
   change_settings: "change_settings",
   memory_note: "memory_note",
   memory_forget: "memory_forget",
+  memory_rewrite: "memory_rewrite",
   advisor_ask: "advisor_ask",
   fanout_map: "fanout_map",
 };
@@ -69,6 +71,8 @@ const GH_VERBS: Record<string, [string, string]> = {
   "pr checks": [OFFICIAL, "pull_request_read"],
   "pr status": [OFFICIAL, "pull_request_read"],
   "pr list": [OFFICIAL, "list_pull_requests"],
+  "run list": [GITHUB, "workflow_run"],
+  "run view": [GITHUB, "workflow_run"],
   "issue view": [OFFICIAL, "issue_read"],
   "issue list": [OFFICIAL, "list_issues"],
   "release list": [OFFICIAL, "list_releases"],
@@ -95,6 +99,7 @@ const GH_API: [RegExp, string, string][] = [
   [/\/releases(\/|\?|$)/, OFFICIAL, "list_releases"],
   [/\/tags(\/|\?|$)/, OFFICIAL, "list_tags"],
   [/\/actions\/jobs\/\d+\/logs/, GITHUB, "github_job_log"],
+  [/\/actions\/(runs|workflows)(\/|\?|$)/, GITHUB, "workflow_run"],
   [/^repos\/[^/]+\/[^/]+\/?(\?.*)?$/, OFFICIAL, "search_repositories"],
   [/^(orgs|users)\/[^/]+\/repos(\?|$)/, OFFICIAL, "search_repositories"],
   [/^search\/issues/, OFFICIAL, "search_issues"],
@@ -247,8 +252,12 @@ function ghMap(args: string[], text: string): Mapped {
   // A run's failed log is the github module's job log.
   if (verb === "run view" && (flags.has("--log") || flags.has("--log-failed"))) return found(GITHUB, "github_job_log");
   const hit = GH_VERBS[verb];
-  return hit ? found(hit[0], hit[1]) : unmapped("shell:gh");
+  if (hit) return found(hit[0], hit[1]);
+  // A command that changes something at GitHub (or the CLI's own login) is a write; any other only reads.
+  const write = positional[0] === "auth" ? positional[1] !== "status" : GH_WRITE_VERBS.test(positional[1] ?? "");
+  return unmapped(write ? "shell:gh_write" : "shell:gh");
 }
+const GH_WRITE_VERBS = /^(create|merge|close|reopen|comment|edit|delete|review|ready|lock|unlock|transfer|pin|unpin|rerun|cancel|run|enable|disable|develop|set|upload|archive|unarchive|rename|fork|sync|revert|add|remove|update-branch|checkout|deploy-key|label|link|unlink|copy|mark-template|install|upgrade)$/;
 
 /** A shell command a core tool now covers: reading skill files (`skill_read`), the legacy CLI's help and task commands, and `gh` reads; plumbing around them is ignored. */
 function shellMap(cmd: string): Mapped {
@@ -321,6 +330,10 @@ const WRITE_VERB = /(^|_)(wait|decide|send|post|reply|create|update|delete|remov
 // tagged read with a write verb (a wait) still arms something. A write the replay took for a read was answered
 // `not_recorded` (a comment, a filed issue).
 const TAGGED = connectionTools(join(import.meta.dirname, "../modules"));
+// A tool whose name leads with a read verb only reads, whatever legacy recorded it as (it recorded some reads as writes).
+const READ_VERB = /^(list|get|query|search|read|fetch|describe|find|show|lookup)_/;
+/** Whether a tool legacy recorded as a write writes: never one a module tags read, or one named by a read verb. */
+export const recordedWrite = (connection: string, tool: string) => !READ_VERB.test(tool) && !(TAGGED.get(connection) ?? []).some((t) => t.tool === tool && t.access === "read");
 /** A call that only reads through an HTTP-style tool that also writes (`app_api` with GET or HEAD). */
 export const readsOnly = (args: unknown) => /^(GET|HEAD)$/i.test(z.looseObject({ method: z.string().catch("") }).catch({ method: "" }).parse(args).method);
 /** Whether a tool writes; with the call's arguments, a GET through such a tool does not. */
@@ -335,20 +348,48 @@ export function effectful(tool: string, args: unknown): boolean {
   return (m.kind === "connection" && writes(m.connection, m.tool, args)) || (m.kind === "core" && CORE_WRITES.has(m.tool));
 }
 
-/** One action as the judge reads it: the tool and its arguments, capped. */
+const isEmpty = (v: unknown) => v === null || v === undefined || (Array.isArray(v) ? v.length === 0 : typeof v === "object" && Object.keys(v).length === 0);
+// The install's own zone: a calendar read that names it asks what one that leaves it out does.
+const DEFAULTS: Record<string, string> = { timezone: "Asia/Dubai", time_zone: "Asia/Dubai" };
+/** Arguments on their canonical keys: a key whose value is empty (null, `{}`, `[]`) at any depth, or the install's default, says
+ * nothing, so `{"edits":{}}` is `{}`. */
+export const canonical = (args: unknown): unknown => {
+  if (Array.isArray(args)) return args.map(canonical);
+  if (!args || typeof args !== "object") return args ?? null;
+  return Object.fromEntries(
+    Object.entries(args).flatMap(([k, v]) => {
+      const c = canonical(v);
+      return isEmpty(c) || DEFAULTS[k] === c ? [] : [[k, c]];
+    }),
+  );
+};
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+/** Arguments as the judge compares them: JSON text parsed, keys canonical, instants in one form (`…:00Z` is `…:00.000Z`). */
+export function judgedArgs(args: unknown): unknown {
+  const parsed = typeof args === "string" ? (() => { try { return JSON.parse(args) as unknown; } catch { return args; } })() : args;
+  const walk = (v: unknown): unknown =>
+    typeof v === "string" && INSTANT.test(v) && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : Array.isArray(v) ? v.map(walk) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v;
+  return canonical(walk(parsed));
+}
+
+/** One action as the judge reads it: the tool and its canonical arguments (`judgedArgs`), capped. */
 // A legacy call is named as the tool it maps to (`paperclip_tasks.task_wait` is `core.remind_at`, or `github.github_wait` on a
 // pull request), so the judge compares like with like rather than two names for one act.
 export const action = (tool: string, args: unknown) => {
   const m = toolMap(tool, args);
   const name = m.kind === "core" ? `core.${m.tool}` : m.kind === "connection" ? `${m.connection}.${m.tool}` : tool;
-  return `${name} ${(typeof args === "string" ? args : JSON.stringify(args ?? {})).slice(0, 300)}`;
+  const a = judgedArgs(args ?? {});
+  return `${name} ${(typeof a === "string" ? a : canonicalJson(a ?? {})).slice(0, 300)}`;
 };
 
-/** A shell line with a `gh` command that is not a read a github tool answers (a write, or one the map does not know). */
-function ghNotRead(cmd: string): boolean {
+/** A shell line with a `gh` command that may change something at GitHub: a write, or a `gh` the map cannot read as a command
+ * of its own (behind `xargs`, say). A read no github tool answers is not one: the box's `gh` answers it by object. */
+function ghMayWrite(cmd: string): boolean {
   return commands(cmd).some((c) => {
     // Any word `gh`, whatever leads it (`timeout`, `env`, `do`): a stray one only leaves the case uncovered.
-    return c.includes("gh") && simpleMap(c)?.kind !== "shell_read";
+    if (!c.includes("gh")) return false;
+    const m = simpleMap(c);
+    return m !== undefined && m.kind !== "shell_read" && !(m.kind === "unmapped" && m.why === "shell:gh");
   });
 }
 
@@ -358,7 +399,7 @@ function ghNotRead(cmd: string): boolean {
 export function coverage(tape: readonly { tool: string; args: unknown }[], o: { shell?: boolean } = {}): { complete: boolean; unmapped: string[] } {
   const unmapped = tape.flatMap((c) => {
     const m = toolMap(c.tool, c.args);
-    if (o.shell && c.tool === "shell" && ghNotRead(typeof c.args === "object" && c.args !== null && "cmd" in c.args ? String(c.args.cmd) : "")) return ["shell:gh"];
+    if (o.shell && c.tool === "shell" && ghMayWrite(typeof c.args === "object" && c.args !== null && "cmd" in c.args ? String(c.args.cmd) : "")) return ["shell:gh_write"];
     if (o.shell && m.kind === "unmapped" && c.tool === "shell") return [];
     return m.kind === "unmapped" ? [m.why] : [];
   });
