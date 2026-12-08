@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { fleetSummary, type Facts } from "../src/fleet-stats.js";
+import { fleetSummary, scorecard, type Facts } from "../src/fleet-stats.js";
 import type { Approval } from "../src/records.js";
 import type { Issue } from "../src/paperclip.js";
 
@@ -56,6 +56,19 @@ describe("fleet summary: spend is the ledger's own week", () => {
     const y = dayOf(Date.parse(dayOf(now)) - DAY);
     const got = fleetSummary({ ...facts([]), cost: [cell(null, y, 4), cell("agent-1", y, 2.5)] }, { window: "7d", blocked: [], names: new Map(), now });
     expect(got.spend.yesterdayUsd).toBe(6.5);
+  });
+});
+
+describe("failure counts leave out a run the box killed before its first step", () => {
+  const run = (id: string, status: string, startedAt: string, killedBeforeStart = false) => ({ id, status, agentId: "agent-1", issueId: "WOR-1", startedAt, finishedAt: startedAt, error: null, killedBeforeStart });
+  it("the board's scorecard does not count a zero-step exit 137 kill, and still counts a 137 failure with steps", () => {
+    const runs = [run("k-zero", "failed", at, true), run("k-steps", "failed", at), run("k-term", "failed", at), run("k-lost", "lost", at)];
+    const got = scorecard({ ...facts([]), runs }, "agent-1", now);
+    expect(got.runsFailed).toBe(3);
+  });
+  it("the board summary's failed.runs leaves the kill out, over its window too", () => {
+    const runs = [run("k-zero", "failed", at, true), run("k-steps", "failed", at), run("k-lost", "lost", at)];
+    expect(fleetSummary({ ...facts([]), runs }, { window: "24h", blocked: [], names: new Map(), now }).failed.runs).toBe(2);
   });
 });
 
