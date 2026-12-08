@@ -5,6 +5,7 @@ import { recordNotice } from "../events/index.ts";
 import { UserId, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { createTask, type WorkDeps } from "../work/index.ts";
+import { summarise } from "./report-summary.ts";
 
 // The cutover's last kernel verbs, run against the core's database: the accounts going live at the commit point, and the
 // import report told to the owner once the core is open.
@@ -65,8 +66,6 @@ function reportBody(rows: Row[]): string {
 /** The report task's Board page; without `AIDENHQ_BOARD_ORIGIN` (the runtime's own value) there is none to name. */
 const boardLink = (number: number) => (process.env.AIDENHQ_BOARD_ORIGIN ? `${process.env.AIDENHQ_BOARD_ORIGIN}/#/t/${taskIdentifier(number)}` : undefined);
 
-const MAX_NAMED = 10;
-const MAX_LINE = 160;
 /** `aidenhq import --report --post`: what the cutover carried and what it listed, to the owner channel once (keyed). */
 export async function postReport(store: Store, deps?: WorkDeps): Promise<string> {
   const ws = await workspace(store);
@@ -79,20 +78,11 @@ export async function postReport(store: Store, deps?: WorkDeps): Promise<string>
   const listed = rows.filter((l) => l.kind !== "archive");
   const carried = ["tasks", "runs", "events", "obligations"].filter((s) => latest.has(s)).map((s) => `${latest.get(s)} ${s}`).join(", ");
   const text = (where: string) => {
-    // Each section is bounded on its own, so neither cuts the other off. A section cut short, and a row cut at MAX_LINE, both
-    // point at where the rest is (the report task's page, the Board, or the report itself), so nothing is silently lost.
-    const lines = (items: typeof rows, line: (l: (typeof rows)[number]) => string) => {
-      const full = items.slice(0, MAX_NAMED).map((l) => line(l));
-      const rest = items.length - MAX_NAMED;
-      const trimmed = full.some((l) => l.length > MAX_LINE);
-      const tail = rest > 0 ? `…and ${rest} more${where}` : trimmed ? `…the full list${where}` : "";
-      return [full.map((l) => l.slice(0, MAX_LINE)).join("\n"), tail].filter(Boolean).join("\n");
-    };
     const plural = (n: number) => `${n} item${n === 1 ? "" : "s"}`;
     return [
       `The move to the new core is done${carried ? `: ${carried} carried` : ""}. Sign in once with your password and authenticator.`,
-      kept.length ? `${plural(kept.length)} of legacy data no official module owns ${kept.length === 1 ? "was" : "were"} kept untouched in the AidenHQ data folder (a module's legacy import can read ${kept.length === 1 ? "it" : "them"} from there later):\n${lines(kept, (l) => `${l.ref}: ${l.why}`)}` : "",
-      listed.length ? `${plural(listed.length)} ${listed.length === 1 ? "was" : "were"} not carried as ${listed.length === 1 ? "it was" : "they were"}:\n${lines(listed, (l) => `${l.kind} ${l.ref}: ${l.why}`)}` : "",
+      kept.length ? `${plural(kept.length)} of legacy data no official module owns ${kept.length === 1 ? "was" : "were"} kept untouched in the AidenHQ data folder (a module's legacy import can read ${kept.length === 1 ? "it" : "them"} from there later):\n${kept.slice(0, 10).map((l) => `${l.ref}: ${l.why}`.slice(0, 160)).join("\n")}${kept.length > 10 ? `\n…and ${kept.length - 10} more${where}` : ""}` : "",
+      listed.length ? summarise(listed, where) : "",
     ].filter(Boolean).join("\n\n");
   };
   let posted = "";
