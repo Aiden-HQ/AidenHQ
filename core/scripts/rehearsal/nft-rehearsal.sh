@@ -9,8 +9,6 @@
 #                               matched by their published ranges, so the restored TDLib and WhatsApp sessions never connect.
 #   nft-rehearsal.sh apply lock LOCK mode (default): the same, then DROP everything not allowed. Switch to it once the restore
 #                               and the image pulls are done, before the scenario and the cutover.
-#   nft-rehearsal.sh apply offline  LOCK with an empty allow set: nothing leaves, not even GitHub or ghcr.io (the offline mirror install;
-#                               never persisted, and `refresh` puts the allow set back)
 #   nft-rehearsal.sh refresh    re-resolve the name sets (CDN addresses move; run every 5 min during the rehearsal)
 #   nft-rehearsal.sh persist    LOCK mode only: save the table to /etc/rehearsal-egress.nft, load it at every boot from a unit
 #                               ordered before Docker and the network (so a reboot never runs restored data unlocked), mask the
@@ -58,19 +56,18 @@ resolve() { # name... -> "a, b, c" for the v4 or v6 family
 # GitHub's published IPv4 ranges for web, api, git and packages (api.github.com/meta, 2026-12-07): github.com rotates across them
 # (also into Azure /32s) faster than the 5-min name refresh.
 GITHUB4="135.235.149.144/28, 140.82.112.0/20, 140.82.112.33/32, 140.82.112.34/32, 140.82.113.33/32, 140.82.113.34/32, 140.82.114.33/32, 140.82.114.34/32, 140.82.121.33/32, 140.82.121.34/32, 143.55.64.0/20, 172.130.153.16/28, 172.130.18.192/28, 172.130.201.80/28, 172.130.45.112/28, 172.130.99.48/28, 172.139.64.112/28, 172.182.252.130/32, 172.182.252.133/32, 172.182.252.135/32, 172.182.252.136/32, 172.182.252.137/32, 172.194.155.208/28, 172.194.218.192/28, 185.199.108.0/22, 192.30.252.0/22, 192.30.255.164/31, 20.169.109.160/28, 20.172.24.160/28, 20.175.192.146/32, 20.175.192.147/32, 20.175.192.149/32, 20.175.192.150/32, 20.199.39.227/32, 20.199.39.228/32, 20.199.39.231/32, 20.199.39.232/32, 20.200.245.241/32, 20.200.245.244/32, 20.200.245.245/32, 20.200.245.247/32, 20.200.245.248/32, 20.205.243.160/32, 20.205.243.161/32, 20.205.243.164/32, 20.205.243.166/32, 20.205.243.168/32, 20.207.73.81/32, 20.207.73.82/32, 20.207.73.83/32, 20.207.73.85/32, 20.207.73.86/32, 20.208.89.80/28, 20.217.135.0/32, 20.217.135.1/32, 20.217.135.4/32, 20.217.135.5/32, 20.233.83.145/32, 20.233.83.146/32, 20.233.83.147/32, 20.233.83.148/32, 20.233.83.149/32, 20.247.166.64/28, 20.250.119.67/32, 20.250.119.68/32, 20.250.119.72/32, 20.250.119.73/32, 20.254.76.112/28, 20.26.156.210/32, 20.26.156.211/32, 20.26.156.213/32, 20.26.156.214/32, 20.26.156.215/32, 20.26.58.32/28, 20.26.68.64/28, 20.27.163.208/28, 20.27.177.113/32, 20.27.177.116/32, 20.27.177.117/32, 20.27.177.118/32, 20.27.177.119/32, 20.29.134.17/32, 20.29.134.18/32, 20.29.134.19/32, 20.29.134.22/32, 20.29.134.23/32, 20.6.7.16/28, 20.64.190.224/28, 20.87.245.0/32, 20.87.245.1/32, 20.87.245.2/32, 20.87.245.4/32, 20.87.245.6/32, 4.149.173.80/28, 4.158.254.48/28, 4.159.108.160/28, 4.159.197.192/28, 4.163.8.144/28, 4.186.157.192/28, 4.187.247.160/28, 4.195.217.80/28, 4.196.32.112/28, 4.207.215.240/28, 4.208.26.193/32, 4.208.26.196/32, 4.208.26.197/32, 4.208.26.198/32, 4.208.26.200/32, 4.209.111.112/28, 4.209.112.0/28, 4.225.11.194/32, 4.225.11.196/32, 4.225.11.199/32, 4.225.11.200/32, 4.225.11.201/32, 4.225.187.240/28, 4.225.189.240/28, 4.228.31.144/32, 4.228.31.145/32, 4.228.31.149/32, 4.228.31.150/32, 4.228.31.152/32, 4.234.31.128/28, 4.234.31.32/28, 4.234.47.112/28, 4.236.95.112/28, 4.237.22.32/32, 4.237.22.34/32, 4.237.22.36/32, 4.237.22.38/32, 4.237.22.40/32, 4.249.131.163/32, 4.249.131.164/32, 4.249.131.166/32, 4.249.131.167/32, 40.121.125.128/28, 40.121.125.144/28, 40.121.125.160/28, 40.121.125.176/28, 40.121.125.192/28, 40.121.125.208/28, 40.121.125.32/28, 48.200.82.112/28, 48.202.10.80/28, 48.202.248.34/32, 48.202.248.38/32, 48.202.248.39/32, 48.202.248.40/32, 48.202.91.176/28, 48.204.201.2/32, 48.204.201.5/32, 48.204.201.6/32, 48.204.201.9/32, 57.155.223.240/28, 57.166.80.144/28, 74.158.248.0/28, 74.161.79.192/28"
-# elements [offline]: the nft commands that (re)fill every name set, from names resolved NOW (before any table is touched). They run as one
+# elements: the nft commands that (re)fill every name set, from names resolved NOW (before any table is touched). They run as one
 # `nft -f` transaction (in apply: the same one that replaces the table), so a set is never empty between its flush and its refill. A name
 # set that resolved to nothing is left as it was (a failed lookup never opens a vendor).
 elements() {
-  local offline="${1:-}" v
+  local v
   fillcmd() { # set family extra-ranges names...
     local set="$1" fam="$2" extra="$3" ips; shift 3
     ips="$(resolve "$fam" "$@")"; [ -z "$extra" ] || ips="${ips:+$ips, }$extra"
     [ -n "$ips" ] || return 0
     echo "flush set inet $T $set"; echo "add element inet $T $set { $ips }"
   }
-  if [ "$offline" = offline ]; then echo "flush set inet $T allow4"; echo "flush set inet $T allow6"
-  else fillcmd allow4 v4 "$GITHUB4" "${ALLOW_NAMES[@]}"; fillcmd allow6 v6 "" "${ALLOW_NAMES[@]}"; fi
+  fillcmd allow4 v4 "$GITHUB4" "${ALLOW_NAMES[@]}"; fillcmd allow6 v6 "" "${ALLOW_NAMES[@]}"
   for v in "${!VENDOR_NAMES[@]}"; do
     # shellcheck disable=SC2086
     fillcmd "v_${v}4" v4 "" ${VENDOR_NAMES[$v]}; fillcmd "v_${v}6" v6 "" ${VENDOR_NAMES[$v]}
@@ -79,11 +76,9 @@ elements() {
 refresh() { elements | nft -f -; }
 apply() {
   local mode="${1:-lock}"
-  case "$mode" in open|lock|offline) ;; *) echo "mode is open, lock or offline" >&2; exit 2 ;; esac
-  # offline is lock with an empty allow set (no OpenRouter, GitHub or registry either): the offline mirror install proves it reaches nothing.
-  local want="$mode"; [ "$mode" = offline ] && mode=lock
+  case "$mode" in open|lock) ;; *) echo "mode is open or lock" >&2; exit 2 ;; esac
   local IF; IF="$(ip -o route get 1.1.1.1 | sed -n 's/.* dev \([^ ]*\).*/\1/p')"
-  local els; els="$(elements "$( [ "$want" = offline ] && echo offline || true)")"
+  local els; els="$(elements)"
   local sets="" rules=""
   for v in "${!VENDOR_NAMES[@]}"; do
     sets+="  set v_${v}4 { type ipv4_addr; flags interval; auto-merge; }
@@ -132,7 +127,6 @@ $rules    ip daddr @allow4 tcp dport 443 accept
 }
 $els
 EOF
-  [ "$want" != offline ] || mode=offline
   echo "egress $mode on $IF; allow set: $(nft list set inet $T allow4 | grep -c elements || true) v4 range lines"
 }
 persist() {
@@ -190,5 +184,5 @@ case "${1:-}" in
   counters) counters ;;
   drops) journalctl -k --since "-2h" --no-pager | grep -o 'rh-drop .*DST=[^ ]*' | sed 's/.*DST=//' | sort | uniq -c | sort -rn | head -40 ;;
   off) nft delete table inet $T ;;
-  *) echo "usage: $0 apply [open|lock|offline]|persist|locked|refresh|counters|drops|off" >&2; exit 2 ;;
+  *) echo "usage: $0 apply [open|lock]|persist|locked|refresh|counters|drops|off" >&2; exit 2 ;;
 esac
