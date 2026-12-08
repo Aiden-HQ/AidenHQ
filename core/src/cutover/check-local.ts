@@ -99,11 +99,9 @@ export function checkLocalModules(localDir: string, officialDir: string): { modu
     }
     // Each routine's event block, read as the loader reads it.
     for (const [rkey, r] of Object.entries(m.manifest.routines ?? {})) {
-      const ev = (r as { event?: unknown }).event;
-      if (ev && typeof ev === "object") {
-        const read = readRoutineEvent(ev as Record<string, unknown>);
-        if ("problem" in read) problems.push(`${m.name}: routine ${rkey}: ${read.problem}`);
-      }
+      if (!r.event) continue;
+      const read = readRoutineEvent(r.event);
+      if ("problem" in read) problems.push(`${m.name}: routine ${rkey}: ${read.problem}`);
     }
     for (const app of m.manifest.apps ?? []) {
       if (!agents.has(app.owner)) problems.push(`${m.name}: app ${app.name}'s owner ${app.owner} is no module's agent`);
