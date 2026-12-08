@@ -132,14 +132,20 @@ jobs:
   # core's flow tests on real Postgres 18 (core/compose.dev.yaml, the one image pin), only when the plan selected the `core`
   # suite. Runs PR code with no token or secret, like `suites`. Two tiers. A pull request (and a merge train) runs the fast tier:
   # every test file whose measured time in core/test/timings.json is 3 s or less (the one list of what is slow; refresh it with
-  # `cd core && bun run test --update-timings --timings test/timings.json`), in four legs. A push to main and the nightly run
-  # (ref main) run everything, whatever the push changed (a break the PR tier skipped can't hide behind a later unrelated green): the same files in three legs, the restart tests, and the bench. Test files of a leg run four at a
-  # time, each on its own database cloned from the migrated template (core/test/harness.ts). The aggregate waits on every leg.
+  # `cd core && bun run test --update-timings --timings test/timings.json`), in four legs, plus the slow files the diff can break
+  # (.github/ci/select.ts `slowFor`: a slow file it touches, or any slow file of a module it touches): those join the four legs'
+  # one shard pool, so each runs once. A push to main and the nightly run (ref main) run everything, whatever the push changed
+  # (a break the PR tier skipped can't hide behind a later unrelated green): the same files in three legs, the restart tests, and
+  # the bench. Test files of a leg run four at a time, each on its own database cloned from the migrated template
+  # (core/test/harness.ts). The aggregate waits on every leg.
   core-pg:
     needs: checks
+    # A PR leg whose diff adds a slow file is no longer the 10-minute fast tier: checks sets the ceiling as though one leg ran
+    # every added file and the heaviest one too (their recorded times summed, plus 12 minutes for setup and the fast tier). A leg
+    # killed by this timeout fails the job, so it can never read as green; no added file keeps today's 10.
+    timeout-minutes: ${{ fromJSON(needs.checks.outputs.slowtimeout || '10') }}
     if: github.ref == 'refs/heads/main' || contains(needs.checks.outputs.suites, '"name":"core"')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -154,12 +160,30 @@ jobs:
         uses: ./.github/actions/bun
         with:
           cache: core-pg
+      # The slow files this change can break, from its base (base.sh; a base that can't be had adds every slow file). checks
+      # computes them once, so all four legs shard one pool: a leg that fetched main at a different moment (a merge train) could
+      # otherwise see a different base and drop a file the others expect it to run. A PR that touches no slow file and no module
+      # dir adds nothing, so the fast list is today's; a push to main runs the slow tier and adds nothing.
+      - name: Slow files this change can break
+        id: slow
+        env:
+          SLOW: ${{ needs.checks.outputs.slow }}
+          LEG: ${{ matrix.leg }}
+        run: |
+          printf '%s' "$SLOW" > "$RUNNER_TEMP/slow-added"
+          echo "Added to a fast leg: $(tr '\n' ' ' < "$RUNNER_TEMP/slow-added")"
+          # The phase 5 gate needs the web's build and a Chromium. bun's --shard picks which leg carries it, so every leg installs the
+          # browser when a pool can carry it: an all-* leg, a diff that adds it, or a timings refresh that dropped it under 3 s
+          # (then the fast tier holds it). They run side by side, so it costs one install's wall time, not four.
+          gate=$(jq -r '.files["test/flows/phase5-gate.test.ts"] // 0' core/test/timings.json)
+          if [[ "$LEG" = all-* ]] || grep -qx './test/flows/phase5-gate.test.ts' "$RUNNER_TEMP/slow-added" || [ "$gate" -le 3000 ]; then echo "pw=1" >> "$GITHUB_OUTPUT"; fi
       # Setup runs side by side: Postgres pulls and starts while bubblewrap installs and the packages install, then the
       # step waits for its health check. The module sandbox tests fail, never skip, on Linux without bubblewrap. Hosted
       # Ubuntu restricts unprivileged user namespaces through AppArmor, so bwrap gets a profile that lets it create them.
       - name: Postgres, bubblewrap, packages
         env:
           LEG: ${{ matrix.leg }}
+          PW: ${{ steps.slow.outputs.pw }}
         run: |
           docker compose -f core/compose.dev.yaml up -d &
           pg=$!
@@ -170,24 +194,27 @@ jobs:
             sudo apparmor_parser -r /etc/apparmor.d/bwrap
           ) > "$RUNNER_TEMP/apt.log" 2>&1 &
           apt=$!
-          (cd core && bun install --frozen-lockfile --ignore-scripts && { [[ "$LEG" != all-* ]] || (cd web && bun install --frozen-lockfile --ignore-scripts); }) &
+          (cd core && bun install --frozen-lockfile --ignore-scripts && { [ "$PW" != 1 ] || (cd web && bun install --frozen-lockfile --ignore-scripts); }) &
           inst=$!
           wait $pg && wait $inst || exit 1
           wait $apt || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
           docker compose -f core/compose.dev.yaml up -d --wait
-      # The phase 5 gate (core/test/flows/phase5-gate.test.ts, slow tier) builds core/web and drives it in Chromium; on CI a
-      # missing browser fails it. Only the legs that run the slow tier install it.
+      # The phase 5 gate (core/test/flows/phase5-gate.test.ts) builds core/web and drives it in Chromium; on CI a missing browser
+      # fails it. The legs that run the slow tier, or a PR leg whose added slow file is the gate, install it (a per-file step,
+      # never ~30 s on every PR leg).
       - id: pw
-        if: startsWith(matrix.leg, 'all-')
+        if: steps.slow.outputs.pw == '1'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('core/bun.lock') }}
-      - if: startsWith(matrix.leg, 'all-')
+      - if: steps.slow.outputs.pw == '1'
         run: cd core && bunx playwright-core install chromium-headless-shell
       - run: |
           cd core
-          # the fast tier: package.json's `test` files (found, as bun would) minus those timings.json measures over 3 s
+          # the fast tier: package.json's `test` files (found, as bun would) minus those timings.json measures over 3 s, plus the
+          # slow files this change can break. One pool for the four legs: bun's --shard deals it out, so each added file still
+          # runs exactly once (a leg that gets none reports 0 files and exits 0).
           fast() {
             jq -r '.files | to_entries[] | select(.value > 3000) | "./" + .key' test/timings.json | sort > "$RUNNER_TEMP/slow"
             # the paths come from package.json's test script, so a file or directory it adds is picked up here too
@@ -197,6 +224,8 @@ jobs:
             jq -r '.files | keys[] | "./" + .' test/timings.json | sort > "$RUNNER_TEMP/known"
             echo "::notice::$(grep -cvxFf "$RUNNER_TEMP/known" "$RUNNER_TEMP/fast") fast-tier test files are not in test/timings.json" >&2
             cat "$RUNNER_TEMP/fast"
+            # a plain PR adds none; the step above writes this file (empty when there is nothing to add)
+            [ ! -f "$RUNNER_TEMP/slow-added" ] || cat "$RUNNER_TEMP/slow-added"
           }
           case "$LEG" in
             fast-*) bun test --parallel=4 --timeout 30000 --timings test/timings.json --shard="${LEG#fast-}" $(fast) ;;
@@ -298,6 +327,8 @@ jobs:
       services: ${{ steps.find.outputs.services }}
       contexts: ${{ steps.find.outputs.contexts }}
       suites: ${{ steps.tests.outputs.suites }}
+      slow: ${{ steps.tests.outputs.slow }}
+      slowtimeout: ${{ steps.tests.outputs.slowtimeout }}
       eval: ${{ steps.eval.outputs.eval }}
       eval_key: ${{ steps.eval.outputs.eval_key }}
     env:
@@ -338,6 +369,22 @@ jobs:
           echo "Suites to test: $(jq -r '.tests | map(.name) | join(" ")' <<< "$out")"
           # the jobs' shards, by the suites' measured times (select.ts plan)
           echo "suites=$(jq -c .shards <<< "$out")" >> "$GITHUB_OUTPUT"
+          # core-pg's PR legs add the slow files this change can break. The shard deals them out, but a ceiling that assumed an
+          # even spread could be beaten when one leg got several: the timeout stands as if one leg ran every added file and the
+          # heaviest twice over (their recorded times summed, plus 12 minutes for setup, the fast tier and the gate's web build).
+          # A push to main runs the all-* slow tier, whose 10 minutes stay, and no added file keeps today's 10. The list goes to
+          # core-pg's legs (one pool), so it is computed here, once.
+          slow=""
+          [ "$GITHUB_REF" = refs/heads/main ] || slow=$(node .github/ci/select.ts slow)
+          {
+            echo "slow<<CI_SLOW"
+            printf '%s\n' "$slow"
+            echo "CI_SLOW"
+          } >> "$GITHUB_OUTPUT"
+          read -r minutes < <(printf '%s\n' "$slow" | jq -R -s --slurpfile t core/test/timings.json '
+            split("\n") | map(select(length > 0) | sub("^\\./"; "")) | map($t[0].files[.] // 0)
+            | if length == 0 then 10 else ((add + max + 59999) / 60000 | floor) + 12 end')
+          echo "slowtimeout=$minutes" >> "$GITHUB_OUTPUT"
 
       # Whether the change touches the AI reviewer's code (REVIEWER_CODE in evalgate.ts, the one list), read from the PR's
       # base (main for a merge train) so a PR can't take itself off it; a push to main reads its own.

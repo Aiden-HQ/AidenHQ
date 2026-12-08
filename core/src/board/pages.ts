@@ -10,7 +10,8 @@ import { CORE_CONNECTION, moduleScope, type Catalog, type ModuleFacts, type Sett
 import type { Store } from "../store/index.ts";
 import type { ToolResult, Writes } from "../writes/index.ts";
 import { Ok, PagesList, PageToolAnswer, PageToolInput, SecretMapInput, SecretMaps } from "./contract.ts";
-import { NoInput, route, type AnyRoute, type RawRoute } from "./route.ts";
+import type { McpPagesPort } from "./mcp.ts";
+import { isRaw, isRefusal, NoInput, route, type AnyRoute, type RawRoute } from "./route.ts";
 
 const VIEW_MIME = "text/html;profile=mcp-app";
 // Copied byte for byte from services/board/src/module-views.ts: an opaque origin with no network, cookies or navigation.
@@ -24,6 +25,8 @@ type SecretMapDecl = { secret: string; keys_from: string; fields: z.infer<typeof
 /** One declared page, from its module's validated manifest; `connection` is one of that module's own connections. */
 export type PageDecl = { id: string; title: string; icon: string; order: number; module: string; connection: string; view: string; tools: string[]; settings?: string[]; secret_maps?: SecretMapDecl[] };
 
+const NATIVE_APPS_PAGE = "apps";
+
 /**
  * The pages the given modules declare (the manifest schema already holds each entry to its shape and its module's own
  * connection); a page whose id another module's page already took is left out, loudly. Sorted by `order`, then id.
@@ -33,6 +36,11 @@ export function declaredPages(modules: Iterable<Pick<LoadedModule, "name" | "man
   // In name order, so of two modules declaring one page id the same one keeps it on every read.
   for (const m of [...modules].sort((a, b) => a.name.localeCompare(b.name))) {
     for (const [id, { view, settings, secret_maps, ...rest }] of Object.entries(m.manifest.pages ?? {})) {
+      // The Board draws `apps` itself on the apps platform's tools: no other module serves that id.
+      if (id === NATIVE_APPS_PAGE && m.name !== "apps-platform") {
+        console.error(`board: module ${m.name}'s page ${id} is left out: the Apps page is the apps platform's`);
+        continue;
+      }
       if (out.some((p) => p.id === id)) {
         console.error(`board: module ${m.name}'s page ${id} is left out: module ${out.find((p) => p.id === id)?.module ?? "?"} already has a page by that id`);
         continue;
@@ -279,4 +287,42 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
   });
 
   return [list, frame, tool, listMaps, putMap];
+}
+
+const Envelope = z.object({
+  content: z.array(z.union([z.object({ type: z.literal("text"), text: z.string() }), z.object({ type: z.literal("image"), data: z.string(), mimeType: z.string() })])),
+  structuredContent: z.record(z.string(), z.unknown()).optional(),
+  isError: z.boolean().optional(),
+});
+
+/**
+ * The owner MCP's module pages: the registry, frame and checked tool route the web uses, called in process as the owner. A page's
+ * write is the owner's press (a fresh request id per call); a refusal is the route's own.
+ */
+export function mcpPagesPort(routes: AnyRoute[], pages: PagesPort, origin: () => string): McpPagesPort {
+  const find = (method: string, path: string) => routes.find((r) => r.method === method && r.path === path);
+  return {
+    // The Board draws `apps` itself (its tools are the owner MCP's `apps`): the platform serves no MCP view for it.
+    pages: (ws) => pages.pages(ws).filter((p) => p.id !== NATIVE_APPS_PAGE).map((p) => ({ id: p.id, module: p.module, title: p.title, view: p.view, tools: p.tools })),
+    async html(ws, id) {
+      const frame = find("GET", "/api/pages/:id/frame");
+      if (!frame || !isRaw(frame)) throw new Error("the page frame route is missing");
+      const req = new Request(`${origin()}/api/pages/${encodeURIComponent(id)}/frame`);
+      const res = await frame.raw(req, { ws, via: "mcp", params: { id }, req });
+      if (!res.ok) throw new Error(`the page view answered ${res.status}`);
+      return res.text();
+    },
+    async call(ws, user, page, tool, args) {
+      const t = find("POST", "/api/pages/:id/tools/:tool");
+      if (!t || isRaw(t)) throw new Error("the page tool route is missing");
+      const out = await t.handle({ ws, user, via: "mcp", params: { id: page, tool }, input: { arguments: args, request: crypto.randomUUID() }, req: new Request(`${origin()}/api/pages/${encodeURIComponent(page)}/tools/${encodeURIComponent(tool)}`) });
+      if (isRefusal(out)) return out;
+      const done = PageToolAnswer.parse(JSON.parse(JSON.stringify(out)));
+      // A tool that answered an MCP result keeps its envelope; any other answer is wrapped. A settings proposal stays inert: it is saved on the Board.
+      const env = Envelope.safeParse(done.result);
+      if (env.success) return { content: env.data.content, ...(env.data.structuredContent ? { structuredContent: env.data.structuredContent } : {}), ...(env.data.isError ? { isError: true } : {}) };
+      const note = done.proposal ? ` This proposes a settings change that is not applied: the owner makes it on the Board, ${origin()}/#/agents/m/${page}.` : "";
+      return { content: [{ type: "text", text: `${JSON.stringify(done.result ?? null)}${note}` }], structuredContent: isMap(done.result) ? done.result : { result: done.result ?? null } };
+    },
+  };
 }

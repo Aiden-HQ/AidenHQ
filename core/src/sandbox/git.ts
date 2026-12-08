@@ -66,6 +66,9 @@ export type GitCache = {
   // What `head` changes against each of `from` (commits; null: the empty tree): the paths, and the unified diff with
   // every file's content (a binary one as a base85 patch), cut past `max` characters and never buffered past that. A failed diff throws.
   publishes(repo: string, head: string, from: (string | null)[], max: number): Promise<{ files: string[]; diff: string; cut: boolean }>;
+  // What `head` changes against `from` (null: the empty tree) in these paths only, as text (a binary file's bytes included, NUL
+  // dropped), cut past `max` characters. A failed diff throws.
+  diffOf(repo: string, head: string, from: string | null, paths: string[], max: number): Promise<{ diff: string; cut: boolean }>;
   // The remote's tip of exactly this branch, null when it has none.
   remoteTip(repo: string, branch: string): Promise<string | null>;
   // Pushes `sha` onto the branch only while the remote still holds `expected` there (null: the branch must not exist).
@@ -427,6 +430,11 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         cut = d.cut;
       }
       return { files: [...files], diff, cut };
+    },
+    async diffOf(repo, head, from, paths, max) {
+      if (!SHA.test(head) || (from !== null && !SHA.test(from)) || paths.some((p) => p.includes("\0"))) throw new Error("not a commit");
+      const d = await capped(repo, ["diff", "--no-ext-diff", "--no-textconv", "--text", "--no-renames", "--no-color", from ?? EMPTY_TREE, head, "--", ...paths], max);
+      return { diff: d.text.replaceAll("\0", ""), cut: d.cut };
     },
     async remoteTip(repo, branch) {
       const { token } = await codeHost.as(repo, "read");

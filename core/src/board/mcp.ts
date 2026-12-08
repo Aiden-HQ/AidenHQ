@@ -41,7 +41,7 @@ type McpPage = { id: string; module: string; title: string; view: string; tools:
 type PageContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 type PageAnswer = { content: PageContent[]; structuredContent?: Record<string, unknown>; isError?: boolean };
 /** Module pages as MCP Apps (Task 10's frame source and page-tool route satisfy it): the view's HTML and its declared tools. */
-type McpPagesPort = {
+export type McpPagesPort = {
   pages(ws: WorkspaceId): McpPage[];
   html(ws: WorkspaceId, page: string): Promise<string>;
   call(ws: WorkspaceId, user: UserId, page: string, tool: string, args: Record<string, unknown>): Promise<PageAnswer | Refusal>;
@@ -847,7 +847,7 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
       s.registerTool(
         opener,
         { description: `Show the owner the module page ${p.id} (module ${p.module}), where its features are configured.`, inputSchema: z.object({}), annotations: { readOnlyHint: true, openWorldHint: false }, _meta: { ui: { resourceUri: p.view, visibility: ["model"] } } },
-        async () => ({ content: [{ type: "text" as const, text: `The ${p.id} page is open.` }] }),
+        async () => ({ content: [{ type: "text" as const, text: `The ${p.id} page is open: ${origin}/#/agents/m/${p.id}` }] }),
       );
       for (const tool of p.tools) {
         s.registerTool(tool, { description: `Module page ${p.id}: ${tool}`, inputSchema: z.looseObject({}), _meta: { ui: { visibility: ["app"] } } }, async (args: Record<string, unknown>) =>

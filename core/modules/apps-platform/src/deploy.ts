@@ -54,6 +54,13 @@ function nameOf(input: unknown): string {
   if (typeof name !== "string" || !name) throw new Error("pass { name }: the app's name, as app_list shows it");
   return name;
 }
+/** Whether the app's declaration says it keeps data (`stateful`). It throws when that can't be read: the caller refuses, never guesses. */
+async function statefulApp(ctx: HostApi, name: string): Promise<boolean> {
+  const facts = await ctx.host("apps.facts", { name });
+  if (!isMap(facts) || typeof facts.stateful !== "boolean") throw new Error(`could not read whether ${name} keeps data`);
+  return facts.stateful;
+}
+const unknownStateful = (name: string, err: unknown) => ({ ok: false, app: name, detail: `${message(err)}: nothing was started` });
 // A caller may shorten the wait (never lengthen it past the app's own grace).
 const shorterGrace = (input: unknown) => {
   const g = isMap(input) ? input.grace_sec : undefined;
@@ -291,7 +298,7 @@ async function exclusive(ctx: HostApi, name: string, op: (endsAt: number) => Pro
 // build finished late never deploys over a newer one: it acts only while its row is the app's, and takes the row under the
 // app's claim. An ask whose build outlasts its call is handed to the kernel (`apps.deploy_when_built`), which files it again
 // as `waited` once the build has ended; the tick re-arms handed asks after a kernel restart (pending.ts).
-export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
+export async function deploy(input: unknown, ctx: HostApi, o: { reviewed?: boolean } = {}): Promise<unknown> {
   const name = nameOf(input);
   const given = isMap(input) ? input.image : undefined;
   const sha = isMap(input) && typeof input.sha === "string" ? input.sha : undefined;
@@ -308,7 +315,16 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
   } catch (err) {
     // A waited ask goes on: the next minute's tick files it again (a new attempt), until it runs or is given up.
     if (waited) await ctx.db.query("update pending_deploys set tries = tries + 1 where app = $1 and req = $2", [name, req]);
+    // The pass's own ask counts this as a failed try (the next tick files it again; its incident comes after 3).
+    else if (isMap(input) && typeof input.auto === "string") await failedTry(ctx.db.query, name, input.auto);
     return { ok: false, app: name, detail: message(err) };
+  }
+  // A stateful app's deploy by an agent is the reviewed one (`app_deploy_stateful`: the AI reviewer reads the change first, as legacy's
+  // executor raised it). A waited ask is that deploy carried on after its build, the Board's owner is its own approval.
+  if (!o.reviewed && !waited && ctx.call.ref) {
+    const stateful = await statefulApp(ctx, name).catch((err: unknown) => unknownStateful(name, err));
+    if (typeof stateful !== "boolean") return stateful;
+    if (stateful) return { ok: false, app: name, detail: `${name} is stateful: its deploy is reviewed first, with the change since the running commit: use app_deploy_stateful` };
   }
   // The reconcile pass's own ask (its token, carried through any build hand-off): what the post-deploy watch may roll back.
   let autoAsk: string | null = null;
@@ -419,6 +435,12 @@ export async function restart(input: unknown, ctx: HostApi): Promise<unknown> {
 
 export async function rollback(input: unknown, ctx: HostApi): Promise<unknown> {
   const name = nameOf(input);
+  // A stateful app's data may not fit the earlier image: an agent never rolls it back (legacy), the owner does, from the Board.
+  if (ctx.call.ref) {
+    const stateful = await statefulApp(ctx, name).catch((err: unknown) => unknownStateful(name, err));
+    if (typeof stateful !== "boolean") return stateful;
+    if (stateful) return { ok: false, app: name, detail: `${name} is stateful: rollback needs the owner's approval` };
+  }
   const shorter = shorterGrace(input);
   const expected = isMap(input) && typeof input.gen === "number" ? input.gen : undefined;
   const byWatch = isMap(input) && input.watch === true;

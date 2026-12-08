@@ -22,8 +22,15 @@ in code, important ones as line comments on changed lines, the rest in the body;
 answers with a `call.outcome` receipt (the effect's `ref` is the run), and only that receipt settles the run `posted` or
 `refused` with why. The PR's title and description go to the
 reviewer as `intent` (data); a review that left part of the change unread passes the head as "code review passed, with partial
-coverage" (legacy). Incremental reviews, check inputs and kept files (deepsec's records) are not ported yet, so an audit refuses
-the engines that need them, except deepsec, which an audit runs afresh each time (no carried records yet).
+coverage" (legacy). Incremental reviews and check inputs other than deepsec's records are not ported yet, so an audit refuses
+the engines that need them, except deepsec.
+
+**deepsec's records** (`src/deepsec.ts`, `src/deepsec-store.ts`, table `deepsec_records`). Legacy's store, ported: a deepsec run is handed the repository's
+earlier records as the check input `deepsec_data` (`checks.input`), and the records the run changed come back as its kept file (`checks.kept`) and are laid over
+the held ones when the check ends with a receipt, a failed run's too. Both files are base64 text of the gzip, because the kernel's inputs and kept files are
+UTF-8 text; an input is at most 2 MiB (legacy's was 64 MiB), so a repository whose records are larger starts afresh each run. The merge runs under a
+per-repository lock: a record is taken unless the held one is strictly newer, a removal drops a record only while it is still the snapshot the run was handed,
+and a deletion leaves a tombstone, so a run of an older commit that finishes last never undoes a newer one.
 
 **deepsec's setup PR** (`src/setup.ts`). A deepsec audit that set the repository up returns its set-up files as the result's `setup`. A settled
 run files them once as the github module's gated `pr_setup` call (code review's own `calls`, no agent and no review): one commit adding the allowlisted

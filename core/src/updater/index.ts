@@ -9,7 +9,7 @@ export { renderFrontCaddy } from "./caddy.ts";
 export { adapterLine, adapterPlans, type AdapterFacts, type AdapterPlan } from "./adapters-plan.ts";
 export { CI_NET_ENV, CommandFailed, dockerHost, exec, failure, outputTail, type DockerHostOpts, type Exec, type Result } from "./host.ts";
 export { buildCacheCeilingGb, mergeDaemon } from "./daemon.ts";
-export { applyExposure, applyRoutes, chooseDefault, exposureStore, recoverExposure, switchExposure, type ExposureOps, type Switch } from "./exposure.ts";
+export { applyExposure, applyRoutes, chooseDefault, exposureStore, recoverExposure, switchExposure, syncFirewall, type ExposureOps, type Switch } from "./exposure.ts";
 export { checked, publicIPv4Problem, renderCaddy, renderCloudflared, tunnelHosts } from "./caddy.ts";
 export { verifyRoute, type Probe, type Reply } from "./route.ts";
 export { Config, createApi, serveSocket, type Available, type ApiDeps } from "./api.ts";

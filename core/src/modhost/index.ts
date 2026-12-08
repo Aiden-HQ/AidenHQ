@@ -45,7 +45,7 @@ export { ADDED_CALLBACK, ADDED_MODULE, propose, type Added, type AddedAuth, type
 export { appSchema, appSources, appTokenSecret, mountAppCalls, type Apps } from "./apps.ts";
 export { log as logRole, lockRole, setRole } from "./app-roles.ts";
 export { canaryApp, checkTestSession, endTestSession, mintTestSession, TestUser } from "./test-sessions.ts";
-export { AppIdentity, MyApps, appUrl, appUrls, createGate, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type Gate, type GateDeps } from "./gate.ts";
+export { AppIdentity, MyApps, appUrl, appUrls, createGate, doorService, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type Gate, type GateDeps } from "./gate.ts";
 export { connectionDir, credentialStore, type Credential } from "./credentials.ts";
 export { createExecutor } from "./executor.ts";
 export type { AppMint, AppMints, GithubAppId } from "./app-account.ts";
