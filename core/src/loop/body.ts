@@ -6,7 +6,7 @@ import { AgentModels, ModelError, Turn, type Models, type TurnRequest } from "..
 import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
 import { startOfDay } from "../notify/index.ts";
-import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE } from "./chat.ts";
+import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
 import type { IsolatedRun } from "./pdf.ts";
 import { contextStep, readContext, type ContextDeps } from "./context.ts";
 import { next, type LoopState } from "./decide.ts";
@@ -15,7 +15,7 @@ import { fence } from "./fence.ts";
 import { bareCall, lostRepeat, parse, type ParseTurn } from "./parse.ts";
 import { fromComputer, suspends, type Item } from "./render.ts";
 import type { CodeSession } from "../sandbox/index.ts";
-import type { DeployPort, PageFetch, SetupGuidePort, TaskSearch, TaskWaits } from "./core-kit.ts";
+import type { DeployPort, LinkedState, PageFetch, SetupGuidePort, TaskSearch, TaskWaits } from "./core-kit.ts";
 import type { StreamBus } from "./stream.ts";
 import { billedTurn } from "./billing.ts";
 import { coreToolOf, refOf, sideCall, type BilledCall, type Status } from "./tools.ts";
@@ -70,6 +70,7 @@ type BodyDeps = ContextDeps & {
   searchTasks?: TaskSearch;
   deploy?: DeployPort;
   waits?: TaskWaits;
+  linkedState?: LinkedState;
 };
 
 const Called = z.union([z.object({ turn: Turn }), z.object({ paused: z.enum(["quota", "auth"]), message: z.string() })]);
@@ -240,6 +241,20 @@ export function createBody(d: BodyDeps): AttemptBody {
       // The tools the last batch called bare (no arguments, though they take some).
       let bareBefore = new Set<string>();
       let label = `m${++m}`;
+      // A summoned task's answer goes into its conversation before the run ends: what the conversation refuses goes back to the
+      // model to fix (the words to send back), and a vendor's failure is noted on the task. A chat answers through its notice.
+      let replyTries = 0;
+      const answer = async (text: string): Promise<string | undefined> => {
+        if (chat) return undefined;
+        const r = await beating(a, d.heartbeatMs, d.log, () => progress.waiting(() => a.conversationReply(`reply:${label}`, text)));
+        if (replyFixable(r) && replyTries < REPLY_TRIES) {
+          replyTries++;
+          return replyRefused(`${r.code}: ${r.why}`);
+        }
+        const note = replyNotPosted(r);
+        if (note) await a.notice(`reply:${label}`, note);
+        return undefined;
+      };
       for (;;) {
         const stalled = progress.check();
         if (stalled) throw new Error(stalled);
@@ -344,6 +359,13 @@ export function createBody(d: BodyDeps): AttemptBody {
               return { reply: NO_WORK_STOPPED };
             }
             // The reply is the run's record: a close note, which says the same, is posted only by a run that ends without one.
+            // A summoned task's final words (only them: never a report or a close note) go into its conversation.
+            const refused = await answer(action.text);
+            if (refused) {
+              input.push(...turn.output, user(refused));
+              label = `m${++m}`;
+              break;
+            }
             return { reply: quietClose(reported ? `${reported}\n\n${action.text}` : action.text), ...(close ? { close } : {}) };
           }
           case "stop_silent": {

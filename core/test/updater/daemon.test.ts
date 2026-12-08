@@ -215,6 +215,23 @@ test("a pull that fails once is retried and succeeds, and one that fails every a
   expect(all.seen.length).toBe(3);
 });
 
+test("a digest-pinned image the host holds is not pulled; a missing one and a tagged one are", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-pull-have-"));
+  const held = "docker.io/pgvector/pgvector@sha256:" + "a".repeat(64);
+  const missing = "ghcr.io/aiden-hq/gate@sha256:" + "b".repeat(64);
+  const tagged = "ghcr.io/aiden-hq/aidenhq:x";
+  const seen: string[] = [];
+  const exec: Exec = async (argv) => {
+    seen.push(argv.join(" "));
+    // Only the held digest inspects; every pull succeeds.
+    return argv[1] === "image" && argv.at(-1) !== held ? { code: 1, out: "", err: "No such image" } : { code: 0, out: "", err: "" };
+  };
+  const host = dockerHost({ paths: { ...Paths, opt: dir }, exec, pullBackoff: async () => undefined, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const quiet = spyOn(console, "error").mockImplementation(() => undefined);
+  try { await host.pull([held, missing, tagged]); } finally { quiet.mockRestore(); }
+  expect(seen.filter((c) => c.startsWith("docker pull"))).toEqual([`docker pull --quiet ${missing}`, `docker pull --quiet ${tagged}`]);
+});
+
 test("CommandFailed keeps both streams whole in detail() and only the end in its message", () => {
   const err = new CommandFailed("running apt-get install", { code: 100, out: "Setting up docker-ce\nstdout cause", err: "Reading package lists...\nerr cause" });
   expect(err.message).toContain("running apt-get install failed (exit 100):");

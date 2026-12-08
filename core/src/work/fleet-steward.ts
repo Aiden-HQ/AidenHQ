@@ -1,3 +1,4 @@
+import { LINK_MAX, type LinkedFact, type LinkedTask } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { Tx } from "../store/index.ts";
 
@@ -229,9 +230,15 @@ const RECHECK = { batch: 20, untouchedMs: 2 * DAY } as const;
 const EVENTS_KEPT_MS = 14 * DAY;
 /** Labels of owner tasks that are not asks (reports, briefs, chats, settings changes, recurring work): never rechecked. */
 const NOT_ASKS = ["report", "daily-brief", "chat", "settings-change", "recurring"];
-const PR_LINK = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/g;
-/** The `PR:` line an agent files on a task whose ask is to review, approve or merge that one PR: the merge finishes it. */
-const PR_LINE = /^PR:\s*https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/m;
+/** Every address in a task's words, as a module is asked to recognise them (a trailing full stop or bracket is not part of one). */
+const LINK = /https?:\/\/[^\s<>"'`\])]+/g;
+const trimLink = (u: string) => u.replace(/[.,;:!?]+$/, "");
+/** The `PR:` line an agent files on a task whose ask is to review, approve or merge that one item: its outcome finishes the task. */
+const PR_LINE = /^PR:\s*(https?:\/\/[^\s<>"'`\])]+)/m;
+/** The addresses sent to the modules at most, per task: the `PR:` line's first. */
+const LINKS_ASKED = 12;
+/** The items shown per task at most. */
+const LINKS_SHOWN = 3;
 /** What finishes the task's ask, given its title: a merge ask only the merge, an approve ask an approval, else (a review ask) any
  * owner review. When the title names more than one, the strictest wins ("Review and merge" closes only on the merge). */
 const askOf = (title: string): "merge" | "approve" | "review" => {
@@ -252,7 +259,7 @@ const ELIGIBLE = `t.workspace_id = $1 and u.role = 'owner' and t.status in ('ope
  * the PRs it links (the `PR:` line an agent filed first, `asks: true`, then other links; three at most) and what finishes its ask.
  * `due` counts every task eligible now.
  */
-export async function ownerRecheck(tx: Tx, ws: string, now: Date) {
+export async function ownerRecheck(tx: Tx, ws: string, now: Date): Promise<RecheckSlice> {
   const params = [ws, new Date(now.getTime() - RECHECK.untouchedMs), NOT_ASKS, now];
   const { rows } = await tx.query(
     `select t.id, t.number, t.title, t.body, t.status, t.updated_at, t.created_at, t.created_by->>'kind' as by_kind,
@@ -274,11 +281,10 @@ export async function ownerRecheck(tx: Tx, ws: string, now: Date) {
     );
   const tasks = picked.map((i) => {
     const agentFiled = i.by_kind === "agent";
-    const line = agentFiled ? PR_LINE.exec(i.body) : null;
-    const links = [...(line ? [line] : []), ...`${i.title}\n${i.body}`.matchAll(PR_LINK)];
-    const keyOf = (m: RegExpExecArray | RegExpMatchArray) => `${m[1]}/${m[2]}#${m[3]}`.toLowerCase();
-    const refs = links.filter((m, n) => links.findIndex((x) => keyOf(x) === keyOf(m)) === n).slice(0, 3);
-    const prs = refs.map((m) => ({ repo: `${m[1]}/${m[2]}`, number: Number(m[3]), ...(line && keyOf(m) === keyOf(line) ? { asks: true } : {}) }));
+    const line = agentFiled ? PR_LINE.exec(i.body)?.[1] : undefined;
+    const asks = line ? trimLink(line) : undefined;
+    const found = `${i.title}\n${i.body}`.matchAll(LINK);
+    const links = [...new Set([...(asks ? [asks] : []), ...[...found].map((m) => trimLink(m[0]))])].filter((u) => u.length <= LINK_MAX).slice(0, LINKS_ASKED);
     return {
       task: i.number,
       title: i.title.slice(0, 120),
@@ -288,8 +294,93 @@ export async function ownerRecheck(tx: Tx, ws: string, now: Date) {
       ...(i.reopened_at ? { reopened_at: i.reopened_at.toISOString() } : {}),
       // The event history is kept 14 days: an older task with no reopen in it may have been reopened before that, so its ask time is unknown.
       asked_at: i.reopened_at ? i.reopened_at.toISOString() : now.getTime() - i.created_at.getTime() <= EVENTS_KEPT_MS ? i.created_at.toISOString() : null,
-      ...(prs.length ? { prs, finishes: askOf(i.title) } : {}),
+      finishes: askOf(i.title),
+      ...(asks ? { asks } : {}),
+      links,
     };
   });
-  return { tasks, due };
+  // The owner's accounts as the connections' modules reported them (the vendor's own name for each), so a skill can tell which
+  // review, comment or author on a linked item is the owner's.
+  const accounts = (await tx.query("select connection, account, identity, is_default from core.connection_accounts where workspace_id = $1 and identity is not null order by connection, is_default desc, account", [ws])).rows.map((r) => z.object({ connection: z.string(), account: z.string(), identity: z.string(), is_default: z.boolean() }).parse(r));
+  return { tasks, due, stamped_at: now.toISOString(), owner_accounts: accounts.map(({ connection, account, identity, is_default }) => ({ connection, account, identity, ...(is_default ? { default: true } : {}) })) };
+}
+
+/** The slice as the step journal gives it back. */
+export const RecheckSlice = z.object({
+  tasks: z.array(z.object({ task: z.number(), title: z.string(), status: z.string(), idle_days: z.number(), filed_by: z.string(), reopened_at: z.string().optional(), asked_at: z.string().nullable(), finishes: z.enum(["merge", "approve", "review"]).catch("review"), asks: z.string().optional(), links: z.array(z.string()).catch([]) })),
+  due: z.number(),
+  stamped_at: z.string().catch(""),
+  owner_accounts: z.array(z.object({ connection: z.string(), account: z.string(), identity: z.string(), default: z.boolean().optional() })).catch([]),
+});
+export type RecheckSlice = z.infer<typeof RecheckSlice>;
+const ts = (v: string | undefined) => (v ? Date.parse(v) : NaN);
+
+/** What the modules said of the items a slice's tasks link to, and the task's own `close` and `cancel` it gives. */
+export function recheckRows(slice: RecheckSlice, said: { items: Map<number, LinkedFact[]>; unread?: Map<number, string[]>; unavailable?: string | undefined }) {
+  const rows = slice.tasks.map((t) => {
+    const facts = (said.items.get(t.task) ?? []).slice(0, LINKS_SHOWN);
+    // The `PR:` line's item first (the one that asks), then the others.
+    const ordered = [...facts.filter((f) => f.url === t.asks), ...facts.filter((f) => f.url !== t.asks)];
+    const own = ordered.find((f) => f.url === t.asks);
+    // A merge or close the owner reopened the task before is stale evidence: only one after the ask counts, and with the ask time unknown none does.
+    const asked = ts(t.asked_at ?? undefined);
+    const reopened = ts(t.reopened_at);
+    // The latest review the ask accepts: an approve ask takes the owner's latest approval even when a comment came after it, a review ask the owner's latest of any kind, a merge ask none.
+    const reviewed = own && !Number.isNaN(asked) && t.finishes !== "merge" ? own.reviews?.find((r) => (t.finishes === "approve" ? r.state === "approved" : true) && ts(r.at) >= asked) : undefined;
+    const merged = own?.state === "merged" && own.merged_at && !Number.isNaN(asked) && ts(own.merged_at) >= asked && (Number.isNaN(reopened) || ts(own.merged_at) > reopened) ? own : undefined;
+    const withdrawn = own?.state === "closed" && own.closed_at && !merged && !reviewed && !Number.isNaN(asked) && ts(own.closed_at) >= asked ? own : undefined;
+    const { links: _links, asks: _asks, finishes, ...row } = t;
+    return {
+      ...row,
+      ...(ordered.length ? { links: ordered.map((f) => ({ ...f, ...(f.url === t.asks ? { asks: true } : {}) })), finishes } : {}),
+      ...(reviewed && own ? { close: `${own.url} reviewed by the owner at ${reviewed.at} (${reviewed.state})` } : merged && own ? { close: `${own.url} merged ${merged.merged_at}` } : {}),
+      ...(withdrawn && own ? { cancel: `${own.url} was closed without merging at ${withdrawn.closed_at}` } : {}),
+      ...(said.unread?.get(t.task)?.length ? { links_unread: said.unread.get(t.task) } : {}),
+    };
+  });
+  return fitReply({ tasks: rows, due: slice.due, owner_accounts: slice.owner_accounts, ...(said.unavailable ? { linked_unavailable: said.unavailable } : {}) });
+}
+
+/** One tool reply holds this many characters; the evidence around a decisive hint gives way first, newest task first, and no task or hint is dropped. */
+const REPLY_MAX = 14_000;
+function fitReply<T extends { tasks: { links?: { asks?: boolean; reviews?: unknown }[] }[] }>(out: T): T {
+  const over = () => JSON.stringify(out).length > REPLY_MAX;
+  for (const step of ["others", "reviews"] as const) {
+    for (const t of [...out.tasks].reverse()) {
+      if (!over()) return out;
+      if (!t.links) continue;
+      if (step === "others") t.links = t.links.filter((l) => l.asks);
+      else for (const l of t.links) delete l.reviews;
+    }
+  }
+  return out;
+}
+
+/** The links of a slice as the modules are asked: tasks with none are left out. */
+export const linkedAsks = (slice: RecheckSlice): LinkedTask[] => slice.tasks.filter((t) => t.links.length).map((t) => ({ task: t.task, links: t.links }));
+
+/** What the source said, as the journal keeps it (plain arrays: a step's answer is JSON). */
+const SaidJson = z.object({ items: z.array(z.tuple([z.number(), z.array(z.custom<LinkedFact>())])), unread: z.array(z.tuple([z.number(), z.array(z.string())])), skipped: z.array(z.tuple([z.number(), z.array(z.string())])), unavailable: z.string().optional() });
+type SaidJson = z.infer<typeof SaidJson>;
+/** The linked read as a journaled step's answer: a source that throws is "unavailable", never a thrown step. */
+export async function readLinked(ask: (tasks: LinkedTask[]) => Promise<{ items: Map<number, LinkedFact[]>; unread: Map<number, string[]>; skipped: Map<number, string[]>; unavailable?: string | undefined }>, tasks: LinkedTask[]): Promise<SaidJson> {
+  try {
+    const s = await ask(tasks);
+    return { items: [...s.items], unread: [...s.unread], skipped: [...s.skipped], ...(s.unavailable ? { unavailable: s.unavailable } : {}) };
+  } catch (err) {
+    return { items: [], unread: [], skipped: [], unavailable: String(err instanceof Error ? err.message : err).slice(0, 200) };
+  }
+}
+export function linkedSaid(read: unknown) {
+  const j = SaidJson.safeParse(read);
+  const s = j.success ? j.data : { items: [], unread: [], skipped: [] };
+  return { items: new Map(s.items), unread: new Map(s.unread), skipped: new Map(s.skipped), unavailable: "unavailable" in s ? s.unavailable : undefined };
+}
+
+/** Undoes this slice's own check stamp on tasks the source did not reach; a task checked again since keeps its newer stamp. */
+export async function unstampRecheck(tx: Tx, ws: string, numbers: number[], stamped: string) {
+  await tx.query(
+    "delete from core.owner_rechecks c using core.tasks t where c.workspace_id = $1 and t.workspace_id = c.workspace_id and t.id = c.task_id and t.number = any($2) and c.checked_at = $3",
+    [ws, numbers, new Date(stamped)],
+  );
 }

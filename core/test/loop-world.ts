@@ -51,6 +51,8 @@ export async function loopWorld(
     // The install's provider as the loop reads it (OpenRouter's models either way): a test switches it mid-run.
     provider?: () => ProviderId;
     sandbox?: WorldOpts["sandbox"];
+    sources?: WorldOpts["sources"];
+    attests?: (connection: string) => boolean;
   } = {},
 ): Promise<LoopWorld> {
   const scripts = new Map<string, Reply[]>();
@@ -70,7 +72,7 @@ export async function loopWorld(
     guides: () => new Map(),
     facts: () => ({ ownerName: "Owner", timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [] }),
     modules: () => [],
-    attests: (c) => c === "attesting",
+    attests: o.attests ?? ((c) => c === "attesting"),
     now,
     log: (m, f) => void o.logs?.push(`${m} ${JSON.stringify(f ?? {})}`),
     heartbeatMs: o.heartbeatMs ?? 5_000,
@@ -95,6 +97,8 @@ export async function loopWorld(
     ...(o.attempts ? { attempts: o.attempts } : {}),
     ...(o.leaseSeconds ? { leaseSeconds: o.leaseSeconds } : {}),
     ...(o.sandbox ? { sandbox: o.sandbox } : {}),
+    ...(o.sources ? { sources: o.sources } : {}),
+    ...(o.attests ? { attests: o.attests } : {}),
   });
   held.w = w;
   const close = w.close;

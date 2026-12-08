@@ -148,7 +148,8 @@ export function createNotices(d: Deps) {
     const key = sha256(`${n.task ?? ""}\n${n.dedupe_key === undefined ? `text:${n.text}` : `key:${n.dedupe_key}`}`);
     // One writer per key at a time, so two notices with the same words can't both pass the dedupe.
     await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`core.notices:${d.ws}:${key}`]);
-    const muted = n.kind === "info" && d.setting("notify_fyi") === "mute";
+    // A notice with one-tap answers asks the owner something: muting news never hides it (legacy kept actions unmuted).
+    const muted = n.kind === "info" && !n.questions && d.setting("notify_fyi") === "mute";
     // A notice with options waits for no digest: the owner is asked something.
     const routine = ROUTINE.includes(n.kind) && !n.questions;
     // Words still held for the digest don't stand in for a notice that goes now: nothing has reached the owner yet.

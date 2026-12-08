@@ -24,7 +24,9 @@ set -euo pipefail
 T=rehearsal
 ALLOW_NAMES=(openrouter.ai github.com api.github.com codeload.github.com objects.githubusercontent.com release-assets.githubusercontent.com
   ghcr.io pkg-containers.githubusercontent.com
-  pipelines.actions.githubusercontent.com broker.actions.githubusercontent.com results-receiver.actions.githubusercontent.com vstoken.actions.githubusercontent.com)
+  pipelines.actions.githubusercontent.com broker.actions.githubusercontent.com results-receiver.actions.githubusercontent.com vstoken.actions.githubusercontent.com
+  # A runner talks to its org's own Actions shard (`pipelinesghubeus<N>`, from the registration answer), one address per shard.
+  pipelinesghubeus{1..60}.actions.githubusercontent.com)
 # Vendor names: counted, then dropped. Telegram and Meta are matched by their published ranges below as well.
 declare -A VENDOR_NAMES=(
   [slack]="slack.com api.slack.com wss-primary.slack.com wss-backup.slack.com files.slack.com edgeapi.slack.com"
@@ -136,8 +138,9 @@ EOF
 persist() {
   locked || { echo "persist needs the LOCK table loaded (apply lock)" >&2; exit 1; }
   { echo "table inet $T"; echo "delete table inet $T"; nft list table inet $T; } >/etc/rehearsal-egress.nft.tmp && mv /etc/rehearsal-egress.nft.tmp /etc/rehearsal-egress.nft
+  # The refresh timer runs the installed copy: a newer script (more allowed names) replaces it every time, units or not.
+  [ "$(readlink -f "$0")" = /usr/local/sbin/nft-rehearsal.sh ] || install -m 0755 "$(readlink -f "$0")" /usr/local/sbin/nft-rehearsal.sh
   [ -f /etc/systemd/system/rehearsal-egress.service ] && return 0
-  install -m 0755 "$(readlink -f "$0")" /usr/local/sbin/nft-rehearsal.sh
   cat >/etc/systemd/system/rehearsal-egress.service <<'UNIT'
 [Unit]
 Description=Rehearsal egress lock (loaded before the network and Docker)

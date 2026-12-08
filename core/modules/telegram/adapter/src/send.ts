@@ -18,6 +18,7 @@ const DROPPED = "The adapter lost its connection to Telegram while sending. Chec
 export const ACTIONS = {
   telegram_send: "send",
   telegram_reply: "reply",
+  telegram_summon_reply: "reply",
   telegram_react: "react",
   telegram_edit_own: "edit",
   telegram_delete_own: "delete",
@@ -83,6 +84,7 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
       const messageId = Number(a.message_id);
       // The checks only read: whatever goes wrong in them (a TDLib error, a dropped client) means nothing was sent, so it is `failed`.
       let chat: Td.chat;
+      let topic: unknown;
       try {
         chat = await td.invoke<Td.chat>({ _: "getChat", chat_id: chatId });
         if (chat.type._ === "chatTypeSecret") return failed("secret chats aren't supported");
@@ -98,7 +100,11 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
           if (isOwn(m, d.me()) !== false) return failed("that is your own message (or the account isn't identified yet): use telegram_delete_own");
         }
         // TDLib sends a reply whose target is gone as a plain message: check the target first, so a reply never becomes a standalone statement.
-        if (action === "reply") await td.invoke({ _: "getMessage", chat_id: chatId, message_id: Number(a.reply_to_message_id) });
+        if (action === "reply") {
+          const target = await td.invoke<Td.message>({ _: "getMessage", chat_id: chatId, message_id: Number(a.reply_to_message_id) });
+          // In a forum the reply goes to the replied-to message's topic, never the default one.
+          if (target?.topic_id?._ === "messageTopicForum") topic = { _: "messageTopicForum", forum_topic_id: target.topic_id.forum_topic_id };
+        }
         // Blocking is per user: a group is refused here, before it takes a place in the pace.
         if (action === "block" && chat.type._ !== "chatTypePrivate") return failed("only a private chat can be blocked here: blocking is per person, not per group or channel");
       } catch (e) {
@@ -143,6 +149,7 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
           _: "sendMessage",
           chat_id: chatId,
           ...(action === "reply" ? { reply_to: { _: "inputMessageReplyToMessage", message_id: Number(a.reply_to_message_id) } } : {}),
+          ...(topic ? { topic_id: topic } : {}),
           input_message_content: content(text!),
         });
         if (typeof temp?.id !== "number") return { outcome: "unknown", why: "Telegram returned no message for the send" };

@@ -456,6 +456,11 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     async pull(images) {
       if (o.mirror) return fromMirror(images);
       for (const image of images) {
+        // A digest names its content: one the host already holds needs no registry, so a registry outage cannot stop an update.
+        if (image.includes("@sha256:") && (await run(["docker", "image", "inspect", "--format", "{{.Id}}", image])).code === 0) {
+          console.error(`updater: have ${image}`);
+          continue;
+        }
         let failed: CommandFailed | undefined;
         for (let attempt = 1; attempt <= PULL_ATTEMPTS; attempt++) {
           const r = await run(["docker", "pull", "--quiet", image]);

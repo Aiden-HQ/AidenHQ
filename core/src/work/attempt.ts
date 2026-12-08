@@ -4,7 +4,7 @@ import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText
 import { admit, boxHolds, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
-import type { ToolAttempt, ToolStep } from "../writes/index.ts";
+import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
 import { requesterOf } from "./requester.ts";
 import { recordNotice } from "../events/index.ts";
 import {
@@ -84,6 +84,9 @@ export type AttemptCtx = {
   origKey: string;
   // Suspends on `<origKey>:sandbox:<key>` until `resumeWait` stores its result (the sandbox's exit) or `expiresAt`.
   waitOn<T>(key: string, o: { kind: "sandbox"; expiresAt: Date; schema: z.ZodType<T> }): Promise<T | "expired">;
+  // A summoned task's answer, posted into the conversation it was summoned in through its source's signed reply tool (a
+  // write of this attempt: the tool's review and the agent's signature apply). Undefined when the task answers nowhere else.
+  conversationReply(name: string, text: string): Promise<ToolResult | undefined>;
 };
 // `reply` is posted once by finish, and reaches an agent requester as `child.done`; `close` closes the attempt's own task
 // at finish, the only point where that cannot refuse its own outcome.
@@ -96,7 +99,12 @@ type AttemptDeps = WorkDeps & {
   // The policy's journaled model call and the write record's tool call, built per attempt by the composition root.
   model(a: ModelAttempt): ModelStep;
   tool(a: ToolAttempt): ToolStep;
+  // Where a summoned task answers (the sources' claim and reply tool), read in the caller's transaction.
+  replyTo?(tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId): Promise<ReplyTarget | undefined>;
 };
+/** The conversation a summoned task answers in, and the source's tool that posts there. */
+export const ReplyTarget = z.object({ connection: z.string(), tool: z.string(), account: z.string(), conversation: z.string(), message: z.string() });
+export type ReplyTarget = z.infer<typeof ReplyTarget>;
 export type Outcome = { kind: "done" } | { kind: "refused"; code: string; why: string } | { kind: "failed"; why: string };
 
 // Authority lost mid-run (fence moved, reassigned, closed, disabled): the run stops and is refused, never retried.
@@ -323,6 +331,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         return fn(w);
       }),
     );
+  const tool: ToolStep = (name, call) => deps.tool({ ...ref, item: i.item, runId: ctx.runId, origKey: ctx.origKey, agentName: agentName, inputs: inputs, step: ctx.step, waitFor: ctx.waitFor })(name, call);
   const a: AttemptCtx = {
     ws: i.ws,
     agent: i.agent,
@@ -338,8 +347,19 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     step: (name, fn) => ctx.step(name, fn),
     heartbeat: () => ctx.heartbeat(),
     model: deps.model({ ref, item: i.item, step: ctx.step, effectKey: (name) => effectKey(i.item, name) }),
-    tool: (name, call) =>
-      deps.tool({ ...ref, item: i.item, runId: ctx.runId, origKey: ctx.origKey, agentName: agentName, inputs: inputs, step: ctx.step, waitFor: ctx.waitFor })(name, call),
+    tool,
+    async conversationReply(name, text) {
+      const replyTo = deps.replyTo;
+      if (!replyTo) return undefined;
+      // A plain read, not a journal step (every run's final would carry one): a replay that finds another target records a
+      // different write under the same step, which the write record refuses as a conflict.
+      const to = await tx((w) => replyTo(w.tx, w.ws, i.task, i.agent));
+      if (!to) return undefined;
+      // A claim with no account names no sign-in to answer as: nothing goes out as whichever is linked now.
+      if (!to.account) return { kind: "refused", code: "no_account", why: "the conversation's claim names no account to answer as" };
+      // The kernel names the conversation and the message answered; the agent gives only the words.
+      return tool(name, { connection: to.connection, tool: to.tool, args: { conversation: to.conversation, message: to.message, text }, account: to.account });
+    },
     comment: (name, text, on) =>
       local(`comment:${name}`, async (w) => {
         const target = on ?? i.task;
@@ -356,7 +376,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     assign: async (name, task, to) =>
       void (await local(`assign:${name}`, async (w) => {
         const k = key(`assign:${name}`);
-        // The settler (the agent of the module providing fleet_ops) moves any open agent task (never one assigned to the owner): it settles stuck work.
+        // The settler (the agent of the module providing fleet_ops) moves any open agent task (a plain move; an owner-held one moves with its comment, in the tool's own locked step): it settles stuck work.
         const mine = await w.tx.query(
           `select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and (t.id = $3 or t.parent_id = $3
              or (t.status not in ('done', 'cancelled') and t.assignee_agent_id is not null and exists (select 1 from core.agents a where a.workspace_id = t.workspace_id and a.id = $4 and a.settler and a.enabled)))
