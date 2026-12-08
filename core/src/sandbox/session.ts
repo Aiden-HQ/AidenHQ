@@ -138,6 +138,13 @@ const loadRow = async (tx: Tx, ws: WorkspaceId, id: string, lock = false) => {
 // Nothing clears it.
 export async function markUntrusted(tx: Tx, ws: WorkspaceId, task: TaskId, why: string): Promise<void> {
   await tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, $3) on conflict do nothing", [ws, task, why.slice(0, 500)]);
+  // A box of the task's that holds the Claude plan's login stops now: the login never stays with outside code (ADR 0022).
+  const { rows } = await tx.query(
+    `update core.sandboxes set stop_reason = coalesce(stop_reason, 'stopped'), updated_at = now()
+     where workspace_id = $1 and task_id = $2 and provider = 'claude' and state in ('launching', 'running') and spec ? 'plan' returning id`,
+    [ws, task],
+  );
+  for (const r of rows) await tx.query("select pg_notify('sandbox', $1)", [String(r.id)]);
 }
 
 const PROPOSE_SCHEMA = {

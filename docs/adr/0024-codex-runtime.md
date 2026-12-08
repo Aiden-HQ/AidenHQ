@@ -1,4 +1,4 @@
-# ADR 0024: Every agent runs as Codex in its computer
+# ADR 0024: Every agent runs as Codex (or Claude Code on the Claude plan) in its computer
 
 Status: accepted (2026-12-08)
 
@@ -11,7 +11,7 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
 ## Decision
 
 - **One runtime.** A new attempt (crew, Engineers, owner chat) on OpenRouter or ChatGPT is a `codex app-server` turn (Codex 0.166.0, legacy's pin)
-  in the agent's computer (Claude-plan attempts stay on the owned loop, see below): ADR 0022's `session` box in an `agent` mode, where the task's named repos arrive as bundles
+  in the agent's computer (on the Claude plan, a Claude Code turn: see below): ADR 0022's `session` box in an `agent` mode, where the task's named repos arrive as bundles
   and no repo is needed. The agent's own model pick goes through the box gateway (OpenRouter with ZDR, or the ChatGPT plan's
   Codex backend, as legacy's gateway served both), with one spend envelope per run. A launch that open reservations crowd out
   (a burst of launches) waits for them and tries again, as legacy's held job did; the install's limit itself refuses the
@@ -65,12 +65,21 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
   more turn on the thread), the failure reply after the last retry, the 30-minute check on filed work, no destructive
   tools.
 - **An attempt keeps its runtime.** Each attempt records the runtime it started on (`core.attempts.runtime`) and resumes on
-  it, so the switch never moves a suspended attempt. A new attempt runs on Codex where the kernel runs computers and the
-  provider serves Codex (OpenRouter, ChatGPT). On the Claude plan legacy ran Claude Code, not Codex, and the plan's envelope
-  carries function tools only: those attempts run on the owned loop until Claude Code runs agent turns here.
+  it, so the switch never moves a suspended attempt. A new attempt runs in its computer wherever the kernel runs computers.
+- **Claude Code on the Claude plan** (owner, 2026-12-08: "Claude Code agents should run Claude Code"). As legacy engine-claude
+  ran a job: the same box, body, tools, waits, thread and outcome as a Codex run, with Claude Code (`claude -p`, stream-json)
+  as the harness. The frozen handbook is its system prompt (`--system-prompt-file`), the kernel's MCP server its tools (600 s
+  tool timeout), no setting source is read, its skills come as a plugin, and web search and fetch are its own, on only when
+  the agent has the web. The claude box's login folder is mounted read-write at `/claude-login` and is the CLI's config folder,
+  so the conversation (`--resume`) lives there across runs. Each run is held to its envelope (`--max-budget-usd`, above what a
+  resumed thread already reported) and settled from Claude Code's `total_cost_usd`. A plan limit or a lost sign-in (its own
+  error text) pauses the run until the limit resets, as a gateway refusal pauses a Codex run. The gateway serves the run's box
+  tools (self-review) on the plan, as legacy's gateway served them through the plan's adapter. As legacy's one-turn engine, a
+  comment that arrives mid-run waits for the next run (no steering). A task that holds code from outside its repositories
+  gets no run on the plan: the login never goes to such a box (ADR 0022).
 - **Early start.** A box starts when its work item is committed, so box start and Codex boot overlap dispatch.
 - **One switch.** The kernel sets `runtime: "codex"` for every new attempt (2026-12-08). `runtimeFor` (`core/src/loop/loop.ts`)
-  keeps an attempt on the owned loop where the core has no launcher or the provider is the Claude plan. The owned loop stays
+  keeps an attempt on the owned loop where the core has no launcher. The owned loop stays
   in the tree until the replay eval shows Codex-on-core at least matching legacy.
 
 ## Consequences

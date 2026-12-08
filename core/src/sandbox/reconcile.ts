@@ -14,6 +14,7 @@ import { RECORD_DAYS, resumeWait, serialPass } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { BUILDKIT_IMAGE } from "../../launcher/protocol.ts";
 import { CheckSpec } from "./check.ts";
+import type { Pause } from "./gateway.ts";
 import { BUILD_MS, BuildSpec } from "./prebuild.ts";
 import { checkVerdict, desiredRun, queuedExpiryMs, sandboxStep, type Completion, type ItemOwner, type SandboxEffect, type SandboxState, type StopReason } from "./decide.ts";
 import { SHA, type GitCache } from "./git.ts";
@@ -271,7 +272,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const spec = SessionSpec.parse(rows[0].spec);
     // The plan login never goes to a box whose task was marked as holding outside code since this session was admitted (a
     // relaunch included): it ends instead.
-    if (spec.mode !== "agent" && spec.plan && r.task_id && (await store.pool.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [r.workspace_id, r.task_id])).rowCount) {
+    if (spec.plan && r.task_id && (await store.pool.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [r.workspace_id, r.task_id])).rowCount) {
       await exited({ ...r, gen }, { exit: "lost", why: "untrusted", checkpoint: null }, r.stop_reason);
       return "refused";
     }
@@ -400,7 +401,10 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
         [r.workspace_id, r.id, r.gen, r.kind === "session" ? redactTokens(JSON.stringify(result)) : JSON.stringify(result), why, receipt ? JSON.stringify(receipt) : null],
       );
       const plan = r.kind === "session" && r.provider === "claude" ? SessionResult.safeParse(result).data : undefined;
-      if (r.envelope && plan?.costUsd) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, planCost(r, plan.costUsd), SessionSpec.safeParse(r.spec).data?.model ?? "claude");
+      // An agent run that met the plan's limit or a lost sign-in waits it out, as a gateway refusal pauses a Codex run (its run state).
+      const pause = plan?.exit === "harness_failed" && plan.harnessError && SessionSpec.safeParse(r.spec).data?.mode === "agent" ? planPause(redactTokens(plan.harnessError), plan.resetAt) : undefined;
+      if (pause) await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('paused', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [r.workspace_id, r.id, r.gen, JSON.stringify(pause)]);
+      if (r.envelope && plan?.costUsd) await recordPlanCost(tx, { ws: r.workspace_id, id: r.envelope }, planCost(r, plan.costUsd, plan.resumed !== false), SessionSpec.safeParse(r.spec).data?.model ?? "claude");
       if (r.envelope) await closeEnvelope(tx, { ws: r.workspace_id, id: r.envelope }, d.trueUp ? { trueUp: d.trueUp } : {});
       if (r.kind === "build") {
         // The repo image is ready only when the launcher loaded and tagged it; anything else is failed, with why.
@@ -430,10 +434,11 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   }
 
   // What a plan run cost beyond what was already billed: Claude Code reports a resumed conversation's running total, so what
-  // its continuation's spec says was billed before comes off (a relaunch keeps the spec); a box can't claim past its budget.
-  function planCost(r: Row, total: number): number {
-    const plan = CodeSessionSpec.safeParse(r.spec).data?.plan;
-    return Math.min(Math.max(0, total - (plan?.billedUsd ?? 0)), plan?.budgetUsd ?? 0);
+  // its continuation's spec says was billed before comes off (a relaunch keeps the spec), unless the run began a new
+  // conversation after all (`resumed`); a box can't claim past its budget.
+  function planCost(r: Row, total: number, resumed: boolean): number {
+    const plan = SessionSpec.safeParse(r.spec).data?.plan;
+    return Math.min(Math.max(0, total - (resumed ? (plan?.billedUsd ?? 0) : 0)), plan?.budgetUsd ?? 0);
   }
 
   // Only a run the launcher saw end has a receipt; a lost run, or one the kernel stopped before it ended, has none (a fail
@@ -677,4 +682,10 @@ async function contextTar(skills: string[], dirOf: (id: string) => string | unde
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}
+
+/** Claude Code's own error for a plan limit or a lost sign-in (models' `claudeErrorKind`), as the pause its agent run waits out. */
+export function planPause(error: string, resetAt?: string): Pause | undefined {
+  const kind = claudeErrorKind(error);
+  return kind === "quota" || kind === "auth" ? { kind, message: error.slice(0, 300), ...(kind === "quota" && resetAt ? { resetAt } : {}) } : undefined;
 }

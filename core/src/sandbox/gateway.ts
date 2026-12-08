@@ -12,7 +12,8 @@ import { isMap } from "../kinds/index.ts";
 
 export type ModelRoute = "responses" | "chat/completions" | "messages";
 /** The providers a box's calls go to through this gateway. */
-export type BoxProvider = "openrouter" | "chatgpt";
+export type BoxProvider = "openrouter" | "chatgpt" | "claude";
+const LABEL: Record<BoxProvider, string> = { openrouter: "OpenRouter", chatgpt: "ChatGPT", claude: "Claude" };
 export type GatewayDeps = {
   store: Store;
   limits: LimitsOf;
@@ -21,6 +22,9 @@ export type GatewayDeps = {
   price(model: string, provider?: BoxProvider): CatalogModel | "cold" | "unlisted";
   // The ChatGPT plan's provider, whose `send` takes a Responses body; absent, a session on it gets no model calls.
   chatgpt?: Pick<Provider, "send">;
+  // The Claude plan's provider (its calls run in the claude box): what an agent run's box tools (self-review) call on that plan,
+  // as legacy's gateway served them through the plan's adapter. Claude Code itself calls Anthropic on the mounted login.
+  claude?: Pick<Provider, "send">;
   // How the provider reads a refusal (its plan limit, a lost sign-in): a caller that may pause learns of one.
   classify?(provider: BoxProvider, status: number, text: string): Classified;
   // A `role:<name>` the box names (a review combo may) as the model id the role is on this install; any other id as it is.
@@ -163,13 +167,13 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
 
 // `env` is the session's envelope and `models` its allowed list, both from the sandbox's own record; null (a model check):
 // any model the install's list prices.
-// `provider`: the one the session launched on (OpenRouter unless named); the ChatGPT plan serves the Responses route only.
+// `provider`: the one the session launched on (OpenRouter unless named); a plan serves the Responses route only.
 // `paused`: told when the provider refuses for its limit or a lost sign-in; the box then gets a refusal it doesn't retry, and
 // its run waits out the pause as the owned loop's does (legacy's gateway parked the work).
 export type Pause = { kind: "quota" | "auth"; resetAt?: string; message: string };
 export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; web?: boolean; provider?: BoxProvider; paused?(p: Pause): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
-  const provider = call.provider ?? "openrouter";
+  let provider = call.provider ?? "openrouter";
   if (provider !== "openrouter" && route !== "responses") return error(400, "unsupported", `the ${provider} provider serves the Responses API only`);
   const raw = await req.text();
   let parsed: unknown;
@@ -182,8 +186,11 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   if (!head.success || !isMap(parsed)) return error(400, "bad_request", "the body names no model");
   const model = d.resolve?.(head.data.model) ?? head.data.model;
   if (models && !models.includes(model)) return error(400, "model_not_allowed", `this session may not call ${model}`);
+  // The Claude plan serves only its own models: a review combo naming an OpenRouter model goes to OpenRouter, under the same
+  // envelope (the plan's own Claude Code calls never come here).
+  if (provider === "claude" && d.price(model, "claude") === "unlisted") provider = "openrouter";
   const listed = d.price(model, provider);
-  if (listed === "unlisted") return error(400, "model_not_allowed", `${provider === "openrouter" ? "OpenRouter" : "ChatGPT"} lists no model ${model}`);
+  if (listed === "unlisted") return error(400, "model_not_allowed", `${LABEL[provider]} lists no model ${model}`);
   // Before the list loads there is no known output ceiling to send: the harness retries shortly.
   if (listed === "cold") return error(503, "prices_loading", "the model list is still loading; retry shortly");
   const prepared = prepare(route, raw, parsed, listed, call.web === true, provider);
@@ -196,7 +203,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   if ("kind" in child) return error(child.code === "envelope_closed" ? 409 : 402, child.code, child.why);
   const c: SpendRef = { ws: env.ws, id: child.id };
   const key = provider === "openrouter" ? d.openrouterKey() : undefined;
-  const plan = provider === "chatgpt" ? d.chatgpt : undefined;
+  const plan = provider === "chatgpt" ? d.chatgpt : provider === "claude" ? d.claude : undefined;
   if (provider === "openrouter" ? !key : !plan) {
     await releaseChild(d.store, c);
     return provider === "openrouter" ? error(503, "no_upstream_key", "no OpenRouter key is set for this install") : error(503, "no_provider", `this kernel serves no ${provider} calls`);
@@ -241,7 +248,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
     clearTimeout(idle);
     // Only a refused connection proves nothing reached the vendor; any other failure keeps the hold for the reconciler.
     if (e instanceof Error && "code" in e && typeof e.code === "string" && UNCONNECTED.has(e.code)) await releaseChild(d.store, c);
-    return error(502, "upstream_unreachable", `${provider === "openrouter" ? "OpenRouter" : "ChatGPT"} could not be reached`);
+    return error(502, "upstream_unreachable", `${LABEL[provider]} could not be reached`);
   }
   const header = res.headers.get("x-generation-id") ?? "";
   if (GENERATION.test(header)) await stamp(header);

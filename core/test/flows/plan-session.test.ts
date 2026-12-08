@@ -206,5 +206,6 @@ test("a plan session whose task is marked untrusted before its box starts never 
   const [r] = await x.q("select task_id from core.sandboxes where id = $1", [row.id]);
   await x.tx((t) => markUntrusted(t.tx, x.ws, r.task_id, "a later session's fork head"));
   await until("the session to end", async () => (await x.q("select state from core.sandboxes where id = $1", [row.id]))[0]?.state === "exited" || undefined, 30_000);
-  expect((await x.q("select result from core.sandboxes where id = $1", [row.id]))[0]?.result).toMatchObject({ exit: "lost", why: "untrusted" });
+  // The mark stops the plan box at once; one the mark missed (a relaunch) ends as untrusted at its start.
+  expect((await x.q("select result, stop_reason from core.sandboxes where id = $1", [row.id]))[0]).toMatchObject({ result: { exit: "stopped" }, stop_reason: "stopped" });
 });

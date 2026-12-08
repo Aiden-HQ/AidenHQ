@@ -57,7 +57,7 @@ async function makeRepo(bare: string, n: number): Promise<string[]> {
 }
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
-async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; instanceRepo?: string; price?: (m: string) => CatalogModel | "unlisted"; provider?: "chatgpt"; chatgpt?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void } = {}) {
+async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; instanceRepo?: string; price?: (m: string) => CatalogModel | "unlisted"; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void } = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -105,7 +105,7 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
     ...o.spec,
   };
   const spec: SessionSpec = o.agent
-    ? { sandbox: sbx, mode: "agent", prompt: "p", handbook: "", fresh: false, web: o.agent.web ?? true, repos: o.agent.repos ?? [], notes: [], agent: "A", harness: "codex", model: MODEL, effort: "high", models: [MODEL], skills: [], deadlineAt: code.deadlineAt, kernelUrl: code.kernelUrl }
+    ? { sandbox: sbx, mode: "agent", prompt: "p", handbook: "", fresh: false, web: o.agent.web ?? true, repos: o.agent.repos ?? [], notes: [], agent: "A", model: MODEL, effort: "high", models: [MODEL], skills: [], deadlineAt: code.deadlineAt, kernelUrl: code.kernelUrl, ...(o.provider === "claude" ? { harness: "claude" as const, model: "sonnet", plan: { budgetUsd: 5 } } : { harness: "codex" as const }) }
     : code;
   await db.owner.tx((tx) =>
     tx.query("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec, envelope, provider, volume) values ($1, $2, 'session', 'w1', 'run-1', $3, $4, 'running', $5, $6, $7, $8)", [
@@ -149,11 +149,12 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
       limits: () => limits,
       resolve: (m) => (m === "role:checker" ? MODEL : m),
       // The ChatGPT plan lists its own models: the test's one under a plan price.
-      price: (m, provider = "openrouter") => (provider === "chatgpt" ? (m === MODEL ? { ...PRICE, in: 3 } : "unlisted") : m === MODEL ? PRICE : (o.price?.(m) ?? "unlisted")),
+      price: (m, provider = "openrouter") => (provider === "claude" ? (m === MODEL ? { ...PRICE, in: 2 } : "unlisted") : provider === "chatgpt" ? (m === MODEL ? { ...PRICE, in: 3 } : "unlisted") : m === MODEL ? PRICE : (o.price?.(m) ?? "unlisted")),
       openrouterKey: () => "or-key",
       upstream: o.upstream ?? or.url,
       trueUp: async () => 0.25,
       ...(o.chatgpt ? { chatgpt: { send: async (body: Record<string, unknown>) => o.chatgpt!(body) } } : {}),
+      ...(o.claude ? { claude: { send: async (body: Record<string, unknown>) => o.claude!(body) } } : {}),
       classify: (_p, _status, text) => (text.includes("usage_limit_reached") ? { kind: "quota" as const, message: "the plan's limit is reached", resetAt: new Date(2_000_000_000_000).toISOString() } : { kind: "transient" as const, message: text }),
     },
     ...(o.stream ? { agentStream: o.stream } : {}),
@@ -782,6 +783,32 @@ test("an agent run on the ChatGPT plan calls the Codex backend through the gatew
   // A coding session on the plan's provider gets no model calls here.
   const code = await world({ provider: "chatgpt", chatgpt: () => new Response("{}") });
   expect((await code.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(403);
+});
+
+// Legacy's gateway served a plan's box calls through the plan's adapter: an agent's Claude Code run calls Anthropic itself, and
+// its box tools (self-review) call the review models on the plan.
+test("an agent run on the Claude plan calls its box tools' models on the plan, billed to its envelope; a coding session there calls none", async () => {
+  const sent: Record<string, unknown>[] = [];
+  const done = { type: "response.completed", response: { id: "resp_1", usage: { input_tokens: 10, output_tokens: 2 } } };
+  const w = await world({ agent: {}, provider: "claude", claude: (body) => (sent.push(body), new Response(`data: ${JSON.stringify(done)}\n\n`, { headers: { "content-type": "text/event-stream" } })) });
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(r.status).toBe(200);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]?.["provider"]).toBeUndefined();
+  expect(w.or.requests).toHaveLength(0);
+  await until("settled", async () => (await w.children())[0]?.status === "settled");
+  expect((await w.children())[0]?.cost).toBeCloseTo((10 * 2 + 2 * PRICE.out) / 1e6, 9);
+  const code = await world({ provider: "claude", spec: { harness: "claude", model: "sonnet", plan: { budgetUsd: 5 } }, claude: () => new Response("{}") });
+  expect((await code.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(403);
+  // A review model the plan doesn't list (an OpenRouter id) goes to OpenRouter, under the same envelope.
+  const mixed = await world({ agent: {}, provider: "claude", price: (m) => (m === "other/model" ? PRICE : "unlisted"), claude: () => new Response("{}") });
+  await mixed.db.owner.tx((tx) => tx.query("update core.sandboxes set spec = jsonb_set(spec, '{models}', $1::jsonb)", [JSON.stringify([MODEL, "other/model"])]));
+  mixed.or.reply({ status: 200, body: JSON.stringify({ id: "gen-c1", object: "response", usage: { input_tokens: 1, output_tokens: 1, cost: 0.001 } }), headers: { "content-type": "application/json" } });
+  expect((await mixed.post("/api/v1/responses", { model: "other/model", input: "a" })).status).toBe(200);
+  expect(mixed.or.requests).toHaveLength(1);
+  // A task that now holds outside code makes no more calls on the plan.
+  await mixed.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) select workspace_id, task_id, 'fork' from core.sandboxes"));
+  expect((await mixed.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(403);
 });
 
 test("a revoked web.search grant turns an agent box's hosted search off on its next call", async () => {

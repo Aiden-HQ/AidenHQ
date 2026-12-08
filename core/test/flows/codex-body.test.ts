@@ -3,12 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import type { TaskId } from "../../src/kinds/index.ts";
+import { WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { codexOutcome, madeNoChange, runtimeFor } from "../../src/loop/index.ts";
 import type { ProviderId } from "../../src/models/index.ts";
 import { answer } from "../fake-openrouter.ts";
-import { codeHostFor, launcherClient, localCodeHost, mentionedRepos, reclaimVolumes } from "../../src/sandbox/index.ts";
-import { comment, resumeWait, startChat } from "../../src/work/index.ts";
+import { codeHostFor, launcherClient, localCodeHost, markUntrusted, mentionedRepos, reclaimVolumes } from "../../src/sandbox/index.ts";
+import { comment, createTask, resumeWait, startChat } from "../../src/work/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
@@ -60,7 +60,7 @@ async function codexWorld(o: { local?: string[]; sandbox?: Partial<NonNullable<P
   return w;
 }
 
-const Spec = z.looseObject({ mode: z.literal("agent"), web: z.boolean(), prompt: z.string(), fullPrompt: z.string(), handbook: z.string(), fresh: z.boolean(), model: z.string(), repos: z.array(z.string()), notes: z.array(z.string()) });
+const Spec = z.looseObject({ mode: z.literal("agent"), harness: z.string(), plan: z.unknown().optional(), web: z.boolean(), prompt: z.string(), fullPrompt: z.string(), handbook: z.string(), fresh: z.boolean(), model: z.string(), repos: z.array(z.string()), notes: z.array(z.string()) });
 // The newest agent box on a task, once its attempt waits on it.
 async function box(l: LoopWorld, task: TaskId, n: number) {
   await until(`box ${n} waits`, async () => {
@@ -284,38 +284,62 @@ test("a chat's run carries the owner-day window, and a task whose volume was rec
   expect(second.volume).toBe(first.volume);
 }, 30_000);
 
-test("which runtime a new attempt starts on: Codex where computers run and the provider serves it; the Claude plan runs the loop", () => {
+test("which runtime a new attempt starts on: its computer where computers run, whatever the provider", () => {
   expect(runtimeFor("codex", true, "openrouter")).toBe("codex");
   expect(runtimeFor("codex", true, "chatgpt")).toBe("codex");
-  expect(runtimeFor("codex", true, "claude")).toBe("loop");
+  expect(runtimeFor("codex", true, "claude")).toBe("codex");
   expect(runtimeFor("codex", false, "openrouter")).toBe("loop");
   expect(runtimeFor(undefined, true, "openrouter")).toBe("loop");
 });
 
-test("an attempt keeps the runtime it started on: the Claude plan's runs the loop, a ChatGPT one is a Codex box on the plan, and a suspended box is collected after a switch", async () => {
+test("on the Claude plan a run is Claude Code in its box on the plan, a ChatGPT one is a Codex box, and a suspended box is collected after a switch", async () => {
   let provider: ProviderId = "claude";
   const l = await codexWorld({ provider: () => provider });
   const agent = await l.agent("aiden");
-  // On the Claude plan the owned loop answers, and its attempt says so.
-  l.replyAs(agent, { events: answer("Answered on the loop.") });
+  // On the Claude plan the run is Claude Code on the plan login, held to the run's budget (legacy engine-claude).
   const onPlan = await l.task(agent, { title: "On the plan" });
+  const p1 = await box(l, onPlan, 1);
+  expect(p1.spec).toMatchObject({ harness: "claude", plan: { budgetUsd: 5 } });
+  expect((await l.q("select provider from core.sandboxes where id = $1", [p1.id]))[0]?.provider).toBe("claude");
+  await ends(l, p1, { exit: "done", final: "Answered on the plan.", harnessSession: "s1", costUsd: 0.7 });
   await l.settled(onPlan);
-  expect((await l.comments(onPlan)).map((c) => c.body)).toContain("Answered on the loop.");
-  expect(await l.q("select runtime from core.attempts where task_id = $1", [onPlan])).toEqual([{ runtime: "loop" }]);
-  expect(await l.q("select 1 from core.sandboxes where task_id = $1", [onPlan])).toEqual([]);
+  expect((await l.comments(onPlan)).map((c) => c.body)).toContain("Answered on the plan.");
+  // The next run resumes the thread, its budget counted above what the thread already reported.
+  await l.tx((x) => comment(x, onPlan, { body: "And then?", by: l.owner }));
+  const p2 = await box(l, onPlan, 2);
+  expect(p2.spec).toMatchObject({ harness: "claude", fresh: false, plan: { budgetUsd: 5, billedUsd: 0.7 } });
+  await ends(l, p2, { exit: "done", final: "NO_REPLY", harnessSession: "s1" });
+  await l.settled(onPlan, 2);
 
   // On ChatGPT the run is a Codex box whose gateway calls the plan.
   provider = "chatgpt";
   const task = await l.task(agent, { title: "On ChatGPT" });
   const b = await box(l, task, 1);
+  expect(b.spec).toMatchObject({ harness: "codex" });
   expect((await l.q("select provider from core.sandboxes where id = $1", [b.id]))[0]?.provider).toBe("chatgpt");
-  expect(await l.q("select runtime from core.attempts where task_id = $1", [task])).toEqual([{ runtime: "codex" }]);
-  // The provider moves to the Claude plan while the attempt waits on its box: it resumes as Codex and collects the box.
+  // The provider moves to the Claude plan while the attempt waits on its box: it collects the box.
   provider = "claude";
   await ends(l, b, { exit: "done", final: "Collected after the switch.", harnessSession: "t" });
   await l.settled(task);
   expect((await l.comments(task)).map((c) => c.body)).toContain("Collected after the switch.");
-  expect(await l.q("select runtime from core.attempts where task_id = $1", [task])).toEqual([{ runtime: "codex" }]);
+}, 30_000);
+
+test("on the Claude plan a task holding code from outside its repositories never gets a box with the plan login", async () => {
+  const l = await codexWorld({ provider: () => "claude" });
+  const agent = await l.agent("aiden");
+  const task = await l.tx(async (x) => {
+    const t = await createTask(x, { title: "Untrusted", body: "Do the work.", assignee: { agent }, by: l.owner, authority: "owner" });
+    await markUntrusted(x.tx, WorkspaceId.parse(x.ws), t, "a session started outside the repo");
+    return t;
+  });
+  await l.settled(task);
+  expect(await l.q("select 1 from core.sandboxes where task_id = $1", [task])).toEqual([]);
+  expect((await l.comments(task)).map((c) => c.body).join("\n")).toContain("the Claude plan's login never goes to such a computer");
+  // A task marked while its plan box runs has that box stopped: the login never stays with outside code.
+  const later = await l.task(agent, { title: "Marked midway" });
+  const b = await box(l, later, 1);
+  await l.tx((x) => markUntrusted(x.tx, WorkspaceId.parse(x.ws), later, "a fork's head was checked out"));
+  expect((await l.q("select stop_reason from core.sandboxes where id = $1", [b.id]))[0]?.stop_reason).toBe("stopped");
 }, 30_000);
 
 test("a launch that open reservations crowd out waits for them and tries again; the install's limit itself refuses the attempt", async () => {

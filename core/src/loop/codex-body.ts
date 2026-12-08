@@ -56,12 +56,12 @@ const RETRY_NOTE = "Your last run on this task ended before finishing (the progr
 const QUIET_STOPS = new Set(["stopped", "superseded", "reassigned", "disabled", "closed"]);
 
 /**
- * The providers an agent's Codex turn can call through its box's gateway: OpenRouter, and the ChatGPT plan through the Codex
- * backend (legacy's codex-openrouter engine ran on both). On the Claude plan legacy ran Claude Code, not Codex (models-claude's
- * engine `claude`), and the plan's envelope carries function tools only, never Codex's own: there the owned loop runs.
+ * The providers an agent's run goes to, each on the harness legacy ran there: a Codex turn on OpenRouter and on the ChatGPT plan
+ * through the Codex backend (legacy's codex-openrouter engine), Claude Code on the owner's Claude plan (models-claude's engine
+ * `claude`), which calls Anthropic itself on the login its box mounts.
  */
-export const CODEX_PROVIDERS: ReadonlySet<ProviderId> = new Set(["openrouter", "chatgpt"]);
-const codexProvider = (p: ProviderId): p is AgentRunAsk["provider"] => CODEX_PROVIDERS.has(p);
+export const AGENT_PROVIDERS: ReadonlySet<ProviderId> = new Set(["openrouter", "chatgpt", "claude"]);
+const agentProvider = (p: ProviderId): p is AgentRunAsk["provider"] => AGENT_PROVIDERS.has(p);
 
 /** The turn input a Codex run gets, from its work item's context (legacy's `buildPrompt`). */
 export type CodexPrompt = (c: Context, o: { agentName: string; number: number; held: string[] }) => { prompt: string; fullPrompt: string };
@@ -117,6 +117,8 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   if (end.exit === "timeout" || end.stopReason === "deadline") return { notice: `**Timed out.** ${AGAIN}`, failed: true };
   if (end.exit === "harness_failed") return { notice: `**Failed**${end.why ? `: ${end.why.split("\n")[0]?.slice(0, 300)}` : "."} ${AGAIN}`, failed: true };
   if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run. ${AGAIN}`, failed: true };
+  if (end.exit === "lost" && end.why === "claude_signed_out") return { notice: `**Couldn't start:** Claude isn't signed in on this server: sign in again on the model step. ${AGAIN}`, failed: true };
+  if (end.exit === "lost" && end.why === "untrusted") return { notice: "**Couldn't start:** this task holds code from outside its repositories, and the Claude plan's login never goes to such a computer.", failed: true };
   return { notice: `**Stopped before finishing:** the agent ended without a reply. ${AGAIN}`, failed: true };
 }
 
@@ -335,14 +337,13 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
 
   // Launch, the durable wait on the box (and on its late stop past the deadline), then how it ended: each a step.
   async function run(a: AttemptCtx, name: string, ask: Omit<AgentRunAsk, "provider"> & { provider: ProviderId }): Promise<z.infer<typeof End>> {
-    // A computer's model calls go through the box gateway, on the provider its model was picked on: one that serves no Codex
-    // turn (the provider changed since this attempt started) refuses the launch. Inside the step, so a run already launched is
-    // collected whatever the provider is now.
+    // A computer's model calls go to the provider its model was picked on: one no agent runs on refuses the launch. Inside the
+    // step, so a run already launched is collected whatever the provider is now.
     let launched: z.infer<typeof Launched>;
     for (let held = 0; ; held++) {
       launched = Launched.parse(
         await a.step(held ? `${name}:launch:${held}` : `${name}:launch`, () =>
-          codexProvider(ask.provider) ? d.runs.launch(a, { ...ask, provider: ask.provider }, name) : Promise.resolve(refuse("provider", `agent computers can't run Codex on ${ask.provider}`)),
+          agentProvider(ask.provider) ? d.runs.launch(a, { ...ask, provider: ask.provider }, name) : Promise.resolve(refuse("provider", `agent computers can't run an agent on ${ask.provider}`)),
         ),
       );
       if (!("kind" in launched) || launched.code !== "spend_held") break;
