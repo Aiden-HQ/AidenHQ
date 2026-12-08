@@ -407,9 +407,8 @@ export function createAccess(o: {
       const retry = Number(res.headers.get("retry-after"));
       if (res.headers.get("x-ratelimit-remaining") !== "0" && gqlErrors.some((e) => SECONDARY.test(String(e?.message ?? "")))) return secondary(retry);
       const reset = Number(res.headers.get("x-ratelimit-reset")) * 1000;
-      const until = Number.isFinite(retry) && retry > 0 ? now() + retry * 1000
-        : res.headers.get("x-ratelimit-remaining") === "0" && Number.isFinite(reset) && reset > now() ? reset
-        : now() + SECONDARY_BASE_MS;
+      const quotaOut = res.headers.get("x-ratelimit-remaining") === "0" && Number.isFinite(reset) && reset > now();
+      const until = Math.max(Number.isFinite(retry) && retry > 0 ? now() + retry * 1000 : quotaOut ? 0 : now() + SECONDARY_BASE_MS, quotaOut ? reset : 0);
       hold(until);
       return { cause: "rate_limited", until: new Date(until).toISOString() };
     }

@@ -338,6 +338,17 @@ it("a search refusal still holds search itself until its window ends", async () 
   expect(calls).toBe(1);
 });
 
+it("a GraphQL refusal with a short Retry-After still holds the resource through an exhausted quota's reset", async () => {
+  let clock = 1_000_000;
+  const reset = Math.floor(clock / 1000) + 3000;
+  const access = createAccess({
+    auth: auth(), now: () => clock, sleep: async (ms) => void (clock += ms),
+    fetchImpl: async () => answer(200, { errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] }, { "retry-after": "60", "x-ratelimit-remaining": "0", "x-ratelimit-limit": "5000", "x-ratelimit-reset": String(reset), "x-ratelimit-resource": "graphql" }),
+  });
+  const err = await access.graphql("query", {}).catch((e) => e);
+  expect(err.need).toMatchObject({ until: new Date(reset * 1000).toISOString() });
+});
+
 it("a secondary refusal of a background REST read holds reads of its resource, never a write", async () => {
   let clock = 1_000_000;
   const sent: string[] = [];
