@@ -18,7 +18,7 @@ if [ "$MODE" = dry ]; then "$BIN" cutover --legacy-root "$ROOT" --release "$REL"
 [ -n "$OWNER" ] || { echo "owner email needed" >&2; exit 2; }
 "$BIN" cutover --legacy-root "$ROOT" --release "$REL" --owner "$OWNER" >"$LOG" 2>&1 &
 pid=$!
-declare -A at=(); last=""; t0=$(date +%s)
+declare -A at=(); last=""; t0=$(date +%s); killed=0
 while kill -0 "$pid" 2>/dev/null; do
   p="$(phase)"
   if [ "$p" != "$last" ]; then at[$p]=$(date +%s); echo "$(date -u +%H:%M:%S) +$(( at[$p] - t0 ))s phase $p"; last="$p"; fi
@@ -26,7 +26,7 @@ while kill -0 "$pid" 2>/dev/null; do
     kill -9 "$pid"; wait "$pid" 2>/dev/null || true
     # The kill must land before the commit point: a run that reached `reopening` cannot roll back, and this attempt is spent.
     [ "$(phase)" = verified ] || { echo "drill: the verb passed verified before the kill (now $(phase)): no rollback is possible; report it" >&2; exit 1; }
-    echo "drill: SIGKILL in verified"; break
+    echo "drill: SIGKILL in verified"; killed=1; break
   fi
   sleep 0.5
 done
@@ -34,6 +34,8 @@ wait "$pid" 2>/dev/null && rc=0 || rc=$?
 end=$(date +%s)
 if [ "$MODE" = drill ]; then
   bad=0
+  # A verb that failed before `verified` rolled itself back: the rollback checks below still run, but the crash was never drilled.
+  [ "$killed" = 1 ] || { echo "FAIL drill: the verb ended at $(phase) before verified, so the SIGKILL was never sent (read $LOG)"; bad=1; }
   echo "drill: legacy frozen? $("$ROOT/ops/aidenhq-freeze" status 2>/dev/null || echo unknown)"
   # A failed rollback is reported with every check below, never ended by set -e.
   set +e; "$BIN" cutover --legacy-root "$ROOT" --release "$REL" --rollback 2>&1 | tee -a "$LOG"; rb=${PIPESTATUS[0]}; set -e
