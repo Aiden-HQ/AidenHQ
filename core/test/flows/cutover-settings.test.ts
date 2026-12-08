@@ -142,7 +142,7 @@ test("an app_login legacy set is carried as it is, with no edge", async () => {
   expect((await x.w.q("select 1 from core.revisions")).length).toBe(0);
 });
 
-test("imported grants never widen", async () => {
+test("imported grants never widen: a tool beyond the manifest is listed, not carried", async () => {
   const x = await open();
   // Its module is loaded: the manifest's grants are what the import may narrow, never widen.
   await x.w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'scouting', 'official', '', 'loaded')", [x.w.ws]);
@@ -161,9 +161,10 @@ test("imported grants never widen", async () => {
   expect(await granted()).toEqual(["read1"]);
   expect((await x.w.q("select 1 from core.revisions")).length).toBe(0);
 
-  // A mapping that would add a tool fails the import, naming the agent and the tool, and writes nothing.
+  // A tool beyond what the manifest gives is listed and not carried; the rest is, and the import goes on.
   put(legacy(["read1", "write1"]));
-  await expect(x.run()).rejects.toThrow("scout conn.write1");
+  const beyond = await x.run();
+  expect(beyond.listed.find((l) => l.ref === "scout:conn.write1")?.why).toContain("not carried");
   expect(await granted()).toEqual(["read1"]);
 
   // A narrower legacy set is carried.
