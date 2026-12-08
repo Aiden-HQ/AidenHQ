@@ -25,7 +25,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { latestChecks, namedChecks } from "./aidenhq-sdk/checks.ts";
+import { gateJudged, judgedChecks, latestChecks, namedChecks } from "./aidenhq-sdk/checks.ts";
 import { sendEvents, type EventPost } from "@aidenhq/sdk/event-send";
 import { isLocal } from "./plan.ts";
 import type { Kind } from "./flow.ts";
@@ -692,8 +692,10 @@ export function createFeed(o: FeedOptions) {
       if (!rs?.tip || !h || now() - (rs.okAt ?? 0) > SETTLED_MS || now() - h.read > SETTLED_MS + QUIET_MAX_MS) return undefined;
       // Each name's newest judgement, as the merge gate reads a head (checks.ts latestChecks): a run an edit superseded on the
       // tip is not this tip's verdict.
-      const checks = h ? latestChecks(namedChecks(rollup(h))) : [];
-      return { tip: rs.tip, green: checks.length > 0 && checks.every((c) => c.ok && !c.pending) };
+      const all = h ? namedChecks(rollup(h)) : [];
+      const checks = latestChecks(judgedChecks(all));
+      // An aggregate whose only run was cancelled or skipped judged nothing: the tip is not green on it.
+      return { tip: rs.tip, green: checks.length > 0 && gateJudged(all) && checks.every((c) => c.ok && !c.pending) };
     },
     /** An open PR as the merge gate's GraphQL shape reads it (state, head, its head's rollup), from the snapshot; undefined if not open. */
     pr(repo: string, n: number): Json | undefined {

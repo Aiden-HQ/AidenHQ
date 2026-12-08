@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { APP_BODY_CAP, AppRequestRefused, type AppPort, type AppResponse } from "../../launcher/protocol.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { HostRefused, lockRole, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
+import { accessView, HostRefused, lockRole, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
 import type { warehouseReader } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import { agentProbes, authorize, checkRead, METHODS } from "./app-api.ts";
@@ -25,8 +25,10 @@ export type AppsData = {
 const SESSION_HEADERS = new Set(["set-cookie", "set-cookie2"]);
 const HEADER_CAP = 4096;
 const SCRIPT = /^[a-z0-9][a-z0-9:_-]{0,63}$/;
-// A script runs inside the tool call (the apps connection's 180 s), so its own limit sits under it.
-const RUN_LIMIT_MS = 150_000;
+// A script runs inside the tool call, and a connection's call limit is at most 300 s (the manifest's `timeout_s` cap): the
+// script's own limit sits under it with room for the kill grace and the launcher's round trip. Legacy's 10 minutes needs the
+// run to outlive one call, which the platform does not offer.
+const RUN_LIMIT_MS = 240_000;
 const ROLE = /^[a-z][a-z0-9-]{1,30}$/;
 const NAME = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
 const EMAIL = z.string().max(200).transform((e) => e.trim().toLowerCase()).pipe(z.string().regex(/^[^@\s]+@[^@\s]+$/));
@@ -244,8 +246,9 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   };
   add("apps.roles", z.strictObject({ name: NAME }), async (call, a) => {
     const s = await shared(call, a.name);
-    const { rows } = await d.store.pool.query("select email, role from core.app_roles where workspace_id = $1 and app = $2 order by email", [d.ws, a.name]);
-    return { app: a.name, host: s.host, default_role: s.defaultRole, roles: rows.map((r) => ({ email: String(r.email), role: String(r.role) })) };
+    const v = await accessView(d.store.pool, d.ws, a.name, s.host);
+    // `roles` are the role definitions (core blocked, member, admin, and any role of the app's own already in use, with meanings).
+    return { app: a.name, host: s.host, default_role: v.default, roles: v.roles, assignments: v.assignments.map((r) => ({ email: r.email, role: r.role })) };
   });
   // Whether an enabled app exists and where it is shared (its host), for a tool that files something about an app for a caller who need not maintain it.
   add("apps.sharing", z.strictObject({ name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/) }), async (_call, a) => {

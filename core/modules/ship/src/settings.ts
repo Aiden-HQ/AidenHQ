@@ -123,6 +123,9 @@ const covers = (fleet: string[], repo: string) =>
     return (a === "*" || a === r) && (b === "*" || b === n);
   });
 
+/** An entry of its own can be dropped from Ship only where the fleet doesn't cover the repo anyway. */
+export const removable = (repo: string, fleet: string[], hasEntry: boolean) => hasEntry && !covers(fleet, repo);
+
 /** A repo's effective settings, or null when it is not Ship's (no entry of its own and outside the fleet). */
 export function effective(raw: unknown, repo: string, fleet: string[]): Settings | null {
   const r = parsed(raw);
@@ -186,4 +189,12 @@ export function loosens(before: unknown, after: unknown, fleet: string[]): strin
     if (!had && has && !out.includes(`${r}.enabled`)) out.push(`${r}.listed`);
   }
   return out;
+}
+
+/** The preset a repo's effective settings start from: its own entry's, else the defaults'. */
+export function presetOf(raw: unknown, repo: string): "cautious" | "full" {
+  const r = parsed(raw);
+  const key = Object.keys(r.repos ?? {}).find((k) => lower(k) === lower(repo));
+  const d = entryOf(r.defaults).preset ?? "cautious";
+  return (key ? entryOf(r.repos?.[key]).preset : undefined) ?? d;
 }

@@ -4,14 +4,14 @@ import { join } from "node:path";
 import { z } from "zod";
 import { CodeSessionSpec, SessionSpec } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
-import { refuse, SandboxId, TaskId, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
+import { isMap, refuse, SandboxId, TaskId, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { writeDigest } from "@aidenhq/core-sdk";
 import type { Executor, ToolCall } from "../writes/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { repoParts, repoScope, type CodeHost, type OpenPull } from "./codehost.ts";
 import { stagedRef, type GitCache } from "./git.ts";
-import { applyLibrary, filesOf, LIBRARY, LibraryArgs, refused } from "./library.ts";
+import { applyLibrary, filesOf, LIBRARY, LibraryArgs, refused, routineModule } from "./library.ts";
 import { proposeModule, ProposePrepared } from "./propose.ts";
 import { publishApp, PublishArgs, type OwnerTickets, type PublishDeps } from "./publish-app.ts";
 import { publishParts, type Branch, type Part, type Ship } from "./publish.ts";
@@ -299,14 +299,47 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       const repo = d.scope.instanceRepo();
       if (!repo || !(await d.codeHost.reach(repo))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
       const { head } = await git.fetch(repo);
-      const had = filesOf(await git.tree(repo, head, `modules/${LIBRARY}`, 2_000_000));
+      const caller = { key: String(who.key), module: typeof who.module === "string" ? who.module : null };
+      // A routine a local module of the caller's own declares (`<agent>-<key>`) is edited there; every other change is the library's.
+      // One module per call: a batch that mixes routine modules, or a routine with a skill, is refused rather than split.
+      const targets = new Set<string>();
+      for (const ch of args.data.changes) {
+        if (ch.kind !== "routine_def") { targets.add(LIBRARY); continue; }
+        const target = await routineDefModule(caller, ch, repo, head);
+        if (typeof target !== "string") return target;
+        targets.add(target);
+      }
+      const [module = LIBRARY] = targets;
+      if (targets.size !== 1) return refuse("one_module", "a library_change writes one module: send the routine change and the skill change as separate calls");
+      // A local module's routine edit re-pins that module at the new commit, so main must not already hold a change to that
+      // module its installed revision lacks: the pin would carry that change in too. The library is exempt (its pin is this path).
+      if (module !== LIBRARY) {
+        const row = (await store.pool.query("select source from core.modules where workspace_id = $1 and name = $2", [c.ws, module])).rows[0];
+        const source = isMap(row) && isMap(row.source) ? row.source : undefined;
+        const installed = typeof source?.sha === "string" ? source.sha : undefined;
+        if (installed !== undefined) {
+          const { files } = await git.publishes(repo, head, [installed], 0);
+          const pending = files.filter((f) => f.startsWith(`modules/${module}/`));
+          if (pending.length) return refuse("module_pending", `modules/${module} on main already holds ${pending.slice(0, 5).join(", ")}, which its installed revision ${installed.slice(0, 12)} lacks: a routine edit would pin that change too. Apply or revert it first`);
+        }
+      }
+      const had = filesOf(await git.tree(repo, head, `modules/${module}`, 2_000_000), `modules/${module}`);
       if (refused(had)) return had;
-      const built = applyLibrary(had, { key: String(who.key), module: typeof who.module === "string" ? who.module : null }, args.data);
+      const built = applyLibrary(had, caller, args.data, module);
       if ("kind" in built) return built;
-      return await propose.prepare(c.ws, { name: LIBRARY, base: head, files: built.files, plan: built.plan });
+      return await propose.prepare(c.ws, { name: module, base: head, files: built.files, plan: built.plan });
     } catch (e) {
       return refuse("proposal_unavailable", `the change could not be checked, so nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
     }
+  }
+
+  /** The module a routine_def change belongs to: the caller's own manifest at the instance's head decides, and nothing else of
+   * that folder is read (a large or non-text file elsewhere in it is no reason to refuse a library change). A manifest that
+   * is not YAML is refused rather than sent to the library, where a routine it declares would be duplicated. */
+  async function routineDefModule(caller: { key: string; module: string | null }, ch: { kind: "routine_def"; key: string }, repo: string, head: string): Promise<string | Refusal> {
+    if (!caller.module || caller.module === LIBRARY) return LIBRARY;
+    const text = await git.blob(repo, head, `modules/${caller.module}/manifest.yaml`, 400_000).catch(() => "absent" as const);
+    return routineModule(caller, ch.key, text === "absent" ? undefined : text.toString("utf8"));
   }
 
   // Legacy's `aidenhq apply` of an instance-repository branch, for what core keeps there (a local module's files): the branch the run's

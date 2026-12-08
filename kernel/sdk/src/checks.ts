@@ -6,6 +6,13 @@ type Json = any;
 export const CODE_REVIEW_STATUS = "aidenhq/review";
 /** The aggregate check a repository's CI may end with (the product's ci.yml `ci-required`). */
 export const GATE_CHECK = "ci-required";
+/** The aggregate gate's own spellings: its static name, its scheduled run's name, and the raw `name:` expression GitHub leaves on a run it cancelled. */
+export const GATE_CHECK_NAMES: ReadonlySet<string> = new Set([GATE_CHECK, "nightly-required", "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'"]);
+/** Whether a context's name is the aggregate gate in one of its spellings. */
+export const isGateCheck = (name?: string | null): boolean => name !== null && name !== undefined && GATE_CHECK_NAMES.has(name);
+/** The gate spellings a pull_request run posts: its static name, and the raw `name:` expression GitHub leaves on a run it cancelled before interpolating it. Never `nightly-required`, the scheduled run's name: a scheduled pass is not the PR's aggregate. This is what `withGate` and "is the PR's gate coming" test, where the gate must actually be the PR's own report. */
+export const PR_GATE_NAMES: ReadonlySet<string> = new Set([GATE_CHECK, "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'"]);
+export const isPrGateCheck = (name?: string | null): boolean => name !== null && name !== undefined && PR_GATE_NAMES.has(name);
 
 /** The conclusions a check run fails a head on: a re-run is the recovery for the transient ones. */
 export const FAILING_CONCLUSIONS = new Set(["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
@@ -71,8 +78,21 @@ export function namedChecks(rollup: Json): Check[] {
   return contextChecks(rollup).filter((c) => c.name !== CODE_REVIEW_STATUS);
 }
 
-/** A check is the aggregate gate reporting it judged nothing: `ci-required` skipped or cancelled before it started. GitHub counts a skip as a pass for branch protection; nothing here does. A suite's own skip is a real result. */
-export const gateJudgedNothing = (c: { name?: string; status?: string | null }) => c.name === GATE_CHECK && ["SKIPPED", "CANCELLED"].includes(String(c.status ?? "").toUpperCase());
+/** A check is the aggregate gate reporting it judged nothing: the gate skipped or cancelled before it started, under any of its spellings. GitHub counts a skip as a pass for branch protection; nothing here does. A suite's own skip is a real result. */
+export const gateJudgedNothing = (c: { name?: string; status?: string | null }) => isGateCheck(c.name) && ["SKIPPED", "CANCELLED"].includes(String(c.status ?? "").toUpperCase());
+
+type Judged = { name?: string; kind?: "run" | "status"; rank?: number; skipped?: boolean; status?: string | null };
+const isSkipped = (c: Judged): boolean => c.skipped === true || String(c.status ?? "").toUpperCase() === "SKIPPED";
+const isCancelled = (c: Judged): boolean => String(c.status ?? "").toUpperCase() === "CANCELLED";
+
+/** The contexts that judged a head: the gate's skipped or cancelled runs judged nothing (gateJudgedNothing), and a skip never replaces a real result of its name. A cancellation is no real result, so a newer skip over an older cancellation stands and the cancellation is no verdict; a name whose only run was cancelled keeps it (red, never pending). */
+export function judgedChecks<T extends Judged>(checks: T[]): T[] {
+  const real = new Set(checks.filter((c) => !isSkipped(c) && !isCancelled(c)).map((c) => c.name ?? ""));
+  return checks.filter((c) => !gateJudgedNothing(c) && !(isSkipped(c) && real.has(c.name ?? "")));
+}
+
+/** Whether the aggregate gate on a head has a judged result: a gate whose newest context was skipped or cancelled, with no run replacing it, has none (the head is not green and not finished). */
+export const gateJudged = (checks: { name?: string; status?: string | null }[]): boolean => !checks.some((c) => isGateCheck(c.name)) || checks.some((c) => isGateCheck(c.name) && !gateJudgedNothing(c));
 
 const IMAGE_FILE = /(^|\/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$/i;
 /** `image-scan` skipped on a PR that changes an image definition (or whose files weren't read): nothing was scanned. A truncated file list is answered on the pages read (paging is the caller's). Deleting an image definition is not a change: the workflow selects Dockerfiles from the head's tree, so no commit could unskip it. A missing `changeType` counts as a change (fail closed). */
