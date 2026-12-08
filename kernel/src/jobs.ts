@@ -598,11 +598,15 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       const error = lastMessage ? (caused ? boxFailure(box, code, killed) : "") : boxFailure(box, code, killed) || logError;
       // A run whose own `task_finish` closed its task and is then killed did its work: the kill is said after its answer, never as "the job failed".
       const selfFinishedKill = caused && !cancelled && !timedOut && row(id)?.self_finished === 1;
-      if (error) {
+      // A run that answered NO_REPLY is deliberately silent (model-text.ts): the kill's diagnosis must not turn that silence into words, so its
+      // final stays the sentinel alone and dispatch posts nothing for it, as for any other silent reply. The diagnosis still goes to the log.
+      const quietAnswer = silentReply(stripSentinels(String(final ?? ""))).silent;
+      if (error && !quietAnswer) {
         const record = `${error}${evidence ? ` (${evidence})` : ""}`;
         const line = selfFinishedKill ? `The job was ended by the sandbox after it finished: ${record}` : `The job failed: ${record}`;
         lastMessage = lastMessage ? `${lastMessage}\n\n${line}` : line;
       }
+      if (error && quietAnswer) appendFileSync(logPath, `# ${selfFinishedKill ? "The job was ended by the sandbox after it finished" : "The job failed"}: ${error}${evidence ? ` (${evidence})` : ""}\n`);
       if (lastMessage) writeLastMessage(logPath, lastMessage, log);
       // No status: the run died without its shell, by its own stop or timeout (killed), else by hand (a failure).
       const exit = code === null && !killed ? 1 : code;

@@ -405,6 +405,18 @@ test("a run the progress judge stopped is retried, not skipped for its recorded 
   assert.deepEqual(k.posts, [], "the kernel posts its own STOPPED_NOTE");
 });
 
+// The box's OOM can surface as the exec's exit 128, which `exit > 128` alone would not retry: the kernel's machinery classification
+// carries it, so a killed run is retried even at 128 rather than silently dropped from a task still open.
+test("a machinery kill that surfaced as exit 128 is retried like any other signal kill", async () => {
+  const task = { id: "t1", identifier: "WOR-19", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
+  const k = fake({ task });
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await k.dispatch.tick();
+  Object.assign(k.jobs.get("j1"), { state: "failed", exit: 128, machinery: "oom", final: "The job failed: the sandbox (OOM-killed) ran out of memory", ended: Date.now() });
+  await k.dispatch.tick();
+  assert.deepEqual(k.scheduled.map((s) => [s.id, s.cause]), [["retry.j1", "retry"]], "a 128 OOM kill is retried, where a plain 128 engine error is not");
+});
+
 test("a machinery-stopped run past its retry bound posts the Stopped notice", async () => {
   const comments = [{ id: "a1", authorType: "agent", authorAgentId: "eng", body: "On it.", createdAt: "2026-11-18T10:00:00Z" }];
   const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" }, comments });

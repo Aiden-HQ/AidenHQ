@@ -111,7 +111,10 @@ const madeNoChange = (j: JobView) => j.profile === "engineer" && j.state === "do
   && (j.progress?.steps ?? []).length < STEPS_KEPT
   && !(j.progress?.steps ?? []).some(workStep) && !(j.progress?.steps ?? []).some((s) => CLOSING_CALL.test(String(s.text ?? "").trim()));
 const machineryStop = (j: { state: string; stoppedBy?: string | null }) => j.state === "cancelled" && j.stoppedBy === null;
-export const unfinished = (j: JobView) => neverStarted(j) || j.state === "lost" || (j.state === "failed" && j.exit != null && j.exit > 128) || silent(j) || machineryStop(j) || textOnly(j) || madeNoChange(j);
+/** A failed run the machinery ended (a sandbox SIGKILL at 137, or the box's OOM, which can surface as the exec's exit 128): no verdict on the
+ * agent and not its work finished, so it is retried like any other signal kill (`exit > 128`) even where the exit alone would not say so. */
+const machineryFail = (j: JobView) => j.state === "failed" && Boolean(j.machinery);
+export const unfinished = (j: JobView) => neverStarted(j) || j.state === "lost" || (j.state === "failed" && j.exit != null && j.exit > 128) || machineryFail(j) || silent(j) || machineryStop(j) || textOnly(j) || madeNoChange(j);
 
 /** The newest comments one read returns (kernel.ts comments). */
 const COMMENT_WINDOW = 200;

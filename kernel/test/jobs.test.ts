@@ -216,6 +216,21 @@ test("a self-finished job killed at exit 137 ends done, with its exit and the ki
   assert.doesNotMatch(v.final, /^The job failed:/);
 });
 
+// A self-finished run whose own answer was NO_REPLY is deliberately silent: the kill's diagnosis goes to the log, never into its final,
+// so its dispatcher still posts nothing for it and does not surface the sentinel as a reply.
+test("a self-finished job killed at 137 that answered NO_REPLY ends done and keeps its silence", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 6442450944 }));
+  const j = jobs.run(sb, "quietKillAfter");
+  jobs.selfFinished(j.id);
+  writeFileSync(join(sb.cfg.workDir, "..", "state", "logs", "release"), "");
+  const v = await finished(jobs, j.id);
+  assert.equal(v.state, "done");
+  assert.equal(v.exit, 137);
+  assert.equal(v.machinery, "sandbox-kill");
+  assert.equal(v.final, "NO_REPLY", "its deliberate silence is untouched by the kill's diagnosis");
+});
+
 // A kill before its own finish keeps the failed row and its exit, but the row carries the machinery, so a counter can exclude it.
 test("a job killed at exit 137 before its own finish stays failed and records the machinery", async () => {
   const sb = sandbox();
