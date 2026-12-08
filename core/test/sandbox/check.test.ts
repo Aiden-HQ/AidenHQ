@@ -99,6 +99,9 @@ beforeAll(async () => {
 
 afterAll(() => {
   proc?.kill();
+  // Bun's test timeout ends the test, not the launcher's scan: a stalled host scan leaves its syft container until the launcher's own
+  // budget. The cleanup removes it by name, so a later run does not inherit a scan of a state directory this run deletes.
+  for (const n of sh("docker", ["ps", "-aq", "--filter", "name=aidenhq-sbom-"]).split("\n").filter(Boolean)) sh("docker", ["rm", "-f", n]);
   for (const n of sh("docker", ["ps", "-aq", "--filter", `ancestor=${IMAGE}`]).split("\n").filter(Boolean)) sh("docker", ["rm", "-f", "-v", n]);
   sh("docker", ["rmi", "-f", IMAGE]);
   if (!linux) sh("docker", ["network", "rm", NETWORK]);
