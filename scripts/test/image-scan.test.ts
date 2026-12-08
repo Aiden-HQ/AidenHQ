@@ -86,6 +86,25 @@ test("image-changes selects a module.yaml-only service image re-pin, and never a
   assert.equal(select(), "dockerfiles=services/computer/image/Dockerfile\nservices=\ncontexts=services/computer/image/Dockerfile:design-system=modules/apps-platform/design-system services/computer/image/Dockerfile:app-starter=modules/apps-platform/starter services/computer/image/Dockerfile:design-eval=modules/design/eval services/computer/image/Dockerfile:code-review-recipe=modules/code-review/recipe");
 });
 
+test("a schedule run's whole-repo change list reaches the selection step by file, past the environment limit", (t) => {
+  const { dir, git, put, env } = scratch(t);
+  for (const f of ["pins.ts", "best-version.ts"]) put(`modules/ci/template/.github/supply-chain/${f}`, readFileSync(join(root, `modules/ci/template/.github/supply-chain/${f}`), "utf8"));
+  for (const f of ["computers.ts", "dir-hash.ts"]) put(`scripts/${f}`, readFileSync(join(root, `scripts/${f}`), "utf8"));
+  // A schedule run has no diff base, so every path is changed: a few thousand of them is past one environment string's
+  // limit (131072 bytes), which is what used to kill the step before it selected anything.
+  put("README.md", "x\n");
+  for (let i = 0; i < 6_000; i++) put(`bulk/${String(i).padStart(6, "0")}-${"a".repeat(20)}.txt`, "x\n");
+  git("add", "-A");
+  git("commit", "-qm", "whole repo");
+  const head = git("rev-parse", "HEAD"), out = join(dir, "out");
+  writeFileSync(out, "");
+  // GITHUB_REF=refs/heads/main with PUSH_BEFORE unset: base.sh prints nothing, so the empty tree is the base.
+  const runEnv = { ...env, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_REF: "refs/heads/main" };
+  delete runEnv.PUSH_BEFORE;
+  execFileSync("bash", ["-c", findStep()], { cwd: dir, env: runEnv, stdio: "pipe" });
+  assert.deepEqual(readFileSync(out, "utf8").trim().split("\n"), ["dockerfiles=", "services=", "contexts="]);
+});
+
 test("a changed computer Dockerfile emits the image's named contexts", (t) => {
   const { dir, git, put, env } = scratch(t);
   for (const f of ["pins.ts", "best-version.ts"]) put(`modules/ci/template/.github/supply-chain/${f}`, readFileSync(join(root, `modules/ci/template/.github/supply-chain/${f}`), "utf8"));
