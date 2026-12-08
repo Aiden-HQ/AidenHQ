@@ -278,7 +278,7 @@ test("an app's compose file builds its stage with its args and runs its one serv
   const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
   const run = img.run;
   if (!run?.port) throw new Error("no compose settings");
-  await port.start(`${RUN}-web`, 1, { image: img.image, port: run.port, health: "/", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, env: run.env, secrets: {}, ...runOf(run) }).catch(() => undefined);
+  await port.start(`${RUN}-web`, 1, { image: img.image, port: run.port, health: "/", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, secrets: {}, ...runOf(run, {}) }).catch(() => undefined);
   const id = sh("docker", ["ps", "-aq", "--filter", `name=aidenhq-sbx-app-${RUN}-web`]).trim().split("\n")[0] ?? "";
   const c = JSON.parse(sh("docker", ["inspect", "-f", "{{json .}}", id])) as { Config: { Cmd: string[]; User: string; WorkingDir: string; Env: string[] }; HostConfig: { ReadonlyRootfs: boolean; Tmpfs: Record<string, string> } };
   expect(c.Config.Cmd).toEqual(["bun", "/app/server.ts", "--flag=a b"]);
@@ -286,3 +286,85 @@ test("an app's compose file builds its stage with its args and runs its one serv
   expect(c.Config.Env).toEqual(expect.arrayContaining(["FROM_FILE=env-wins", "ONLY_FILE=quoted value", "DOLLAR=a$b", "UNSET=", "DATABASE_URL_FILE=/run/secrets/DATABASE_URL", "INTERP=from-file", "NESTED=8080", "REF=from-file/api"]));
   await port.stop(`${RUN}-web`, 1, { remove: true });
 }, 900_000);
+
+test("a multi-service compose file runs every service: one build per folder, a pulled image pinned by digest, its start order and volumes, each naming the others", async () => {
+  git(work, "checkout", "-q", "main");
+  // Each service probes the ones its PROBE names, by name, and says which it reached.
+  write("multi/server.ts", [
+    `const net = require("node:net");`,
+    `Bun.serve({ port: Number(process.env.PORT ?? 8080), hostname: "0.0.0.0", fetch: () => new Response("ok") });`,
+    `for (const t of (process.env.PROBE ?? "").split(",").filter(Boolean)) { const [h, p] = t.split(":"); const s = net.connect({ host: h, port: Number(p), timeout: 3000 }); s.on("connect", () => { console.log("reached " + t); s.destroy(); }); s.on("error", () => console.log("missed " + t)); }`,
+    "",
+  ].join("\n"));
+  write("multi/Dockerfile", `FROM ${BASE}\nCOPY . /app\nUSER 1000\nCMD ["bun", "/app/server.ts"]\n`);
+  write("multi/compose.yaml", [
+    "services:",
+    "  web:",
+    "    build: .",
+    '    ports: ["8080:8080"]',
+    '    environment: { PROBE: "cache:6379" }',
+    "    depends_on: [cache]",
+    "  worker:",
+    "    build: .",
+    '    environment: { PORT: "9000", PROBE: "web:8080,cache:6379" }',
+    "    depends_on: { web: { condition: service_started } }",
+    "  cache:",
+    "    image: oven/bun:1.4.5",
+    `    command: ["bun", "-e", "require('node:net').createServer((s) => s.end()).listen(6379, '0.0.0.0')"]`,
+    "    volumes: [cachedata:/cache, /scratch]",
+    "  debug:",
+    "    image: oven/bun:1.4.5",
+    "    profiles: [debug]",
+    "volumes:",
+    "  cachedata:",
+    "",
+  ].join("\n"));
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "multi");
+  git(work, "push", "-q", bare, "main");
+  const name = `${RUN}-multi`;
+  const img = await built({ ...app, name, path: "multi" });
+  const run = img.run;
+  if (!run?.services) throw new Error("no services");
+  // web is the main service; the worker shares its build; the cache is pinned by its registry digest; debug's profile is never asked for.
+  expect(run.service).toBe("web");
+  expect(run.services.map((x) => [x.name, x.late ?? false])).toEqual([["cache", false], ["worker", true]]);
+  expect(run.services[1]?.image).toBe(img.image);
+  expect(run.services[0]?.image).toMatch(/^oven\/bun@sha256:[0-9a-f]{64}$/);
+  expect(run.services[0]?.volumes).toEqual([{ name: "cachedata", target: "/cache" }, { target: "/scratch" }]);
+
+  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
+  await port.start(name, 1, { image: img.image, port: 8080, health: "/", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, secrets: {}, ...runOf(run, { AIDENHQ_APP: name }) });
+  const reached = (service: string, want: string) => until(`${service} to reach ${want}`, async () => ((await port.logs(name, { service })).includes(`reached ${want}`) || undefined), 60_000);
+  await reached("worker", "web:8080");
+  await reached("worker", "cache:6379");
+  await reached("web", "cache:6379");
+  expect(sh("docker", ["volume", "ls", "-q", "--filter", `name=app-${name}_cachedata`]).trim()).toBe(`app-${name}_cachedata`);
+  await port.stop(name, 1, { remove: true });
+  expect(sh("docker", ["volume", "ls", "-q", "--filter", `name=app-${name}_`]).trim()).toBe("");
+}, 900_000);
+
+test("a compose file keeps legacy's refusals for every service", async () => {
+  git(work, "checkout", "-q", "main");
+  const svc = (n: string, more: string[] = []) => [`  ${n}:`, "    image: oven/bun:1.4.5", ...more];
+  const cases: Record<string, [string[], string]> = {
+    privileged: [["services:", ...svc("web", ["    privileged: true"])], "`privileged` is not supported"],
+    host: [["services:", ...svc("web", ["    network_mode: host"])], "`network_mode` is not supported"],
+    ports: [["services:", ...svc("web", ['    ports: ["8080:8080"]']), ...svc("api", ['    ports: ["9090:9090"]'])], "a second published port"],
+    edge: [["services:", ...svc("edge-web", ['    ports: ["8080:8080"]'])], "edge-"],
+    platform: [["services:", "  web:", "    image: aidenhq-app/other:1"], "the platform's or an app's own name"],
+    bind: [["services:", ...svc("web", ["    volumes: [./data:/data]"])], "a host path"],
+    socket: [["services:", ...svc("web", ["    volumes: [{ type: bind, source: /var/run/docker.sock, target: /s }]"])], "bind mount is not supported"],
+    cycle: [["services:", ...svc("web", ['    ports: ["8080:8080"]', "    depends_on: [api]"]), ...svc("api", ["    depends_on: [web]"])], "depends_on goes round"],
+    external: [["services:", ...svc("web", ["    volumes: [d:/d]"]), "volumes:", "  d: { external: true }"], "`external` is not supported"],
+    many: [["services:", ...["a", "b", "c", "d", "e", "f"].flatMap((n) => svc(n, n === "a" ? ['    ports: ["8080:8080"]'] : []))], "at most 5"],
+  };
+  for (const [n, [lines]] of Object.entries(cases)) write(`bad/${n}.yaml`, [...lines, ""].join("\n"));
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "bad");
+  git(work, "push", "-q", bare, "main");
+  for (const [n, [, why]] of Object.entries(cases)) {
+    const r = await images().image({ ...app, name: `${RUN}-bad`, path: "bad", compose: `${n}.yaml` }).then(() => "ran", (e: unknown) => (e instanceof HostRefused ? e.message : `other: ${String(e)}`));
+    expect(`${n}: ${r}`).toContain(why);
+  }
+}, 300_000);

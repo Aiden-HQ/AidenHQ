@@ -113,28 +113,53 @@ const megabytes = (memory: string) => Number(memory.slice(0, -1)) * (memory.ends
 /** The launcher's limits for an app (or its previews): its declared ones, else the defaults. */
 export const limitsOf = (d: Decl) => (d.limits ? { memoryMb: megabytes(d.limits.memory), cpus: d.limits.cpus, pids: d.limits.pids } : DEFAULT_LIMITS);
 
-// The container port and health path from `health.url` (an in-container address); `port` is the host side.
-/** The compose file's container settings as the launcher's app spec names them. */
-export function runOf(r: ComposeRun | null | undefined): Partial<AppSpec> {
-  if (!r) return {};
-  return { ...(r.read_only ? { readOnly: true as const } : {}), ...(r.tmpfs ? { tmpfs: r.tmpfs } : {}), ...(r.command ? { command: r.command } : {}), ...(r.entrypoint ? { entrypoint: r.entrypoint } : {}), ...(r.user ? { user: r.user } : {}), ...(r.working_dir ? { workdir: r.working_dir } : {}) };
+/** The compose file's container settings as the launcher's app spec names them: the main service's, and the others'. Each
+ * service's environment is the file's with the platform's own values over it. */
+export function runOf(r: ComposeRun | null | undefined, platform: Record<string, string>): Partial<AppSpec> & { env: Record<string, string> } {
+  if (!r) return { env: platform };
+  const settings = (x: Omit<ComposeRun, "port" | "service" | "services">) => ({
+    ...(x.read_only ? { readOnly: true as const } : {}), ...(x.tmpfs ? { tmpfs: x.tmpfs } : {}), ...(x.command ? { command: x.command } : {}), ...(x.entrypoint ? { entrypoint: x.entrypoint } : {}),
+    ...(x.user ? { user: x.user } : {}), ...(x.working_dir ? { workdir: x.working_dir } : {}),
+    ...(x.volumes ? { volumes: x.volumes.map((v) => ({ ...(v.name !== undefined ? { name: v.name } : {}), target: v.target, ...(v.read_only ? { readOnly: true as const } : {}) })) } : {}),
+  });
+  return {
+    env: { ...r.env, ...platform },
+    ...settings(r),
+    ...(r.service !== undefined && r.services?.length ? { service: r.service, services: r.services.map((x) => ({ name: x.name, image: x.image, env: { ...x.env, ...platform }, ...settings(x), ...(x.restart ? { restart: x.restart } : {}), ...(x.late ? { late: x.late } : {}) })) } : {}),
+  };
 }
 
-export function healthOf(d: Decl, run?: ComposeRun | null): { port: number; health: string } {
+/**
+ * Where the app serves and where its health answers. `port:` is the host side; the container serves on its compose file's
+ * published target (legacy), else health.url's port. health.url is an address on the app's own network: another service's
+ * name probes that service (legacy's health alias), another port is a health listener of the main service's own.
+ */
+export function healthOf(d: Decl, run?: ComposeRun | null): { port: number; health: string; healthPort?: number; healthService?: string } {
   if (d.health?.url) {
     const u = new URL(d.health.url);
     // The launcher probes over plain http inside the app's own network.
     if (u.protocol !== "http:") throw new HostRefused(`health.url must be an http:// address inside the container (got ${u.protocol}//)`);
-    const port = Number(u.port || 80);
-    // One port is probed and routed: a compose service serving on another than its health listener is refused, never misrouted.
-    if (run?.port !== undefined && run.port !== port) throw new HostRefused(`health.url listens on ${port} but the compose service serves on ${run.port}: an app is probed and served on one port`);
-    return { port, health: `${u.pathname}${u.search}` };
+    const probe = Number(u.port || 80);
+    const health = `${u.pathname}${u.search}`;
+    const other = run?.services?.find((x) => x.name === u.hostname);
+    const port = run?.port ?? (other ? d.port : probe);
+    if (port === undefined) throw new HostRefused(`health.url names service ${u.hostname}: publish the main service's port in the compose file, so the app says where it serves`);
+    if (other) return { port, health, healthPort: probe, healthService: other.name };
+    // The host port in health.url while the service listens on another inside its container is legacy's mix-up. Never the
+    // url's path in the text: a health url can carry a token.
+    if (d.port !== undefined && probe === d.port && port !== d.port) throw new HostRefused(`health.url's port ${probe}, but the service listens on ${port} inside its container (\`port: ${d.port}\` is the host side): use http://${u.hostname}:${port}/ and its path in health.url`);
+    return { port, health, ...(probe !== port ? { healthPort: probe } : {}) };
   }
-  // `port:` is the host side; the container listens on its compose file's published target when it names one (legacy).
   const port = run?.port ?? d.port;
   if (port === undefined) throw new HostRefused("the app declares neither health.url nor port: say where it listens");
   return { port, health: "/" };
 }
+
+// The host health.url names, which picks the main service of a compose file that publishes no port.
+export const healthHost = (d: Decl): { healthHost?: string } => {
+  const h = d.health?.url ? URL.parse(d.health.url)?.hostname : undefined;
+  return h ? { healthHost: h } : {};
+};
 
 // One stalled launcher request never holds the health look (nor the tick's other work) past its own bound.
 const withTimeout = <T>(p: Promise<T>, who: string) => Promise.race([p, new Promise<never>((_, reject) => void setTimeout(() => reject(new Error(`${who} did not answer in ${HEALTH_LOOK_MS / 1000} s`)), HEALTH_LOOK_MS).unref())]);
@@ -237,7 +262,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     const used: Record<string, AppStats> = await stats;
     return looks.map((l) => (used[l.name] ? { ...l, stats: used[l.name] } : l));
   });
-  add("apps.logs", App, async (call, a) => (await live(call, a.name), { log: await d.port.logs(a.name) }));
+  // The newest lines of the app's services (legacy app_logs: `tail` 1-1000, one `service` or every one).
+  add("apps.logs", App.extend({ tail: z.number().int().min(1).max(1000).optional(), service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/).optional() }), async (call, a) => (await live(call, a.name), { log: await d.port.logs(a.name, { ...(a.service ? { service: a.service } : {}), ...(a.tail ? { tail: a.tail } : {}) }) }));
   // The app's image built from its repository at `sha` (default: its branch's head). A build still running after `wait_s`
   // answers `building` with the commit; it carries on, and asking again joins it.
   const images = () => d.images ?? (() => { throw new HostRefused("this install builds no app images (no computers launcher): deploy a digest-pinned image"); })();
@@ -248,7 +274,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     const repo = decl.own_repo ?? decl.repo;
     const tier = rows[0]?.tier === undefined ? undefined : String(rows[0].tier);
     const { untrusted } = confinement(decl, tier);
-    return { name, ...(repo ? { repo } : {}), ...(decl.path ? { path: decl.path } : {}), ...(decl.branch ? { branch: decl.branch } : {}), ...(decl.compose ? { compose: decl.compose } : {}), ...(untrusted ? { untrusted } : {}), ...(tier === "third-party" ? { thirdParty: true } : {}) };
+    return { name, ...(repo ? { repo } : {}), ...(decl.path ? { path: decl.path } : {}), ...(decl.branch ? { branch: decl.branch } : {}), ...(decl.compose ? { compose: decl.compose } : {}), ...(untrusted ? { untrusted } : {}), ...(tier === "third-party" ? { thirdParty: true } : {}), ...healthHost(decl) };
   };
   const Sha = z.string().regex(/^[0-9a-f]{7,40}$/);
   // The full commit a deploy of `sha` (default: the branch's head) builds, building nothing.
@@ -350,7 +376,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     return images().state(await sourceOf(a.name, Decl.parse(rows[0].decl)), a.sha);
   });
   // The app's built images but these (its serving one and the one a rollback returns to) go.
-  add("apps.image_keep", z.strictObject({ name: NAME, keep: z.array(z.string().regex(/^sha256:[0-9a-f]{64}$/)).max(8) }), async (call, a) => {
+  // Every service's image of the kept generations: a few each.
+  add("apps.image_keep", z.strictObject({ name: NAME, keep: z.array(z.string().regex(/^sha256:[0-9a-f]{64}$/)).max(32) }), async (call, a) => {
     await live(call, a.name);
     await images().keep(a.name, a.keep);
     return { ok: true };
@@ -377,9 +404,10 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     if (d.identityKeys) secrets.AIDENHQ_IDENTITY_KEYS = await d.identityKeys();
     const url = await d.appUrl?.(a.name);
     // The platform's own values win over the compose file's.
-    const env: Record<string, string> = { ...a.run?.env, AIDENHQ_APP: a.name, ...(calls && d.toolsUrl ? { AIDENHQ_TOOLS_URL: d.toolsUrl } : {}), ...(url ? { AIDENHQ_APP_URL: url } : {}) };
+    // Every service's (legacy gave each the platform's values).
+    const platform: Record<string, string> = { AIDENHQ_APP: a.name, ...(calls && d.toolsUrl ? { AIDENHQ_TOOLS_URL: d.toolsUrl } : {}), ...(url ? { AIDENHQ_APP_URL: url } : {}) };
     const tier = (await d.store.pool.query("select m.tier from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module where a.workspace_id = $1 and a.name = $2", [d.ws, a.name])).rows[0]?.tier;
-    const spec = AppSpec.parse({ image: a.image, ...healthOf(decl, a.run), limits: limitsOf(decl), stateful: decl.stateful === true, env, secrets, startBy, ...confinement(decl, tier === undefined ? undefined : String(tier)), ...runOf(a.run) });
+    const spec = AppSpec.parse({ image: a.image, ...healthOf(decl, a.run), limits: limitsOf(decl), stateful: decl.stateful === true, secrets, startBy, ...confinement(decl, tier === undefined ? undefined : String(tier)), ...runOf(a.run, platform) });
     // The launcher keeps the running generation serving through the pull and replaces it only at the cutover. A refused
     // or late start leaves it running and routed; only this generation's staged credential goes.
     const started = d.port.start(a.name, a.gen, spec);

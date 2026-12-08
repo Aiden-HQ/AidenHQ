@@ -50,8 +50,8 @@ function fakePort() {
       if (down.on) throw new Error("Cannot connect to the Docker daemon at unix:///var/run/docker.sock");
       return now.get(name) ?? null;
     },
-    async logs(name) {
-      return `${name} log`;
+    async logs(name, o) {
+      return [`${name} log`, o?.service, o?.tail].filter(Boolean).join(" ");
     },
     async stats() {
       return Object.fromEntries(used);
@@ -287,6 +287,51 @@ test("a deploy that never answers healthy rolls back to the last healthy image, 
   a.fake.bad.add(pinned);
   expect(await a.write("app_deploy", { name: "dash", image: pinned, grace_sec: 1 })).toMatchObject({ ok: false, rolled_back: { healthy: false } });
   expect(await a.events("app.incident")).toHaveLength(1);
+}, 60_000);
+
+test("a multi-service app starts every service with its image and settings, is probed where health.url names, and a restart and rollbacks bring back the whole generation", async () => {
+  // Each build: the web service (the main one, serving on 3000), a health listener named `app` (dash's health.url host) and a
+  // pulled cache, pinned by digest. Every image of the kept generations survives the prune.
+  let built = 0;
+  const local = (c: string, n: number) => `sha256:${c.repeat(63)}${n}`;
+  const kept: string[][] = [];
+  const images: AppImages = {
+    state: async () => ({ state: "missing" as const }), commit: async (_app, sha) => sha ?? branch.head,
+    keep: async (_name, keep) => void kept.push(keep),
+    async image(_app, sha) {
+      built++;
+      return {
+        image: local("a", built), sha: sha ?? branch.head,
+        run: { env: { BUILD: String(built) }, port: 3000, service: "web", services: [{ name: "app", image: local("b", built), env: { ROLE: "health" }, command: ["health", String(built)] }, { name: "cache", image: `redis@sha256:${"c".repeat(64)}`, env: {}, restart: "on-failure", volumes: [{ name: "cache", target: "/data" }] }] },
+      };
+    },
+  };
+  const a = await runWorld({ images });
+  h = a;
+  await a.write("app_deploy", { name: "dash" });
+  const [first] = a.fake.starts;
+  expect(first?.spec).toMatchObject({
+    image: local("a", 1), port: 3000, health: "/api/health?deep=1", healthPort: 8080, healthService: "app", service: "web",
+    env: { BUILD: "1", AIDENHQ_APP: "dash", AIDENHQ_TOOLS_URL: "http://gate:3130/apps/v1" },
+    services: [
+      { name: "app", image: local("b", 1), env: { ROLE: "health", AIDENHQ_APP: "dash", AIDENHQ_TOOLS_URL: "http://gate:3130/apps/v1" }, command: ["health", "1"] },
+      { name: "cache", image: `redis@sha256:${"c".repeat(64)}`, env: { AIDENHQ_APP: "dash", AIDENHQ_TOOLS_URL: "http://gate:3130/apps/v1" }, restart: "on-failure", volumes: [{ name: "cache", target: "/data" }] },
+    ],
+  });
+  await a.write("app_deploy", { name: "dash" });
+  a.fake.bad.add(local("a", 3));
+  expect(await a.write("app_deploy", { name: "dash", grace_sec: 1 })).toMatchObject({ ok: false, gen: 3, rolled_back: { gen: 4, to: 2, healthy: true } });
+  expect(await a.write("app_rollback", { name: "dash" })).toEqual({ ok: true, app: "dash", gen: 5, image: local("a", 1) });
+  expect(await a.write("app_restart", { name: "dash" })).toEqual({ ok: true, app: "dash", gen: 6 });
+  // Each generation ran its own build's services, exactly: the automatic rollback build 2's, the rollback and restart build 1's.
+  expect(a.fake.starts.map((x) => [x.gen, x.spec.image, x.spec.services?.[0]?.image, x.spec.services?.[0]?.command?.[1]])).toEqual([
+    [1, local("a", 1), local("b", 1), "1"], [2, local("a", 2), local("b", 2), "2"], [3, local("a", 3), local("b", 3), "3"],
+    [4, local("a", 2), local("b", 2), "2"], [5, local("a", 1), local("b", 1), "1"], [6, local("a", 1), local("b", 1), "1"],
+  ]);
+  // The prune after the restart keeps the serving generation's images and its rollback target's, every service's.
+  expect(new Set(kept.at(-1))).toEqual(new Set([local("a", 1), local("b", 1), local("a", 2), local("b", 2)]));
+  // app_logs names one service, or reads them all.
+  expect(await a.read("app_logs", { name: "dash", service: "cache", tail: 20 })).toEqual({ log: "dash log cache 20" });
 }, 60_000);
 
 test("a failed generation keeps the serving credential and route, and a second operation on the same app is busy", async () => {

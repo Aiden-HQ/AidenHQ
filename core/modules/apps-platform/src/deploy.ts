@@ -71,6 +71,12 @@ async function history(ctx: HostApi, name: string): Promise<Omit<Deploy, "run">[
     return d;
   });
 }
+// A generation's images: its main service's and every other service's (its compose settings name them).
+const imagesOf = (image: unknown, run: unknown): string[] => [
+  ...(typeof image === "string" ? [image] : []),
+  ...(isMap(run) && Array.isArray(run.services) ? run.services.flatMap((x) => (isMap(x) && typeof x.image === "string" ? [x.image] : [])) : []),
+];
+
 // The newest healthy generation below `before`, and (given `not`) another image or the same one with other compose settings.
 const runJson = (run: unknown) => (run == null ? null : JSON.stringify(run));
 async function healthy(ctx: HostApi, name: string, before?: number, not?: { image: string; run: unknown }): Promise<Deploy | undefined> {
@@ -109,13 +115,17 @@ export async function show(input: unknown, ctx: HostApi): Promise<unknown> {
   const raw = await ctx.host("apps.status", { name, stats: true });
   const now = statusOf(raw);
   if (now && isMap(raw) && isMap(raw.stats)) Object.assign(now, { stats: { cpu_pct: num(raw.stats.cpu_pct), mem_bytes: num(raw.stats.mem_bytes), mem_limit_bytes: num(raw.stats.mem_limit_bytes) } });
+  // A multi-service app's services one by one.
+  if (now && isMap(raw) && Array.isArray(raw.services)) Object.assign(now, { services: raw.services });
   const live = await ctx.host("apps.previews", {});
   const previews = (isMap(live) && Array.isArray(live.previews) ? live.previews : []).flatMap((p) => (isMap(p) && p.app === name ? [{ pr: p.pr, sha: p.sha, state: p.state, ...(p.url ? { url: p.url } : {}), ...(p.reason ? { reason: p.reason } : {}) }] : []));
   return { name, status: now, deploys: await history(ctx, name), ...(previews.length ? { previews } : {}) };
 }
 
+// One service's newest lines, or every service's (legacy app_logs: `service`, `tail` 1-1000).
 export async function logs(input: unknown, ctx: HostApi): Promise<unknown> {
-  return ctx.host("apps.logs", { name: nameOf(input) });
+  const o = isMap(input) ? input : {};
+  return ctx.host("apps.logs", { name: nameOf(input), ...(typeof o.service === "string" ? { service: o.service } : {}), ...(typeof o.tail === "number" ? { tail: o.tail } : {}) });
 }
 
 // Starts `image` as the app's next generation and waits for it to prove itself: recorded either way, routed when healthy.
@@ -176,11 +186,11 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
     return fail(`healthy, but not routed: ${message(err)}`);
   }
   await ctx.db.query("update deploys set state = 'healthy', detail = $3 where app = $1 and gen = $2", [name, gen, verdict?.note ?? null]);
-  // The app's images built from source but this one and the one a rollback returns to go.
+  // The app's images built from source but this one and the one a rollback returns to go (every service's of each).
   const back = await healthy(ctx, name, gen, { image, run: settings });
   // And the newest other image, should the rollback target share this one (only its settings differ).
-  const other = (await ctx.db.query("select image from deploys where app = $1 and state = 'healthy' and gen < $2 and image <> $3 order by gen desc limit 1", [name, gen, image])).rows[0]?.image;
-  const keep = [image, back?.image, typeof other === "string" ? other : undefined].filter((i): i is string => i !== undefined && LOCAL.test(i));
+  const other = (await ctx.db.query("select image, run from deploys where app = $1 and state = 'healthy' and gen < $2 and image <> $3 order by gen desc limit 1", [name, gen, image])).rows[0];
+  const keep = [...imagesOf(image, settings), ...(back ? imagesOf(back.image, back.run) : []), ...(other ? imagesOf(other.image, other.run) : [])].filter((i) => LOCAL.test(i));
   await ctx.host("apps.image_keep", { name, keep }).catch((err: unknown) => console.error(`apps: removing ${name}'s old images failed`, err));
   return { gen, image, healthy: true, started: true };
 }

@@ -40,6 +40,8 @@ export const AppPlan = z.object({
   roles: z.number(),
   secrets: z.array(z.string()),
   copy: z.object({ name: z.string(), kind: z.enum(["volume", "dir"]), target: z.string().nullable() }).nullable(),
+  // Legacy compose's named volumes (`app-<app>_<key>`): the new core mounts the same volume wherever the app's compose file says.
+  kept: z.array(z.string()).default([]),
   not: z.array(z.string()),
 });
 export type AppPlan = z.infer<typeof AppPlan>;
@@ -64,7 +66,7 @@ export function appsPlan(declared: Map<string, AppDecl>, legacy: LegacyApps, hos
     const share = legacy.shares[app];
     const keys = (secretsOf.get(app) ?? []).sort();
     const volumes = volumesOf.get(app) ?? [];
-    const plan: AppPlan = { app, module: d?.module ?? null, share: null, roles: 0, secrets: [], copy: null, not: [] };
+    const plan: AppPlan = { app, module: d?.module ?? null, share: null, roles: 0, secrets: [], copy: null, kept: [], not: [] };
     if (!d) {
       const had = [share ? "its shared host" : "", keys.length ? `${keys.length} secret${keys.length === 1 ? "" : "s"}` : "", volumes.length ? "its volume (kept on the host)" : "", legacy.roles[app] ? "its roles" : ""].filter(Boolean);
       plan.not.push(`no enabled module of the new core declares this app, so it does not start${had.length ? `: ${had.join(", ")} not carried` : ""}`);
@@ -92,10 +94,12 @@ export function appsPlan(declared: Map<string, AppDecl>, legacy: LegacyApps, hos
     }
     for (const key of d.secrets) if (!keys.includes(key) && !(d.database && key.endsWith("DATABASE_URL"))) plan.not.push(`secret ${key}: legacy kept no value, so set it on the app's page before it deploys`);
     const [only] = volumes;
+    plan.kept = remote ? [] : volumes.filter((v) => v.kind === "volume" && v.name.startsWith(`app-${app}_`)).map((v) => v.name);
+    const rest = volumes.filter((v) => !plan.kept.includes(v.name));
     if (volumes.length === 1 && d.stateful && only) plan.copy = { name: only.name, kind: only.kind, target: only.target };
-    else if (volumes.length) {
-      const list = volumes.map((v) => v.name).join(", ");
-      const many = volumes.length > 1;
+    else if (rest.length) {
+      const list = rest.map((v) => v.name).join(", ");
+      const many = rest.length > 1;
       plan.not.push(d.stateful ? `volumes ${list}: the app has one /data volume now, so they stay on the host as legacy left them` : `${many ? "volumes" : "volume"} ${list}: the app keeps no /data volume now, so ${many ? "they stay" : "it stays"} on the host as legacy left ${many ? "them" : "it"}`);
     }
     return plan;
@@ -109,6 +113,7 @@ export function planLine(p: AppPlan): string {
     p.roles ? `${p.roles} people's roles` : "",
     p.secrets.length ? `secrets ${p.secrets.join(", ")}` : "",
     p.copy ? `its volume ${p.copy.name}${p.copy.target ? ` (at ${p.copy.target})` : ""} into the app's /data` : "",
+    p.kept.length ? `${p.kept.length > 1 ? "its compose volumes" : "its compose volume"} ${p.kept.join(", ")} in place (its compose file mounts ${p.kept.length > 1 ? "them" : "it"} again)` : "",
   ].filter(Boolean);
   return `${p.app}${p.module ? ` (module ${p.module})` : ""}: ${carries.length ? `carries ${carries.join("; ")}` : "carries nothing of its own"}${p.not.length ? `. Not carried: ${p.not.join("; ")}` : ""}`;
 }

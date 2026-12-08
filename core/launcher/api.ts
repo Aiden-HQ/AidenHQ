@@ -8,9 +8,9 @@ import { z } from "zod";
 import type { Config } from "./config.ts";
 import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
-import { ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
-import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
-import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, LABEL, PRODUCT_OUT_OF_SCOPE } from "./protocol.ts";
+import { claimAddresses, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
+import { appNetwork, appVolume, baseDir, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, serviceArgs, serviceContainer, sessionSecrets } from "./kinds.ts";
+import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, PinnedImage, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, LABEL, PRODUCT_OUT_OF_SCOPE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
 import { ciNetworkReady, runnerBusy, startRunner } from "./runner.ts";
@@ -73,10 +73,16 @@ function bytesOf(size: string): number {
 }
 const AppLabels = z.array(
   z.object({
+    Name: z.string(),
     Config: z.object({ Labels: z.record(z.string(), z.string()).nullable() }),
-    NetworkSettings: z.object({ Networks: z.record(z.string(), z.object({ IPAddress: z.string() })).nullable() }),
+    NetworkSettings: z.object({ Networks: z.record(z.string(), z.object({ IPAddress: z.string(), IPAMConfig: z.object({ IPv4Address: z.string().optional() }).nullable().optional() })).nullable() }),
   }),
 );
+// A volume as `docker volume inspect` names it: who made it (our label, or legacy compose's) and its driver.
+const VolumeInfo = z.array(z.object({ Labels: z.record(z.string(), z.string()).nullable(), Driver: z.string(), Options: z.record(z.string(), z.string()).nullable() }));
+// An image a compose service pulls by name: what `docker pull` takes, never an option, never a local image id.
+const PullRef = z.string().regex(/^[a-z0-9][A-Za-z0-9._/:@-]{0,254}$/).refine((r) => !r.startsWith("sha256:"), "a registry reference");
+const COMPOSE_PROJECT = "com.docker.compose.project", COMPOSE_VOLUME = "com.docker.compose.volume";
 
 // A finished build's image goes into Docker once, tagged: the record names a loaded image, never a tar. The marker that it
 // was imported lives in the launcher's own run folder, since the build's out folder is the builder's to write; the tar is
@@ -131,7 +137,8 @@ export async function sweepJobs(state: string, list: Box[], now: number): Promis
 
 export function controlServer(cfg: Config, runtime: string) {
   const ctx = (): Ctx => ({ state: cfg.state, runtime, network: cfg.network.name, boxUrl: cfg.boxUrl, user: `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, now: Date.now() });
-  const latest = (list: Box[]) => list.sort((a, b) => b.gen - a.gen)[0];
+  // A run's newest container: an app's main one, never one of its other services.
+  const latest = (list: Box[]) => list.filter((b) => b.service === null).sort((a, b) => b.gen - a.gen)[0];
   const builds = appBuilds({ state: cfg.state });
   const locks = new Map<string, Promise<unknown>>();
   // One mutation of a run at a time (launch, publish a context, stop, purge), so two PUTs of one generation make one container.
@@ -387,9 +394,11 @@ export function controlServer(cfg: Config, runtime: string) {
   async function launch(id: string, { gen, spec }: PutRun) {
     const have = await boxes(id);
     if (have.some((b) => b.gen > gen)) throw new Problem(409, "stale_gen", `run ${id} is at a higher generation`);
-    const same = have.find((b) => b.gen === gen);
-    // A container that never started (the launch was cut off) is removed and run again.
-    if (same && same.state !== "created") return view(same);
+    const same = have.find((b) => b.gen === gen && b.service === null);
+    // A container that never started (the launch was cut off) is removed and run again; an app's generation counts as
+    // started only with every one of its services.
+    const whole = spec.kind !== "app" || (spec.services ?? []).every((x) => have.some((b) => b.gen === gen && b.service === x.name && b.state !== "created"));
+    if (same && same.state !== "created" && whole) return view(same);
     if (spec.kind === "runner") return launchRunner(id, gen, spec, have);
     // Refused before anything of the running generation changes: an untrusted app runs only under gVisor.
     if (spec.kind === "app" && spec.untrusted && runtime !== "runsc") throw new Problem(400, "refused", "this app is untrusted: it runs only under gVisor (runsc), which this server lacks; install gVisor (see the install guide)");
@@ -417,12 +426,15 @@ export function controlServer(cfg: Config, runtime: string) {
       if (!staging.has(id)) startStaging(id, (t) => stageImages(id, spec.image, spec.scanProduct === true, t), "images");
       throw new Problem(503, "busy", "staging the images to scan");
     }
-    // A running app keeps serving until its replacement's image, network, volume and secrets are ready.
+    if (spec.kind === "app") checkServices(spec);
+    // A running app keeps serving until its replacement's images, network, volumes and secrets are ready.
     const app = spec.kind === "app" ? await prepareApp(id, gen, spec) : spec.kind === "job" && spec.network !== "boxes" && "canary" in spec.network ? { hosts: [`gate:${await ensureCanaryNetwork(id, cfg.apps.pool, cfg.apps.members)}`] } : undefined;
     if (spec.kind === "app" && spec.startBy !== undefined && Date.now() > spec.startBy) throw new Problem(409, "too_late", `the image for run ${id} is ready, but its start window passed: start it again`);
-    // A generation that will not stop never runs beside the next (an app's would share its volume). A stopped app is kept
-    // until its replacement starts, and started again if it does not; anything else goes now.
-    const kept = have.filter((b) => b.kind === "app" && b.state !== "created");
+    // A generation that will not stop never runs beside the next (an app's would share its volumes). A stopped app (every
+    // container of it) is kept until its replacement starts, and started again if it does not; anything else goes now.
+    const kept = have.filter((b) => b.kind === "app" && b.state !== "created" && b.gen < gen);
+    // The replaced generation's addresses, taken by the new one only when nothing else is free: its main's last of all.
+    const old = spec.kind === "app" ? await addressesOf(kept.filter((b) => b.state === "running"), appNetwork(id)) : new Map<string, string>();
     for (const b of kept) await stopBox(b.name);
     for (const b of have.filter((x) => !kept.includes(x))) await rmBox(b.name);
     const out = freshOut(id, gen, spec.kind);
@@ -453,24 +465,84 @@ export function controlServer(cfg: Config, runtime: string) {
       mkdirSync(join(cfg.state, "env"), { recursive: true, mode: 0o700 });
       writeFileSync(envFile, Object.entries(sessionSecrets(token)).map(([k, v]) => `${k}=${v}\n`).join(""), { mode: 0o600 });
     }
+    // A job on an app's network takes an address none of the app's containers holds, so a stopped service gets its own back.
+    const onAppNet = spec.kind === "job" && spec.network !== "boxes" && "app" in spec.network ? appRunId(spec.network.app) : undefined;
+    const prev = latest(kept), prevMain = prev ? old.get(prev.name) : undefined;
+    const last = [...[...old.entries()].filter(([n]) => n !== prev?.name).map(([, ip]) => ip), ...(prevMain ? [prevMain] : [])];
+    const noAddress = (e: unknown) => new Problem(503, "busy", e instanceof Error ? e.message : String(e));
+    const claim = spec.kind === "app"
+      ? await claimAddresses(appNetwork(id), 1 + (spec.services?.length ?? 0), { last }).catch((e: unknown) => restore(kept, noAddress(e)))
+      : onAppNet ? await claimAddresses(appNetwork(onAppNet), 1, { reserved: [...(await addressesOf(await boxes(onAppNet), appNetwork(onAppNet), true)).values()] }).catch((e: unknown) => {
+          throw noAddress(e);
+        })
+      : undefined;
+    const made: string[] = [];
     try {
-      const r = await docker(runArgs(id, gen, spec, { ...ctx(), ...(envFile ? { envFile } : {}), ...(app ? { hosts: app.hosts, ...("blank" in app ? { blankLabels: app.blank } : {}) } : {}), ...(spec.kind === "build" && spec.base ? { baseDigest: baseDigest(id) } : {}) }), { timeoutMs: RUN_MS });
-      if (r.exitCode !== 0) {
-        await removeBox(containerName(id, gen));
-        throw new Problem(500, "docker_run_failed", r.stderr.trim());
-      }
+      const base = { ...ctx(), ...(envFile ? { envFile } : {}), ...(spec.kind === "build" && spec.base ? { baseDigest: baseDigest(id) } : {}) };
+      const run = async (name: string, args: string[]) => {
+        made.push(name);
+        const r = await docker(args, { timeoutMs: RUN_MS });
+        if (r.exitCode !== 0) throw new Problem(500, "docker_run_failed", `${r.stderr.trim()}`);
+      };
+      if (spec.kind === "app" && app && "blank" in app) {
+        // Every service names every other (and the main) by its name, at the addresses claimed for this generation.
+        const [mainIp = "", ...others] = claim?.ips ?? [];
+        const services = spec.services ?? [];
+        const hosts = [...app.hosts, ...(spec.service ? [`${spec.service}:${mainIp}`] : []), ...services.map((x, i) => `${x.name}:${others[i] ?? ""}`)];
+        const one = (x: (typeof services)[number], i: number) => run(serviceContainer(id, gen, x.name), serviceArgs(id, gen, { ...spec, one: x }, { ...base, hosts, blankLabels: app.blank.get(x.image) ?? [], ip: others[i] ?? "" }));
+        for (const [i, x] of services.entries()) if (!x.late) await one(x, i);
+        await run(containerName(id, gen), runArgs(id, gen, spec, { ...base, hosts, blankLabels: app.blank.get(spec.image) ?? [], ip: mainIp }));
+        for (const [i, x] of services.entries()) if (x.late) await one(x, i);
+      } else await run(containerName(id, gen), runArgs(id, gen, spec, { ...base, ...(app ? { hosts: app.hosts } : {}), ...(claim ? { ip: claim.ips[0] ?? "" } : {}) }));
     } catch (e) {
-      const back = latest(kept);
-      if (back) await docker(["start", back.name], { timeoutMs: 30_000 });
-      throw e instanceof Refused ? new Problem(400, "refused", e.message) : e;
+      for (const n of made) await removeBox(n);
+      await restore(kept, e instanceof Refused ? new Problem(400, "refused", e.message) : e);
     } finally {
+      claim?.release();
       if (envFile) rmSync(envFile, { force: true });
     }
     for (const b of kept) await rmBox(b.name);
-    const made = latest(await boxes(id));
-    if (!made) throw new Problem(500, "docker_run_failed", "the container is gone");
+    const now = latest(await boxes(id));
+    if (!now) throw new Problem(500, "docker_run_failed", "the container is gone");
     if (spec.kind === "app") for (const g of listConfined(join(runDir(cfg.state, id), "app"), "")) if (g !== `g${gen}`) rmSync(join(runDir(cfg.state, id), "app", g), { recursive: true, force: true });
-    return view(made);
+    return view(now);
+  }
+
+  // A replacement that did not start: the replaced generation (every container of it) starts again, and the failure stands.
+  async function restore(kept: Box[], e: unknown): Promise<never> {
+    const back = latest(kept);
+    for (const b of kept.filter((x) => x.gen === back?.gen).sort((a, b) => Number(a.service === null) - Number(b.service === null))) {
+      const r = await docker(["start", b.name], { timeoutMs: 30_000 });
+      if (r.exitCode !== 0) console.error(`launcher: restarting ${b.name} after a failed replacement failed: ${r.stderr.trim().slice(0, 300)}`);
+    }
+    throw e;
+  }
+
+  // Each container's address on `network`: the one it holds now, or (`fixed`) the one it was given to keep (a stopped one too).
+  async function addressesOf(list: Box[], network: string, fixed = false): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    if (!list.length) return out;
+    const r = await docker(["inspect", ...list.map((b) => b.name)]);
+    if (r.exitCode !== 0 && !r.stdout.trim().startsWith("[")) return out;
+    for (const x of AppLabels.parse(JSON.parse(r.stdout || "[]"))) {
+      const n = x.NetworkSettings.Networks?.[network];
+      const ip = fixed ? n?.IPAMConfig?.IPv4Address : n?.IPAddress;
+      if (ip) out.set(x.Name.replace(/^\//, ""), ip);
+    }
+    return out;
+  }
+
+  // An app's services are named apart from each other, from its main service and from the network's members (and
+  // localhost): every one is a host name every container of the app resolves.
+  function checkServices(spec: AppSpec) {
+    const taken = new Set(["localhost", ...cfg.apps.members.map((m) => m.role)]);
+    for (const n of [spec.service, ...(spec.services ?? []).map((x) => x.name)]) {
+      if (n === undefined) continue;
+      if (taken.has(n.toLowerCase())) throw new Problem(400, "refused", `service ${n}: the name is ${n.toLowerCase() === "localhost" ? "the container's own" : "a platform member's"} on the app's network`);
+      taken.add(n.toLowerCase());
+    }
+    if (spec.services?.length && !spec.service) throw new Problem(400, "refused", "a multi-service app names its main service");
+    if (spec.healthService && !spec.services?.some((x) => x.name === spec.healthService)) throw new Problem(400, "refused", `health names service ${spec.healthService}, which the app does not run`);
   }
 
   // A runner: the launcher's own image, only on a CI network that is exactly computer-net.sh's; an earlier container of the
@@ -495,36 +567,54 @@ export function controlServer(cfg: Config, runtime: string) {
   }
 
   async function prepareApp(id: string, gen: number, spec: AppSpec) {
-    if ((await docker(["image", "inspect", spec.image])).exitCode !== 0) {
-      const p = await docker(["pull", spec.image], { timeoutMs: RUN_MS });
-      if (p.exitCode !== 0) throw new Problem(500, "docker_pull_failed", p.stderr.trim());
+    // Every service's image: pulled when missing (a sidecar's pinned by digest, as the kernel resolved it). A container
+    // inherits its image's labels. The launcher finds its boxes by its own labels, so an image carrying one is refused before
+    // anything is replaced; Docker Compose's (a base image built by compose has them) are blanked at run, so the app never
+    // passes for a release service (compose matches a project by its value).
+    const blank = new Map<string, string[]>();
+    for (const image of new Set([spec.image, ...(spec.services ?? []).map((x) => x.image)])) {
+      if ((await docker(["image", "inspect", image])).exitCode !== 0) {
+        const p = await docker(["pull", image], { timeoutMs: RUN_MS });
+        if (p.exitCode !== 0) throw new Problem(500, "docker_pull_failed", p.stderr.trim());
+      }
+      const labels = await docker(["image", "inspect", "-f", "{{json .Config.Labels}}", image]);
+      const keys = Object.keys(z.record(z.string(), z.string()).nullable().parse(JSON.parse(labels.stdout.trim() || "null")) ?? {});
+      const taken = keys.find((k) => k.startsWith("aidenhq.") && !IMAGE_LABELS.has(k));
+      if (labels.exitCode !== 0 || taken) throw new Problem(400, "refused", taken ? `image ${image} carries the label ${taken}, which only the launcher sets` : `image ${image} could not be read`);
+      blank.set(image, keys.filter((k) => k.startsWith("com.docker.compose.")));
     }
-    // A container inherits its image's labels. The launcher finds its boxes by its own labels, so an image carrying one is
-    // refused before anything is replaced; Docker Compose's (a base image built by compose has them) are blanked at run, so
-    // the app never passes for a release service (compose matches a project by its value).
-    const labels = await docker(["image", "inspect", "-f", "{{json .Config.Labels}}", spec.image]);
-    const keys = Object.keys(z.record(z.string(), z.string()).nullable().parse(JSON.parse(labels.stdout.trim() || "null")) ?? {});
-    const taken = keys.find((k) => k.startsWith("aidenhq.") && !IMAGE_LABELS.has(k));
-    if (labels.exitCode !== 0 || taken) throw new Problem(400, "refused", taken ? `image ${spec.image} carries the label ${taken}, which only the launcher sets` : `image ${spec.image} could not be read`);
-    const blank = keys.filter((k) => k.startsWith("com.docker.compose."));
     const subnet = await ensureAppNetwork(appNetwork(id), id, cfg.apps.pool, cfg.apps.members);
-    if (spec.stateful) {
-      const owner = await volumeOwner(id);
-      if (owner === undefined) {
-        const v = await docker(["volume", "create", "--label", `${EXTRA.app}=${id}`, appVolume(id)]);
-        if (v.exitCode !== 0) throw new Problem(500, "docker_volume_failed", v.stderr.trim());
-      } else if (owner !== id) throw new Problem(409, "volume_taken", `volume ${appVolume(id)} is not this app's`);
-    }
+    if (spec.stateful) await ensureVolume(id, appVolume(id));
+    for (const x of [{ name: spec.service ?? "", volumes: spec.volumes }, ...(spec.services ?? [])]) for (const v of x.volumes ?? []) await ensureVolume(id, composeVolume(id, x.name, v), v.name);
     writeSecrets(id, gen, spec.secrets);
     return { hosts: memberHosts(subnet, cfg.apps.members), blank };
   }
 
-  // The run an app's volume belongs to (its label), or undefined when Docker says there is no such volume.
-  async function volumeOwner(id: string) {
-    const r = await docker(["volume", "inspect", "-f", "{{json .Labels}}", appVolume(id)]);
-    if (r.exitCode !== 0 && /no such volume/i.test(r.stderr)) return undefined;
+  // A volume of the app's own: made with its label, or one it already holds. A named compose volume legacy compose made for
+  // the app (its project and key, the local driver, no options) is the app's too, so its data stays where legacy left it.
+  async function ensureVolume(id: string, name: string, key?: string) {
+    const r = await docker(["volume", "inspect", name]);
+    if (r.exitCode !== 0 && /no such volume/i.test(r.stderr)) {
+      const v = await docker(["volume", "create", "--label", `${EXTRA.app}=${id}`, name]);
+      if (v.exitCode !== 0) throw new Problem(500, "docker_volume_failed", v.stderr.trim());
+      return;
+    }
     if (r.exitCode !== 0) throw new Problem(500, "docker_volume_failed", r.stderr.trim());
-    return (z.record(z.string(), z.string()).nullable().parse(JSON.parse(r.stdout)) ?? {})[EXTRA.app] ?? "";
+    const [info] = VolumeInfo.parse(JSON.parse(r.stdout));
+    const l = info?.Labels ?? {};
+    const legacy = key !== undefined && l[COMPOSE_PROJECT] === id && l[COMPOSE_VOLUME] === key && info?.Driver === "local" && !Object.keys(info.Options ?? {}).length;
+    if (l[EXTRA.app] !== id && !legacy) throw new Problem(409, "volume_taken", `volume ${name} is not this app's`);
+  }
+
+  // Every volume the app holds (its own label, or legacy compose's project), removed with the app.
+  async function appVolumes(id: string): Promise<string[]> {
+    const out: string[] = [];
+    for (const label of [`${EXTRA.app}=${id}`, `${COMPOSE_PROJECT}=${id}`]) {
+      const r = await docker(["volume", "ls", "-q", "--filter", `label=${label}`]);
+      if (r.exitCode !== 0) throw new Problem(500, "docker_volume_failed", r.stderr.trim());
+      out.push(...r.stdout.split("\n").filter(Boolean));
+    }
+    return [...new Set(out)];
   }
 
   // Readable by any uid in the box (the app runs as its image's user); on the host the run's 0700 `app` folder keeps them.
@@ -543,26 +633,49 @@ export function controlServer(cfg: Config, runtime: string) {
     chmodSync(dir, 0o755);
   }
 
-  // A running app's `ip:port` on its own network and its health path, inspected from Docker and the labels the launcher set.
+  // A running app's `ip:port` on its own network, where its health answers (its health path, at its own port, or at another
+  // service's address), inspected from Docker and the labels the launcher set.
   async function appAddress(b: Box): Promise<{ address: string; health: string } | undefined> {
     if (b.state !== "running") return undefined;
-    const r = await docker(["inspect", b.name]);
-    const x = r.exitCode === 0 ? AppLabels.parse(JSON.parse(r.stdout))[0] : undefined;
+    const inspect = async (name: string) => {
+      const r = await docker(["inspect", name]);
+      return r.exitCode === 0 ? AppLabels.parse(JSON.parse(r.stdout))[0] : undefined;
+    };
+    const x = await inspect(b.name);
     const ip = x?.NetworkSettings.Networks?.[appNetwork(b.id)]?.IPAddress, l = x?.Config.Labels ?? {};
-    return ip && l[EXTRA.port] ? { address: `${ip}:${l[EXTRA.port]}`, health: l[EXTRA.health] ?? "/" } : undefined;
+    if (!ip || !l[EXTRA.port]) return undefined;
+    const svc = l[EXTRA.healthService];
+    const at = svc ? (await inspect(serviceContainer(b.id, b.gen, svc)))?.NetworkSettings.Networks?.[appNetwork(b.id)]?.IPAddress : ip;
+    const path = l[EXTRA.health] ?? "/";
+    return { address: `${ip}:${l[EXTRA.port]}`, health: at ? `${at}:${l[EXTRA.healthPort] ?? l[EXTRA.port]}${path}` : "" };
   }
 
+  // A generation is running only when every service of it runs (a one-shot service that finished well is done, not down);
+  // healthy when its health answers and no service is down; its restarts are every service's together, so any restart shows.
   async function appStatus(b: Box): Promise<AppStatus> {
     const at = await appAddress(b);
-    // Built from the inspected address and the labels the launcher set, never a URL from the caller.
-    const healthy = at
-      ? await fetch(`http://${at.address}${at.health}`, { redirect: "manual", signal: AbortSignal.timeout(HEALTH_MS) })
+    // Built from the inspected addresses and the labels the launcher set, never a URL from the caller.
+    const answers = at?.health
+      ? await fetch(`http://${at.health}`, { redirect: "manual", signal: AbortSignal.timeout(HEALTH_MS) })
           .then((res) => (res.body?.cancel(), res.ok))
           .catch(() => false)
       : false;
-    return { gen: b.gen, state: b.state === "created" ? "missing" : b.state, healthy, restarts: b.restarts, exitCode: b.exitCode, oom: b.oom, address: at?.address ?? null, startedAt: b.startedAt };
+    const labels = await docker(["inspect", "-f", `{{index .Config.Labels "${EXTRA.services}"}}`, b.name]);
+    const [main = "", ...expected] = labels.exitCode === 0 ? labels.stdout.trim().split(",").filter(Boolean) : [];
+    if (!expected.length) return { gen: b.gen, state: b.state === "created" ? "missing" : b.state, healthy: answers, restarts: b.restarts, exitCode: b.exitCode, oom: b.oom, address: at?.address ?? null, startedAt: b.startedAt };
+    const all = (await boxes(b.id)).filter((x) => x.gen === b.gen);
+    const one = (name: string, x: Box | undefined) => ({ name, state: !x || x.state === "created" ? ("missing" as const) : x.state, restarts: x?.restarts ?? 0, exitCode: x?.exitCode ?? null, oom: x?.oom ?? false });
+    const services = [one(main, b), ...expected.map((n) => one(n, all.find((x) => x.service === n)))];
+    const done = (s: (typeof services)[number], n: string) => s.state === "exited" && s.exitCode === 0 && !/^(always|unless-stopped)$/.test(all.find((x) => x.service === n)?.policy ?? "unless-stopped");
+    const down = services.filter((s, i) => s.state !== "running" && !(i > 0 && done(s, s.name)));
+    const first = down[0];
+    return {
+      gen: b.gen, state: first?.state ?? "running", healthy: answers && !down.length, restarts: services.reduce((t, s) => t + s.restarts, 0),
+      exitCode: first?.exitCode ?? null, oom: services.some((s) => s.oom), address: at?.address ?? null, startedAt: b.startedAt, services,
+    };
   }
 
+  // Every running app's CPU and memory, its services together.
   async function appStats(): Promise<Record<string, AppStats>> {
     const running = new Map<string, string>();
     for (const b of await boxes()) if (b.kind === "app" && b.state === "running" && b.id.startsWith("app-")) running.set(b.name, b.id.slice(4));
@@ -575,7 +688,8 @@ export function controlServer(cfg: Config, runtime: string) {
       const app = x.success ? running.get(x.data.Name) : undefined;
       if (!x.success || !app) continue;
       const [used = "", limit = ""] = x.data.MemUsage.split("/").map((v) => v.trim());
-      out[app] = { cpu_pct: Number.parseFloat(x.data.CPUPerc) || 0, mem_bytes: bytesOf(used), mem_limit_bytes: bytesOf(limit) };
+      const was = out[app] ?? { cpu_pct: 0, mem_bytes: 0, mem_limit_bytes: 0 };
+      out[app] = { cpu_pct: was.cpu_pct + (Number.parseFloat(x.data.CPUPerc) || 0), mem_bytes: was.mem_bytes + bytesOf(used), mem_limit_bytes: was.mem_limit_bytes + bytesOf(limit) };
     }
     return out;
   }
@@ -678,8 +792,8 @@ export function controlServer(cfg: Config, runtime: string) {
     return builds.start(app, id, o);
   }
 
-  const logs = async (name: string) => {
-    const r = await docker(["logs", "--tail", "400", name], { max: 64 * 1024 });
+  const logs = async (name: string, tail = 400) => {
+    const r = await docker(["logs", "--tail", String(tail), name], { max: 64 * 1024 });
     // Postgres keeps no NUL in text or JSON.
     return Array.from((r.stdout + r.stderr).replaceAll("\0", "")).slice(-64 * 1024).join("");
   };
@@ -782,6 +896,20 @@ export function controlServer(cfg: Config, runtime: string) {
       }
       throw new Problem(404, "not_found");
     }
+    // An image a compose service pulls by name (legacy pulled any registry reference): pulled now and answered by its
+    // repository's digest, which the generation then names, so a restart or rollback runs exactly it again.
+    if (m === "POST" && p === "/app-pulls") {
+      const ref = PullRef.parse(z.strictObject({ ref: z.string() }).parse(JSON.parse((await body(req, JSON_MAX)).toString("utf8"))).ref);
+      if (PinnedImage.safeParse(ref).success) return json(res, 200, { image: ref });
+      const pulled = await docker(["pull", ref], { timeoutMs: RUN_MS });
+      if (pulled.exitCode !== 0) throw new Problem(502, "pull_failed", `pulling ${ref}: ${pulled.stderr.trim().slice(0, 300)}`);
+      const r = await docker(["image", "inspect", "-f", "{{json .RepoDigests}}", ref]);
+      const digests = r.exitCode === 0 ? (z.array(z.string()).nullable().parse(JSON.parse(r.stdout.trim() || "null")) ?? []) : [];
+      const repo = (x: string) => x.replace(/@.*$/, "").replace(/:[^/:]*$/, "").replace(/^(docker\.io|index\.docker\.io|registry-1\.docker\.io)\//, "").replace(/^library\//, "");
+      const pinned = digests.find((d) => repo(d) === repo(ref));
+      if (!pinned || !PinnedImage.safeParse(pinned).success) throw new Problem(502, "pull_failed", `${ref} has no registry digest to pin`);
+      return json(res, 200, { image: pinned });
+    }
     const ai = /^\/app-images\/([^/]+)$/.exec(p);
     if (m === "DELETE" && ai) {
       const keep = url.searchParams.getAll("keep").map((k) => z.string().regex(/^sha256:[0-9a-f]{64}$/).parse(k));
@@ -838,7 +966,21 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     if (sub === "logs" || sub === "app" || sub === "progress") {
       if (!b) throw new Problem(404, "not_found");
-      if (sub === "logs") return json(res, 200, { log: await logs(b.name) });
+      if (sub === "logs") {
+        const tail = z.coerce.number().int().min(1).max(1000).catch(400).parse(url.searchParams.get("tail") ?? "400");
+        const service = url.searchParams.get("service");
+        if (b.kind !== "app") return json(res, 200, { log: await logs(b.name, tail) });
+        // An app's main service, one of its others by name, or (none named) each in turn, as `docker compose logs` gave them.
+        const all = (await boxes(id)).filter((x) => x.gen === b.gen && x.service !== null);
+        const names = (await docker(["inspect", "-f", `{{index .Config.Labels "${EXTRA.services}"}}`, b.name])).stdout.trim().split(",").filter(Boolean);
+        const main = names[0];
+        if (service !== null && service !== main && !all.some((x) => x.service === service)) throw new Problem(400, "no_service", `app run ${id} has no service ${service.slice(0, 63)}`);
+        if (service !== null && service !== main) return json(res, 200, { log: await logs(serviceContainer(id, b.gen, service), tail) });
+        if (service !== null || !all.length) return json(res, 200, { log: await logs(b.name, tail) });
+        const parts = [`== ${main ?? "main"} ==\n${await logs(b.name, tail)}`];
+        for (const x of all) parts.push(`== ${x.service} ==\n${await logs(x.name, tail)}`);
+        return json(res, 200, { log: parts.join("\n") });
+      }
       if (sub === "app") {
         if (b.kind !== "app") throw new Problem(404, "not_found");
         return json(res, 200, await appStatus(b));
@@ -888,8 +1030,8 @@ export function controlServer(cfg: Config, runtime: string) {
       if (id.startsWith("app-")) await builds.prune(id.slice("app-".length), []);
       await removeAppNetwork(appNetwork(id));
       await removeCanaryNetwork(id);
-      if ((await volumeOwner(id)) === id) {
-        const v = await docker(["volume", "rm", appVolume(id)]);
+      for (const name of await appVolumes(id)) {
+        const v = await docker(["volume", "rm", name]);
         if (v.exitCode !== 0) throw new Problem(500, "docker_volume_failed", v.stderr.trim());
       }
       rmSync(runDir(cfg.state, id), { recursive: true, force: true });
