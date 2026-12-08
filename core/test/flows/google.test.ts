@@ -141,6 +141,9 @@ test("untrash restores exactly the messages read; a reply that arrived since ref
   let current = { ...thread, messages: [...thread.messages, { id: "m3", threadId: "t-0001" }] };
   g.vendor.state.answer = (r) => {
     if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: current.messages } };
+    // The read-back is one written message, never the whole thread: the untrash put each one back in the Inbox.
+    const one = /\/messages\/(m\d)$/.exec(path(r))?.[1];
+    if (r.method === "GET" && one) return { status: 200, body: { id: one, threadId: "t-0001", labelIds: ["INBOX"] } };
     if (r.method === "GET") return { status: 200, body: current };
     return { status: 204 };
   };
