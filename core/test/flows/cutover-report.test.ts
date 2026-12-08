@@ -68,8 +68,10 @@ describe("the import report's task", () => {
     await postReport(open.owner);
     const [task] = await reportTasks(open);
     const body = String(task?.body);
-    expect(body).toContain("```\ngrant-<draft>: kept <b>bold</b> and a fence\n```");
-    expect(body).toContain("````\napp-fence: text with ``` inside\n````");
+    const grant = body.slice(body.indexOf("## grant"), body.indexOf("## pairing"));
+    expect(grant).toStartWith("## grant\n\n```\n");
+    expect(grant).toEndWith("grant-<draft>: kept <b>bold</b> and a fence\n```\n\n");
+    expect(body).toContain("## app\n\n````\napp-fence: text with ``` inside\n````");
   });
 
   test("a single row cut at MAX_LINE points at the task holding it whole", async () => {
