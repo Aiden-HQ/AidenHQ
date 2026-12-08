@@ -34,7 +34,7 @@ export type DeployPort = () => Promise<Deploy>;
 /** A keyword search over tasks, best match first (`open`: only tasks not done or cancelled, before the limit applies), within the caller's transaction. */
 export type TaskSearch = (tx: Tx, ws: string, q: string, o: { limit: number; open: boolean }) => Promise<{ identifier: string; status: string; title: string }[]>;
 /** The fleet's flow over a window, as the Board draws it: totals, each declared journey, code churn and the latest tasks (one task's alone when `task` is given). */
-export type FlowRead = (tx: Tx, o: { since: Date; limit: number; now: Date; task?: number }) => Promise<unknown>;
+export type FlowRead = (tx: Tx, o: { ws: WorkspaceId; since: Date; limit: number; now: Date; task?: number }) => Promise<unknown>;
 
 export type ToolEnv = {
   a: AttemptCtx;

@@ -252,7 +252,7 @@ export async function flow(tx: Tx, ws: WorkspaceId, o: { since: Date; limit: num
        (select count(*) from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.started_at >= $2) as attempts,
        (select count(*) from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.ended_at >= $2 and a.state = 'failed') as failed
      from events.log l join core.tasks t on t.workspace_id = l.workspace_id and t.id = l.task_id left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
-     where l.workspace_id = $1 and l.at >= $2 and ($4::int is null or t.number = $4) group by t.id, t.number, t.title, t.status, g.key, g.name, t.workspace_id order by max(l.position) desc limit $3`,
+     where l.workspace_id = $1 and l.at >= $2 and ($4::bigint is null or t.number = $4::bigint) group by t.id, t.number, t.title, t.status, g.key, g.name, t.workspace_id order by max(l.position) desc limit $3`,
     [ws, o.since, o.limit, o.task ?? null],
   );
   const counted = await tx.query(
