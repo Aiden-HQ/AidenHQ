@@ -391,6 +391,7 @@ export function createToolHost(d: Deps): ToolHost {
     if (bad) return refuse("render_mismatch", `${c.connection}.${c.tool} rendered something other than what was signed: ${bad}`);
     if ("requests" in plan.data) {
       const requests = plan.data.requests.map((q) => bindRequest(o.c, q));
+      const report = plan.data.report ? { report: plan.data.report } : {};
       // Who sends it is decided now and hashed with it: the App where it covers the target with every permission the
       // plan needs, else the account prepare fixed. A broken App refuses the write; it is never sent as the owner instead.
       const need = o.c.app ? planNeed(o.c, requests) : undefined;
@@ -398,7 +399,7 @@ export function createToolHost(d: Deps): ToolHost {
       // An App-only connection has no sign-in to file as: a write its App can't send is refused.
       const only = o.c.app?.only === true;
       if (only && !need) return refuse("app_required", `${c.connection} is its App's alone, and this write is not a repository request that App can send`);
-      if (!need || !mint) return only ? refuse("app_required", `${c.connection}'s ${need?.identity ?? "install"} App is not set up, so nothing was filed`) : { rendered: { requests } };
+      if (!need || !mint) return only ? refuse("app_required", `${c.connection}'s ${need?.identity ?? "install"} App is not set up, so nothing was filed`) : { rendered: { requests, ...report } };
       let minted: { app: string } | undefined;
       try {
         minted = await mint.token(need.target, need.permissions, { fresh: true });
@@ -406,7 +407,7 @@ export function createToolHost(d: Deps): ToolHost {
         return refuse("app_broken", `${c.connection}'s App can't be used, so nothing was filed (it is never sent as the owner instead): ${errText(err)}`);
       }
       if (only && !minted) return refuse("app_required", `the ${need.identity} App is not installed on ${need.target}, or has not accepted what this write needs, so nothing was filed`);
-      return { rendered: { requests }, ...(minted ? { account: appAccount(minted.app) } : {}) };
+      return { rendered: { requests, ...report }, ...(minted ? { account: appAccount(minted.app) } : {}) };
     }
     // The push is encrypted when it is sent; here it only has to name a subscription the kernel holds. `all` is the
     // owner's every device, fixed now so the stored write names exactly the devices it reaches.

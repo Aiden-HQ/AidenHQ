@@ -244,16 +244,15 @@ export async function churn(tx: Tx, ws: WorkspaceId, now: Date): Promise<Churn |
 }
 
 /** Journeys: the events of each task over the window, grouped by task, newest activity first; attempts and failures are the window's too. */
-/** `task`: only that task's journey (by number), with no fleet-wide lifecycles or churn. */
-export async function flow(tx: Tx, ws: WorkspaceId, o: { since: Date; limit: number; declared?: JourneyDecl[]; now?: Date; task?: number }): Promise<Flow> {
+export async function flow(tx: Tx, ws: WorkspaceId, o: { since: Date; limit: number; declared?: JourneyDecl[]; now?: Date }): Promise<Flow> {
   const { rows } = await tx.query(
     `select t.id, t.number, t.title, t.status, g.key, g.name, min(l.at) as first, max(l.at) as last,
        (array_agg(json_build_object('at', l.at, 'kind', l.kind) order by l.position desc))[1:12] as events,
        (select count(*) from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.started_at >= $2) as attempts,
        (select count(*) from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.ended_at >= $2 and a.state = 'failed') as failed
      from events.log l join core.tasks t on t.workspace_id = l.workspace_id and t.id = l.task_id left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
-     where l.workspace_id = $1 and l.at >= $2 and ($4::bigint is null or t.number = $4::bigint) group by t.id, t.number, t.title, t.status, g.key, g.name, t.workspace_id order by max(l.position) desc limit $3`,
-    [ws, o.since, o.limit, o.task ?? null],
+     where l.workspace_id = $1 and l.at >= $2 group by t.id, t.number, t.title, t.status, g.key, g.name, t.workspace_id order by max(l.position) desc limit $3`,
+    [ws, o.since, o.limit],
   );
   const counted = await tx.query(
     `select (select count(distinct l.task_id) from events.log l where l.workspace_id = $1 and l.at >= $2 and l.kind = 'task.created') as started,
@@ -265,8 +264,8 @@ export async function flow(tx: Tx, ws: WorkspaceId, o: { since: Date; limit: num
   const totals = z.object({ started: z.coerce.number(), finished: z.coerce.number(), open: z.coerce.number(), failed: z.coerce.number() }).parse(counted.rows[0]);
   return {
     totals,
-    lifecycles: o.task === undefined ? await lifecycles(tx, ws, o.declared ?? [], o.since) : [],
-    churn: o.task === undefined ? await churn(tx, ws, o.now ?? new Date()) : null,
+    lifecycles: await lifecycles(tx, ws, o.declared ?? [], o.since),
+    churn: await churn(tx, ws, o.now ?? new Date()),
     journeys: rows.map((x) => {
       const r = Row.parse(x);
       return {

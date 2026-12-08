@@ -38,6 +38,8 @@ apps:
     description: A shared tracker with an agent API, reads and actions, over one source.
     owner: tracker-bot
     own_repo: example-org/tracker
+    roles:
+      - { name: viewer, meaning: "Reads every board, never edits one." }
     port: 8081
     health: { url: "http://app:8080/health" }
     database: warehouse

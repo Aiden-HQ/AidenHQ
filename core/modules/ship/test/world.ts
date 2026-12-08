@@ -32,6 +32,13 @@ const stubs = (): Record<string, { manifest: string; main?: string; agent?: stri
       pr_note: { none: "posts a status note" }
       pr_assign: { none: "assigns a person" }
       pr_resolve_thread: { none: "resolves a review thread" }
+  github_approve:
+    transport: { kind: worker }
+    tools:
+      destructive: [pr_approve]
+      review: { pr_approve: none }
+    sends:
+      pr_approve: { none: "approves a PR as the App" }
 settings:
   github_fleet_org:
     title: Fleet org
@@ -50,8 +57,8 @@ worker: { entry: src/main.ts }`,
     // The approval check, as the code host lists it: the required context, or its neutral observe twin.
     const holds = f.holds === "observe" ? [{ name: "aidenhq/approval-holds (observe)", status: "neutral" }] : f.holds ? [{ name: "aidenhq/approval-holds", status: f.holds === "pass" ? "success" : f.holds === "fail" ? "failure" : "in_progress" }] : [];
     const checks = [...base, ...holds];
-    const ready = f.review.passed && f.checks.state === "green" && !f.retarget;
-    return { state: f.state.toUpperCase(), head: f.head, head_ref: f.headRef ?? "agent/1/x", title: f.title ?? "feat: a change", author: f.author ?? "zed", draft: f.draft, fork: f.fork, head_repo: f.fork ? "zed/api" : "acme/api", can_modify: f.canModify ?? false, labels: f.labels, merge_state: f.dirty ? "DIRTY" : f.behind ? "BEHIND" : null, review_requested: f.reviewRequested ?? false, changes_requested: f.changesRequested ?? false, task: f.task ?? null, published: f.published ?? false, checks, open_findings: f.review.open_findings, tier: f.tier ?? null, member_comments: f.member_comments, approved: f.approved ?? false, open_threads: (f.threads ?? []).map((t) => ({ id: t.id, comment: t.comment, path: t.path ?? "a.ts", author: "maya", can_resolve: t.canResolve ?? true })), merge: ready ? (f.queue ? { do: "merge", via: "queue" } : { do: "merge" }) : f.retarget ? { do: "wait", retarget: "main" } : { do: "wait" } };
+    const ready = f.review.passed && f.checks.state === "green" && !f.retarget && !f.needsApproval;
+    return { state: f.state.toUpperCase(), head: f.head, head_ref: f.headRef ?? "agent/1/x", title: f.title ?? "feat: a change", author: f.author ?? "zed", draft: f.draft, fork: f.fork, head_repo: f.fork ? "zed/api" : "acme/api", can_modify: f.canModify ?? false, labels: f.labels, merge_state: f.dirty ? "DIRTY" : f.behind ? "BEHIND" : null, review_requested: f.reviewRequested ?? false, changes_requested: f.changesRequested ?? false, task: f.task ?? null, published: f.published ?? false, checks, open_findings: f.review.open_findings, tier: f.tier ?? null, member_comments: f.member_comments, approved: f.approved ?? false, stale_app_approval: f.staleApproval ?? false, app_approved_here: f.appApproved ?? false, open_threads: (f.threads ?? []).map((t) => ({ id: t.id, comment: t.comment, path: t.path ?? "a.ts", author: "maya", can_resolve: t.canResolve ?? true })), merge: ready ? (f.queue ? { do: "merge", via: "queue" } : { do: "merge" }) : f.retarget ? { do: "wait", retarget: "main" } : f.needsApproval ? { do: "wait", approval: true } : { do: "wait" } };
   },
   github_issue_read: () => ({}),
   repo_permission: (a) => ({ member: a.login === "maya" }),
@@ -63,7 +70,7 @@ worker: { entry: src/main.ts }`,
   pr_merge: async (a, ctx) => { await ctx.db.query("insert into merges (args) values ($1)", [JSON.stringify(a)]); return { merged: true }; },
   github_issue_comment: () => ({}), pr_close: () => ({}), pr_update_branch: () => ({}), pr_rerun: () => ({}),
   branch_delete: () => ({}), pr_retarget: () => ({}), pr_update: () => ({}), pr_note: () => ({}), pr_assign: () => ({}),
-} } };`,
+}, github_approve: { pr_approve: () => ({}) } } };`,
   },
   // The one-off review Ship asks of a fork's PR; the test plays the call's outcome.
   "code-review": { manifest: `connections:\n  code_review:\n    transport: { kind: worker }\n    tools:\n      read: [code_review_runs]\n      write: [code_review_run]\n    sends:\n      code_review_run: { none: "queues a one-off review" }\nmigrations: true\nworker: { entry: src/main.ts }`, main: "export default { tools: { code_review: { code_review_run: () => ({ runs: [] }), code_review_runs: async (_a, ctx) => (await ctx.db.query('select f from answers')).rows[0].f } } };\n" },
@@ -77,7 +84,7 @@ worker: { entry: src/main.ts }`,
 type WorldFacts = {
   state: "open" | "closed" | "merged"; head: string; headRef: string; title?: string; author?: string; draft: boolean; fork: boolean; canModify?: boolean; labels: string[];
   task: string | null; published?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[];
-  tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; approved?: boolean; threads?: { id: string; comment: number; path?: string; canResolve?: boolean }[]; holds?: "pass" | "fail" | "pending" | "observe"; regenRun?: "none" | "running" | "done" | "failed";
+  tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; approved?: boolean; needsApproval?: boolean; staleApproval?: boolean; appApproved?: boolean; threads?: { id: string; comment: number; path?: string; canResolve?: boolean }[]; holds?: "pass" | "fail" | "pending" | "observe"; regenRun?: "none" | "running" | "done" | "failed";
 };
 const FACTS_OK: WorldFacts = { task: null, headRef: "agent/1/x", state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
 

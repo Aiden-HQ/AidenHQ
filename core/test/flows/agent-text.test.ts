@@ -14,6 +14,7 @@ const LEGACY = [
   "task_current",
   "task_team",
   "fleet_generation_status",
+  "flow_report",
   "wake_at",
   "wake_list",
   "conversation_reply",

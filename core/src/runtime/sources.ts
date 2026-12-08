@@ -146,6 +146,18 @@ export function bindSourceHostFns(host: ModuleHost, d: PushDeps & { ws: Workspac
     },
     declared,
   );
+  // The accounts of the calling module's own sources that are connected (not disconnected by the owner): a module that keeps its own
+  // record of the accounts it has seen (Slack's team of each) reads which are still in use.
+  host.registerHostFn(
+    "sources.accounts",
+    z.strictObject({}),
+    async (call) => {
+      const names = Object.keys(call.module.manifest.sources ?? {});
+      const { rows } = await d.store.pool.query("select account from core.source_accounts where workspace_id = $1 and source = any($2) and disconnected_at is null", [d.ws, names]);
+      return { accounts: rows.map((r) => String(r.account)) };
+    },
+    declared,
+  );
   host.registerHostFn(
     "sources.approve",
     Approve,

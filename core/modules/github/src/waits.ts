@@ -67,6 +67,15 @@ export const waitReads: Record<string, Read> = {
   ),
 };
 
+/** Whether the task holds any wait armed here: a close, a commit landing or a deploy. */
+export async function armedFor(task: string, ctx: HostApi): Promise<boolean> {
+  const { rowCount } = await ctx.db.query(
+    "select 1 from task_waits where task = $1 union all select 1 from task_sha_waits where task = $1 union all select 1 from task_deploy_waits where task = $1 limit 1",
+    [task],
+  );
+  return rowCount > 0;
+}
+
 const Effects = z.array(z.object({ position: z.string(), kind: z.literal("comment"), task: z.string(), body: z.string() }));
 type Effect = z.infer<typeof Effects>[number];
 const Ev = z.object({
