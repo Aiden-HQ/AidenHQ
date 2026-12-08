@@ -199,6 +199,9 @@ const events = createEvents({
   store: eventsStore, db: records.db, grants: grantsTable as never, connections: connections as never, log, issue: issueStatus,
   subscriptions: () => Object.fromEntries(Object.entries(modulesFile().modules ?? {}).flatMap(([m, d]) => (d.subscribes ? [[m, d.subscribes]] : []))),
   run: runRoutine,
+  // A run still live past the range's grace is stopped by the machinery before its range is released (empty `by`: dispatch retries
+  // the interrupted work later, as after a provider switch).
+  stop: (job) => void jobs.stopRunning({ job }, ""),
   // The summon path (summon.ts, below): claims an owner's summons and its conversation's follow-ups before any routine sees them.
   summon: { attests: (m, c) => summon.attests(m, c), claim: (ev, t) => summon.claim(ev, t), claimed: () => setImmediate(pumpSummons) },
   routine: async (id) => {

@@ -8,7 +8,7 @@
 //   each page they finished (POST /v1/events/range/ack). A live routine (`wake: live`, or no schedule) is fired by the kernel
 //   when a match arrives, at most one run in flight (the dispatch persisted before Paperclip is called, its key reused on an
 //   ambiguous answer); a scheduled one binds a range on its run's first read. The cursor moves only on what a run acknowledged;
-//   a range three runs ended without any acknowledged progress is skipped and reported.
+//   a range three runs ended without any acknowledged progress is skipped and reported, then replayed once on a later sweep.
 // A summoned conversation's messages (summon.ts) are held: code readers see them flagged, routines never; a hand-back is
 // appended again under a release key, once.
 import { randomUUID } from "node:crypto";
@@ -47,7 +47,8 @@ export const RUN_MATCHED_BYTES = 120_000, RANGE_TRIES = 3;
 const LIVE_DEADLINE_MS = 10_000;
 export const SWEEP_MS = 60_000;
 /** How long a live routine's fired range waits for a run's job row (three times the dispatcher's 5-minute deferral cap), so a task
- * queued behind the computer pool is never released as one whose run ended. */
+ * queued behind the computer pool is never released as one whose run ended. The same grace bounds an ended job the dispatcher never
+ * acknowledged (its outcome post kept failing): past it the range is released, never held by a job nothing will settle. */
 export const JOB_GRACE_MS = 15 * 60_000;
 /** The least time between two `/run` refusals for the same live range: Paperclip says an earlier run is still open, so the next try is a minute away. */
 export const RUN_REFUSED_MS = 60_000;
@@ -127,6 +128,8 @@ export function createEvents(o: {
   routine: (id: string) => Promise<{ status: string; assignee: string } | undefined>;
   /** A task's status; undefined when it is gone (404). Throws when it can't be read now. */
   issue: (id: string) => Promise<{ status: string } | undefined>;
+  /** Stops a task's newest run (a no-op once it ended): a fired range released after the grace must have nothing posting into it. */
+  stop?: (job: string) => unknown;
   /** The summon path (summon.ts): whether `module` attests its connection, and whether it takes an event (inside a kernel.db transaction). */
   summon?: { attests: (module: string, connection: string) => boolean; claim: (ev: SourceEvent, t: number) => boolean; claimed: () => void };
   now?: () => number; log?: Log;
@@ -252,6 +255,8 @@ export function createEvents(o: {
     log(quiet ? "events: a reader's selector or grants changed; it skipped nothing, so it re-anchors at the tail" : "events: a reader's selector or grants changed; it starts at the tail", { reader: r.id });
     const live = await store.call<RangeRow | undefined>("range.live", { reader: r.id });
     if (live && live.state === "open") await store.call("range.set", { id: live.id, set: { state: "done", why: "selector or grants changed", at: now() } });
+    // A skip under the old scope was never acknowledged, and the new scope decides what the reader sees: it is not replayed.
+    for (const g of await store.call<RangeRow[]>("range.list", { state: "skipped" })) if (g.reader === r.id) await store.call("range.set", { id: g.id, set: { state: "done", why: "selector or grants changed", at: now() } });
     const moved = await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: Math.max(cur.acked, tail), at: now(), ...(quiet ? {} : { gap_at: now(), gap_why: skipped }) } });
     // The reset boundary is kept until the module advances past it, so a later call (a `sync()`'s reset, a retry) still fences the old cursor.
     await store.call("meta.set", { k: resetKey(r.id), v: moved.acked });
@@ -282,13 +287,14 @@ export function createEvents(o: {
    * dispatcher has acknowledged the ended job: it has posted its outcome or armed its retry, so no second run competes), and
    * `pending` (the dispatcher still holds a wake for the task: queued behind the pool, or a retry due later).
    */
-  function jobState(task: string): { seen: boolean; live: boolean; settled: boolean; pending: boolean } {
+  function jobState(task: string): { id: string | null; seen: boolean; live: boolean; settled: boolean; pending: boolean } {
     const has = (t: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t));
     const row = has("jobs")
-      ? db.prepare("SELECT state, acked FROM jobs WHERE task = ? OR identifier = ? ORDER BY at DESC LIMIT 1").get(task, task) as { state: string; acked: number | null } | undefined
+      // as: the jobs table's own columns (jobs.ts), a one-row read keyed on `task` (or its identifier)
+      ? db.prepare("SELECT id, state, acked FROM jobs WHERE task = ? OR identifier = ? ORDER BY at DESC LIMIT 1").get(task, task) as { id: string; state: string; acked: number | null } | undefined
       : undefined;
     const pending = has("wakes") && Boolean(db.prepare("SELECT 1 FROM wakes WHERE task = ? AND (state = 'open' OR (state = 'claimed' AND job IS NULL))").get(task));
-    return { seen: Boolean(row), live: Boolean(row && (row.state === "admitted" || row.state === "running")), settled: Boolean(row && row.acked != null), pending };
+    return { id: row?.id ?? null, seen: Boolean(row), live: Boolean(row && (row.state === "admitted" || row.state === "running")), settled: Boolean(row && row.acked != null), pending };
   }
   // Live routines: the first append after a quiet spell arms one wake at a fixed deadline, so a burst lands in one run.
   let armed: ReturnType<typeof setTimeout> | undefined, waking = false, sweeping = false, closed = false, synced = "";
@@ -660,10 +666,12 @@ export function createEvents(o: {
      * Each fired range whose run ended: Paperclip says its task is terminal (or gone), or kernel.db has no admitted/running job
      * for the task (a task left open after its run's job ended must not hold the range). A job the dispatcher hasn't acknowledged
      * yet may still be retried, and a wake it still holds for the task (queued behind the computer pool, or an armed retry it
-     * scheduled before acknowledging the job) keeps the range whichever branch; a task with no job row and no wake keeps its
-     * range until JOB_GRACE_MS, so releasing can't double-dispatch. The grace never releases a range whose task Paperclip shows
-     * open: a manual "run now" starts a task with no job row and keeps it open for the whole run, and releasing under it would
-     * strand the run's later ack.
+     * scheduled before acknowledging the job) keeps the range whichever branch. Both holds are bounded by JOB_GRACE_MS: a task with
+     * no job row and no wake until then, so releasing can't double-dispatch, and an ended job nothing settled (its outcome post kept
+     * failing, so no ack ever follows) once the grace has run, with the job stopped first so nothing posts or retries into the range.
+     * A pending wake is never cut short: an armed retry is bounded by the dispatcher's own retry cap. The grace never releases the
+     * no-job-row branch while its task Paperclip shows open: a manual "run now" starts a task with no job row and keeps it open for
+     * the whole run, and releasing under it would strand the run's later ack.
      * Then done when acknowledged through its tail; else its remainder is the reader's next range, a try counted only when the
      * run acknowledged nothing, and skipped at RANGE_TRIES. Then readers are synced and live ones woken.
      */
@@ -671,6 +679,9 @@ export function createEvents(o: {
       if (sweeping || !active) return;
       sweeping = true;
       try {
+        // The skips already recorded when this sweep began: one skipped by this sweep waits for a later one, so a replay never
+        // reopens the range it just gave up on.
+        const skipped = await store.call<RangeRow[]>("range.list", { state: "skipped" });
         for (const g of await store.call<RangeRow[]>("range.list", { state: "fired" })) {
           let st: { status: string } | undefined, read = true;
           try { st = await o.issue(g.task!); } catch { read = false; }
@@ -683,8 +694,18 @@ export function createEvents(o: {
           // task is still queued: an unacknowledged job or an armed retry would compete for these events, and a retry the
           // dispatcher scheduled before acknowledging the job is exactly such a pending wake.
           const taskOpen = read && st !== undefined && !taskEnded;
-          const runEnded = !job.pending && (job.seen ? !job.live && job.settled : !taskOpen && now() - g.at >= JOB_GRACE_MS);
+          const late = now() - g.at >= JOB_GRACE_MS;
+          // A live job still runs; an ended one settles on the dispatcher's ack, or the grace releases it (a failed outcome post
+          // leaves it unsettled forever). A pending wake holds the range: a queued run or an armed retry would claim these events.
+          const runEnded = !job.pending && (job.seen ? !job.live && (job.settled || late) : !taskOpen && late);
           if (!taskEnded && !runEnded) continue;
+          // A run released past the grace may still be followed (the dispatcher's watcher kept retrying the outcome post): stop it
+          // before releasing, so nothing posts or retries into the range another run now holds. A stop that fails is retried on
+          // the next sweep: the range is not released under a run that may still post. A task that ended is left to dispatch, which
+          // lets a run its own `task_finish` closed finish its final reply.
+          if (!taskEnded && late && job.seen && job.id) {
+            try { o.stop?.(job.id); } catch (e) { log("events: a run could not be stopped; the range is held", { reader: g.reader, task: g.task, job: job.id, err: String(e instanceof Error ? e.message : e).slice(0, 200) }); continue; }
+          }
           // The awaits above may have overlapped a cancel or a scheduled run rebinding the range: decide on the row as it is now,
           // and only while it is still this task's fired range.
           const fresh = await store.call<RangeRow | undefined>("range.get", { id: g.id });
@@ -692,18 +713,36 @@ export function createEvents(o: {
           g.acked = fresh.acked; g.tries = fresh.tries;
           // The run ended but its task didn't: released on the job (or, with no job row, on the grace and a task Paperclip doesn't
           // show as open), not on the task, so a task nothing will close can't hold the routine's events forever.
-          if (!taskEnded) log("events: a fired range is released while its task is not known to have ended", { reader: g.reader, task: g.task, seen: job.seen, open: taskOpen, pending: job.pending });
+          if (!taskEnded) log("events: a fired range is released while its task is not known to have ended", { reader: g.reader, task: g.task, seen: job.seen, open: taskOpen, pending: job.pending, settled: job.settled, grace: late });
           spent.delete(g.task!);
           if (g.acked >= g.to_seq) { await store.call("range.set", { id: g.id, set: { state: "done", at: now() } }); continue; }
           const progress = g.acked >= g.from_seq;
           const tries = progress ? 0 : g.tries + 1;
           if (tries >= RANGE_TRIES) {
             const why = `${RANGE_TRIES} runs ended without acknowledging any of events ${g.from_seq}-${g.to_seq}`;
+            // The skip keeps what it reached, so the replay pass tells a never-replayed skip (at or below RANGE_TRIES - 1) from one
+            // it already replayed (marked RANGE_TRIES + 1 when reopened).
+            await store.call("range.set", { id: g.id, set: { tries } });
             await store.call("range.skip", { id: g.id, why });
             log("events: range skipped", { reader: g.reader, from: g.from_seq, to: g.to_seq, why });
             continue;
           }
           await store.call("range.set", { id: g.id, set: { from_seq: progress ? g.acked + 1 : g.from_seq, state: "open", task: null, tries, at: now() } });
+        }
+        // A skipped range is not lost: with no fired range to serve now, the reader's oldest skip is replayed once. Its try count is
+        // kept and one more added (a second failure re-skips at once, not in a loop), so no later sweep reopens it again. One whose
+        // events fell past retention has nothing left to replay, so it stays skipped.
+        const { pruned } = await store.call<{ pruned: number }>("tail");
+        for (const s of [...new Set(skipped.map((g) => g.reader))]) {
+          if (await store.call<RangeRow | undefined>("range.live", { reader: s })) continue;
+          const g = skipped.filter((x) => x.reader === s && x.to_seq > pruned && x.tries <= RANGE_TRIES).sort((a, b) => a.at - b.at)[0];
+          if (!g) continue;
+          const fresh = await store.call<RangeRow | undefined>("range.get", { id: g.id });
+          if (!fresh || fresh.state !== "skipped") continue;
+          // RANGE_TRIES + 1 marks the one replay: a second failure skips it past that, so no later sweep reopens it. A skip an
+          // earlier release wrote without its last try (it saved RANGE_TRIES - 1) comes in at or below RANGE_TRIES and is marked here.
+          await store.call("range.set", { id: g.id, set: { state: "open", task: null, tries: RANGE_TRIES + 1, at: now() } });
+          log("events: a skipped range is replayed", { reader: g.reader, from: g.from_seq, to: g.to_seq, tries: g.tries });
         }
         await api.sync();
       } finally { sweeping = false; }
