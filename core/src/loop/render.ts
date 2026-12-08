@@ -129,7 +129,7 @@ export function render(c: Context, o: { chat: boolean }): { instructions: string
     }
   };
   const note = leftOut(c.threadLeftOut ?? 0);
-  const input = [...contextBlocks(c).map(user), ...(note ? [user(note)] : []), ...c.thread.map((l) => line({ ...l, text: cutComment(l.text) })), ...c.inputs.map(line)];
+  const input = [...contextBlocks(c).map(user), ...(note ? [user(note)] : []), ...c.thread.map((l) => line({ ...l, text: cutComment(stripHidden(l.text)) })), ...c.inputs.map(line)];
   return { instructions, input, tools };
 }
 
