@@ -217,6 +217,10 @@ async function assigneeOf(i: Json) {
   return { assignee: i.assigneeUserId ? "user" : null };
 }
 
+/** The agent holding kernel.fleet-admin in the directory (found by role, never by key): its delegation set is every agent, so a marker
+ * a caller cannot record on another filer's survivor reaches a filer through it. */
+const fleetAdmin = () => Object.values(dirAgents()).find((g: Json) => g.status !== "terminated" && Array.isArray(g.roles) && g.roles.includes("kernel.fleet-admin"));
+
 /** Who filed the task: agent key, `user` or null. Trusted provenance for a re-triage pass. */
 async function filerOf(i: Json): Promise<{ filed_by?: string; filed_by_name?: string }> {
   if (i.createdByAgentId && !i.createdByUserId) {
@@ -1334,7 +1338,22 @@ const TOOLS: Record<string, Tool> = {
             else {
               const { filed_by } = await filerOf(existing);
               const who = filed_by ?? "another agent";
-              warning = [warning, `source ${m} was not recorded on ${existing.identifier ?? existing.id}: ${who} filed it, so ask ${who} to record it (task_update) before this thread's answer needs it`].filter(Boolean).join(" ");
+              // Name the filer only when the caller may assign work to it (the kernel's one delegation rule): telling a caller to
+              // ask someone it cannot task is a dead end. Otherwise name the chief of staff, which may delegate to any agent.
+              let reachable = false;
+              const filerId = String(existing.createdByAgentId ?? "");
+              // ignore: a refused delegation read only means the safer wording below is used
+              try {
+                const me = await api("GET", "/api/agents/me");
+                reachable = filerId !== "" && (await delegatable(me.id)).has(filerId);
+              } catch {}
+              const chief = fleetAdmin();
+              const chiefKey = chief && String(chief.key ?? "") !== g.key ? String(chief.key ?? chief.name ?? "") : "";
+              warning = [warning, reachable
+                ? `source ${m} was not recorded on ${existing.identifier ?? existing.id}: ${who} filed it, so ask ${who} to record it (task_update) before this thread's answer needs it`
+                : chiefKey && chiefKey !== who
+                  ? `source ${m} was not recorded on ${existing.identifier ?? existing.id}: its filer is not one you can assign work to, so ask ${chiefKey} to have it recorded (task_update) before this thread's answer needs it`
+                  : `source ${m} was not recorded on ${existing.identifier ?? existing.id}: its filer is not one you can assign work to, so record it yourself with task_update on the task if you hold it, or ask your delegator, before this thread's answer needs it`].filter(Boolean).join(" ");
             }
           }
           return done({ ...(await brief(existing)), deduplicated: true, ...(warning ? { warning } : {}), ...(grade && k === m && OPEN_STATUSES.split(",").includes(existing.status) ? await fileGrade(existing.id, grade) : {}) });
