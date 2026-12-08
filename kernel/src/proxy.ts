@@ -232,7 +232,7 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
     // A full need is the connection not signed in, whatever its stand-in list says: the module answers that need.
     if (needs()?.down(connection)) return false;
     const have = offeredNow(connection);
-    return Boolean(have?.size) && !have.has(tool);
+    return have && have.size > 0 ? !have.has(tool) : false;
   };
   /** The same, for a dispatch: an unreadable address is "moved" (nothing to compare), never the value the record holds. */
   const upstreamOfSafely = (c: Connection): string | undefined => { try { return upstreamOf(c, secret); } catch { return undefined; } };
