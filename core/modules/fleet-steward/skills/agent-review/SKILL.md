@@ -1,17 +1,17 @@
 ---
 name: agent-review
-description: "Reviews the agents least recently reviewed (at most 3), files at most 2 fixes and keeps each agent's latest review in memory. Use on an \"Agent Coach: review\" run (every 6 hours)."
-tools: [ core.team, core.fleet_status, core.task_search, core.task_get, core.task_create, core.memory_note, core.memory_forget, core.task_close ]
+description: "Reviews the agents `coach_due` lists, files at most 2 fixes and records each with `coach_record`. Use on an \"Agent Coach: review\" run (every 6 hours)."
+tools: [ core.coach_due, core.coach_record, core.fleet_status, core.team, core.task_search, core.task_get, core.task_create, core.task_close ]
 ---
 
 # Agent review
 
-- **Who is due:** `team` lists the agents; your memory holds one `reviewed · <agent> · <date> · <outcome>` fact per agent,
-  its latest review. Due: the 3 agents with the oldest review or none, you among them in turn.
-- **Per agent:** `fleet_status` with `agent` (handbook, skills, grants, latest runs, memory), then sample 3 outputs
-  (`task_get` on its runs' tasks; one the owner corrected or your log flags first). Record it: `memory_forget`
-  `reviewed · <agent> · ` (the previous review), then `memory_note` `reviewed · <agent> · <date> · reviewed|inconclusive ·
-  <findings> · <fixes filed>`, source your run task. No record, no review.
+- `coach_due`: the agents (at most 3, in order), you among them in turn: review yourself as any agent. Empty: `task_close`
+  "nobody due".
+- **Per agent:** `fleet_status` with `agent` (handbook, a page at a time with `from`; skills, grants, latest runs, memory),
+  then sample 3 outputs (`task_get` on its runs' tasks; one the owner corrected or a flag points at first), then
+  `coach_record` (`agent_key`, `outcome` `reviewed|inconclusive`, `findings`, `filed`, `window_from`/`window_to`, `note`).
+  No record, no review.
 - **Bounds:** 2 new fix tasks per run; the rest go in the record.
 
 Check precision (its claims against the source), recall (what it missed in the same window; a task already done or
@@ -29,4 +29,4 @@ declined without new evidence; a fix that didn't hold gets one comment; a second
 - An agent's definition: `architect` when `team` lists it, else `engineer`.
 - An app's rule or check: the app's owner.
 
-The run is finished only when every due agent has a record from this run. Then `task_close` with one line per agent reviewed.
+The run is finished only when every due agent has a `coach_record` from this run. Then `task_close` with one line per agent reviewed.

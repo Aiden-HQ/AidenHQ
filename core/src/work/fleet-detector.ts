@@ -1,0 +1,268 @@
+import { z } from "zod";
+import type { Tx } from "../store/index.ts";
+
+// The legacy Fleet Steward detector's rules that no core mechanism owns (modules/fleet-steward/service/src/detector.ts), read from
+// the core's own rows at each `fleet_status`: thresholds as legacy had them. Each list holds at most LIMIT rows (`more` when cut)
+// and each row its `since`, the time its condition began (legacy's incident `at`). The rest of legacy's rules are lists in
+// fleet.ts or other parts of the core own them (the tool audit records which).
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+const LIMIT = 20;
+const TITLE = 120;
+/** The same failure on n distinct tasks within windowMs is one component's outage; at most `lookups` recent failures are read. */
+const SHARED_FAIL = { n: 3, windowMs: 30 * MIN, lookups: 30 };
+/** The same ending on one task, n times within spanMs, the newest within freshMs (a loop still going). */
+const REPEAT_FAILS = { n: 3, spanMs: 30 * MIN, freshMs: HOUR };
+/** Runs of one task that alternate between two agents, all started within spanMs. */
+const PING_PONG = { n: 5, spanMs: 12 * HOUR };
+/** A run with no known timeout, running this long. */
+const STUCK_RUN_MS = 180 * MIN;
+/** n rejections by the reviewer on one task and tool within windowMs, with nothing approved since, quiet for quietMs. */
+const REJECT_LOOP = { n: 5, windowMs: 7 * DAY, quietMs: HOUR };
+/** A write with the AI reviewer, undecided this long (a review normally takes seconds to a few minutes). */
+const REVIEW_STALL_MS = 15 * MIN;
+/** An owner message on a chat with no reply this long, and no older than the lookback (the owner has long since seen it). */
+const SILENT_MS = 15 * MIN;
+const SILENT_LOOKBACK_MS = 6 * HOUR;
+/** A day's billed spend over SPEND_FACTOR times the average of the 7 days before it, once SPEND_BASELINE_DAYS priced days exist, and over the floor. */
+const SPEND_FACTOR = 2;
+const SPEND_BASELINE_DAYS = 3;
+const SPEND_FLOOR_USD = 10;
+
+type List<T> = { items: T[]; more: boolean };
+const cut = <T>(all: T[]): List<T> => ({ items: all.slice(0, LIMIT), more: all.length > LIMIT });
+const age = (t: Date, now: Date) => now.getTime() - t.getTime();
+
+/** An error's text with its ids, hashes, task names and numbers folded (an HTTP status kept), so the same failure groups. */
+export const normalizeError = (e: string): string =>
+  e.toLowerCase().replace(/[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{7,}\b|[a-z]{2,5}-\d+|\d+/g, (m) => (/^[1-5]\d\d$/.test(m) ? m : "#")).replace(/\s+/g, " ").trim().slice(0, 160);
+
+const Ended = z.object({ number: z.coerce.number(), agent: z.string(), why: z.string().nullable(), ended_at: z.date() });
+const Started = z.object({ number: z.coerce.number(), agent: z.string(), started_at: z.date() });
+
+export type DetectorLists = {
+  shared_failures: List<{ why: string; tasks: number[]; count: number; since: Date }>;
+  repeat_failures: List<{ task: number; agent: string; ending: string; runs: number; since: Date }>;
+  ping_pong: List<{ task: number; agents: string[]; runs: number; since: Date }>;
+  long_runs: List<{ task: number; agent: string; since: Date }>;
+  reject_loops: List<{ task: number; tool: string; rejections: number; since: Date }>;
+  review_stalls: List<{ task: number | null; tool: string; agent: string | null; since: Date }>;
+  duplicate_tasks: List<{ agent: string; title: string; tasks: number[] }>;
+  blocked_cycles: List<{ tasks: number[] }>;
+  unanswered_chats: List<{ task: number; agent: string; since: Date }>;
+  spend_spike: List<{ day: string; usd: number; average_usd: number; days: number; top_agents: { agent: string; usd: number }[] }>;
+};
+
+/** The same failure on several tasks is one component down: failed runs of the last 30 minutes (the newest 30), grouped by their
+ * normalized error, listed when 3 or more distinct tasks share one. The error is the run's own words: the tool fences it. */
+function sharedFailures(rows: z.infer<typeof Ended>[]) {
+  const by = new Map<string, { why: string; tasks: Set<number>; since: Date }>();
+  for (const r of rows) {
+    if (!r.why) continue;
+    const why = normalizeError(r.why);
+    const g = by.get(why) ?? { why, tasks: new Set<number>(), since: r.ended_at };
+    g.tasks.add(r.number);
+    if (r.ended_at < g.since) g.since = r.ended_at;
+    by.set(why, g);
+  }
+  return [...by.values()].filter((g) => g.tasks.size >= SHARED_FAIL.n).map((g) => ({ why: g.why, tasks: [...g.tasks].slice(0, 10), count: g.tasks.size, since: g.since }));
+}
+
+/** The newest run of three or more failed runs of one task that ended the same way within 30 minutes of each other, the newest within the last hour. */
+export function repeatedFailures(rows: z.infer<typeof Ended>[], now: Date) {
+  const by = new Map<string, z.infer<typeof Ended>[]>();
+  for (const r of rows) by.set(`${r.number}\u0000${r.why ?? ""}`, [...(by.get(`${r.number}\u0000${r.why ?? ""}`) ?? []), r]);
+  const out: { task: number; agent: string; ending: string; runs: number; since: Date }[] = [];
+  for (const list of by.values()) {
+    const e = list.sort((a, b) => b.ended_at.getTime() - a.ended_at.getTime());
+    const newest = e[0];
+    if (!newest || age(newest.ended_at, now) > REPEAT_FAILS.freshMs) continue;
+    const run = e.filter((x) => newest.ended_at.getTime() - x.ended_at.getTime() <= REPEAT_FAILS.spanMs);
+    if (run.length >= REPEAT_FAILS.n) out.push({ task: newest.number, agent: newest.agent, ending: (newest.why ?? "failed").slice(0, 300), runs: run.length, since: run.at(-1)?.ended_at ?? newest.ended_at });
+  }
+  return out;
+}
+
+/** A task whose latest runs alternate between exactly two agents, 5 or more of them in 12 hours. */
+export function pingPong(rows: z.infer<typeof Started>[]) {
+  const by = new Map<number, z.infer<typeof Started>[]>();
+  for (const r of rows) by.set(r.number, [...(by.get(r.number) ?? []), r]);
+  const out: { task: number; agents: string[]; runs: number; since: Date }[] = [];
+  for (const [task, list] of by) {
+    const runs = list.sort((a, b) => a.started_at.getTime() - b.started_at.getTime());
+    let from = runs.length - 1;
+    if (from > 0 && runs[from - 1]?.agent !== runs[from]?.agent) from--;
+    while (from > 0 && runs[from - 1]?.agent !== runs[from]?.agent && runs[from - 1]?.agent === runs[from + 1]?.agent) from--;
+    const latest = runs.slice(from);
+    const agents = [...new Set(latest.map((j) => j.agent))];
+    if (agents.length === 2 && latest.length >= PING_PONG.n) out.push({ task, agents, runs: latest.length, since: latest[0]?.started_at ?? new Date(0) });
+  }
+  return out;
+}
+
+/** Tasks blocked on each other in a ring, each ring once. */
+export function blockedCycles(edges: { task: number; blocker: number }[]) {
+  const on = new Map<number, number[]>();
+  for (const e of edges) on.set(e.task, [...(on.get(e.task) ?? []), e.blocker]);
+  const seen = new Set<string>();
+  const out: { tasks: number[] }[] = [];
+  const walk = (start: number, at: number, path: number[]) => {
+    if (path.length > 10) return;
+    for (const next of on.get(at) ?? []) {
+      if (next === start) {
+        const key = [...path].sort((a, b) => a - b).join("+");
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push({ tasks: path });
+        }
+      } else if (!path.includes(next)) walk(start, next, [...path, next]);
+    }
+  };
+  for (const start of on.keys()) walk(start, start, [start]);
+  return out;
+}
+
+/** A day's billed spend above 2x the average of the 7 priced days before it, once at least 3 exist; yesterday and today (UTC) are both checked, and the worst day is the one listed. */
+export function spendSpike(byDay: Map<string, number>, now: Date) {
+  const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  const addDays = (day: string, n: number) => dayOf(Date.parse(`${day}T00:00:00Z`) + n * DAY);
+  const today = dayOf(now.getTime());
+  let worst: { day: string; spent: number; avg: number; n: number } | undefined;
+  for (const day of [addDays(today, -1), today]) {
+    const from = addDays(day, -7);
+    const prior = [...byDay].filter(([d, usd]) => d >= from && d < day && usd > 0).map(([, usd]) => usd);
+    const spent = byDay.get(day) ?? 0;
+    if (prior.length < SPEND_BASELINE_DAYS) continue;
+    const avg = prior.reduce((a, b) => a + b, 0) / prior.length;
+    if (spent < SPEND_FLOOR_USD || spent <= SPEND_FACTOR * avg) continue;
+    if (!worst || spent / avg > worst.spent / worst.avg) worst = { day, spent, avg, n: prior.length };
+  }
+  return worst;
+}
+
+export async function detectorLists(tx: Tx, ws: string, now: Date): Promise<DetectorLists> {
+  const before = (ms: number) => new Date(now.getTime() - ms);
+  const ended = async (sinceMs: number, limit: number) =>
+    (
+      await tx.query(
+        `select t.number, a.key as agent, left(x.why, 300) as why, x.ended_at from core.attempts x
+         join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id join core.agents a on a.workspace_id = x.workspace_id and a.id = x.agent_id
+         where x.workspace_id = $1 and x.state = 'failed' and x.ended_at > $2 order by x.ended_at desc limit ${limit}`,
+        [ws, before(sinceMs)],
+      )
+    ).rows.map((r) => Ended.parse(r));
+  const started = (
+    await tx.query(
+      `select t.number, a.key as agent, x.started_at from core.attempts x
+       join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id join core.agents a on a.workspace_id = x.workspace_id and a.id = x.agent_id
+       where x.workspace_id = $1 and x.started_at > $2 and x.state <> 'superseded' order by x.started_at limit 5000`,
+      [ws, before(PING_PONG.spanMs)],
+    )
+  ).rows.map((r) => Started.parse(r));
+
+  const longRuns = (
+    await tx.query(
+      `select t.number as task, a.key as agent, x.started_at as since from core.attempts x
+       join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id join core.agents a on a.workspace_id = x.workspace_id and a.id = x.agent_id
+       where x.workspace_id = $1 and x.state = 'running' and x.started_at < $2 order by x.started_at limit ${LIMIT + 1}`,
+      [ws, before(STUCK_RUN_MS)],
+    )
+  ).rows.map((r) => z.object({ task: z.coerce.number(), agent: z.string(), since: z.date() }).parse(r));
+
+  // A write the reviewer refused, on an open task, by tool: 5 in 7 days, the last over an hour ago, with no write of that tool on
+  // the task since that got past review, and no word on the task since from the owner or another agent (a re-brief).
+  const rejectLoops = (
+    await tx.query(
+      `select t.number as task, r.connection || '.' || r.tool as tool, r.n as rejections, r.last as since from (
+         select w.task_id, w.connection, w.tool, count(*) as n, max(w.updated_at) as last from core.writes w
+         where w.workspace_id = $1 and w.state = 'refused' and w.task_id is not null and w.updated_at > $2
+           and not exists (select 1 from core.decisions d where d.workspace_id = w.workspace_id and d.write_id = w.id)
+         group by w.task_id, w.connection, w.tool having count(*) >= ${REJECT_LOOP.n}) r
+       join core.tasks t on t.workspace_id = $1 and t.id = r.task_id
+       where t.status not in ('done', 'cancelled') and r.last < $3
+         and not exists (select 1 from core.writes p where p.workspace_id = $1 and p.task_id = r.task_id and p.connection = r.connection and p.tool = r.tool
+                         and p.created_at > r.last and p.state in ('sending', 'delivered', 'failed', 'unknown'))
+         and not exists (select 1 from core.comments c where c.workspace_id = $1 and c.task_id = r.task_id and c.at > r.last
+                         and (c.author->>'kind' = 'user' or (c.author->>'kind' = 'agent' and c.author->>'agent' is distinct from t.assignee_agent_id::text)))
+       order by r.last limit ${LIMIT + 1}`,
+      [ws, before(REJECT_LOOP.windowMs), before(REJECT_LOOP.quietMs)],
+    )
+  ).rows.map((r) => z.object({ task: z.coerce.number(), tool: z.string(), rejections: z.coerce.number(), since: z.date() }).parse(r));
+
+  const reviewStalls = (
+    await tx.query(
+      `select t.number as task, w.connection || '.' || w.tool as tool, a.key as agent, w.created_at as since from core.writes w
+       left join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id left join core.agents a on a.workspace_id = w.workspace_id and a.id = w.agent_id
+       where w.workspace_id = $1 and w.state = 'intent' and w.created_at < $2 and coalesce(w.rules->>'review', '') <> 'none'
+         and not exists (select 1 from core.decisions d where d.workspace_id = w.workspace_id and d.write_id = w.id)
+       order by w.created_at limit ${LIMIT + 1}`,
+      [ws, before(REVIEW_STALL_MS)],
+    )
+  ).rows.map((r) => z.object({ task: z.coerce.number().nullable(), tool: z.string(), agent: z.string().nullable(), since: z.date() }).parse(r));
+
+  // Open tasks for one agent under one parent with the same title (12+ letters and digits once folded); a routine's own run is never one.
+  const duplicates = (
+    await tx.query(
+      `select a.key as agent, min(left(t.title, ${TITLE})) as title, array_agg(t.number order by t.number) as tasks from core.tasks t
+       join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id
+       where t.workspace_id = $1 and t.status in ('open', 'waiting_owner') and t.schedule_id is null and t.chat_agent is null and t.merged_into is null
+         and length(trim(regexp_replace(lower(t.title), '[^a-z0-9]+', ' ', 'g'))) >= 12
+       group by a.key, t.parent_id, trim(regexp_replace(lower(t.title), '[^a-z0-9]+', ' ', 'g')) having count(*) > 1
+       order by min(t.number) limit ${LIMIT + 1}`,
+      [ws],
+    )
+  ).rows.map((r) => z.object({ agent: z.string(), title: z.string(), tasks: z.array(z.coerce.number()) }).parse(r));
+
+  const edges = (
+    await tx.query(
+      `select t.number as task, b.number as blocker from core.task_blockers k
+       join core.tasks t on t.workspace_id = k.workspace_id and t.id = k.task_id join core.tasks b on b.workspace_id = k.workspace_id and b.id = k.blocker_id
+       where k.workspace_id = $1 and t.status not in ('done', 'cancelled') and b.status not in ('done', 'cancelled')`,
+      [ws],
+    )
+  ).rows.map((r) => z.object({ task: z.coerce.number(), blocker: z.coerce.number() }).parse(r));
+
+  // A chat whose newest owner message is 15 minutes to 6 hours old with nothing after it from an agent (a reply or a notice); a note
+  // the core wrote to move the task is no answer.
+  const unanswered = (
+    await tx.query(
+      `select t.number as task, a.key as agent, o.at as since from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.chat_agent
+       join lateral (select c.at from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id
+                       and (c.author->>'kind' = 'user' or (c.author->>'kind' = 'connector' and (c.author->>'attestedOwner')::boolean)) order by c.at desc limit 1) o on true
+       where t.workspace_id = $1 and t.chat_agent is not null and o.at < $2 and o.at > $3
+         and not exists (select 1 from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.at > o.at and c.author->>'kind' = 'agent')
+       order by o.at limit ${LIMIT + 1}`,
+      [ws, before(SILENT_MS), before(SILENT_LOOKBACK_MS)],
+    )
+  ).rows.map((r) => z.object({ task: z.coerce.number(), agent: z.string(), since: z.date() }).parse(r));
+
+  const days = (
+    await tx.query("select day::text as day, sum(cost_usd) as usd from core.spend where workspace_id = $1 and status = 'settled' and day >= $2::date and cost_usd > 0 group by day", [ws, new Date(now.getTime() - 9 * DAY).toISOString().slice(0, 10)])
+  ).rows.map((r) => [String(r.day), Number(r.usd)] as const);
+  const worst = spendSpike(new Map(days), now);
+  const top = worst
+    ? (
+        await tx.query(
+          `select coalesce(a.key, 'kernel') as agent, sum(s.cost_usd) as usd from core.spend s left join core.attempts x on x.workspace_id = s.workspace_id and x.id = s.attempt_id
+           left join core.agents a on a.workspace_id = x.workspace_id and a.id = x.agent_id
+           where s.workspace_id = $1 and s.status = 'settled' and s.day = $2::date group by 1 order by 2 desc limit 3`,
+          [ws, worst.day],
+        )
+      ).rows.map((r) => ({ agent: String(r.agent), usd: Math.round(Number(r.usd) * 100) / 100 }))
+    : [];
+
+  return {
+    shared_failures: cut(sharedFailures(await ended(SHARED_FAIL.windowMs, SHARED_FAIL.lookups))),
+    repeat_failures: cut(repeatedFailures(await ended(REPEAT_FAILS.freshMs + REPEAT_FAILS.spanMs, 2000), now)),
+    ping_pong: cut(pingPong(started)),
+    long_runs: cut(longRuns),
+    reject_loops: cut(rejectLoops),
+    review_stalls: cut(reviewStalls),
+    duplicate_tasks: cut(duplicates),
+    blocked_cycles: cut(blockedCycles(edges)),
+    unanswered_chats: cut(unanswered),
+    spend_spike: { items: worst ? [{ day: worst.day, usd: Math.round(worst.spent * 100) / 100, average_usd: Math.round(worst.avg * 100) / 100, days: worst.n, top_agents: top }] : [], more: false },
+  };
+}

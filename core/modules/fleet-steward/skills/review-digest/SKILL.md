@@ -1,13 +1,13 @@
 ---
 name: review-digest
 description: "Files one owner task with the questions only the owner can answer and the week's agent reviews. Use on the \"Agent Coach: weekly digest\" run (Monday)."
-tools: [ core.task_search, core.task_get, core.task_create, core.notify, core.task_close ]
+tools: [ core.coach_due, core.task_search, core.task_get, core.task_create, core.notify, core.task_close ]
 ---
 
 # Review digest
 
 1. `task_search` marker `coach-digest:<date>`: one exists, close your run task.
-2. Read the week's reviews (your memory's `reviewed · ` facts dated this week) and the `coach:` fixes you filed
+2. Read the week's reviews (`coach_due`'s `reviews_this_week`) and the `coach:` fixes you filed
    (`task_search` `coach:` with `closed: true`).
 3. `task_create` "Agent Coach — <date>" for the owner, marker `coach-digest:<date>`: each owner-only question, recommendation
    first with the reason and evidence, then the reviews, the fixes filed and landed, and what stays open.

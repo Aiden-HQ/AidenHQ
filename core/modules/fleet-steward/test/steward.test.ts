@@ -75,7 +75,7 @@ test("each skill's tools are core tools, and the handbook and skills name no leg
     const front = Front.parse(Bun.YAML.parse(/^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? ""));
     for (const t of front.tools) expect([s, t, t.startsWith("core.") && CORE.has(t.slice(5))]).toEqual([s, t, true]);
   }
-  const LEGACY = /`(task_wait|task_route|task_finish|task_cancel|task_handoff|task_delegate|task_comments|task_approvals|coach_record|coach_due|coach_evidence|fleet_operate|fleet_detector|fleet_catalog|fleet_owner_cards|fleet_generation_status|handbook_list|handbook_read|self_change|routing_\w+|owner_tasks_recheck|memory_read|memory_rewrite|obsidian_\w+|knowledge_\w+)`/;
+  const LEGACY = /`(task_wait|task_route|task_finish|task_cancel|task_handoff|task_delegate|task_comments|task_approvals|coach_evidence|fleet_operate|fleet_detector|fleet_catalog|fleet_generation_status|handbook_list|handbook_read|self_change|routing_\w+|memory_read|memory_rewrite|obsidian_\w+|knowledge_\w+)`/;
   for (const t of texts) expect(LEGACY.exec(t)?.[0]).toBeUndefined();
 });
 
@@ -98,13 +98,13 @@ test("each eval case runs one of the agent's skills and checks only tools it hol
 // The retirement audit's Steward port (2026-12-07): each legacy kernel tool's job is a tool the agent holds on the core.
 const LEGACY_TO_CORE: Record<string, string[]> = {
   fleet_detector: ["fleet_status"],
-  coach_due: ["team", "memory_note"],
+  coach_due: ["coach_due"],
   coach_evidence: ["fleet_status"],
-  coach_record: ["memory_note", "memory_forget"],
+  coach_record: ["coach_record"],
   // Pause and resume; a run is stopped by closing or moving its task. Service restarts and rollbacks are the updater's.
   fleet_operate: ["change_settings", "change_authority", "task_close", "task_assign"],
-  fleet_owner_cards: ["notify_recent"],
-  owner_tasks_recheck: ["fleet_status", "task_close"],
+  fleet_owner_cards: ["fleet_owner_cards", "notify_recent"],
+  owner_tasks_recheck: ["owner_tasks_recheck", "task_close"],
   handbook_list: ["team"],
   handbook_read: ["fleet_status"],
   memory_read: ["fleet_status"],
@@ -119,5 +119,5 @@ test("the owner-task re-check runs every 6 hours from the owner's stale tasks", 
   const r = m.routines?.["owner-triage"];
   expect(r?.agent).toBe("fleet-steward");
   expect(r?.schedules?.map((s) => ("schedule" in s ? s.schedule : undefined))).toEqual(["40 */6 * * *"]);
-  expect(r?.description).toContain("owner_stale");
+  expect(r?.description).toContain("owner_tasks_recheck");
 });

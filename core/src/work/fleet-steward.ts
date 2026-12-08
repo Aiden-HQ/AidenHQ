@@ -1,0 +1,260 @@
+import { z } from "zod";
+import type { Tx } from "../store/index.ts";
+
+// The settler's own reads beyond `fleet_status`, ported from the legacy Fleet Steward (its kernel's `ownerCards`, the Coach's
+// `coach_due` / `coach_record`, and `owner_tasks_recheck`). Code decides who is due and what to recheck; judging stays with the agent.
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+// ---- The cards that reached the owner (legacy kernel work.ts `ownerCards`).
+
+const Card = z.object({
+  id: z.string(),
+  connection: z.string(),
+  tool: z.string(),
+  state: z.string(),
+  stale: z.boolean(),
+  task: z.coerce.number().nullable(),
+  filer: z.string().nullable(),
+  filer_name: z.string().nullable(),
+  reason: z.string().nullable(),
+  decided_by: z.unknown(),
+  via: z.string().nullable(),
+  reached_owner_at: z.date(),
+  created_at: z.date(),
+  decided_at: z.date().nullable(),
+});
+
+/**
+ * The decisions put to the owner (an agent's write the reviewer escalated, or one the install's autonomy has the owner decide),
+ * newest first by when they reached the owner, `limit` a page from after decision `after`. The owner's own actions open no
+ * decision, so none is here.
+ */
+export async function ownerCards(tx: Tx, ws: string, after: string | undefined, limit: number) {
+  const { rows } = await tx.query(
+    `with c as (
+       select d.id::text as id, w.connection, w.tool, d.state, d.stale, t.number as task, g.key as filer, g.name as filer_name, d.reason, d.decided_by, d.via,
+              coalesce(o.at, w.created_at) as reached_owner_at, w.created_at, m.at as decided_at
+       from core.decisions d join core.writes w on w.workspace_id = d.workspace_id and w.id = d.write_id
+       left join core.tasks t on t.workspace_id = d.workspace_id and t.id = d.task_id
+       left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
+       left join events.log o on o.workspace_id = d.workspace_id and o.source = 'core' and o.source_id = 'decision.opened:' || d.id::text
+       left join events.log m on m.workspace_id = d.workspace_id and m.source = 'core' and m.source_id = 'decision.made:' || d.id::text
+       where d.workspace_id = $1 and (w.origin is null or w.origin->>'kind' <> 'owner'))
+     select * from c where $2::text is null or (reached_owner_at, id) < (select reached_owner_at, id from c where id = $2)
+     order by reached_owner_at desc, id desc limit $3`,
+    [ws, after ?? null, limit + 1],
+  );
+  const cards = rows.slice(0, limit).map((r) => {
+    const x = Card.parse(r);
+    const decider = z.object({ user: z.string() }).or(z.object({ device: z.string() })).or(z.object({ channel: z.string() })).nullable().catch(null).parse(x.decided_by ?? null);
+    return {
+      id: x.id,
+      tool: `${x.connection}.${x.tool}`,
+      state: x.stale ? "cleared as stale" : x.state,
+      task: x.task,
+      filed_by: x.filer,
+      sentence: `${x.filer_name ?? "An agent"} wants to ${x.tool} on ${x.connection}`,
+      reason: x.reason,
+      decided_by: decider ? (x.via ? `the owner (${x.via})` : "the owner") : null,
+      reached_owner_at: x.reached_owner_at.toISOString(),
+      created_at: x.created_at.toISOString(),
+      decided_at: x.decided_at?.toISOString() ?? null,
+    };
+  });
+  return { cards, next: rows.length > limit ? (cards.at(-1)?.id ?? null) : null };
+}
+
+// ---- The review cadence (legacy coach.ts `dueList`, verbatim).
+
+const DUE_CAP = 3;
+const NEW_EVERY_RUN = 2 * DAY; // a new agent: every run for its first 2 days
+const NEW_DAILY = 9 * DAY; // then daily until day 9
+const DAILY = 22 * HOUR; // "daily" on a 6-hour routine: a little slack, or it slips to 30 hours
+const WEEKLY = 7 * DAY;
+const COOLDOWN = 12 * HOUR; // an inconclusive review retries after this
+const LOOKBACK = 14 * DAY; // triggers of a never-reviewed agent, and how far back the log is read
+
+export interface Review { agentId: string; at: string; outcome: "reviewed" | "inconclusive" }
+export interface DueInput {
+  agents: { id: string; key: string; name: string; createdAt?: string | null }[];
+  reviews: Review[];
+  corrections: { agentId: string; at: string }[];
+  flags: { agentId: string; at: string; key: string }[];
+  now: number;
+  cap?: number;
+}
+export interface Due { agent_key: string; agent_id: string; name: string; reasons: string[]; last_reviewed: string | null }
+
+/** Who is due, at most `cap`: the oldest weekly review first (a reserved slot), then new and triggered agents (a correction or health-flag change since the last review), then more weekly ones, the caller included. An inconclusive review starts a cooldown and is never the weekly one. */
+export function dueList(i: DueInput): { due: Due[]; waiting: number } {
+  const t = i.now;
+  const rows: (Due & { weekly: boolean; other: boolean; since: number; created: number })[] = [];
+  for (const a of i.agents) {
+    const mine = i.reviews.filter((r) => r.agentId === a.id).sort((x, y) => x.at.localeCompare(y.at));
+    const latest = mine.at(-1);
+    if (latest?.outcome === "inconclusive" && t - Date.parse(latest.at) < COOLDOWN) continue;
+    const lastOk = mine.filter((r) => r.outcome === "reviewed").at(-1)?.at ?? null;
+    const since = lastOk ? Date.parse(lastOk) : t - LOOKBACK;
+    const created = a.createdAt ? Date.parse(a.createdAt) : NaN;
+    const age = Number.isFinite(created) ? t - created : Infinity;
+    const reasons: string[] = [];
+    if (age < NEW_EVERY_RUN) reasons.push("new: every run for its first 2 days");
+    else if (age < NEW_DAILY && (!lastOk || t - Date.parse(lastOk) > DAILY)) reasons.push("new: daily until day 9");
+    // Weekly is for agents past their first 9 days (a new one has its own cadence and never takes the reserved slot).
+    const weekly = age >= NEW_DAILY && (!lastOk || t - Date.parse(lastOk) > WEEKLY);
+    if (weekly) reasons.push(lastOk ? "weekly: last review over 7 days ago" : "weekly: never reviewed");
+    const corrections = i.corrections.filter((c) => c.agentId === a.id && Date.parse(c.at) > since);
+    if (corrections.length) reasons.push(`owner correction since the last review (${corrections.length})`);
+    const flags = [...new Set(i.flags.filter((f) => f.agentId === a.id && Date.parse(f.at) > since).map((f) => f.key))];
+    if (flags.length) reasons.push(`health flag changed since the last review: ${flags.slice(0, 3).join(", ")}`);
+    if (!reasons.length) continue;
+    // Ordered by the last record of any outcome: an agent that keeps coming back inconclusive doesn't hog the reserved slot.
+    rows.push({ agent_key: a.key, agent_id: a.id, name: a.name, reasons, last_reviewed: lastOk, weekly, other: reasons.length > (weekly ? 1 : 0), since: latest ? Date.parse(latest.at) : -Infinity, created: Number.isFinite(created) ? created : -Infinity });
+  }
+  const oldest = (x: (typeof rows)[number], y: (typeof rows)[number]) => x.since - y.since || x.created - y.created || x.agent_key.localeCompare(y.agent_key);
+  const weekly = rows.filter((r) => r.weekly).sort(oldest);
+  const order = [...weekly.slice(0, 1), ...rows.filter((r) => r.other).sort(oldest), ...weekly.slice(1)];
+  const picked = [...new Map(order.map((r) => [r.agent_id, r])).values()].slice(0, i.cap ?? DUE_CAP);
+  return { due: picked.map(({ agent_key, agent_id, name, reasons, last_reviewed }) => ({ agent_key, agent_id, name, reasons, last_reviewed })), waiting: rows.length - picked.length };
+}
+
+/** The health flags legacy's detector held per agent, read from the runs themselves: the agent's last 3 ended runs all failed
+ * (`failing`), or one task's runs ended the same way 3 times within 30 minutes (`repeat`). Each at its newest run's end. */
+async function healthFlags(tx: Tx, ws: string, since: Date): Promise<{ agentId: string; at: string; key: string }[]> {
+  const { rows } = await tx.query(
+    `select a.id as agent_id, 'failing' as key, max(x.ended_at) as at from core.agents a
+       join lateral (select state, ended_at from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id and x.state in ('done', 'failed') order by x.ended_at desc limit 3) x on true
+       where a.workspace_id = $1 and a.enabled group by a.id having count(*) = 3 and bool_and(x.state = 'failed') and max(x.ended_at) > $2
+     union all
+     select x.agent_id, 'repeat:#' || t.number, max(x.ended_at) from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+       where x.workspace_id = $1 and x.state = 'failed' and x.ended_at > $2
+         and exists (select 1 from core.attempts y where y.workspace_id = x.workspace_id and y.task_id = x.task_id and y.state = 'failed' and y.why is not distinct from x.why
+                       and y.ended_at between x.ended_at - interval '30 minutes' and x.ended_at
+                     having count(*) >= 3)
+       group by x.agent_id, t.number`,
+    [ws, since],
+  );
+  return rows.map((r) => ({ agentId: String(r.agent_id), key: String(r.key), at: (r.at as Date).toISOString() }));
+}
+
+/** The agents to review this run, as legacy's `coach_due`: enabled agents (the caller included), each one's age from its first
+ * run, the caller's own review log, the owner's corrections on each agent's tasks and its health flags. */
+export async function coachDue(tx: Tx, ws: string, caller: string, now: Date) {
+  const t = now.getTime();
+  const agents = (
+    await tx.query(
+      `select a.id, a.key, a.name, (select min(x.started_at) from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id) as created
+       from core.agents a where a.workspace_id = $1 and a.enabled order by a.key`,
+      [ws],
+    )
+  ).rows.map((r) => ({ id: String(r.id), key: String(r.key), name: String(r.name), createdAt: r.created instanceof Date ? r.created.toISOString() : null }));
+  const reviews = (
+    await tx.query("select agent_id, at, outcome from core.agent_reviews where workspace_id = $1 and by_agent = $2 and at > $3", [ws, caller, new Date(t - 2 * LOOKBACK)])
+  ).rows.map((r) => ({ agentId: String(r.agent_id), at: (r.at as Date).toISOString(), outcome: z.enum(["reviewed", "inconclusive"]).parse(r.outcome) }));
+  const corrections = (
+    await tx.query(
+      "select t.assignee_agent_id as agent_id, c.at from core.corrections c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id where c.workspace_id = $1 and t.assignee_agent_id is not null and c.at > $2",
+      [ws, new Date(t - LOOKBACK)],
+    )
+  ).rows.map((r) => ({ agentId: String(r.agent_id), at: (r.at as Date).toISOString() }));
+  const flags = await healthFlags(tx, ws, new Date(t - LOOKBACK));
+  // The caller's own records of the last 7 days, newest first: what the weekly digest reports (legacy read its review-log task).
+  const recent = (
+    await tx.query(
+      `select a.key as agent_key, r.at, r.outcome, r.findings, r.filed, r.note from core.agent_reviews r join core.agents a on a.workspace_id = r.workspace_id and a.id = r.agent_id
+       where r.workspace_id = $1 and r.by_agent = $2 and r.at > $3 order by r.at desc limit 50`,
+      [ws, caller, new Date(t - 7 * DAY)],
+    )
+  ).rows.map((r) => ({ agent_key: String(r.agent_key), at: (r.at as Date).toISOString(), outcome: String(r.outcome), findings: Number(r.findings), filed: z.array(z.string()).parse(r.filed), note: r.note === null ? null : String(r.note) }));
+  return { ...dueList({ agents, reviews, corrections, flags, now: t }), reviews_this_week: recent };
+}
+
+// `filed`: task references as legacy took them (WOR-12, #12, a number).
+export const REF_ID = /^[A-Za-z0-9_.#/-]{1,80}$/;
+export type ReviewRecord = { agent_key: string; outcome: "reviewed" | "inconclusive"; findings: number; filed: string[]; window_from?: string | undefined; window_to?: string | undefined; note?: string | undefined };
+
+/** One finished review on the caller's log, once per agent per run: a second record of the same agent in the same run is refused. */
+export async function recordReview(tx: Tx, ws: string, by: { agent: string; attempt: string }, r: ReviewRecord): Promise<{ recorded: true; agent_key: string; outcome: string } | { refused: string }> {
+  const a = (await tx.query("select id, key from core.agents where workspace_id = $1 and key = $2", [ws, r.agent_key.trim()])).rows[0];
+  if (!a) return { refused: `no agent with key "${r.agent_key.slice(0, 60)}"` };
+  const iso = (v: string | undefined) => (v && !Number.isNaN(Date.parse(v)) ? new Date(v) : null);
+  const note = r.note ? r.note.replace(/\s+/g, " ").replace(/<!--|-->/g, "").slice(0, 300) : null;
+  const ins = await tx.query(
+    `insert into core.agent_reviews (workspace_id, agent_id, attempt_id, by_agent, outcome, findings, filed, window_from, window_to, note)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict do nothing`,
+    [ws, a.id, by.attempt, by.agent, r.outcome, Math.max(0, Math.floor(r.findings)), r.filed, iso(r.window_from), iso(r.window_to), note],
+  );
+  if (!ins.rowCount) return { refused: `this run already recorded its review of ${String(a.key)}: once per agent per run` };
+  return { recorded: true, agent_key: String(a.key), outcome: r.outcome };
+}
+
+// ---- The owner-task recheck (legacy detector.ts `ownerRecheck`).
+
+const RECHECK = { batch: 20, untouchedMs: 2 * DAY } as const;
+/** Labels of owner tasks that are not asks (reports, briefs, chats, settings changes, recurring work): never rechecked. */
+const NOT_ASKS = ["report", "daily-brief", "chat", "settings-change", "recurring"];
+const PR_LINK = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/g;
+/** The `PR:` line an agent files on a task whose ask is to review, approve or merge that one PR: the merge finishes it. */
+const PR_LINE = /^PR:\s*https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/m;
+/** What finishes the task's ask, given its title: a merge ask only the merge, an approve ask an approval, else (a review ask) any
+ * owner review. When the title names more than one, the strictest wins ("Review and merge" closes only on the merge). */
+const askOf = (title: string): "merge" | "approve" | "review" => {
+  const t = title.toLowerCase();
+  if (/\bmerge\b/.test(t)) return "merge";
+  if (/\bapprov/.test(t)) return "approve";
+  return "review";
+};
+
+const Recheck = z.object({ id: z.string(), number: z.coerce.number(), title: z.string(), body: z.string(), status: z.string(), updated_at: z.date(), created_at: z.date(), by_kind: z.string().nullable(), reopened_at: z.date().nullable() });
+const ELIGIBLE = `t.workspace_id = $1 and u.role = 'owner' and t.status in ('open', 'waiting_owner') and t.merged_into is null and t.schedule_id is null and t.chat_agent is null
+  and t.updated_at < $2 and not (t.labels && $3::text[])`;
+
+/**
+ * The next slice of the owner's open tasks to recheck: at most 20, each untouched for 48 hours, least recently checked first
+ * (never checked first of all), then oldest, stamped as checked now (off the task, so a check is never a touch). Each carries
+ * the PRs it links (the `PR:` line an agent filed first, `asks: true`, then other links; three at most) and what finishes its ask.
+ * `due` counts every task eligible now.
+ */
+export async function ownerRecheck(tx: Tx, ws: string, now: Date) {
+  const params = [ws, new Date(now.getTime() - RECHECK.untouchedMs), NOT_ASKS];
+  const { rows } = await tx.query(
+    `select t.id, t.number, left(t.title, 120) as title, t.body, t.status, t.updated_at, t.created_at, t.created_by->>'kind' as by_kind,
+            (select max(l.at) from events.log l where l.workspace_id = t.workspace_id and l.task_id = t.id and l.kind = 'task.reopened') as reopened_at
+     from core.tasks t join core.users u on u.workspace_id = t.workspace_id and u.id = t.assignee_user_id
+     left join core.owner_rechecks c on c.workspace_id = t.workspace_id and c.task_id = t.id
+     where ${ELIGIBLE}
+     order by c.checked_at nulls first, t.updated_at limit ${RECHECK.batch}`,
+    params,
+  );
+  const due = Number((await tx.query(`select count(*) as n from core.tasks t join core.users u on u.workspace_id = t.workspace_id and u.id = t.assignee_user_id where ${ELIGIBLE}`, params)).rows[0]?.n ?? 0);
+  const picked = rows.map((r) => Recheck.parse(r));
+  // Closed tasks leave the record; the picked ones are stamped now, so the next run takes the next slice.
+  await tx.query("delete from core.owner_rechecks c using core.tasks t where c.workspace_id = $1 and t.workspace_id = c.workspace_id and t.id = c.task_id and t.status in ('done', 'cancelled')", [ws]);
+  if (picked.length)
+    await tx.query(
+      "insert into core.owner_rechecks (workspace_id, task_id, checked_at) select $1, unnest($2::uuid[]), $3 on conflict (workspace_id, task_id) do update set checked_at = excluded.checked_at",
+      [ws, picked.map((p) => p.id), now],
+    );
+  const tasks = picked.map((i) => {
+    const agentFiled = i.by_kind === "agent";
+    const line = agentFiled ? PR_LINE.exec(i.body) : null;
+    const links = [...(line ? [line] : []), ...`${i.title}\n${i.body}`.matchAll(PR_LINK)];
+    const keyOf = (m: RegExpExecArray | RegExpMatchArray) => `${m[1]}/${m[2]}#${m[3]}`.toLowerCase();
+    const refs = links.filter((m, n) => links.findIndex((x) => keyOf(x) === keyOf(m)) === n).slice(0, 3);
+    const prs = refs.map((m) => ({ repo: `${m[1]}/${m[2]}`, number: Number(m[3]), ...(line && keyOf(m) === keyOf(line) ? { asks: true } : {}) }));
+    return {
+      task: i.number,
+      title: i.title,
+      status: i.status,
+      idle_days: Math.floor((now.getTime() - i.updated_at.getTime()) / DAY),
+      filed_by: agentFiled ? "agent" : i.by_kind === "user" ? "user" : (i.by_kind ?? "unknown"),
+      ...(i.reopened_at ? { reopened_at: i.reopened_at.toISOString() } : {}),
+      asked_at: (i.reopened_at ?? i.created_at).toISOString(),
+      ...(prs.length ? { prs, finishes: askOf(i.title) } : {}),
+    };
+  });
+  return { tasks, due };
+}
