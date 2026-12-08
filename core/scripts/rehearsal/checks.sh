@@ -120,7 +120,14 @@ adapters() {
     [ "${files:-0}" -gt 0 ] && pass "$svc adapter holds its session folder open ($files files)" || bad "$svc adapter has no file open in its data folder"
     # WhatsApp's carried session is the bridge's own database (the Node process alone opens a cache even on an empty volume).
     # Legacy with no session of its own (WhatsApp never paired) carries none: nothing to check there.
-    unpaired=0; [ "$svc" = whatsapp ] && ! find "/home/$U/aidenhq/data" -path '*/wa/session.db' -size +0 2>/dev/null | grep -q . && unpaired=1
+    # Legacy's data folder as the cutover resolves it: AIDENHQ_DATA_DIR in the checkout's .env (relative to it), else data/, links followed.
+    unpaired=0
+    if [ "$svc" = whatsapp ]; then
+      local co="/home/$U/aidenhq" dd; dd="$(sed -n 's/^[[:space:]]*AIDENHQ_DATA_DIR=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "$co/.env" 2>/dev/null | tail -1)"
+      dd="${dd:-data}"; case "$dd" in /*) ;; *) dd="$co/$dd" ;; esac; dd="$(readlink -f "$dd")"
+      if [ ! -d "$dd" ]; then bad "legacy's data folder ($dd) cannot be read: whether WhatsApp had a session is unknown"; continue; fi
+      find -L "$dd" -path '*/wa/session.db' -size +0 2>/dev/null | grep -q . || unpaired=1
+    fi
     if [ "$unpaired" = 1 ]; then
       info "legacy's own wa/ holds no session: WhatsApp had none to carry (pair it on the board)"
     elif [ "$svc" = whatsapp ]; then

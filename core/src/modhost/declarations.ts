@@ -670,15 +670,17 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
   await syncTeams(tx, ws, seed);
 }
 
-// A module's own calls outside an attempt run as its `calls.as` agent, through that agent's grants (authorizeAgent): the agent
-// is one of the module's own, and its seeded grants hold every tool `calls` lists on a loaded connection, or each such call
-// would be refused at run time.
+// A module's own calls outside an attempt run as its `calls.as` agent, through that agent's grants (authorizeAgent): when the
+// module declares that agent, its seeded grants hold every tool `calls` lists on a loaded connection, or each such call would be
+// refused at run time. (An agent the module does not declare is refused at run time by name; the shipped modules' gate test
+// holds each to an agent of its own.)
 async function checkCallsAs(m: LoadedModule, rows: z.infer<typeof AgentRow>[], desired: Map<string, string[]>, tools: (c: string) => Promise<ToolRow[] | undefined>) {
   const calls = m.manifest.calls;
   const as = calls?.["as"];
   if (!calls || typeof as !== "string") return;
+  if (!m.manifest.agents?.[as]) return;
   const agent = rows.find((a) => a.key === as && a.module === m.name && !a.template);
-  if (!agent) refuse(`calls.as names ${as}, which is not one of this module's own agents`);
+  if (!agent) return;
   for (const [c, listed] of Object.entries(calls)) {
     if (c === "as" || c === "paused_by" || !Array.isArray(listed) || !(await tools(c))) continue;
     const held = new Set(desired.get(`${agent?.id}\0${c}`) ?? []);

@@ -2,8 +2,8 @@
 // the warehouse's quiesce, and the rollback that starts it again. Nothing here deletes legacy state before `good`, and every
 // method is idempotent, so a resumed or repeated step converges. Every method throws on failure; the state machine decides.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { type AppHostFacts, type CiFacts, type ConnectionHostFacts, type LegacyContainer, type LegacyUnit, RUNNER_UNIT, isLegacyUnit } from "./decide-cutover.ts";
 import { type Exec, exec as realExec, reason } from "./host.ts";
@@ -710,12 +710,16 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         // runs), so the legacy templates still on the host are found again: a template with no recorded instance keeps its file otherwise.
         const found = (await listNames(scope)).filter((n) => isLegacyUnit(n) && n.includes("@."));
         const templates = new Set([...names.filter((n) => n.includes("@")).map((n) => n.replace(/@[^.]*\./, "@.")), ...found]);
+        // Only real folders are walked and only links to the retired template removed: this runs as root in the user's tree.
+        const real = (p: string) => existsSync(p) && lstatSync(p).isDirectory();
         for (const t of templates) {
           rmSync(join(dir, t), { force: true });
           // An enabled instance's link in a `.wants` folder would dangle once its template is gone.
-          const [stem = "", type = ""] = t.split("@.");
-          for (const wants of existsSync(dir) ? readdirSync(dir).filter((d) => d.endsWith(".wants")) : []) {
-            for (const link of readdirSync(join(dir, wants))) if (link.startsWith(`${stem}@`) && link.endsWith(`.${type}`)) rmSync(join(dir, wants, link), { force: true });
+          for (const wants of real(dir) ? readdirSync(dir).filter((d) => d.endsWith(".wants") && real(join(dir, d))) : []) {
+            for (const link of readdirSync(join(dir, wants))) {
+              const at = join(dir, wants, link);
+              if (lstatSync(at).isSymbolicLink() && basename(readlinkSync(at)) === t) rmSync(at, { force: true });
+            }
           }
         }
         for (const n of names.filter((n) => !n.includes("@"))) rmSync(join(dir, n), { force: true });

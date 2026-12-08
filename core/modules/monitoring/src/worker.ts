@@ -79,7 +79,11 @@ function alertOf(e: Delivered): Alert | undefined {
 }
 
 // A position already delivered returns the effects it returned before (rows and effects commit together).
-const storedEffects = (effects: unknown) => (Array.isArray(effects) ? effects.filter(isMap) : []);
+// An alert's notice stored by a release that sent it as a `core.notify` call is the `notify` effect now.
+const storedEffects = (effects: unknown) =>
+  (Array.isArray(effects) ? effects.filter(isMap) : []).map((e) =>
+    e.kind === "call" && e.connection === "core" && e.tool === "notify" && isMap(e.args) && typeof e.args.text === "string" ? { position: e.position, kind: "notify", notice: { kind: "alert", text: e.args.text } } : e,
+  );
 
 /** One task per firing alert, and one owner notice for a critical one, each keyed to the event that announced it. */
 async function onAlert(input: unknown, ctx: HostApi) {

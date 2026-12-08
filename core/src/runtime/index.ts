@@ -125,7 +125,7 @@ type CoreDeps = {
   sourceNeeds?: SourceNeeds;
   // Module subscriber code and `calls` lists for a build without the module host (tests, with `sources`, whose workspace
   // they serve); absent, the host's.
-  consumer?: Pick<ConsumerPorts, "subscribers" | "callsOf">;
+  consumer?: Pick<ConsumerPorts, "subscribers" | "callsOf" | "trusted">;
   // The apps gate (core/modules/apps-platform/gate), with the module host: `appOrigin` is AIDENHQ_APP_ORIGIN (each exposed
   // app's door, `{app}` in an origin; absent, no doors) and `url` the gate's visitor door the app-session relay reaches.
   appsGate?: { appOrigin?: string; doorOrigin?: string; url?: string };
