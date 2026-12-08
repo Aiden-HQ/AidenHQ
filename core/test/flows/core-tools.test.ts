@@ -230,6 +230,9 @@ test("task_create from an untrusted run files untrusted tasks, on the run's own 
   const underFork = (await childrenOf(w, fork)).filter((c) => c.id !== own[0]?.id);
   expect(underFork.length).toBe(1);
   expect(await marked(TaskId.parse(underFork[0]?.id))).toBe(true);
+  // A part the system files under an untrusted task (after the owner's reply) starts untrusted too.
+  const part = await w.tx((x) => createTask(x, { title: "part", assignee: { user: w!.ownerId }, parent: fork, by: { kind: "system" }, authority: "owner", quiet: true }));
+  expect(await marked(part)).toBe(true);
   // A run on a trusted task files trusted work.
   w.replyAs(agent, { events: calls(call("c3", "core__task_create", make({}))) }, { events: answer("NO_REPLY") });
   w.replyAs(other, { events: answer("NO_REPLY") });
