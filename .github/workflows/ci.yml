@@ -242,18 +242,18 @@ jobs:
       - run: docker compose -f core/compose.dev.yaml up -d --wait
       - name: EXPERIMENT host scan size and time
         run: |
-          sudo du -xsh /opt/* /usr/* /usr/local/* /usr/share/* /usr/lib/* /var/* /snap 2>/dev/null | sort -h | tail -25
+          ls -la / ; sudo du -xsh /mnt /swapfile /etc /var/lib/* 2>/dev/null | sort -h | tail -8
           S=anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a
           docker pull -q $S
           base="--exclude ./home/** --exclude ./root/** --exclude ./proc/** --exclude ./sys/** --exclude ./dev/** --exclude ./run/** --exclude ./tmp/** --exclude ./var/lib/docker/** --exclude ./var/lib/containerd/** --exclude ./var/cache/apt/archives/** --exclude **/node_modules/**"
           skip=""; for p in ${HOST_SKIP//,/ }; do skip="$skip --exclude .$p/**"; done
-          start=$(date +%s); timeout 600 docker run --rm --network none -v /:/host:ro $S scan dir:/host $base $skip -q -o syft-json=/dev/null; echo "with skip: exit $? in $(( $(date +%s) - start ))s"
-          start=$(date +%s); timeout 900 docker run --rm --network none -v /:/host:ro $S scan dir:/host $base -q -o syft-json=/dev/null; echo "no skip: exit $? in $(( $(date +%s) - start ))s"
+          start=$(date +%s); timeout 240 docker run --rm --network none -v /:/host:ro $S scan dir:/host $base $skip -q -o syft-json=/tmp/a.json; echo "narrow skip: exit $? in $(( $(date +%s) - start ))s"; jq '.artifacts | length' /tmp/a.json || true; jq -r '.artifacts[].name' /tmp/a.json | grep -x dpkg || true
+          start=$(date +%s); timeout 120 docker run --rm --network none -v /var/lib/dpkg:/host/var/lib/dpkg:ro $S scan dir:/host -q -o syft-json=/dev/null; echo "dpkg only: exit $? in $(( $(date +%s) - start ))s"
         env:
-          HOST_SKIP: /opt/hostedtoolcache,/usr/local/lib/android,/usr/share/dotnet,/usr/share/swift,/usr/local/.ghcup,/usr/lib/jvm,/usr/local/share,/opt/microsoft,/opt/google,/opt/az,/usr/share/miniconda,/usr/lib/google-cloud-sdk,/usr/local/julia1.11.5,/opt/pipx,/snap
+          HOST_SKIP: /usr,/opt,/snap,/mnt,/srv,/boot,/var/lib/snapd,/var/log,/var/cache,/var/lib/apt,/var/lib/mysql,/var/lib/postgresql
       - run: cd core && bun install --frozen-lockfile --ignore-scripts && bun run test:sandbox
         env:
-          LAUNCHER_HOST_SKIP: /opt/hostedtoolcache,/usr/local/lib/android,/usr/share/dotnet,/usr/share/swift,/usr/local/.ghcup,/usr/lib/jvm,/usr/local/share,/opt/microsoft,/opt/google,/opt/az,/usr/share/miniconda,/usr/lib/google-cloud-sdk,/usr/local/julia1.11.5,/opt/pipx,/snap
+          LAUNCHER_HOST_SKIP: /usr,/opt,/snap,/mnt,/srv,/boot,/var/lib/snapd,/var/log,/var/cache,/var/lib/apt,/var/lib/mysql,/var/lib/postgresql
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
