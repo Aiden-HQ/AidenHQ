@@ -34,7 +34,7 @@ apps:
       - DAC_OVERRIDE
     limits:
       memory: 4g
-      cpus: 1
+      cpus: 2
       pids: 512
     secrets:
       - POSTGRES_PASSWORD
