@@ -271,8 +271,14 @@ const offsets: Check = async (c) => {
   if ((router?.n ?? -1) < (routed?.n ?? 0)) problems.push(`router: at ${router?.n ?? "no position"}, behind the imported event ${routed?.n ?? 0}`);
   problems.push(...(await c.rows(Id, "select distinct m.position::text as id from cutover.seqmap m where m.workspace_id = $1 and m.position > 0 and not exists (select 1 from core.event_routes r where r.workspace_id = m.workspace_id and r.position = m.position)", [c.ws])).map((e) => `event ${e.id}: imported without a route`));
   const [seq] = await c.rows(Num, "select coalesce((select last_value from pg_sequences where schemaname = 'src_meta' and sequencename = 'seq'), 0) as n");
-  for (const t of await c.rows(Id, "select table_schema || '.' || table_name as id from information_schema.columns where column_name = 'seq' and table_schema ~ '^src_[a-z0-9_]+$' and table_schema <> 'src_meta'")) {
-    const [max] = await c.rows(Num, `select coalesce(max(seq), 0) as n from ${t.id.split(".").map((p) => pg.escapeIdentifier(p)).join(".")} where workspace_id = $1`, [c.ws]);
+  // A table copied from legacy keeps legacy's shape (no workspace_id): all its rows are this workspace's.
+  const Seq = z.object({ id: z.string(), scoped: z.boolean() });
+  const seqTables = `select s.table_schema || '.' || s.table_name as id, exists (select 1 from information_schema.columns w where w.table_schema = s.table_schema and w.table_name = s.table_name and w.column_name = 'workspace_id') as scoped
+    from information_schema.columns s join information_schema.tables t on t.table_schema = s.table_schema and t.table_name = s.table_name and t.table_type = 'BASE TABLE'
+    where s.column_name = 'seq' and s.table_schema ~ '^src_[a-z0-9_]+$' and s.table_schema <> 'src_meta'`;
+  for (const t of await c.rows(Seq, seqTables)) {
+    const table = t.id.split(".").map((p) => pg.escapeIdentifier(p)).join(".");
+    const [max] = await c.rows(Num, `select coalesce(max(seq), 0) as n from ${table}${t.scoped ? " where workspace_id = $1" : ""}`, t.scoped ? [c.ws] : []);
     if ((max?.n ?? 0) > (seq?.n ?? 0)) problems.push(`${t.id}: seq ${max?.n} is past src_meta.seq ${seq?.n}`);
   }
   problems.push(...(await c.rows(Pair, "select a.source as a, a.account as b from core.source_accounts a where a.workspace_id = $1 and a.live and not exists (select 1 from core.source_scopes s where s.workspace_id = a.workspace_id and s.source = a.source and s.account = a.account)", [c.ws])).map((a) => `account ${a.a}/${a.b}: live with no scopes`));

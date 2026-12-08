@@ -136,6 +136,15 @@ describe("import verification", () => {
     await breaks(open, "offsets", "past the head");
   });
 
+  test("a source row past the shared sequence fails offsets, in a table copied from legacy without workspace_id too", async () => {
+    open = await importedWorld();
+    await open.owner.pool.query("create table src_tst.copied (id text primary key, seq bigint not null)");
+    await open.owner.pool.query("insert into src_tst.copied values ('c1', (select last_value + 100 from src_meta.seq))");
+    const offsets = (await verify(open)).checks.find((c) => c.name === "offsets");
+    expect(offsets?.ok).toBe(false);
+    expect(offsets?.detail).toContain("src_tst.copied: seq");
+  });
+
   test("an imported event without a route fails offsets", async () => {
     open = await importedWorld();
     await open.q("delete from core.event_routes where position = 2");
