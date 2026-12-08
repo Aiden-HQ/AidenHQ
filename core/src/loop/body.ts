@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import { WriteId, type AgentId } from "../kinds/index.ts";
@@ -241,7 +242,7 @@ export function createBody(d: BodyDeps): AttemptBody {
         const action = next(state, parse(turn, offered));
         switch (action.kind) {
           case "run_tools": {
-            state.malformedInARow = action.malformed ? state.malformedInARow + 1 : 0;
+            state.malformedInARow = 0;
             // Lost arguments, or the same read made again and again (its arguments lost where none are required, so it returns the
             // same default): the next call goes out on a fresh routing session.
             let reroute = action.calls.some((c) => c.kind === "reject" && c.why === "empty_args");
@@ -257,7 +258,11 @@ export function createBody(d: BodyDeps): AttemptBody {
               if (c.kind === "run" && c.tool.access === "read" && !suspends(c.tool) && progress.read(`${c.tool.connection}.${c.tool.tool}`, c.args) % REROUTE_AFTER === 0) reroute = true;
               // A write moves the run only when it was accepted: a refused or failed one is no progress.
               let moved = false;
-              if (c.kind === "reject") output = `error: ${c.why}: ${c.detail}`;
+              if (c.kind === "reject") {
+                output = `error: ${c.why}: ${c.detail}`;
+                // The same refused call again and again is a run going nowhere: it counts as a repeated read does.
+                progress.read(`reject:${c.call.name}`, createHash("sha256").update(c.call.arguments).digest("hex").slice(0, 16));
+              }
               else {
                 const r = await runCall(env, dispatch, { name, tool: c.tool, args: c.args, detach: chat });
                 ({ output, moved } = r);
@@ -313,15 +318,18 @@ export function createBody(d: BodyDeps): AttemptBody {
             return { reply: reported ? `${reported}\n\n${action.text}` : action.text, ...(close ? { close } : {}) };
           }
           case "stop_silent": {
-            if (reported) return { reply: reported, ...(close ? { close } : {}) };
-            // A close note is the run's record of why it closed, even when it says nothing else.
-            if (close) return { close, ...(closeNote ? { reply: closeNote } : {}) };
-            if (!silentChecked && (a.inputs.some((n) => isWake(n, a.agent)) || refusedCall) && z.boolean().parse(await a.step(`unarmed:${label}`, () => heldUnarmed(store, a)))) {
+            // A silent end (a note alone included) that leaves this task held with nothing armed goes back once.
+            if (!close && !reported && !silentChecked && (a.inputs.some((n) => isWake(n, a.agent)) || refusedCall) && z.boolean().parse(await a.step(`unarmed:${label}`, () => heldUnarmed(store, a)))) {
               silentChecked = true;
               input.push(...turn.output, user(SILENT_END(refusedCall ? "after a refused or failed call" : "after a wake")));
               label = `m${++m}`;
               break;
             }
+            // Words before a closing NO_REPLY line are the run's note: posted on the task, relayed to no one, and the close note's place.
+            if (action.note) return { ...(reported ? { reply: reported } : {}), note: action.note, ...(close ? { close } : {}) };
+            if (reported) return { reply: reported, ...(close ? { close } : {}) };
+            // A close note is the run's record of why it closed, even when it says nothing else.
+            if (close) return { close, ...(closeNote ? { reply: closeNote } : {}) };
             return {};
           }
           case "correct":

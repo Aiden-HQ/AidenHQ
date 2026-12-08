@@ -168,8 +168,9 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       return ok(p.kind === "done" || p.kind === "info" ? "queued for the owner's next digest" : "queued for the owner's channels");
     },
   }),
+  // Legacy's grant: the chief of staff's and the settler's, the agents that speak to the owner for the fleet.
   notify_recent: coreTool({
-    access: "read", fenced: true,
+    access: "read", fenced: true, granted: true, settler: true,
     text: "What the owner was told in the last 14 days, from any agent or task, and what waits in their next digest: each notice's time, kind, text, task and state, newest first. A long history comes in pages: pass `more_before` back as `before`.",
     // `before`: the `more_before` of the previous page.
     schema: z.object({ before: z.string().regex(NOTICE_CURSOR, "before is the more_before of an earlier page").optional() }),

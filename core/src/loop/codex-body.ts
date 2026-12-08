@@ -222,8 +222,10 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         if (end.exit === "done" && !out.failed) for (let t = 1; t <= turn; t++) await a.step(`codex:${t}:read`, () => d.inbox.settle({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, item: a.item, authority: a.authority }, sandboxIdOf(a.item, `codex:${t}`)));
         // A chat is told how its run failed where it asked (legacy's failure reply); a task gets the notice.
         if (chat && out.failed && out.notice) return { reply: out.notice, ...(out.close ? { close: out.close } : {}) };
-        if (out.notice) await a.notice(`outcome:${turn}`, out.notice);
-        return { ...(out.reply ? { reply: out.reply } : {}), ...(out.close ? { close: out.close } : {}) };
+        // A finished run's note goes with its outcome (finish posts it and tells a requesting agent); a failure notice goes now.
+        const note = out.notice && !out.failed ? out.notice : undefined;
+        if (out.notice && !note) await a.notice(`outcome:${turn}`, out.notice);
+        return { ...(out.reply ? { reply: out.reply } : {}), ...(note ? { note } : {}), ...(out.close ? { close: out.close } : {}) };
       }
     } catch (e) {
       // Waiting on the box unwinds the body; the acknowledgement stays armed across that wait.
