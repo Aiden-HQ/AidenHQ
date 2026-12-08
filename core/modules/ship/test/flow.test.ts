@@ -45,7 +45,7 @@ async function shipWorld(ci: (n: number) => string, o: { ship?: unknown; comment
   const reviews = { n: 0 };
   // The comments posted through the fake GitHub, read back as the connection's own.
   const posted: Record<number, Record<string, unknown>[]> = {};
-  g = await githubWorld({ publish: {}, modules: ["ship", "code-review", "tasks"], stubs: STUBS, review: async () => void reviews.n++ });
+  g = await githubWorld({ moduleTicks: true, publish: {}, modules: ["ship", "code-review", "tasks"], stubs: STUBS, review: async () => void reviews.n++ });
   const w = g;
   w.vendor.state.answer = (r) => {
     const p = path(r);

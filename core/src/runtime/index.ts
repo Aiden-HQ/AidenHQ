@@ -97,6 +97,8 @@ type CoreDeps = {
   updates?: OwnerUpdates;
   // Off in a test that counts the pushes: the one-time push of the current host state at start.
   hostStartup?: boolean;
+  // Off in a test world, whose cron ticks would race the ticks the test sends by hand: no module tick is posted by the scheduler.
+  moduleTicks?: boolean;
   // The reply A6/P4 posts on the task after the engine's last retry (the loop's, for a chat task).
   failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>;
   // The install-wide spend limits and the per-task cap; absent, the settings rows, read in each reservation's
@@ -668,6 +670,7 @@ export async function startCore(
       void queueAccountSync(sd.loaded(), `start:${crypto.randomUUID()}`).catch((err: unknown) => console.error("sources: the start-up account sync could not be queued", err));
     }
     const scheduler = startScheduler(store, work, {
+      ...(deps.moduleTicks === false ? { ticks: false } : {}),
       reconcile: async () => {
         await reconcileSpend(store, deps.trueUp);
         await modulesLive?.kick();
