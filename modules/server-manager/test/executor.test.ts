@@ -391,8 +391,11 @@ test("§12 a patch and a reboot for one machine do not overlap: the reboot waits
   const { d } = deps(h);
   const ex = createExecutor(d);
   const plan = await ex.plan({ kind: "server-manager.patch", args: { machine: "vm-one", mode: "security" }, requester: module(), task: "" } as never);
+  // A one-minute window six hours from now: shut whatever the clock reads (a fixed 00:00-00:01 was open for the one minute a day
+  // the suite ran inside it, and the reboot then issued its command).
+  const at = (h: number) => `${String((new Date().getUTCHours() + h) % 24).padStart(2, "0")}:00`;
   const rebootArgs = {
-    machine: "vm-one", fingerprint: PIN, quiet_window: { start: "00:00", end: "00:01" }, reboot_policy: "auto",
+    machine: "vm-one", fingerprint: PIN, quiet_window: { start: at(6), end: at(6).replace(":00", ":01") }, reboot_policy: "auto",
     pending_id: pendingId(REBOOT_STATE),
   };
   // Both start at once. The reboot's window is tiny and (at the real clock) shut, so it returns before issuing anything — what this
