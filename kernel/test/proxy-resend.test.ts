@@ -1,9 +1,11 @@
 // A call that never reached its module (a replaced container's stale address, or the new one before it listens) is sent once
-// more at a freshly resolved address; a timeout, or a failure after the body was written, is never replayed.
+// more at a freshly resolved address; a read at a stale address that accepts but never answers is re-resolved, while a write
+// after the body was written is never replayed.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { postOnce } from "../src/proxy.ts";
+import { createResolver } from "../src/net.ts";
 import { kernel, moduleServer } from "./helpers.ts";
 
 const listen = async (t, fn) => {
@@ -31,6 +33,18 @@ const switched = (dead: number, live: number, path = "/mcp") => {
 };
 
 const conn = (url, tools = { read: ["read_one"], write: [], destructive: [] }) => ({ url: `${url}/mcp`, auth_secret: "apps_service_key", module: "apps", returns: "untrusted", tools });
+
+test("the resolver forgets a cached address when the project's containers change", async () => {
+  let address = "127.0.0.1";
+  let changed = () => {};
+  const resolver = createResolver({ inspect: async () => address, watch: (reset) => { changed = reset; } });
+  const url = "http://apps:8090/mcp";
+  assert.equal((await resolver.resolve(url)).host, "127.0.0.1");
+  address = "127.0.0.2";
+  assert.equal((await resolver.resolve(url)).host, "127.0.0.1", "a live cache still answers");
+  changed();
+  assert.equal((await resolver.resolve(url)).host, "127.0.0.2", "the container event resolves the replacement");
+});
 
 test("a call at a stale address is re-sent once, at the address the resolver gives after the forget", async (t) => {
   // A port nothing listens on now, as the old container's address is once the new container holds a different one.
@@ -87,7 +101,45 @@ test("postOnce: a failure after the body was written is never replayed", async (
   assert.equal(resolved.length, 1, "and never resolved again");
 });
 
-test("a timeout answers 504 and is sent only once", async (t) => {
+test("a read at a cached address a recreate invalidated re-resolves and answers", async (t) => {
+  // The old container's address accepts the connection but never answers: a connect-only check would keep sending to it.
+  const dead = await listen(t, (req) => { req.resume(); });
+  const apps = await moduleServer(t, { key: "apps-key", tools: ["read_one"], answer: () => ({ content: [{ type: "text", text: "live" }] }) });
+  const live = Number(new URL(apps.url).port);
+  const resolver = switched(dead, live);
+  const k = await kernel(t, {
+    agents: { run: { id: "ag-ada" } }, grants: { "ag-ada": { key: "ada", tools: { apps: ["read_one"] } } },
+    secrets: { apps_service_key: "apps-key" }, connections: { apps: conn("http://apps:8090") },
+    resolver, socketTimeoutMs: () => 300,
+  });
+  const r = await k.call("apps", "run", { method: "tools/call", params: { name: "read_one", arguments: {} } });
+  assert.equal(r.status, 200);
+  assert.match((await r.json()).result.content[0].text, /live/);
+  assert.deepEqual(resolver.seen, [dead, live], "the stale address was forgotten and the replacement resolved");
+  assert.equal(apps.seen.filter((s) => s.method === "tools/call").length, 1, "the live module took the call once");
+  assert.ok(k.log.some((l) => l.msg === "proxy resend" && l.connection === "apps" && l.err === "timeout"));
+});
+
+test("a write at a stale address that accepts but never answers is not sent twice", async (t) => {
+  const hits = [];
+  const dead = await listen(t, (req) => { hits.push(1); req.resume(); });
+  const apps = await moduleServer(t, { key: "apps-key", tools: ["write_one"], answer: () => ({ content: [{ type: "text", text: "live" }] }) });
+  const live = Number(new URL(apps.url).port);
+  const resolver = switched(dead, live);
+  const k = await kernel(t, {
+    agents: { run: { id: "ag-ada" } }, grants: { "ag-ada": { key: "ada", tools: { apps: ["write_one"] } } },
+    secrets: { apps_service_key: "apps-key" }, connections: { apps: conn("http://apps:8090", { read: [], write: ["write_one"], destructive: [] }) },
+    resolver, socketTimeoutMs: () => 300,
+  });
+  const r = await k.call("apps", "run", { method: "tools/call", params: { name: "write_one", arguments: {} } });
+  assert.equal(r.status, 504);
+  assert.match((await r.json()).error.message, /didn't answer in time/);
+  assert.equal(hits.length, 1, "the stale address got the request once");
+  assert.deepEqual(resolver.seen, [dead], "the write was never resolved at a second address");
+  assert.equal(apps.seen.filter((s) => s.method === "tools/call").length, 0, "the live module never got the write");
+});
+
+test("a read that never answers is tried once more, then answers 504", async (t) => {
   const calls = [];
   const apps = await moduleServer(t, { key: "apps-key", tools: ["read_one"], answer: async () => { calls.push(1); return new Promise(() => {}); } });
   const k = await kernel(t, {
@@ -98,6 +150,6 @@ test("a timeout answers 504 and is sent only once", async (t) => {
   const r = await k.call("apps", "run", { method: "tools/call", params: { name: "read_one", arguments: {} } });
   assert.equal(r.status, 504);
   assert.match((await r.json()).error.message, /didn't answer in time/);
-  assert.equal(calls.length, 1, "the one send is the only one");
-  assert.equal(apps.seen.filter((s) => s.method === "tools/call").length, 1);
+  assert.equal(calls.length, 2, "one fresh resolve, then the answer");
+  assert.equal(apps.seen.filter((s) => s.method === "tools/call").length, 2);
 });

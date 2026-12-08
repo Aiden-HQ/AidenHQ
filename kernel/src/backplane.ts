@@ -245,6 +245,7 @@ export const ROUTES = [
   { method: "POST", path: "/v1/test-session", auth: "module+assertion", role: "kernel.test-session" },
   { method: "POST", path: "/v1/test-session/:op", auth: "module+assertion", role: "kernel.test-session" },
   { method: "POST", path: "/v1/health/probe", auth: "health-key" },
+  { method: "POST", path: "/v1/health/reach", auth: "health-key" },
 ] as const;
 // `:id` matches a record id, any other `:name` [a-z0-9_]+, a trailing `/*` the rest of the path, slash included.
 const compiled = ROUTES.map((r) => ({ ...r, re: new RegExp(`^${r.path.replace(/:id\b/g, "(k-[0-9a-f]{16})").replace(/:review\b/g, "(r-[0-9a-f]{16})").replace(/:job\b/g, "(j-[0-9a-f]{16})").replace(/:check\b/g, "(c-[0-9a-f]{16})").replace(/:task\b/g, "([0-9a-f-]{36})").replace(/:batch\b/g, "([0-9a-f-]{36})").replace(/:key\b/g, "([^/]{1,200})").replace(/:cmd\b/g, "([a-z][a-z0-9_-]*)").replace(/:module\b/g, "([a-z0-9][a-z0-9_-]{0,62})").replace(/:app\b/g, "([a-z][a-z0-9-]{1,30})").replace(/:\w+/g, "([a-z0-9_]+)").replace(/\/\*$/, "(/.*)")}$`) }));
@@ -321,7 +322,7 @@ function flowRead(flow: Flow, p: URLSearchParams) {
 /** The owner's connections from the form (listed-connections.ts), as main.ts wires them. */
 export type ConnectionsApi = { served(): unknown; list(): unknown; test(b: unknown): Promise<unknown>; refresh(b: unknown): Promise<unknown>; change(b: unknown, remove: boolean): Promise<unknown> };
 
-export function createBackplane({ appPrincipal, connectionsApi, summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), boardOrigin = () => "", graderToken = () => "", escalateRoute, advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, signedIn, settingsChange, compileCheck, appBuild, appContext, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, gateUrl, views, stateSecrets, log = () => {} }: {
+export function createBackplane({ appPrincipal, connectionsApi, summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), boardOrigin = () => "", graderToken = () => "", escalateRoute, advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthReach, healthKey = () => "", connectionHealth, connectionState, signedIn, settingsChange, compileCheck, appBuild, appContext, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, gateUrl, views, stateSecrets, log = () => {} }: {
   /** Flow's fact log (facts.ts): POST /v1/facts, and GET /v1/facts for incremental readers. */
   facts?: Facts;
   /** Apps' own credentials and app tasks (app-principal.ts): /v1/app-principal. */
@@ -400,6 +401,8 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
   repoSnapshot?: (module: string, repo: string, ref: string) => Promise<Answer>;
   /** The host's health probes (health.ts), and the key the host's healthcheck asks with (health_probe_key, held by no container). */
   healthProbe?: (b: Record<string, unknown>) => Promise<{ ok: boolean; ms: number; error?: string }>;
+  /** Whether a module service answers through the resolver (health.ts createHealthReach), for the host's healthcheck. */
+  healthReach?: (b: Record<string, unknown>) => Promise<{ ok: boolean; status?: number; error?: string }>;
   healthKey?: () => string;
   /** Every connection's /healthz (health.ts createConnectionHealth). */
   connectionHealth?: () => Promise<Record<string, unknown>>;
@@ -676,6 +679,11 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
           if (!safeEqual(String(req.headers["x-health-key"] ?? ""), healthKey())) throw fail(401, "unauthorized", "the health probe key is required");
           if (!healthProbe) throw fail(503, "unavailable", "the health probe is off");
           return send(res, 200, await healthProbe(await json(req)));
+        }
+        case "POST /v1/health/reach": {
+          if (!safeEqual(String(req.headers["x-health-key"] ?? ""), healthKey())) throw fail(401, "unauthorized", "the health probe key is required");
+          if (!healthReach) throw fail(503, "unavailable", "the health reach check is off");
+          return send(res, 200, await healthReach(await json(req)));
         }
         case "POST /v1/checkout": {
           if (!jobTools || !repoSnapshot) throw fail(503, "unavailable", "repo-checkout is off");

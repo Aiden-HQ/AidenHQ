@@ -111,30 +111,46 @@ function pendingText(r: Rec): string {
 const CONNECT_FAILURES = new Set(["ECONNREFUSED", "EPIPE", "ECONNRESET", "EHOSTUNREACH", "ENOTFOUND"]);
 
 /**
- * Whether a request failed before the module could have taken it (a connect-level error). Anything else, a timeout above all,
- * may have run and is never sent again: a write tool must not be replayed.
+ * Whether a request failed before the module could have taken it (a connect-level error). Anything else may have run and is
+ * never sent again: a write tool must not be replayed.
  */
 function connectFailure(out: http.ClientRequest, e: unknown): boolean {
   if (typeof (e as { status?: unknown }).status === "number") return false;
   return CONNECT_FAILURES.has(String((e as { code?: unknown }).code ?? "")) && !out.writableFinished;
 }
 
-/** A request that failed before the module could have taken it: the same call may be sent once more, at a fresh address. */
-class ConnectFailure extends Error {
-  readonly cause: NodeJS.ErrnoException;
-  constructor(cause: NodeJS.ErrnoException) { super(cause.message); this.cause = cause; }
+/** A tool the connection tags read-only: safe to ask again after a timeout, unlike a write whose request may have reached the module. */
+function readOnly(conn: Connection, tool: string): boolean {
+  return conn.tools.read.includes(tool) && !conn.tools.write.includes(tool) && !conn.tools.destructive.includes(tool);
 }
 
-/** One call to a connection's module, sent at most twice: a connect-level failure forgets the (possibly stale) address and resends once, freshly resolved. Anything else is thrown. */
+/** A request that failed before the module could have taken it: the same call may be sent once more, at a fresh address. */
+class ConnectFailure extends Error {
+  readonly cause: Error;
+  constructor(cause: Error) { super(cause.message); this.cause = cause; }
+}
+
+/** A request that timed out: a read is asked once more at a fresh address; a write will not be. */
+class TimeoutFailure extends Error {
+  readonly reply: Error;
+  constructor(reply: Error) { super(reply.message); this.reply = reply; }
+}
+
+/** A socket timeout is replayable when nothing left for the module (so even a write can be sent again), or the tool is a read. */
+function timeoutFailure(out: http.ClientRequest, reply: Error, replay: boolean): Error {
+  return replay || !out.writableFinished ? new TimeoutFailure(reply) : reply;
+}
+
+/** One call to a connection's module, sent at most twice: a connect-level failure or a replayable timeout forgets the (possibly stale) address and resends once, freshly resolved. Anything else is thrown. */
 async function sendWithResend<T>({ conn, resolver, name, log, send, failed, resolveFailed = (e) => e, first }: {
-  conn: Connection; resolver: Resolver; name: string; log?: Log; send: (to: Target) => Promise<T>; failed: (e: NodeJS.ErrnoException) => Error; resolveFailed?: (e: Error) => Error;
+  conn: Connection; resolver: Resolver; name: string; log?: Log; send: (to: Target) => Promise<T>; failed: (e: Error) => Error; resolveFailed?: (e: Error) => Error;
   first?: Target;
 }): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     const to = attempt === 0 && first ? first : await resolver.resolve(conn.url).catch((e: Error) => { throw resolveFailed(e); });
     try { return await send(to); } catch (e) {
-      if (attempt === 0 && e instanceof ConnectFailure) { log?.("proxy resend", { connection: name, err: e.cause.code }); continue; }
-      throw e instanceof ConnectFailure ? failed(e.cause) : e;
+      if (attempt === 0 && (e instanceof ConnectFailure || e instanceof TimeoutFailure)) { log?.("proxy resend", { connection: name, err: e instanceof ConnectFailure ? String(Reflect.get(e.cause, "code") ?? e.cause.message) : "timeout" }); continue; }
+      throw e instanceof ConnectFailure ? failed(e.cause) : e instanceof TimeoutFailure ? e.reply : e;
     }
   }
 }
@@ -143,13 +159,18 @@ async function sendWithResend<T>({ conn, resolver, name, log, send, failed, reso
 export async function postOnce({ conn, name, resolver, secret, caller, method, params, timeoutMs }: { conn: Connection; name: string; resolver: Resolver; secret: (name: string) => string; caller: string; method: string; params: unknown; timeoutMs?: number }): Promise<{ status: number; sse: boolean; text: string }> {
   const rev = conn.revision !== undefined ? { [REVISION_HEADER]: String(conn.revision) } : {};
   const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }));
+  const tool = method === "tools/call" && typeof params === "object" && params !== null && "name" in params ? String(params.name ?? "") : "";
+  const replay = method !== "tools/call" || readOnly(conn, tool);
   return sendWithResend({ conn, resolver, name, send: (to) => new Promise((resolve, reject) => {
     const out = http.request({ host: to.host, port: to.port, path: to.path, method: "POST", timeout: timeoutMs ?? ((conn.tool_timeout_s ?? 300) + 30) * 1000, headers: { host: new URL(conn.url).host, authorization: `Bearer ${secret(conn.auth_secret)}`, "x-aidenhq-caller": caller, accept: "application/json, text/event-stream", "content-type": "application/json", "content-length": body.length, ...rev } }, async (ur) => {
       try { resolve({ status: ur.statusCode ?? 502, sse: String(ur.headers["content-type"] ?? "").includes("text/event-stream"), text: (await readBody(ur, MAX_ANSWER)).toString("utf8") }); } catch (e) { reject(e); }
     });
     let timedOut = false;
-    out.on("timeout", () => { timedOut = true; out.destroy(new Error(`${name} didn't answer in time`)); });
-    out.on("error", (e) => { resolver.forget(conn.url); reject(!timedOut && connectFailure(out, e) ? new ConnectFailure(e as NodeJS.ErrnoException) : e); });
+    out.on("timeout", () => { timedOut = true; out.destroy(timeoutFailure(out, new Error(`${name} didn't answer in time`), replay)); });
+    out.on("error", (e) => {
+      resolver.forget(conn.url);
+      reject(e instanceof TimeoutFailure ? e : !timedOut && connectFailure(out, e) ? new ConnectFailure(e) : e);
+    });
     out.end(body);
   }), failed: (e) => e });
 }
@@ -158,6 +179,13 @@ const servedAccount = (r: unknown) => {
   const v = (r as { _meta?: Record<string, unknown> } | null)?._meta?.[SIGNED_IN];
   return typeof v === "string" && v ? v : undefined;
 };
+
+/** An error's HTTP status, for the kernel's own refusal objects; none for anything else. */
+function statusOf(e: unknown): number | undefined {
+  if (typeof e !== "object" || e === null) return undefined;
+  const status = Reflect.get(e, "status");
+  return typeof status === "number" ? status : undefined;
+}
 
 export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({}), appCalls = () => undefined, connections, asserter, resolver, secret, writes, needs = () => undefined, live = () => undefined, served, shadows = () => false, socketTimeoutMs, log = () => {}, notice = () => {} }: {
   whoami: Whoami; connections: () => Record<string, Connection>; asserter: Asserter; resolver: Resolver; secret: (name: string) => string; writes?: Writes;
@@ -508,6 +536,7 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
     headers.host = new URL(conn.url).host;
     if (conn.revision !== undefined) headers[REVISION_HEADER] = String(conn.revision);
     const timeoutMs = socketTimeoutMs?.(conn) ?? (timeout + 30) * 1000;
+    const replay = method !== "tools/call" || (tool !== undefined && readOnly(conn, tool));
       forwarded = Date.now();
       await sendWithResend({ conn, resolver, name: connection, log, send: (target) => new Promise<void>((resolve, reject) => {
         if (setupCall) { deploy = deployment(connection, conn, target, key); setupKey = `${deploy}\0${method}\0${method === "initialize" ? proto : String(req.headers["mcp-protocol-version"] ?? "")}\0${cursor}`; }
@@ -626,11 +655,16 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
           } catch (e) { reject(e); }
         });
         let timedOut = false;
-        out.on("timeout", () => { timedOut = true; out.destroy(fail(504, "timeout", rec && (served?.(connection) || app) ? `outcome unknown: ${connection} didn't answer in time (it may have run; it is not sent again)` : `${connection} didn't answer in time`)); });
+        out.on("timeout", () => {
+          timedOut = true;
+          const reply = fail(504, "timeout", rec && (served?.(connection) || app) ? `outcome unknown: ${connection} didn't answer in time (it may have run; it is not sent again)` : `${connection} didn't answer in time`);
+          out.destroy(timeoutFailure(out, reply, replay));
+        });
         out.on("error", (e) => {
           resolver.forget(conn.url); forgetSetup(connection);
-          if (!timedOut && connectFailure(out, e)) reject(new ConnectFailure(e as NodeJS.ErrnoException));
-          else reject((e as { status?: number }).status ? e : fail(502, "bad_upstream", `${connection} is unreachable (${e.message})`));
+          if (e instanceof TimeoutFailure) reject(e);
+          else if (!timedOut && connectFailure(out, e)) reject(new ConnectFailure(e));
+          else reject(statusOf(e) ? e : fail(502, "bad_upstream", `${connection} is unreachable (${e.message})`));
         });
         out.end(body);
       }), failed: (e) => { unsent = true; return fail(502, "bad_upstream", `${connection} is unreachable (${e.message})`); },

@@ -50,6 +50,34 @@ test("a probe whose tool has a write kind is refused", async (t) => {
   assert.equal(g.seen.filter((s) => s.method === "tools/call").length, 0);
 });
 
+test("the health reach check asks the resolver: a blackholed service is forgotten and the replacement answers", async (t) => {
+  const { createHealthReach } = await import("../src/health.ts");
+  const { createServer } = await import("node:http");
+  const listen = async (fn) => { const s = createServer(fn).listen(0, "127.0.0.1"); await new Promise((r) => s.once("listening", r)); t.after(() => { s.closeAllConnections?.(); s.close(); }); return s.address().port; };
+  const dead = await listen(() => {});
+  const live = await listen((req, res) => res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}'));
+  const forgot = [];
+  const resolver = { resolve: async () => ({ host: "127.0.0.1", port: forgot.length ? live : dead, path: "/healthz" }), forget: (u) => void forgot.push(new URL(u).hostname) };
+  const reach = createHealthReach({ resolver, timeoutMs: 300 });
+  assert.deepEqual(await reach({ module: "apps", service: "apps-api", port: 8090 }), { ok: false, error: "apps/apps-api isn't addressable through the kernel" });
+  assert.deepEqual(forgot, ["apps-api"], "the address that did not answer is forgotten");
+  assert.deepEqual(await reach({ module: "apps", service: "apps-api", port: 8090 }), { ok: true, status: 200 }, "the next check resolves the replacement");
+});
+
+test("the reach route is on the health key alone and answers whether the service is addressable", async (t) => {
+  const { createServer } = await import("node:http");
+  const s = createServer((req, res) => res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}')).listen(0, "127.0.0.1");
+  await new Promise((r) => s.once("listening", r));
+  t.after(() => { s.closeAllConnections?.(); s.close(); });
+  const port = s.address().port;
+  const k = await kernel(t, { resolver: { resolve: async () => ({ host: "127.0.0.1", port, path: "/healthz" }), forget() {} } });
+  const reach = (key) => fetch(`${k.url}/v1/health/reach`, { method: "POST", headers: { "x-health-key": key, "content-type": "application/json" }, body: JSON.stringify({ module: "apps", service: "apps-api", port: 8090 }) }).then(async (r) => ({ status: r.status, text: await r.text() }));
+  assert.equal((await reach("the-boards-key")).status, 401);
+  const r = await reach("the-health-key");
+  assert.equal(r.status, 200);
+  assert.deepEqual(JSON.parse(r.text), { ok: true, status: 200 });
+});
+
 test("readHealth: an 8 KB+ or dribbling answer is no answer", async (t) => {
   const { readHealth } = await import("../src/health.ts");
   const { createServer } = await import("node:http");

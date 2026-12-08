@@ -63,6 +63,23 @@ export function createConnectionHealth({ connections, resolver, timeoutMs = 4000
 }
 
 /**
+ * Whether a module service answers at its own address through the kernel's resolver: a replaced container that is still running
+ * but no longer at the cached address fails here, where Docker's `State.Running` cannot see it. Any HTTP answer proves the
+ * address is reachable; the service's own health is Docker's verdict and is not repeated.
+ */
+export function createHealthReach({ resolver, timeoutMs = 4000 }: { resolver: Resolver; timeoutMs?: number }) {
+  return async function reach(b: Record<string, unknown>): Promise<{ ok: boolean; status?: number; error?: string }> {
+    const moduleName = typeof b.module === "string" ? b.module : "";
+    const service = typeof b.service === "string" ? b.service : "";
+    const port = Number(b.port);
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(service)) throw fail(400, "bad_request", "service must be a compose service name");
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw fail(400, "bad_request", "port must be 1-65535");
+    const { status } = await readHealth({ resolver, url: `http://${service}:${port}`, timeoutMs });
+    return status === 0 ? { ok: false, error: `${moduleName || service}/${service} isn't addressable through the kernel` } : { ok: true, status };
+  };
+}
+
+/**
  * One service's own /healthz: its status and its JSON body, read bounded so a service that stops mid-answer, keeps dribbling or
  * floods cannot hold the caller up or grow it — the reviewer restart check (reviews.ts `check`) reads a module's /healthz here.
  * The deadline is wall-clock (`timeoutMs`, 4 s), not a socket-idle timeout: a peer that keeps sending data is cut off too. A body

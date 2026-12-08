@@ -1,17 +1,32 @@
 // Where a module's service is: its compose container's address (the kernel runs on the host, where compose service names
 // don't resolve). The name a URL uses is the service's compose name (`<project>-<name>-1`) or, for a module's generated
 // service, the name it declared (its `aidenhq.service` label; the compose key is `<module>-<name>`). Any of its networks'
-// addresses works from the host; its module's own network is preferred. Cached ten minutes, one lookup at a time per host; forget() after a failed connect.
-// An IP or localhost URL is used as it is (tests).
-import { execFile } from "node:child_process";
+// addresses works from the host; its module's own network is preferred. Cached ten minutes, one lookup at a time per host; a
+// container change for the project or a failed connect forgets it. An IP or localhost URL is used as it is (tests).
+import { execFile, spawn } from "node:child_process";
 
 export type Target = { host: string; port: number; path: string };
 const TTL_MS = 10 * 60_000;
 type Inspect = (name: string) => Promise<string>;
+type Watch = (reset: () => void) => void;
 
-export function createResolver({ project = "aidenhq", inspect = dockerAddress(project) }: { project?: string; inspect?: Inspect } = {}) {
+/** Forget every cached address when a container of the project is created, started, renamed or removed: a replaced service has a new address. */
+function dockerEvents(project: string): Watch {
+  return (reset) => {
+    const events = ["create", "start", "die", "destroy", "rename", "restart"].flatMap((event) => ["--filter", `event=${event}`]);
+    const child = spawn("docker", ["events", "--filter", "type=container", ...events, "--filter", `label=com.docker.compose.project=${project}`, "--format", "{{.Action}}"], { stdio: ["ignore", "pipe", "ignore"] });
+    child.stdout?.setEncoding("utf8").on("data", reset);
+    child.on("error", () => {});
+    child.unref();
+  };
+}
+
+export function createResolver({ project = "aidenhq", inspect, watch }: { project?: string; inspect?: Inspect; watch?: Watch } = {}) {
   const ips = new Map<string, { ip: string; at: number }>();
   const pending = new Map<string, Promise<string>>();
+  const inspectAddress = inspect ?? dockerAddress(project);
+  const reset = () => { ips.clear(); pending.clear(); };
+  (watch ?? (inspect ? () => {} : dockerEvents(project)))(reset);
   async function resolve(urlStr: string): Promise<Target> {
     const u = new URL(urlStr);
     const port = Number(u.port || 80), path = `${u.pathname}${u.search}`;
@@ -21,7 +36,7 @@ export function createResolver({ project = "aidenhq", inspect = dockerAddress(pr
     let lookup = pending.get(u.hostname);
     if (!lookup) {
       lookup = (async () => {
-        const ip = (await inspect(u.hostname)).trim();
+        const ip = (await inspectAddress(u.hostname)).trim();
         if (!/^[\d.]+$/.test(ip)) throw new Error(`the service ${u.hostname} isn't running`);
         ips.set(u.hostname, { ip, at: Date.now() });
         return ip;
@@ -30,7 +45,11 @@ export function createResolver({ project = "aidenhq", inspect = dockerAddress(pr
     }
     return { host: await lookup, port, path };
   }
-  return { resolve, forget: (urlStr: string) => void ips.delete(new URL(urlStr).hostname) };
+  return { resolve, forget: (urlStr: string) => {
+    try { ips.delete(new URL(urlStr).hostname); } catch {
+      // ignore: a malformed URL names no cached address, so there is nothing to forget
+    }
+  } };
 }
 
 const run = (args: string[]): Promise<string> => new Promise((ok) => execFile("docker", args, { timeout: 10_000 }, (err, out) => ok(err ? "" : String(out))));
