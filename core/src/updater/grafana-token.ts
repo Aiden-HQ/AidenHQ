@@ -12,7 +12,7 @@ import { errText } from "../kinds/index.ts";
 /** Grafana is published on the host's loopback here (monitoring's module). */
 export const GRAFANA_URL = "http://127.0.0.1:3131";
 export const GRAFANA_PASSWORD = "grafana_admin_password";
-export const GRAFANA_TOKEN = "grafana_service_account_token";
+const GRAFANA_TOKEN = "grafana_service_account_token";
 export const GRAFANA_TOKEN_MS = 60_000;
 const VIEWER = "aidenhq-viewer";
 const Made = z.object({ id: z.number().optional() });
