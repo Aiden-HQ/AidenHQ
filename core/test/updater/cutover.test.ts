@@ -684,6 +684,18 @@ describe("cutover", () => {
     const from = u.w.clock;
     expect((await cutover(u.deps(), ROOT, opts)).phase).toBe("good");
     expect(u.w.clock - from).toBeGreaterThanOrEqual(DRAIN_MS);
+
+    // A wait that clears after a minute starts the settle window then, not at the last job's end.
+    const v = setup();
+    v.w.legacy.claimed = 1;
+    v.w.legacy.waiting = 1;
+    const at = v.w.clock;
+    const d = v.deps();
+    const waiting = d.legacy.claimedWaiting;
+    d.legacy = { ...d.legacy, claimedWaiting: async () => ((v.w.clock - at >= 60_000 ? (v.w.legacy.waiting = 0) : null), waiting()) };
+    expect((await cutover(d, ROOT, opts)).phase).toBe("good");
+    expect(v.w.clock - at).toBeGreaterThanOrEqual(60_000 + CLAIMED_MS);
+    expect(v.w.clock - at).toBeLessThan(DRAIN_MS);
   });
 
   test("a reboot before resuming at verified re-enters at ingress_stopped", async () => {

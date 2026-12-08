@@ -137,10 +137,12 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
           const { busy } = await legacy.drainRunners(false);
           const at = now().getTime();
           const idle = st.running_jobs === 0 && busy.length === 0;
-          idleAt = idle ? (idleAt ?? at) : undefined;
           if (idle && st.claimed_records === 0) break;
-          // A claimed write whose executor reports a live wait is still settling: it keeps the drain's own bound.
-          if (idleAt !== undefined && at - idleAt >= CLAIMED_MS && (await legacy.claimedWaiting()) === 0) {
+          // A claimed write whose executor reports a live wait is still settling: the window starts once no job runs and no wait is
+          // reported, so a write whose wait just cleared still has the time to deliver its outcome.
+          const settling = idle && st.claimed_records > 0 && (await legacy.claimedWaiting()) === 0;
+          idleAt = settling ? (idleAt ?? at) : undefined;
+          if (idleAt !== undefined && at - idleAt >= CLAIMED_MS) {
             d.say?.(`cutover: ${st.claimed_records} legacy write(s) still claimed ${CLAIMED_MS / 1000} s after the last job ended: each imports as unknown and is never sent again`);
             break;
           }
