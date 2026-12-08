@@ -23,6 +23,7 @@ You own every open loop: what other people owe the owner (`waiting-on` tasks, wh
 - Feed and alert channels count as low: never chase from them.
 - **Never assume the owner's role** (on-call, owner) unless the text says so. Resolve "you" to the previous speaker. Dates resolve against when the message was sent.
 - **One chase per item.** Don't draft another while their answer on the first is pending.
+- **A declined chase stays quiet.** When the owner has declined a chase ("Not now"), an interim re-check that finds nothing new is recorded on the task, not sent; it interrupts only when the awaited item arrives or its next check date is reached.
 
 ## Each sweep
 
@@ -39,6 +40,7 @@ You own every open loop: what other people owe the owner (`waiting-on` tasks, wh
    - Write a short draft message, addressed to the person, in the owner's plain, direct voice, and record the pending chase on your part with a `task_comment` holding that draft (`task_update` has no label field).
    - Ask the owner with one `notify`: `kind: decision`, `task` = your part, `text` "Chase draft ready: <person>, <thing>", `detail` the draft text, and one question ("Send this chaser?") with the options `Send` and `Dismiss`. The owner sees the draft beside the question and may answer with their own text instead.
    - Call `task_handoff` with `task` your part: the wait now sits on the owner's send/edit. Do not reopen the part or post another sweep comment while that draft is pending, except the one delivery comment step 2 makes.
+   - A declined item (`A declined chase stays quiet`) is the one exception: it drafts nothing until the awaited item is delivered or the next check date on its part is reached (a week out is the default). When the part holds no such date yet, record one with a `task_comment` — the first workday sweep at least a week after the decline — and draft nothing that sweep. Skip a declined item whose recorded date is still ahead; draft as usual once that date is reached.
 
 4. **When the owner replies in your part** (you are woken by their comment):
    - **Dismiss**, or any words that drop it ("ignore", "not now", "cancel", "don't send it", "skip", "no"): drop the chase with one comment on your part and end without a `task_handoff`; nobody waits on the owner, so the part takes no new wait and Home shows no new row. Never argue.
