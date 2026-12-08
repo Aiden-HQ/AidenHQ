@@ -1572,6 +1572,10 @@ const TOOLS: Record<string, Tool> = {
       const asked = Array.isArray(add_source) ? [...new Set((add_source as unknown[]).map((r) => String(r).trim().replace(/^(source:)+/, "")))] : []; // as: the schema above types add_source as an array of strings
       if (asked.some((r) => !/^[A-Za-z0-9:._\/-]{3,200}$/.test(r))) throw new Error("invalid source marker");
       if (description !== undefined || asked.length) current = await api("GET", `/api/issues/${issueRef(issue)}`);
+      // A marker on an owner-written task another agent is working on makes task_handoff and review-loop read it as agent-filed
+      // (provenance is the absence of a source marker there), so that task keeps its own path: only the owner's own filer adds one.
+      if (asked.length && current?.createdByUserId && !current.createdByAgentId && !/<!--\s*source:/.test(String(current.description ?? "")))
+        throw new Error(`Refused: ${current.identifier ?? current.id} is the owner's own task, and a source marker there would make it read as agent-filed; comment the source on it with task_comment instead`);
       const recorded = new Set((String(current?.description ?? "").match(SOURCE_MARKER) ?? []).map((m: string) => m.replace("<!-- merged-source:", "<!-- source:")));
       // Only a marker is appended, validated like task_create's: free text could forge one, a marker is the record itself.
       const added = asked.map((r) => `<!-- source:${r} -->`).filter((m) => !recorded.has(m));

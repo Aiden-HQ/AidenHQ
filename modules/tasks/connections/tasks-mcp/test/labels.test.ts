@@ -4,13 +4,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { bridge, parse } from "./helpers.ts";
 
-function world() {
+function world(over: Json = {}) {
   const patches: Json[] = [];
   const labels = [
     { id: "l-waiting", name: "waiting-on", color: "#888888" },
     { id: "l-chat", name: "chat", color: "#888888" },
   ];
-  const task = { id: "t1", identifier: "WOR-1", title: "Waiting on Sam: the invoice", status: "todo", assigneeAgentId: "me", labels: [] };
+  const task = { id: "t1", identifier: "WOR-1", title: "Waiting on Sam: the invoice", status: "todo", assigneeAgentId: "me", labels: [], ...over };
   const handler = (req, res) => {
     let body = "";
     req.on("data", (d) => (body += d));
@@ -79,4 +79,12 @@ test("task_update add_source appends a validated source marker once, and free te
   const forged = parse(await call("task_update", { issue: "t1", add_source: ["x --> <b>free text</b>"] }));
   assert.match(forged.error ?? "", /invalid source marker/);
   assert.equal(patches.length, 1);
+});
+
+test("task_update add_source is refused on the owner's own task, so its provenance stays the owner's", async () => {
+  // A marker here would make task_handoff and review-loop read the owner's task as agent-filed (review-loop.ts ownRequest).
+  const { call, patches } = world({ assigneeAgentId: undefined, assigneeUserId: "owner", createdByUserId: "owner", createdByAgentId: null });
+  const r = parse(await call("task_update", { issue: "t1", add_source: ["gmail:t3x"] }));
+  assert.match(r.error ?? "", /owner's own task/);
+  assert.equal(patches.length, 0, "nothing is written to the owner's task");
 });
