@@ -143,26 +143,26 @@ function timeoutFailure(out: http.ClientRequest, reply: Error, replay: boolean):
 
 /** One call to a connection's module, sent at most twice: a connect-level failure or a replayable timeout forgets the (possibly stale) address and resends once, freshly resolved. Anything else is thrown. */
 async function sendWithResend<T>({ conn, resolver, name, log, send, failed, resolveFailed = (e) => e, first }: {
-  conn: Connection; resolver: Resolver; name: string; log?: Log; send: (to: Target) => Promise<T>; failed: (e: Error) => Error; resolveFailed?: (e: Error) => Error;
+  conn: Connection; resolver: Resolver; name: string; log?: Log; send: (to: Target, attempt: number) => Promise<T>; failed: (e: Error) => Error; resolveFailed?: (e: Error) => Error;
   first?: Target;
 }): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     const to = attempt === 0 && first ? first : await resolver.resolve(conn.url).catch((e: Error) => { throw resolveFailed(e); });
-    try { return await send(to); } catch (e) {
+    try { return await send(to, attempt); } catch (e) {
       if (attempt === 0 && (e instanceof ConnectFailure || e instanceof TimeoutFailure)) { log?.("proxy resend", { connection: name, err: e instanceof ConnectFailure ? String(Reflect.get(e.cause, "code") ?? e.cause.message) : "timeout" }); continue; }
       throw e instanceof ConnectFailure ? failed(e.cause) : e instanceof TimeoutFailure ? e.reply : e;
     }
   }
 }
 
-/** One JSON-RPC request (id 1) to a connection's module, outside any session: service key plus caller assertion `caller`. Returns the bounded raw answer. */
-export async function postOnce({ conn, name, resolver, secret, caller, method, params, timeoutMs }: { conn: Connection; name: string; resolver: Resolver; secret: (name: string) => string; caller: string; method: string; params: unknown; timeoutMs?: number }): Promise<{ status: number; sse: boolean; text: string }> {
+/** One JSON-RPC request (id 1) to a connection's module, outside any session: service key plus caller assertion `caller`. A retry renews the assertion (`renew`), since a socket timeout can outlive the 60 s a module accepts. Returns the bounded raw answer. */
+export async function postOnce({ conn, name, resolver, secret, caller, renew, method, params, timeoutMs }: { conn: Connection; name: string; resolver: Resolver; secret: (name: string) => string; caller: string; renew?: () => string; method: string; params: unknown; timeoutMs?: number }): Promise<{ status: number; sse: boolean; text: string }> {
   const rev = conn.revision !== undefined ? { [REVISION_HEADER]: String(conn.revision) } : {};
   const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }));
   const tool = method === "tools/call" && typeof params === "object" && params !== null && "name" in params ? String(params.name ?? "") : "";
   const replay = method !== "tools/call" || readOnly(conn, tool);
-  return sendWithResend({ conn, resolver, name, send: (to) => new Promise((resolve, reject) => {
-    const out = http.request({ host: to.host, port: to.port, path: to.path, method: "POST", timeout: timeoutMs ?? ((conn.tool_timeout_s ?? 300) + 30) * 1000, headers: { host: new URL(conn.url).host, authorization: `Bearer ${secret(conn.auth_secret)}`, "x-aidenhq-caller": caller, accept: "application/json, text/event-stream", "content-type": "application/json", "content-length": body.length, ...rev } }, async (ur) => {
+  return sendWithResend({ conn, resolver, name, send: (to, attempt) => new Promise((resolve, reject) => {
+    const out = http.request({ host: to.host, port: to.port, path: to.path, method: "POST", timeout: timeoutMs ?? ((conn.tool_timeout_s ?? 300) + 30) * 1000, headers: { host: new URL(conn.url).host, authorization: `Bearer ${secret(conn.auth_secret)}`, "x-aidenhq-caller": attempt > 0 && renew ? renew() : caller, accept: "application/json, text/event-stream", "content-type": "application/json", "content-length": body.length, ...rev } }, async (ur) => {
       try { resolve({ status: ur.statusCode ?? 502, sse: String(ur.headers["content-type"] ?? "").includes("text/event-stream"), text: (await readBody(ur, MAX_ANSWER)).toString("utf8") }); } catch (e) { reject(e); }
     });
     let timedOut = false;
@@ -308,11 +308,19 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
     if (!conn) throw new Error(`no connection ${connection}`);
     // A compiled connection has no revision to bind a write to: its vendor address is the binding.
     if (destination !== undefined && destination !== upstreamOfSafely(conn)) throw new Error(`Not run: ${connection} moved since this was filed.`);
-    const signed = asserter.signCaller({ agent: q.agent, key: q.key, name: q.name, roles: q.roles, ...(task ? { task } : {}), tool: `${connection}.${tool}`, aud: conn.module, kind: q.kind });
-    // An app's call opens no kernel route (cp, memory, waits): none takes an app's assertion as a call in flight.
-    if (q.kind !== "app") asserter.begin(signed.jti, { credential: "", aud: conn.module, kind: q.kind }, conn.tool_timeout_s ?? 300);
+    const claims = { agent: q.agent, key: q.key, name: q.name, roles: q.roles, ...(task ? { task } : {}), tool: `${connection}.${tool}`, aud: conn.module, kind: q.kind };
+    const jtis: string[] = [];
+    // A retry after a socket timeout can outlive the 60 s a module accepts, so every attempt carries a fresh assertion.
+    const sign = () => {
+      const fresh = asserter.signCaller(claims);
+      // An app's call opens no kernel route (cp, memory, waits): none takes an app's assertion as a call in flight.
+      if (q.kind !== "app") asserter.begin(fresh.jti, { credential: "", aud: conn.module, kind: q.kind }, conn.tool_timeout_s ?? 300);
+      jtis.push(fresh.jti);
+      return fresh.jwt;
+    };
+    const caller = sign();
     try {
-      const { status, sse, text } = await postOnce({ conn, name: connection, resolver, secret, caller: signed.jwt, method: "tools/call", params: { name: tool, arguments: args } }).catch((e: Error) => {
+      const { status, sse, text } = await postOnce({ conn, name: connection, resolver, secret, caller, renew: sign, method: "tools/call", params: { name: tool, arguments: args } }).catch((e: Error) => {
         forgetSetup(connection);
         // Sent and its answer lost: it may have run at the vendor, so it is never sent again.
         throw (served?.(connection) || q.kind === "app") && !(e instanceof ConnectFailure) ? new Error(`outcome unknown: ${e.message} (it may have run; it is not sent again)`) : e;
@@ -339,7 +347,7 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
       // The vendor may have taken the call and lost its answer: never read as an ordinary failure, or a retry could duplicate it.
       return { ok, text: !ok && answer.includes(UNKNOWN_OUTCOME) ? answer.replace(/^[\s\S]*?outcome unknown:/, UNKNOWN_OUTCOME) : answer, ...(objects !== undefined ? { objects } : {}) };
     } finally {
-      asserter.end(signed.jti);
+      for (const jti of jtis) asserter.end(jti);
     }
   }
   const replay = async (r: Rec) => {
@@ -523,22 +531,30 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
         }
       }
     }
-    let jti: string | undefined;
+    const jtis: string[] = [];
+    let renew: (() => string) | undefined;
     // The request never reached the module (a connect-level failure, twice): an app's record then failed, it didn't run.
     let unsent = false;
     try {
     if (tool) {
-      const signed = asserter.signCaller({ agent: who.agent ?? "", key: who.key ?? "", name: who.name ?? "", roles: who.roles, ...(who.task ? { task: who.task } : {}), ...(who.run || who.job ? { run: who.run ?? who.job } : {}), tool: `${connection}.${tool}`, aud: conn.module, kind: who.kind });
-      jti = signed.jti;
-      headers["x-aidenhq-caller"] = signed.jwt;
-      if (!app) asserter.begin(jti, { credential: who.credential, ...(who.job ? { bearer: callerToken, job: who.job } : {}), aud: conn.module, kind: who.kind, ...(who.run ? { run: who.run } : {}) }, timeout + 30);
+      const claims = { agent: who.agent ?? "", key: who.key ?? "", name: who.name ?? "", roles: who.roles, ...(who.task ? { task: who.task } : {}), ...(who.run || who.job ? { run: who.run ?? who.job } : {}), tool: `${connection}.${tool}`, aud: conn.module, kind: who.kind };
+      // A retry after a socket timeout can outlive the 60 s a module accepts, so every attempt carries a fresh assertion.
+      renew = () => {
+        const fresh = asserter.signCaller(claims);
+        headers["x-aidenhq-caller"] = fresh.jwt;
+        if (!app) asserter.begin(fresh.jti, { credential: who.credential, ...(who.job ? { bearer: callerToken, job: who.job } : {}), aud: conn.module, kind: who.kind, ...(who.run ? { run: who.run } : {}) }, timeout + 30);
+        jtis.push(fresh.jti);
+        return fresh.jwt;
+      };
+      renew();
     }
     headers.host = new URL(conn.url).host;
     if (conn.revision !== undefined) headers[REVISION_HEADER] = String(conn.revision);
     const timeoutMs = socketTimeoutMs?.(conn) ?? (timeout + 30) * 1000;
     const replay = method !== "tools/call" || (tool !== undefined && readOnly(conn, tool));
       forwarded = Date.now();
-      await sendWithResend({ conn, resolver, name: connection, log, send: (target) => new Promise<void>((resolve, reject) => {
+      await sendWithResend({ conn, resolver, name: connection, log, send: (target, attempt) => new Promise<void>((resolve, reject) => {
+        if (attempt > 0 && renew) renew();
         if (setupCall) { deploy = deployment(connection, conn, target, key); setupKey = `${deploy}\0${method}\0${method === "initialize" ? proto : String(req.headers["mcp-protocol-version"] ?? "")}\0${cursor}`; }
         const out = http.request({ host: target.host, port: target.port, path: target.path, method: req.method, headers, timeout: timeoutMs }, async (ur) => {
           try {
@@ -677,7 +693,7 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
       outcome(String((e as { type?: string }).type ?? "error"));
       throw e;
     } finally {
-      if (jti) asserter.end(jti);
+      for (const jti of jtis) asserter.end(jti);
     }
   };
   /** The module a sign-in finished for (the board names a board.signins id, not a connection): every connection it holds is the

@@ -113,6 +113,20 @@ test("postOnce: a connection refused before the body was delivered is sent once 
   assert.deepEqual(resolver.seen, [refused, live]);
 });
 
+test("postOnce: a retried read renews the caller assertion", async (t) => {
+  const callers = [];
+  const dead = await listen(t, (req) => { callers.push(req.headers["x-aidenhq-caller"]); req.resume(); });
+  const live = await listen(t, (req, res) => {
+    callers.push(req.headers["x-aidenhq-caller"]);
+    req.resume();
+    req.on("end", () => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "live" }] } })));
+  });
+  const resolver = switched(dead, live);
+  const answer = await postOnce({ conn: conn("http://apps:8090"), name: "apps", resolver, secret: () => "apps-key", caller: "first-jwt", renew: () => "fresh-jwt", method: "tools/call", params: { name: "read_one", arguments: {} }, timeoutMs: 300 });
+  assert.equal(answer.status, 200);
+  assert.deepEqual(callers, ["first-jwt", "fresh-jwt"], "the retry carries a newly minted assertion, not the expired one");
+});
+
 test("postOnce: a failure after the body was written is never replayed", async (t) => {
   // The module took the whole request and then its answer was lost: the call may have run, so a write must not be sent again.
   const seen = [];
@@ -179,4 +193,6 @@ test("a read that never answers is tried once more, then answers 504", async (t)
   assert.match((await r.json()).error.message, /didn't answer in time/);
   assert.equal(calls.length, 2, "one fresh resolve, then the answer");
   assert.equal(apps.seen.filter((s) => s.method === "tools/call").length, 2);
+  const tried = apps.seen.filter((s) => s.method === "tools/call");
+  assert.ok(tried[0].caller && tried[1].caller && tried[0].caller !== tried[1].caller, "the retried read carries a fresh caller assertion");
 });
