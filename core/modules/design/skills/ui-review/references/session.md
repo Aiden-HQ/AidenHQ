@@ -1,15 +1,13 @@
-# The session's computer
+# Your computer
 
 Detail of "Your computer" in SKILL.md.
 
-- **Start it.** `design_run_start` first (SKILL.md "Report"), then `code_session` on the app's repo with a branch of this task's
-  own (`ui-review/<run>`, never the default branch). The prompt holds every command you want run, the run id, and what to
-  return: a final message under 4 KB with the coverage counts, the titles of the top improvements and bugs, and the names of
-  the files it put on the run.
-- **What it has.** The engine, Chrome and `agent-browser`, with the repo checked out at the session's base in `/workspace/repo`.
+- **Start.** `design_run_start` first (SKILL.md "Report"); work on a branch of this task's own (`ui-review/<run>`, never the
+  default branch).
+- **What it has.** The engine, Chrome and `agent-browser`, with the repo cloned at `/workspace/<name>` at its default branch.
   It reaches the public Internet but no private address.
-- **Models.** Its model calls go through the session's gateway, which allows only the session's own model (your own pick):
-  name it with `--model` wherever a command takes one, in place of any other model a step or the task names.
+- **Models.** Its model calls go through the computer's gateway, which allows only your own model: name it with `--model`
+  wherever a command takes one, in place of any other model a step or the task names.
 - **Files to the run.** `ui-review put --run <run> <file>[=<name>]...` puts files on this task's run (the job tool
   `evidence-put`: testing-pass.md step 5): the report's captures, `report.json`, and for a pass with a repo `issues.json`
   (`ui-review issue-body`'s output). `ui-review get --run <run> --out <dir> <name>...` saves a run's files, an earlier run's

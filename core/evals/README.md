@@ -14,8 +14,9 @@ bun run eval --workload fleet-steward --from 2026-12-06 --to 2026-12-07 --limit 
 ```
 
 `--workload` is `aiden` (the chief of staff) or any agent's key: one replay and one judge for every agent, from its own jobs,
-handbook and memory in the store. `--workload intake` is refused: Intake's batch replay ran on the owned agent loop, which is
-gone, and needs porting to box runs.
+handbook and memory in the store. `--workload intake` replays Intake's batches in recorded order on one shared task state,
+each batch a box run in a world of its own (two replays of the window, for the noise figure), and scores the decisions
+against today's and the owner's later corrections, with the item-level judge on those that differ.
 
 ### The runtime
 

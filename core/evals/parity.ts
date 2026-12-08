@@ -27,7 +27,7 @@ type Window = { from: string; to: string };
 /** A workload with an eval, or one reported `unavailable` until the harness it needs is on main: adding one is one entry. */
 type ParityWorkload = { name: string; eval: Workload } | { name: string; unavailable: string };
 const WORKLOADS: ParityWorkload[] = [
-  { name: "intake", unavailable: "Intake's replay is not on box runs yet" },
+  { name: "intake", eval: "intake" },
   { name: "aiden", eval: "aiden" },
   { name: "coding", unavailable: "the phase 6 coding harness is not on main" },
   { name: "review", unavailable: "no recorded review runs yet: phase 8 captures them" },

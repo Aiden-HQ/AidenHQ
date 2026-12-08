@@ -66,14 +66,14 @@ test("parity yields one JSON with every workload's verdict, and no text", async 
     store: dir,
     run: async (workload, files, window) => {
       seen.push(`${workload}:${files.length}:${window.from}`);
-      return report("aiden", "pass");
+      return report(workload === "intake" ? "intake" : "aiden", "pass");
     },
   });
-  expect(seen).toEqual(["aiden:1:2030-01-02"]);
+  expect(seen).toEqual(["intake:1:2030-01-02", "aiden:1:2030-01-02"]);
   expect(out.release).toBe("abc123");
   expect(out.manifest_sha256).toBe(sha(JSON.stringify(manifest(sha(bytes)))));
   expect(out.workloads["aiden"]).toMatchObject({ verdict: "pass", coverage: { rate: 0.75 }, usd_per_case: 0.0123, model: "~test/model-latest" });
-  expect(out.workloads["intake"]).toMatchObject({ verdict: "unavailable" });
+  expect(out.workloads["intake"]).toMatchObject({ verdict: "pass" });
   expect(out.workloads["coding"]).toMatchObject({ verdict: "unavailable" });
   expect(out.workloads["review"]).toMatchObject({ verdict: "unavailable" });
   expect(textFree(out)).toBe(true);

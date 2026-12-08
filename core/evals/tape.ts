@@ -13,7 +13,7 @@ import { migrate, openStore } from "../src/store/index.ts";
 import { assign, comment, createAgent, createTask, enqueue, type W } from "../src/work/index.ts";
 import type { Executor, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import type { AgentCalls } from "../src/sandbox/index.ts";
-import { createdBy, sized, tapeTasks, taskAt, type EvalCase, type Store, type StoreRead, type TapeCall, type TaskSeen } from "./cases.ts";
+import { createdBy, legacyNumber, sized, tapeTasks, taskAt, type EvalCase, type Store, type StoreRead, type TapeCall, type TaskSeen } from "./cases.ts";
 import type { ModuleTool, ShippedAgent } from "./schemas.ts";
 import { answers, callSubjects, GITHUB_CONNECTIONS, latestObject, latestSearch, recordedRead, sameObject, type StoredGithub, type Subject } from "./github.ts";
 import { action, canonical, readsOnly, sideEffect, toolMap, writes } from "./tool-map.ts";
@@ -863,6 +863,103 @@ async function seedAgent(w: World, c: Pick<EvalCase, "handbook" | "memory">, d: 
   await w.q("update core.agents set handbook = $2, skills = $3, models = $4, module = $5 where id = $1", [w.agent, shipped ? shipped.handbook : (c.handbook?.text ?? ""), ids, model ? { openrouter: model } : {}, shipped?.module ?? null]);
   await w.q("delete from core.memory where agent_id = $1", [w.agent]);
   for (const f of c.memory) await w.q("insert into core.memory (workspace_id, agent_id, fact, src, day) values ($1, $2, $3, $4, $5)", [w.ws, w.agent, f.fact.slice(0, 500), f.src.slice(0, 300), f.date.slice(0, 10)]);
+}
+
+// ---- Intake: one window, every batch in recorded order, on one shared task state -----------------------------------
+
+export type OpenTask = { task: string; markers: string[]; assignee: "owner" | string; status: "open" };
+// `run`: the case whose attempt filed it (unset for seeded tasks and tasks filed outside a case).
+export type TaskState = { number: number; status: string; assignee: string; markers: string[]; comments: number; seeded: boolean; run?: string };
+// `after`: the task state right after each run, so a decision is checked against what its own run left.
+export type IntakeReplay = { runs: CaseRun[]; tasks: TaskState[]; start: TaskState[]; after: Record<string, TaskState[]>; alerts: { run: string; n: number }[] };
+
+/** Replays an Intake window: batches in recorded order (refused otherwise), core task mutations applied for real. */
+export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], seed: readonly OpenTask[]): Promise<IntakeReplay> {
+  for (let i = 1; i < cases.length; i++) if ((cases[i]?.at ?? 0) < (cases[i - 1]?.at ?? 0)) throw new Error("replay: Intake batches must be delivered in their recorded order");
+  const first = cases[0];
+  if (!first) return { runs: [], tasks: [], start: [], after: {}, alerts: [] };
+  const clock = { at: first.at };
+  const w = await world(d, first.agent, { ownerName: first.ownerName, clock });
+  try {
+    const ownerActor: Actor = { kind: "user", user: w.user };
+    // The feed is the agent's from the start; its creation wake runs unarmed and ends at once.
+    const standing = await w.tx((x) => createTask(x, { title: "Intake feed", assignee: { agent: w.agent }, by: ownerActor, authority: "owner" }));
+    await w.quiet(standing);
+    await w.q("insert into core.subscriptions (workspace_id, agent_id, task_id, kinds) values ($1, $2, $3, '{intake.*}')", [w.ws, w.agent, standing]);
+    for (const t of seed) {
+      const to = t.assignee === "owner" ? { user: w.user } : { agent: AgentId.parse((await w.q("select id from core.agents where key = $1", [t.assignee]))[0]?.id) };
+      const id = await w.tx((x) => createTask(x, { title: `Open task ${t.task}`, assignee: to, by: ownerActor, authority: "owner", markers: t.markers }));
+      // Under its legacy number, so a later tape's reads of it (and the agent's comments on it) name this task.
+      const n = legacyNumber(t.task) ?? (/^\d+$/.test(t.task) ? Number(t.task) : undefined);
+      if (n !== undefined && !w.legacy.has(n)) {
+        await w.q("update core.tasks set number = (select max(number) + 1 from core.tasks where workspace_id = $1) where workspace_id = $1 and number = $2", [w.ws, n]);
+        // Titled as a tape-seeded task is, so a tape that reads it later fills in its title.
+        await w.q("update core.tasks set number = $2, title = $3 where id = $1", [id, n, `Task ${n}`]);
+        w.legacy.add(n);
+      }
+    }
+    const seeded = new Set((await w.q("select id from core.tasks where id <> $1", [standing])).map((r) => String(r.id)));
+    const runs: CaseRun[] = [];
+    const snapshot = async (): Promise<TaskState[]> => {
+      const runOf = new Map(runs.flatMap((r) => r.attempts.map((a) => [a, r.id] as const)));
+      return (
+      await w.q(
+        `select t.id, t.number, t.status, t.created_by->>'attempt' as attempt, coalesce(g.key, case when t.assignee_user_id is not null then 'owner' end) as assignee,
+                coalesce((select array_agg(m.marker) from core.task_markers m where m.task_id = t.id), '{}') as markers,
+                (select count(*)::int from core.comments c where c.task_id = t.id and c.author->>'kind' = 'agent') as comments
+         from core.tasks t left join core.agents g on g.id = t.assignee_agent_id where t.id <> $1`,
+        [standing],
+      )
+    ).map((r) => {
+      const run = runOf.get(String(r.attempt ?? ""));
+      return { number: Number(r.number), status: String(r.status), assignee: String(r.assignee ?? ""), markers: z.array(z.string()).parse(r.markers), comments: Number(r.comments), seeded: seeded.has(String(r.id)), ...(run ? { run } : {}) };
+    });
+    };
+    const after: Record<string, TaskState[]> = {};
+    // The state before the first batch: what the first run's effects are measured against.
+    const start = await snapshot();
+    const alerts: { run: string; n: number }[] = [];
+    // The standing task's boxes share one volume, so each box's timings include the earlier ones': each run keeps its own.
+    let timed = 0;
+    let stopped = false;
+    for (const c of cases) {
+      // A batch still running after the quiet limit would read the next batch's tape: the rest of the window is not run.
+      stopped ||= runs.at(-1)?.failed === "unsettled";
+      if (stopped) {
+        runs.push({ id: c.id, writes: [], misses: [], attempts: [], ended: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, failed: "not_run", unanswered: [], marked: [], stubs: [] });
+        after[c.id] = [];
+        alerts.push({ run: c.id, n: 0 });
+        continue;
+      }
+      // Each batch runs on its own day's handbook, skills and memory.
+      await seedAgent(w, c, d);
+      const alerted = async () => Number((await w.q("select count(*)::int as n from events.log where kind = 'notice.owner' and body->>'kind' = 'alert'"))[0]?.n ?? 0);
+      const before = await alerted();
+      runs.push(
+        await w.run(c, standing, () =>
+          w.tx(async (x) => {
+            await enqueue(x, {
+              agent: w.agent,
+              task: standing,
+              key: `batch:${c.id}`,
+              input: { sender: { kind: "connector", connection: "intake", externalId: "batch", attestedOwner: false }, authority: "external", body: { kind: "intake.batch", items: c.inputs[0]?.items ?? [] } },
+            });
+          }),
+        ),
+      );
+      const last = runs.at(-1);
+      if (last?.toolMs) {
+        const all = last.toolMs;
+        last.toolMs = all.slice(timed);
+        timed = all.length;
+      }
+      after[c.id] = await snapshot();
+      alerts.push({ run: c.id, n: (await alerted()) - before });
+    }
+    return { runs, tasks: await snapshot(), start, after, alerts };
+  } finally {
+    await w.close();
+  }
 }
 
 // ---- Aiden: one case per database --------------------------------------------------------------------------------
