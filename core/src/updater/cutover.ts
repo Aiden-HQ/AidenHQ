@@ -465,13 +465,11 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
     const store = cutoverStore(STATE_DIR);
     if (o.dryRun) return (await cutoverDryRun({ legacy, core, store, say }, root, (await verified()).manifest)).length ? 1 : 0;
     mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
-    let post = false;
     const end = await withLock(STATE_DIR, async () => {
       // A resume or a rollback runs on the release it recorded, without GitHub: legacy may be frozen and the network away.
       const cur = await store.read();
       const fresh = !cur || cur.phase === "failed" || (cur.phase === "rolled_back" && cur.settled);
       const deps = { legacy, core, store, alerts: w.store, say };
-      post = !o.rollback && !(cur?.phase === "good" && cur.settled);
       if (!fresh || o.rollback) {
         if (!cur) throw new Refused("no cutover is recorded: there is nothing to roll back");
         return cutover(deps, root, { release: cur.to, manifestSha256: cur.manifestSha256, rollback: o.rollback });
@@ -481,8 +479,9 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
       const v = await verified();
       return cutover(deps, root, { release: v.manifest, manifestSha256: v.sha256, ...(o.owner ? { owner: o.owner } : {}), connections, rollback: false });
     });
-    // The lock is free now: the host apply places the release's module services, and only then are they checked.
-    if (post && end.phase === "good") await afterGood({ core, alerts: w.store, say }, end);
+    // The lock is free now: the host apply places the release's module services, and only then are they checked. Both checks are
+    // idempotent, so running the verb again after an interruption repeats them (a settled `good` returns at once and comes here).
+    if (!o.rollback && end.phase === "good") await afterGood({ core, alerts: w.store, say }, end);
     say(`cutover: ${end.phase}${end.why ? ` (${end.why})` : ""}`);
     return end.phase === "good" || (end.phase === "rolled_back" && o.rollback) ? 0 : 1;
   } catch (e) {
