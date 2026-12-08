@@ -375,7 +375,11 @@ export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">)
 // spawns runs (the scheduler does) and never writes the account's `live` flag (the cutover's alone).
 export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, o: { disconnect?: boolean } = {}): Promise<void | Refusal> {
   const src = deps.source(source);
-  if (!src) return refuse("unknown_source", `source ${source} is not loaded`);
+  if (!src) {
+    // A source that isn't loaded has no scopes to retire here: its account is still marked disconnected.
+    if (o.disconnect) await deps.store.pool.query("update core.source_accounts set disconnected_at = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account, deps.now()]);
+    return refuse("unknown_source", `source ${source} is not loaded`);
+  }
   if (!o.disconnect) {
     const ok = await deps.store.pool.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 and live and disconnected_at is null", [ws, source, account]);
     if (!ok.rowCount) return refuse("not_live", "the account is not live or was disconnected");
@@ -386,6 +390,8 @@ export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source
     const acct = await tx.query("select disconnected_at from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for update", [ws, source, account]);
     if (!acct.rowCount) return refuse("unknown_account", `no account ${account} for source ${source}`);
     if (!o.disconnect && acct.rows[0]?.disconnected_at != null) return refuse("disconnected", "the account was disconnected");
+    // A disconnect commits with its scopes' retirement: one that fails leaves the account connected, so the sync's retry finds it again.
+    if (o.disconnect) await tx.query("update core.source_accounts set disconnected_at = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account, deps.now()]);
     const bulk = await deps.needs.bulkIngest(tx, ws, src.connection);
     const { features, appSources } = await deps.needs.enabled(tx, ws);
     const rule = { bulk, features: new Set(features), appSource: appSources.includes(source) };
@@ -546,7 +552,6 @@ async function resumeAuthorized(deps: SourcesDeps, ws: WorkspaceId, source: stri
 }
 
 export async function disconnectAccount(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string): Promise<void | Refusal> {
-  await deps.store.pool.query("update core.source_accounts set disconnected_at = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account, deps.now()]);
   return reconcileScopes(deps, ws, source, account, { disconnect: true });
 }
 

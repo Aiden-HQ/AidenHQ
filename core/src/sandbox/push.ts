@@ -41,7 +41,7 @@ export type PushScope = {
 };
 // `pin`: puts the instance's local module at a landed commit (its pinned source), answering the problem when it can't.
 // `app`: what an app's code from the owner's Claude (`code.publish_app`) needs besides the code host: the pull request side and the app starter.
-export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; launcher: LauncherClient; facts: PublishFacts; scope: PushScope; pin?: (name: string, sha: string) => Promise<string | undefined>; app?: Pick<PublishDeps, "pulls" | "starter" | "published"> & { tickets: OwnerTickets } };
+export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; launcher: LauncherClient; facts: PublishFacts; scope: PushScope; pin?: (name: string, sha: string, current?: () => Promise<boolean>) => Promise<string | undefined>; app?: Pick<PublishDeps, "pulls" | "starter" | "published"> & { tickets: OwnerTickets } };
 const isProposal = (tool: string) => tool === "propose_module" || tool === "library_change";
 
 const MAX_DEPTH = 25;
@@ -364,7 +364,8 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       if (bad) return { outcome: "failed", error: bad.why };
       const r = await propose.ready(w.ws, p);
       if ("kind" in r) return { outcome: "failed", error: r.why };
-      if (r.already) return { outcome: "delivered", result: { repo: p.repo, branch: p.branch, commit: p.expected } };
+      // Landed by an earlier try whose answer was lost: only the pin is left to do.
+      if (r.already) return { outcome: "delivered", result: await landed(p, pin) };
       ({ token } = await d.codeHost.token(p.repo, "write"));
     } catch (e) {
       return { outcome: "failed", error: `nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}` };
@@ -376,11 +377,16 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       if ("rejected" in out) return { outcome: "failed", error: `the instance repository refused the commit, so nothing landed (${out.rejected.slice(0, 200)}): if its main moved, propose again on the new base` };
       if (!(await propose.landed(p).catch(() => false))) return { outcome: "unknown", why: "the commit's answer was lost" };
     }
-    // A library change takes effect once the module is pinned at the commit that landed; a pin that fails is said, not hidden.
-    // At the branch's tip now, never an older commit: a pin that ran late must not roll the module back.
+    return { outcome: "delivered", result: await landed(p, pin) };
+  }
+
+  // A proposal's landed commit as its result. A library change takes effect once the module is pinned at the commit that
+  // landed (the pin is idempotent, so a try that finds the commit already landed pins too); a pin that fails is said, not
+  // hidden. At the branch's tip now, never an older commit: a pin that ran late must not roll the module back.
+  async function landed(p: ProposePrepared, pin: boolean): Promise<Record<string, string>> {
     const tip = pin ? await git.fetch(p.repo).then(() => git.resolve(p.repo, `refs/heads/${p.branch}`)).catch(() => undefined) : undefined;
-    const unpinned = pin && d.pin ? await d.pin(p.name, tip ?? p.expected).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed")) : undefined;
-    return { outcome: "delivered", result: { repo: p.repo, branch: p.branch, commit: p.expected, ...(unpinned ? { not_applied: `landed in the instance repository, but the module could not be pinned yet: ${unpinned}` } : {}) } };
+    const unpinned = !pin || !d.pin ? undefined : tip ? await d.pin(p.name, tip, async () => { await git.fetch(p.repo); return (await git.resolve(p.repo, `refs/heads/${p.branch}`)) === tip; }).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed")) : "the branch's tip could not be read";
+    return { repo: p.repo, branch: p.branch, commit: p.expected, ...(unpinned ? { not_applied: `landed in the instance repository, but the module could not be pinned yet: ${unpinned}` } : {}) };
   }
 
   const executor: Executor = {
@@ -470,7 +476,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       }
       if (isProposal(row.tool)) {
         const q = ProposePrepared.safeParse(row.args);
-        return q.success && (await propose.landed(q.data).catch(() => false)) ? { state: "delivered", result: { repo: q.data.repo, branch: q.data.branch, commit: q.data.expected } } : "unknown";
+        return q.success && (await propose.landed(q.data).catch(() => false)) ? { state: "delivered", result: await landed(q.data, row.tool === "library_change") } : "unknown";
       }
       const p = Prepared.safeParse(row.args);
       if (!p.success || !row.task_id) return "unknown";
