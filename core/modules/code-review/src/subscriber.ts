@@ -239,7 +239,8 @@ async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deli
 /** Whether a login has write access to the repo, as GitHub's collaborator record says (legacy's WRITERS read). */
 async function writer(ctx: HostApi, repo: string, login: string): Promise<boolean> {
   if (login.endsWith("[bot]")) return false;
-  const got = await readTool(ctx, "github", "repo_permission", { repo, login });
+  // A read GitHub refuses (a credential that can't see collaborators) or that fails is no proof of access: the reply is not an answer.
+  const got = await readTool(ctx, "github", "repo_permission", { repo, login }).catch(() => undefined);
   return isMap(got) && got.member === true;
 }
 
@@ -303,7 +304,7 @@ function overtaken(events: Delivered[], e: Delivered): boolean {
 /**
  * A resync (the feed read the repo afresh: after a cutover, a lost state or a repo's first look) names the PRs open now, none of
  * them announced. Each one the module's rows don't match is handled as the event it missed: a PR it never saw as opened, a closed
- * one as reopened, a moved head as a push, a draft marked ready, a retarget (legacy's reconcile). At a repo's first look only the newest PR is reviewed (legacy's
+ * one as reopened, a moved head as a push, a draft marked ready or made a draft again, a retarget (legacy's reconcile). At a repo's first look only the newest PR is reviewed (legacy's
  * backlog rule); the others are recorded unclassified, so no later resync reviews them, and wait for their next push.
  */
 async function onResync(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered): Promise<(Effect | CallEffect)[]> {
@@ -325,6 +326,7 @@ async function onResync(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deliv
       : row.open !== true ? "pull_request.reopened"
       : row.head !== p.head ? "pull_request.synchronize"
       : row.draft === true && p.draft !== true ? "pull_request.ready_for_review"
+      : row.draft !== true && p.draft === true ? "pull_request.converted_to_draft"
       : row.base_ref !== text(p.base_ref) ? "pull_request.edited"
       : undefined;
     if (kind) out.push(...(await onEvent(ctx, tx, entry, { position: e.position, kind, body: { resource: repo, author: text(p.author), data: p } }, false)));
