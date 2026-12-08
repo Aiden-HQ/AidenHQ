@@ -690,7 +690,7 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
 // The notice an ask sends the owner: its words and the form's question (the Board's form marker never goes out) and, when it is
 // one question with options, those options (a channel offers them as one-tap answers; the numbered list carries them as words).
 // A form of several questions goes as their words, answered on the Board or in the owner's own words.
-function askNotice(question: string, wait: string): { kind: "decision"; text: string; dedupe_key: string; questions?: string[] } {
+export function askNotice(question: string, wait: string): { kind: "decision"; text: string; dedupe_key: string; questions?: string[] } {
   const form = askForm(question);
   const asked = form.questions.filter((q) => q.question !== form.text);
   const whole = [form.text, ...(asked.length === 1 ? [asked[0]?.question ?? ""] : asked.map((q, i) => `${i + 1}. ${q.question}`))].filter(Boolean).join("\n\n") || "(a question)";

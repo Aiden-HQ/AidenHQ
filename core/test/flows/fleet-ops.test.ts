@@ -7,7 +7,7 @@ import { agentReview, close, createTask, fleetStatus, syncModuleSubscriptions, t
 import { isLocalCore } from "../../src/loop/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { settingsWorld } from "../settings-fixture.ts";
-import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { memVault } from "../sources-fixture.ts";
 import { until } from "../until.ts";
@@ -27,8 +27,10 @@ afterEach(async () => {
 });
 
 const call = (id: string, name: string, args: unknown) => fnCall(id, name, JSON.stringify(args));
-const outputs = (body: Record<string, unknown> | undefined) => inputOf(body).filter((i) => i["type"] === "function_call_output").map((i) => String(i["output"]));
-const toolNames = (body: Record<string, unknown> | undefined) => (Array.isArray(body?.["tools"]) ? body["tools"].map((t) => String(z.object({ name: z.string() }).parse(t).name)) : []);
+const texts = (x: LoopWorld, agent: AgentId) => x.calls(agent).map((c) => c.text);
+const lastSpec = async (x: LoopWorld, agent: AgentId) => JSON.stringify((await x.specs(agent)).at(-1));
+// The agent's box of its n-th run: a wake starts a new box whose prompt carries what woke it.
+const boxOf = (x: LoopWorld | undefined, agent: AgentId, n: number) => until(`box ${n} of the agent`, async () => ((await x?.specs(agent))?.length ?? 0) >= n);
 const numberOf = async (x: LoopWorld | World, task: TaskId) => Number((await x.q("select number from core.tasks where id = $1", [task]))[0].number);
 const fromSchedule = (x: LoopWorld, agent: AgentId, title: string) =>
   x.tx((t) => createTask(t, { title, assignee: { agent }, by: { kind: "schedule", schedule: "routine" }, authority: "owner" }));
@@ -49,20 +51,17 @@ test("a stuck task gets settled: the settler reads it in fleet_status and moves 
   l.replyAs(c, { events: answer("On it.") });
   const check = await l.task(steward, { title: "Fleet Ops: check" });
   await l.settled(check);
-  const bodies = l.bodies(steward);
+  const said = texts(l, steward);
   // The read is fenced data: the stuck task is in it with its agent.
-  expect(outputs(bodies[1])[0]).toMatch(new RegExp(`"stuck":\\{"items":\\[\\{"number":${n},"title":"export the report","agent":"b"`));
-  expect(outputs(bodies[2]).at(-1)).toBe(`task #${n} reassigned to c`);
+  expect(said[0]).toMatch(new RegExp(`"stuck":\\{"items":\\[\\{"number":${n},"title":"export the report","agent":"b"`));
+  expect(said[1]).toBe(`task #${n} reassigned to c`);
   expect((await l.q("select assignee_agent_id from core.tasks where id = $1", [stuck]))[0].assignee_agent_id).toBe(c);
-  expect(toolNames(bodies[0])).toContain("core__fleet_status");
 
   // Any other agent is never offered the read, may not call it, and moves only its own tasks.
   l.replyAs(b, { events: calls(call("b1", "core__fleet_status", {}), call("b2", "core__task_assign", { task: n, to: "b" })) }, { events: answer("Done.") });
   const other = await l.task(b, { title: "anything" });
   await l.settled(other);
-  const mine = l.bodies(b).at(-2);
-  expect(toolNames(mine)).not.toContain("core__fleet_status");
-  expect(outputs(l.bodies(b).at(-1))).toEqual([expect.stringContaining("unknown_tool"), expect.stringContaining("not_yours")]);
+  expect(texts(l, b).slice(-2)).toEqual([expect.stringContaining("unknown_tool"), expect.stringContaining("not_yours")]);
 }, 30_000);
 
 // Legacy task_route (tasks-mcp): the settler puts a stuck open task back in work with its comment, held by its agent when no `to`
@@ -82,11 +81,11 @@ test("the settler restarts a stuck task with its comment, and unblock breaks a b
   l.replyAs(b, { events: answer("Exporting.") });
   const check = await l.task(steward, { title: "Fleet Ops: check" });
   await l.settled(check);
-  expect(outputs(l.bodies(steward)[1]).at(-1)).toBe(`task #${nx} back in work with b, 1 blocker dropped`);
+  expect(texts(l, steward)[0]).toBe(`task #${nx} back in work with b, 1 blocker dropped`);
   expect((await l.q("select blocker_id from core.task_blockers where task_id = $1", [x])).length).toBe(0);
   expect((await l.q("select blocker_id from core.task_blockers where task_id = $1", [y])).length).toBe(1);
   await l.settled(x, 2);
-  expect(JSON.stringify(inputOf(l.bodies(b).at(-1)))).toContain("Decided: export without the numbers.");
+  expect(await lastSpec(l, b)).toContain("Decided: export without the numbers.");
 
   // Another agent drops no blockers, even on its own task.
   const next = Number((await l.q("select max(number) as n from core.tasks"))[0].n) + 1;
@@ -94,7 +93,7 @@ test("the settler restarts a stuck task with its comment, and unblock breaks a b
   const mine = await l.task(b, { title: "anything" });
   expect(await numberOf(l, mine)).toBe(next);
   await l.settled(mine);
-  expect(outputs(l.bodies(b).at(-1))).toEqual([expect.stringContaining("not_the_settler")]);
+  expect(texts(l, b).at(-1)).toContain("not_the_settler");
 }, 30_000);
 
 test("an agent's question on a routine's task is answered by the settler from the owner's recorded decision", async () => {
@@ -120,8 +119,9 @@ test("an agent's question on a routine's task is answered by the settler from th
   // The core files it, so the settler works it with its own tools, never inside the asking run's recipe scope.
   const filed = (await l.q("select t.created_by, t.tools, i.tools as input_tools from core.tasks t join core.inputs i on i.task_id = t.id where t.id = $1 and i.body->>'kind' = 'child.needs'", [settle.id]))[0];
   expect(filed).toEqual({ created_by: { kind: "system" }, tools: null, input_tools: null });
-  expect(outputs(l.bodies(steward)[1])[0]).toContain("Retries cover 429 and 5xx only");
-  expect(JSON.stringify(inputOf(l.bodies(b).at(-1)))).toContain("the owner decided retries cover only those");
+  expect(texts(l, steward)[0]).toContain("Retries cover 429 and 5xx only");
+  await boxOf(l, b, 2);
+  expect(await lastSpec(l, b)).toContain("the owner decided retries cover only those");
   expect((await l.events("notice.owner")).length).toBe(0);
 }, 30_000);
 
@@ -624,21 +624,30 @@ test("the settler pauses a failing routine with change_settings from what fleet_
   expect(isLocalCore("fleet_status")).toBe(true);
 }, 60_000);
 
-test("closing the settler's question task releases the asking task's wait", async () => {
+const asked = async () => {
   l = await loopWorld();
   const steward = await l.agent("steward", true);
   const b = await l.agent("b");
   const asking = await fromSchedule(l, b, "a routine run");
-  let got: unknown;
   l.replyAs(b, { events: calls(call("q1", "core__ask", { question: "Which repo?" })) }, { events: answer("Carried on.") });
   l.replyAs(steward, { events: answer("Looking.") });
   const settle = await until("the question task", async () => (await l?.q("select id from core.tasks where assignee_agent_id = $1", [steward]))?.[0]?.id);
   await l.settled(TaskId.parse(settle));
   await l.tx((t) => close(t, TaskId.parse(settle), "cancelled", l?.owner ?? external));
   await until("the asking task resumes", async () => (await l?.attempts(asking))?.[0]?.state === "done");
-  got = (await l.q("select status from core.tasks where id = $1", [asking]))[0].status;
-  expect(got).toBe("open");
-  expect(JSON.stringify(inputOf(l.bodies(b).at(-1)))).toContain("No answer came before the question expired");
+  return { b, asking };
+};
+
+test("closing the settler's question task releases the asking task's wait", async () => {
+  const { asking } = await asked();
+  expect((await l?.q("select status, waiting_on from core.tasks where id = $1", [asking]))?.[0]).toEqual({ status: "open", waiting_on: null });
+}, 30_000);
+
+// A box's ask ends its turn; a wait released unanswered wakes the asker with the expiry (decide.ts wait_expired).
+test("closing the settler's question task wakes the asking task's agent with the expiry", async () => {
+  const { b } = await asked();
+  await boxOf(l, b, 2);
+  expect(await lastSpec(l!, b)).toContain("the question you asked went unanswered");
 }, 30_000);
 
 // Legacy task_route: the settler hands a task the owner holds to the agent that does the work, with the comment that says why.
@@ -674,7 +683,7 @@ test("the settler hands an owner-held task to an agent with its comment; to and 
   l.replyAs(c, { events: answer("On it.") });
   const run = await l.task(steward, { title: "Fleet Ops: check" });
   await l.settled(run);
-  expect(outputs(l.bodies(steward)[1])).toEqual([
+  expect(texts(l, steward)).toEqual([
     `task #${nh} reassigned to b`,
     expect.stringContaining("comment_needed"),
     expect.stringContaining("no_agent"),
@@ -692,8 +701,8 @@ test("the settler hands an owner-held task to an agent with its comment; to and 
   // The receiving agent started on it and read the comment.
   await l.settled(handed);
   await l.settled(waiting);
-  expect(JSON.stringify(inputOf(l.bodies(b).at(-1)))).toContain("Run it and report what it printed.");
-  expect(JSON.stringify(inputOf(l.bodies(c).at(-1)))).toContain("The vendor call is yours");
+  expect(await lastSpec(l, b)).toContain("Run it and report what it printed.");
+  expect(await lastSpec(l, c)).toContain("The vendor call is yours");
 
   // A chat the owner holds with its agent stays with it, and another agent moves none of the owner's tasks.
   const chat = await l.task(b, { title: "a chat" });
@@ -702,11 +711,11 @@ test("the settler hands an owner-held task to an agent with its comment; to and 
   l.replyAs(steward, { events: calls(call("x1", "core__task_assign", { task: nchat, to: "c", comment: "Take this chat." })) }, { events: answer("Done.") });
   const again = await l.task(steward, { title: "Fleet Ops: check" });
   await l.settled(again);
-  expect(outputs(l.bodies(steward).at(-1))[0]).toContain("standing_task");
+  expect(texts(l, steward).at(-1)).toContain("standing_task");
   l.replyAs(b, { events: calls(call("o1", "core__task_assign", { task: no, to: "c", comment: "Take it." })) }, { events: answer("Done.") });
   const other = await l.task(b, { title: "anything" });
   await l.settled(other);
-  expect(outputs(l.bodies(b).at(-1))).toEqual([expect.stringContaining("not_yours")]);
+  expect(texts(l, b).at(-1)).toContain("not_yours");
   expect((await row(own))?.assignee_user_id).toBe(owner);
 
   // The owner's stale tasks page by number: the first page's last number reads on.

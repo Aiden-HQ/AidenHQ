@@ -25,6 +25,7 @@ import {
   runNow,
   snooze,
   tellRequester,
+  askNotice,
   waitOn,
   type AttemptCtx,
   type W,
@@ -108,7 +109,7 @@ export async function askAndWait(w: W, by: { actor: Actor; authority: Authority;
   await asked(w, by.effect, await comment(w, t.id, { body: question, by: by.actor }));
   const wait = `handoff:${by.effect.key}`;
   const body = { kind: "child.needs", child: t.id, number: t.number, question };
-  const requester = await tellRequester(w, t.id, { key: wait, item: by.effect.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { kind: "decision", text: question.slice(0, 4000) }, by: by.actor, authority: by.authority, noticeDirectOwner: false });
+  const requester = await tellRequester(w, t.id, { key: wait, item: by.effect.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: askNotice(question, wait), by: by.actor, authority: by.authority, noticeDirectOwner: false });
   await waitOn(w, t.id, { kind: "reply", wait, requester });
 }
 const closed = (t: Info) => t.status === "done" || t.status === "cancelled";

@@ -1,6 +1,6 @@
 # ADR 0016: One owned loop for agents and owner chat
 
-Status: accepted (2026-12-06)
+Status: superseded by ADR 0024 (2026-12-08): the owned loop is deleted; every agent runs in its computer
 
 ## Context
 

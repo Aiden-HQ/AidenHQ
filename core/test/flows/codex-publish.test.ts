@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { AgentId, SandboxId, WorkspaceId } from "../../src/kinds/index.ts";
+import { SandboxId, WorkspaceId } from "../../src/kinds/index.ts";
 import { codeHostFor, gitCache, localCodeHost, stagedRef, type AgentCalls, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
 import { itemOwner } from "../../src/work/index.ts";
 import { calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -28,7 +28,8 @@ const git = async (cwd: string, ...args: string[]) => {
   if (code !== 0) throw new Error(`git ${args.join(" ")}: ${err}`);
   return out.trim();
 };
-const SBX = SandboxId.parse("sbx_0123456789abcdef0123abcd");
+// The Engineer's agent box, once its attempt waits on it (set by `rig`).
+let SBX: SandboxId;
 
 function stubLauncher() {
   const server = Bun.serve({ port: 0, fetch: (req) => (new URL(req.url).pathname === "/runs" ? Response.json([]) : new Response("{}", { status: 503 })) });
@@ -53,6 +54,7 @@ async function rig(o: { facts?: PublishFacts } = {}) {
   const codeHost: CodeHost = codeHostFor({ local: localCodeHost(remotes) });
   const reviewed: string[] = [];
   const l = await loopWorld({
+    manualBoxes: true,
     review: async (r) => (reviewed.push(r.write.tool), { decision: "approve", reason: "test" }),
     sandbox: {
       launcher: { url: stubLauncher(), key: () => "k", boxUrl: "http://10.231.10.1:8200" },
@@ -69,20 +71,13 @@ async function rig(o: { facts?: PublishFacts } = {}) {
     },
   });
   w = l;
-  // The Engineer: granted code.publish, its run waiting on its agent box (it asked a question; the wait is moved onto the box).
+  // The Engineer: granted code.publish; its run is a box its attempt waits on (no computer here: a stub launcher).
   const agent = await l.agent("eng");
   for (const t of ["publish", "publish_reviewed", "apply"]) await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', $3)", [l.ws, agent, t]);
-  l.replyAs(agent, { events: calls(fnCall("c1", "core__ask", JSON.stringify({ question: "Which one?" }))) });
   const task = await l.task(agent, { title: "Fix local/demo" });
-  await until("the run waits", async () => (await l.q("select 1 from core.attempts where task_id = $1 and waiting is not null", [task])).length > 0);
-  const item = String((await l.q("select item from core.pending where task_id = $1", [task]))[0]?.item);
-  const spec = {
-    sandbox: SBX, mode: "agent", prompt: "p", handbook: "", fresh: true, repos: ["local/demo"], notes: [], web: false, agent: "Engineer", harness: "codex",
-    model: "m", effort: "high", models: ["m"], skills: [], deadlineAt: new Date(Date.now() + 3_600_000).toISOString(), kernelUrl: "http://10.231.10.1:8200",
-  };
-  await l.q("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec) values ($1, $2, 'session', $3, 'x', $4, $5, 'running', $6)", [l.ws, SBX, item, agent, task, JSON.stringify(spec)]);
-  const origin = String((await l.q("select origin_key from core.work_items where id = $1", [item]))[0]?.origin_key);
-  await l.q("update core.attempts set waiting = jsonb_set(waiting, '{name}', to_jsonb($2::text)) where task_id = $1 and state = 'running'", [task, `${origin}:sandbox:${SBX}`]);
+  const row = await until("the run waits on its box", async () => (await l.q("select s.id, s.work_item from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]))[0]);
+  SBX = SandboxId.parse(row.id);
+  const item = String(row.work_item);
   const owner = await l.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(l.ws), item));
   const ac: AgentCalls | undefined = l.core.agentCalls;
   if (!owner.ref || !ac) throw new Error("no attempt or no agent calls");
@@ -121,11 +116,8 @@ async function rig(o: { facts?: PublishFacts } = {}) {
 
 test("code.publish pushes the branch the run uploaded, through code.push's write record and rules", async () => {
   const r = await rig();
-  // Only a Codex run is offered it: the box's MCP lists it, and the owned loop's tools never did (its request carried none).
+  // The box's MCP lists it.
   expect((await r.ac.tools(r.caller()))?.map((t) => t.name)).toEqual(expect.arrayContaining(["code__publish", "code__publish_reviewed"]));
-  const asked = JSON.stringify(r.l.bodies(AgentId.parse(r.agent)));
-  expect(asked).toContain("core__ask");
-  expect(asked).not.toContain("code__publish");
 
   const branch = `agent/${r.number}/topic`;
   const head = await r.upload(branch);

@@ -50,7 +50,7 @@ test("parity refuses a changed fixture", () => {
   const run = cli(ok);
   expect(run.exitCode).toBe(0);
   expect(run.stderr.toString()).toContain("OPENROUTER_EVAL_KEY_FILE");
-  expect(JSON.parse(run.stdout.toString()).workloads.intake.verdict).toBe("error");
+  expect(JSON.parse(run.stdout.toString()).workloads.aiden.verdict).toBe("error");
   const missing = put("missing.json", { ...manifest(sha(bytes)), days: [{ ...manifest("").days[0], file: "frozen/gone.ndjson.gz", sha256: sha(bytes) }] });
   const gone = cli(missing);
   expect(gone.exitCode).not.toBe(0);
@@ -66,17 +66,19 @@ test("parity yields one JSON with every workload's verdict, and no text", async 
     store: dir,
     run: async (workload, files, window) => {
       seen.push(`${workload}:${files.length}:${window.from}`);
-      if (workload === "aiden") throw new Error("private text in an error");
-      return report("intake", "pass");
+      return report("aiden", "pass");
     },
   });
-  expect(seen).toEqual(["intake:1:2030-01-02", "aiden:1:2030-01-02"]);
+  expect(seen).toEqual(["aiden:1:2030-01-02"]);
   expect(out.release).toBe("abc123");
   expect(out.manifest_sha256).toBe(sha(JSON.stringify(manifest(sha(bytes)))));
-  expect(out.workloads["intake"]).toMatchObject({ verdict: "pass", coverage: { rate: 0.75 }, usd_per_case: 0.0123, model: "~test/model-latest" });
-  expect(out.workloads["aiden"]).toMatchObject({ verdict: "error" });
-  expect(JSON.stringify(out)).not.toContain("private text");
+  expect(out.workloads["aiden"]).toMatchObject({ verdict: "pass", coverage: { rate: 0.75 }, usd_per_case: 0.0123, model: "~test/model-latest" });
+  expect(out.workloads["intake"]).toMatchObject({ verdict: "unavailable" });
   expect(out.workloads["coding"]).toMatchObject({ verdict: "unavailable" });
   expect(out.workloads["review"]).toMatchObject({ verdict: "unavailable" });
   expect(textFree(out)).toBe(true);
+  // A workload whose run fails is an error, and its words never reach the report.
+  const failed = await parity({ manifest: path, release: "abc123", store: dir, run: async () => Promise.reject(new Error("private text in an error")) });
+  expect(failed.workloads["aiden"]).toMatchObject({ verdict: "error" });
+  expect(JSON.stringify(failed)).not.toContain("private text");
 });

@@ -335,7 +335,7 @@ const Legacy = z.looseObject({
   comments: z.array(z.looseObject({ body: z.string().optional() })).optional(),
   tasks: z.array(z.looseObject({ identifier: z.string().optional(), title: z.string().optional(), assignee: z.string().nullish(), state: z.unknown().optional() })).optional(),
 });
-export const legacyNumber = (id: unknown) => {
+const legacyNumber = (id: unknown) => {
   const n = typeof id === "string" ? /^[A-Z]+-(\d+)$/.exec(id.trim())?.[1] : undefined;
   return n ? Number(n) : undefined;
 };

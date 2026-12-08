@@ -134,8 +134,6 @@ export async function runKernel(env: Env): Promise<void> {
   const net = netPolicy();
   const loop = createLoop({
     models,
-    // ADR 0024: new attempts start in their computer (Codex, or Claude Code on the Claude plan); `runtimeFor` keeps launcher-less attempts on the owned loop.
-    runtime: "codex",
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => new Map(),
     guides: () => new Map(),
@@ -144,7 +142,6 @@ export async function runKernel(env: Env): Promise<void> {
     attests: () => false,
     now: () => new Date(),
     log: (m, f) => console.error(m, f ?? ""),
-    heartbeatMs: 5_000,
     ...(isolated ? { isolated } : {}),
     searchTasks: async (tx, ws, q, o) => (await search(tx, WorkspaceId.parse(ws), q, { ...o, vector: null, model: EMBEDDING_MODEL })).rows,
     fetchPage: (url, o) => net.request(url, { method: "GET", headers: { accept: "text/html, text/plain, application/pdf;q=0.9, */*;q=0.5" }, ...o }),

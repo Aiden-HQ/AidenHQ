@@ -227,7 +227,6 @@ const loop =
         attests: () => false,
         now: () => new Date(),
         log: () => undefined,
-        heartbeatMs: Math.max(200, (env.LEASE_SECONDS * 1000) / 3),
         stream,
       })
     : undefined;

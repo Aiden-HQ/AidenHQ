@@ -104,7 +104,9 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
     }
     case "wait_expired": {
       if (t.waiting?.wait !== e.wait) return { state: t, effects: [] };
-      return { state: { ...t, status: "open", waiting: null }, effects: [{ kind: "notice", key: `wait.expired:${e.wait}`, notice: { kind: "info", text: "A question waiting for an answer ran out of time, so the agent carried on without one." } }] };
+      // A wait no run holds (a question a box run asked, then ended its turn) wakes the agent: its question went unanswered.
+      const woken = t.waiting.run === undefined ? enqueue({ sender: { kind: "system" }, authority: "external", body: { kind: "wait_expired", wait: e.wait } }) : [];
+      return { state: { ...t, status: "open", waiting: null }, effects: [...woken, { kind: "notice", key: `wait.expired:${e.wait}`, notice: { kind: "info", text: "A question waiting for an answer ran out of time, so the agent carried on without one." } }] };
     }
     case "close": {
       const effects: TaskEffect[] = t.run ? [{ kind: "supersede", run: t.run }] : [];

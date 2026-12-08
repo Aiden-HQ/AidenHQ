@@ -1,11 +1,12 @@
 import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
+import { recordNotice } from "../events/index.ts";
 import { refuse, SandboxId, WriteId } from "../kinds/index.ts";
 import { AgentModels, type ProviderId } from "../models/index.ts";
 import { PolicyRefused } from "../policy/index.ts";
 import { sandboxIdOf, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
+import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
-import { heldUnarmed, NO_WORK_RETRIES, NO_WORK_STOPPED, PAUSE_MS } from "./body.ts";
 import type { TaskWaits } from "./core-kit.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
 import type { codexInbox } from "./codex-input.ts";
@@ -42,6 +43,8 @@ const MARKUP_CONTINUE = "Your last answer held tool-call markup as text, so that
 // A turn the provider's pause cut off goes on once the pause is over, on the same thread.
 const PAUSE_MAX_MS = 24 * 3_600_000;
 const PAUSED_CONTINUE = "The model provider paused your last turn (its usage limit or sign-in); it is back now. Continue where you left off.";
+const AUTH_STOPPED = "I couldn't think just now: the model provider didn't accept its key or sign-in. Reconnect it in Settings > Model and provider, then send this again.";
+const AUTH_ALERT = "Model calls are stopped: the model provider didn't accept its key or sign-in. Reconnect it in Settings > Model and provider.";
 const MARKUP_STOPPED = "**Stopped:** the agent wrote a tool call as text instead of making it, so it did not run.";
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
 const AGAIN = "Say **continue** to pick up where it stopped.";
@@ -79,6 +82,30 @@ export type CodexBodyDeps = ContextDeps &
     // The first wait of a launch that open reservations crowd out (a test shortens it); it doubles to HELD.max.
     pauseMs?: number;
   };
+
+/** How long a run waits out a provider pause that names no reset time. */
+export const PAUSE_MS = 5 * 60_000;
+// An Engineer's run that only wrote a message goes back this many times (legacy's six tries less the first), then says so.
+const NO_WORK_RETRIES = 5;
+const NO_WORK_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, with no code change. Say continue to try again.";
+
+// The run's agent still holds its open task and nothing is armed to wake it there: no reminder, blocker, open child task or
+// subscription (a feed), and no wait a module holds (`waits`, asked only when the core's own tables show none). A module that
+// can't answer is logged and counts as holding none. Journaled by the caller, so a rerun decides the same.
+async function heldUnarmed(store: Pick<Store, "tx">, a: Pick<AttemptCtx, "ws" | "task" | "agent">, waits?: TaskWaits): Promise<boolean> {
+  const { rowCount } = await store.tx((tx) =>
+    tx.query(
+      `select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_agent_id = $3 and t.status not in ('done', 'cancelled')
+         and not exists (select 1 from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id)
+         and not exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id)
+         and not exists (select 1 from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and c.status not in ('done', 'cancelled'))
+         and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id)`,
+      [a.ws, a.task, a.agent],
+    ),
+  );
+  if (!rowCount) return false;
+  return !(await waits?.(a.task));
+}
 
 const SILENT = /\n\s*NO_REPLY\s*$/;
 
@@ -204,11 +231,28 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           ? { ...own, ...(own.close ? {} : { close: carried.close, closeNote: carried.closeNote }), reported: [carried.reported, own.reported].filter(Boolean).join("\n\n") || undefined, worked: own.worked || carried.worked, reads: [...(carried.reads ?? []), ...(own.reads ?? [])], ...(own.wrote || carried.wrote ? { wrote: true as const } : {}) }
           : own;
         const steps = end.steps + (carried?.steps ?? 0);
-        // The provider paused mid-turn (its plan limit, a lost sign-in): the run waits it out as the owned loop's does, then the
+        // The provider paused mid-turn (its plan limit, a lost sign-in): the run waits it out, then the
         // same thread goes on. What the turn did before stands.
         if (own.paused && end.exit !== "done" && !(end.stopReason && QUIET_STOPS.has(end.stopReason))) {
           const pause = own.paused;
-          // Until the vendor's reset time when it names one, else the owned loop's pause.
+          // The owner hears once an hour per kind (Home's alert); a refused key or sign-in ends the run, since waiting would only
+          // meet it again: its chat says to reconnect, keeping a close the run already asked for.
+          await a.step(`codex:${turn}:pause-notice`, async () => {
+            const hour = d.now().toISOString().slice(0, 13);
+            d.log(pause.kind === "auth" ? "codex: a model call was refused for its key or sign-in; the run ends" : "codex: model calls paused (quota)", { agent: a.agent, task: a.task, attempt: a.attempt, provider_said: pause.message.slice(0, 200) });
+            await store.tx((tx) =>
+              recordNotice(tx, a.ws, {
+                source: "core",
+                key: `quota:${pause.kind}:${hour}`,
+                actor: { kind: "agent", agent: a.agent, attempt: a.attempt },
+                task: a.task,
+                notice: { kind: "alert", text: pause.kind === "auth" ? AUTH_ALERT : `Model calls are paused (${pause.message.slice(0, 300)}). Runs pick up again by themselves.` },
+              }),
+            );
+            return true;
+          });
+          if (pause.kind === "auth") return { reply: AUTH_STOPPED, ...(state.close ? { close: state.close } : {}) };
+          // Until the vendor's reset time when it names one, else PAUSE_MS.
           const at = z.number().parse(
             await a.step(`codex:${turn}:paused`, async () => {
               const now = d.now().getTime();
@@ -258,7 +302,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           continue;
         }
         // An Engineer's run that only wrote a message goes back, a few times, then says it stopped (legacy MAX_RAN_TRIES).
-        if (engineer && !chat && madeNoChange({ ...end, steps }, state)) {
+        // A run that sent the owner-approved write first did that work, so its words are its report.
+        if (engineer && !chat && !held.length && madeNoChange({ ...end, steps }, state)) {
           if (nudged++ < NO_WORK_RETRIES) {
             turn++;
             prompt = { prompt: NO_WORK_CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${NO_WORK_CONTINUE}` };
@@ -352,7 +397,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       const at = z.number().parse(await a.step(`${name}:held:${held}`, async () => d.now().getTime() + Math.min((d.pauseMs ?? HELD.base) * 2 ** held, HELD.max)));
       await a.sleepUntil(`${name}:held:${held}`, new Date(at));
     }
-    // The install's limit itself ends the attempt as it ends the owned loop's: refused, its work item left to retry.
+    // The install's limit itself ends the attempt: refused, its work item left to retry.
     if ("kind" in launched && launched.code === "spend_limit") throw new PolicyRefused("spend_limit", launched.why);
     if ("kind" in launched) return launched;
     const id = launched.id;

@@ -169,7 +169,7 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
 // any model the install's list prices.
 // `provider`: the one the session launched on (OpenRouter unless named); a plan serves the Responses route only.
 // `paused`: told when the provider refuses for its limit or a lost sign-in; the box then gets a refusal it doesn't retry, and
-// its run waits out the pause as the owned loop's does (legacy's gateway parked the work).
+// its run waits out the pause (legacy's gateway parked the work).
 export type Pause = { kind: "quota" | "auth"; resetAt?: string; message: string };
 export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; web?: boolean; provider?: BoxProvider; paused?(p: Pause): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
