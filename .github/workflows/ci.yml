@@ -465,7 +465,7 @@ jobs:
           fi
           git show "${base}:.gitleaks.toml" > "$RUNNER_TEMP/gl.toml" 2>/dev/null || printf '[extend]\nuseDefault = true\n' > "$RUNNER_TEMP/gl.toml"
           "$RUNNER_TEMP/gitleaks" git --redact --exit-code 1 --config "$RUNNER_TEMP/gl.toml" --log-opts "${base}..${HEAD_SHA}" .
-      # The monitoring rules, checked with the image modules/monitoring/prometheus/Dockerfile pins. The checker comes from the
+      # The monitoring rules (legacy's and the core's), checked with the image core/modules/monitoring/prometheus/Dockerfile pins. The checker comes from the
       # commit the change is based on -- the PR's base, main for a merge train, or main's own tree on a push to main -- never
       # the head, like the suite map and the eval gate below: this step runs code from the image, so a PR able to choose the
       # image could point it at a promtool that exits 0 and skip the rules. Only the rules under test come from the head; a
@@ -485,9 +485,9 @@ jobs:
             exit 0
           fi
           if [ -n "${PR_BASE:-}" ]; then
-            image=$(git show "$PR_BASE:modules/monitoring/prometheus/Dockerfile" | sed -n 's/^FROM \([^ ]*\).*/\1/p' | head -n 1)
+            image=$(git show "$PR_BASE:core/modules/monitoring/prometheus/Dockerfile" | sed -n 's/^FROM \([^ ]*\).*/\1/p' | head -n 1)
           else
-            image=$(sed -n 's/^FROM \([^ ]*\).*/\1/p' modules/monitoring/prometheus/Dockerfile | head -n 1)
+            image=$(sed -n 's/^FROM \([^ ]*\).*/\1/p' core/modules/monitoring/prometheus/Dockerfile | head -n 1)
           fi
           # A digest is what makes the image immutable: the base's Dockerfile is pinned (the policy job dates a change to it),
           # and an unpinned one must fail here rather than resolve a mutable tag.

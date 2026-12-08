@@ -47,22 +47,6 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "container {{ $labels.name }} ({{ $labels.project }}/{{ $labels.service }}) is restarting or unhealthy"
-      - alert: CoreServiceDown
-        expr: |
-          aidenhq_unit_active{scope="user",unit=~"aidenhq-(kernel|computers)\\.service"} == 0
-          or (absent(aidenhq_unit_active{scope="user",unit="aidenhq-kernel.service"})
-              unless on() (absent(aidenhq_unit_active{scope="user"}) or (time() - node_textfile_mtime_seconds{file=~".*/units\\.prom"} > 180)))
-        for: 5m
-        labels: { severity: critical }
-        annotations:
-          summary: "{{ $labels.service }}{{ $labels.unit }}{{ $labels.job }} has been down for over 5 minutes"
-      # A planned drain (scripts/fleet-pause.ts) writes no aidenhq_unit_failed for the units it stopped, so this fires on a crash only.
-      # ApplyFailed: a failed health check (the host stays on the last known good until the instance's main moves) or a refusal at validation, from generations.jsonl.
-      - alert: ApplyFailed
-        expr: aidenhq_apply_failed == 1
-        labels: { severity: critical }
-        annotations:
-          summary: "apply generation {{ $labels.n }} {{ $labels.health }}: {{ $labels.reason }} (log {{ $labels.log }}); the host runs the last known good until the instance's main moves"
       - alert: UnitFailed
         expr: |
           aidenhq_unit_failed == 1
@@ -103,9 +87,6 @@ groups:
       - record: aidenhq:cpu_cores:by_source
         labels: { source: computer_boxes }
         expr: sum(aidenhq:container_cpu_cores{name=~"aidenhq-sbx-.*", name!~"aidenhq-sbx-ci-.*", project!~"app-.+"}) or vector(0)
-      - record: aidenhq:cpu_cores:by_source
-        labels: { source: paperclip }
-        expr: sum(aidenhq:container_cpu_cores{service="paperclip"}) or vector(0)
       - record: aidenhq:cpu_cores:by_source
         labels: { source: apps }
         expr: sum(aidenhq:container_cpu_cores{project=~"app-.+"}) or vector(0)
