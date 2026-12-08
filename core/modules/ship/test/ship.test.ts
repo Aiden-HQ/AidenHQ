@@ -1167,6 +1167,10 @@ test("an App approval left on an earlier head is dismissed before anything else,
   await h.facts({ tier: "sensitive", staleApproval: true });
   expect(without(await feed(h, event("pull_request.labeled", { number: 45, label: "ship", actor: "maya" })), "pr_note")).toEqual([dismissal(45, "h1")]);
   expect(await feed(h, event("status", { head: "h1", prs: [45] }))).toEqual([]);
+  // Pending checks or a fix in progress don't hold it back: the earlier approval goes first, whatever else is waited for.
+  await h.facts({ tier: "sensitive", staleApproval: true, checks: { state: "pending", failing: 0 }, head: "h2" });
+  expect(without(await feed(h, event("check_run.completed", { head: "h2", prs: [45] })), "pr_note")).toEqual([dismissal(45, "h2")]);
+  await h.facts({ tier: "sensitive", staleApproval: true });
   // Dismissed: the record is gone, and the merge goes as before.
   await h.facts({ tier: "sensitive" });
   expect(without(await feed(h, event("status", { head: "h1", prs: [45] })), "pr_note")).toEqual([merge(45, "h1")]);

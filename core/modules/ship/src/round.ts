@@ -114,6 +114,9 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   if (!s.enabled) return { kind: "idle", why: "ship is off for this repo" };
   if (b.state === "stopped" || f.draft || f.labels.includes(s.stop_label)) return { kind: "idle", why: "stopped: a draft or the stop label" };
   if (b.state === "held") return { kind: "idle", why: "held for a person" };
+  // The App's approval of an earlier commit may still count for GitHub's rules (whoever merges): dismissed first, whatever else is
+  // being waited for, and before the PR is approved afresh or merges.
+  if (f.staleApproval) return again(b, "unapprove", "dismissing the App's earlier approval", { kind: "ask", ask: "unapprove" }, "the App's earlier approval is being dismissed");
   // A fork's code is a stranger's: code review reviews it before Ship does anything else with it (the review is asked at the head, and
   // its call must have delivered).
   if (b.fork && !b.landed.fork_review) return again(b, "fork_review", "code review's review of the fork", { kind: "ask", ask: "fork_review" }, "waiting for code review's review of the fork");
@@ -178,8 +181,6 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   if (f.behind) return behind();
   // After a person approved, no optional update: each push cancels an approval a repo's rules may count.
   if (s.rebase === "behind" && !f.approved && !b.fork && b.asked.update === undefined) return { kind: "ask", ask: "update" };
-  // The App's approval of an earlier commit may still count for GitHub's rules: dismissed before the PR is approved afresh or merges.
-  if (f.staleApproval) return again(b, "unapprove", "dismissing the App's earlier approval", { kind: "ask", ask: "unapprove" }, "the App's earlier approval is being dismissed");
   // Everything passes and the branch rules ask for an approving review: the GitHub App's approval where the tier's `approve` is `on`
   // (`observe` only says it would), else a person's.
   if (f.needsApproval) {
