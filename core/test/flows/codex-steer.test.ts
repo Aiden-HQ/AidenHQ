@@ -258,6 +258,7 @@ test("the box's input routes answer only an agent box of the live attempt, for t
     codeHost: codeHostFor({ local: localCodeHost(tmpdir()) }),
     git: {} as never,
     listed: () => false,
+    tokenRefusal: async () => undefined,
     tools: {} as never,
     render: () => "",
     gateway: {} as never,
