@@ -9,6 +9,7 @@ import { loadSkills } from "../../src/loop/index.ts";
 import { forget, note } from "../../src/memory/index.ts";
 import { DECISIONS_MAX, ownerDecisionsBlock } from "../../src/kinds/index.ts";
 import { close, comment, createTask, enqueue } from "../../src/work/index.ts";
+import { markUntrusted } from "../../src/sandbox/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -190,6 +191,46 @@ test("task_create files under this task, or under another task of the agent's ow
   await w.settled(again);
   expect(w.bodies().flatMap((b) => outputs(b))).toContain("error: parent_not_yours: parent must be this task or a task assigned to you");
   expect(await childrenOf(w, theirs)).toEqual([]);
+});
+
+test("task_create from an untrusted run files untrusted tasks, on the run's own task and under a named parent", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("filer");
+  const other = await w.agent("other");
+  const numberOf = async (id: string) => Number((await w?.q("select number from core.tasks where id = $1", [id]))?.[0]?.number);
+  const marked = async (id: string) => (await w?.q("select 1 from core.code_untrusted where task_id = $1", [id]))?.length === 1;
+  w.replyAs(agent, { events: answer("NO_REPLY") });
+  w.replyAs(other, { events: answer("NO_REPLY") });
+  const clean = await w.task(agent, { title: "trusted" });
+  const fork = await w.task(agent, { title: "fork's PR" });
+  await w.settled(clean);
+  await w.settled(fork);
+  const make = (extra: Record<string, unknown>) => ({ title: "child", body: "Do it.", assignee: { agent: "other" }, ...extra });
+  await w.tx((x) => markUntrusted(x.tx, x.ws, fork, "a fork's head"));
+  // A run on an untrusted task files untrusted work, filed under its own task or under another task of its own.
+  w.replyAs(agent, { events: calls(call("c1", "core__task_create", make({}))) }, { events: answer("NO_REPLY") });
+  w.replyAs(other, { events: answer("NO_REPLY") });
+  await w.tx((x) => comment(x, fork, { body: "go", by: w!.owner }));
+  await w.settled(fork, 2);
+  const own = await childrenOf(w, fork);
+  expect(own.length).toBe(1);
+  expect(await marked(TaskId.parse(own[0]?.id))).toBe(true);
+  w.replyAs(agent, { events: calls(call("c2", "core__task_create", make({ parent: await numberOf(clean) }))) }, { events: answer("NO_REPLY") });
+  w.replyAs(other, { events: answer("NO_REPLY") });
+  await w.tx((x) => comment(x, fork, { body: "again", by: w!.owner }));
+  await w.settled(fork, 3);
+  const under = await childrenOf(w, clean);
+  expect(under.length).toBe(1);
+  expect(await marked(TaskId.parse(under[0]?.id))).toBe(true);
+  // A run on a trusted task files trusted work.
+  w.replyAs(agent, { events: calls(call("c3", "core__task_create", make({}))) }, { events: answer("NO_REPLY") });
+  w.replyAs(other, { events: answer("NO_REPLY") });
+  await w.tx((x) => comment(x, clean, { body: "go", by: w!.owner }));
+  await w.settled(clean, 2);
+  const trusted = (await childrenOf(w, clean)).filter((c) => c.id !== under[0]?.id);
+  expect(trusted.length).toBe(1);
+  expect(await marked(TaskId.parse(trusted[0]?.id))).toBe(false);
+  expect(await marked(clean)).toBe(false);
 });
 
 test("recipe scope reaches work on an existing task", async () => {
