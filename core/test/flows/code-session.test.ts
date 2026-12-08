@@ -131,7 +131,7 @@ test("refused repo writes nothing", async () => {
 });
 
 test("a refusal after the hold strands nothing", async () => {
-  const { world: x, shas } = await setup({ limits: { dayUsd: 100, monthUsd: 1000, taskUsd: 1 } });
+  const { world: x, shas } = await setup({ limits: { dayUsd: 100, monthUsd: 1000, taskUsd: 0 } });
   const a = await x.agent("eng");
   const got = caller(x, a, [
     // Not granted: refused before anything is held.
@@ -145,7 +145,7 @@ test("a refusal after the hold strands nothing", async () => {
   const more = caller(x, a, [
     // The default branch of a repo outside the agents org.
     { name: "s1", args: { repo: "local/demo", branch: "main", prompt: "p" } },
-    // A fork's head, but the envelope passes the task's cap: nothing is held, and the task is not marked either.
+    // A fork's head, but the task has no cap left for even a cent (an envelope holds what is left): nothing is held, and the task is not marked either.
     { name: "s2", args: { repo: "local/demo", branch: "agent/t/x", base: shas.fork, prompt: "p" } },
   ]);
   const task = await x.task(a);
