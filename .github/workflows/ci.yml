@@ -223,9 +223,8 @@ jobs:
   # test fails, never skips, on Linux without nft or sudo.
   core-sandbox:
     needs: checks
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -241,7 +240,20 @@ jobs:
           sudo bash core/launcher/computer-net.sh
       # code_session end to end runs the kernel too, on the core-pg job's Postgres.
       - run: docker compose -f core/compose.dev.yaml up -d --wait
+      - name: EXPERIMENT host scan size and time
+        run: |
+          sudo du -xsh /opt/* /usr/* /usr/local/* /usr/share/* /usr/lib/* /var/* /snap 2>/dev/null | sort -h | tail -25
+          S=anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a
+          docker pull -q $S
+          base="--exclude ./home/** --exclude ./root/** --exclude ./proc/** --exclude ./sys/** --exclude ./dev/** --exclude ./run/** --exclude ./tmp/** --exclude ./var/lib/docker/** --exclude ./var/lib/containerd/** --exclude ./var/cache/apt/archives/** --exclude **/node_modules/**"
+          skip=""; for p in ${HOST_SKIP//,/ }; do skip="$skip --exclude .$p/**"; done
+          start=$(date +%s); timeout 600 docker run --rm --network none -v /:/host:ro $S scan dir:/host $base $skip -q -o syft-json=/dev/null; echo "with skip: exit $? in $(( $(date +%s) - start ))s"
+          start=$(date +%s); timeout 900 docker run --rm --network none -v /:/host:ro $S scan dir:/host $base -q -o syft-json=/dev/null; echo "no skip: exit $? in $(( $(date +%s) - start ))s"
+        env:
+          HOST_SKIP: /opt/hostedtoolcache,/usr/local/lib/android,/usr/share/dotnet,/usr/share/swift,/usr/local/.ghcup,/usr/lib/jvm,/usr/local/share,/opt/microsoft,/opt/google,/opt/az,/usr/share/miniconda,/usr/lib/google-cloud-sdk,/usr/local/julia1.11.5,/opt/pipx,/snap
       - run: cd core && bun install --frozen-lockfile --ignore-scripts && bun run test:sandbox
+        env:
+          LAUNCHER_HOST_SKIP: /opt/hostedtoolcache,/usr/local/lib/android,/usr/share/dotnet,/usr/share/swift,/usr/local/.ghcup,/usr/lib/jvm,/usr/local/share,/opt/microsoft,/opt/google,/opt/az,/usr/share/miniconda,/usr/lib/google-cloud-sdk,/usr/local/julia1.11.5,/opt/pipx,/snap
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
