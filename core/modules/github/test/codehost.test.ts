@@ -771,6 +771,19 @@ test("a PR everything passes on that the branch rules still need a review for sa
   expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge" } } });
 }, 60_000);
 
+test("an App approval left on an earlier commit holds the merge verdict and pr_merge until it is dismissed", async () => {
+  g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW } });
+  const w = g;
+  w.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: mergeState() } : { status: 200, body: { merged: true, sha: "c".repeat(40) } });
+  await w.h.db.owner.pool.query("insert into mod_github.app_approvals (repo, number, review_id, head) values ('acme/api', 7, 55, $1)", ["b".repeat(40)]);
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { stale_app_approval: true, app_approved_here: false, merge: { do: "wait", why: expect.stringContaining("earlier commit") } } });
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("earlier commit") });
+  expect(sent(w)).toHaveLength(0);
+  // Dismissed (its record gone): the verdict is merge again, and an approval on this head says so.
+  await w.h.db.owner.pool.query("update mod_github.app_approvals set head = $1", [HEAD]);
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { stale_app_approval: false, app_approved_here: true, merge: { do: "merge" } } });
+}, 60_000);
+
 test("on a merge-queue branch a ready PR enters the queue at its head, then waits while queued; a direct merge is said at once", async () => {
   g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW } });
   const w = g;

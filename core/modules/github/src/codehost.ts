@@ -32,6 +32,13 @@ const Facts = { open_important: z.number().int().min(0).optional(), tier: z.stri
 const Verdict = z.union([z.object({ none: z.literal(true) }), z.object({ verdict: z.literal("pass"), ...Facts }), z.object({ verdict: z.literal("wait"), reasons: z.array(z.object({ text: z.string() })), ...Facts })]);
 type ReviewView = { review: Review; findings: number | null; tier: string | null };
 
+/** The App's own recorded approvals (`app_approvals`): one made on an earlier commit may still count for GitHub's rules, and one on this head is the App's. */
+async function appApprovals(ctx: HostApi, repo: string, number: number, head: string): Promise<{ stale: boolean; here: boolean }> {
+  const { rows } = await ctx.db.query("select bool_or(head <> $3) as stale, bool_or(head = $3) as here from app_approvals where repo = $1 and number = $2", [repo.toLowerCase(), number, head]);
+  return { stale: rows[0]?.stale === true, here: rows[0]?.here === true };
+}
+const STALE_APPROVAL = "the App's approval of an earlier commit may still count: Ship dismisses it first";
+
 /** Code review's verdict on the head, through the kernel; an answer out of shape refuses rather than passes. */
 export async function reviewOf(ctx: HostApi, repo: string, number: number, head: string): Promise<ReviewView> {
   const v = Verdict.safeParse(await ctx.host("codehost.review_gate", { repo, number, head }));
@@ -334,7 +341,10 @@ export const codehostReads: Record<string, Read> = {
       const comments = a.comments ? await openMemberComments(gh, ctx, owner, name, a.number, a.comments) : undefined;
       // The review threads still open (a repo may require them resolved to merge): each with the comment github_pr_thread_resolve names.
       const open_threads = open ? await openThreads(gh, owner, name, a.number, pr) : [];
-      const decided = decide(state, pr.headRefOid, Date.now(), seen.review, path);
+      const app = await appApprovals(ctx, `${owner}/${name}`, a.number, pr.headRefOid);
+      const verdict = decide(state, pr.headRefOid, Date.now(), seen.review, path);
+      // An App approval left on an earlier commit may still count for GitHub's rules: nothing merges until it is dismissed.
+      const decided = app.stale && verdict.do === "merge" ? ({ do: "wait", why: STALE_APPROVAL } as const) : verdict;
       // The task that opened it (the code host's own record, written only once GitHub confirmed the open): null for any other PR.
       const opened = (await ctx.db.query("select task_id::text as task from pr_tasks where repo = $1 and number = $2", [`${owner}/${name}`.toLowerCase(), a.number])).rows[0];
       // Opened by the kernel for the owner's app code: the PR GitHub confirmed (its number), or one from a branch recorded and not yet confirmed (a fork's PR of that name is another's).
@@ -359,7 +369,9 @@ export const codehostReads: Record<string, Read> = {
         // A writer's latest opinionated review is an approval (the reviews GitHub counts, bots and readers apart).
         approved: (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "APPROVED"),
         // The App's own approval (recorded when GitHub confirmed it) made on an earlier commit: GitHub may still count it, so Ship dismisses it first.
-        stale_app_approval: (await ctx.db.query("select 1 from app_approvals where repo = $1 and number = $2 and head <> $3 limit 1", [`${owner}/${name}`.toLowerCase(), a.number, pr.headRefOid])).rows.length > 0,
+        stale_app_approval: app.stale,
+        // The App's own approval stands on this head: a branch rule that still needs a review needs another reviewer's.
+        app_approved_here: app.here,
         open_threads,
         changes_requested: pr.reviewDecision === "CHANGES_REQUESTED" || (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "CHANGES_REQUESTED"),
         checks: checksOf(pr),
@@ -477,6 +489,7 @@ export const codehostWrites: Record<string, Write> = {
       const pre = decide(state, a.head, Date.now(), "unchecked", path);
       const d = pre.do === "wait" && pre.why === UNCHECKED ? decide(state, a.head, Date.now(), (await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)).review, path) : pre;
       if (d.do !== "merge") throw new Refused(`${d.do === "done" ? "done" : d.do}: ${owner}/${name}#${a.number} ${d.why}`);
+      if ((await appApprovals(ctx, `${owner}/${name}`, a.number, a.head)).stale) throw new Refused(`wait: ${owner}/${name}#${a.number} ${STALE_APPROVAL}`);
       const { mark: kept, pr_id: _id, ...rest } = a;
       // A stack ask is for entering the queue: a branch whose queue rule went away since is not a reason to merge directly.
       if (a.stack && d.via !== "queue") throw new Refused(`${owner}/${name}#${a.number} no longer goes through a merge queue: nothing was queued`);

@@ -1209,3 +1209,21 @@ test("an App approval left on an earlier head is dismissed before anything else,
   await h.facts({ tier: "sensitive" });
   expect(without(await feed(h, event("status", { head: "h1", prs: [45] })), "pr_note")).toEqual([merge(45, "h1")]);
 });
+
+test("a tier override changes that tier alone, and a repo's merge-only override keeps the defaults' approve for that tier", () => {
+  // One tier's merge off leaves the skip tier and the unwatched rule as they were.
+  const one = effective({ repos: { [REPO]: { by_tier: { sensitive: { merge: "off" } } } } }, REPO, []);
+  expect(one?.by_tier).toMatchObject({ skip: { merge: "ready" }, trivial: { merge: "ready" }, sensitive: { merge: "off" } });
+  expect(one?.unwatched).toEqual({ merge: "ready" });
+  // The defaults turn trivial's approve off; a repo that only sets that tier's merge inherits it.
+  const raw = { defaults: { by_tier: { trivial: { approve: "off" } } }, repos: { [REPO]: { by_tier: { trivial: { merge: "ready" } } } } };
+  expect(effective(raw, REPO, [])?.by_tier.trivial).toEqual({ approve: "off", merge: "ready" });
+});
+
+test("the App's own approval on this head is not asked again: the rules need another reviewer's", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ needsApproval: true, appApproved: true, tier: "trivial" });
+  expect(without(await feed(h, event("pull_request.labeled", { number: 46, label: "ship", actor: "maya" })), "pr_note")).toEqual([]);
+  expect((await rows(h, "select state from mod_ship.adoptions"))[0]).toEqual({ state: "active" });
+});

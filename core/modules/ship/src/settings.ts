@@ -69,7 +69,8 @@ export type Settings = {
 
 // Protected paths bind the model's fixes only: the deterministic repair may regenerate lockfiles.
 const PROTECTED = ["**/package-lock.json", "**/bun.lock", "**/pnpm-lock.yaml", "**/yarn.lock", ".github/**", "**/.eslintrc*", "**/eslint.config.*", "**/.oxlintrc*", "**/oxlint.config.*", "**/oxlint-plugin.*", "**/oxlint-suppressions.json", "**/vitest.config.*", "**/jest.config.*", "**/tsconfig*.json", "**/CODEOWNERS"];
-const ready = { approve: "off", merge: "ready" } as const;
+// One object per tier (a preset never shares one between tiers or with `unwatched`).
+const ready = () => ({ approve: "off", merge: "ready" }) as const;
 const CAUTIOUS: Settings = {
   enabled: true,
   handoff: "label",
@@ -78,8 +79,8 @@ const CAUTIOUS: Settings = {
   fix: ["conflicts", "ci", "review"],
   protected: PROTECTED,
   caps: { wakes_per_head: 3, ci_rounds: 3, rounds: 30 },
-  by_tier: { skip: ready, trivial: { ...ready, approve: "on" }, standard: { ...ready, approve: "observe" }, sensitive: ready },
-  unwatched: ready,
+  by_tier: { skip: ready(), trivial: { ...ready(), approve: "on" }, standard: { ...ready(), approve: "observe" }, sensitive: ready() },
+  unwatched: { merge: "ready" },
   stop_label: "ship:stop",
   ignore_authors: [],
   dependabot: "off",
@@ -87,7 +88,7 @@ const CAUTIOUS: Settings = {
 };
 // Unguarded at Ship's own policy layer once handed a PR (a person's PR still waits for `ship` or `/ship`); host rules,
 // code-owner reviews and kernel authority still apply.
-const FULL: Settings = { ...CAUTIOUS, protected: [], caps: { wakes_per_head: null, ci_rounds: null, rounds: null }, by_tier: { skip: ready, trivial: { ...ready, approve: "on" }, standard: { ...ready, approve: "on" }, sensitive: { ...ready, approve: "on" } } };
+const FULL: Settings = { ...CAUTIOUS, protected: [], caps: { wakes_per_head: null, ci_rounds: null, rounds: null }, by_tier: { skip: ready(), trivial: { ...ready(), approve: "on" }, standard: { ...ready(), approve: "on" }, sensitive: { ...ready(), approve: "on" } }, unwatched: { merge: "ready" } };
 export const PRESETS = { cautious: CAUTIOUS, full: FULL };
 
 type Entry = z.infer<typeof Entry>;
@@ -101,8 +102,8 @@ function resolve(preset: "cautious" | "full", over: Entry): Settings {
   for (const [k, v] of Object.entries(caps ?? {})) if (v !== undefined && z.enum(CAP_KEYS).safeParse(k).success) Object.assign(s.caps, { [k]: v });
   for (const t of TIERS) {
     const own = by_tier?.[t];
-    if (own?.merge) s.by_tier[t].merge = own.merge;
-    if (own && "approve" in own && own.approve) s.by_tier[t].approve = own.approve;
+    // The tier's object is replaced, never changed in place.
+    s.by_tier[t] = { ...s.by_tier[t], ...(own?.merge ? { merge: own.merge } : {}), ...(own && "approve" in own && own.approve ? { approve: own.approve } : {}) };
   }
   if (unwatched?.merge) s.unwatched = { merge: unwatched.merge };
   if (generated !== undefined) s.generated = generated === null ? null : { globs: generated.globs ?? [], command: generated.command ?? "", ...(generated.ci ? { ci: generated.ci } : {}) };
@@ -137,7 +138,9 @@ export function effective(raw: unknown, repo: string, fleet: string[]): Settings
   const e = entryOf(r.repos?.[key]);
   // An entry that names no preset inherits the defaults' own fields; one that names a preset starts from it.
   if (e.preset) return resolve(e.preset, e);
-  return resolve(base, { ...d, ...e, caps: { ...d.caps, ...e.caps }, by_tier: { ...d.by_tier, ...e.by_tier }, unwatched: { ...d.unwatched, ...e.unwatched } });
+  // A tier's fields merge one by one: a repo's merge-only override keeps the defaults' approve for that tier.
+  const tiers = Object.fromEntries(TIERS.map((t) => [t, { ...d.by_tier?.[t], ...e.by_tier?.[t] }]));
+  return resolve(base, { ...d, ...e, caps: { ...d.caps, ...e.caps }, by_tier: tiers, unwatched: { ...d.unwatched, ...e.unwatched } });
 }
 
 /** One sentence per problem: the raw setting must be `{ defaults?, repos? }` of presets or maps of known fields. */

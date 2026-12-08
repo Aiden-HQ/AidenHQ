@@ -185,6 +185,8 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   // (`observe` only says it would), else a person's.
   if (f.needsApproval) {
     const approve = f.tier ? s.by_tier[f.tier].approve : "off";
+    // The App's own approval is on this head and the rules still ask for a review: another reviewer's, not a second one of ours.
+    if (f.appApproved) return { kind: "idle", why: "the App approved this head, and the branch rules still need another approving review from a person" };
     if (approve === "off") return { kind: "idle", why: "waiting for a person's approving review" };
     if (approve === "observe") return { kind: "idle", why: `tier \`${String(f.tier)}\`: the App would approve here (approve is observe), so a person's review is awaited` };
     return again(b, "approve", "the App's approval", { kind: "ask", ask: "approve" }, "the App's approval was asked for at this head");

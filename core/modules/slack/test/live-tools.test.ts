@@ -39,10 +39,12 @@ test("slack_owner lists each connected workspace with the owner's user there and
   const sql = (q: string, p: unknown[] = []) => h!.db.owner.pool.query(q, p);
   // Nothing signed in and no bot: no owner and no workspace.
   expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: null, workspaces: [] } });
-  await sql("insert into mod_slack.teams (account, team, user_id) values ('a-home', 'T1', 'UOWNER'), ('a-other', 'T2', 'UOTHER')");
-  // No bot yet: every workspace is an extra one, its ids namespaced by team.
-  expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: null, workspaces: [{ team_id: "T1", user_id: "UOWNER", prefix: "T1:" }, { team_id: "T2", user_id: "UOTHER", prefix: "T2:" }] } });
-  // With the bot in T1, that workspace's ids carry no prefix, and with nobody paired the owner is the account signed in there.
+  await sql("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'slack', 'slack', 'src_slack_live_tools') on conflict do nothing", [h.ws]);
+  await sql("insert into core.source_accounts (workspace_id, source, account, live_since, disconnected_at) values ($1, 'slack', 'a-home', now(), null), ($1, 'slack', 'a-other', now(), null), ($1, 'slack', 'a-gone', now(), now())", [h.ws]);
+  await sql("insert into mod_slack.teams (account, team, user_id) values ('a-home', 'T1', 'UOWNER'), ('a-other', 'T2', 'UOTHER'), ('a-gone', 'T3', 'UGONE')");
+  // No bot yet: every connected workspace is an extra one, its ids namespaced by team, and the owner is the account signed in; a disconnected account is no workspace.
+  expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: "UOWNER", workspaces: [{ team_id: "T1", user_id: "UOWNER", prefix: "T1:" }, { team_id: "T2", user_id: "UOTHER", prefix: "T2:" }] } });
+  // With the bot in T1, that workspace's ids carry no prefix.
   h.vault.put("secrets/slack/slack_live_bot_token", "xoxb-bot-token");
   expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: "UOWNER", workspaces: [{ team_id: "T1", user_id: "UOWNER", prefix: "" }, { team_id: "T2", user_id: "UOTHER", prefix: "T2:" }] } });
 });
@@ -56,6 +58,9 @@ test("channel_memory is written only from a task that is a thread of that channe
   await sql("insert into mod_slack.bindings (channel, agent) values ($1, $2)", [CHANNEL, agent]);
   await sql("update core.tasks set conversation = 'slack:x', conversation_channel = $2, conversation_thread = '1.1' where id = $1", [task, CHANNEL]);
   await sql("update core.tasks set conversation = 'slack:y', conversation_channel = 'C0OTHER01', conversation_thread = '2.2' where id = $1", [elsewhere]);
+  // A colleague's mention is an ordinary task marked with the conversation it came in by: a thread of that channel too.
+  const colleague = await h.task(agent);
+  await sql("insert into core.task_markers (workspace_id, task_id, marker) values ($1, $2, $3)", [h.ws, colleague, `summon:slack:slack|default|${CHANNEL}|3.3:aria`]);
   const ref = (t: string) => ({ ws: h!.ws, agent, task: t, attempt: "a1", fence: 1, authority: "owner" });
   const note = { channel: CHANNEL, note: "Standup is at ten.", base_revision: 0 };
   // A task that is no thread of any channel, or of another one, writes nothing.
@@ -66,4 +71,6 @@ test("channel_memory is written only from a task that is a thread of that channe
   // A thread of that channel writes it, and a stale revision is still refused.
   expect(await tool(h, "channel_memory", note, ref(task))).toEqual({ ok: true, value: { channel: CHANNEL, revision: 1 } });
   expect(await tool(h, "channel_memory", note, ref(task))).toMatchObject({ why: expect.stringContaining("stale") });
+  // So does the task a colleague's mention in that channel's thread opened.
+  expect(await tool(h, "channel_memory", { ...note, note: "Standup moved.", base_revision: 1 }, ref(colleague))).toEqual({ ok: true, value: { channel: CHANNEL, revision: 2 } });
 });

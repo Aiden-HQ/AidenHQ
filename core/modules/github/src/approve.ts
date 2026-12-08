@@ -9,7 +9,7 @@ import { write, type Write } from "./tool.ts";
 
 const SHA = /^[0-9a-f]{40}$/;
 const DISMISS = "Ship: this approval was made on another commit; the current head is approved afresh once it is ready";
-const Pull = z.looseObject({ state: z.string(), labels: z.array(z.looseObject({ name: z.string() })).optional(), head: z.looseObject({ sha: z.string() }) });
+const Pull = z.looseObject({ state: z.string(), user: z.looseObject({ type: z.string().optional() }).nullish(), labels: z.array(z.looseObject({ name: z.string() })).optional(), head: z.looseObject({ sha: z.string() }) });
 const Review = z.looseObject({ state: z.string() });
 /** The label that holds a PR from every automatic step. */
 const STOP = "ship:stop";
@@ -43,6 +43,9 @@ export const approveWrites: Record<string, Write> = {
       if (pr.state !== "open") throw new Refused(`${repo}#${a.number} is ${pr.state}: nothing was sent`);
       if (pr.head.sha !== a.head) throw new Refused(`${repo}#${a.number} moved to \`${pr.head.sha.slice(0, 12)}\` since \`${a.head.slice(0, 12)}\`: nothing was sent`);
       if (!a.dismiss_only) {
+        // A PR the App opened (through pr_open, or the kernel's own for the owner's app code) can't be approved by it: GitHub refuses a self-approval.
+        const own = pr.user?.type === "Bot" && (await ctx.db.query("select 1 from pr_tasks where repo = $1 and number = $2 union all select 1 from pr_publications where repo = $1 and number = $2 limit 1", [repo.toLowerCase(), a.number])).rows.length > 0;
+        if (own) throw new Refused(`${repo}#${a.number}: approval needs a person (the GitHub App opened it)`);
         if ((pr.labels ?? []).some((l) => l.name.toLowerCase() === STOP)) throw new Refused(`${repo}#${a.number} carries the \`${STOP}\` label: not approved`);
         // The approval stands only on a head code review passes, asked again right before sending.
         const seen = await reviewOf(ctx, repo, a.number, a.head);

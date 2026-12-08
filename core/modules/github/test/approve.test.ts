@@ -91,3 +91,17 @@ test("a review lookup that failed keeps the record and stops the write, and wher
   expect(await approve(v, {})).toMatchObject({ kind: "refused" });
   expect(sent(v)).toHaveLength(0);
 }, 90_000);
+
+test("a PR the App opened is never approved by it, and GitHub's own answer for another bot's PR is left to GitHub", async () => {
+  g = await githubWorld({ publish: {}, app: mint(true), stubs: { "code-review": REVIEW("pass") } });
+  const w = g;
+  answers(w, { pr: { ...pull(), user: { type: "Bot" } } as never });
+  // Opened through the module (its own record of the open): needs a person, nothing sent.
+  await w.h.db.owner.pool.query("insert into mod_github.pr_tasks (repo, number, branch, task_id) values ('acme/api', 7, 'agent/x', gen_random_uuid())");
+  expect(await approve(w, {})).toMatchObject({ kind: "refused", why: expect.stringContaining("needs a person (the GitHub App opened it)") });
+  expect(sent(w)).toHaveLength(0);
+  // A bot's PR the module didn't open (Dependabot's) is the App's to approve.
+  await w.h.db.owner.pool.query("delete from mod_github.pr_tasks");
+  expect(await approve(w, {})).toMatchObject({ kind: "ok" });
+  expect(sent(w).map((r) => [r.method, path(r)])).toEqual([["POST", "/repos/acme/api/pulls/7/reviews"]]);
+}, 90_000);

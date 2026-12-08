@@ -231,8 +231,10 @@ async function channelMemory(input: unknown, ctx: HostApi) {
   if (typeof base !== "number" || !Number.isInteger(base) || base < 0) throw new Refused("base_revision is the revision you read (0 when there is no note yet)");
   await boundToCaller(ctx, channel);
   // The write comes from a task that is a thread of that same channel (a chat the kernel made for one of its conversations).
-  const at = z.object({ channel: z.string().nullable() }).safeParse(await ctx.host("task.conversation", {}).catch(() => undefined));
-  if (!at.success || at.data.channel !== channel) throw new Refused(`channel memory is written only from a task that is a thread of ${channel}`);
+  const at = z.object({ channel: z.string().nullable(), conversations: z.array(z.string()).default([]) }).safeParse(await ctx.host("task.conversation", {}).catch(() => undefined));
+  // A conversation key is `slack|<account>|<channel>|<thread>[|<entry>]`.
+  const here = at.success && (at.data.channel === channel || at.data.conversations.some((c) => c.split("|")[2] === channel));
+  if (!here) throw new Refused(`channel memory is written only from a task that is a thread of ${channel}`);
   return ctx.db.tx(async (q) => {
     // The write lands only on the revision it was read from: of two first notes (both from 0) one inserts, the other is stale.
     const task = ctx.call.ref?.task ?? null;
@@ -251,9 +253,11 @@ async function channelMemory(input: unknown, ctx: HostApi) {
 // connected workspace with the owner's user id there and the prefix its live event ids carry (none for the bot's workspace).
 async function slackOwner(_input: unknown, ctx: HostApi) {
   const home = await bot(ctx);
-  const { rows } = await ctx.db.query("select distinct on (team) team, user_id from teams order by team, learned_at desc");
+  // Only the accounts still connected: a sign-out leaves its learned team behind.
+  const live = new Set(z.object({ accounts: z.array(z.string()) }).parse(await ctx.host("sources.accounts", {})).accounts);
+  const { rows } = await ctx.db.query("select distinct on (team) team, user_id from teams where account = any($1) order by team, learned_at desc", [[...live]]);
   const signedIn = new Map(rows.map((r) => [String(r.team), r.user_id ? String(r.user_id) : null] as const));
-  const user = (await ownerOf(ctx)).user ?? (home ? signedIn.get(home) : undefined) ?? null;
+  const user = (await ownerOf(ctx)).user ?? (home ? signedIn.get(home) : undefined) ?? [...signedIn.values()].find((u) => u !== null) ?? null;
   if (home && !signedIn.has(home)) signedIn.set(home, null);
   const workspaces = [...signedIn].map(([team, id]) => ({ team_id: team, user_id: (team === home ? user : null) ?? id, prefix: team === home ? "" : `${team}:` }));
   return { user_id: user, workspaces };
