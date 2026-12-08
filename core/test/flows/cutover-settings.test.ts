@@ -209,8 +209,11 @@ test("slots across the freeze fire exactly once", async () => {
   expect((await x.w.q("select paused from core.schedules where id = $1", [brief]))[0].paused).toBe(false);
   await until("the owed slot files", async () => (await x.w.q("select 1 from core.tasks where title = 'brief'")).length === 1);
   await Bun.sleep(2500);
-  const keys = (await x.w.q("select key from core.inputs where key like $1", [`schedule:${brief}:%`])).map((r) => r.key);
-  expect(keys).toEqual([`schedule:${brief}:${new Date(boundary).toISOString()}`]);
+  const keys = (await x.w.q("select key from core.inputs where key like $1 order by key", [`schedule:${brief}:%`])).map((r) => r.key);
+  // The owed slot once, plus any slot the clock reached since (a run that crosses a half-hour boundary files that one live).
+  const slots: string[] = [];
+  for (let t = boundary; t <= Date.now(); t += half) slots.push(`schedule:${brief}:${new Date(t).toISOString()}`);
+  expect(keys).toEqual(slots);
   expect((await x.w.q("select 1 from core.tasks where title = 'slow'")).length).toBe(0);
 });
 
