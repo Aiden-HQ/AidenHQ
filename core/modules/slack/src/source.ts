@@ -196,8 +196,10 @@ async function who(env: Env): Promise<{ team: Team; extra: Extra | undefined; ow
 
 // One page of a conversation's history and the replies of the threads it names. The weekly scope reads the last week
 // whole and tombstones what Slack no longer returns; its pages carry what they have seen in the scope's module state.
-async function channelPage(env: Env, channel: string, from: From, state: State, week: boolean) {
+async function channelPage(env: Env, channel: string, from: From, state: State, week: boolean, walk?: "live" | "history") {
   const { team, extra, owner, route } = await who(env);
+  // Both walks share one module state, so a live page must not read or clear a history walk's page-in-progress.
+  const sk = (k: string) => (walk === undefined ? k : `${walk}.${k}`);
   const type = strings(state.type)[0] ?? guessType(channel) ?? conversationType(await conversation(env, channel));
   const first = from.page === undefined;
   const now = env.now();
@@ -207,13 +209,13 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   // After a rate limit mid-page the next fetch (`threads`) skips the history read: the threads not yet read, and where the
   // history continues, are in the scope's state.
   const resume = from.page === THREADS;
-  const r: Obj = resume ? { response_metadata: { next_cursor: strings(state.after)[0] ?? "" } } : await env.api("conversations.history", { channel, oldest, limit: "200", ...(latest ? { latest } : {}), ...(from.page ? { cursor: from.page } : {}) });
+  const r: Obj = resume ? { response_metadata: { next_cursor: strings(state[sk("after")])[0] ?? "" } } : await env.api("conversations.history", { channel, oldest, limit: "200", ...(latest ? { latest } : {}), ...(from.page ? { cursor: from.page } : {}) });
 
   const items: Item[] = [];
-  const seen = new Set(first ? [] : strings(state.seen));
-  const threads = new Set(first ? [] : strings(state.threads));
-  let newest = first ? 0 : Number(strings(state.newest)[0] ?? 0);
-  const readFrom = first ? tsAt(now) : (strings(state.readFrom)[0] ?? tsAt(now));
+  const seen = new Set(first ? [] : strings(state[sk("seen")]));
+  const threads = new Set(first ? [] : strings(state[sk("threads")]));
+  let newest = first ? 0 : Number(strings(state[sk("newest")])[0] ?? 0);
+  const readFrom = first ? tsAt(now) : (strings(state[sk("readFrom")])[0] ?? tsAt(now));
   const add = (m: Obj) => {
     const w = messageWrite(team, channel, m, type);
     const ts = String(m.ts);
@@ -244,7 +246,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     }
   };
 
-  const pending = resume ? pendingThreads(state.pending) : [];
+  const pending = resume ? pendingThreads(state[sk("pending")]) : [];
   const named = new Set<string>(pending.map((p) => p.ts));
   for (const m of objs(r.messages)) {
     add(m);
@@ -257,9 +259,9 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   // anywhere else (bounded: the newest stored roots of the last month).
   if (first && week) for (const row of await env.read("roots", [team.team, channel, "30 days"])) if (typeof row.ts === "string") named.add(row.ts);
   const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
-  const out: Record<string, Json> = { type: [type], newest: [String(newest)], readFrom: [readFrom], pending: [], after: [] };
+  const out: Record<string, Json> = { type: [type], [sk("newest")]: [String(newest)], [sk("readFrom")]: [readFrom], [sk("pending")]: [], [sk("after")]: [] };
   // What the page has seen so far, read after its threads (they add to it): the weekly pass tombstones the rest.
-  const progress = (): Record<string, Json> => (week ? { seen: [...seen], threads: [...threads] } : {});
+  const progress = (): Record<string, Json> => (week ? { [sk("seen")]: [...seen], [sk("threads")]: [...threads] } : {});
   const todo = resume ? pending : [...named].map((ts): PendingThread => ({ ts }));
   if (todo.length > 0) {
     const head = todo[0];
@@ -268,12 +270,12 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       const r = await readThreadPage(head.ts, head.page);
       const rest = r.done ? todo.slice(1) : [{ ts: head.ts, page: r.next }, ...todo.slice(1)];
       if (rest.length > 0) {
-        return { items, done: false as const, cursor: THREADS, state: { set: { ...out, ...progress(), pending: rest.map(pendingOf), after: [more ?? ""] } }, newest };
+        return { items, done: false as const, cursor: THREADS, state: { set: { ...out, ...progress(), [sk("pending")]: rest.map(pendingOf), [sk("after")]: [more ?? ""] } }, newest };
       }
     } catch (err) {
       if (!(err instanceof RateLimited)) throw err;
       // What was read is committed; the rest of the threads wait for the retry.
-      return { items, done: false as const, cursor: THREADS, retryAfterMs: err.retryAfterMs, state: { set: { ...out, ...progress(), pending: todo.map(pendingOf), after: [more ?? ""] } }, newest };
+      return { items, done: false as const, cursor: THREADS, retryAfterMs: err.retryAfterMs, state: { set: { ...out, ...progress(), [sk("pending")]: todo.map(pendingOf), [sk("after")]: [more ?? ""] } }, newest };
     }
   }
 
@@ -287,7 +289,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       items.push({ at: tsDate(ts) ?? iso(now), table: "message", row: tombstone(team, channel, ts, type), tombstone: true });
     }
   }
-  return { items, done: true as const, cursor: undefined, state: { del: ["newest", "readFrom", "seen", "threads", "pending", "after"] }, newest, retryAfterMs: undefined };
+  return { items, done: true as const, cursor: undefined, state: { del: [sk("newest"), sk("readFrom"), sk("seen"), sk("threads"), sk("pending"), sk("after")] }, newest, retryAfterMs: undefined };
 }
 
 // The workspace's people, then its conversations (names and types), then the names of channels we hold messages of but
@@ -327,7 +329,7 @@ async function directoryPage(env: Env, from: From) {
 
 const liveCursor = (high: string): Cursor => ({ kind: "time", high });
 
-export async function fetchScope(env: Env, scope: string, from: From, state: State): Promise<FetchResult> {
+export async function fetchScope(env: Env, scope: string, from: From, state: State, walk?: "live" | "history"): Promise<FetchResult> {
   const nowIso = iso(env.now());
   const held: Cursor = { kind: "time", high: iso(Date.parse(from.since) + OVERLAP_MS) };
   try {
@@ -338,7 +340,7 @@ export async function fetchScope(env: Env, scope: string, from: From, state: Sta
     const week = scope.startsWith("week:");
     const channel = week ? scope.slice("week:".length) : scope;
     if (!channel) throw new Error(`slack has no scope ${scope}`);
-    const p = await channelPage(env, channel, from, state, week);
+    const p = await channelPage(env, channel, from, state, week, walk);
     if (!p.done) return { page: { items: p.items, done: false, next: { ...held, page: p.cursor }, state: p.state, ...(p.retryAfterMs === undefined ? {} : { retryAfterMs: p.retryAfterMs }) } };
     const high = week ? nowIso : iso(Math.max(Date.parse(held.high), p.newest * 1000));
     return { page: { items: p.items, done: true, ...(from.until !== undefined ? {} : { next: liveCursor(high) }), state: p.state } };

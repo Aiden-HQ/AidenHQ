@@ -167,7 +167,7 @@ export const pushFor = (ctx: Host): Push => ({
 const fail = (why: string): never => {
   throw new Error(why);
 };
-const FetchInput = z.object({ scope: z.string(), from: z.object({ since: z.string(), until: z.string().optional(), page: z.string().optional() }), state: z.record(z.string(), z.unknown()).default({}), now: z.string().optional() });
+const FetchInput = z.object({ scope: z.string(), from: z.object({ since: z.string(), until: z.string().optional(), page: z.string().optional() }), state: z.record(z.string(), z.unknown()).default({}), mode: z.enum(["live", "history"]).optional(), now: z.string().optional() });
 const field = (o: unknown, k: string): unknown => (isObj(o) ? o[k] : undefined);
 // The kernel times a read by the clock it hands the module; a call that omits one (a unit test) falls back to the host clock.
 const clock = (v: unknown): number => (typeof v === "string" && Number.isFinite(Date.parse(v)) ? Date.parse(v) : Date.now());
@@ -182,7 +182,7 @@ export function sourceOp(rest: string, input: unknown, ctx: HostApi): unknown {
   if (op === "fetch") {
     const a = FetchInput.parse(input);
     const env = envFor(ctx, account);
-    return fetchScope(a.now === undefined ? env : { ...env, now: () => clock(a.now) }, a.scope, a.from, a.state);
+    return fetchScope(a.now === undefined ? env : { ...env, now: () => clock(a.now) }, a.scope, a.from, a.state, a.mode);
   }
   if (op === "webhook") return webhook(pushFor(ctx), Envelope.parse(field(input, "envelope")));
   if (op === "summon_check") return summonCheck(envFor(ctx, account), String(field(input, "conversation")));

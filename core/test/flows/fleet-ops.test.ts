@@ -437,6 +437,33 @@ test("fleet_status reads a source polling every 15 minutes as on time, not as an
   expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, stalled))).all_sources_silent.items).toEqual([expect.objectContaining({ since: at(900), expected: false })]);
 }, 60_000);
 
+test("fleet_status does not call a Retry-After honoured inside a closed gap a silence", async () => {
+  w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
+  const worldNow = w;
+  const view = new Date(Date.now() + 7_200_000);
+  const at = (seconds: number) => new Date(view.getTime() - seconds * 1000);
+  await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'jira', 'jira', 'src_jira_silent')", [worldNow.ws]);
+  await worldNow.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'jira', 'official', 'd', 'loaded') on conflict do nothing", [worldNow.ws]);
+  await worldNow.db.owner.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'jira', 'jira', '{}', 'connected') on conflict do nothing", [worldNow.ws]);
+  await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'jira', 'acme', $2)", [worldNow.ws, at(3600)]);
+  await worldNow.db.owner.pool.query(
+    "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'jira', 'acme', 'issues', 'live', 'keep', '{}', $2, 0, 60000, $3)",
+    [worldNow.ws, at(3600), at(-60)],
+  );
+  const run = (finished: Date, o: { error?: string; nextAt?: Date } = {}) =>
+    worldNow.db.owner.pool.query(
+      `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, status, error, finished, next_at)
+       values ($1, 'jira', 'acme/issues', $2, $3, 0, null, $4, $5, $6)`,
+      [worldNow.ws, new Date(finished.getTime() - 60_000), finished, o.error ?? null, o.error ? null : true, o.nextAt ?? null],
+    );
+  await run(at(1500));
+  // The next read was rate-limited and asked for 20 minutes; the closing pass landed on that deadline.
+  await run(at(1400), { error: "rate limited", nextAt: at(200) });
+  await run(at(200));
+  await worldNow.db.owner.pool.query("insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms) values ($1, $2, $3, $4)", [worldNow.ws, at(30), at(14400), 14_400_000]);
+  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([]);
+}, 60_000);
+
 test("fleet_status reads back-to-back on-time passes as no gap, not off the first pass each scope ever made", async () => {
   w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
   const worldNow = w;

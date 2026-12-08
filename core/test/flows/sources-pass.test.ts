@@ -374,6 +374,15 @@ test("a paced backfill shares one account budget, resumes to completion, and fle
     },
   ), 60_000);
 
+test("a pass that ends on the account budget records the rows it already committed", () =>
+  run({ historyDays: 7, decl: { rateLimit: { everyMs: 20 * MIN } } }, async (s, v) => {
+    v.add("c1", "m1", s.now().getTime() - 1000);
+    await s.connect();
+    await until("the budget-cut pass", async () => (await s.w.q("select 1 from src_meta.ingest_run where source = 'test' and detail = 'the account read budget is spent'")).length > 0);
+    const row = (await s.w.q("select rows from src_meta.ingest_run where source = 'test' and detail = 'the account read budget is spent' order by finished_at desc limit 1"))[0];
+    expect(Number(row.rows)).toBeGreaterThan(0);
+  }), 60_000);
+
 test("a history read that keeps failing does not stop the live walk from resuming", () =>
   run({ historyDays: 7 }, async (s, v) => {
     const fetch = v.calls.fetch.bind(v.calls);

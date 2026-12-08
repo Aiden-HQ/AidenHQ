@@ -182,7 +182,7 @@ export function sourceHandler(deps: SourcesDeps) {
         let endDetail: string | undefined;
         let measured: StepOut["measured"];
         for (let k = 0; ; k++) {
-          const out = StepOut.parse(await ctx.step(`page:${k}`, () => pageStep(deps, ctx, input.ws, src, key, liveDone, began)));
+          const out = StepOut.parse(await ctx.step(`page:${k}`, () => pageStep(deps, ctx, input.ws, src, key, liveDone, began, rows)));
           rows += out.rows;
           if (out.stop) {
             stopped = true;
@@ -230,19 +230,19 @@ export function sourceHandler(deps: SourcesDeps) {
   });
 }
 
-async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, liveDone: boolean, began: Date): Promise<StepOut> {
+async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, liveDone: boolean, began: Date, rowsSoFar: number): Promise<StepOut> {
   const stop = { done: false, stop: true, rows: 0 };
   const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
   if (!s || s.liveRun !== ctx.runId) return stop;
   if (!(await deps.store.tx((tx) => eligible(tx, ws, src, key.account)))) {
-    await deps.store.tx(async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "ended", run: ctx.runId, unfinished: true, detail: "the account is not live" }, { decl: src.decl, now: deps.now(), startedAt: began }));
+    await deps.store.tx(async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "ended", run: ctx.runId, unfinished: true, detail: "the account is not live" }, { decl: src.decl, now: deps.now(), startedAt: began, rows: rowsSoFar }));
     return stop;
   }
   const deadline = () => Math.max(1000, Math.min(CALL_MS, PASS_MS - (deps.now().getTime() - began.getTime())));
-  const apply = (e: ScopeEvent, extra: { moduleState?: Record<string, unknown> } = {}) =>
+  const apply = (e: ScopeEvent, extra: { moduleState?: Record<string, unknown>; rows?: number } = {}) =>
     deps.store.tx(async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), e, { decl: src.decl, now: deps.now(), ...extra }));
   const fail = async (error: string, retryAfterMs?: number) => {
-    await apply({ kind: "failed", run: ctx.runId, error, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
+    await apply({ kind: "failed", run: ctx.runId, error, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) }, { rows: rowsSoFar });
     return stop;
   };
   // The vendor refused for authorization only: recorded as its own state (the provider's words and the page that fixes it), so
@@ -278,7 +278,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     const readCursor = walk === "live" ? s.live : s.history;
     const budgetWait = await takeBudget(deps, ws, src, key.account, deps.now());
     if (budgetWait > 0) {
-      await apply({ kind: "ended", run: ctx.runId, unfinished: true, delayMs: budgetWait, detail: "the account read budget is spent" });
+      await apply({ kind: "ended", run: ctx.runId, unfinished: true, delayMs: budgetWait, detail: "the account read budget is spent" }, { rows: rowsSoFar });
       return stop;
     }
     const fetchedAt = deps.now();

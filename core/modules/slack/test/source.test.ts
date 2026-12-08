@@ -568,6 +568,20 @@ test("a history page with several threads reads one reply page per fetch, so the
   expect(second.page.done).toBe(true);
 });
 
+test("a live page leaves a history walk's pending replies untouched, so the history walk resumes them", async () => {
+  const env = homeEnv(tapeEnv());
+  const held = { "history.pending": [{ ts: "1701000300.000100", page: "" }], "history.after": [""], type: ["public"] };
+  const live = await fetchScope(env, "D1", from("D1"), held, "live");
+  if (!("page" in live)) throw new Error("no page");
+  expect(Object.keys(live.page.state?.set ?? {}).some((k) => k.startsWith("history."))).toBe(false);
+  expect((live.page.state?.del ?? []).some((k) => k.startsWith("history."))).toBe(false);
+  // What the runner keeps after the live page: the history walk's page-in-progress is still there.
+  const afterLive = { ...Object.fromEntries(Object.entries(held).filter(([k]) => !(live.page.state?.del ?? []).includes(k))), ...live.page.state?.set };
+  const resumed = await fetchScope(env, "D1", from("D1", "threads"), afterLive, "history");
+  if (!("page" in resumed)) throw new Error("no page");
+  expect(rowsOf(resumed.page.items, "message").map((m) => m.ts)).toContain("1701000350.000100");
+});
+
 test("conversations the live feed stored but the owner is not in are scopes too, so a disconnect purges them", async () => {
   const list = await scopes(tapeEnv({ stored: (name) => (name === "stored" ? [{ channel_id: "D1", channel_type: "im" }, { channel_id: "D9", channel_type: "im" }] : []) }));
   expect(list.filter((s) => s.scope === "D1")).toHaveLength(1);

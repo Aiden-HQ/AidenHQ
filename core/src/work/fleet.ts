@@ -245,6 +245,9 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
        -- A pass with no error is activity whether or not it finished: a budgeted backfill commits pages across many passes.
        passes as (select i.source, i.scope, i.finished_at, i.next_at from src_meta.ingest_run i
                   where i.workspace_id = $1 and i.status is null and i.error is null),
+       -- Every pass, including a rate-limited or failed one, so a closed gap reads the deadline it actually scheduled.
+       runs as (select i.source, i.scope, i.finished_at, i.next_at from src_meta.ingest_run i
+                 where i.workspace_id = $1 and i.status is null),
        eligible as (select s.source, s.account, s.account || '/' || s.scope as run_scope, s.every_ms, s.next_at, s.live_run, a.rate_next_at,
                            coalesce(s.live_since, a.live_since) as start_at
                     from core.source_scopes s
@@ -285,13 +288,17 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
                        -- Only a scope that was eligible across the whole gap counts: a reconnect restarts its start, so a
                        -- deliberate disconnect and reconnect does not pair the passes on either side of it.
                        where e.start_at <= p.starts
-                         -- The scope's own latest pass at or before the gap decides it, never an older one: its scheduled
-                         -- poll (cadence, or a vendor's Retry-After) plus the bound must be at or before the closing pass,
-                         -- so a source polling on time is not flagged off the first pass it ever made.
-                         and p.ends >= (select coalesce(q1.next_at, q1.finished_at + make_interval(secs => e.every_ms::double precision / 1000.0))
-                                        from passes q1
-                                        where q1.source = e.source and q1.scope = e.run_scope and q1.finished_at <= p.starts
-                                        order by q1.finished_at desc limit 1) + make_interval(secs => $4)
+                         -- A wait recorded by a run inside the gap (a failed pass's Retry-After) governs; else the scope's
+                         -- own latest pass at or before the gap does, and its scheduled poll plus the bound must be at or
+                         -- before the closing pass, so a source polling on time is not flagged off its first pass.
+                         and p.ends >= coalesce(
+                           (select q1.next_at from runs q1
+                            where q1.source = e.source and q1.scope = e.run_scope and q1.finished_at > p.starts and q1.finished_at < p.ends and q1.next_at is not null
+                            order by q1.finished_at desc limit 1),
+                           (select coalesce(q1.next_at, q1.finished_at + make_interval(secs => e.every_ms::double precision / 1000.0))
+                            from runs q1
+                            where q1.source = e.source and q1.scope = e.run_scope and q1.finished_at <= p.starts
+                            order by q1.finished_at desc limit 1)) + make_interval(secs => $4)
                          and exists (select 1 from passes q2 where q2.source = e.source and q2.scope = e.run_scope and q2.finished_at >= p.ends))),
        pg as (select pg_postmaster_start_time() as started),
        marks as (select (e->>'at')::timestamptz as at, e->>'kind' as kind from hb cross join lateral jsonb_array_elements(hb.events) e),
