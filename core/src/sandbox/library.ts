@@ -100,9 +100,12 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
       lines.push(`routine ${full}`);
     }
   }
-  // Every skill the list names from the library exists in it after these changes.
-  const ids = new Set(Object.keys(files).flatMap((f) => /^skills\/([^/]+)\/SKILL\.md$/.exec(f)?.[1] ?? []));
-  for (const list of Object.values(added)) for (const id of z.array(z.string()).catch([]).parse(list)) if (id.startsWith(`${LIBRARY}.`) && !ids.has(id.slice(LIBRARY.length + 1))) return refuse("bad_skills", `${id} is not a skill of the library`);
+  // Every skill the list names from the library exists in it after these changes. Only the library's own skills are checked:
+  // another module's agent_skills name library skills that live in the library's folder, not the one being edited here.
+  if (module === LIBRARY) {
+    const ids = new Set(Object.keys(files).flatMap((f) => /^skills\/([^/]+)\/SKILL\.md$/.exec(f)?.[1] ?? []));
+    for (const list of Object.values(added)) for (const id of z.array(z.string()).catch([]).parse(list)) if (id.startsWith(`${LIBRARY}.`) && !ids.has(id.slice(LIBRARY.length + 1))) return refuse("bad_skills", `${id} is not a skill of the library`);
+  }
   if (Object.keys(routines).length) manifest.routines = routines;
   else delete manifest.routines;
   if (Object.keys(added).length) manifest.agent_skills = added;

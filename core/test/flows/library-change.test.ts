@@ -72,6 +72,10 @@ test("a routine the caller's own module declares is edited there, not duplicated
   // The routine stays in `design`: the library's own `requires` list is not written into it (the module is its own requirement).
   expect(manifest).not.toHaveProperty("agent_skills");
   expect(proposalRefusal({ name: "design", base: "a".repeat(40), files: built.files, plan: built.plan })).toBeUndefined();
+  // A module that lists a library skill (agent_skills) is not held to the library's own skill folder when its routine is edited.
+  const listed = applyLibrary({ "manifest.yaml": designManifest.replace("agents:\n", "agent_skills:\n  ui-reviewer: [library.owner-taste]\nagents:\n") }, caller, args([{ kind: "routine_def", key: "improve_note", routine: { title: "Improve UI Reviewer", description: "d" } }]), "design");
+  if ("kind" in listed) throw new Error(listed.why);
+  expect(Bun.YAML.parse(listed.files["manifest.yaml"] ?? "")).toMatchObject({ agent_skills: { "ui-reviewer": ["library.owner-taste"] } });
   // A skill change still belongs to the library: it is refused against `design`.
   const wrongModule = applyLibrary({ "manifest.yaml": designManifest }, caller, args([{ kind: "skill", name: "owner-taste", text: SKILL }]), "design");
   expect("kind" in wrongModule && wrongModule.code).toBe("bad_module");
