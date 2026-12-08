@@ -210,6 +210,16 @@ test("leaving public while ufw is disabled still deletes the rule ufw keeps, or 
   expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(false);
 });
 
+test("a failed ufw status leaves the marker: nothing is known of the rule", async () => {
+  const w = world({ ufw: "Status: active\n22/tcp ALLOW Anywhere" });
+  await applyExposure(w.ops, modes.public!);
+  const blind: ExposureOps = { ...w.ops, run: async (argv) => (argv[0] === "ufw" ? { code: 1, out: "", err: "ERROR: you need to be root" } : { code: 0, out: "", err: "" }) };
+  await applyExposure(blind, modes.local!);
+  expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(true);
+  await applyExposure(w.ops, modes.local!);
+  expect(existsSync(join(w.opt, "ufw-443-added"))).toBe(false);
+});
+
 test("a host with no ufw and no tailscale reads as inactive, not as a crash", async () => {
   const { exec } = await import("../../src/updater/index.ts");
   const r = await exec(["/nonexistent/aidenhq-test-binary"]);

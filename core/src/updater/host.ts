@@ -303,9 +303,10 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     }
     // The module door exists as the kernel last said (a settings push in flight is already the state's).
     const door = (await o.state()).moduleDoor ?? false;
-    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, foreignEnabled: enabled, foreignEnv: env, moduleServices: modules, runsc, ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
     const caddy = renderCaddy(exposure, door);
     const frontCaddy = front ? renderFrontCaddy(front) : undefined;
+    const digest = (t: string) => createHash("sha256").update(t).digest("hex");
+    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, moduleServices: modules, runsc, ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
     const current = join(paths.opt, "manifest.json");
     if (existsSync(current) && JSON.parse(readFileSync(current, "utf8")).release !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), readFileSync(current, "utf8"));
     writeWhole(join(paths.opt, "Caddyfile"), caddy);

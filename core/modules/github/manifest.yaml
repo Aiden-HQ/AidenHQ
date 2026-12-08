@@ -786,6 +786,8 @@ settings:
     title: Repos the Maintainer looks after
     type: object
     default: { repos: [] }
+    repos: /repos
+    repos_while: maintainer
     writers:
       - owner
   # Where github_product_issue files the fleet's product bugs (owner/repo); unset, nothing is filed.

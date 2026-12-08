@@ -199,7 +199,7 @@ function foreignService(m: CoreManifest, name: string, paths: Paths, workspace: 
   };
 }
 
-function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean): Service {
+function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean, caddyfile?: string): Service {
   const loop = (port: number) => `127.0.0.1:${port}:${port}`;
   const ports = [loop(BOARD_PORT), loop(APPS_PORT)];
   if (e.mode === "local" && e.lan) ports.splice(1, 0, `${e.ip}:${BOARD_PORT}:${BOARD_PORT}`);
@@ -207,11 +207,12 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean): Servi
   if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`, ...(door ? [`${e.ip}:${DOOR_PORT}:${DOOR_PORT}`] : []));
   const volumes = [`${paths.opt}/Caddyfile:/etc/caddy/Caddyfile:ro`, `${paths.data}/caddy:/data`];
   if (e.mode === "tailscale") volumes.push("/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock");
-  return { image: m.images.caddy, restart: "unless-stopped", depends_on: ["kernel"], ports, volumes, networks: ["internal"], logging: log };
+  // The Caddyfile's digest is a label: Caddy reads its file once, so a changed file must change the service for compose to recreate it.
+  return { image: m.images.caddy, restart: "unless-stopped", depends_on: ["kernel"], ports, volumes, networks: ["internal"], ...(caddyfile ? { labels: { "aidenhq.caddyfile": caddyfile } } : {}), logging: log };
 }
 
 /** The compose file for one release and one exposure. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
-export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; runsc?: boolean }, paths: Paths = Paths): string {
+export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; runsc?: boolean }, paths: Paths = Paths): string {
   const services: Record<string, Service> = {
     postgres: {
       image: m.images.postgres,
@@ -242,7 +243,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       networks: ["internal"],
       logging: log,
     },
-    caddy: caddy(m, e, paths, o.moduleDoor ?? false),
+    caddy: caddy(m, e, paths, o.moduleDoor ?? false, o.caddyfile),
   };
   // The apps gate is its own official container: no privilege, no Docker socket, no volume; its two secrets are single read-only
   // files from the vault (made by `aidenhq provision` before `up`). A release that ships no gate image has no apps.
@@ -267,7 +268,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       depends_on: ["caddy"],
       network_mode: "host",
       // The address it binds is in its own file: named here too, so compose recreates it whenever that changes.
-      labels: { "aidenhq.front": `${o.front.address}:${o.front.port}` },
+      labels: { "aidenhq.front": `${o.front.address}:${o.front.port}`, ...(o.frontCaddyfile ? { "aidenhq.caddyfile": o.frontCaddyfile } : {}) },
       volumes: [`${paths.opt}/Caddyfile.front:/etc/caddy/Caddyfile:ro`],
       logging: log,
     };

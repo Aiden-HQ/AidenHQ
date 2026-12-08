@@ -109,6 +109,8 @@ export const AgentSessionSpec = z
     fullPrompt: z.string().optional(),
     handbook: z.string(),
     fresh: z.boolean(),
+    // The kernel replaced a box that went away: the thread its volume holds is resumed, never forgotten for `fresh`.
+    replaced: z.boolean().optional(),
     repos: z.array(z.string().regex(AGENT_REPO, "owner/name")).max(AGENT_REPOS_MAX),
     // What the kernel has to say before the turn (legacy's "Before you build" push policy): each leads the prompt as a kernel note.
     notes: z.array(z.string().max(2000)).max(AGENT_REPOS_MAX).default([]),

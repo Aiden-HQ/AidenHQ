@@ -35,6 +35,10 @@ type SandboxDeps = {
   // The repos legacy scope lets a session reach (the agents orgs, the product repo, the repos listed for the Maintainer
   // or Ship, and `local/*`; never the instance repo). Default deny.
   listed(repo: string): boolean;
+  // The repos a run's computer may also read (the instance repo too); absent, the same as `listed`.
+  clone?(repo: string): boolean;
+  // Why this run gets no GitHub read token (legacy's caller checks), or undefined.
+  tokenRefusal(c: SandboxCaller): Promise<string | undefined>;
   tools: ReadTools;
   render: RenderResult;
   // An agent box's MCP calls (ADR 0024), answered as the attempt that holds its work item.
@@ -117,11 +121,13 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   const bundle = box(async (who, req, params) => {
     const s = session(who);
     if (!s) return status(403, "forbidden");
+    // An agent run on a task that now holds code from outside gets no repo, whatever it was launched with.
+    if (s.spec.mode === "agent" && who.c.untrusted) return status(403, "forbidden");
     const repo = `${params["owner"] ?? ""}/${params["repo"] ?? ""}`;
     // An agent run's repos (ADR 0024) come as a session's `also` do: the default branch, never a branch or base of its own.
     const code = s.spec.mode === "agent" ? undefined : s.spec;
     const own = code !== undefined && repo === code.repo;
-    if ((!own && !(s.spec.mode === "agent" ? s.spec.repos : s.spec.also).includes(repo)) || !(await repoScope(repo, d))) return status(403, "forbidden");
+    if ((!own && !(s.spec.mode === "agent" ? s.spec.repos : s.spec.also).includes(repo)) || !(await repoScope(repo, { codeHost: d.codeHost, listed: s.spec.mode === "agent" ? (d.clone ?? d.listed) : d.listed }))) return status(403, "forbidden");
     const have = new URL(req.url).searchParams.get("have") ?? undefined;
     if (have !== undefined && !SHA.test(have)) return status(400, "have must be a full commit sha");
     let made: { file: string; done(): void };
@@ -177,6 +183,8 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       return status(400, "give the repository as org/name");
     }
     if (!(await repoScope(repo, d))) return status(403, `${repo} is not a repository this session may reach`);
+    const refused = await d.tokenRefusal(who.c);
+    if (refused) return status(403, refused);
     let minted: { token: string; expiresAt: Date };
     try {
       minted = await d.codeHost.token(repo, "pulls");
@@ -186,6 +194,11 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     }
     const again = await caller(req);
     if (!again || again.c.untrusted) return status(403, "forbidden");
+    // Autonomy turned off or the repo left the scope while the mint was in flight: the credential is not released. The
+    // repository is checked again too, as the allowlist may have refreshed after the first check but before GitHub
+    // answered. [R:core.box-no-credentials]
+    if (!(await repoScope(repo, d))) return status(403, "forbidden");
+    if (await d.tokenRefusal(again.c)) return status(403, "forbidden");
     return Response.json({ token: minted.token, expiresAt: minted.expiresAt.toISOString() }, { headers: { "cache-control": "no-store" } });
   });
 

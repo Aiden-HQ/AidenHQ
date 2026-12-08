@@ -213,7 +213,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     const full = withNotes(spec.fullPrompt ?? spec.prompt);
     await mcpReady(spec.kernelUrl, o.token, o);
     // A fresh thread forgets the old one first, so a start that fails never leaves it to be resumed by the next run.
-    if (spec.fresh) forgetSession(home);
+    if (spec.fresh && !spec.replaced) forgetSession(home);
     const resume = loadSession(home);
     let tail = "";
     const attempt = (from: string | null, prompt: string) => {

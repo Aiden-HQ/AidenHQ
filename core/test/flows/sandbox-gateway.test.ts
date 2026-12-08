@@ -13,7 +13,8 @@ import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } f
 import { OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope } from "../../src/policy/index.ts";
 import { boxAppSessions } from "../../src/runtime/index.ts";
-import { codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
+import { gitTokenGate, codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
+import { autonomyIn, catalogOf, type Catalog } from "../../src/settings/index.ts";
 import { boxServer } from "../../launcher/forward.ts";
 import type { AddressInfo } from "node:net";
 import type { ToolCall } from "../../src/writes/index.ts";
@@ -56,7 +57,7 @@ async function makeRepo(bare: string, n: number): Promise<string[]> {
 }
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
-async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string } = {}) {
+async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string } = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -132,6 +133,8 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
     codeHost,
     git: gitCache(dir, codeHost),
     listed: o.listed ?? (() => true),
+    ...(o.clone ? { clone: o.clone } : {}),
+    tokenRefusal: gitTokenGate(db.store, (tx, ws) => autonomyIn(tx, ws, (o.catalog ?? (() => catalogOf([]).catalog))(ws))),
     render: resultText,
     tools: readTools(db.store, { read: async (r, c) => (reads.push({ ref: r, c }), { kind: "ok", result: (await o.reads?.(r, c)) ?? { ok: c.tool } }) }, () => limits),
     gateway: { limits: () => limits, price: (m) => (m === MODEL ? PRICE : "unlisted"), openrouterKey: () => "or-key", upstream: o.upstream ?? or.url, trueUp: async () => 0.25 },
@@ -453,6 +456,24 @@ test("an agent box gets the bundles of its task's repos only", async () => {
   expect(w.asked).toHaveLength(0);
 });
 
+test("an agent's computer reads a repo its clone scope adds (the instance repo) and nothing more: no GitHub token, no upload", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-clone-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  await makeRepo(join(dir, "acme", "app.git"), 1);
+  await makeRepo(join(dir, "acme", "inst.git"), 1);
+  const fake: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
+  const w = await world({ agent: { repos: ["acme/app", "acme/inst"] }, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), listed: (r) => r === "acme/app", clone: (r) => r.startsWith("acme/") });
+  const get = (path: string) => fetch(`${w.http.url}/sandbox/git/${path}`, { headers: w.headers() });
+  expect((await get("acme/inst/bundle")).status).toBe(200);
+  expect((await get("acme/app/bundle")).status).toBe(200);
+  const token = (repo: string) => w.post("/git-token", { repo });
+  expect((await token("acme/app")).status).toBe(200);
+  expect((await token("acme/inst")).status).toBe(403);
+  // Without a clone scope the repo is as unreachable as ever.
+  const plain = await world({ agent: { repos: ["acme/inst"] }, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), listed: (r) => r === "acme/app" });
+  expect((await fetch(`${plain.http.url}/sandbox/git/acme/inst/bundle`, { headers: plain.headers() })).status).toBe(403);
+});
+
 test("scope and provenance hold at use", async () => {
   const dir = mkdtempSync(join(tmpdir(), "p6b-scope-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -518,6 +539,55 @@ test("a box's git token is a read token on one reachable repo, for a trusted ses
   await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
   expect((await ask("acme/other")).status).toBe(403);
   expect(asked).toHaveLength(2);
+});
+
+test("a repo that leaves the scope while its token is minting releases no credential", async () => {
+  // The allowlist drops acme/other while GitHub is minting for it: the check before the mint passes, the one after it
+  // must read the new scope. [R:core.box-no-credentials]
+  let scope = ["acme/app", "acme/other"];
+  let minted = 0;
+  const fake: CodeHost = {
+    reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }),
+    defaultBranch: async () => "main",
+    token: async (repo) => {
+      minted++;
+      // The owner's save commits while the mint is in flight.
+      scope = ["acme/app"];
+      return { token: `ghs_${repo.replace("/", "_")}`, expiresAt: new Date("2030-01-01T00:00:00Z") };
+    },
+    remote: (r) => r,
+    openPulls: async () => [],
+  };
+  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake }), listed: (repo) => scope.includes(repo) });
+  const r = await w.post("/git-token", { repo: "acme/other" }, w.headers());
+  expect(r.status).toBe(403);
+  expect(await r.text()).not.toContain("ghs_");
+  expect(minted).toBe(1);
+});
+
+test("a run's GitHub token is refused as legacy refused it: autonomy off, a third-party module's agent, a recipe-scoped run", async () => {
+  const fake: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async (repo) => ({ token: `ghs_${repo}`, expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => r, openPulls: async () => [] };
+  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake }), listed: () => true });
+  const ask = async () => (await w.post("/git-token", { repo: "acme/app" }, w.headers())).status;
+  expect(await ask()).toBe(200);
+  // Autonomy is read from its row, in the gate's own transaction, not a view a save may not have reached yet.
+  await w.db.owner.tx((tx) => tx.query("insert into core.settings (workspace_id, key, value) values ($1, 'autonomy', '\"off\"'::jsonb) on conflict (workspace_id, key) do update set value = excluded.value", [w.ws]));
+  expect(await ask()).toBe(403);
+  await w.db.owner.tx((tx) => tx.query("update core.settings set value = '\"tier0\"'::jsonb where workspace_id = $1 and key = 'autonomy'", [w.ws]));
+  expect(await ask()).toBe(200);
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'strange', 'third-party', 'd', 'loaded')", [w.ws]);
+    await tx.query("update core.agents set module = 'strange' where workspace_id = $1 and id = $2", [w.ws, w.agent]);
+  });
+  expect(await ask()).toBe(403);
+  await w.db.owner.tx((tx) => tx.query("update core.agents set module = null where workspace_id = $1 and id = $2", [w.ws, w.agent]));
+  expect(await ask()).toBe(200);
+  await w.db.owner.tx((tx) => tx.query("update core.tasks set tools = array['gh.pr_read'] where workspace_id = $1 and id = $2", [w.ws, w.task]));
+  expect(await ask()).toBe(403);
+  await w.db.owner.tx((tx) => tx.query("update core.tasks set tools = null where workspace_id = $1 and id = $2", [w.ws, w.task]));
+  expect(await ask()).toBe(200);
+  await w.db.owner.tx((tx) => tx.query("insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body, tools) values ($1, $2, $3, 1, 'scoped', '{\"kind\":\"system\"}', 'owner', '{\"kind\":\"comment\"}', array['gh.pr_read'])", [w.ws, w.agent, w.task]));
+  expect(await ask()).toBe(403);
 });
 
 test("a mark that lands during a read withholds its result", async () => {

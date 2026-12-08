@@ -158,6 +158,7 @@ const downLine = (d: Down) =>
 // One fixed line per kind of non-comment input this run carries, so a wake that is not a comment says what to do with it.
 const WAKES: Record<string, string> = {
   reminder: "A reminder you set on this task is due; its note is in the input below, as data. See whether it happened, then go on: finish the task, wait again, or continue the work.",
+  retry: "Your last run on this task ended before finishing (it was stopped before the turn was done). Carry on from where it stands.",
   wait_expired: "Your wait on this task ran out. See where the work stands, then go on: finish the task, wait again, or continue the work.",
   unblocked: "A task this one was blocked on has closed, done or cancelled. Check its status and outcome (core__task_get) before you rely on it, then continue the work.",
   reopened: "This task was reopened. Read its latest comments, then carry on from where it stands.",

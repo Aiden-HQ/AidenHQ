@@ -557,7 +557,7 @@ const pushed = async (a: Awaited<ReturnType<typeof runWorld>>, position: number,
 };
 const mod = (a: Awaited<ReturnType<typeof runWorld>>, sql: string, params: unknown[] = []) => a.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"'), params).then((r) => r.rows);
 
-test("an app deploys itself once declared and whenever its branch moves; a commit that never gets running is tried three times, then raised", async () => {
+test("an app deploys itself once declared and whenever its branch moves; a commit that never gets running is tried every tick, and raised once after three", async () => {
   const failing = new Set<string>();
   let built = 0;
   const images: AppImages = {
@@ -599,7 +599,7 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
     expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([]);
   }
   // After the third failure the pass raises it once, and still files the retry; every later tick files the retry alone.
-  expect((await tick()).map((c) => c.tool)).toEqual(["app_incident", "app_deploy"]);
+  expect((await tick()).map((c) => c.tool).sort()).toEqual(["app_deploy", "app_incident"]);
   expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([{ kind: "build_failed" }]);
   for (let i = 5; i <= 7; i++) {
     expect(await tick()).toEqual([deploy]);
