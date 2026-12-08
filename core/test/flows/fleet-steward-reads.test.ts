@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { offeredCore } from "../../src/loop/index.ts";
-import { agentReview, blockedCycles, coachDue, createTask, dueList, fleetStatus, linkedAsks, normalizeError, ownerCards, ownerRecheck, pingPong, recheckRows, recordReview, repeatedFailures, reviewHistory, spendSpike, RecheckSlice } from "../../src/work/index.ts";
+import { linkedSaid, readLinked, unstampRecheck, agentReview, blockedCycles, coachDue, createTask, dueList, fleetStatus, linkedAsks, normalizeError, ownerCards, ownerRecheck, pingPong, recheckRows, recordReview, repeatedFailures, reviewHistory, spendSpike, RecheckSlice } from "../../src/work/index.ts";
 import type { LinkedFact } from "@aidenhq/core-sdk";
 import { world, type World } from "../fixture.ts";
 
@@ -300,6 +300,7 @@ const URL12 = "https://github.com/acme/app/pull/12";
 const slice = (o: Partial<RecheckSlice["tasks"][number]> = {}): RecheckSlice => ({
   tasks: [{ task: 7, title: "Merge the retry fix", status: "open", idle_days: 3, filed_by: "agent", asked_at: "2026-11-20T10:00:00Z", finishes: "merge", asks: URL12, links: [URL12, "https://example.com/other"], ...o }],
   due: 1,
+  stamped_at: "2026-11-23T12:00:00Z",
   owner_accounts: [],
 });
 const hints = (o: Partial<RecheckSlice["tasks"][number]>, facts: LinkedFact[], unavailable?: string) => recheckRows(slice(o), { items: new Map([[7, facts]]), ...(unavailable ? { unavailable } : {}) });
@@ -318,6 +319,8 @@ test("the recheck's close hint: a merge after the ask, or the owner's review the
   // Merged after the ask closes it; merged before a reopen does not.
   expect(hints({}, [fact({ state: "merged", merged_at: "2026-11-21T09:00:00Z", closed_at: "2026-11-21T09:00:00Z" })]).tasks[0]?.close).toBe(`${URL12} merged 2026-11-21T09:00:00Z`);
   expect(hints({ reopened_at: "2026-11-22T00:00:00Z", asked_at: "2026-11-22T00:00:00Z" }, [fact({ state: "merged", merged_at: "2026-11-21T09:00:00Z" })]).tasks[0]).not.toHaveProperty("close");
+  // A merge from before the ask (never reopened) settles nothing: the ask came after it.
+  expect(hints({}, [fact({ state: "merged", merged_at: "2026-11-19T09:00:00Z" })]).tasks[0]).not.toHaveProperty("close");
   // The ask time unknown (older than the event history, no reopen known): no time is decisive.
   expect(hints({ asked_at: null }, [fact({ state: "merged", merged_at: "2026-11-21T09:00:00Z" })]).tasks[0]).not.toHaveProperty("close");
 
@@ -384,10 +387,32 @@ test("recheck: a link too long for a module is never sent, an old journaled slic
   const many = Array.from({ length: 20 }, (_, i) => ({ task: i + 1, title: "Merge it", status: "open", idle_days: 3, filed_by: "agent", asked_at: "2026-11-20T10:00:00Z", finishes: "merge" as const, asks: `https://h.test/pr/${i}`, links: [`https://h.test/pr/${i}`, `https://h.test/o/${i}a`, `https://h.test/o/${i}b`] }));
   const reviews = Array.from({ length: 2 }, (_, k) => ({ state: `state_${k}`, at: "2026-11-21T10:00:00Z" }));
   const items = new Map(many.map((t) => [t.task, t.links.map((url) => ({ url, state: "merged" as const, merged_at: "2026-11-21T09:00:00Z", reviews: reviews.map((r) => ({ ...r, state: `${r.state}${"x".repeat(40)}` })) }))]));
-  const out = recheckRows({ tasks: many, due: 20, owner_accounts: [] }, { items });
+  const out = recheckRows({ tasks: many, due: 20, stamped_at: "2026-11-23T12:00:00Z", owner_accounts: [] }, { items });
   expect(JSON.stringify(out).length).toBeLessThanOrEqual(14_000);
   expect(out.tasks).toHaveLength(20);
   expect(out.tasks.every((t) => typeof t.close === "string")).toBe(true);
   expect(out.tasks[0]?.links).toHaveLength(3);
   expect(out.tasks[19]?.links?.length).toBe(1);
+});
+
+test("the linked read is a journaled step's plain answer, and a skipped task keeps its later check stamp", async () => {
+  // The step's answer round-trips through JSON: maps become arrays and back; a source that throws is unavailable, never a thrown step.
+  const said = await readLinked(async () => ({ items: new Map([[1, [{ url: "u", state: "open" as const }]]]), unread: new Map([[1, ["v"]]]), skipped: new Map([[2, ["w"]]]) }), [{ task: 1, links: ["u"] }]);
+  const back = linkedSaid(JSON.parse(JSON.stringify(said)));
+  expect([...back.items]).toEqual([[1, [{ url: "u", state: "open" }]]]);
+  expect([...back.unread]).toEqual([[1, ["v"]]]);
+  expect([...back.skipped]).toEqual([[2, ["w"]]]);
+  const down = linkedSaid(await readLinked(async () => Promise.reject(new Error("host down")), [{ task: 1, links: ["u"] }]));
+  expect(down.unavailable).toBe("host down");
+
+  w = await world();
+  const t = await w.tx((x) => createTask(x, { title: "Merge it", body: "", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
+  const n = await num(w, t);
+  await w.q("insert into core.owner_rechecks (workspace_id, task_id, checked_at) values ($1, $2, '2026-11-23T12:00:00Z')", [w.ws, t]);
+  // Another check stamped the task since this slice did: this slice's retry leaves that newer stamp alone.
+  await w.q("update core.owner_rechecks set checked_at = '2026-11-23T18:00:00Z' where task_id = $1", [t]);
+  await w.tx((x) => unstampRecheck(x.tx, x.ws, [n], "2026-11-23T12:00:00Z"));
+  expect((await w.q("select 1 from core.owner_rechecks where task_id = $1", [t])).length).toBe(1);
+  await w.tx((x) => unstampRecheck(x.tx, x.ws, [n], "2026-11-23T18:00:00Z"));
+  expect((await w.q("select 1 from core.owner_rechecks where task_id = $1", [t])).length).toBe(0);
 });

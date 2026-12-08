@@ -302,13 +302,14 @@ export async function ownerRecheck(tx: Tx, ws: string, now: Date): Promise<Reche
   // The owner's accounts as the connections' modules reported them (the vendor's own name for each), so a skill can tell which
   // review, comment or author on a linked item is the owner's.
   const accounts = (await tx.query("select connection, account, identity, is_default from core.connection_accounts where workspace_id = $1 and identity is not null order by connection, is_default desc, account", [ws])).rows.map((r) => z.object({ connection: z.string(), account: z.string(), identity: z.string(), is_default: z.boolean() }).parse(r));
-  return { tasks, due, owner_accounts: accounts.map(({ connection, account, identity, is_default }) => ({ connection, account, identity, ...(is_default ? { default: true } : {}) })) };
+  return { tasks, due, stamped_at: now.toISOString(), owner_accounts: accounts.map(({ connection, account, identity, is_default }) => ({ connection, account, identity, ...(is_default ? { default: true } : {}) })) };
 }
 
 /** The slice as the step journal gives it back. */
 export const RecheckSlice = z.object({
   tasks: z.array(z.object({ task: z.number(), title: z.string(), status: z.string(), idle_days: z.number(), filed_by: z.string(), reopened_at: z.string().optional(), asked_at: z.string().nullable(), finishes: z.enum(["merge", "approve", "review"]).catch("review"), asks: z.string().optional(), links: z.array(z.string()).catch([]) })),
   due: z.number(),
+  stamped_at: z.string().catch(""),
   owner_accounts: z.array(z.object({ connection: z.string(), account: z.string(), identity: z.string(), default: z.boolean().optional() })).catch([]),
 });
 export type RecheckSlice = z.infer<typeof RecheckSlice>;
@@ -326,7 +327,7 @@ export function recheckRows(slice: RecheckSlice, said: { items: Map<number, Link
     const reopened = ts(t.reopened_at);
     // The latest review the ask accepts: an approve ask takes the owner's latest approval even when a comment came after it, a review ask the owner's latest of any kind, a merge ask none.
     const reviewed = own && !Number.isNaN(asked) && t.finishes !== "merge" ? own.reviews?.find((r) => (t.finishes === "approve" ? r.state === "approved" : true) && ts(r.at) >= asked) : undefined;
-    const merged = own?.state === "merged" && own.merged_at && !Number.isNaN(asked) && (Number.isNaN(reopened) || ts(own.merged_at) > reopened) ? own : undefined;
+    const merged = own?.state === "merged" && own.merged_at && !Number.isNaN(asked) && ts(own.merged_at) >= asked && (Number.isNaN(reopened) || ts(own.merged_at) > reopened) ? own : undefined;
     const withdrawn = own?.state === "closed" && own.closed_at && !merged && !reviewed && !Number.isNaN(asked) && ts(own.closed_at) >= asked ? own : undefined;
     const { links: _links, asks: _asks, finishes, ...row } = t;
     return {
@@ -357,3 +358,29 @@ function fitReply<T extends { tasks: { links?: { asks?: boolean; reviews?: unkno
 
 /** The links of a slice as the modules are asked: tasks with none are left out. */
 export const linkedAsks = (slice: RecheckSlice): LinkedTask[] => slice.tasks.filter((t) => t.links.length).map((t) => ({ task: t.task, links: t.links }));
+
+/** What the source said, as the journal keeps it (plain arrays: a step's answer is JSON). */
+const SaidJson = z.object({ items: z.array(z.tuple([z.number(), z.array(z.custom<LinkedFact>())])), unread: z.array(z.tuple([z.number(), z.array(z.string())])), skipped: z.array(z.tuple([z.number(), z.array(z.string())])), unavailable: z.string().optional() });
+type SaidJson = z.infer<typeof SaidJson>;
+/** The linked read as a journaled step's answer: a source that throws is "unavailable", never a thrown step. */
+export async function readLinked(ask: (tasks: LinkedTask[]) => Promise<{ items: Map<number, LinkedFact[]>; unread: Map<number, string[]>; skipped: Map<number, string[]>; unavailable?: string | undefined }>, tasks: LinkedTask[]): Promise<SaidJson> {
+  try {
+    const s = await ask(tasks);
+    return { items: [...s.items], unread: [...s.unread], skipped: [...s.skipped], ...(s.unavailable ? { unavailable: s.unavailable } : {}) };
+  } catch (err) {
+    return { items: [], unread: [], skipped: [], unavailable: String(err instanceof Error ? err.message : err).slice(0, 200) };
+  }
+}
+export function linkedSaid(read: unknown) {
+  const j = SaidJson.safeParse(read);
+  const s = j.success ? j.data : { items: [], unread: [], skipped: [] };
+  return { items: new Map(s.items), unread: new Map(s.unread), skipped: new Map(s.skipped), unavailable: "unavailable" in s ? s.unavailable : undefined };
+}
+
+/** Undoes this slice's own check stamp on tasks the source did not reach; a task checked again since keeps its newer stamp. */
+export async function unstampRecheck(tx: Tx, ws: string, numbers: number[], stamped: string) {
+  await tx.query(
+    "delete from core.owner_rechecks c using core.tasks t where c.workspace_id = $1 and t.workspace_id = c.workspace_id and t.id = c.task_id and t.number = any($2) and c.checked_at = $3",
+    [ws, numbers, new Date(stamped)],
+  );
+}

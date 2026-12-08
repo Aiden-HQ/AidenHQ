@@ -7,6 +7,8 @@ import type { GitHub } from "./client.ts";
 
 // A copied address may carry a tab, a query or a fragment (`/files`, `#discussion_r1`): it is still that pull request.
 const PR_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})(?:[/?#].*)?$/i;
+/** The module stops starting reads this long before the call's deadline, so its partial answer still arrives. */
+const CUTOFF_MS = 8_000;
 /** Pages of reviews read at most (100 each, oldest first). */
 const REVIEW_PAGES = 5;
 /** Pull requests read per task at most: the task's own ask is first among the addresses. */
@@ -30,6 +32,7 @@ export async function linkedState(input: unknown, gh: GitHub, ctx: HostApi): Pro
   const { tasks } = LinkedInput.parse(input);
   let self: Promise<string> | undefined;
   const login = () => (self ??= gh.get<{ login: string }>("/user").then((u) => u.login));
+  let named: Promise<void> | undefined;
   const out: LinkedAnswer["tasks"] = [];
   for (const t of tasks) {
     const items: LinkedFact[] = [];
@@ -38,7 +41,7 @@ export async function linkedState(input: unknown, gh: GitHub, ctx: HostApi): Pro
     for (const url of t.links.filter((u) => PR_URL.test(u)).slice(0, PER_TASK)) {
       const [, owner, name, number] = PR_URL.exec(url) ?? [];
       // Past the call's deadline a link is skipped, not judged: the kernel asks again on the task's next check.
-      if (Date.now() >= ctx.call.deadline()) {
+      if (Date.now() >= ctx.call.deadline() - CUTOFF_MS) {
         skipped.push(url);
         continue;
       }
@@ -52,7 +55,10 @@ export async function linkedState(input: unknown, gh: GitHub, ctx: HostApi): Pro
           if (got.length < 100) break;
           if (page === REVIEW_PAGES) throw new Error("more reviews than are read");
         }
-        const own = ownReviews(reviews, await login());
+        const me = await login();
+        // The login the call's own credential is: keep it as the account's name, so a connection that predates the report has it too.
+        if (!named) named = ctx.host("account.identify", { identity: me }).then(() => undefined, () => undefined);
+        const own = ownReviews(reviews, me);
         const merged = pr.merged_at !== null && pr.merged_at !== undefined;
         items.push({
           url,
@@ -68,5 +74,6 @@ export async function linkedState(input: unknown, gh: GitHub, ctx: HostApi): Pro
     }
     if (items.length || unread.length || skipped.length) out.push({ task: t.task, items, ...(unread.length ? { unread } : {}), ...(skipped.length ? { skipped } : {}) });
   }
+  await named;
   return { tasks: out };
 }

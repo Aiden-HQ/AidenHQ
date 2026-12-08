@@ -19,7 +19,8 @@ least recently checked first, and marks them checked so the next run takes the n
 2. Otherwise `task_get` it, then read its source (the `Source:` link or marker) and, where it points elsewhere, the related
    sources you can read: the conversation's later messages, the email thread, the calendar event, a linked issue or PR. Close it
    on evidence, cancel it when withdrawn or a duplicate, or leave it open. `owner_accounts` names the owner's own account on each
-   connection (their GitHub login, for one): a review, comment or author there under that name is the owner's.
+   connection (their GitHub login, for one). A name match alone is not evidence: code review posts through that account, so a
+   review or comment carrying an `aidenhq-review-run` marker is ours, not the owner's.
 3. Each source read once per run: tasks from the same conversation or repository share one read.
 
 Then `task_close` the run task with the counts: checked, closed, cancelled, left open, and `due` (the tasks still waiting

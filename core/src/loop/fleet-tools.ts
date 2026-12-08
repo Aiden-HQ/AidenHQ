@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { holds } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
-import { coachDue, linkedAsks, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, REF_ID, reviewHistory, type AttemptCtx } from "../work/index.ts";
+import { coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, REF_ID, reviewHistory, type AttemptCtx } from "../work/index.ts";
 import { coreTool, error, ok, refOf, stale, type CoreTool } from "./core-kit.ts";
 
 /** The call still holds its task and its agent is still the enabled settler, checked in the transaction that reads or acts
@@ -60,18 +60,21 @@ export const FLEET_TOOLS: Record<string, CoreTool> = {
     schema: z.object({}),
     // The stamps and the slice commit with the step's answer in one transaction, so a replay returns the same slice; the linked
     // items are read after it (live, off the transaction) under one deadline: a source that cannot answer leaves them unstated.
-    run: async ({ e, a, name, store }) => {
+    run: async ({ e, a, name }) => {
       const slice = RecheckSlice.parse(
         await a.act(name, async (w) => {
           await settlerNow(w.tx, a);
           return ownerRecheck(w.tx, a.ws, e.now());
         }),
       );
+      // The read is a journaled step of its own: a replay returns what the source said and never asks it again.
       const asks = linkedAsks(slice);
-      const said = e.linkedState && asks.length ? await e.linkedState(asks).catch((err: unknown) => ({ items: new Map(), unread: new Map(), skipped: new Map(), unavailable: String(err instanceof Error ? err.message : err).slice(0, 200) })) : { items: new Map(), unread: new Map(), skipped: new Map() };
-      // A task whose links the source did not get to before its deadline was not checked: it stays due for the next run.
-      const unchecked = [...said.skipped.keys()];
-      if (unchecked.length) await store.tx((tx) => tx.query("delete from core.owner_rechecks c using core.tasks t where c.workspace_id = $1 and t.workspace_id = c.workspace_id and t.id = c.task_id and t.number = any($2)", [a.ws, unchecked]));
+      const read = e.linkedState && asks.length ? await a.step(`${name}:linked`, () => readLinked(e.linkedState!, asks)) : undefined;
+      const said = linkedSaid(read);
+      // A task the source did not get to (its deadline, or the source did not answer) was not checked: it stays due for the next run.
+      // Only this slice's own stamp is undone, so a later check of the task stands.
+      const unchecked = said.unavailable ? asks.map((t) => t.task) : [...said.skipped.keys()];
+      if (unchecked.length) await a.act(`${name}:retry`, (w) => unstampRecheck(w.tx, a.ws, unchecked, slice.stamped_at));
       return ok(JSON.stringify(recheckRows(slice, said)));
     },
   }),

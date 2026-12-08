@@ -8,7 +8,8 @@ import { reads } from "../src/reads.ts";
 // review counts, only the account's own, and never one the code review module posted through that account.
 
 const PR12 = "https://github.com/acme/app/pull/12";
-const ctx = (ms = 60_000) => ({ call: { deadline: () => Date.now() + ms } }) as unknown as HostApi;
+const named: unknown[] = [];
+const ctx = (ms = 60_000) => ({ call: { deadline: () => Date.now() + ms }, host: async (fn: string, args: unknown) => (named.push([fn, args]), {}) }) as unknown as HostApi;
 const gh = (answers: Record<string, unknown>, seen: string[] = []): GitHub =>
   ({
     get: async (path: string) => {
@@ -62,8 +63,9 @@ test("a task's pull requests come back with state, merge or close time and the o
       { task: 8, items: [{ url: "https://github.com/acme/app/pull/14", state: "closed", closed_at: "2026-11-22T09:00:00Z" }], unread: ["https://github.com/acme/app/pull/99"] },
     ],
   });
-  // The account is read once for the whole slice.
+  // The account is read once for the whole slice, and its login is kept as the account's own name (a connection that predates the report gets it too).
   expect(seen.filter((p) => p === "/user")).toHaveLength(1);
+  expect(named).toEqual([["account.identify", { identity: "owner" }]]);
 });
 
 test("at most 3 pull requests a task are read, and none past the call's deadline", async () => {
@@ -73,7 +75,7 @@ test("at most 3 pull requests a task are read, and none past the call's deadline
   for (const n of [1, 2, 3, 4, 5]) Object.assign(answers, { [`/repos/acme/app/pulls/${n}`]: { state: "open", merged_at: null, closed_at: null }, [`/repos/acme/app/pulls/${n}/reviews`]: [] });
   expect((await linkedState({ tasks: [{ task: 1, links }] }, gh(answers, seen), ctx())).tasks[0]?.items).toHaveLength(3);
   seen.length = 0;
-  expect(await linkedState({ tasks: [{ task: 1, links }] }, gh(answers, seen), ctx(-1))).toEqual({ tasks: [{ task: 1, items: [], skipped: links.slice(0, 3) }] });
+  expect(await linkedState({ tasks: [{ task: 1, links }] }, gh(answers, seen), ctx(7_000))).toEqual({ tasks: [{ task: 1, items: [], skipped: links.slice(0, 3) }] });
   expect(seen).toEqual([]);
 });
 
