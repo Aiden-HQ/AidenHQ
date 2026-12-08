@@ -6,7 +6,7 @@ import { canonicalJson } from "@aidenhq/core-sdk";
 import type { CheckIn } from "./schemas.ts";
 import { recordedRead, type StoredGithub } from "./github.ts";
 import { lineKeys, type StoredShell } from "./shell-tape.ts";
-import { action, coverage, effectful, readsOnly, toolMap, writes } from "./tool-map.ts";
+import { action, canonical, coverage, effectful, readsOnly, recordedWrite, toolMap, writes } from "./tool-map.ts";
 
 // The private fixture store's day files → eval cases. Every case is built from one `intake` record, or one `job` record
 // of the chief of staff, with that day's `memory` and `handbook` records. Nothing here leaves the Mac.
@@ -67,7 +67,9 @@ export type Reference =
  * What started the job, as the core starts it: the owner's or an agent's words, Intake's batch, the agent's own reminder
  * coming due (`remind_at`), a module's notice on the task, or a blocker closing (`unblocked`).
  */
-type CaseInput = { kind: "owner" | "agent" | "batch" | "reminder" | "notice" | "unblocked"; text?: string; items?: z.infer<typeof BatchItem>[] };
+// `github`: the github module's comment when a pull request or issue the task waited on closed; `deployed`: its comment when a
+// deploy settled after a deploy wait (`text` names the waited ref; the replay adds the live release).
+type CaseInput = { kind: "owner" | "agent" | "batch" | "reminder" | "notice" | "unblocked" | "github" | "deployed"; text?: string; repo?: string; items?: z.infer<typeof BatchItem>[] };
 /** Who handed the task over: the owner, a schedule (a routine's run) or a module (a task it filed). */
 export type Trigger = { kind: "owner" } | { kind: "schedule"; name: string } | { kind: "module" };
 export type EvalCase = {
@@ -100,8 +102,10 @@ type Uncovered = "no_tape" | "tape_unpaired" | "tape_incomplete" | "no_handbook"
 
 // Arguments that size or format an answer, not what it is about: a read that differs only in them is the same read.
 const SIZING = new Set(["limit", "max_results", "num_results", "response_format", "format"]);
-export const sized = (args: unknown): unknown =>
-  args && typeof args === "object" && !Array.isArray(args) ? Object.fromEntries(Object.entries(args).filter(([k]) => !SIZING.has(k))) : (args ?? null);
+export const sized = (args: unknown): unknown => {
+  const c = canonical(args);
+  return c && typeof c === "object" && !Array.isArray(c) ? Object.fromEntries(Object.entries(c).filter(([k]) => !SIZING.has(k))) : c;
+};
 /** One connection read a recorded run made: its record's time, its arguments but sizing, its answer. */
 export type StoreRead = { at: number; args: string; result: string };
 
@@ -181,7 +185,7 @@ export async function readStore(files: readonly { day: string; path: string }[])
       const head = FlowOf.safeParse(raw);
       if (head.success && head.data.flow === "write") {
         const w = WriteRec.safeParse(raw);
-        if (w.success) s.wrote.add(`${w.data.input.args.connection}.${w.data.input.args.tool}`);
+        if (w.success && recordedWrite(w.data.input.args.connection, w.data.input.args.tool)) s.wrote.add(`${w.data.input.args.connection}.${w.data.input.args.tool}`);
         continue;
       }
       if (!head.success || !FLOWS.has(head.data.flow)) continue;
@@ -429,6 +433,28 @@ const profileAt = (s: Pick<Store, "profiles">, day: string) => {
 const renderRoutine = (text: string, at: number) =>
   text.replace(/\{\{(date|timestamp)\}\}/g, (_all, word: string) => (word === "date" ? new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dubai", year: "numeric", month: "2-digit", day: "2-digit" }).format(at) : new Date(at).toISOString()));
 
+// Legacy ended every wait as "your wait is over", led by what ended it. The core ends a GitHub wait with the github module's
+// comment, a wait on a task with `unblocked`, and only a timed one (`remind_at`) as the agent's own reminder.
+const ENDED_PR = /^([\w.-]+\/[\w.-]+)#(\d+) (merged|closed(?: \(([\w_]+)\))?)\. You waited:/;
+const ENDED_DEPLOY = /^(?:([0-9a-f]{7,40}) \()?([\w.-]+\/[\w.-]+)#(\d+)\)? is deployed \(generation \d+\)\. You waited:/;
+const ENDED_TASK = /^[A-Z]+-\d+ closed \((?:done|cancelled)\)\. You waited:/;
+/** A legacy "your wait is over" as the core ends that wait: the github module's comment, `unblocked`, or the agent's own reminder. */
+export function waitEnded(text: string): CaseInput {
+  const pr = ENDED_PR.exec(text);
+  if (pr) {
+    const [, repo = "", n = "", how = "", reason] = pr;
+    // The module's own words (waits.ts `said`): a legacy close names no kind, so a closed one with a reason was an issue.
+    return { kind: "github", text: `GitHub: ${repo}#${n} ${how === "merged" ? "merged" : reason ? `closed (${reason})` : "closed without merging"}.` };
+  }
+  const deployed = ENDED_DEPLOY.exec(text);
+  if (deployed) {
+    const [, sha, repo = "", n = ""] = deployed;
+    return { kind: "deployed", repo, text: sha ? sha.slice(0, 7) : `#${n}` };
+  }
+  if (ENDED_TASK.test(text)) return { kind: "unblocked" };
+  return { kind: "reminder", text };
+}
+
 /** Who handed the task over, from the job's wake: a schedule's run, a module's task, else the owner. */
 function triggerOf(wake: readonly Wake[], routine: string | undefined): Trigger {
   if (wake.some((w) => w.kind === "schedule") || routine) return { kind: "schedule", name: routine ?? "routine" };
@@ -472,7 +498,9 @@ function firstPerItem(ds: readonly Decision[]): Decision[] {
 }
 
 /** One case per eligible job in [from, to] for the workload; every other eligible job is listed with why it is uncovered. */
-export function buildCases(s: Store, workload: Workload, from: string, to: string, checkIns?: ReadonlyMap<string, CheckIn>, o: { shell?: boolean } = {}): { cases: EvalCase[]; uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] } {
+// `shipped`: the agent runs as its module ships it, so the day's recorded handbook is not needed (its profile is the day's from
+// any agent's handbook); the control arm (`--prompt legacy`) and an agent no module defines run the recorded one.
+export function buildCases(s: Store, workload: Workload, from: string, to: string, checkIns?: ReadonlyMap<string, CheckIn>, o: { shell?: boolean; shipped?: boolean } = {}): { cases: EvalCase[]; uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] } {
   const agent = agentOf(workload);
   const cases: EvalCase[] = [];
   const uncovered: { id: string; day: string; at: number; why: Uncovered; unmapped?: string[] }[] = [];
@@ -494,7 +522,7 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
       continue;
     }
     const handbook = s.handbooks.get(`${agent}:${day}`);
-    if (!handbook) {
+    if (!handbook && !o.shipped) {
       uncovered.push({ id, day, at: rec.at, why: "no_handbook" });
       continue;
     }
@@ -541,7 +569,7 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
           : checkIn
             ? []
             : [
-              ...p.wake.flatMap((w): CaseInput[] => (w.kind === "reminder" || w.kind === "notice" ? [{ kind: w.kind, text: w.text }] : [])),
+              ...p.wake.flatMap((w): CaseInput[] => (w.kind === "reminder" ? [waitEnded(w.text)] : w.kind === "notice" ? [{ kind: w.kind, text: w.text }] : [])),
               // A blocker closing, from the recorded cause (the prompt carries no section for it when the task had new comments);
               // another resume (a reopen, a retry) is the hand-over itself.
               ...(rec.input.wake?.cause === "unblocked" ? [{ kind: "unblocked" as const }] : []),
@@ -554,7 +582,7 @@ export function buildCases(s: Store, workload: Workload, from: string, to: strin
       refs: taskRefs(/ on task ([A-Z]+)-\d+/.exec(rec.input.prompt)?.[1], [rec.input.prompt, ...e.tape.flatMap((c) => [JSON.stringify(c.args ?? null), c.result ?? ""])]).filter((n) => n !== p.number && !created.has(n)),
       ...profileAt(s, day),
       memory: s.memory.get(`${agent}:${day}`) ?? [],
-      handbook,
+      ...(handbook ? { handbook } : {}),
       tape: e.tape,
       reference,
       baseline: baseline(e),

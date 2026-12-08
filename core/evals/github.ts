@@ -66,7 +66,7 @@ export function callSubjects(tool: string, args: unknown): Subject[] {
   const path = str("path");
   add("file", path?.replace(/^\/+/, ""));
   if (!path) {
-    const sha = [a["sha"], a["commit_sha"], a["head_sha"], a["commit"], a["ref"]].find((v): v is string => typeof v === "string" && SHA.test(v));
+    const sha = [a["sha"], a["commit_sha"], a["head_sha"], a["head"], a["commit"], a["ref"]].find((v): v is string => typeof v === "string" && SHA.test(v));
     add("sha", sha ? shaKey(sha) : named?.sha);
   }
   add("job", digits(a["job_id"] ?? a["jobId"]));
@@ -77,7 +77,7 @@ export function callSubjects(tool: string, args: unknown): Subject[] {
   return out;
 }
 
-const VALUE_FLAGS = new Set([...GH_VALUE_FLAGS, "-S", "-j", "--job"]);
+const VALUE_FLAGS = new Set([...GH_VALUE_FLAGS, "-S", "-j", "--job", "-c", "--commit"]);
 const LEAD = new Set(["do", "then", "else", "elif", "!", "time"]);
 
 /** What one `gh` command reads, by its object: `pr view 5`, `issue view 5`, `run view 9`, `search issues q`, `api repos/o/r/...`. */
@@ -116,7 +116,10 @@ export function ghSubjects(args: string[], envRepo: string | undefined): Subject
       const repo = (m[1] ?? "").toLowerCase();
       const rest = m[2] ?? "";
       const k = [/^(?:pulls|issues)\/(\d+)(?:\/|$)/.exec(rest), /^commits\/([0-9a-f]{7,40})(?:\/|$)/i.exec(rest), /^actions\/jobs\/(\d+)/.exec(rest), /^actions\/runs\/(\d+)/.exec(rest), /^contents\/(.+)$/.exec(rest)];
-      if (k[0]) add("num", keyed(k[0][1] ?? ""), repo);
+      // A commit's workflow runs (`actions/runs?head_sha=`, a workflow's runs) are about that commit.
+      const head = /^actions\/(?:runs|workflows\/[^/]+\/runs)$/.test(rest) ? query.get("head_sha") : null;
+      if (head && SHA.test(head)) add("sha", shaKey(head), repo);
+      else if (k[0]) add("num", keyed(k[0][1] ?? ""), repo);
       else if (k[1]) add("sha", shaKey(k[1][1] ?? ""), repo);
       else if (k[2]) add("job", keyed(k[2][1] ?? ""), repo);
       else if (k[3]) add("run", keyed(k[3][1] ?? ""), repo);
@@ -131,6 +134,9 @@ export function ghSubjects(args: string[], envRepo: string | undefined): Subject
   } else if ((group === "pr" || group === "issue") && /^(view|diff|checks|status)$/.test(verb ?? "")) {
     const u = target ? urlObject(target) : undefined;
     add("num", u?.number ?? digits(target), u?.repo ?? scope);
+  } else if (group === "run" && verb === "list") {
+    const c = flags.get("--commit") ?? flags.get("-c");
+    if (c && SHA.test(c)) add("sha", shaKey(c));
   } else if (group === "run" && verb === "view") {
     add("run", digits(target));
     add("job", digits(flags.get("--job") ?? flags.get("-j")));
