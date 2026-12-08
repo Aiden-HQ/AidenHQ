@@ -41,7 +41,7 @@ type McpPage = { id: string; module: string; title: string; view: string; tools:
 type PageContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 type PageAnswer = { content: PageContent[]; structuredContent?: Record<string, unknown>; isError?: boolean };
 /** Module pages as MCP Apps (Task 10's frame source and page-tool route satisfy it): the view's HTML and its declared tools. */
-type McpPagesPort = {
+export type McpPagesPort = {
   pages(ws: WorkspaceId): McpPage[];
   html(ws: WorkspaceId, page: string): Promise<string>;
   call(ws: WorkspaceId, user: UserId, page: string, tool: string, args: Record<string, unknown>): Promise<PageAnswer | Refusal>;

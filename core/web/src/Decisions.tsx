@@ -25,6 +25,8 @@ const inFilter = (r: DecisionRow, f: Filter) => f === "all" || (f === "reviewing
 function outcome(r: DecisionRow): { tone: StatusTone; text: string } {
   if (reviewing(r)) return { tone: "working", text: "Being reviewed" };
   if (waitsOnOwner(r)) return { tone: "needs", text: "Waiting for you" };
+  // A stale reject only cleared a stale or duplicate card: nobody turned the request down.
+  if (r.decision?.stale) return { tone: "idle", text: "Cleared" };
   if (r.state === "refused" || r.decision?.state === "rejected") return { tone: "idle", text: "Rejected" };
   if (r.state === "unknown") return { tone: "needs", text: "Unknown result" };
   if (r.state === "failed") return { tone: "failed", text: "Failed" };

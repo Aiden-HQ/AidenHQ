@@ -6,7 +6,7 @@ import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
 import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, order, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRun, type Plan, type W } from "../work/index.ts";
 import {
-  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, GetStartedTips, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, Ordered, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, GetStartedTips, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, Ordered, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, Refs, RefsQuery, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   ChatsPage, ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
   AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateStarted,
 } from "./contract.ts";
@@ -809,6 +809,24 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       input: GetStartedTips,
       output: Ok,
       handle: (ctx) => asOwner(ctx, (tx, o) => tips(w(tx, ctx.ws), o.user, ctx.input)),
+    }),
+    route({
+      method: "GET",
+      path: "/api/refs",
+      auth: "session",
+      input: RefsQuery,
+      output: Refs,
+      handle: async (ctx) => {
+        if (!ctx.user) return noOwner;
+        // A reference is a prefix and this board's task number: an old link's prefix reads as this board's.
+        const wanted = [...new Set(ctx.input.ids.split(",").map((s) => s.trim().toUpperCase()))].flatMap((id) => {
+          const n = /^[A-Z][A-Z0-9]{0,9}-(\d{1,7})$/.exec(id)?.[1];
+          return n ? [{ id, n: Number(n) }] : [];
+        }).slice(0, 100);
+        const { rows } = await store.pool.query("select number, status, title from core.tasks where workspace_id = $1 and number = any($2::bigint[])", [ctx.ws, wanted.map((w) => w.n)]);
+        const found = new Map(rows.map((r) => [Number(r.number), z.object({ status: z.enum(["open", "waiting_owner", "done", "cancelled"]), title: z.string() }).parse(r)]));
+        return Object.fromEntries(wanted.flatMap((w) => { const t = found.get(w.n); return t ? [[w.id, t]] : []; }));
+      },
     }),
     route({
       method: "GET",

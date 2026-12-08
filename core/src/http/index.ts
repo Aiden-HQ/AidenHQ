@@ -143,7 +143,8 @@ export function startHttp(o: HttpOptions): Http {
         if (res.headers.get("content-type")?.startsWith("text/event-stream")) srv.timeout(req, 0);
         return res;
       } catch (err) {
-        console.error(`http: ${req.method} ${path} failed`, err instanceof Error ? err.message : err);
+        // A one-time address carries its credential in the path (`/mcp/files/<token>`): the log never holds it.
+        console.error(`http: ${req.method} ${path.replace(/^(\/mcp\/files\/).+/, "$1<token>")} failed`, err instanceof Error ? err.message : err);
         return Response.json({ code: "internal", why: "the kernel failed to answer" }, { status: 500 });
       }
     },

@@ -32,9 +32,16 @@ export async function costLedger(tx: Tx, ws: WorkspaceId, o: Window & { now: Dat
   const totals = M.parse((await one(`select ${METRICS} ${base}`, [ws, from, end]))[0]);
   const models = await one(`select coalesce(s.model, 'unknown') as model, ${METRICS} ${base} group by 1 order by usd desc`, [ws, from, end]);
   const agents = await one(
-    `select g.id as agent_id, g.name, g.model, ${METRICS}, coalesce(sum(${USD}) filter (where s.at::date = $4::date), 0) as today ${base} and g.id is not null group by g.id, g.name, g.model order by usd desc`,
-    [ws, from, end, today],
+    `select g.id as agent_id, g.name, g.model, ${METRICS} ${base} and g.id is not null group by g.id, g.name, g.model order by usd desc`,
+    [ws, from, end],
   );
+  // Today's spend per agent is today's whatever the window: a past range must not zero it.
+  const todayBy = await one(
+    `select g.id as agent_id, g.name, coalesce(sum(${USD}), 0) as today from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id
+     where s.workspace_id = $1 and s.at::date = $2::date and s.status <> 'reserved' and not ${isEnvelope("s")} group by g.id, g.name`,
+    [ws, today],
+  );
+  const todayOf = new Map(todayBy.map((r) => [z.string().parse(r.agent_id), Num.parse(r.today)]));
   const features = await one(`select coalesce(s.component, 'agents') as feature, ${METRICS} ${base} group by 1 order by usd desc`, [ws, from, end]);
   // The costliest tasks: agent calls billed to an attempt on the task.
   const tasks = await one(
@@ -74,11 +81,11 @@ export async function costLedger(tx: Tx, ws: WorkspaceId, o: Window & { now: Dat
       week: await period(7),
       month: await period(30),
       limits,
-      todayByAgent: agents.map((r) => z.object({ agent_id: z.string(), name: z.string(), today: Num }).parse(r)).filter((r) => r.today > 0).map((r) => ({ agentId: r.agent_id, name: r.name, usd: r.today })),
+      todayByAgent: todayBy.map((r) => z.object({ agent_id: z.string(), name: z.string(), today: Num }).parse(r)).filter((r) => r.today > 0).sort((a, b) => b.today - a.today).map((r) => ({ agentId: r.agent_id, name: r.name, usd: r.today })),
     },
     totals,
     models: models.map((r) => ({ ...metrics(r), model: z.string().parse(r.model) })),
-    agents: agents.map((r) => ({ ...metrics(r), agentId: z.string().parse(r.agent_id), name: z.string().parse(r.name), model: z.string().parse(r.model), today: Num.parse(r.today) })),
+    agents: agents.map((r) => ({ ...metrics(r), agentId: z.string().parse(r.agent_id), name: z.string().parse(r.name), model: z.string().parse(r.model), today: todayOf.get(z.string().parse(r.agent_id)) ?? 0 })),
     features: features.map((r) => ({ ...metrics(r), feature: z.string().parse(r.feature) })),
     tasks: tasks.map((r) => z.object({ id: z.string(), number: Num, title: z.string(), usd: Num, calls: Num }).parse(r)).map((r) => ({ task: { id: r.id, identifier: identifier(r.number), title: r.title }, usd: r.usd, calls: r.calls })),
     series: series.map((r) => z.object({ t: z.string(), model: z.string(), usd: Num, calls: Num }).parse(r)),

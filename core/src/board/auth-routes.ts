@@ -79,6 +79,11 @@ const answer = (status: number, body: unknown, cookies: string[] = [], headers: 
   for (const c of cookies) h.append("set-cookie", c);
   return new Response(JSON.stringify(body), { status, headers: h });
 };
+const jsonFromHere = (req: Request, origin: string): boolean => {
+  if ((req.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() !== "application/json") return false;
+  const from = req.headers.get("origin");
+  return from === null || from === origin;
+};
 const bodyOf = async <S extends z.ZodType>(req: Request, schema: S): Promise<z.infer<S> | undefined> => {
   try {
     const r = schema.safeParse(await req.json());
@@ -134,6 +139,9 @@ export function authRoutes(d: AuthDeps): { routes: AnyRoute[]; closed(method: st
       path: "/api/sign-in",
       auth: "none",
       raw: async (req, { ws }) => {
+        // Sign-in sets the session cookies, so a cross-site form (text/plain JSON) must not sign a browser in as someone else;
+        // a client with no browser headers (a script) passes.
+        if (!jsonFromHere(req, d.origin())) return answer(403, { code: "cross_site", why: "this request didn't come from the board's own page" });
         const b = await bodyOf(req, SignInInput);
         if (!b) return bad();
         // An account of another workspace answers like a wrong password: this listener signs in its own workspace only.

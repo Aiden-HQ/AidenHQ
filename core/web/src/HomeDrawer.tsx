@@ -6,7 +6,7 @@ import { AnswerForm } from "./AnswerForm";
 import { ExplainPanel, Decide, FencedText, asks } from "./ApprovalCard";
 import { SignInRequired } from "./kernel";
 import { homeApi, type IssueView, type NeedRow, type Waiting } from "./kernel-home";
-import { opsApi, type DecisionRow } from "./kernel-ops";
+import type { DecisionRow } from "./kernel-ops";
 import { LaterMenu } from "./LaterMenu";
 import { Markdown } from "./markdown";
 import { Bone } from "./Skeleton";
@@ -181,21 +181,13 @@ export function WaitingDetail({ w, timezone, onClose, onSignIn, close, later }: 
  * when it still waits on the owner (its own read, not Home's ten). */
 export function CardAlone({ write, onClose, onSignIn }: { write: string; onClose: () => void; onSignIn: () => void }) {
   const [shown, setShown] = useState<string | null>(null);
+  // The explanation's own row, so a card opened by a legacy id, or older than Needs you's newest, still has its buttons.
   const [row, setRow] = useState<DecisionRow | null>(null);
-  useEffect(() => {
-    let live = true;
-    opsApi.decisions(200, true).then(
-      (r) => live && setRow(r.rows.find((x) => x.id === write) ?? null),
-      // ignore: without the pending list the card is read-only; the explanation says why on its own
-      () => {},
-    );
-    return () => void (live = false);
-  }, [write]);
   return (
     <RowDrawer rowId={`card:${write}`} onClose={onClose} head={<span className="home-drawer-who"><b>Approval</b></span>} foot={<a className="home-drawer-open" href="#/agents/decisions">All decisions <span aria-hidden>→</span></a>}>
       <div className="home-detail">
         {row && <div className="home-detail-actions"><Decide d={row} shown={shown} onDecided={onClose} onSignIn={onSignIn} /></div>}
-        <ExplainPanel write={write} onSignIn={onSignIn} onShown={setShown} />
+        <ExplainPanel write={write} onSignIn={onSignIn} onShown={setShown} onRow={setRow} />
       </div>
     </RowDrawer>
   );
