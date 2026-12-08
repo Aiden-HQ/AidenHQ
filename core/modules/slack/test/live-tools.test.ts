@@ -3,7 +3,7 @@ import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { netPolicy } from "../../../src/modhost/index.ts";
-import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import { accountsSynced, hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
 // The live tools the bound agents and the chief of staff read: who the owner is in each connected workspace, and the channel note
 // that only a task that is a thread of that channel may write. Synthetic ids against a fake Slack.
@@ -29,6 +29,7 @@ async function world(): Promise<HostWorld> {
   };
   const x = await hostWorld({ dirs: { official }, net });
   if (!x.host.registry.modules.has("slack")) throw new Error(`slack did not load: ${JSON.stringify([...x.host.registry.refused])}`);
+  await accountsSynced(x);
   return x;
 }
 const tool = (x: HostWorld, name: string, input: unknown, ref?: unknown) =>

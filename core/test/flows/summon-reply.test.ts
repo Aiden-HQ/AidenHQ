@@ -2,7 +2,8 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
-import { isSummonReply, type SourceCalls } from "../../src/sources/index.ts";
+import { comment } from "../../src/work/index.ts";
+import { isSummonReply, summonReplyTo, type SourceCalls } from "../../src/sources/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -14,11 +15,12 @@ import { until } from "../until.ts";
 // source declared as its module's manifest does.
 setDefaultTimeout(40_000);
 const SOURCES = [
-  { module: "slack", connection: "slack", decl: testDecl({ name: "slackt", views: [], reads: {} }), reads: [], chats: true, summon: { react: "slack_user.add_reaction", by_entry: { "slack:bot": "slack_bot.add_reaction" }, reply_by_entry: { "slack:bot": "slack_bot.summon_reply" } } },
+  { module: "slack", connection: "slack", decl: testDecl({ name: "slackt", views: [], reads: {} }), reads: [], chats: true, summon: { react: "slack_user.add_reaction", reply: "slack_user.summon_reply", by_entry: { "slack:bot": "slack_bot.add_reaction" }, reply_by_entry: { "slack:bot": "slack_bot.summon_reply" } } },
   { module: "telegram", connection: "telegram_account", decl: testDecl({ name: "tgt", views: [], reads: {} }), reads: [], summon: { reply: "telegram_summon_reply" } },
   { module: "whatsapp", connection: "whatsapp_account", decl: testDecl({ name: "wat", views: [], reads: {} }), reads: [], summon: { reply: "whatsapp_summon_reply" } },
+  { module: "google", connection: "google_workspace", decl: testDecl({ name: "gmailt", views: [], reads: {} }), reads: [], summon: { reply: "gmail_summon_reply" } },
 ];
-const REPLY_TOOLS = [["slack_bot", "summon_reply"], ["telegram_account", "telegram_summon_reply"], ["whatsapp_account", "whatsapp_summon_reply"]];
+const REPLY_TOOLS = [["slack_bot", "summon_reply"], ["slack_user", "summon_reply"], ["telegram_account", "telegram_summon_reply"], ["whatsapp_account", "whatsapp_summon_reply"], ["google_workspace", "gmail_summon_reply"]];
 
 let w: LoopWorld | undefined;
 afterEach(async () => {
@@ -34,7 +36,7 @@ async function setup(o: { review?: ReviewHook } = {}) {
   // The reviewer's verdict is the test's (the AI reviewer is its own suite): every send is reviewed, as a destructive one is.
   const reviewed: string[] = [];
   const review: ReviewHook = async (r) => (reviewed.push(`${r.write.connection}.${r.write.tool}`), o.review ? o.review(r) : { decision: "approve", reason: "fine" });
-  const lw = await loopWorld({ executor, review, attests: (c) => ["slack", "telegram_account", "whatsapp_account"].includes(c), sources: { loaded: SOURCES, calls, vault: memVault() } });
+  const lw = await loopWorld({ executor, review, attests: (c) => ["slack", "telegram_account", "whatsapp_account", "google_workspace"].includes(c), sources: { loaded: SOURCES, calls, vault: memVault() } });
   w = lw;
   for (const [connection, tool] of [...REPLY_TOOLS, ["slack_bot", "add_reaction"]]) {
     await lw.q("insert into core.tools (workspace_id, connection, tool, access, description, input_schema, signs) values ($1, $2, $3, $4, 'x', '{}', $5) on conflict do nothing", [lw.ws, connection, tool, tool === "add_reaction" ? "write" : "destructive", tool === "add_reaction" ? null : "text"]);
@@ -124,6 +126,39 @@ test("Slack: a colleague who reaches Ada through the bot is answered in that thr
   expect((await s.lw.comments(task)).filter((c) => c.body.includes("build is green"))).toHaveLength(1);
 });
 
+test("Gmail: mail to the agent's address is answered in its thread, from that address through the conversation's own reply tool, signed", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("The deck is attached to the invite.") });
+  await s.post({ connection: "google_workspace", id: "work@corp.com:m1:ada@aidenhq.example", resource: "work@corp.com:ada@aidenhq.example", thread: "t1", text: "Subject: Deck\n\nwhere is the deck?", owner: false, author: "dana@ext.com", to_agent: "ada", entry: "gmail:work@corp.com:ada@aidenhq.example" });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  const rows = await s.writes("gmail_summon_reply");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ connection: "google_workspace", state: "delivered", agent_id: s.ada });
+  expect(replyOf(rows)).toEqual({ conversation: "google_workspace|acct|work@corp.com:ada@aidenhq.example|t1|gmail:work@corp.com:ada@aidenhq.example", message: "work@corp.com:m1:ada@aidenhq.example", text: signed("The deck is attached to the invite.") });
+  expect(z.object({ review: z.string() }).parse(rows[0]?.["rules"]).review).toBe("destructive");
+  expect(String((await s.lw.q("select body from core.tasks where id = $1", [task]))[0]?.["body"])).toContain("posted as yourself");
+});
+
+test("Gmail: the owner's own `cc Ada` in their mail is answered in that thread from their account, and the signed mail coming back summons nobody", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("Booked.") });
+  await s.post({ connection: "google_workspace", id: "work@corp.com:m5", resource: "work@corp.com", thread: "t5", text: "cc Ada please book the room", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  const rows = await s.writes("gmail_summon_reply");
+  expect(rows).toHaveLength(1);
+  expect(replyOf(rows)).toEqual({ conversation: "google_workspace|acct|work@corp.com|t5", message: "work@corp.com:m5", text: signed("Booked.") });
+  // The reply, sent as the owner's own mail, reaches the mailbox as a sent message ending in the signature: the agent's own echo.
+  await s.post({ connection: "google_workspace", id: "work@corp.com:m6", resource: "work@corp.com", thread: "t5", text: signed("Booked."), owner: true });
+  await until("the echo is held", async () => {
+    await s.lw.core.pass();
+    return (await s.lw.q("select 1 from core.dispositions where outcome = 'echo'")).length === 1 || undefined;
+  });
+  expect(await s.lw.q("select 1 from core.summon_claims")).toHaveLength(1);
+  expect((await s.lw.comments(task)).filter((c) => c.body.includes("Booked."))).toHaveLength(1);
+});
+
 test("a reply the reviewer rejects goes back to the agent with the reason, and the fixed reply is posted", async () => {
   let reviews = 0;
   const review: ReviewHook = async () => (++reviews === 1 ? { decision: "reject", reason: "it names the customer" } : { decision: "approve", reason: "fine" });
@@ -194,7 +229,9 @@ test("a task that only carries the conversation's marker is not where a summons 
   expect(task).not.toBe(other);
 });
 
-test("an agent's own chat is answered through its notice, never a summoned reply", async () => {
+const notices = (lw: LoopWorld) => lw.q("select 1 from events.log where kind = 'notice.owner' and body->>'kind' = 'reply'");
+
+test("Slack: the owner's own `cc Ada` chat is answered in that thread from their account, signed, and no notice goes too", async () => {
   const s = await setup();
   s.lw.replyAs(s.ada, { events: answer("On the owner's Slack thread.") });
   // The owner's own summons on a chat source opens their chat with Ada.
@@ -202,7 +239,152 @@ test("an agent's own chat is answered through its notice, never a summoned reply
   const task = await s.filed();
   await s.lw.settled(task);
   expect((await s.lw.q("select chat_agent from core.tasks where id = $1", [task]))[0]?.["chat_agent"]).toBe(s.ada as AgentId);
+  const rows = (await s.writes("summon_reply")).filter((r) => r["connection"] === "slack_user");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ state: "delivered", agent_id: s.ada });
+  expect(replyOf(rows)).toEqual({ conversation: "slack|acct|C0TEAM|200.1", message: "C0TEAM:200.1", text: signed("On the owner's Slack thread.") });
+  expect(z.object({ review: z.string() }).parse(rows[0]?.["rules"]).review).toBe("destructive");
+  expect(await notices(s.lw)).toEqual([]);
+  // The signed post coming back on the owner's account is the agent's own echo, never the owner's next word.
+  await s.post({ connection: "slack", id: "C0TEAM:200.2", resource: "C0TEAM", thread: "200.1", text: signed("On the owner's Slack thread."), owner: true });
+  await until("the echo is held", async () => {
+    await s.lw.core.pass();
+    return (await s.lw.q("select 1 from core.dispositions where outcome = 'echo'")).length === 1 || undefined;
+  });
+  // A copy that lost its signature (a long reply, clipped) is still the agent's own: the id the delivered write returned names it,
+  // though the write went through the module's owner-account connection and the event carries the channel in front.
+  const outcome = z.object({ id: z.string() }).parse((await s.lw.q("select outcome from core.writes where connection = 'slack_user' and tool = 'summon_reply'"))[0]?.["outcome"]);
+  await s.post({ connection: "slack", id: `C0TEAM:${outcome.id}`, resource: "C0TEAM", thread: "200.1", text: "clipped without its footer", owner: true });
+  await until("the unsigned copy is held as an echo too", async () => {
+    await s.lw.core.pass();
+    return (await s.lw.q("select 1 from core.dispositions where outcome = 'echo'")).length === 2 || undefined;
+  });
+  expect((await s.lw.comments(task)).filter((c) => c.body.includes("clipped"))).toHaveLength(0);
+  // A long copy clipped of its footer, under an id the write never returned, is the start of what was sent.
+  const long = "A long answer that goes on. ".repeat(10);
+  expect(long.length).toBeGreaterThan(100);
+  s.lw.replyAs(s.ada, { events: answer(long.trim()) });
+  await s.post({ connection: "slack", id: "C0TEAM:201.1", resource: "C0TEAM", thread: "200.1", text: "and more", owner: true });
+  await s.lw.settled(task, 2);
+  await s.post({ connection: "slack", id: "C0TEAM:999.9", resource: "C0TEAM", thread: "200.1", text: long.trim().slice(0, 150), owner: true });
+  await until("the clipped long copy is held as an echo", async () => {
+    await s.lw.core.pass();
+    return (await s.lw.q("select 1 from core.dispositions where outcome = 'echo'")).length === 3 || undefined;
+  });
+});
+
+const ownerWrites = async (s: Awaited<ReturnType<typeof setup>>) => (await s.writes("summon_reply")).filter((r) => r["connection"] === "slack_user");
+
+test("Slack: owner summons in two DMs share the agent's timeline chat and each is answered in its own DM, from their account", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("One answered.") }, { events: answer("Two answered.") });
+  await s.post({ connection: "slack", id: "D0ONE:300.1", resource: "D0ONE", text: "cc Ada one", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  await s.post({ connection: "slack", id: "D0TWO:310.1", resource: "D0TWO", text: "cc Ada two", owner: true });
+  expect(await s.filed(2)).toBe(task);
+  await s.lw.settled(task, 2);
+  // Each answer goes top-level into the DM its summons came from, never the other DM on the shared timeline.
+  const rows = await ownerWrites(s);
+  expect(rows.map((r) => replyOf([r]))).toEqual([
+    { conversation: "slack|acct|D0ONE|", message: "D0ONE:300.1", text: signed("One answered.") },
+    { conversation: "slack|acct|D0TWO|", message: "D0TWO:310.1", text: signed("Two answered.") },
+  ]);
+  expect(rows.every((r) => r["state"] === "delivered")).toBe(true);
+  expect(await notices(s.lw)).toEqual([]);
+});
+
+test("Slack: an attempt answers in the DM of the words it had read, not one that came in since", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("One.") }, { events: answer("Two.") });
+  await s.post({ connection: "slack", id: "D0ONE:300.1", resource: "D0ONE", text: "cc Ada one", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  await s.post({ connection: "slack", id: "D0TWO:310.1", resource: "D0TWO", text: "cc Ada two", owner: true });
+  await s.filed(2);
+  await s.lw.settled(task, 2);
+  const summonOf = () => ({ src: { module: "slack", connection: "slack", chats: true, summon: SOURCES[0]!.summon } as never, react: undefined });
+  const attempts = await s.lw.q("select id from core.attempts where task_id = $1 order by started_at", [task]);
+  expect(attempts).toHaveLength(2);
+  const at = (attempt?: string) => s.lw.tx((x) => summonReplyTo(x.tx, x.ws, task, s.ada, summonOf, attempt));
+  // With no attempt in view the owner's newest word decides; an attempt that had read only the first DM's line answers there even
+  // though the second DM has written since.
+  expect((await at())?.conversation).toBe("slack|acct|D0TWO|");
+  expect((await at(z.string().parse(attempts[0]?.["id"])))?.conversation).toBe("slack|acct|D0ONE|");
+  expect((await at(z.string().parse(attempts[1]?.["id"])))?.conversation).toBe("slack|acct|D0TWO|");
+});
+
+test("Slack: a follow-up in the first DM is answered there, not in the DM summoned since", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("One.") }, { events: answer("Two.") }, { events: answer("One again.") });
+  await s.post({ connection: "slack", id: "D0ONE:300.1", resource: "D0ONE", text: "cc Ada one", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  await s.post({ connection: "slack", id: "D0TWO:310.1", resource: "D0TWO", text: "cc Ada two", owner: true });
+  await s.filed(2);
+  await s.lw.settled(task, 2);
+  await s.post({ connection: "slack", id: "D0ONE:300.2", resource: "D0ONE", text: "one more thing here", owner: true });
+  await s.lw.settled(task, 3);
+  const rows = await ownerWrites(s);
+  expect(rows.map((r) => replyOf([r]).conversation)).toEqual(["slack|acct|D0ONE|", "slack|acct|D0TWO|", "slack|acct|D0ONE|"]);
+  expect(await notices(s.lw)).toEqual([]);
+});
+
+test("Slack: the owner's reply in a thread under a DM summons is answered in that thread, never in a sibling DM", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("Top-level.") }, { events: answer("Other DM.") }, { events: answer("In the thread.") });
+  await s.post({ connection: "slack", id: "D0ONE:300.1", resource: "D0ONE", text: "cc Ada one", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  await s.post({ connection: "slack", id: "D0TWO:310.1", resource: "D0TWO", text: "cc Ada two", owner: true });
+  await s.filed(2);
+  await s.lw.settled(task, 2);
+  // The owner continues under the first DM's top-level message: that thread is a chat of its own, parented on the first DM's claim.
+  await s.post({ connection: "slack", id: "D0ONE:300.2", resource: "D0ONE", thread: "300.1", text: "and in the thread", owner: true });
+  const thread = z.string().parse(await until("the thread chat", async () => {
+    await s.lw.core.pass();
+    return (await s.lw.q("select id from core.tasks where conversation_thread = '300.1' and chat_agent is not null"))[0]?.["id"];
+  }));
+  await s.lw.settled(thread as TaskId);
+  const rows = await ownerWrites(s);
+  expect(rows).toHaveLength(3);
+  expect(replyOf([rows[2]!])).toEqual({ conversation: "slack|acct|D0ONE|300.1", message: "D0ONE:300.1", text: signed("In the thread.") });
+  expect(rows[2]).toMatchObject({ state: "delivered" });
+  expect(await notices(s.lw)).toEqual([]);
+});
+
+test("Slack: an owner-account reply the reviewer rejects leaves the chat's notice to answer", async () => {
+  const review: ReviewHook = async () => ({ decision: "reject", reason: "it names the customer" });
+  const s = await setup({ review });
+  s.lw.replyAs(s.ada, { events: answer("Acme paid.") }, { events: answer("Paid.") }, { events: answer("Paid, thanks.") });
+  await s.post({ connection: "slack", id: "C0TEAM:230.1", resource: "C0TEAM", thread: "230.1", text: "cc Ada is it paid?", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  expect((await s.writes("summon_reply")).filter((r) => r["connection"] === "slack_user").every((r) => r["state"] === "refused")).toBe(true);
+  expect((await notices(s.lw)).length).toBeGreaterThan(0);
+});
+
+test("Slack: a chat the owner continues on the Board is answered on the Board, not posted from their account", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("First.") }, { events: answer("Second, on the Board.") });
+  await s.post({ connection: "slack", id: "C0TEAM:210.1", resource: "C0TEAM", thread: "210.1", text: "cc Ada look", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  await s.lw.tx((x) => comment(x, task, { body: "and one more thing", by: s.lw.owner }));
+  await s.lw.settled(task, 2);
+  const rows = (await s.writes("summon_reply")).filter((r) => r["connection"] === "slack_user");
+  expect(rows.map((r) => replyOf([r]).text)).toEqual([signed("First.")]);
+});
+
+test("Slack: a chat that came in through the bot keeps answering through its notice", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("Bot chat answer.") });
+  await s.post({ connection: "slack", id: "D0BOT:220.1", resource: "D0BOT", thread: "220.1", text: "look at this", owner: true, to_agent: "ada", entry: "slack:bot" });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  expect((await s.lw.q("select chat_agent from core.tasks where id = $1", [task]))[0]?.["chat_agent"]).toBe(s.ada as AgentId);
   expect(await s.writes("summon_reply")).toEqual([]);
+  expect((await notices(s.lw)).length).toBeGreaterThan(0);
 });
 
 test("the reply grant covers only the claim's own conversation and message", () => {

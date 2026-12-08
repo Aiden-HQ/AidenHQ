@@ -202,7 +202,7 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         await core.stop();
         const undo: [string, () => Promise<unknown>][] = [];
         if (late) undo.push(["resetting the warehouse", () => legacy.resetWarehouse(recOf(s))]);
-        if (paperclip) undo.push(["resetting Paperclip", () => legacy.resetPaperclip(recOf(s), pgImage(s))]);
+        if (paperclip) undo.push(["resetting Paperclip", () => legacy.resetPaperclip(recOf(s))]);
         undo.push(["lifting the freeze", () => legacy.freeze(false)], ["restarting legacy", () => legacy.restore(recOf(s))]);
         // The local modules' commit is undone by a revert (legacy ignores the manifests, so a failed revert is told, never a failed rollback).
         const git = await legacy.instanceGit().catch(() => null);

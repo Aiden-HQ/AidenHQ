@@ -100,10 +100,12 @@ type AttemptDeps = WorkDeps & {
   model(a: ModelAttempt): ModelStep;
   tool(a: ToolAttempt): ToolStep;
   // Where a summoned task answers (the sources' claim and reply tool), read in the caller's transaction.
-  replyTo?(tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId): Promise<ReplyTarget | undefined>;
+  replyTo?(tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId, attempt?: string): Promise<ReplyTarget | undefined>;
 };
 /** The conversation a summoned task answers in, and the source's tool that posts there. */
-export const ReplyTarget = z.object({ connection: z.string(), tool: z.string(), account: z.string(), conversation: z.string(), message: z.string() });
+// `chat`: the task is the owner's chat with the agent, answered from the owner's own account (an entry-less summons); it names
+// the source connection the owner's words come in on.
+export const ReplyTarget = z.object({ connection: z.string(), tool: z.string(), account: z.string(), conversation: z.string(), message: z.string(), chat: z.string().optional() });
 export type ReplyTarget = z.infer<typeof ReplyTarget>;
 export type Outcome = { kind: "done" } | { kind: "refused"; code: string; why: string } | { kind: "failed"; why: string };
 
@@ -283,7 +285,10 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               // The item's inputs as they stand now: a comment its Codex turn read mid-run (ADR 0024) is one of them, so the answer goes where
               // the last of the owner's words came from, as legacy routed a reply by the words its turn read.
               const seen = (await w.tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [w.ws, i.item])).rows.map((r) => Input.parse(r));
-              await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt, origKey: ctx.origKey }, seen, out.reply, actor);
+              // A chat the owner summoned in their own account was answered there as the owner (the run's reply write): no notice too.
+              const asked = await askedBy(w, { task: i.task, origKey: ctx.origKey }, seen);
+              const posted = deps.replyTo ? await deps.replyTo(w.tx, w.ws, i.task, i.agent, ref.attempt) : undefined;
+              if (!(answeredInConversation.has(a) && posted?.chat && asked?.kind === "connector" && asked.connection === posted.chat)) await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt, origKey: ctx.origKey }, seen, out.reply, actor, asked);
             }
             if (out.note) await notice(w, i.task, { body: out.note, by: actor, effectKey: effectKey(i.item, "finish:note"), item: i.item });
             const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
@@ -317,6 +322,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
 
 /** The calls one step context lends an attempt: the engine's, or, for a call from a box while the attempt waits on it, a shim. */
 type CtxStep = Pick<StepCtx, "runId" | "origKey" | "step" | "heartbeat" | "waitFor" | "sleepUntil">;
+
+// The attempts that put their answer into an owner chat's own conversation (the reply write was made).
+const answeredInConversation = new WeakSet<object>();
 
 // What the body gets: every effect it makes is the attempt's own, keyed under its work item and checked against its fence.
 function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: WorkspaceId; agent: AgentId; task: TaskId; item: string }; ref: AttemptRef; agentName: string; inputs: Input[]; ctx: CtxStep }): AttemptCtx {
@@ -353,12 +361,29 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       if (!replyTo) return undefined;
       // A plain read, not a journal step (every run's final would carry one): a replay that finds another target records a
       // different write under the same step, which the write record refuses as a conflict.
-      const to = await tx((w) => replyTo(w.tx, w.ws, i.task, i.agent));
+      const to = await tx((w) => replyTo(w.tx, w.ws, i.task, i.agent, ref.attempt));
       if (!to) return undefined;
+      // An owner's chat answers from their account only where they wrote (a chat they continue on the Board, or answer an `ask` on it,
+      // answers there): the same word the finish step's notice follows.
+      if (to.chat) {
+        // The inputs as they stand now: a comment the run read mid-turn is one of them, as at the finish step.
+        const asked = await tx(async (w) => {
+          const seen = (await w.tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [w.ws, i.item])).rows.map((r) => Input.parse(r));
+          return askedBy(w, { task: i.task, origKey: ctx.origKey }, seen);
+        });
+        if (!(asked?.kind === "connector" && asked.connection === to.chat)) return undefined;
+      }
       // A claim with no account names no sign-in to answer as: nothing goes out as whichever is linked now.
       if (!to.account) return { kind: "refused", code: "no_account", why: "the conversation's claim names no account to answer as" };
       // The kernel names the conversation and the message answered; the agent gives only the words.
-      return tool(name, { connection: to.connection, tool: to.tool, args: { conversation: to.conversation, message: to.message, text }, account: to.account });
+      // A chat never suspends on the write's approval or delivery: a self-task holds the wait.
+      const sent = await tool(name, { connection: to.connection, tool: to.tool, args: { conversation: to.conversation, message: to.message, text }, account: to.account, ...(to.chat ? { detachDelivery: true } : {}) });
+      // The answer went into the conversation, may have (its delivery is unknown), or is held by a self-task for the owner's word: the
+      // finish step then sends no notice of the same words. A refused or failed write left the conversation unanswered, so the channel
+      // still hears it.
+      const held = sent.kind === "refused" && (sent.code === "delivery_unknown" || sent.code === "awaiting_owner");
+      if (to.chat && (sent.kind === "ok" || sent.kind === "unknown" || held)) answeredInConversation.add(a);
+      return sent;
     },
     comment: (name, text, on) =>
       local(`comment:${name}`, async (w) => {
@@ -622,7 +647,9 @@ const NOTICE_MAX = 4_000;
 // once (a run no word of theirs started answers where they last wrote there). A chat the owner keeps on the Board stays there.
 // One notice per run.
 const ownerWord = (a: Actor) => a.kind === "user" || (a.kind === "connector" && a.attestedOwner === true);
-async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string; origKey: string }, inputs: Input[], reply: string, actor: Actor) {
+// The owner's word this run answers, as a channel's actor: their answer to its `ask` (the stored answer's sender), else the last of
+// the inputs it answers, else where they last wrote on the chat. Undefined when the Board is where they spoke.
+async function askedBy(w: W, r: { task: TaskId; origKey: string }, inputs: Input[]): Promise<Actor | undefined> {
   const answered = await w.tx.query("select payload->'sender' as sender from core.wait_results where workspace_id = $1 and starts_with(wait, $2 || ':reply:') and payload ? 'sender' order by at desc limit 1", [w.ws, r.origKey]);
   const answer = Actor.safeParse(answered.rows[0]?.sender);
   // A run the owner's word did not start (their reminder, a wait's answer) answers where they last wrote on this chat.
@@ -632,7 +659,9 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
     const a = Actor.safeParse(rows[0]?.author);
     return a.success && ownerWord(a.data) ? a.data : undefined;
   };
-  const asked = answer.success && ownerWord(answer.data) ? answer.data : (inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender ?? (await last()));
+  return answer.success && ownerWord(answer.data) ? answer.data : (inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender ?? (await last()));
+}
+async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string; origKey: string }, inputs: Input[], reply: string, actor: Actor, asked: Actor | undefined) {
   if (asked?.kind !== "connector") return;
   // Any of the agent's chats answers on its connection: the DM's one (`agents.chat_task`) and a thread's. A task, or a chat
   // since reassigned, does not.

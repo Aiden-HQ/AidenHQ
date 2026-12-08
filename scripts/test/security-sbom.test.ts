@@ -484,9 +484,13 @@ test("security-sbom: an enumeration the pass cannot trust, a held apply lock or 
 });
 
 test("security-sbom: the host target scans / with /home and /root excluded, and /usr, /opt, /etc and dpkg still in it", { skip: NOT_LINUX }, async () => {
-  const { status, out, calls } = await run();
+  const { status, out, calls, targets } = await run();
   assert.equal(status, 0, out);
   const host = syft(calls, "host");
+  // The host row publishes the roots its scan left out (the sixth column), so the scanner never reads a finding under one of
+  // them as remediated: what syft was not given to look at is coverage, not proof.
+  const row = targets.find((t) => t[0] === "host")!;
+  assert.deepEqual(JSON.parse(row[5]!), host.excludes, "the row carries the exclude patterns the scan was given");
   assert.match(host.line, /-v \/:\/host:ro .* dir:\/host /, "the root filesystem, read-only");
   // A checkout, task worktree or tool cache in a home belongs to another project's dependency tree, and no apt upgrade
   // or ops/vm/pins.json clears a lockfile in a clone: the host target is only what the operator remediates.
