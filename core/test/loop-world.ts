@@ -157,6 +157,8 @@ export async function loopWorld(
     const caller = { ws: WorkspaceId.parse(w.ws), sandbox: SandboxId.parse(b.id), gen: 1, kind: "session" as const, ref: owner.ref, item: b.item, untrusted: b.untrusted, envelope: null };
     let final = "ok";
     for (;;) {
+      // A box whose run no longer waits on it (superseded, ended) takes no further script: the kernel stops it.
+      if (!(await w.q("select 1 from core.attempts where waiting->>'name' = $1", [b.wait])).length) break;
       const r = scripts.get(b.agent)?.shift();
       if (!r) break;
       const t = turnOf(r);
