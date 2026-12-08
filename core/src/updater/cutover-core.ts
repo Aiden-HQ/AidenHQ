@@ -533,12 +533,12 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       // The rename takes the extensions installed in `public` along (Paperclip's pg_trgm and fuzzystrmatch), and a schema's dump
       // carries no extension: they go back to a new `public`, so the dump names `public.gin_trgm_ops`, and the core gets them there.
       await inPg(
-        `set -e; q() { psql -U ${U} -d cutover_scratch -v ON_ERROR_STOP=1 -qAt "$@"; }; q -c 'alter schema public rename to cutover_pc' -c 'create schema public'; for e in $(q -c "select quote_ident(extname) from pg_extension where extnamespace = 'cutover_pc'::regnamespace"); do q -c "alter extension $e set schema public"; done`,
+        `set -e; q() { psql -U ${U} -d cutover_scratch -v ON_ERROR_STOP=1 -qAt "$@"; }; q -c 'alter schema public rename to cutover_pc' -c 'create schema public'; exts=$(q -c "select quote_ident(extname) from pg_extension where extnamespace = 'cutover_pc'::regnamespace"); for e in $exts; do q -c "alter extension $e set schema public"; done`,
         "naming Paperclip's schema",
       );
       // The whole export first, then the replacement in one transaction: a failed export never touches the core's copy.
       await inPg(
-        `set -e; f=$(mktemp); trap 'rm -f "$f"' EXIT; psql -U ${U} -d cutover_scratch -v ON_ERROR_STOP=1 -qAt -c "select 'create extension if not exists ' || quote_ident(extname) || ' with schema public;' from pg_extension where extnamespace = 'public'::regnamespace" > "$f"; echo 'drop schema if exists cutover_pc cascade;' >> "$f"; pg_dump -U ${U} --no-owner --no-privileges -n cutover_pc cutover_scratch >> "$f"; psql -U ${U} -d ${DB} -v ON_ERROR_STOP=1 -q --single-transaction -f "$f"`,
+        `set -e; f=$(mktemp); trap 'rm -f "$f"' EXIT; psql -U ${U} -d cutover_scratch -v ON_ERROR_STOP=1 -qAt -c "select 'create extension if not exists ' || quote_ident(extname) || ' with schema public cascade;' from pg_extension where extnamespace = 'public'::regnamespace" > "$f"; echo 'drop schema if exists cutover_pc cascade;' >> "$f"; pg_dump -U ${U} --no-owner --no-privileges -n cutover_pc cutover_scratch >> "$f"; psql -U ${U} -d ${DB} -v ON_ERROR_STOP=1 -q --single-transaction -f "$f"`,
         "copying Paperclip's schema into the core",
       );
       await inPg(`dropdb -U ${U} --if-exists --force cutover_scratch`, "dropping Paperclip's scratch database");
