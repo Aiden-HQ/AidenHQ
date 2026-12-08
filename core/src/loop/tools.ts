@@ -38,6 +38,8 @@ const ADVISOR_CALLS = 5;
 const ADVISOR_BRIEF_MIN = 40;
 const FANOUT_RESULT_MAX = 2_000;
 const LIST_MAX = 50;
+// A page of `memory_read` stays inside one fenced tool result.
+const MEMORY_PAGE = 12_000;
 // `task_attachment` reads a file as text only when its type says it is text, a page of this many characters at a time.
 const TEXT_MIME = /^(text\/|application\/(json|xml|yaml|x-yaml|toml|x-ndjson)\b|[^;]*\+(json|xml)\b)/i;
 const ATTACHMENT_PAGE = 8_000;
@@ -392,10 +394,13 @@ ${fence(r.reply, "answer")}`);
   }),
   memory_read: coreTool({
     access: "read", fenced: true,
-    text: "Read your memory: its lines (date, src, fact), oldest first, its size against the limit, and its digest (memory_rewrite needs it).",
-    schema: z.object({}),
-    run: async ({ a, ws, read }) => {
-      const m = await read((tx) => memoryRead(tx, ws, a.agent));
+    text: "Read your memory: its lines (date, src, fact), oldest first, its size against the limit, and its digest (memory_rewrite needs it). A long memory comes in pages: pass the `from` the reply names as `next`.",
+    schema: z.object({ from: z.number().int().min(0).optional() }),
+    run: async ({ a, ws, read }, p) => {
+      const m = await read(async (tx) => {
+        if (!(await holds(tx, refOf(a)))) throw stale();
+        return memoryRead(tx, ws, a.agent, { from: p.from ?? 0, page: MEMORY_PAGE });
+      });
       return ok(JSON.stringify(m));
     },
   }),
