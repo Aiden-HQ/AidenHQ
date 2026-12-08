@@ -35,7 +35,7 @@ test("the run check reads the kernel's jobs: stuck past twice the timeout (never
   assert.deepEqual(found.map((i) => i.key).sort(), ["a2:stuck", "a3:failing", "a4:silent"]);
 });
 
-test("the last-three failing check treats a SIGTERM stop (failed, exit 143) as no evidence: three stops raise nothing, and a stop in the window does not hide real failures", async () => {
+test("the last-three failing check treats a SIGTERM stop (failed, exit 143) and a machinery kill (exit 137, the box's OOM) as no evidence", async () => {
   const t = Date.parse("2026-11-20T12:00:00Z");
   const jobs = {
     // Three SIGTERM stops (a restart, a box replaced): a stop is neither a failure nor a reset.
@@ -60,13 +60,28 @@ test("the last-three failing check treats a SIGTERM stop (failed, exit 143) as n
       { id: "m2", agent: "a3", state: "failed", exit: 143, started_at: ago(2), ended_at: ago(2) },
       { id: "m3", agent: "a3", state: "failed", exit: 1, started_at: ago(3), ended_at: ago(3) },
     ],
+    // Three sandbox kills (exit 137, `why.machinery`) are no evidence either way: they raise nothing.
+    a5: [1, 2, 3].map((n) => ({ id: `k5${n}`, agent: "a5", state: "failed", exit: 137, machinery: "sandbox-kill", started_at: ago(n), ended_at: ago(n) })),
+    // An OOM kill (`why.machinery: "oom"`) is skipped the same, so two real failures behind it stay two: no key.
+    a6: [
+      { id: "k6a", agent: "a6", state: "failed", exit: 137, machinery: "oom", started_at: ago(1), ended_at: ago(1) },
+      { id: "k6b", agent: "a6", state: "failed", exit: 1, started_at: ago(2), ended_at: ago(2) },
+      { id: "k6c", agent: "a6", state: "failed", exit: 1, started_at: ago(3), ended_at: ago(3) },
+    ],
+    // A kill in the window does not hide real failures: skipping it leaves the last three real outcomes, all failures.
+    a7: [
+      { id: "k7a", agent: "a7", state: "failed", exit: 137, machinery: "sandbox-kill", started_at: ago(1), ended_at: ago(1) },
+      { id: "k7b", agent: "a7", state: "failed", exit: 1, started_at: ago(2), ended_at: ago(2) },
+      { id: "k7c", agent: "a7", state: "failed", exit: 1, started_at: ago(3), ended_at: ago(3) },
+      { id: "k7d", agent: "a7", state: "failed", exit: 1, started_at: ago(4), ended_at: ago(4) },
+    ],
   };
   const kernel = {
     read: async (p) => (p === "/api/companies" ? [{ id: "co" }] : Object.keys(jobs).map((id) => ({ id, name: id, status: "idle" }))),
     call: async (_m, p) => ({ jobs: jobs[decodeURIComponent(p.split("agent=")[1])] ?? [] }),
   };
   const found = await checks({ kernel, apps: async () => [], alerts: async () => [], openKeys: () => [], now: () => t }).run();
-  assert.deepEqual(found.map((i) => i.key).sort(), ["a2:failing"]);
+  assert.deepEqual(found.map((i) => i.key).sort(), ["a2:failing", "a7:failing"]);
 });
 
 test("the last-three failing check leaves a zero-step exit 137 kill out of the window: a kill is a runner termination, a 137 with steps is a failure", async () => {
@@ -373,6 +388,15 @@ test("a routine whose last 3 jobs failed is an incident (never paused by code); 
   status.v = "active";
   pauses.length = 0;
   assert.deepEqual(await c.routine(), [], "resumed: only newer failures count");
+  // A machinery kill is no hard failure: two real failures and a sandbox kill are not three failed runs.
+  const killed = { ...kernel, call: async (_m, p) => (p === "/v1/work?pauses=1" ? { pauses: [] } : p.startsWith("/v1/work?agent=a1") ? { jobs: [job("j1", "a1", "failed", 30), job("j2", "a1", "failed", 20), { ...job("j3", "a1", "failed", 10), machinery: "sandbox-kill" }, job("j0", "a1", "done", 50)] } : { final: "" }) };
+  assert.deepEqual(await checks({ kernel: killed, kv: kvOf(), apps: async () => [], alerts: async () => [], openKeys: () => [], now: () => NOW }).routine(), [], "a sandbox kill is not a failed routine run");
+  // A kill inside a real failure streak leaves the window, as it does in checks(): it neither counts nor resets, so failed, kill, failed, failed
+  // is still three failed runs and the routine is flagged.
+  const streak = { ...kernel, call: async (_m, p) => (p === "/v1/work?pauses=1" ? { pauses: [] } : p.startsWith("/v1/work?agent=a1") ? { jobs: [job("j1", "a1", "failed", 40), { ...job("j2", "a1", "failed", 30), machinery: "sandbox-kill" }, job("j3", "a1", "failed", 20), job("j4", "a1", "timeout", 10), job("j0", "a1", "done", 50)] } : { final: "" }) };
+  const r2 = await checks({ kernel: streak, kv: kvOf(), apps: async () => [], alerts: async () => [], openKeys: () => [], now: () => NOW }).routine();
+  assert.deepEqual(r2.map((i) => i.key), ["r1"], "a machinery kill inside a failure streak does not reset it");
+  assert.match(r2[0].reason, /its last 3 runs failed/);
 });
 
 test("notices (the Steward's checks, and the owner's two lines) are marked told only once sent: a failed critical alert, stall or unreachable notice is tried again; recoveries are trimmed only once filed", async () => {
@@ -1075,6 +1099,23 @@ test("the scorecard counts a done task as work only when the ledger holds a job 
   const inside = [{ id: "t-inside", identifier: "WOR-10", title: "Filed after the oldest row read", status: "done", assigneeAgentId: "eng", createdAt: at(4), completedAt: at(4), updatedAt: at(4) }];
   const s2 = scorecard({ closed: inside, records: [], usage, jobs: cut }, { id: "eng", key: "eng" }, t);
   assert.deepEqual([s2.done.count, s2.done.autoClosed, s2.cost.perDone], [0, 1, null], "a task filed inside the read with no job is auto-closed, and perDone has no worked task to divide by");
+});
+
+// A machinery kill (a sandbox SIGKILL or the box's OOM) keeps its failed row and exit but is never the agent's failure: the scorecard's
+// `runsFailed` leaves it out, while a real failure beside it still counts.
+test("the scorecard's failed-run count excludes a machinery kill and still counts a real failure beside it", () => {
+  const t = Date.parse("2026-11-26T02:20:00Z");
+  const at = (h) => new Date(t - h * 3_600_000).toISOString();
+  const jobs = [
+    { state: "failed", exit: 137, machinery: "sandbox-kill", started_at: at(2), task: "t-a" },
+    { state: "failed", exit: 137, machinery: "oom", started_at: at(3), task: "t-b" },
+    { state: "failed", exit: 1, started_at: at(4), task: "t-c" },
+    { state: "timeout", started_at: at(5), task: "t-d" },
+  ];
+  const s = scorecard({ closed: [], records: [], usage: [], jobs }, { id: "eng", key: "eng" }, t);
+  assert.equal(s.runsFailed, 2, "two kills are excluded, the real failure and the timeout still count");
+  const onlyKills = scorecard({ closed: [], records: [], usage: [], jobs: jobs.slice(0, 2) }, { id: "eng", key: "eng" }, t);
+  assert.equal(onlyKills.runsFailed, 0, "kills alone count as no failed run");
 });
 
 test("the evidence scorecard reads the job ledger after the closed set, and says so when the ledger is unavailable instead of calling every done task auto-closed", async () => {

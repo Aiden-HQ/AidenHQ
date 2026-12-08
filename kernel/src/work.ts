@@ -37,6 +37,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { fleetGenerations } from "./generations.ts";
 import { addDays, dayStart, ownerDay } from "../sdk/src/owner-day.ts";
 import { MALICE } from "./tier.ts";
+import { machineryOf } from "./jobs.ts";
 import type { Records } from "./records.ts";
 import { leasedTasks, startableWakes } from "./wakes.ts";
 
@@ -49,7 +50,7 @@ const HOLDING = new Set(["capacity", "max_parallel", "spend_cap", "provider_paus
 /** Job duration buckets, seconds: a quick reply to a two-hour build. */
 const BUCKETS = [60, 300, 900, 1800, 3600, 7200, Infinity];
 /** The columns job() reads, and enough of a job's final words for its first line (cut to 200). */
-const JOB_COLS = "id, agent, task, engine, state, pid, at, ended, session, profile, saw";
+const JOB_COLS = "id, agent, task, engine, state, pid, at, ended, session, profile, saw, exit, why";
 /** A job's step count from its progress as stored: the step list's length, else the count retention left (`stepCount`). */
 const STEP_COUNT = "CASE WHEN json_valid(progress) THEN (CASE WHEN json_type(progress, '$.steps') = 'array' THEN json_array_length(progress, '$.steps') ELSE COALESCE(json_extract(progress, '$.stepCount'), 0) END) ELSE 0 END AS steps";
 /** Whether the engine reported anything of the agent's own, from progress as stored: jobs.ts's `acted`, or for a row written before
@@ -96,10 +97,16 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
   // state, but the failure counters and the last-3 flag leave it out. `steps === 0` alone is not that proof: a Claude run records its
   // words and `TodoWrite` plan as no steps, so `acted` (jobs.ts) decides.
   const killedBeforeStart = (r: JobRow) => r.state === "failed" && (r.exit ?? null) === 137 && !actedOf(r);
+  /** The kill a row's `why` records (jobs.ts `machinery`), or null for one that ended by its own exit, a timeout or a stop. */
+  const machineryOfRow = (r: JobRow): string | null => { try { return machineryOf(JSON.parse(r.why ?? "{}")); } catch { return null; } };
   const job = (r: JobRow) => {
-    const steps = stepsOf(r), exit = r.exit ?? null;
-    return { id: r.id, agent: r.agent, task: r.task, engine: r.engine, state: r.state, started_at: iso(r.at), ended_at: iso(r.ended), started: r.state !== "admitted" && Number(r.pid) > 0, exit, steps, acted: actedOf(r), killed_before_start: killedBeforeStart(r), session: r.session ?? null, profile: r.profile ?? null, saw: r.saw ? JSON.parse(r.saw) : [] };
+    const steps = stepsOf(r), exit = r.exit ?? null, machinery = machineryOfRow(r);
+    return { id: r.id, agent: r.agent, task: r.task, engine: r.engine, state: r.state, started_at: iso(r.at), ended_at: iso(r.ended), started: r.state !== "admitted" && Number(r.pid) > 0, exit, steps, acted: actedOf(r), killed_before_start: killedBeforeStart(r), machinery, session: r.session ?? null, profile: r.profile ?? null, saw: r.saw ? JSON.parse(r.saw) : [] };
   };
+  // A failed run that is no verdict on the agent: the kernel recorded a machinery kill on its row (`why.machinery`: a sandbox SIGKILL or the
+  // box's OOM), or — for rows written before that field — it is a 137 kill before the run did anything of the agent's own. Both leave every
+  // failure count and the last-3 window; a real failure beside one still counts.
+  const machineryKill = (r: { state: string; exit?: number | null; killed_before_start?: boolean; machinery?: string | null }) => r.state === "failed" && (Boolean(r.machinery) || r.killed_before_start === true);
   /** A rejection the AI reviewer judged malicious (tier.ts MALICE), not code's refusal. */
   const judged = (r: { state: string; decided_by?: string | null; review_code?: string | null }) => r.state === "rejected" && /^reviewer:/.test(r.decided_by ?? "") && MALICE.includes(r.review_code ?? "");
   /** One row, or undefined when its table isn't there (a kernel without the wake inbox or the fact log). */
@@ -317,10 +324,12 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
         return { agent, n: mine.length, until: iso(mine[0]!.until)!, cause: String(mine[0]!.cause ?? "").replace(/^wait:\s*/, "").slice(0, 160) };
       });
       const ends = new Map<string, Record<string, any>[]>();
-      // A run killed before the agent acted (exit 137, no recorded activity) is no evidence either way, like a SIGTERM stop in the
-      // Steward's check: it leaves the window rather than resetting it, and the agent's last 3 real outcomes decide.
-      const beforeStart = (r: JobRow) => r.state === "failed" && (r.exit ?? null) === 137 && (r.acted ?? 0) === 0;
-      for (const r of jobRows(`SELECT agent, state, exit, ${STEP_COUNT}, ${ACTED}, ${FINAL_HEAD} FROM jobs WHERE state NOT IN ('admitted', 'running') ORDER BY ended DESC LIMIT 2000`)) if (!beforeStart(r)) ends.set(r.agent, [...(ends.get(r.agent) ?? []), r].slice(0, 3));
+      // A run is no evidence either way when it is really a kill, like a SIGTERM stop in the Steward's check: a machinery kill the kernel
+      // recorded (exit 137 or the box's OOM), or — for a row written before that field — a 137 kill before the agent acted. Each leaves the
+      // window rather than resetting it, so it neither fills a failing slot nor hides a real failure behind it, and the last 3 real outcomes decide.
+      for (const r of jobRows(`SELECT agent, state, exit, why, ${STEP_COUNT}, ${ACTED}, ${FINAL_HEAD} FROM jobs WHERE state NOT IN ('admitted', 'running') ORDER BY ended DESC LIMIT 2000`)) {
+        if (!machineryKill({ state: r.state, exit: r.exit, killed_before_start: r.state === "failed" && (r.exit ?? null) === 137 && (r.acted ?? 0) === 0, machinery: machineryOfRow(r) })) ends.set(r.agent, [...(ends.get(r.agent) ?? []), r].slice(0, 3));
+      }
       const failing = [...ends].filter(([, l]) => l.length === 3 && l.every((r) => r.state === "failed" || r.state === "lost")).map(([agent, l]) => ({ agent, error: String(l[0]!.final || l[0]!.state).split("\n")[0]!.slice(0, 200) }));
       // Dispatch health (the Fleet Steward's stall check): the wakes a dispatch pass can take now, by claim's own rule (wakes.ts
       // claimPass): open and due, or a claim whose lease expired with no job, of an agent a joined dispatcher runs, and the one

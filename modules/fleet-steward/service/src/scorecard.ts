@@ -3,8 +3,9 @@
 import { addDays, dayStart, ownerDay } from "@aidenhq/sdk/owner-day";
 
 export interface Closed { id: string; identifier: string; title: string; status: string; assigneeAgentId?: string | null; createdAt?: string | null; completedAt?: string | null; updatedAt: string }
-/** `killed_before_start`: the box killed the run before it did anything of the agent's own (exit 137, no recorded words, plan, step or reply): a runner termination, not an agent failure. */
-export interface Job { state: string; started_at: string | null; task: string; started?: boolean; killed_before_start?: boolean }
+/** `machinery` (kernel `why.machinery`): a sandbox SIGKILL or the box's OOM, never the agent's failure. `killed_before_start`: a 137 kill before the
+ * run did anything of the agent's own, for a row written before that field: a runner termination, not an agent failure either. */
+export interface Job { state: string; started_at: string | null; task: string; started?: boolean; machinery?: string | null; killed_before_start?: boolean }
 export interface Facts {
   closed: Closed[];
   records: { requester: string | null; state: string; created_at: string }[];
@@ -41,7 +42,9 @@ export function scorecard(f: Facts, agent: { id: string; key: string }, now = Da
     window: { from: new Date(week).toISOString(), days: 7 },
     done: { count: done.length, prior: mine.filter((i) => inPrior(doneAt(i)) && ran(i)).length, autoClosed: autoClosed.length, tasks: done.slice(0, 20).map((i) => ({ identifier: i.identifier, title: i.title })) },
     approvals: { filed: recIn(inWeek).length, rejected: recIn(inWeek).filter((r) => r.state === "rejected").length, priorRejected: recIn(inPrior).filter((r) => r.state === "rejected").length },
-    runsFailed: f.jobs.filter((j) => j.started_at && inWeek(Date.parse(j.started_at)) && FAILED.includes(j.state) && !j.killed_before_start).length,
+    // A machinery kill (a sandbox SIGKILL or the box's OOM) keeps its failed row and exit but is not the agent's failure, so it is not counted;
+    // nor is a 137 kill before the run did anything of the agent's own (a row written before the field).
+    runsFailed: f.jobs.filter((j) => j.started_at && inWeek(Date.parse(j.started_at)) && FAILED.includes(j.state) && !j.machinery && !j.killed_before_start).length,
     cost: { usd: costUsd, prior: spend((d) => d >= priorDay && d < weekDay), perDone: done.length ? costUsd / done.length : null, billed: rows.length > 0 && rows.every((c) => c.priced === c.calls) },
     daily: Array.from({ length: 7 }, (_, k) => {
       const d = addDays(weekDay, k);
