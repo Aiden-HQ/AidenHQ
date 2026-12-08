@@ -16,7 +16,7 @@ export type Planned = { kind: "run"; id: string; tool: ToolView; args: unknown }
 export type Parsed = Decided<Planned>;
 
 export const NO_REPLY = "NO_REPLY";
-const SILENT = /\nNO_REPLY$/;
+const SILENT = /\n[ \t]*NO_REPLY$/;
 
 // The element names a model writes as a tool call when it leaks call markup into its text, the DSML spelling included.
 // The DSML prefix may carry spaces (`<｜DSML｜ invoke`), and its own wrapper is `calls`.

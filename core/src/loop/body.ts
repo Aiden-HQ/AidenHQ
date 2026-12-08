@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import { WriteId, type AgentId } from "../kinds/index.ts";
@@ -260,7 +261,7 @@ export function createBody(d: BodyDeps): AttemptBody {
               if (c.kind === "reject") {
                 output = `error: ${c.why}: ${c.detail}`;
                 // The same refused call again and again is a run going nowhere: it counts as a repeated read does.
-                progress.read(`reject:${c.call.name}`, c.call.arguments);
+                progress.read(`reject:${c.call.name}`, createHash("sha256").update(c.call.arguments).digest("hex").slice(0, 16));
               }
               else {
                 const r = await runCall(env, dispatch, { name, tool: c.tool, args: c.args, detach: chat });
@@ -318,7 +319,7 @@ export function createBody(d: BodyDeps): AttemptBody {
           }
           case "stop_silent": {
             // Words before a closing NO_REPLY line are the run's note: posted on the task, relayed to no one, and the close note's place.
-            if (action.note) return { ...(reported ? { reply: reported } : { note: action.note }), ...(close ? { close } : {}) };
+            if (action.note) return { ...(reported ? { reply: reported } : {}), note: action.note, ...(close ? { close } : {}) };
             if (reported) return { reply: reported, ...(close ? { close } : {}) };
             // A close note is the run's record of why it closed, even when it says nothing else.
             if (close) return { close, ...(closeNote ? { reply: closeNote } : {}) };
