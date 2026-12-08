@@ -25,12 +25,12 @@ const run = (file: string, args: string[], env: Record<string, string>, input = 
   });
 
 const fence = (s: string) => `<untrusted-data source="text">${s}</untrusted-data>`;
-const answer = (n: number) => ({ kind: "answer", id: `a${n}`, since: new Date().toISOString(), task: { id: `t${n}`, identifier: `T-${n}`, title: "x" }, question: fence(`Question ${n}?`), questions: [{ question: fence(`Which ${n}?`), options: [fence("A"), fence("B")] }] });
+const answer = (n: number) => ({ kind: "answer", id: `a${n}`, since: new Date().toISOString(), task: { id: `t${n}`, identifier: `T-${n}`, title: "x" }, question: { text: fence(`Question ${n}?`), untrusted: true }, questions: [{ question: fence(`Which ${n}?`), options: [fence("A"), fence("B")] }] });
 
 // A core's owner MCP and OAuth token endpoint, scripted. `calls` records each tool call and each refresh.
-function fakeCore(opts: { needs?: number; pending?: unknown[] } = {}) {
+function fakeCore(opts: { needs?: number; pending?: unknown[]; tokenDown?: boolean; html?: boolean; oldDays?: number; evil?: boolean } = {}) {
   const total = opts.needs ?? 0;
-  const rows = Array.from({ length: total }, (_, i) => answer(i + 1));
+  const rows = Array.from({ length: total }, (_, i) => ({ ...answer(i + 1), ...(opts.evil ? { question: { text: fence("Which?\u001b[2J\u0007gone"), untrusted: true } } : {}), ...(opts.oldDays ? { since: new Date(Date.now() - opts.oldDays * 86_400_000).toISOString() } : {}) }));
   const calls: { tool: string; args: Record<string, unknown> }[] = [];
   const refreshes: string[] = [];
   let valid = "access-1";
@@ -39,6 +39,7 @@ function fakeCore(opts: { needs?: number; pending?: unknown[] } = {}) {
     async fetch(req) {
       const url = new URL(req.url);
       if (url.pathname === "/token") {
+        if (opts.tokenDown) return new Response("down", { status: 503 });
         const form = new URLSearchParams(await req.text());
         if (form.get("refresh_token") !== "refresh-1" && form.get("refresh_token") !== `refresh-${refreshes.length + 1}`) return Response.json({ error: "invalid_grant" }, { status: 400 });
         refreshes.push(form.get("refresh_token") ?? "");
@@ -50,6 +51,7 @@ function fakeCore(opts: { needs?: number; pending?: unknown[] } = {}) {
       if (req.headers.get("authorization") !== `Bearer ${valid}`) return Response.json({ code: "signed_out" }, { status: 401 });
       const body: { id: number; params: { name: string; arguments: Record<string, unknown> } } = await req.json();
       const { name, arguments: args } = body.params;
+      if (opts.html) return new Response("<html>sign in</html>", { status: 200 });
       calls.push({ tool: name, args });
       let data: Record<string, unknown> = {};
       if (name === "status") {
@@ -61,6 +63,7 @@ function fakeCore(opts: { needs?: number; pending?: unknown[] } = {}) {
       }
       if (name === "approvals") data = { approvals: opts.pending ?? [], next_cursor: null };
       if (name === "fleet") data = { roster: [] };
+      if (name === "ask") data = { chat: "T-9", replied: false, reply: null };
       return Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "ok" }], structuredContent: data } });
     },
   });
@@ -139,4 +142,52 @@ test("verdict passes only on a success status of the review context at the head"
   expect([wait.code, wait.out.split("\n")[0]]).toEqual([1, `#7 @ ${HEAD.slice(0, 8)}: 200 wait`]);
   const none = await verdict([{ context: "ci", state: "success", description: "green" }]);
   expect([none.code, none.out.split("\n")[0]]).toEqual([1, `#7 @ ${HEAD.slice(0, 8)}: 200 wait`]);
+});
+
+test("a question older than four days is still listed; a number of days limits the list", async () => {
+  const c = fakeCore({ needs: 2, oldDays: 6 });
+  expect((await run(`${OPS}/forms.sh`, [], c.env)).out.split("\n").filter((l) => l.startsWith("== ")).length).toBe(2);
+  expect((await run(`${OPS}/forms.sh`, ["4"], c.env)).out).toBe("");
+});
+
+test("a refused token request releases the refresh lock, so the next script is not held up", async () => {
+  const c = fakeCore({ tokenDown: true });
+  c.tokens({ expires_at: 0 });
+  const first = await run(`${OPS}/approvals.sh`, [], c.env);
+  expect(first.code).not.toBe(0);
+  expect(first.err).toMatch(/could not be refreshed/);
+  const started = Date.now();
+  const second = await run(`${OPS}/approvals.sh`, [], c.env);
+  expect(second.err).toMatch(/could not be refreshed/);
+  expect(Date.now() - started).toBeLessThan(5000);
+});
+
+test("a reply that is not a tool result is an error, never a success", async () => {
+  const c = fakeCore({ html: true });
+  const r = await run(`${OPS}/aiden-msg.sh`, ["T-5"], c.env, "hello");
+  expect(r.code).not.toBe(0);
+  expect(r.out).toBe("");
+  expect(r.err).toMatch(/not a tool result/);
+});
+
+test("the owner's sign-in is never sent over plain http to another host", async () => {
+  const c = fakeCore();
+  c.tokens({ url: "http://core.example.com", resource: "http://core.example.com/mcp" });
+  const r = await run(`${OPS}/approvals.sh`, [], c.env);
+  expect(r.code).not.toBe(0);
+  expect(r.err).toMatch(/needs https/);
+  const login = await run("node", [join(OPS, "aidenhq-ops.mjs"), "login", "--url", "http://core.example.com", "--no-open"], c.env);
+  expect(login.code).not.toBe(0);
+  expect(login.err).toMatch(/needs https/);
+});
+
+test("terminal controls in an agent's words never reach the screen, and no name posts to the team's lead", async () => {
+  const c = fakeCore({ needs: 1, evil: true });
+  const f = await run(`${OPS}/forms.sh`, [], c.env);
+  expect(f.code).toBe(0);
+  expect(f.out).toContain("Which?");
+  expect(f.out).not.toMatch(/[\u001b\u0007]/);
+  const m = await run(`${OPS}/aiden-msg.sh`, [], c.env, "hi");
+  expect([m.code, m.out.trim()]).toEqual([0, "200 T-9"]);
+  expect(c.calls.filter((x) => x.tool === "ask").map((x) => x.args.agent)).toEqual([undefined]);
 });
