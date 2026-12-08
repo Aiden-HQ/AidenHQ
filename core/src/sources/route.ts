@@ -58,7 +58,7 @@ export { conversationKey } from "../conversation/index.ts";
 // Where a summoned task's answer goes: its agent's newest filed claim on the task, and the reply tool its source names for the
 // conversation's entry point. A chat answers through its own notice instead (work/attempt.ts `replyToChannel`), so a task that
 // is one has no reply here.
-const ClaimTo = z.object({ connection: z.string(), conversation: z.string(), message: z.string(), account: z.string() });
+const ClaimTo = z.object({ connection: z.string(), conversation: z.string(), message: z.string(), account: z.string(), chat: z.boolean() });
 // Whether a call is the summoned task's own reply: the claim's tool, into the claim's conversation and message only. The
 // account is the kernel's (bound on the call, checked by the adapter), so it is not the agent's to name here.
 const ReplyArgs = z.object({ conversation: z.string(), message: z.string() });
@@ -70,14 +70,17 @@ export function isSummonReply(to: ReplyTarget | undefined, c: { connection: stri
 
 export async function summonReplyTo(tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId, summonOf: RouterDeps["summonOf"]): Promise<ReplyTarget | undefined> {
   const { rows } = await tx.query(
-    `select c.connection, c.conversation, c.message, c.account from core.summon_claims c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id
-     where c.workspace_id = $1 and c.task_id = $2 and c.agent_id = $3 and c.state = 'filed' and t.chat_agent is null order by c.opened_at desc limit 1`,
+    `select c.connection, c.conversation, c.message, c.account, t.chat_agent is not null as chat from core.summon_claims c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id
+     where c.workspace_id = $1 and c.task_id = $2 and c.agent_id = $3 and c.state = 'filed' order by c.opened_at desc limit 1`,
     [ws, task, agent],
   );
   const c = rows[0] ? ClaimTo.parse(rows[0]) : undefined;
   const summon = c ? summonOf(c.connection)?.src.summon : undefined;
-  const to = c && summon ? replyFor(c.connection, summon, c.conversation.split("|")[4]) : undefined;
-  return c && to ? { ...to, account: c.account, conversation: c.conversation, message: c.message } : undefined;
+  const entry = c?.conversation.split("|")[4];
+  // A chat that came in through a bot or an app is answered by that entry's notice; only the owner's own account (no entry)
+  // answers its chat through the source's own `reply`, as a signed reply from the owner.
+  const to = c && summon && !(c.chat && entry) ? replyFor(c.connection, summon, entry) : undefined;
+  return c && to ? { ...to, account: c.account, conversation: c.conversation, message: c.message, ...(c.chat ? { chat: c.connection } : {}) } : undefined;
 }
 
 // The settle run of a pending claim (phase 8's importer spawns it for imported claims too).

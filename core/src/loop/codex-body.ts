@@ -236,7 +236,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         // A summoned task's answer goes into its conversation; what the conversation refuses goes back, on the same thread, to fix.
         // Only the run's final words go out: never a report or a close note, and nothing for NO_REPLY.
         const words = end.final.trim();
-        if (!chat && end.exit === "done" && !out.failed && words && words !== NO_REPLY && !SILENT.test(words)) {
+        if (end.exit === "done" && !out.failed && words && words !== NO_REPLY && !SILENT.test(words)) {
           const r = await a.conversationReply(`codex:${turn}:reply`, words);
           if (replyFixable(r) && replyTries < REPLY_TRIES) {
             replyTries++;

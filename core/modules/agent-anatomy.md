@@ -37,7 +37,10 @@ Part of the modules' `AGENTS.md` (building a module). Read this before changing 
     (`kernel/src/relay.ts`);
   - a summoned task: its final message is its reply in the conversation it was summoned in, posted through the source's signed
     `summon.reply` tool (`src/work/attempt.ts` `conversationReply`), and never reaches the owner's own channel; a source with no
-    reply tool keeps it on the task; a summon handled as a chat replies to its source thread;
+    reply tool keeps it on the task; the owner's own summons on a chat source (no entry) are chats answered the same way, from
+    their account and signed, only where their words started the run (a chat they continue on the Board answers there), and a
+    chat that came in through a bot or an app answers through its entry's notice; an email summons is answered in its thread
+    (`gmail_summon_reply`: reply-all recipients frozen from the message answered, from the agent's address or the account);
   - a routine or delegated task: a report on its task. The owner hears of it only through `notify`;
   - a fast-lane chat: the lane's reply on the agent's chat task, or `core__notify` from a background run.
 

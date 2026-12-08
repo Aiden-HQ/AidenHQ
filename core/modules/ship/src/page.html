@@ -26,6 +26,7 @@
   .sech h3 { margin: 0; font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--soft); }
   .srow { display: grid; grid-template-columns: minmax(140px, 200px) minmax(0, 1fr) var(--ctl); gap: 6px 24px; align-items: center; padding: 10px 0; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
   .sech + .srow { border-top: 0; }
+  .sintro { margin: 0; padding: 0 0 8px; color: var(--soft); font-size: 13px; line-height: 1.45; }
   .st { font-weight: 560; font-size: 13.5px; }
   .sd { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; color: var(--soft); font-size: 13px; line-height: 1.45; }
   .sd code, .sum code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 0 4px; border-radius: 4px; background: color-mix(in srgb, var(--line) 22%, transparent); color: var(--color-text-primary, CanvasText); }
@@ -72,6 +73,11 @@
   let cur = null, pausedDraft = null;
   const NAME = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
   const HANDOFF = [["label", "Labelled"], ["all", "All"], ["none", "None"]];
+  // What Ship's App does for each risk tier code review gives a PR (which PRs are in which tier is set on the Reviews page). `skip` has no review, so no approval.
+  const TIERS = [["trivial", "Trivial", "A small change by a member, with one cheap review."], ["standard", "Standard", "Everything that is neither trivial nor sensitive."], ["sensitive", "Sensitive", "Sensitive paths, outsiders, big changes and critical repos get the strongest review."]];
+  const APPROVE = [["off", "Off"], ["observe", "Report only"], ["on", "On"]];
+  // A tier map laid over another, tier by tier and field by field, as the backend resolves it.
+  const overTiers = (a, b) => Object.fromEntries(Object.keys({ ...a, ...b }).map((t) => [t, { ...a?.[t], ...b?.[t] }]));
   const eqs = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const code = (t) => h("code", { textContent: t });
   const same = (a, b) => a.toLowerCase() === b.toLowerCase();
@@ -83,14 +89,16 @@
   const inherited = (preset) => {
     const d = cfg.setting.defaults, own = typeof d === "string" || !d ? {} : d, base = structuredClone(cfg.presets[preset]);
     const { preset: _p, caps, by_tier, unwatched, generated, ...plain } = own;
-    return { ...base, ...Object.fromEntries(Object.entries(plain).filter(([, v]) => v !== undefined)), caps: { ...base.caps, ...caps }, ...(by_tier ? { by_tier: { ...base.by_tier, ...by_tier } } : {}), ...(unwatched ? { unwatched } : {}), ...(generated !== undefined ? { generated } : {}) };
+    return { ...base, ...Object.fromEntries(Object.entries(plain).filter(([, v]) => v !== undefined)), caps: { ...base.caps, ...caps }, ...(by_tier ? { by_tier: overTiers(base.by_tier, by_tier) } : {}), ...(unwatched ? { unwatched } : {}), ...(generated !== undefined ? { generated } : {}) };
   };
   const effOf = (repo) => Object.entries(cfg.repos).find(([k]) => same(k, repo))?.[1] ?? (draftOf(repo).preset ? cfg.presets[draftOf(repo).preset] : inherited(defaultPreset()));
   const presetOf = (repo) => entryOf(repo).preset ?? defaultPreset();
   const repos = () => [...Object.keys(cfg.repos), ...(cur && !Object.keys(cfg.repos).some((r) => same(r, cur.repo)) && cur.repo !== "defaults" ? [cur.repo] : [])];
   const inFleet = (repo) => cfg.fleet.some((f) => { const [a, b] = f.toLowerCase().split("/"), [r, n] = repo.toLowerCase().split("/"); return (a === "*" || a === r) && (b === "*" || b === n); });
   const draftOf = (repo) => (cur && same(cur.repo, repo) && cur.change !== null ? cur.change : {});
-  const val = (repo, field) => (field in draftOf(repo) ? draftOf(repo)[field] : field === "preset" ? presetOf(repo) : effOf(repo)[field]);
+  const val = (repo, field) => (field === "by_tier" ? overTiers(effOf(repo).by_tier, draftOf(repo).by_tier) : field in draftOf(repo) ? draftOf(repo)[field] : field === "preset" ? presetOf(repo) : effOf(repo)[field]);
+  // One tier's approval: the draft keeps every tier it already changed, and the change names only this tier's field.
+  const setApprove = (repo, tier, x) => change(repo, { by_tier: { ...draftOf(repo).by_tier, [tier]: { ...draftOf(repo).by_tier?.[tier], approve: x } } });
 
   // One draft at a time: a press on another repo says what to do first.
   function claim(repo) {
@@ -114,9 +122,9 @@
   const setPaused = (on) => { pausedDraft = on; soon(redraw); propose(); };
 
   const srow = (title, desc, ctl, extra) => h("div", { className: "srow" }, h("div", { className: "st", textContent: title }), h("div", { className: "sd" }, h("span", {}, ...desc), extra ?? null), h("div", { className: "ctl" }, ctl));
-  const seg = (repo, key, opts, value, set) => {
+  const seg = (repo, key, opts, value, set, name = key) => {
     const byLabel = Object.fromEntries(opts.map(([v, l]) => [l, v])), label = (opts.find(([v]) => v === value) ?? [])[1];
-    return editor({ kind: "seg", label: key, f: `${repo}|${key}`, value: label, values: opts.map(([, l]) => l), set: (l) => set(byLabel[l]) });
+    return editor({ kind: "seg", label: name, f: `${repo}|${key}`, value: label, values: opts.map(([, l]) => l), set: (l) => set(byLabel[l]) });
   };
   const sec = (title, ...rows) => h("div", { className: "sec" }, h("div", { className: "sech" }, h("h3", { textContent: title })), ...rows);
 
@@ -132,7 +140,7 @@
   }
   const limits = (repo) => {
     const c = effOf(repo).caps, n = (x, w) => (x === null ? `no limit on ${w}` : `${x} ${w}`);
-    return `Per pull request: ${n(c.rounds, "rounds")}, ${c.usd === null ? "no spend limit" : `$${c.usd} spend`}; per commit: ${n(c.wakes_per_head, "wake-ups")}, ${n(c.ci_rounds, "CI repairs")}.`;
+    return `Per pull request: ${n(c.rounds, "rounds")}; per commit: ${n(c.wakes_per_head, "wake-ups")}, ${n(c.ci_rounds, "CI repairs")}.`;
   };
 
   function daysField(repo) {
@@ -152,8 +160,11 @@
       sec("Taking pull requests",
         srow("Ship works this repo", ["Off leaves its pull requests alone; nothing else here applies."], seg(repo, "enabled", [[true, "On"], [false, "Off"]], v("enabled"), (x) => change(repo, { enabled: x }))),
         srow("Which PRs", ["A member's PR reaches Ship with the ", code("ship"), " label or a ", code("/ship"), " comment. All takes every member PR, unasked."], seg(repo, "handoff", HANDOFF, v("handoff"), (x) => change(repo, { handoff: x }))),
-        srow("Preset", ["Cautious holds a PR at a limit (wake-ups, CI repairs, rounds, spend) and keeps lockfiles and workflows out of the model's hands. Full has no limits."], seg(repo, "preset", [["cautious", "Cautious"], ["full", "Full"]], v("preset"), (x) => change(repo, { preset: x }))),
+        srow("Preset", ["Cautious holds a PR at a limit (wake-ups, CI repairs, rounds) and keeps lockfiles and workflows out of the model's hands. Full has no limits."], seg(repo, "preset", [["cautious", "Cautious"], ["full", "Full"]], v("preset"), (x) => change(repo, { preset: x }))),
         srow("Limits", [limits(repo)], h("span", { className: "soft", textContent: "Set by the preset" }))),
+      sec("Approval by risk tier",
+        h("p", { className: "sintro" }, "Code review gives each PR a risk tier. Off leaves approval to a person; Report only says in Ship's report what it would approve; On has Ship's App approve once code review has passed the PR."),
+        ...TIERS.map(([tier, title, desc]) => srow(`${title} PRs`, [desc], seg(repo, `approve:${tier}`, APPROVE, v("by_tier")[tier]?.approve ?? "off", (x) => setApprove(repo, tier, x), `Approval of ${title.toLowerCase()} PRs (${repo})`)))),
       sec("Repair",
         srow("Rebase", ["When Ship brings a PR's branch up to its base."], seg(repo, "rebase", [["conflict", "On conflict"], ["behind", "When behind"]], v("rebase"), (x) => change(repo, { rebase: x }))),
         srow("Ship may fix", ["Merge conflicts, failing checks, and review comments."], editor({ kind: "checks", label: `Ship may fix (${repo})`, f: `${repo}|fix`, value: v("fix"), values: ["conflicts", "ci", "review"], titles: { conflicts: "Merge conflicts", ci: "Failing checks", review: "Review comments" }, set: (x) => change(repo, { fix: x }) }))),

@@ -1,0 +1,81 @@
+import { afterAll, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { chromium, type Browser, type Frame, type Page } from "playwright-core";
+import { until } from "../../../test/until.ts";
+import { PRESETS } from "../src/settings.ts";
+
+// The Ship page in a real browser, its bridge answered by a stub host: the risk-tier approval controls show what Ship resolves for a
+// repo and propose only the tier changed, the whole draft each time. Needs a Chromium playwright-core can launch; without one it
+// skips and says why, except on CI, where it fails (a skipped check proves nothing).
+const browser: Browser | undefined = await chromium.launch().catch((e: unknown) => {
+  console.warn(`ship page test: no Chromium playwright-core can launch (${String(e).split("\n")[0]}); run \`bunx playwright-core install chromium-headless-shell\``);
+  return undefined;
+});
+if (!browser && process.env.CI) throw new Error("ship page test: no browser on CI");
+afterAll(() => browser?.close());
+
+const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
+export const assembled = () => read("../src/page.html").replace("/*kit:css*/", () => read("../../../src/board/page-kit.css")).replace("/*kit:js*/", () => read("../../../src/board/page-kit.js"));
+
+const REPO = "acme/api";
+const config = {
+  setting: { defaults: "cautious", repos: { [REPO]: { by_tier: { sensitive: { approve: "off" } } } } },
+  paused: false,
+  fleet: [],
+  problems: [],
+  presets: PRESETS,
+  repos: { [REPO]: { ...PRESETS.cautious, by_tier: { ...PRESETS.cautious.by_tier, sensitive: { ...PRESETS.cautious.by_tier.sensitive, approve: "off" } } } },
+};
+
+/** The page in a frame of a stub host that answers its `tools/call` here; the proposals it makes are recorded. */
+async function open(): Promise<{ page: Frame; host: Page; proposals: unknown[] }> {
+  const host = await browser!.newPage({ viewport: { width: 1512, height: 982 } });
+  const proposals: unknown[] = [];
+  await host.exposeFunction("hostCall", (name: string, args: unknown) => {
+    if (name === "ship_configure") proposals.push(args);
+    return name === "ship_config" ? config : name === "ship_status" ? { holds: [] } : { changes: ["changed"] };
+  });
+  await host.route("http://ship.test/frame", (r) => r.fulfill({ contentType: "text/html", body: assembled() }));
+  await host.route("http://ship.test/", (r) =>
+    r.fulfill({
+      contentType: "text/html",
+      body: `<body style="margin:0"><iframe id="f" src="/frame" style="border:0;width:100%;height:960px"></iframe><script>
+        addEventListener("message", async (e) => { const m = e.data; if (e.source !== f.contentWindow || m?.method === undefined || m.id === undefined) return;
+          const result = m.method === "ui/initialize" ? { hostContext: {} } : m.method === "tools/call" ? { structuredContent: await hostCall(m.params.name, m.params.arguments) } : {};
+          f.contentWindow.postMessage({ jsonrpc: "2.0", id: m.id, result }, "*"); });
+      </script></body>`,
+    }),
+  );
+  await host.goto("http://ship.test/");
+  const page = host.frames().find((f) => f.url().endsWith("/frame"))!;
+  await page.getByRole("heading", { name: "Approval by risk tier" }).waitFor();
+  return { page, host, proposals };
+}
+
+const row = (page: Frame, tier: string) => page.getByRole("radiogroup", { name: `Approval of ${tier} PRs (${REPO})` });
+const picked = (page: Frame, tier: string) => row(page, tier).getByRole("radio", { checked: true }).textContent();
+
+test("the Ship page offers the approval of each risk tier, as Ship resolves it", async () => {
+  if (!browser) return;
+  const { page, host } = await open();
+  for (const [tier, on] of [["trivial", "On"], ["standard", "Report only"], ["sensitive", "Off"]] as const) {
+    expect(await picked(page, tier)).toBe(on);
+  }
+  // `skip` has no review to approve on: no control for it.
+  expect(await page.getByText("Skip PRs").count()).toBe(0);
+  // The Limits line states what the preset sets, never a cap Ship no longer has.
+  expect(await page.locator("body").innerText()).not.toContain("undefined");
+  await host.close();
+});
+
+test("changing two tiers proposes both, and only their approval", async () => {
+  if (!browser) return;
+  const { page, host, proposals } = await open();
+  await row(page, "standard").getByRole("radio", { name: "On", exact: true }).click();
+  await row(page, "trivial").getByRole("radio", { name: "Report only" }).click();
+  await until("both edits are proposed", async () => (proposals.length >= 2 ? true : undefined));
+  expect(proposals.at(-1)).toEqual({ repo: REPO, change: { by_tier: { standard: { approve: "on" }, trivial: { approve: "observe" } } } });
+  // The tiers not touched keep their resolved value on the page.
+  expect(await picked(page, "sensitive")).toBe("Off");
+  await host.close();
+});

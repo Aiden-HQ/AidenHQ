@@ -20,6 +20,7 @@ export type Write = {
   input: z.ZodType;
   plan(a: unknown, c: Ctx): Promise<PlanResult>;
   // Before signing (`hook:args`): fills what the agent left out from Google's current state, or refuses.
-  args?(a: Record<string, unknown>, c: Ctx): Promise<Record<string, unknown>>;
+  // `recheck`: the kernel asking again right before it sends, with the arguments it stored.
+  args?(a: Record<string, unknown>, c: Ctx, recheck?: boolean): Promise<Record<string, unknown>>;
 };
 

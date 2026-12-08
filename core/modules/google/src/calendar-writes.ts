@@ -8,12 +8,12 @@ import { renderInZone } from "./zones.ts";
 // Calendar changes as plans: each tool decides here, at intent time, what the kernel will send; no module code runs at send time.
 
 /** A write whose arguments are parsed by its own schema. `args` runs before signing and leaves arguments it cannot parse to the call itself. */
-export function write<S extends z.ZodType>(description: string, input: S, plan: (a: z.infer<S>, c: Ctx) => Promise<PlanResult>, args?: (a: z.infer<S>, c: Ctx) => Promise<Record<string, unknown>>): Write {
+export function write<S extends z.ZodType>(description: string, input: S, plan: (a: z.infer<S>, c: Ctx) => Promise<PlanResult>, args?: (a: z.infer<S>, c: Ctx, recheck?: boolean) => Promise<Record<string, unknown>>): Write {
   return {
     description,
     input,
     plan: (a, c) => plan(input.parse(a), c),
-    ...(args ? { args: async (a, c) => { const p = input.safeParse(a); return p.success ? args(p.data, c) : a; } } : {}),
+    ...(args ? { args: async (a, c, recheck) => { const p = input.safeParse(a); return p.success ? args(p.data, c, recheck) : a; } } : {}),
   };
 }
 

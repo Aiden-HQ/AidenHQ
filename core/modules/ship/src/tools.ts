@@ -23,7 +23,7 @@ const Input = z.strictObject({
 
 const RESETTABLE = new Set([
   "enabled", "handoff", "rebase", "generated", "fix", "protected", "stop_label", "ignore_authors", "dependabot", "quiet_pr_days",
-  ...CAP_KEYS.map((k) => `caps.${k}`), ...TIERS.map((t) => `by_tier.${t}.merge`), "unwatched.merge",
+  ...CAP_KEYS.map((k) => `caps.${k}`), ...TIERS.flatMap((t) => (t === "skip" ? [`by_tier.${t}.merge`] : [`by_tier.${t}.approve`, `by_tier.${t}.merge`])), "unwatched.merge",
 ]);
 
 /** `path` ("caps.rounds", "by_tier.trivial.merge") dropped from `m`; a map it leaves empty goes with it. */

@@ -1,8 +1,9 @@
-import { z, type PlanRequest, type PlanResult } from "@aidenhq/core-sdk";
+import { readSetting, z, type PlanRequest, type PlanResult } from "@aidenhq/core-sdk";
 import { write } from "./calendar-writes.ts";
 import { GoogleApiError, request, Refused, type Google } from "./client.ts";
 import { threadMessageIds } from "./gmail.ts";
 import { GmailMessage, header } from "./mail.ts";
+import { fromOwner, isEmail, mailboxesIn, mayUse, parseAddresses } from "./mail-map.ts";
 import { account, type Ctx, type Write } from "./tool.ts";
 
 // Gmail drafts, sends and label changes as plans. A change to messages names exactly the ids the agent read (batchModify), never
@@ -71,10 +72,11 @@ function encoded(v: string): string {
 }
 
 /** The RFC 822 message Gmail's API takes as `raw` (base64url): plain text, UTF-8. Gmail sets From to the signed-in account. */
-export function mimeMessage(m: { to: string[]; cc?: string[] | undefined; bcc?: string[] | undefined; subject: string; body: string; inReplyTo?: string | undefined; references?: string | undefined }): string {
+export function mimeMessage(m: { from?: string | undefined; to: string[]; cc?: string[] | undefined; bcc?: string[] | undefined; subject: string; body: string; inReplyTo?: string | undefined; references?: string | undefined }): string {
   // Long headers are folded (a line break then a space) so no line passes the 998-character limit.
   const list = (name: string, xs: string[]) => xs.map((x) => oneLine(name, x)).join(`,${FOLD}`);
   const lines = [
+    ...(m.from ? [`From: ${oneLine("From", m.from)}`] : []),
     `To: ${list("To", m.to)}`,
     ...(m.cc?.length ? [`Cc: ${list("Cc", m.cc)}`] : []),
     ...(m.bcc?.length ? [`Bcc: ${list("Bcc", m.bcc)}`] : []),
@@ -85,6 +87,74 @@ export function mimeMessage(m: { to: string[]; cc?: string[] | undefined; bcc?: 
   const body = Buffer.from(m.body, "utf8").toString("base64").replace(/.{76}/g, "$&\r\n");
   const text = [...lines, "MIME-Version: 1.0", "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", body].join("\r\n");
   return Buffer.from(text, "utf8").toString("base64url");
+}
+
+
+// --- A summoned agent's reply by email (`sources.gmail.summon.reply`): the kernel names the conversation and the message it answers and
+// gives the agent's words; the recipients are the anchor's own, frozen when the write is decided (a Cc added while it waits for review
+// never widens it). A conversation that came in at an agent's address is answered from that address, once the mailbox may still send
+// as it; the owner's own mailbox is answered from the account. Not `gmail_send`: nothing here waits for the owner's send approval.
+const MAX_RECIPIENTS = 50;
+const SummonReply = z.object({
+  conversation: z.string().min(1).max(600).describe("the summoned conversation (the kernel's key)"),
+  message: z.string().min(1).max(400).describe("the summoning message's event id"),
+  text: z.string().min(1).max(50_000).describe("Plain text"),
+  to: emails.min(1).optional().describe("Set by the code host from the message answered: never given"),
+  cc: emails.optional().describe("Set by the code host from the message answered: never given"),
+  from: z.email().max(320).optional().describe("Set by the code host for a conversation at an agent's address: never given"),
+  account,
+});
+const SendAsList = z.object({ sendAs: z.array(z.object({ sendAsEmail: z.string(), isPrimary: z.boolean().optional(), verificationStatus: z.string().optional() }).loose()).optional() }).loose();
+const Marked = z.object({ conversations: z.array(z.string()) });
+
+/** The conversation's parts: the account and the agent address (when it came in at one), the thread, and the anchor message id. */
+function summonedAt(a: { conversation: string; message: string }): { email: string; address: string | undefined; thread: string; anchor: string } {
+  const [, , resource = "", thread = "", entry = ""] = a.conversation.split("|");
+  const [email = "", address] = resource.split(":");
+  const [account, anchor, via] = a.message.split(":");
+  if (!isEmail(email.toLowerCase()) || !thread || !anchor || account?.toLowerCase() !== email.toLowerCase()) throw new Refused("that message is not in the conversation");
+  if (address !== undefined ? entry !== `gmail:${email}:${address}` || via !== address : entry !== "" || via !== undefined) throw new Refused("that message is not in the conversation");
+  return { email: email.toLowerCase(), address: address?.toLowerCase(), thread, anchor };
+}
+
+/** The recipients of a reply-all to `m`, nobody twice, never the sender's own addresses: its sender (or Reply-To) and everyone it went to;
+ *  when the anchor is the owner's own mail, the people it went to (the owner when that leaves nobody). */
+function replyAll(m: GmailMessage, mine: Set<string>): { to: string[]; cc: string[] } {
+  const sent = (m.labelIds ?? []).includes("SENT");
+  const first = new Set(sent ? mailboxesIn(header(m, "To")) : mailboxesIn(header(m, "Reply-To") || header(m, "From")));
+  const rest = new Set(sent ? mailboxesIn(header(m, "Cc")) : [...mailboxesIn(header(m, "To")), ...mailboxesIn(header(m, "Cc"))]);
+  const seen = new Set(mine);
+  const take = (set: Set<string>) => [...set].filter((x) => isEmail(x) && !seen.has(x) && (seen.add(x), true));
+  let to = take(first);
+  const cc = take(rest);
+  if (!to.length && cc.length) to = cc.splice(0, cc.length);
+  return { to, cc };
+}
+
+/** The anchor message, refused unless it is in the conversation's thread. */
+async function anchorOf(c: Ctx, at: { thread: string; anchor: string }): Promise<GmailMessage> {
+  const m = await c.g.get(GmailMessage, `${gmail(c.g)}/messages/${encodeURIComponent(at.anchor)}`, { format: "metadata" }).catch((err) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
+  if (!m) throw new Refused("the message being answered is gone");
+  if (m.threadId !== at.thread) throw new Refused("that message is not in the conversation's thread");
+  return m;
+}
+
+/** The address a conversation at an agent's address is answered from: the calling agent's own, and one the mailbox may still send as. */
+async function sendingAs(c: Ctx, address: string): Promise<void> {
+  const who = z.object({ key: z.string() }).safeParse(await c.ctx.host("agent.key", {}).catch(() => undefined));
+  const mine = parseAddresses(await readSetting(c.ctx, "google_agent_addresses")).find((x) => x.address === address);
+  if (!who.success || mine?.agent !== who.data.key) throw new Refused(`${address} is not this agent's email address`);
+  const list = (await c.g.get(SendAsList, `${gmail(c.g)}/settings/sendAs`)).sendAs ?? [];
+  const senders = list.map((x) => ({ email: x.sendAsEmail.toLowerCase(), primary: x.isPrimary === true, verified: x.isPrimary === true || x.verificationStatus === undefined || x.verificationStatus === "accepted" }));
+  if (!mayUse(senders, address)) throw new Refused(`the mailbox cannot send as ${address}: add it as a verified "Send mail as" address in Gmail settings`);
+}
+
+/** A From header: the agent's name (when it has one that is plain) and the address. */
+function fromHeader(name: string | undefined, address: string): string {
+  const plain = (name ?? "").replace(/["\\<>\r\n]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  if (!plain) return address;
+  const word = encoded(plain);
+  return `${word === plain ? `"${plain}"` : word} <${address}>`;
 }
 
 const Thread = z.object({ messages: z.array(GmailMessage).optional() }).loose();
@@ -236,6 +306,48 @@ export const gmailWrites: Record<string, Write> = {
       const inReplyTo = heldHeader("in-reply-to"), references = heldHeader("references");
       const raw = mimeMessage({ to: a.to, cc: a.cc, bcc: a.bcc, subject, body: a.body, ...(inReplyTo ? { inReplyTo } : {}), ...(references ? { references } : {}) });
       return { requests: [request("POST", `${gmail(c.g)}/drafts/send`, { body: { id: a.draft_id, message: { raw, threadId: held.threadId } } })] };
+    },
+  ),
+
+
+  gmail_summon_reply: write(
+    "The kernel's own: a summoned agent's answer by email, as a reply-all to the message that summoned it, in its thread, from the agent's own address (a conversation that came in at one) or from the owner's account. Agents never call it; their final message on a summoned task is the reply.",
+    SummonReply,
+    async (a, c) => {
+      const at = summonedAt(a);
+      if (!a.to?.length) throw new Refused("the reply's recipients are filled in by the code host from the message answered");
+      const m = await anchorOf(c, at);
+      const msgId = header(m, "Message-ID");
+      const subject = header(m, "Subject") ?? "";
+      const name = at.address ? z.object({ name: z.string() }).safeParse(await c.ctx.host("agent.key", {}).catch(() => undefined)) : undefined;
+      const raw = mimeMessage({
+        ...(at.address ? { from: fromHeader(name?.success ? name.data.name : undefined, at.address) } : {}),
+        to: a.to, cc: a.cc, subject: /^re:/i.test(subject) ? subject : `Re: ${subject || "(no subject)"}`, body: a.text,
+        ...(msgId ? { inReplyTo: msgId } : {}), references: [header(m, "References"), msgId].filter(Boolean).join(" ") || undefined,
+      });
+      return { requests: [request("POST", `${gmail(c.g)}/messages/send`, { body: { raw, threadId: m.threadId } })] };
+    },
+    async (a, c, recheck) => {
+      const at = summonedAt(a);
+      // Right before the send only the sending identity is read again: the recipients stay what the reply was decided with.
+      if (recheck) {
+        if (at.address) await sendingAs(c, at.address);
+        return a;
+      }
+      // The conversation is one this task was summoned from: an agent cannot name another thread.
+      const marked = Marked.safeParse(await c.ctx.host("task.conversation", {}).catch(() => undefined));
+      if (!marked.success || !marked.data.conversations.includes(a.conversation)) throw new Refused("that is not a conversation this task was summoned from");
+      if ((await c.owner()).toLowerCase() !== at.email) throw new Refused("the conversation is another Google account's");
+      const m = await anchorOf(c, at);
+      if (at.address) await sendingAs(c, at.address);
+      const from = at.address ?? at.email;
+      const { to, cc } = replyAll(m, new Set([at.email, from]));
+      // The owner writing only to themselves gets the answer back.
+      if (!to.length && fromOwner(m)) to.push(at.email);
+      if (!to.length) throw new Refused("nobody to reply to");
+      if (to.length + cc.length > MAX_RECIPIENTS) throw new Refused(`more than ${MAX_RECIPIENTS} recipients`);
+      const { to: _to, cc: _cc, from: _from, ...rest } = a;
+      return { ...rest, to, ...(cc.length ? { cc } : {}), ...(at.address ? { from } : {}) };
     },
   ),
 

@@ -21,6 +21,13 @@ test("reset drops fields and nested leaves back to the preset, and a map it empt
   expect(p.loosened).toContain("acme/web.by_tier.trivial.merge");
 });
 
+test("a tier's approval is reset to the preset like its merge, and skip has none to reset", () => {
+  const own = { defaults: "cautious", repos: { "acme/web": { by_tier: { standard: { approve: "on", merge: "off" }, trivial: { approve: "off" } } } } };
+  const p = plan({ repo: "acme/web", change: { reset: ["by_tier.standard.approve", "by_tier.trivial.approve"] } }, own, false, FLEET);
+  expect(ship(p).repos["acme/web"]).toEqual({ by_tier: { standard: { merge: "off" } } });
+  expect(() => plan({ repo: "acme/web", change: { reset: ["by_tier.skip.approve"] } }, own, false, FLEET)).toThrow("can't reset");
+});
+
 test("reset takes only listed fields as a list", () => {
   expect(() => plan({ repo: "acme/web", change: { reset: ["preset"] } }, raw, false, FLEET)).toThrow("can't reset");
   expect(() => plan({ repo: "acme/web", change: { reset: "caps.rounds" } }, raw, false, FLEET)).toThrow("list of fields");
