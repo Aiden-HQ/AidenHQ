@@ -29,7 +29,7 @@ afterEach(async () => {
 // clock. The recorded updates are dated before that, so they would be history: the account's start moves back only once
 // the sync has made the row, else its later connect restarts it.
 async function liveSinceLongAgo(w: HostWorld) {
-  await until("the accounts sync connected the bot", async () => (await w.q("select 1 from core.source_accounts where workspace_id = $1 and source = 'telegram_bot' and account = 'default'", [w.ws])).length === 1, 20_000);
+  await until("the accounts sync connected the bot", async () => (await w.q("select 1 from core.source_accounts where workspace_id = $1 and source = 'telegram_bot' and account = 'default' and disconnected_at is null", [w.ws])).length === 1, 20_000);
   await w.q("update core.source_accounts set live_since = '2020-01-01' where workspace_id = $1 and source = 'telegram_bot' and account = 'default'", [w.ws]);
 }
 
