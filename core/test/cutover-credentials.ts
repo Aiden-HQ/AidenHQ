@@ -29,7 +29,8 @@ export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault:
       Object.entries(m.connections ?? {}).map(([n, c]) => {
         if (c.transport.kind !== "mcp") return [n, c];
         const fill = (x: string) => x.replace(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g, (all, k: string) => String(d.settings?.get(k) ?? all));
-        const headers = c.transport.headers ? Object.fromEntries(Object.entries(c.transport.headers).map(([h, v]) => [h, fill(v)])) : undefined;
+        // An unset header setting reads as its default (empty), as the live registry's does.
+        const headers = c.transport.headers ? Object.fromEntries(Object.entries(c.transport.headers).map(([h, v]) => [h, v.replace(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g, (_all, k: string) => String(d.settings?.get(k) ?? ""))])) : undefined;
         return [n, { ...c, transport: { ...c.transport, url: fill(c.transport.url), ...(headers ? { headers } : {}) } }];
       }),
     ),

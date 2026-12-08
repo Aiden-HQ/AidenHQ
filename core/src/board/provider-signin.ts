@@ -345,12 +345,15 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
   async function keyTest(ws: WorkspaceId, id: ProviderId): Promise<z.infer<typeof ConnectionTested> | Refusal> {
     const k = d.keys?.[id];
     if (!k) return refuse("not_wired", `${id}'s check isn't available on this install`);
-    const r = await k.check(d.credentials.secret(k.secret) ?? "");
+    const tested = d.credentials.secret(k.secret) ?? "";
+    const r = await k.check(tested);
+    // A key saved while this check ran is that save's to report: the older key's answer never overwrites it.
+    const current = (d.credentials.secret(k.secret) ?? "") === tested;
     if (r === true) {
-      await report(ws, id, { status: "connected" });
+      if (current) await report(ws, id, { status: "connected" });
       return { state: "connected" };
     }
-    await report(ws, id, r.kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: r.message });
+    if (current) await report(ws, id, r.kind === "auth" ? { status: "needs_connect" } : { status: "problem", problem: r.message });
     return refuse("signin_failed", r.message);
   }
 

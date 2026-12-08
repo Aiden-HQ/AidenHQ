@@ -218,6 +218,36 @@ async function fillSettings(ctx: StepCtx, port: CredentialsPort, dir: string, co
 }
 
 /**
+ * The settings a key-signed connection's address and headers name, read from the module's own declaration (the kernel's view
+ * already holds each unset one's default there). Each still empty that legacy kept in its vault under its own name is saved, and
+ * the kernel's view is waited for; returns those still empty.
+ */
+async function keySettings(ctx: StepCtx, dir: string, m: Manifest, connection: string, port: CredentialsPort): Promise<string[]> {
+  const keys = waitingOn(m.connections?.[connection]);
+  const saved: string[] = [];
+  const empty: string[] = [];
+  for (const key of keys) {
+    const [cur] = await ctx.settings.read(ctx.ws, [{ kind: "setting", key }]);
+    if (cur && cur.value !== "" && cur.value !== null && cur.value !== undefined) continue;
+    const value = text(dir, key);
+    if (!value) {
+      empty.push(key);
+      continue;
+    }
+    await saveIfDiffers(ctx, { kind: "setting", key }, value);
+    saved.push(value);
+  }
+  // The kernel's view of its settings follows a saved row a moment later: the connection's address and headers then carry each value.
+  const shows = () => {
+    const t = port.decl(connection)?.transport;
+    const texts = t?.kind === "mcp" ? [t.url, ...Object.values(t.headers ?? {})] : t?.kind === "http" ? [t.base] : [];
+    return saved.every((v) => texts.includes(v));
+  };
+  for (let i = 0; i < 100 && !shows(); i++) await Bun.sleep(100);
+  return empty;
+}
+
+/**
  * The settings of a module whose value legacy kept in its vault under the setting's own name (`jira_url`, `primer_mcp_url`): an
  * address-like setting (declared `type: url`, or named `*_url`). The dry run's plan and the tail read the same list.
  */
@@ -333,7 +363,7 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
       // A key is bound to its connection's destination when it is saved: the address and header settings legacy kept in its vault
       // go in first, and the kernel's view follows them, or the key is bound to no address and reads signed out once they do.
       for (const c of signs) {
-        const unset = await fillSettings(ctx, port, dir, c);
+        const unset = await keySettings(ctx, dir, m, c, port);
         if (unset.length) await list("connection", `${c}/${CARRIED_ACCOUNT}`, `legacy kept no value for the setting ${unset.join(", ")}, which the new connection reads: set it, then paste its key again`);
       }
       // Saved whole by an earlier run of this stage (the key, and each connection's sign-in from it): saving again would log
