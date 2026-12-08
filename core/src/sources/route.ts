@@ -218,7 +218,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     // The new chat's first run carries the follow-up's own thread, so the agent can read the discussion it answers.
     const context = where === undefined ? undefined : { body: { kind: "summon", connection, conversation: where.key, message: f.id ?? `${f.resource ?? ""}:${f.thread ?? ""}` } };
     const t = (where ? await conversationChat(w, AgentId.parse(claim.agent), e.actor, where, undefined, context) : undefined) ?? TaskId.parse(task);
-    await comment(w, t, { body: lineOf(f, owner), by: e.actor });
+    await comment(w, t, { body: lineOf(f, owner), by: e.actor, effect: { key: `summon:${id}:${e.position}`, item: `summon:${id}` } });
     // The filed claim holds the line too, so no other claim's release hands it to triage.
     await tx.query("update core.summon_claims set events = array_append(events, $3::bigint) where workspace_id = $1 and id = $2", [ws, id, e.position.toString()]);
     await eventDisposition(tx, ws, e, "held", `held: ${t}`, { task: t });

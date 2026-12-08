@@ -314,6 +314,22 @@ test("Slack: an attempt answers in the DM of the words it had read, not one that
   expect((await at(z.string().parse(attempts[1]?.["id"])))?.conversation).toBe("slack|acct|D0TWO|");
 });
 
+test("Slack: a follow-up in the first DM is answered there, not in the DM summoned since", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("One.") }, { events: answer("Two.") }, { events: answer("One again.") });
+  await s.post({ connection: "slack", id: "D0ONE:300.1", resource: "D0ONE", text: "cc Ada one", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  await s.post({ connection: "slack", id: "D0TWO:310.1", resource: "D0TWO", text: "cc Ada two", owner: true });
+  await s.filed(2);
+  await s.lw.settled(task, 2);
+  await s.post({ connection: "slack", id: "D0ONE:300.2", resource: "D0ONE", text: "one more thing here", owner: true });
+  await s.lw.settled(task, 3);
+  const rows = await ownerWrites(s);
+  expect(rows.map((r) => replyOf([r]).conversation)).toEqual(["slack|acct|D0ONE|", "slack|acct|D0TWO|", "slack|acct|D0ONE|"]);
+  expect(await notices(s.lw)).toEqual([]);
+});
+
 test("Slack: the owner's reply in a thread under a DM summons is answered in that thread, never in a sibling DM", async () => {
   const s = await setup();
   s.lw.replyAs(s.ada, { events: answer("Top-level.") }, { events: answer("Other DM.") }, { events: answer("In the thread.") });
