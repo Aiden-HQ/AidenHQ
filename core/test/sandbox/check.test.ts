@@ -39,9 +39,9 @@ const git = (cwd: string, ...args: string[]) => sh("git", ["-c", "user.name=T", 
 
 const state = mkdtempSync(join(tmpdir(), "ahq-ck-"));
 const data = mkdtempSync(join(tmpdir(), "ahq-ck-data-"));
-// The SBOM tests run inside CI's 12-minute `core-sandbox` job. The launcher's host scan gives up after 8 minutes, so each test
-// is capped at 10: a stalled scan fails the test that ran it (bun names it) with the launcher's own timed-out line, not a job
-// cancelled with the last passing test as the only clue.
+// The SBOM tests run inside CI's 20-minute `core-sandbox` job. The launcher's host scan gives up after 8 minutes and keeps its
+// inventory for 15, so the suite scans the host once; each test is capped at 10, so a stalled scan fails the test that ran it
+// (bun names it) with the launcher's own timed-out line, under the job's 20.
 const SBOM_TEST_MS = 10 * 60_000;
 const judge = join(data, "judge");
 let kernelPort = 0, controlPort = 0, boxPort = 0, hostIp = "", proc: ReturnType<typeof Bun.spawn> | undefined;
@@ -293,9 +293,6 @@ test("the check box writes the SBOM batch the security scan reads", async () => 
     const hostDoc = z.object({ source: z.object({ name: z.string() }), artifacts: z.array(z.object({ name: z.string() })) }).parse(JSON.parse(hostRaw));
     expect(hostDoc.source.name).toBe("host");
     if (linux) expect(hostDoc.artifacts.map((a) => a.name)).toContain("dpkg");
-    // The host target is its OS packages and the binaries in them: the file catalogers that hash every file are off, so a host
-    // whose /usr and /opt hold tool caches finishes in the job's budget (2026-12-08: they ran the scan past its timeout).
-    expect(hostRaw).not.toMatch(/file-(content|digest|executable|metadata)-cataloger/);
   }
   // Every image the launcher staged is a line: its own image at least, scanned or with its error.
   const images = lines.filter((l) => l[0]?.startsWith("image:"));

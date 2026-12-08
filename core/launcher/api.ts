@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, cpSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -10,7 +10,7 @@ import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, sessionSecrets } from "./kinds.ts";
-import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, HOST_CATALOGERS, LABEL, PRODUCT_OUT_OF_SCOPE } from "./protocol.ts";
+import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, LABEL, PRODUCT_OUT_OF_SCOPE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
 import { ciNetworkReady, runnerBusy, startRunner } from "./runner.ts";
@@ -319,6 +319,14 @@ export function controlServer(cfg: Config, runtime: string) {
   // in Docker's default runtime (the sandbox runtime is for untrusted images). The scan leaves out the install's own folders,
   // Docker's storage and what no apt upgrade clears (homes, caches, node_modules). `host.json` is its SBOM, or `host.err` says
   // why there is none; aidenhq-sbom turns either into the `host` line of the batch.
+  // One successful inventory is kept for a few minutes (`host-sbom.json`): the host is the same for every check, and a suite of
+  // SBOM checks would otherwise scan all of /usr and /opt once per check. A failed or skipped scan is never kept.
+  const HOST_SBOM_TTL_MS = 15 * 60_000;
+  const hostSbom = join(cfg.state, "host-sbom.json");
+  // Toolchains and SDK caches a CI runner ships (/opt/hostedtoolcache, Android, .NET, /usr/share/dotnet). They are nobody's
+  // installed host packages and walking them is what took the sandbox job past its 12 minutes (2026-12-08); skipped only where
+  // they exist, so an install's own host scan is unchanged.
+  const RUNNER_CACHE = ["opt/hostedtoolcache", "opt/android-sdk", "opt/microsoft", "usr/share/dotnet"];
   async function stageHost(id: string, next: string, job: { cancelled: boolean }) {
     const work = join(next, "hostwork"), name = `aidenhq-sbom-${id}-host`;
     mkdirSync(work, { recursive: true });
@@ -330,18 +338,38 @@ export function controlServer(cfg: Config, runtime: string) {
         writeFileSync(join(next, "host.err"), `skipped: ${gb(freeBytes())} GB free, under the ${cfg.sbomMinFreeGb} GB floor`);
         return;
       }
-      const skip = [...HOST_SKIP, cfg.state, ...cfg.hostSkip].flatMap((p) => ["--exclude", `./${p.replace(/^\/+/, "")}/**`]);
+      // A recent inventory is this host's, made under this scan's own exclusions and catalogers (both constants here). A file
+      // removed between the check and the copy is simply not reused.
+      try {
+        const age = Date.now() - statSync(hostSbom).mtimeMs;
+        if (age < HOST_SBOM_TTL_MS) {
+          cpSync(hostSbom, join(next, "host.json"));
+          console.error(`launcher: host scan for ${id} reused an inventory ${Math.round(age / 1000)}s old`);
+          return;
+        }
+      } catch {}
+      const cache = RUNNER_CACHE.filter((p) => existsSync(`/${p}`));
+      if (cache.length) console.error(`launcher: host scan for ${id} leaves out the CI runner's caches: ${cache.join(", ")}`);
+      const skip = [...HOST_SKIP, cfg.state, ...cfg.hostSkip, ...cache].flatMap((p) => ["--exclude", `./${p.replace(/^\/+/, "")}/**`]);
       const scan = await docker([
         "run", "--rm", "--name", name, "--network", "none", "--runtime=runc", "--user", ctx().user, "--memory", "6144m", "--cpus", "2", "--pids-limit", "1024",
         "-e", "SYFT_CHECK_FOR_APP_UPDATE=false", "-e", "TMPDIR=/work", "-e", "XDG_CACHE_HOME=/work", "-v", `${work}:/work`, "-v", "/:/host:ro", SYFT_IMAGE,
-        "scan", "dir:/host", ...skip, "--exclude", "**/node_modules/**", ...HOST_CATALOGERS, "--source-name", "host", "-q", "-o", "syft-json=/work/sbom.json",
+        "scan", "dir:/host", ...skip, "--exclude", "**/node_modules/**", "--source-name", "host", "-q", "-o", "syft-json=/work/sbom.json",
       // Under the SBOM test's own cap and CI's job timeout, so an overrun is a named line here (with the seconds above), never
-      // a job cancelled with no output: legacy's daily scan has the same 30 minutes.
+      // a job cancelled with no output.
       ], { timeoutMs: 8 * 60_000 });
       console.error(`launcher: host scan for ${id} ended after ${Math.round((Date.now() - started) / 1000)}s (exit ${scan.exitCode ?? "none"}${scan.timedOut ? ", timed out" : ""})`);
       if (scan.timedOut) await docker(["rm", "-f", name]);
       if (job.cancelled) return;
-      if (scan.exitCode === 0 && stripConfig(join(work, "sbom.json"), join(next, "host.json"))) return;
+      if (scan.exitCode === 0) {
+        // Published by rename, so a concurrent staging reads a whole inventory or none; the temp name is this scan's own.
+        const tmp = `${hostSbom}.${process.pid}.${Date.now()}`;
+        if (stripConfig(join(work, "sbom.json"), tmp)) {
+          renameSync(tmp, hostSbom);
+          cpSync(hostSbom, join(next, "host.json"));
+          return;
+        }
+      }
       writeFileSync(join(next, "host.err"), oneLine(scan.stderr, "the host could not be inventoried"));
     } finally {
       rmSync(work, { recursive: true, force: true });
