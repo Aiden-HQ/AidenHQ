@@ -7,7 +7,9 @@ prompts:
   - id: memory
     file: prompts/learned.md
     order: last
-    # The port carries `tools_any: [core.memory_*]`, but core's prompt view (core/src/loop/render.ts:99, AgentView.tools)
-    # holds only tools in core.grants, and core's memory tools are always offered (`granted: false`, core/src/loop/tools.ts:547),
-    # never granted — so that selector would match no agent and drop the prompt for every one of them. Keep it unconditional
-    # here until core's selector view counts always-offered core tools; core always renders its own `## Memory` block anyway.
+    when:
+      tools_any:
+        - core.memory_note
+        - core.memory_forget
+        - core.memory_read
+        - core.memory_rewrite
