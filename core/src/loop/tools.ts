@@ -38,7 +38,7 @@ const ADVISOR_CALLS = 5;
 const ADVISOR_BRIEF_MIN = 40;
 const FANOUT_RESULT_MAX = 2_000;
 const LIST_MAX = 50;
-// One comment read in full by `task_get` stays inside one fenced tool result.
+// A page of one comment `task_get` reads in full stays inside one fenced tool result.
 const READ_FULL = 12_000;
 // `task_attachment` reads a file as text only when its type says it is text, a page of this many characters at a time.
 const TEXT_MIME = /^(text\/|application\/(json|xml|yaml|x-yaml|toml|x-ndjson)\b|[^;]*\+(json|xml)\b)/i;
@@ -177,7 +177,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   ask: coreTool({
     access: "write", fenced: false,
-    text: "A judgement you can't make yourself, even with your handbook, the brief, the owner's decisions and the advisor, goes to whoever makes it: ask them and wait for the answer. It goes to whoever asked for this task: the owner on their own task or your chat with them, the agent that delegated it, else the Fleet Steward, which settles it from the owner's decisions (the chief of staff asks the owner). `question` is the decision you need, with the context, the options and your recommendation. Offer `questions` with options (recommended first) when the answer is a choice: the owner taps one. The answer comes back to this run.",
+    text: "A judgement you can't make yourself, even with your handbook, the brief, the owner's decisions and the advisor, goes to whoever makes it: ask them and wait for the answer. It goes to whoever asked for this task: the owner on their own task or your chat with them, the agent that delegated it, else the Fleet Steward, which settles it from the owner's decisions; with no Steward (and for the chief of staff), the owner. `question` is the decision you need, with the context, the options and your recommendation. Offer `questions` with options (recommended first) when the answer is a choice: the owner taps one. The answer comes back to this run.",
     // `questions`: choices the owner can answer with one tap (recommended option first); they may always answer in their own words.
     schema: z.object({ question: z.string().min(1).max(4_000), questions: Questions.optional() }),
     run: async ({ a, name }, p) => {
@@ -212,9 +212,16 @@ ${fence(r.reply, "answer")}`);
   }),
   task_get: coreTool({
     access: "read", fenced: true, status: true,
-    text: "A task by number (this task when omitted): its title, status, the task it is part of, its body and latest comments (the latest 10, or `limit` of them, at most 100; the oldest drop first when the reply would pass about 14,000 characters), each with its id and who wrote it, cut at 1,000 characters. `comment` (an id) reads that one comment in full. `since` (a UTC instant) reads every comment after it instead, oldest first, so none is missed when many arrived: when they don't all fit, the reply names the `since` to read on from.",
-    // `comment`: one comment in full (as legacy's task_comments `comment`); `since`: every comment after that instant, paged forward.
-    schema: z.object({ task: Num.optional(), limit: z.number().int().min(1).max(100).optional(), comment: z.uuid().optional(), since: z.iso.datetime({ offset: true }).optional() }),
+    text: "A task by number (this task when omitted): its title, status, the task it is part of, its body and latest comments (the latest 10, or `limit` of them, at most 100; the oldest drop first when the reply would pass about 14,000 characters), each with its id and who wrote it, cut at 1,000 characters. `comment` (an id) reads that one comment in full (a long one in pages: pass the `offset` the reply names). `since` (a UTC instant) reads every comment after it instead, oldest first, so none is missed when many arrived; the reply ends with the `after` (a comment id) to read on from, now or on a later check.",
+    // `comment`: one comment in full, paged by `offset` (legacy task_comments `comment`); `since` or `after`: every comment after that instant or comment, oldest first.
+    schema: z.object({
+      task: Num.optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+      comment: z.uuid().optional(),
+      offset: z.number().int().min(0).optional(),
+      since: z.iso.datetime({ offset: true }).optional(),
+      after: z.uuid().optional(),
+    }),
     run: async ({ a, ws, read }, p) => {
       const out = await read(async (tx) => {
         const { rows } = await tx.query(
@@ -227,12 +234,16 @@ ${fence(r.reply, "answer")}`);
           [ws, p.task ?? null, a.task],
         );
         if (!rows[0]) return null;
-        // Newest first, as the reply budget keeps the newest; `since` reads forward from that instant instead.
+        // Newest first, as the reply budget keeps the newest; `since`/`after` read forward instead, in (at, id) order, so a page
+        // boundary between comments of one instant neither skips nor repeats one.
+        const forward = p.since !== undefined || p.after !== undefined;
         const c = await tx.query(
-          `select c.id, c.author, c.authority, c.body, c.at, g.key as agent from core.comments c left join core.agents g on g.workspace_id = c.workspace_id and g.id::text = c.author->>'agent'
-           where c.workspace_id = $1 and c.task_id = $2 and ($4::uuid is null or c.id = $4) and ($5::timestamptz is null or c.at > $5)
-           order by case when $5::timestamptz is null then c.at end desc, c.at asc, c.id desc limit $3`,
-          [ws, rows[0].id, p.since ? 100 : (p.limit ?? 10), p.comment ?? null, p.since ?? null],
+          `select c.id, c.author, c.authority, c.body, g.key as agent from core.comments c left join core.agents g on g.workspace_id = c.workspace_id and g.id::text = c.author->>'agent'
+           where c.workspace_id = $1 and c.task_id = $2 and ($4::uuid is null or c.id = $4)
+             and ($5::timestamptz is null or c.at > $5)
+             and ($6::uuid is null or (c.at, c.id) > (select a.at, a.id from core.comments a where a.workspace_id = $1 and a.task_id = $2 and a.id = $6))
+           order by ${forward ? "c.at, c.id" : "c.at desc, c.id desc"} limit $3`,
+          [ws, rows[0].id, forward ? 100 : (p.limit ?? 10), p.comment ?? null, p.since ?? null, p.after ?? null],
         );
         // Who wrote each comment, as the core knows it: the task's assignee, another agent by key, the owner, or the source it came from.
         const who = (r: Record<string, unknown>) => {
@@ -246,33 +257,41 @@ ${fence(r.reply, "answer")}`);
             rows[0].schedule ? `\nRepeats on schedule ${String(rows[0].schedule)}: cron ${String(rows[0].cron)}, tz ${String(rows[0].tz)}, paused ${String(rows[0].paused)}; revisions: ${String(rows[0].revs ?? "none changed yet")}` : ""
           }`,
           body: cap(stripHidden(String(rows[0].body)), 6_000),
-          // One named comment is read in full (within one tool result); the list cuts each at 1,000 characters.
-          comments: c.rows.map((r) => ({ at: r.at instanceof Date ? r.at.toISOString() : String(r.at), text: `[${String(r.id)}] by ${who(r)}:\n${cap(stripHidden(String(r.body)), p.comment ? READ_FULL : 1_000)}` })),
+          comments: c.rows.map((r) => ({ id: String(r.id), by: `[${String(r.id)}] by ${who(r)}:`, body: stripHidden(String(r.body)) })),
         };
       });
-      const t = z.object({ head: z.string(), body: z.string(), comments: z.array(z.object({ at: z.string(), text: z.string() })) }).nullable().parse(out);
+      const t = z.object({ head: z.string(), body: z.string(), comments: z.array(z.object({ id: z.string(), by: z.string(), body: z.string() })) }).nullable().parse(out);
       if (!t) return error("unknown_task", `no task #${p.task}`);
-      if (p.comment) return t.comments[0] ? ok(`${t.head}\n\n---\n${t.comments[0].text}`) : error("unknown_comment", `task #${p.task ?? "(this task)"} has no comment ${p.comment}`);
-      if (p.since) {
-        // Oldest first from `since`: what fits the budget, then where to read on from, so none is missed.
+      if (p.comment) {
+        const one = t.comments[0];
+        if (!one) return error("unknown_comment", `that task has no comment ${p.comment}`);
+        const from = p.offset ?? 0;
+        const page = one.body.slice(from, from + READ_FULL);
+        const rest = from + page.length < one.body.length ? `\n\n(${one.body.length - from - page.length} more characters: read on with offset ${from + page.length})` : "";
+        return ok(`${t.head}\n\n---\n${one.by}\n${page}${rest}`);
+      }
+      const shown = (c: { by: string; body: string }) => `${c.by}\n${cap(c.body, 1_000)}`;
+      if (p.since !== undefined || p.after !== undefined) {
+        // Oldest first: what fits the budget, then the comment to read on after, so none is missed.
         let room = 14_000 - t.head.length;
-        const kept: { at: string; text: string }[] = [];
+        const kept: { id: string; text: string }[] = [];
         for (const c of t.comments) {
-          room -= c.text.length + 6;
+          room -= shown(c).length + 6;
           if (room < 0 && kept.length) break;
-          kept.push(c);
+          kept.push({ id: c.id, text: shown(c) });
         }
-        const last = kept.at(-1);
-        const more = kept.length < t.comments.length || t.comments.length === 100 ? `\n\nMore comments follow: read on with since ${last?.at ?? p.since}.` : "";
-        return ok(`${[t.head, ...kept.map((c) => `---\n${c.text}`)].join("\n\n")}${kept.length ? "" : "\n\nNo comments since then."}${more}`);
+        const last = kept.at(-1)?.id ?? p.after;
+        const more = kept.length < t.comments.length || t.comments.length === 100;
+        const next = last ? `\n\n${more ? "More comments follow: read on" : "That is every comment so far: a later check reads on"} with after ${last}.` : "\n\nNo comments since then.";
+        return ok(`${[t.head, ...kept.map((c) => `---\n${c.text}`)].join("\n\n")}${next}`);
       }
       // The newest comments win the reply budget: older ones drop first, never the latest.
       let room = 14_000 - t.head.length - t.body.length;
       const kept: string[] = [];
       for (const c of t.comments) {
-        room -= c.text.length + 6;
+        room -= shown(c).length + 6;
         if (room < 0 && kept.length) break;
-        kept.push(c.text);
+        kept.push(shown(c));
       }
       return ok([t.head, t.body, ...kept.reverse().map((c) => `---\n${c}`)].join("\n\n"));
     },
