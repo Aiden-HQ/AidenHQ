@@ -16,7 +16,7 @@ type Doc = { services: Record<string, Svc>; volumes?: Record<string, unknown>; n
 
 const pins = JSON.parse(readFileSync(new URL("../../release-pins.json", import.meta.url), "utf8")) as Pins;
 // The images the release workflow builds itself (aidenhq-distro's release-core.yml), which the pins may not name.
-const BUILT = new Set(["telegram-adapter", "whatsapp-adapter", "gate", "computer", "monitoring-prometheus", "monitoring-alertmanager"]);
+const BUILT = new Set(["telegram-adapter", "whatsapp-adapter", "gate", "computer", "monitoring-prometheus", "monitoring-alertmanager", "monitoring-grafana", "server-manager-ssh"]);
 const DIGEST = `sha256:${"9".repeat(64)}`;
 // The release as the workflow writes it: the pins, plus a digest for each image it builds.
 const release: CoreManifest = manifest({ images: { ...manifest().images, ...pins.images, ...Object.fromEntries([...BUILT].map((b) => [b, `ghcr.io/aiden-hq/${b}@${DIGEST}`])) }, foreign: pins.foreign });
