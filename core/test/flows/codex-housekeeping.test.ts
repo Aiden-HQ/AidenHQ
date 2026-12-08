@@ -153,6 +153,9 @@ const tracked = async (x: World, n: number) => {
   const a: AgentId = await x.agent("eng");
   const task: TaskId = await x.task(a, { title: "t" });
   await x.settled(task);
+  // The pass the world starts with (its open and the first notifications kick one) ends before any row is tracked: a pass already in
+  // flight would read these rows ahead of the test, or take the box before the test means it to.
+  await x.core.sandbox?.pass();
   // Running rows the launcher knows nothing of: a pass reads one result per row, in `queued_at` order.
   const old = new Date(Date.now() - 3600_000);
   await x.db.owner.tx(async (t) => {
@@ -211,7 +214,8 @@ test("a pass in flight takes a box that commits during it before its next tracke
   const release = Promise.withResolvers<void>();
   launcher.gate.hold = release.promise;
   launcher.calls.length = 0;
-  x.core.sandbox?.wake();
+  // The pass is idle (`tracked` waited for the last one), so this starts a new one; it is awaited at the end.
+  const pass = x.core.sandbox?.pass();
   await until("the pass reads its first tracked row", async () => launcher.calls.some((c) => c.call.startsWith("GET /runs/bld-")));
   await commit();
   release.resolve();
@@ -223,4 +227,5 @@ test("a pass in flight takes a box that commits during it before its next tracke
   const held = calls.findIndex((c) => c.startsWith("GET /runs/bld-"));
   expect(calls.slice(held, calls.findIndex((c) => c.startsWith("GET /runs/sbx-new"))).filter((c) => c === "GET /runs")).toEqual([]);
   await until("every tracked row is read", async () => new Set(launcher.calls.filter((c) => c.call.startsWith("GET /runs/bld-")).map((c) => c.call)).size === 20);
+  await pass;
 });

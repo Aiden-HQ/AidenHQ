@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,49 +22,71 @@ const OTHER_BOT = ["xoxb", "3333", "4444", "other0123456789abcdef0123"].join("-"
 const APP_TOKEN = ["xapp", "1", "A0123456789", "1234567890", "abcdef0123456789abcdef"].join("-");
 
 // The fake websocket: every socket gets Slack's hello; the acks the module sends are recorded with what the event log
-// held when each arrived, so "acked after stored" is something the test can read.
+// held when each arrived, so "acked after stored" is something the test can read. Each world owns one (its own server, sockets and
+// acks): a closed world's reconnect, or a connection still being upgraded when it closed, can only land in its own, never in the
+// next test's. `SLACK_SOCKET_TRACE=1` prints every frame, ack and connection with the time, so a failure in CI explains itself.
 type Ack = { envelope_id: string; stored: number };
-const sockets: { name: string; closed: boolean; send(data: string): void; close(code?: number): void }[] = [];
-const acks: Ack[] = [];
+type Sock = { name: string; closed: boolean; send(data: string): void; close(code?: number): void };
 const hello = (name: string) => ({ type: "hello", num_connections: 1, connection_info: { app_id: name === "instance" ? "A1" : (APPS[name]?.app_id ?? "A?") } });
-let onAck: (id: string) => Promise<number> = async () => 0;
-let vendor: ReturnType<typeof Bun.serve<{ name: string }>>;
-beforeAll(() => {
-  vendor = Bun.serve<{ name: string }>({
+const t0 = Date.now();
+const trace = (world: number, what: string) => void (process.env.SLACK_SOCKET_TRACE && console.error(`[socket-test +${Date.now() - t0}ms world ${world}] ${what}`));
+let worlds = 0;
+function fakeVendor() {
+  const id = ++worlds;
+  const sockets: Sock[] = [];
+  const acks: Ack[] = [];
+  const state = { onAck: async (_id: string): Promise<number> => 0 };
+  const server = Bun.serve<{ name: string }>({
     port: 0,
     hostname: "127.0.0.1",
     // The path names the connection (the address `apps.connections.open` handed out): `/link/instance` or `/link/<agent>`.
-    fetch: (req, server) => (server.upgrade(req, { data: { name: new URL(req.url).pathname.split("/").at(-1) ?? "" } }) ? undefined : new Response("not a websocket", { status: 400 })),
+    fetch: (req, srv) => (srv.upgrade(req, { data: { name: new URL(req.url).pathname.split("/").at(-1) ?? "" } }) ? undefined : new Response("not a websocket", { status: 400 })),
     websocket: {
       open(ws) {
-        sockets.push({ name: ws.data.name, closed: false, send: (d) => void ws.send(d), close: (code) => void ws.close(code) });
+        sockets.push({ name: ws.data.name, closed: false, send: (d) => (trace(id, `-> ${ws.data.name} ${d.slice(0, 200)}`), void ws.send(d)), close: (code) => void ws.close(code) });
+        trace(id, `open ${ws.data.name} (#${sockets.length})`);
         ws.send(JSON.stringify(hello(ws.data.name)));
       },
-      close(ws) {
+      close(ws, code) {
+        trace(id, `close ${ws.data.name} code ${code}`);
         for (const s of sockets) if (s.name === ws.data.name) s.closed = true;
       },
       async message(_ws, m) {
-        const id = String((JSON.parse(String(m)) as { envelope_id?: string }).envelope_id);
-        acks.push({ envelope_id: id, stored: await onAck(id) });
+        trace(id, `<- ${String(m).slice(0, 200)}`);
+        const envelope = String((JSON.parse(String(m)) as { envelope_id?: string }).envelope_id);
+        const stored = await state.onAck(envelope);
+        acks.push({ envelope_id: envelope, stored });
+        trace(id, `ack ${envelope} stored ${stored}`);
       },
     },
   });
-});
-afterAll(() => vendor.stop(true));
+  return { id, port: server.port as number, sockets, acks, state, stop: () => server.stop(true) };
+}
+type Vendor = ReturnType<typeof fakeVendor>;
+// The running test's: reassigned by every `world()`, so the tests read the current world's sockets and acks.
+let sockets: Sock[] = [];
+let acks: Ack[] = [];
+let vendor: Vendor | undefined;
 
 let h: HostWorld | undefined;
 afterEach(async () => {
   await h?.close();
   h = undefined;
-  sockets.length = 0;
-  acks.length = 0;
-  onAck = async () => 0;
+  // Stopped after the core: nothing of this world can open a connection to a server that is gone.
+  vendor?.stop();
+  vendor = undefined;
+  sockets = [];
+  acks = [];
 });
 
 type Api = { opened: { auth: string | undefined; method: string }[]; reactions: { auth: string | undefined; body: unknown }[]; posts: { auth: string | undefined; body: Record<string, unknown> }[] };
 const reply = (v: unknown) => ({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(v)) });
 
 async function world(o: { conversations?: (auth: string | undefined, channel: string | null) => unknown; agents?: boolean; foreign?: string; mismatch?: boolean; review?: boolean; declare?: boolean } = {}) {
+  const fake = fakeVendor();
+  vendor = fake;
+  sockets = fake.sockets;
+  acks = fake.acks;
   const official = mkdtempSync(join(tmpdir(), "ahq-slack-sock-"));
   cpSync(new URL("..", import.meta.url).pathname, join(official, "slack"), { recursive: true, filter: (from) => !from.includes("/slack/test") });
   if (o.declare) {
@@ -78,7 +100,7 @@ async function world(o: { conversations?: (auth: string | undefined, channel: st
   const ada = APPS.ada;
   const botOf = (auth: string | undefined) => (auth === `Bearer ${ada?.bot_token}` ? "ada" : auth === "Bearer xoxb-bot-token" ? "instance" : auth === `Bearer ${OTHER_BOT}` ? "other" : undefined);
   const net = {
-    ...netPolicy({ allow: [`127.0.0.1:${vendor.port}`], lookup: async () => [{ address: "127.0.0.1", family: 4 }], allowHttp: true }),
+    ...netPolicy({ allow: [`127.0.0.1:${fake.port}`], lookup: async () => [{ address: "127.0.0.1", family: 4 }], allowHttp: true }),
     request: async (url: URL, r: { method: string; headers: Record<string, string>; body?: Buffer }) => {
       const auth = r.headers["authorization"];
       if (url.hostname !== "slack.com") throw new Error(`no fake for ${url.hostname}`);
@@ -89,7 +111,7 @@ async function world(o: { conversations?: (auth: string | undefined, channel: st
       if (url.pathname === "/api/apps.connections.open") {
         api.opened.push({ auth, method: r.method });
         const link = auth === `Bearer ${APP_TOKEN}` ? "instance" : auth === `Bearer ${ada?.app_token}` ? "ada" : undefined;
-        return reply(link ? { ok: true, url: `ws://wss-primary.slack.com:${vendor.port}/link/${link}?ticket=secret-ticket-${api.opened.length}` } : { ok: false, error: "invalid_auth" });
+        return reply(link ? { ok: true, url: `ws://wss-primary.slack.com:${fake.port}/link/${link}?ticket=secret-ticket-${api.opened.length}` } : { ok: false, error: "invalid_auth" });
       }
       if (url.pathname === "/api/chat.postMessage") {
         api.posts.push({ auth, body: JSON.parse(r.body?.toString() ?? "{}") });
@@ -125,7 +147,7 @@ async function world(o: { conversations?: (auth: string | undefined, channel: st
   await h.core.sources?.reconcile(h.ws, "slack", ACCOUNT);
   await until("the worker learns the account's team", async () => (await h?.db.owner.pool.query("select 1 from mod_slack.teams where account = $1 and team = $2", [ACCOUNT, TEAM]))?.rowCount === 1);
   const world = h;
-  onAck = async () => (await world.q("select 1 from events.log where source = 'slack' and kind in ('message', 'slack.command')")).length;
+  fake.state.onAck = async () => (await world.q("select 1 from events.log where source = 'slack' and kind in ('message', 'slack.command')")).length;
   if (o.agents) {
     // The agent's own app: listed in the setting, its two tokens in the secret of the same name.
     await h.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'slack_agent_apps', $2)", [h.ws, JSON.stringify([{ agent: "ada" }])]);
