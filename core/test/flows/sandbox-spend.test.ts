@@ -63,7 +63,11 @@ test("envelope children never double-count", async () => {
   // An envelope larger than what is left holds what is left: the day's $5.
   expect(await other("chk-1", 5.01)).toMatchObject({ id: expect.any(String) });
   expect(await x.held()).toBe(10);
-  expect(await other("chk-2", 1)).toMatchObject({ kind: "refused", code: "spend_limit" });
+  // Only $3 of the day is spent: what holds the rest is open reservations, which free as they settle (worth trying again).
+  expect(await other("chk-2", 1)).toMatchObject({ kind: "refused", code: "spend_held" });
+  // Spend that happened is the limit itself.
+  await x.db.owner.pool.query("update core.spend set status = 'settled', cost_usd = reserved_usd where workspace_id = $1 and status = 'reserved' and parent_id is null", [x.ws]);
+  expect(await other("chk-3", 1)).toMatchObject({ kind: "refused", code: "spend_limit" });
   // Idempotent per owner and step: a retry of the same item finds the same envelope.
   expect(await x.envelope(5, limits)).toEqual(env);
 });

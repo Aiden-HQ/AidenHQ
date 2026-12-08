@@ -57,7 +57,7 @@ async function makeRepo(bare: string, n: number): Promise<string[]> {
 }
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
-async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; instanceRepo?: string; price?: (m: string) => CatalogModel | "unlisted" } = {}) {
+async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; instanceRepo?: string; price?: (m: string) => CatalogModel | "unlisted"; provider?: "chatgpt"; chatgpt?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void } = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -73,6 +73,11 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
     await tx.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, 'w1', $2, $3, 0, 1, 'o')", [ws, agent, task]);
     await tx.query("insert into core.pending (workspace_id, agent_id, task_id, revision, item, live_run) values ($1, $2, $3, 1, 'w1', 'run-1')", [ws, agent, task]);
     await tx.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, 'run-1', $2, $3, 's', 'w1', 'owner', 1)", [ws, agent, task]);
+    // An agent run's hosted search needs its agent's web.search grant, checked on each call.
+    if (o.agent && o.agent.web !== false) {
+      await tx.query("insert into core.tools (workspace_id, connection, tool, access, description, input_schema) values ($1, 'web', 'search', 'read', 'search', '{}')", [ws]);
+      await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'web', 'search')", [ws, agent]);
+    }
     return { agent, task };
   });
   const ref: AttemptRef = { ws, agent: ids.agent, task: ids.task, attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" };
@@ -103,13 +108,15 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
     ? { sandbox: sbx, mode: "agent", prompt: "p", handbook: "", fresh: false, web: o.agent.web ?? true, repos: o.agent.repos ?? [], notes: [], agent: "A", harness: "codex", model: MODEL, effort: "high", models: [MODEL], skills: [], deadlineAt: code.deadlineAt, kernelUrl: code.kernelUrl }
     : code;
   await db.owner.tx((tx) =>
-    tx.query("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec, envelope) values ($1, $2, 'session', 'w1', 'run-1', $3, $4, 'running', $5, $6)", [
+    tx.query("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec, envelope, provider, volume) values ($1, $2, 'session', 'w1', 'run-1', $3, $4, 'running', $5, $6, $7, $8)", [
       ws,
       sbx,
       ids.agent,
       ids.task,
       JSON.stringify(spec),
       env.id,
+      o.provider ?? "openrouter",
+      o.agent ? "ws-0123456789ab" : null,
     ]),
   );
   const or = fakeServer();
@@ -138,7 +145,18 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
     tokenRefusal: gitTokenGate(db.store, (tx, ws) => autonomyIn(tx, ws, (o.catalog ?? (() => catalogOf([]).catalog))(ws))),
     render: resultText,
     tools: readTools(db.store, { read: async (r, c) => (reads.push({ ref: r, c }), { kind: "ok", result: (await o.reads?.(r, c)) ?? { ok: c.tool } }) }, () => limits),
-    gateway: { limits: () => limits, resolve: (m) => (m === "role:checker" ? MODEL : m), price: (m) => (m === MODEL ? PRICE : (o.price?.(m) ?? "unlisted")), openrouterKey: () => "or-key", upstream: o.upstream ?? or.url, trueUp: async () => 0.25 },
+    gateway: {
+      limits: () => limits,
+      resolve: (m) => (m === "role:checker" ? MODEL : m),
+      // The ChatGPT plan lists its own models: the test's one under a plan price.
+      price: (m, provider = "openrouter") => (provider === "chatgpt" ? (m === MODEL ? { ...PRICE, in: 3 } : "unlisted") : m === MODEL ? PRICE : (o.price?.(m) ?? "unlisted")),
+      openrouterKey: () => "or-key",
+      upstream: o.upstream ?? or.url,
+      trueUp: async () => 0.25,
+      ...(o.chatgpt ? { chatgpt: { send: async (body: Record<string, unknown>) => o.chatgpt!(body) } } : {}),
+      classify: (_p, _status, text) => (text.includes("usage_limit_reached") ? { kind: "quota" as const, message: "the plan's limit is reached", resetAt: new Date(2_000_000_000_000).toISOString() } : { kind: "transient" as const, message: text }),
+    },
+    ...(o.stream ? { agentStream: o.stream } : {}),
     wake: () => void woken++,
     ...(o.agentCalls ? { agentCalls: o.agentCalls } : {}),
     appRelay: sessions.relay,
@@ -447,7 +465,7 @@ test("bundles serve only the session's repos", async () => {
   expect(await sh(box, "git", "bundle", "list-heads", join(box, "pr.bundle"))).toContain(`${pr} refs/aidenhq/base/${pr}`);
 });
 
-// ADR 0024: an agent run's named repos come as a session's `also` do (the default branch); nothing else, and no box op.
+// ADR 0024: an agent run's named repos come as a session's `also` do (the default branch); nothing else.
 test("an agent box gets the bundles of its task's repos only", async () => {
   const dir = mkdtempSync(join(tmpdir(), "p6b-agent-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -462,8 +480,6 @@ test("an agent box gets the bundles of its task's repos only", async () => {
   const file = join(w.dir, "agent.bundle");
   await Bun.write(file, r);
   expect(await sh(w.dir, "git", "bundle", "list-heads", file)).toContain(`${shas.at(-1)} refs/heads/main`);
-  expect((await w.post("/v1/jobtools/module/design/login", {})).status).toBe(403);
-  expect(w.asked).toHaveLength(0);
 });
 
 test("an agent's computer reads a repo its clone scope adds (the instance repo) and nothing more: no GitHub token, no upload", async () => {
@@ -706,7 +722,7 @@ test("a box op asks as the attempt that holds the session, never for an untruste
   expect(r.headers.get("cache-control")).toBe("no-store");
   // The caller is the kernel's record of the attempt, whatever the body names.
   // The session's own record goes with it: its box, its repo, and whether it started at its default branch's head.
-  expect(w.asked).toEqual([{ ref: w.ref, module: "design", op: "login", body: { app: "acme", agent: "someone-else", task: "another-task" }, session: { sandbox: w.sbx, gen: 1, repo: "acme/app", defaultBase: true } }]);
+  expect(w.asked).toEqual([{ ref: w.ref, module: "design", op: "login", body: { app: "acme", agent: "someone-else", task: "another-task" }, session: { sandbox: w.sbx, gen: 1, repos: ["acme/app"], defaultBase: true } }]);
   expect((await w.post("/v1/jobtools/module/Design/login", {})).status).toBe(404);
   // Without the launcher's key, with another token, untrusted, or once the work item has no live attempt: nothing is asked.
   expect((await w.post("/v1/jobtools/module/design/login", {}, { authorization: `Bearer ${w.token}` })).status).toBe(403);
@@ -722,6 +738,87 @@ test("a box op asks as the attempt that holds the session, never for an untruste
   const marked = await w.post("/v1/jobtools/module/design/mark", {});
   expect(marked.status).toBe(403);
   expect(await marked.text()).toBe("forbidden");
+});
+
+test("an agent run's own computer asks box ops as a coding session does: its named repos, brought at their default branch", async () => {
+  const w = await world({ agent: { repos: ["acme/app", "acme/docs"] } });
+  const r = await w.post("/v1/jobtools/module/design/app-session", { app: "acme" });
+  expect(r.status).toBe(200);
+  expect(w.asked).toEqual([{ ref: w.ref, module: "design", op: "app-session", body: { app: "acme" }, session: { sandbox: w.sbx, gen: 1, repos: ["acme/app", "acme/docs"], defaultBase: true } }]);
+  // A later box on the same workspace (or a relaunched generation) holds whatever earlier runs checked out: not the default base.
+  await w.db.owner.tx((tx) => tx.query("insert into core.sandboxes (workspace_id, id, kind, work_item, state, spec, deadline_at, volume, created_at) select workspace_id, 'sbx_00000000000000000000000a', kind, work_item, 'collected', spec, deadline_at, volume, created_at - interval '1 hour' from core.sandboxes where id = $1", [w.sbx]));
+  expect((await w.post("/v1/jobtools/module/design/app-session", { app: "acme" })).status).toBe(200);
+  expect(w.asked.at(-1)?.session).toMatchObject({ defaultBase: false });
+  // Never from an untrusted run.
+  await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
+  expect((await w.post("/v1/jobtools/module/design/app-session", { app: "acme" })).status).toBe(403);
+  expect(w.asked).toHaveLength(2);
+});
+
+test("an agent run on the ChatGPT plan calls the Codex backend through the gateway, priced on the plan's list and billed to its envelope", async () => {
+  const sent: Record<string, unknown>[] = [];
+  const done = { type: "response.completed", response: { id: "resp_1", usage: { input_tokens: 10, output_tokens: 2 } } };
+  const w = await world({
+    agent: {},
+    provider: "chatgpt",
+    chatgpt: (body) => (sent.push(body), new Response(`data: ${JSON.stringify({ type: "response.output_text.delta", delta: "hi" })}\n\ndata: ${JSON.stringify(done)}\n\n`, { headers: { "content-type": "text/event-stream" } })),
+  });
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, provider: { order: ["x"] }, tools: [{ type: "web_search" }], max_output_tokens: 10 });
+  expect(r.status).toBe(200);
+  expect(await r.text()).toContain("response.completed");
+  // The plan's provider gets the call: no OpenRouter routing or ZDR field, the search as Codex sent it; OpenRouter gets nothing.
+  expect(sent).toHaveLength(1);
+  expect(sent[0]?.["provider"]).toBeUndefined();
+  expect(sent[0]?.["tools"]).toEqual([{ type: "web_search" }]);
+  // The backend takes no output bound, so the call holds the model's whole ceiling whatever the harness asked.
+  expect(sent[0]?.["max_output_tokens"]).toBe(PRICE.output);
+  expect(w.or.requests).toHaveLength(0);
+  // Settled from its usage at the plan's estimate.
+  await until("settled", async () => (await w.children())[0]?.status === "settled");
+  expect((await w.children())[0]?.cost).toBeCloseTo((10 * 3 + 2 * PRICE.out) / 1e6, 9);
+  // The plan serves the Responses API only, and a model it doesn't list is refused.
+  expect((await w.post("/api/v1/chat/completions", { model: MODEL, messages: [] })).status).toBe(400);
+  expect((await w.post("/api/v1/responses", { model: "other/model", input: "a" })).status).toBe(400);
+  // A coding session on the plan's provider gets no model calls here.
+  const code = await world({ provider: "chatgpt", chatgpt: () => new Response("{}") });
+  expect((await code.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(403);
+});
+
+test("a revoked web.search grant turns an agent box's hosted search off on its next call", async () => {
+  const w = await world({ agent: {} });
+  w.or.reply({ status: 200, body: JSON.stringify({ id: "gen-w2", object: "response", usage: { input_tokens: 1, output_tokens: 1, cost: 0.001 } }), headers: { "content-type": "application/json" } });
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "web_search" }] })).status).toBe(200);
+  await w.db.owner.tx((tx) => tx.query("delete from core.grants where connection = 'web'"));
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "web_search" }] })).status).toBe(403);
+});
+
+test("a provider's plan limit pauses an agent run: the box is told not to retry and its run state says when it resets", async () => {
+  const limit = JSON.stringify({ error: { code: "usage_limit_reached", resets_at: 2_000_000_000 } });
+  const w = await world({ agent: {}, provider: "chatgpt", chatgpt: () => new Response(limit, { status: 429, headers: { "content-type": "application/json" } }) });
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(r.status).toBe(400);
+  expect(((await r.json()) as { error: { type: string } }).error.type).toBe("provider_paused");
+  const state = (await w.db.store.pool.query("select run_state from core.sandboxes where id = $1", [w.sbx])).rows[0]?.run_state;
+  expect(state).toMatchObject({ paused: { kind: "quota", message: expect.any(String) } });
+  // A limit the plan reports inside a 200 stream pauses the run too; the event itself goes on and ends the turn.
+  await w.db.owner.tx((tx) => tx.query("update core.sandboxes set run_state = null"));
+  const failed = { type: "response.failed", response: { id: "resp_f", error: { code: "usage_limit_reached", message: "limit" } } };
+  const s2 = await world({ agent: {}, provider: "chatgpt", chatgpt: () => new Response(`data: ${JSON.stringify(failed)}\n\n`, { headers: { "content-type": "text/event-stream" } }) });
+  const r2 = await s2.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(await r2.text()).toContain("response.failed");
+  const state2 = (await s2.db.store.pool.query("select run_state from core.sandboxes where id = $1", [s2.sbx])).rows[0]?.run_state;
+  expect(state2).toMatchObject({ paused: { kind: "quota" } });
+});
+
+test("an agent run's streamed text reaches the live preview as the attempt that holds it; a coding session's never does", async () => {
+  const got: { ref: AttemptRef; delta: string }[] = [];
+  const w = await world({ agent: {}, stream: (ref, delta) => void got.push({ ref, delta }) });
+  expect((await w.post("/stream", { text: "Checking the deploy" })).status).toBe(204);
+  expect(got).toEqual([{ ref: w.ref, delta: "Checking the deploy" }]);
+  expect((await w.post("/stream", { nope: 1 })).status).toBe(400);
+  const code = await world({ stream: (ref, delta) => void got.push({ ref, delta }) });
+  expect((await code.post("/stream", { text: "x" })).status).toBe(403);
+  expect(got).toHaveLength(1);
 });
 
 test("a box's app session browses its app read-only through the gate, as the attempt's agent, while every check holds", async () => {

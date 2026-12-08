@@ -16,7 +16,7 @@ Detail of "Your computer" in SKILL.md.
   too (the job tool `evidence-get`). `ui-review attach --run <run> <name>...` attaches files already on this task's run to
   the task itself (`evidence-attach`), for the comment's before|after images. You read them with `design_image`: a .json, .md or .diff file comes back as text, in parts
   of 10,000 bytes, each from the `next` the last part returned.
-- **Sign-in state.** Keep `state.json` and anything of a sign-in outside `/workspace/repo` (in `/workspace/review`), so none
-  of it is ever committed.
+- **Sign-in state.** Keep `state.json` and anything of a sign-in in `/tmp/signin` (the computer's own, gone with it), never
+  under `/workspace`, so none of it is committed or kept for a later run.
 - **A fork's PR** (its head isn't on the repo's own branches) runs in an untrusted session: it gets no read tools and no job
   tools, so nothing reaches the run. Report from its final message alone and say the captures couldn't be kept.

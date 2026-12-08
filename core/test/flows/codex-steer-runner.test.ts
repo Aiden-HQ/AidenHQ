@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentSessionSpec, SessionResult } from "../../launcher/protocol.ts";
-import { kernelInbox, runAgent } from "../../image/runner/agent.ts";
+import { kernelInbox, kernelStream, runAgent } from "../../image/runner/agent.ts";
 import { codex } from "../../image/runner/harness-codex.ts";
 import type { Harness, Inbox } from "../../image/runner/harness.ts";
 import { withArg } from "../../image/runner/steps.ts";
@@ -54,13 +54,14 @@ async function turn(env: Record<string, string>, inbox: Inbox) {
   Object.assign(process.env, env, { FAKE_CODEX_LOG: log });
   const steps: string[] = [];
   const said: string[] = [];
+  const deltas: string[] = [];
   try {
     const result = await codex.run(spec(), {
       workdir: work, stateDir: state, resume: null, prompt: "go", deadline: new Date(Date.now() + 30_000), token: "tok", abort: new AbortController().signal,
-      progress: (l) => said.push(l), step: (t) => steps.push(t), log() {}, inbox,
+      progress: (l) => said.push(l), step: (t) => steps.push(t), log() {}, inbox, delta: (t) => deltas.push(t),
     });
     const steers = readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    return { result, steps, said, steers };
+    return { result, steps, said, steers, deltas };
   } finally {
     process.env.PATH = saved.path;
     for (const k of Object.keys(env)) {
@@ -78,6 +79,8 @@ test("a comment that arrives mid-turn is steered into it and acknowledged once i
   // Sent as the running turn's steer, naming that turn.
   expect(r.steers).toEqual([{ threadId: "thr-1", expectedTurnId: "turn-1", input: [{ type: "text", text: "Also check staging.", text_elements: [] }] }]);
   expect(acked).toEqual([["c1"]]);
+  // The message's text streams on as it comes, for the kernel's live preview.
+  expect(r.deltas.join("")).toBe("all done");
   // The steps are legacy's words, the ones its progress judge reads; the runner's own words are apart.
   expect(r.steps).toEqual(expect.arrayContaining(["Running bun test src/a.test.ts", expect.stringMatching(/^aidenhq · gh_read: pr 7$/), "Editing src/a.ts", "Reading a new comment"]));
   expect(r.said.join("\n")).not.toContain("Running");
@@ -148,6 +151,31 @@ test("the run records what the turn read, across reconnects, and polls the kerne
     expect(seen.filter((s) => s.url.startsWith("GET /input") || s.url.startsWith("POST /input")).every((s) => s.auth === "Bearer box-token")).toBe(true);
     expect(seen.find((s) => s.url === "POST /input/ack")?.body).toEqual({ ids: ["c1"] });
     expect(seen.some((s) => s.url === "GET /input?wait=20")).toBe(true);
+  } finally {
+    void kernel.stop(true);
+  }
+});
+
+test("streamed text goes to the kernel's preview in order, gathered into few posts, with the box's token", async () => {
+  const posts: { auth: string | null; text: string }[] = [];
+  const kernel = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const body = (await req.json()) as { text: string };
+      posts.push({ auth: req.headers.get("authorization"), text: body.text });
+      return new Response(null, { status: new URL(req.url).pathname === "/stream" ? 204 : 404 });
+    },
+  });
+  try {
+    const s = kernelStream(`http://127.0.0.1:${kernel.port}`, "box-token");
+    for (const t of ["Check", "ing ", "the ", "deploy"]) s.delta(t);
+    await new Promise((ok) => setTimeout(ok, 700));
+    // What the run streamed last goes before it ends, without waiting out the gathering pause.
+    s.delta(".");
+    await s.end();
+    expect(posts.map((p) => p.text).join("")).toBe("Checking the deploy.");
+    expect(posts.length).toBeLessThanOrEqual(2);
+    expect(posts.every((p) => p.auth === "Bearer box-token")).toBe(true);
   } finally {
     void kernel.stop(true);
   }

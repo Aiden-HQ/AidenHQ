@@ -87,6 +87,19 @@ async function fitsInstall(tx: Tx, usd: number, l: Limits): Promise<boolean> {
   return rows[0]?.fits === true;
 }
 
+// Whether `usd` fits under the day and month limits counting only what is spent (settled, estimated or imported), no open
+// reservation. Under the caller's spend lock (fitsInstall ran first).
+async function fitsSpent(tx: Tx, usd: number, l: Limits): Promise<boolean> {
+  const { rows } = await tx.query(
+    `select coalesce(sum(s.held) filter (where s.at::date = current_date), 0) + $1::numeric <= $2::numeric
+        and coalesce(sum(s.held), 0) + $1::numeric <= $3::numeric as fits
+     from (select s.at, s.cost_usd as held from core.spend s where s.status <> 'reserved'
+       union all select i.day::timestamptz, i.usd from core.spend_imported i where i.task_id is null) s where s.at >= date_trunc('month', now())`,
+    [usd, l.dayUsd, l.monthUsd],
+  );
+  return rows[0]?.fits === true;
+}
+
 // A reservation whose call never returned a receipt settles visibly: at the provider's cost when it can tell, else at the estimate.
 async function close(store: Store, rows: z.infer<typeof Reserved>[], trueUp: TrueUp | undefined) {
   for (const r of rows) {
@@ -341,7 +354,9 @@ export async function reserveEnvelope(tx: Tx, owner: EnvelopeOwner, step: string
   const fits = await fitsInstall(tx, CENT, limits);
   const { rows: had } = await tx.query("select id from core.spend where workspace_id = $1 and effect_key = $2 and parent_id is null", [ws, key]);
   if (had[0]) return { id: z.string().parse(had[0].id) };
-  if (!fits) return refuse("spend_limit", "the install's spend limit would be exceeded by this session's spend envelope");
+  // Room taken only by reservations still open (a burst of launches) frees as they settle: `spend_held`, worth trying again
+  // later (legacy's 503 `spend-held`); spend that has happened is the limit itself.
+  if (!fits) return (await fitsSpent(tx, CENT, limits)) ? refuse("spend_held", "open reservations hold what is left under the spend limits for now") : refuse("spend_limit", "the install's spend limit would be exceeded by this session's spend envelope");
   if (!("check" in owner)) {
     const over = await taskOver(tx, ws, owner.attempt.task, CENT, limits, owner.since);
     if (over) return over;

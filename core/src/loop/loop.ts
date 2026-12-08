@@ -1,4 +1,5 @@
-import type { Models } from "../models/index.ts";
+import { z } from "zod";
+import type { Models, ProviderId } from "../models/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody } from "../work/index.ts";
 import type { CodeSession } from "../sandbox/index.ts";
@@ -12,7 +13,7 @@ import { createStream, type StreamBus } from "./stream.ts";
 import type { DeployPort, LinkedState, PageFetch, SetupGuidePort, TaskSearch, TaskWaits } from "./core-kit.ts";
 import { coreTools, type BilledCall } from "./tools.ts";
 import { codexCalls } from "./codex-tools.ts";
-import { createCodexBody, type CodexBodyDeps } from "./codex-body.ts";
+import { CODEX_PROVIDERS, createCodexBody, type CodexBodyDeps } from "./codex-body.ts";
 import { codexPrompt } from "./codex-prompt.ts";
 import type { AgentCalls, AgentInbox, AgentRuns } from "../sandbox/index.ts";
 import { codexInbox } from "./codex-input.ts";
@@ -34,11 +35,32 @@ type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   // How `web.fetch` reaches the public web (the module host's net policy); without it no page is read.
   fetchPage?: PageFetch;
   searchTasks?: TaskSearch;
-  // ADR 0024's one switch: `codex` runs every agent as a Codex turn in its computer, wherever the core runs a launcher.
-  runtime?: "loop" | "codex";
+  // ADR 0024's one switch: `codex` starts every new attempt as a Codex turn in its computer, wherever the core runs a launcher
+  // and the provider serves Codex (`runtimeFor`).
+  runtime?: Runtime;
   // The turn input a Codex run gets; legacy's `buildPrompt` (codex-prompt.ts) unless a test scripts its own.
   codexPrompt?: CodexBodyDeps["prompt"];
 };
+
+export type Runtime = "loop" | "codex";
+/** The runtime a new attempt starts on: Codex where the kernel runs it (a launcher) and the provider serves it, else the loop. */
+export const runtimeFor = (runtime: Runtime | undefined, computers: boolean, provider: ProviderId): Runtime => (runtime === "codex" && computers && CODEX_PROVIDERS.has(provider) ? "codex" : "loop");
+
+/**
+ * The attempt's runtime, recorded the first time it runs: a successor of its work item keeps its predecessor's (it finds the box
+ * or session that one started), anything else takes `fresh`. Outside the journal, so an attempt suspended before this was
+ * recorded (the migration marked those `loop`) never takes the current pick on its replay.
+ */
+async function runtimeOf(store: Store, a: Pick<AttemptCtx, "ws" | "attempt">, fresh: Runtime): Promise<Runtime> {
+  const { rows } = await store.pool.query(
+    `update core.attempts a set runtime = coalesce(a.runtime,
+       (select p.runtime from core.attempts p where p.workspace_id = a.workspace_id and p.work_item = a.work_item and p.id <> a.id and p.runtime is not null
+        order by p.started_at desc limit 1), $3)
+     where a.workspace_id = $1 and a.id = $2 returning a.runtime`,
+    [a.ws, a.attempt, fresh],
+  );
+  return z.enum(["loop", "codex"]).parse(rows[0]?.runtime);
+}
 
 // Both forms of legacy's job prompt: the short one a resumed thread gets, and the full one a fresh thread (or a stale one) gets.
 const legacyTurn: CodexBodyDeps["prompt"] = (c, o) => {
@@ -58,6 +80,8 @@ export function createLoop(d: LoopDeps): {
     agentCalls(attempt: (ref: AttemptRef, item: string, sandbox: string) => Promise<AttemptCtx | undefined>): AgentCalls;
     // The comments that reach a Codex run while it runs (ADR 0024).
     agentInbox: AgentInbox;
+    // A Codex run's live text, as the owned loop streams its own (ADR 0024).
+    agentStream(ref: AttemptRef, delta: string): void;
   };
 } {
   const stream = d.stream ?? createStream(d.log);
@@ -66,15 +90,21 @@ export function createLoop(d: LoopDeps): {
     stream,
     build: ({ store, billing, host, code, deploy, runs }) => {
       const inbox = codexInbox({ store, attests: d.attests, facts: d.facts });
+      const codex = runs ? createCodexBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, inbox, prompt: d.codexPrompt ?? legacyTurn, ...(deploy ? { deploy } : {}) }) : undefined;
+      const own = createBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, ...(code ? { code } : {}), ...(deploy ? { deploy } : {}) });
       return {
-        body:
-          d.runtime === "codex" && runs
-            ? createCodexBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, inbox, prompt: d.codexPrompt ?? legacyTurn, ...(deploy ? { deploy } : {}) })
-            : createBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, ...(code ? { code } : {}), ...(deploy ? { deploy } : {}) }),
+        // Each attempt runs on the runtime it started on (ADR 0024's switch takes new attempts only).
+        body: async (a) => {
+          const rt = await runtimeOf(store, a, runtimeFor(d.runtime, codex !== undefined, d.models.provider()));
+          if (rt === "loop") return own(a);
+          if (!codex) throw new Error("this attempt runs on Codex, and this kernel runs no agent computers");
+          return codex(a);
+        },
         // The reviewer of destructive writes, billed and replayed like the loop's own calls.
         review: createReviewer({ store, models: d.models, prompts: d.prompts, billedCall: billing.billedCall, dayStart: (now) => startOfDay(now, d.facts().timezone), now: d.now }),
         failedReply,
         agentInbox: inbox,
+        agentStream: (ref, delta) => stream.publish(ref, delta),
         agentCalls: (attempt) =>
           codexCalls({
             ...d,

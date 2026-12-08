@@ -2,7 +2,7 @@ import { z } from "zod";
 import { AgentId, type TaskId } from "../src/kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR, type CodexPrompt, type DeployPort, type PageFetch, type SetupGuidePort, type SkillIndex, type TaskSearch, type TaskWaits, type StreamBus } from "../src/loop/index.ts";
 import { isolatedRunner } from "../src/modhost/index.ts";
-import { createModels, createOpenRouter, OPENROUTER_PICKS } from "../src/models/index.ts";
+import { createModels, createOpenRouter, OPENROUTER_PICKS, type ProviderId } from "../src/models/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "./fake-openrouter.ts";
 import { world, type World, type WorldOpts } from "./fixture.ts";
@@ -48,6 +48,8 @@ export async function loopWorld(
     // ADR 0024: agents run as Codex turns in boxes; `sandbox` wires the launcher (a stub in flow tests).
     runtime?: "loop" | "codex";
     codexPrompt?: CodexPrompt;
+    // The install's provider as the loop reads it (OpenRouter's models either way): a test switches it mid-run.
+    provider?: () => ProviderId;
     sandbox?: WorldOpts["sandbox"];
     sources?: WorldOpts["sources"];
     attests?: (connection: string) => boolean;
@@ -64,7 +66,7 @@ export async function loopWorld(
   const now = () => new Date(Date.now() + (held.w?.clock.offsetMs ?? 0));
   const isolated = o.isolated ?? isolatedRunner();
   const loop = createLoop({
-    models,
+    models: o.provider ? { ...models, provider: o.provider } : models,
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => o.skills ?? new Map(),
     guides: () => new Map(),

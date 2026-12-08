@@ -9,7 +9,7 @@ app per pass:
 
 ```sh
 ui-review flows review --out flows.md          # per page: flows of at most 6 steps, each with a persona and what should happen
-ui-review browser start --url <app url> --session state.json --mode <the pass's mode> --out browser [--record review/recordings] &   # prints `cdp port <port>` (also browser/browser.json); the guard covers every tab you open; --record: a webm per flow
+ui-review browser start --url <app url> --session /tmp/signin/state.json --mode <the pass's mode> --out browser [--record review/recordings] &   # prints `cdp port <port>` (also browser/browser.json); the guard covers every tab you open; --record: a webm per flow
 codex exec --skip-git-repo-check -m openai/gpt-6.2-sol -c model_reasoning_effort=low <the gateway provider flags of "Show the fix" step 1> -C /workspace \
   "Follow /opt/aidenhq/skills/dogfood/SKILL.md, attaching with agent-browser --cdp <port>. Work the flows in flows.md and write clicks.json as flows.md says." < /dev/null
 ```
@@ -24,7 +24,7 @@ A bug reaches the report only through `repro`:
 
 ```sh
 ui-review bugs review [--model <id>]                       # leads into candidates.json, from the captures (before|after with a baseline)
-ui-review repro clicks.json --out review [--session state.json] [--mode <m>] [--model <id>]
+ui-review repro clicks.json --out review [--session /tmp/signin/state.json] [--mode <m>] [--model <id>]
 ```
 
 `candidates.json` is leads only: turn a lead you can reproduce into steps in `clicks.json` (`kind: "bug"` with `steps`) and it is

@@ -12,8 +12,11 @@ check writes its own report into `review/routes/`.
 
 ## Your computer
 
-You have no shell of your own: the engine runs in a coding session's computer (`code_session` on the app's repo).
-`references/session.md` says how to start it, what it returns, which model it may call and how files reach your run.
+- **Your run has a shell** (it runs in a computer of its own): the engine, Chrome and the job tools are there. The repos
+  your task names are at `/workspace/<name>`, at their default branch; work there as `references/session.md` says of the
+  session's computer, minus starting one.
+- **No shell:** the engine runs in a coding session's computer (`code_session` on the app's repo). `references/session.md`
+  says how to start it, what it returns, which model it may call and how files reach your run.
 
 - **No repo, or no `code_session` here:** no computer. Review the public pages with `web_view` (an AidenHQ app's with
   `app_view`, as a member that may only read): no clicking, route check or rendered fix; say so in the notes.
