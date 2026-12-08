@@ -322,6 +322,9 @@ export function controlServer(cfg: Config, runtime: string) {
   async function stageHost(id: string, next: string, job: { cancelled: boolean }) {
     const work = join(next, "hostwork"), name = `aidenhq-sbom-${id}-host`;
     mkdirSync(work, { recursive: true });
+    // The launcher's stderr is the check's log: a scan that overruns its budget is named here, not only by a silent job cancel.
+    const started = Date.now();
+    console.error(`launcher: host scan for ${id} started`);
     try {
       if (freeBytes() < floorBytes) {
         writeFileSync(join(next, "host.err"), `skipped: ${gb(freeBytes())} GB free, under the ${cfg.sbomMinFreeGb} GB floor`);
@@ -332,7 +335,10 @@ export function controlServer(cfg: Config, runtime: string) {
         "run", "--rm", "--name", name, "--network", "none", "--runtime=runc", "--user", ctx().user, "--memory", "6144m", "--cpus", "2", "--pids-limit", "1024",
         "-e", "SYFT_CHECK_FOR_APP_UPDATE=false", "-e", "TMPDIR=/work", "-e", "XDG_CACHE_HOME=/work", "-v", `${work}:/work`, "-v", "/:/host:ro", SYFT_IMAGE,
         "scan", "dir:/host", ...skip, "--exclude", "**/node_modules/**", ...HOST_CATALOGERS, "--source-name", "host", "-q", "-o", "syft-json=/work/sbom.json",
-      ], { timeoutMs: 30 * 60_000 });
+      // Under the SBOM test's own cap and CI's job timeout, so an overrun is a named line here (with the seconds above), never
+      // a job cancelled with no output: legacy's daily scan has the same 30 minutes.
+      ], { timeoutMs: 8 * 60_000 });
+      console.error(`launcher: host scan for ${id} ended after ${Math.round((Date.now() - started) / 1000)}s (exit ${scan.exitCode ?? "none"}${scan.timedOut ? ", timed out" : ""})`);
       if (scan.timedOut) await docker(["rm", "-f", name]);
       if (job.cancelled) return;
       if (scan.exitCode === 0 && stripConfig(join(work, "sbom.json"), join(next, "host.json"))) return;
