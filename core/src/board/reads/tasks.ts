@@ -184,6 +184,12 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     [i.ws],
   );
   const active = await tx.query("select count(*) as n from core.attempts where workspace_id = $1 and state = 'running'", [i.ws]);
+  const hosts = await tx.query("select connection, link_hosts from core.connection_accounts where workspace_id = $1 and link_hosts is not null order by connected_at", [i.ws]);
+  const appHosts: Record<string, Record<string, string>> = {};
+  for (const r of hosts.rows) {
+    const h = z.object({ connection: z.string(), link_hosts: z.record(z.string(), z.string()) }).parse(r);
+    appHosts[h.connection] = { ...appHosts[h.connection], ...h.link_hosts };
+  }
   return {
     buckets,
     work: work.map((r) => workCard(r, c)),
@@ -198,6 +204,7 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     asOf: iso(i.now),
     timezone: tz,
     timeFormat: i.timeFormat,
+    appHosts,
     agentsActive: Num.parse(active.rows[0]?.n),
     spend: i.limits ? await spendNow(tx, i.ws, i.limits, i.now) : null,
   };

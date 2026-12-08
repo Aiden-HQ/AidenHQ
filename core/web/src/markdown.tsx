@@ -1,6 +1,21 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { slackAppLink } from "./slack";
+
+let appHosts: Record<string, Record<string, string>> = {};
+let hostsVersion = 0;
+const hostListeners = new Set<() => void>();
+/** Per connection, host → the vendor's id, from the board: links to those hosts open the vendor's app, without a tab. Markdown already on screen renders again. */
+export function setAppHosts(hosts: Record<string, Record<string, string>>) {
+  if (JSON.stringify(hosts) === JSON.stringify(appHosts)) return;
+  rendered.clear();
+  appHosts = hosts;
+  hostsVersion++;
+  for (const l of hostListeners) l();
+}
+const onHosts = (l: () => void) => (hostListeners.add(l), () => void hostListeners.delete(l));
+const hostsNow = () => hostsVersion;
 
 /**
  * Rendered HTML by prefix and text, shared by every view: reopening a chat, or a row React mounts again, skips parsing and
@@ -31,13 +46,22 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
     }
     return;
   }
-  if (node.tagName === "A") {
-    const href = node.getAttribute("href") ?? "";
-    if (href.startsWith("#/")) return; // a task reference inside the board
-    node.setAttribute("target", "_blank");
-    node.setAttribute("rel", "noopener noreferrer");
-  }
+  if (node.tagName === "A") openLink(node);
 });
+
+/** Where a rendered link goes: a task reference stays in the board, a Slack permalink opens the Slack app, any other link a new tab. */
+export function openLink(node: Element) {
+  const href = node.getAttribute("href") ?? "";
+  if (href.startsWith("#/")) return;
+  const app = slackAppLink(href, appHosts.slack ?? {});
+  if (app) {
+    node.setAttribute("href", app);
+    node.setAttribute("title", href);
+    return;
+  }
+  node.setAttribute("target", "_blank");
+  node.setAttribute("rel", "noopener noreferrer");
+}
 
 // Fenced blocks (opened at a line start, closed by the same fence) and inline code spans (a span never crosses a blank line): their text stays exactly as written.
 const CODE = /(?<![^\n]) {0,3}(`{3,}|~{3,})[\s\S]*?(?:\n {0,3}\1|$)|(`+)(?:(?!\n\n)[\s\S])*?\2/g;
@@ -103,6 +127,7 @@ function decorate(root: HTMLElement) {
 }
 
 export function Markdown({ text, prefix, className = "" }: { text: string; prefix: string; className?: string }) {
+  const hosts = useSyncExternalStore(onHosts, hostsNow);
   const html = useMemo(() => {
     const key = `${prefix}\u0000${text}`;
     let out = rendered.get(key);
@@ -112,7 +137,7 @@ export function Markdown({ text, prefix, className = "" }: { text: string; prefi
       rendered.set(key, out);
     }
     return out;
-  }, [text, prefix]);
+  }, [text, prefix, hosts]);
   const el = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const root = el.current;

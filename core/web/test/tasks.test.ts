@@ -35,7 +35,7 @@ const board = (): Board => ({
   work: [work(10, "Ship invoices", "working"), work(11, "Pick a week", "needs_you"), work(12, "Fix the build", "blocked", { failed: true }), work(13, "Draft notes", "queued"), work(14, "Sort labels", "done_today", { status: "done", closedAt: "2026-12-07T06:00:00Z" })],
   done: [], schedules: [],
   assignees: [{ key: "me", kind: "me", name: "Alex" }, { key: "iris", kind: "agent", name: "Iris" }],
-  labels: [], projects: [], asOf: "2026-12-07T08:00:00Z", timezone: "UTC", timeFormat: "24h", agentsActive: 1, spend: null,
+  labels: [], projects: [], asOf: "2026-12-07T08:00:00Z", timezone: "UTC", timeFormat: "24h", appHosts: {}, agentsActive: 1, spend: null,
 });
 
 type Sent = { path: string; method: string; body: unknown };

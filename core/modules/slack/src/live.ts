@@ -90,6 +90,9 @@ export function envFor(ctx: Host, account: string): Env {
       // learns it again, so the newest mapping of a team belongs to an account that is still connected.
       await ctx.db.query("insert into mod_slack.teams (account, team, user_id) values ($1, $2, $3) on conflict (account) do update set team = excluded.team, user_id = excluded.user_id, learned_at = now()", [account, team, id.user || null]);
       identities.set(account, id);
+      // The board opens this workspace's links in the Slack app, which names a workspace by its id, not its address.
+      // ignore: best effort; the next reconcile reports again
+      await ctx.host("account.identify", { hosts: { [`${domain.toLowerCase()}.slack.com`]: team } }).catch(() => undefined);
       return id;
     },
     home: () => bot(ctx),

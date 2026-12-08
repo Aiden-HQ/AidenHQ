@@ -280,6 +280,8 @@ test("status change reaches every surface", async () => {
     await hub.close();
   }
   expect(boardEventOf("connection.status")).toEqual(["connections", "home"]);
+  // A connection's web hosts ride the board read, so a change refreshes it.
+  expect(boardEventOf("connection.hosts")).toEqual(["tasks"]);
   const v = await view(c, "glean");
   expect(v).toMatchObject({ state: "needs_reconnect", label: "Needs reconnecting", action: { kind: "reconnect", label: "Reconnect" } });
   expect((await c.call("GET", "/api/connections/banner")).body).toEqual({ rows: [{ connection: "glean", name: "Glean" }] });

@@ -88,6 +88,16 @@ test("needs you holds asks, cards, people waiting and failed work, newest first,
   expect(after.body).toMatchObject({ needs: { total: 3 }, waiting: { total: 0, rows: [] } });
 });
 
+test("the board names the web hosts of the connected accounts, for links that open in the vendor's app", async () => {
+  const x = await open();
+  const hosts = async () => z.object({ appHosts: z.record(z.string(), z.record(z.string(), z.string())) }).parse((await x.call("GET", "/api/board")).body).appHosts;
+  expect(await hosts()).toEqual({});
+  await x.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'chatter', 'official', 'd', 'loaded')", [x.ws]);
+  await x.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'chatter', 'chatter', '{}', 'connected')", [x.ws]);
+  await x.q("insert into core.connection_accounts (workspace_id, connection, account, is_default, link_hosts) values ($1, 'chatter', 'a', true, $2), ($1, 'chatter', 'b', false, $3), ($1, 'chatter', 'c', false, null)", [x.ws, JSON.stringify({ "acme.slack.com": "T012AB" }), JSON.stringify({ "beta.slack.com": "T034CD" })]);
+  expect(await hosts()).toEqual({ chatter: { "acme.slack.com": "T012AB", "beta.slack.com": "T034CD" } });
+});
+
 test("a held ask carries its options on the task, so the thread can answer with one tap", async () => {
   const x = await open();
   const asker = await x.agent("asker");

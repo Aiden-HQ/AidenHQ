@@ -22,6 +22,8 @@ export function boardEventOf(kind: string, task?: string | null, chatTasks?: Rea
   if (is("attempt", "agent", "module")) names.push("fleet");
   // A second account's sign-in is an account event, not a status change: the page waiting on it wakes on either.
   if (kind === "connection.status" || kind === "connection.account") names.push("connections", "home");
+  // A connection's web hosts ride the board read (`appHosts`), which opens links in the vendor's app.
+  if (kind === "connection.hosts") names.push("tasks");
   // A source that fell behind or was repaired changes the Connections page's warehouse sources.
   if (kind === "source.resync_needed" || kind === "source.resynced") names.push("connections");
   if (is("setup")) names.push("setup", "home");
