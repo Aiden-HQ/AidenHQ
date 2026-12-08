@@ -89,6 +89,9 @@ connections:
         - calendar_respond
         - gmail_draft
         - gmail_send
+        # The kernel's summoned reply by email (`sources.gmail.summon.reply`): reviewed as any destructive send, never held for
+        # the owner's send approval.
+        - gmail_summon_reply
         - gmail_draft_delete
         - gmail_label
         - gmail_mark_read
@@ -221,6 +224,22 @@ connections:
             route: "POST /gmail/v1/users/me/drafts/send"
             when: draft_id
             required: true
+      gmail_summon_reply:
+        signs: text
+        recheck: true
+        verify:
+          routes:
+          - "POST /gmail/v1/users/me/messages/send"
+          format: mime
+          raw: /raw
+          recipient:
+            - arg: to
+              at: To
+            - arg: cc
+              at: Cc
+          content:
+            arg: text
+            at: text
       gmail_label:
         none: changes labels or folders only; it sends no message
         verify:
@@ -518,7 +537,9 @@ sources:
     connection: google_workspace
     reads:
       - gmail_read_thread
-    summon: {}
+    # A summons by email is answered in its thread: from the agent's own address for mail that reached one, from the owner's
+    # account for the owner's own `cc <agent>`.
+    summon: { reply: gmail_summon_reply }
   docs:
     connection: google_workspace
     reads:

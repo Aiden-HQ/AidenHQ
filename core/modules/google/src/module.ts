@@ -64,11 +64,11 @@ export function google(api: Api): ModuleDef {
         [SUMMARIES]: Object.fromEntries(Object.entries(summaryTools).map(([name, t]) => [name, describe(t)])),
       }),
       args: async (input, ctx) => {
-        const c = z.object({ connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()) }).safeParse(input);
+        const c = z.object({ connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), recheck: z.boolean().optional() }).safeParse(input);
         const fill = c.success && c.data.connection === CONNECTION ? writes[c.data.tool]?.args : undefined;
         if (!c.success || !fill) return {};
         try {
-          return { args: await fill(c.data.args, ctxOf(ctx)) };
+          return { args: await fill(c.data.args, ctxOf(ctx), c.data.recheck) };
         } catch (err) {
           if (err instanceof Refused) return { refuse: err.message };
           throw err;
