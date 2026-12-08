@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { CodeSessionSpec, SessionSpec } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
-import { refuse, SandboxId, TaskId, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
+import { isMap, refuse, SandboxId, TaskId, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { writeDigest } from "@aidenhq/core-sdk";
 import type { Executor, ToolCall } from "../writes/index.ts";
@@ -311,6 +311,18 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       }
       const [module = LIBRARY] = targets;
       if (targets.size !== 1) return refuse("one_module", "a library_change writes one module: send the routine change and the skill change as separate calls");
+      // A local module's routine edit re-pins that module at the new commit, so main must not already hold a change to that
+      // module its installed revision lacks: the pin would carry that change in too. The library is exempt (its pin is this path).
+      if (module !== LIBRARY) {
+        const row = (await store.pool.query("select source from core.modules where workspace_id = $1 and name = $2", [c.ws, module])).rows[0];
+        const source = isMap(row) && isMap(row.source) ? row.source : undefined;
+        const installed = typeof source?.sha === "string" ? source.sha : undefined;
+        if (installed !== undefined) {
+          const { files } = await git.publishes(repo, head, [installed], 0);
+          const pending = files.filter((f) => f.startsWith(`modules/${module}/`));
+          if (pending.length) return refuse("module_pending", `modules/${module} on main already holds ${pending.slice(0, 5).join(", ")}, which its installed revision ${installed.slice(0, 12)} lacks: a routine edit would pin that change too. Apply or revert it first`);
+        }
+      }
       const had = filesOf(await git.tree(repo, head, `modules/${module}`, 2_000_000), `modules/${module}`);
       if (refused(had)) return had;
       const built = applyLibrary(had, caller, args.data, module);
