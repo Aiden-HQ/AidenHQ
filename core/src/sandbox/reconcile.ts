@@ -472,6 +472,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   }
 
   // Retention under the same gate and lock as every other launcher call.
+  let sweeping: Promise<void> | undefined;
   async function retain() {
     if (!open || closed) return;
     const lock = await store.pool.connect();
@@ -487,8 +488,12 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     } finally {
       lock.release();
     }
-    // Outside the launcher lock: a repo's git queue may be slow, and no launch or stop waits on it.
-    await sweepStaged(store, d.git).catch((e: unknown) => console.error("sandbox: staged branches could not be swept", e));
+    // Apart from the pass and the launcher lock: a repo's git queue may be slow, and nothing waits on it. One sweep at a time.
+    if (!sweeping) {
+      sweeping = sweepStaged(store, d.git)
+        .catch((e: unknown) => console.error("sandbox: staged branches could not be swept", e))
+        .finally(() => (sweeping = undefined));
+    }
   }
 
   const loop = serialPass("sandbox", pass, o.backstopMs);
@@ -505,6 +510,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       closed = true;
       await (await listening).close();
       await loop.close();
+      await sweeping;
     },
   };
 }
@@ -571,9 +577,8 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
 // The branches agent boxes uploaded for `code.publish` and left staged in the kernel's cache go with the box's volume (legacy's bundles lived
 // in the workspace): those of a box whose volume is gone, or that has no row. Read from the rows each pass, so a pass lost to a restart is made up.
 export async function sweepStaged(store: Store, git: Pick<GitCache, "sweepStaged">): Promise<void> {
-  const { rows } = await store.pool.query("select id from core.sandboxes where volume is not null and spec->>'mode' = 'agent'");
-  const alive = new Set(rows.map((r) => z.string().parse(r.id)));
-  await git.sweepStaged((id) => alive.has(id));
+  // Asked per ref after it was found, so a box that started and uploaded during the walk is never taken for gone.
+  await git.sweepStaged(async (id) => (await store.pool.query("select 1 from core.sandboxes where id = $1 and volume is not null and spec->>'mode' = 'agent'", [id])).rowCount !== 0);
 }
 
 // A generation that never started left no checkpoint of its own: the one it was to resume from stands.
