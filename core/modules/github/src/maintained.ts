@@ -65,4 +65,3 @@ export function parseRepos(value: unknown): MaintainedRepo[] {
   });
 }
 
-export const inMaintained = (repos: MaintainedRepo[], slug: string): boolean => repos.some((r) => r.repo.toLowerCase() === slug.toLowerCase());

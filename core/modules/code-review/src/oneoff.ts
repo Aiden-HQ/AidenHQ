@@ -3,12 +3,11 @@
 // else one cheap review). Each run is the `code-review` check, posted to the PR like any review and never gating. The asker's task
 // hears one summary once every run of its ask has settled.
 import { randomBytes } from "node:crypto";
-import { text, type HostApi } from "@aidenhq/core-sdk";
+import { text, type HostApi, isMap, REPO_NAME } from "@aidenhq/core-sdk";
 import { combos, label, entryOf, PRESETS, tierOf, type Combo } from "./config.ts";
 import { loadConfig } from "./settings.ts";
 import { startQueued } from "./runs.ts";
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const PR_URL = /^https:\/\/github\.com\/([\w.-]{1,100}\/[\w.-]{1,100})\/pull\/(\d{1,9})\/?(?:[?#].*)?$/;
 // What a one-off runs where the head's tier names no opening reviewer: one cheap review, as advice.
 const ADVICE: Combo[] = PRESETS.standard.trivial.on_open.map((c) => ({ ...c, mandatory: false }));
@@ -98,7 +97,7 @@ export async function oneoff(input: unknown, ctx: HostApi) {
 export async function runsOf(input: unknown, ctx: HostApi) {
   const repo = isMap(input) ? text(input.repo).toLowerCase() : "";
   const number = isMap(input) && typeof input.number === "number" ? input.number : undefined;
-  if (!/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(repo)) throw new Error("repo is owner/name");
+  if (!REPO_NAME.test(repo)) throw new Error("repo is owner/name");
   const { rows } = await ctx.db.query(
     `select r.id, r.number, r.head, r.moment, r.kind, r.engine, r.model, r.effort, r.mandatory, r.status, r.posted, r.why, r.partial, r.focus, r.created_at, r.ended_at,
        (select count(*)::int from run_findings f where f.run = r.id and f.severity = 'important') as important,

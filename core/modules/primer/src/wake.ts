@@ -1,3 +1,4 @@
+import { isMap } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 
 // Who a Primer comment or a people's live-edit checkpoint wakes: the agent that published the document, on the task that
@@ -9,7 +10,6 @@ import type { HostApi } from "@aidenhq/core-sdk";
 // What the agent is told names only ids, never a name or a body (it reads those through the fenced Primer tools), and no
 // author: a comment is feedback to weigh, and a decision is the owner's words on the task or in chat.
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const ID = /^[\w:.-]{1,200}$/;
 const id = (v: unknown) => (typeof v === "string" && ID.test(v) ? v : undefined);
 // What makes a document: the publish writes. What the connection's own writes answer with an id of a comment or version: its echo.

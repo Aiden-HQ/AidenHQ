@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { type Box, boxes, docker } from "./docker.ts";
-import { ClaudeRun, EXEC_UPGRADE, FRAME, type Limits, LOGIN_CODE, type PutRun, STDIN_MAX, UserMessage } from "./protocol.ts";
+import { type Box, boxes, docker, ensureImage } from "./docker.ts";
+import { ClaudeRun, EXEC_UPGRADE, FRAME, frame, type Limits, LOGIN_CODE, type PutRun, STDIN_MAX, UserMessage } from "./protocol.ts";
 
 // The claude box and the kernel's one way into it: `GET /claude/exec?<run>` upgraded to a framed duplex stream (protocol.ts).
 // The box starts on the first run and is replaced when the install's computer image changes, only while no run is open.
@@ -67,14 +67,6 @@ const forget = (box: string, pid: string) => docker(["exec", box, "rm", "-f", pi
 /** Signals the run whose pid is in `pid` (`timeout` passes it on to claude) and removes the file. */
 const signal = (box: string, pid: string) => docker(["exec", box, "sh", "-c", 'kill -TERM "$(cat "$0")" 2>/dev/null; rm -f "$0"', pid], { timeoutMs: 30_000 });
 
-// [type u8][length u32 BE][payload]
-const frame = (type: number, payload: Buffer) => {
-  const head = Buffer.alloc(5);
-  head.writeUInt8(type, 0);
-  head.writeUInt32BE(payload.length, 1);
-  return Buffer.concat([head, payload]);
-};
-
 export const EXEC_ROUTE = /^\/claude\/exec(\?.*)?$/;
 // The same as an agent computer (legacy ran it at the computers' limits): a few `claude -p` at once.
 const LIMITS: Limits = { memoryMb: 8192, cpus: 4, pids: 4096 };
@@ -119,7 +111,8 @@ export function claudeBox(d: Deps) {
   };
   // The install's image by id, pulled first if Docker doesn't have it; none is a refusal, never an unchecked box.
   const imageId = async (ref: string) => {
-    if (!(await out(["image", "inspect", "-f", "{{.Id}}", ref]))) await docker(["pull", ref], { timeoutMs: 10 * 60_000 });
+    // A failed pull is the refusal below: the inspection after it finds no image.
+    await ensureImage(ref, 10 * 60_000, () => new Refusal("503 Service Unavailable", "the computer image is not in Docker"));
     const id = await out(["image", "inspect", "-f", "{{.Id}}", ref]);
     if (!id) throw new Refusal("503 Service Unavailable", "the computer image is not in Docker");
     return id;

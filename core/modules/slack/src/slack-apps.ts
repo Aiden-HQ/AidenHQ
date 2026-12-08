@@ -1,6 +1,7 @@
+import { isMap } from "@aidenhq/core-sdk";
 import type { HostApi, PlanResult } from "@aidenhq/core-sdk";
 import { MANIFESTS } from "./app-manifests.ts";
-import { argsOf, isMap, Refused, str } from "./args.ts";
+import { argsOf, Refused, str } from "./args.ts";
 
 // The owner's Slack apps, made or updated through Slack's App Manifest API with the pasted App Configuration Token:
 // the instance's app (`basic` sign-in, `advanced` with the bot) and an agent's own app (the advanced bot without what
