@@ -256,6 +256,19 @@ describe("continuations", () => {
     expect(after.ok ? after.messages.map((m) => m.ts) : after.detail).toEqual(["1.3", "1.4"]);
   });
 
+  it("resumes without repeating a returned message when a pin is added above and the last one is removed", async () => {
+    const pins = ["1.1", "1.2", "1.3", "1.4"].map((ts) => item("C1", ts));
+    let feed = pins;
+    const slack: SlackGet = async () => json(page(feed));
+    const first = await scanMyReactions({ emoji: "pushpin", limit: 2 }, { slack, userId: ME });
+    if (!first.ok || !first.nextCursor) throw new Error("no continuation");
+    expect(first.messages.map((m) => m.ts)).toEqual(["1.1", "1.2"]);
+    // The owner un-pins 1.2 and pins a newer 1.5 above: the feed is [1.5, 1.1, 1.3, 1.4], so the resume point moved both ways.
+    feed = ["1.5", "1.1", "1.3", "1.4"].map((ts) => item("C1", ts));
+    const second = await scanMyReactions({ emoji: "pushpin", limit: 2, cursor: first.nextCursor }, { slack, userId: ME });
+    expect(second.ok ? second.messages.map((m) => m.ts) : second.detail).toEqual(["1.3", "1.4"]);
+  });
+
   it("a Slack read still in flight at the deadline gives up, and the verified matches come back with a continuation", async () => {
     let clock = 0;
     const slack: SlackGet = async (url) => {

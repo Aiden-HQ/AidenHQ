@@ -162,9 +162,14 @@ export type ScanResult =
 
 // A continuation: where the walk stopped, so its size never grows with the set. `c` is the Slack cursor of the page the last
 // returned message was on ("" for the first page, or the caller's own Slack cursor), or `p`/`z` that numbered page and its
-// size; `i` the index after that message, `k` the message's key. A resume reads that page again and goes on after `k`
-// (after `i` when `k` is gone from it), and `n` keeps the page size. It also names the search that issued it.
-type Position = { n: number; c?: string; p?: number; z?: number; i: number; k?: string; e: string; pub: boolean; b: boolean; u: string; t: string; s: string };
+// size; `i` the index after that message, `k` the message's key, and `kk` the keys of the last few messages returned (oldest
+// first, a bounded window). A resume reads that page again and goes on after the newest of those keys it finds there: a key
+// still present anchors the walk exactly, and the keys already returned are never returned again, so an insertion above the
+// last one with removals can neither repeat nor skip. When none of them is left it goes back the window's size plus that last
+// key, and `seen` keeps the returned ones out. `n` keeps the page size. It also names the search that issued it.
+type Position = { n: number; c?: string; p?: number; z?: number; i: number; k?: string; kk?: string[]; e: string; pub: boolean; b: boolean; u: string; t: string; s: string };
+/** How many returned keys a continuation carries: enough to survive a few removals above the resume point, small enough to keep it within the answer's budget. */
+const WINDOW = 8;
 const POSITION = "aidenhq:pos:";
 const encodePosition = (pos: Position): string => `${POSITION}${Buffer.from(JSON.stringify(pos)).toString("base64url")}`;
 function decodePosition(value: string): Position | undefined {
@@ -177,12 +182,13 @@ function decodePosition(value: string): Position | undefined {
     const p = Number(v.p), z = Number(v.z);
     const at = v.p !== undefined ? (Number.isInteger(p) && p > 0 && Number.isInteger(z) && z > 0 ? { p, z } : undefined) : typeof v.c === "string" ? { c: v.c } : undefined;
     const k = typeof v.k === "string" ? v.k : undefined;
+    const kk = Array.isArray(v.kk) ? v.kk.filter((x): x is string => typeof x === "string").slice(-WINDOW) : undefined;
     const e = typeof v.e === "string" ? v.e : undefined;
     const u = typeof v.u === "string" ? v.u : undefined;
     const t = typeof v.t === "string" ? v.t : undefined;
     const s = typeof v.s === "string" ? v.s : undefined;
     if (!at || e === undefined || u === undefined || t === undefined || s === undefined) return undefined;
-    return { n, ...at, i, ...(k ? { k } : {}), e, pub: v.pub === true, b: v.b === true, u, t, s };
+    return { n, ...at, i, ...(k ? { k } : {}), ...(kk && kk.length ? { kk } : {}), e, pub: v.pub === true, b: v.b === true, u, t, s };
   } catch {
     return undefined;
   }
@@ -306,7 +312,12 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
   let numberedSize = position?.z ?? 0;
   // The page being read, as a continuation names it.
   const here = () => (numbered !== undefined ? { p: numbered, z: numberedSize || pageSize } : { c: cursor });
-  const at = (where: ReturnType<typeof here>, i: number, k?: string) => encodePosition({ n: pageSize, ...where, i, ...(k ? { k } : {}), ...scopeKey });
+  // The keys this walk returned, oldest first; a continuation carries the newest WINDOW of them so a resume can anchor on one
+  // still in the feed. They seed `seen`: a resume never returns one of them again, so its fallback may safely go back.
+  const window: string[] = (position?.kk ?? []).slice(-WINDOW);
+  const anchors = [...window, ...(position?.k === undefined ? [] : [position.k])];
+  for (const key of anchors) seen.add(key);
+  const at = (where: ReturnType<typeof here>, i: number, k?: string) => encodePosition({ n: pageSize, ...where, i, ...(k ? { k } : {}), ...(window.length ? { kk: window.slice(-WINDOW) } : {}), ...scopeKey });
   // Right after the last message returned: where every early stop resumes.
   let resume: string | undefined;
   // The caller's `limit` bounds one answer; when reached the scan stops and returns a continuation resuming exactly where it stopped (mid-page included); `null` means exhausted.
@@ -332,12 +343,16 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
     }
     const items: unknown[] = json.items;
     const found = items.map((x) => (isMap(x) ? messageOf(x, plan.emoji, signIn.userId, plan.noBots === true) : undefined));
-    // A resumed page starts right after the last message returned, found by its key. When it is gone (its reaction removed, or
-    // shifted off the page's top), what followed it moved up into its place: the walk goes on from that index.
+    // A resumed page starts right after the newest message it already returned that is still on it: a key still present anchors the
+    // walk exactly, so a removal above it never repeats or skips. With every anchor gone (several removals and insertions above) it
+    // goes back their count, which `seen` covers: starting at or before `i` skips nothing, and the known keys never come back.
     let from = 0;
     if (page === 0 && position) {
-      const last = position.k === undefined ? -1 : found.findIndex((m) => m !== undefined && keyOf(m) === position.k);
-      from = last >= 0 ? last + 1 : Math.min(Math.max(0, position.i - 1), items.length);
+      for (let n = anchors.length - 1; n >= 0 && from === 0; n--) {
+        const idx = found.findIndex((m) => m !== undefined && keyOf(m) === anchors[n]);
+        if (idx >= 0) from = idx + 1;
+      }
+      if (from === 0) from = Math.min(Math.max(0, position.i - anchors.length), items.length);
     }
     for (let i = from; i < items.length; i++) {
       const message = found[i];
@@ -364,6 +379,8 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
       const shown = messages.length ? message : fitText(message, budget - bytes - next.length - 1);
       if (!shown) return { ok: false, detail: "a continuation no longer fits one answer" };
       seen.add(key);
+      if (window.length === WINDOW) window.shift();
+      window.push(key);
       messages.push(shown);
       bytes += Buffer.byteLength(JSON.stringify(shown), "utf8") + 1;
       resume = next;
