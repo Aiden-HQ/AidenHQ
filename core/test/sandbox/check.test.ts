@@ -39,9 +39,10 @@ const git = (cwd: string, ...args: string[]) => sh("git", ["-c", "user.name=T", 
 
 const state = mkdtempSync(join(tmpdir(), "ahq-ck-"));
 const data = mkdtempSync(join(tmpdir(), "ahq-ck-data-"));
-// Inside CI's 15-minute `core-sandbox` job: each SBOM test is capped at 12, so a stalled call (the launcher logs the host scan's
-// start and duration) fails the test that ran it, named by bun, rather than the job being cancelled with no output.
-const SBOM_TEST_MS = 12 * 60_000;
+// Inside CI's 15-minute `core-sandbox` job, with room for its setup and the tests before these: each SBOM test is capped at 10,
+// so a stalled call (the launcher logs the host scan's start and duration) fails the test that ran it, named by bun, rather
+// than the job being cancelled with no output.
+const SBOM_TEST_MS = 10 * 60_000;
 const judge = join(data, "judge");
 let kernelPort = 0, controlPort = 0, boxPort = 0, hostIp = "", proc: ReturnType<typeof Bun.spawn> | undefined;
 let head = "";
