@@ -717,7 +717,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const mine = addedTaken ? undefined : await added.module();
   if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);
   else if (mine) {
-    const r = await publish(mine);
+    // A start never fails on it: the failure is logged, and the module's next change publishes it again.
+    const r = await publish(mine).catch((err: unknown) => ({ refused: errText(err) }));
     if ("refused" in r) console.error(`modhost: the owner's connections can't be served: ${r.refused}`);
   }
 

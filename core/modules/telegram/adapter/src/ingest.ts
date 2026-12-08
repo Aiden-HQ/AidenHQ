@@ -46,6 +46,8 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
   const bots = new Map<number, boolean>();
   const reactions = new Map<string, string>();
   let chain = Promise.resolve();
+  // The agent's own sends whose update failed and await recovery, by chat and final message id.
+  const agentIds = new Set<string>();
   let me: Me | undefined;
 
   /** The signed-in account, asked of TDLib when the auth layer has not read it yet; a different account than the last one forgets the last one's messages. */
@@ -130,7 +132,11 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
       }
       case "updateMessageSendSucceeded": {
         const s = x as unknown as Td.updateMessageSendSucceeded; // as: the case names the update's TDLib type
-        emit(await message(s.message, o.agentSends.delete(`${s.message.chat_id}:${s.old_message_id}`)));
+        // Kept under its final id until it is queued, so a recovery after a failure still tells the agent's own send apart.
+        const sent = `${s.message.chat_id}:${s.message.id}`;
+        if (o.agentSends.delete(`${s.message.chat_id}:${s.old_message_id}`)) agentIds.add(sent);
+        emit(await message(s.message, agentIds.has(sent)));
+        agentIds.delete(sent);
         return;
       }
       case "updateMessageContent": {
@@ -239,7 +245,11 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
       o.log.warn({ chat: chat_id, err: String(err).slice(0, 200) }, "reconcile of a chat failed; it is tried again at the next start");
     }
   }
-  const enqueue = async (m: Td.message) => void emit(await message(m));
+  const enqueue = async (m: Td.message) => {
+    const sent = `${m.chat_id}:${m.id}`;
+    emit(await message(m, agentIds.has(sent)));
+    agentIds.delete(sent);
+  };
 
   return {
     /** Updates are handled one at a time, in order. TDLib redelivers none: a message whose update failed is read back from its

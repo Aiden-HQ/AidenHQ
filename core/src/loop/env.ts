@@ -42,9 +42,16 @@ export async function runEnv(d: EnvDeps, a: AttemptCtx): Promise<{ row: AgentRow
   const role: Role = chat ? "chat" : "default";
   row.models = declared(d.models, row, role);
   // A task's model given as a role (a routine's `model: role:…`) runs that role's pick on the provider in use.
+  // A role no provider knows (a misspelt routine `model`) is said in the log and the agent's own pick runs.
   if (row.executor?.model?.startsWith("role:")) {
-    const r = d.models.resolve(row.executor.model);
-    row.executor = { ...row.executor, model: r.model, effort: row.executor.effort ?? r.effort };
+    try {
+      const r = d.models.resolve(row.executor.model);
+      row.executor = { ...row.executor, model: r.model, effort: row.executor.effort ?? r.effort };
+    } catch (err) {
+      if (!(err instanceof ModelError)) throw err;
+      console.error(`loop: the task's model ${String(row.executor.model).slice(0, 60)} is not run (${err.message}): the agent's pick runs`);
+      row.executor = null;
+    }
   }
   const standing = row.standing === true;
   const scope = await store.tx((tx) => scopeOf(tx, a.ws, a.item));
