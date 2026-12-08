@@ -131,7 +131,7 @@ mirror() {
 restore() {
   # The lock before the dry run drops every flow opened before it, the ssh session that started this one included: the run carries
   # on without it (no SIGHUP, writes to the gone terminal ignored) and everything is also in the log.
-  local log=/srv/rehearsal/fresh-restore.log; mkdir -p -m 700 /srv/rehearsal; (umask 077; : >>"$log"); trap '' HUP PIPE
+  local log=/srv/rehearsal/fresh-restore.log; mkdir -p /srv/rehearsal && chmod 700 /srv/rehearsal; (umask 077; : >>"$log"); trap '' HUP PIPE
   exec > >(tee --output-error=warn -a "$log") 2>&1; info "also logged to $log (read it there if this session drops at the lock)"
   local bk rel svc pw
   bk="$(cd "${1:?restore <backup-dir> <core-release>}" && pwd)"; rel="${2:?restore <backup-dir> <core-release>}"
