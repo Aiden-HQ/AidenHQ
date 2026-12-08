@@ -556,13 +556,15 @@ export function controlServer(cfg: Config, runtime: string) {
       if (Date.now() > end) throw new Problem(500, "docker_run_failed", `service ${service} was not ${want} in the time the start has`);
     }
   }
-  // The main service ready for the services that wait on it: it answers on its own serving port (its health may be another
-  // service's, which has not started yet).
+  // The main service ready for the services that wait on it: its health path answers 2xx, or, when its health is another
+  // service's (which may not have started yet), it answers on its own serving port.
   async function waitMain(id: string, gen: number, startBy: number | undefined) {
     for (const end = waitEnd(startBy); ; await new Promise((r) => setTimeout(r, 1000))) {
       const main = (await boxes(id)).find((b) => b.gen === gen && b.service === null);
       const at = main ? await appAddress(main) : undefined;
-      if (at && (await fetch(`http://${at.address}/`, { redirect: "manual", signal: AbortSignal.timeout(HEALTH_MS) }).then((r) => (r.body?.cancel(), true), () => false))) return;
+      // Its health path when its health is its own (2xx), else any answer on its serving port.
+      const own = at && !at.health.startsWith(`${at.address.split(":")[0]}:`) ? undefined : at?.health;
+      if (at && (await fetch(`http://${own ?? `${at.address}/`}`, { redirect: "manual", signal: AbortSignal.timeout(HEALTH_MS) }).then((r) => (r.body?.cancel(), own ? r.ok : true), () => false))) return;
       if (main?.state === "exited") throw new Problem(500, "docker_run_failed", "the main service exited before it was healthy, and a later service waits for it");
       if (Date.now() > end) throw new Problem(500, "docker_run_failed", "the main service was not healthy in the time the start has, and a later service waits for it");
     }
@@ -725,10 +727,12 @@ export function controlServer(cfg: Config, runtime: string) {
     const services = [one(main, b), ...expected.map((n) => one(n, all.find((x) => x.service === n)))];
     // Docker's own word: a paused or restarting service is not up, though it counts as a running container. A one-shot that
     // finished well is done, not down.
-    const live = await docker(["inspect", "-f", `{{.Name}} {{.State.Status}} {{index .Config.Labels "${EXTRA.oneshot}"}}`, ...all.map((x) => x.name)]);
+    // A service that finished well and that its restart policy leaves finished (compose's own reading: a one-shot, or one
+    // another waits on to finish) is done.
+    const live = await docker(["inspect", "-f", `{{.Name}} {{.State.Status}} {{.HostConfig.RestartPolicy.Name}} {{index .Config.Labels "${EXTRA.oneshot}"}}`, ...all.map((x) => x.name)]);
     const rows = live.stdout.split("\n").filter(Boolean).map((l) => l.replace(/^\//, "").split(" "));
     const up = new Set(rows.flatMap(([n = "", st]) => (st === "running" ? [n] : [])));
-    const oneshot = new Set(rows.flatMap(([n = "", , o]) => (o === "1" ? [n] : [])));
+    const oneshot = new Set(rows.flatMap(([n = "", , policy, o]) => (o === "1" || policy === "no" || policy === "on-failure" ? [n] : [])));
     const done = (s: (typeof services)[number], i: number) => s.state === "exited" && s.exitCode === 0 && oneshot.has(nameOf(i));
     const nameOf = (i: number) => (i === 0 ? b.name : (all.find((x) => x.service === expected[i - 1])?.name ?? ""));
     const down = services.filter((s, i) => !(s.state === "running" && up.has(nameOf(i))) && !(i > 0 && done(s, i)));
