@@ -10,7 +10,7 @@ export { agentTextFinal, organisationTail, teamsFinal } from "./settings.ts";
 export { importBody } from "./resume.ts";
 export { importObligations } from "./effects.ts";
 export { eventsTail, routingTail } from "./events.ts";
-export { readerPositions, sourceScopes } from "./cursors.ts";
+export { NO_CONSUMER, readerPositions, sourceScopes } from "./cursors.ts";
 export { hostImports, importModuleStores, legacyImportOp, registerLegacyImport } from "./modules.ts";
 export { AppsRequest, askKernel, controlSocket, credentialsCheck, heldAppsPlan, ImportRequest, kernelRunDir, runStage, serveCutover, signinCheck, type ControlDeps } from "./control.ts";
 export { EDITED_NOTES, stageCopy } from "./copy.ts";
