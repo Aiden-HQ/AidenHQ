@@ -268,10 +268,28 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     const r = await rate(tx, ws, changes, ctx, agent);
     if ("kind" in r) return r;
     if (tool === "self_change" && r.rating !== "plain") return refuse("not_plain", "self_change takes only a change to your own rules");
+    const unpausable = await pausesUnpausable(tx, ws, r.effective);
+    if (unpausable) return unpausable;
     const foreign = await foreignResume(tx, ws, agent, r.effective);
     if (foreign) return foreign;
     if (tool === "change_settings" && r.rating !== "plain") return refuse("needs_change_authority", `this change rates ${r.rating}: use core.change_authority, which the AI reviewer reads${r.rating === "owner_only" ? " and the owner decides" : ""}`);
     return r;
+  }
+
+  // An agent's settings change never pauses the chief of staff (the agent holding core.fleet_control, legacy's kernel.fleet-admin role) or
+  // the fleet's settler, however it is filed: the owner's own save is not this path. Read under the same locks at prepare and execute.
+  // [legacy fleet-ops UNPAUSABLE]
+  async function pausesUnpausable(tx: Tx, ws: WorkspaceId, effective: { key: string; before: unknown; after: unknown }[]): Promise<Refusal | undefined> {
+    for (const e of effective) {
+      const m = /^agent:([^:]+):enabled$/.exec(e.key);
+      if (!m || e.after !== false) continue;
+      const { rows } = await tx.query(
+        "select 1 from core.agents a where a.workspace_id = $1 and a.id::text = $2 and (a.settler or exists (select 1 from core.grants g where g.workspace_id = a.workspace_id and g.agent_id = a.id and g.connection = $3 and g.tool = 'fleet_control'))",
+        [ws, m[1], CORE_CONNECTION],
+      );
+      if (rows.length) return refuse("never_paused", "the chief of staff and the fleet's settler are never paused by an agent: only the owner pauses them");
+    }
+    return undefined;
   }
 
   // The fleet's settler resumes only a pause it made itself: a schedule or an agent it finds paused by anyone else (the owner, another agent,
