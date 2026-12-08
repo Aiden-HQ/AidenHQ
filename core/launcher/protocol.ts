@@ -427,6 +427,9 @@ export const SessionResult = z
     steps: z.number().int().nonnegative().optional(),
     // When the plan's limit Claude Code met resets (its rate-limit event), for the run to wait it out.
     resetAt: z.iso.datetime().optional(),
+    // An agent run's turn went on its thread (false: it began a new one, its harness had no record of the old): what Claude Code
+    // reports as its cost includes the resumed thread's only when true.
+    resumed: z.boolean().optional(),
   })
   .strict();
 export type SessionResult = z.infer<typeof SessionResult>;

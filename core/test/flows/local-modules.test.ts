@@ -1,4 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkLocalModules } from "../../src/cutover/index.ts";
 import { appSources } from "../../src/modhost/index.ts";
@@ -18,6 +20,22 @@ afterAll(async () => {
 
 test("the local app modules pass the checker", () => {
   expect(checkLocalModules(LOCAL, join(import.meta.dir, "../../modules"))).toEqual({ modules: ["app-local", "app-local-api"], apps: ["app-local/tracker", "app-local-api/planner-board"], problems: [] });
+});
+
+test("the checker names what the loader would refuse: a skill's ungranted tool, and two local modules naming each other's agents", () => {
+  const dir = mkdtempSync(join(tmpdir(), "local-check-"));
+  const put = (path: string, text: string) => (mkdirSync(join(dir, path, ".."), { recursive: true }), writeFileSync(join(dir, path), text));
+  const agent = (key: string, extra: string) => `  ${key}:\n    name: ${key}\n    description: a synthetic agent\n${extra}`;
+  // keeper's routine runs as feeder's agent; feeder's agent reports to keeper's: a cycle.
+  put("keeper/manifest.yaml", `protocol: 2\nname: keeper\ntitle: Keeper\ndescription: d\nagents:\n${agent("keeper", "    skills: [keeper.post]\n    connections:\n      slack_bot: [slack_post]\n")}routines:\n  feed:\n    title: Feed\n    agent: feeder\n    description: d\n    schedules:\n      - schedule: "0 * * * *"\n`);
+  put("keeper/agents/keeper/AGENTS.md", "# keeper\n");
+  put("keeper/skills/post/SKILL.md", "---\nname: post\ndescription: d\ntools: [ slack_bot.slack_post, glean.search ]\n---\nbody\n");
+  put("feeder/manifest.yaml", `protocol: 2\nname: feeder\ntitle: Feeder\ndescription: d\nagents:\n${agent("feeder", "    reports_to: keeper\n")}`);
+  put("feeder/agents/feeder/AGENTS.md", "# feeder\n");
+  const r = checkLocalModules(dir, join(import.meta.dir, "../../modules"));
+  expect(r.problems).toContain("keeper: agent keeper lists skill keeper.post, which calls glean.search: grant keeper that tool under connections, or drop the skill");
+  expect(r.problems.filter((p) => p.includes("each name the other's agents")).map((p) => p.split(":")[0])).toEqual(["feeder", "keeper"]);
+  expect(r.problems.some((p) => p.includes("slack_bot.slack_post"))).toBe(false);
 });
 
 test("each local module loads and its apps read their declared sources", async () => {

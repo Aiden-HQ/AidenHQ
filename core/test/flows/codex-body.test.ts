@@ -327,6 +327,11 @@ test("on the Claude plan a task holding code from outside its repositories never
   await l.settled(task);
   expect(await l.q("select 1 from core.sandboxes where task_id = $1", [task])).toEqual([]);
   expect((await l.comments(task)).map((c) => c.body).join("\n")).toContain("the Claude plan's login never goes to such a computer");
+  // A task marked while its plan box runs has that box stopped: the login never stays with outside code.
+  const later = await l.task(agent, { title: "Marked midway" });
+  const b = await box(l, later, 1);
+  await l.tx((x) => markUntrusted(x.tx, WorkspaceId.parse(x.ws), later, "a fork's head was checked out"));
+  expect((await l.q("select stop_reason from core.sandboxes where id = $1", [b.id]))[0]?.stop_reason).toBe("stopped");
 }, 30_000);
 
 test("a launch that open reservations crowd out waits for them and tries again; the install's limit itself refuses the attempt", async () => {

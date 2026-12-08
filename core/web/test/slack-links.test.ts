@@ -14,13 +14,17 @@ it("turns a message permalink into a slack:// link, keeping the thread", () => {
   expect(slackAppLink("https://acme.slack.com/archives/C0ABC123", TEAMS)).toBe("slack://channel?team=T012AB&id=C0ABC123&host=slack.com");
 });
 
+it("opens an Enterprise Grid organization address and any host Slack reported, by the id it gave", () => {
+  const grid = { "acme.enterprise.slack.com": "E0ORG123", "acme.chat.example.org": "T0CUS123" };
+  expect(slackAppLink("https://acme.enterprise.slack.com/archives/C0ABC123/p1733650000123456", grid)).toBe("slack://channel?team=E0ORG123&id=C0ABC123&message=1733650000.123456&host=slack.com");
+  expect(slackAppLink("https://acme.chat.example.org/archives/C0ABC123", grid)).toBe("slack://channel?team=T0CUS123&id=C0ABC123&host=slack.com");
+});
+
 it("leaves other links alone: an unknown host, another path, plain http", () => {
   expect(slackAppLink("https://other.slack.com/archives/C0ABC123/p1733650000123456", TEAMS)).toBeUndefined();
   expect(slackAppLink("https://acme.slack.com/team/U123", TEAMS)).toBeUndefined();
   expect(slackAppLink("http://acme.slack.com/archives/C0ABC123", TEAMS)).toBeUndefined();
   expect(slackAppLink("not a url", TEAMS)).toBeUndefined();
-  // The board's host map holds every connected vendor's hosts: only a Slack address with a Slack id is rewritten.
-  expect(slackAppLink("https://wiki.example.com/archives/C0ABC123", { "wiki.example.com": "T012AB" })).toBeUndefined();
   expect(slackAppLink("https://acme.slack.com/archives/C0ABC123", { "acme.slack.com": "not an id" })).toBeUndefined();
   expect(slackAppLink("https://constructor.slack.com/archives/C0ABC123", TEAMS)).toBeUndefined();
 });

@@ -4,7 +4,7 @@ import { join, resolve, sep } from "node:path";
 import { parseManifest, type Manifest } from "@aidenhq/core-sdk";
 import YAML from "yaml";
 import { z } from "zod";
-import { createTask } from "../work/index.ts";
+import { createAgent, createTask } from "../work/index.ts";
 import { LOCAL_ARCHIVE } from "../kinds/index.ts";
 import { checkLocalModules } from "./check-local.ts";
 import { listed } from "./idmap.ts";
@@ -226,6 +226,22 @@ export async function localModulesFinal(ctx: StepCtx): Promise<Counts> {
         await saveIfDiffers(ctx, { kind: "module", module: p.m.module }, { on: false, source: p.source });
         left.push({ m: p.m, why: `it did not load: ${String(row.why ?? "no reason recorded")}` });
       }
+    }
+  }
+  // An agent of a module that is not running now is kept under its own module, off: the agents step maps its legacy tasks onto
+  // it, and the module takes it back (identity and history) once its port is finished and it loads.
+  const on = new Set((await ctx.store.pool.query("select name from core.modules where workspace_id = $1 and enabled and state = 'loaded'", [ctx.ws])).rows.map((r) => String(r.name)));
+  for (const m of ported) {
+    if (on.has(m.module)) continue;
+    const decl = readYaml(join(scratch, "modules", m.module, "manifest.yaml")) ?? readYaml(join(instance, "modules", m.module, "module.yaml"));
+    const agents = isObj(decl) && isObj(decl.agents) ? decl.agents : {};
+    for (const key of m.agents) {
+      const a = agents[key];
+      const name = isObj(a) && typeof a.name === "string" ? a.name : key;
+      await ctx.store.tx(async (tx) => {
+        if ((await tx.query("select 1 from core.agents where workspace_id = $1 and key = $2", [ctx.ws, key])).rowCount) return;
+        await createAgent({ tx, ws: ctx.ws }, { key, name, model: "", module: m.module, enabled: false });
+      });
     }
   }
   rmSync(scratch, { recursive: true, force: true });

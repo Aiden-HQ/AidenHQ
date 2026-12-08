@@ -232,6 +232,7 @@ export async function mcpReady(url: string, token: string, o: { deadline: Date; 
 }
 
 export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise<SessionResult> {
+  let resumed = false;
   // Each harness its own home: a thread one wrote never resumes on the other.
   const home = join(o.ws, ".aidenhq", spec.harness);
   let harness: HarnessResult = { exit: "failed", final: "", session: null };
@@ -268,6 +269,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     let tail = "";
     const attempt = (from: string | null, prompt: string) => {
       tail = "";
+      resumed = from !== null;
       return runHarness(o.harness, spec, {
         workdir: o.ws, stateDir: home, resume: from, prompt, deadline: o.deadline, token: o.token, abort: o.abort, progress: o.progress,
         ...(o.step ? { step: o.step } : {}), ...(inbox ? { inbox } : {}), ...(o.delta ? { delta: o.delta } : {}),
@@ -293,6 +295,6 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
   return {
     exit, base: "", head: null, dirty: false, commits: 0, diffstat: { files: 0, added: 0, removed: 0 }, final: harness.final, evidence: [], checkpoint: 0,
     harnessSession: harness.session, steered, ...(harness.steps === undefined ? {} : { steps: harness.steps }), ...(why === undefined ? {} : { why }), ...(harness.error === undefined ? {} : { harnessError: harness.error }),
-    ...(harness.costUsd === undefined ? {} : { costUsd: harness.costUsd }), ...(harness.resetAt === undefined ? {} : { resetAt: harness.resetAt }),
+    ...(harness.costUsd === undefined ? {} : { costUsd: harness.costUsd }), ...(harness.resetAt === undefined ? {} : { resetAt: harness.resetAt }), resumed,
   };
 }

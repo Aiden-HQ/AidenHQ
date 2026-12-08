@@ -173,7 +173,7 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
 export type Pause = { kind: "quota" | "auth"; resetAt?: string; message: string };
 export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; web?: boolean; provider?: BoxProvider; paused?(p: Pause): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
-  const provider = call.provider ?? "openrouter";
+  let provider = call.provider ?? "openrouter";
   if (provider !== "openrouter" && route !== "responses") return error(400, "unsupported", `the ${provider} provider serves the Responses API only`);
   const raw = await req.text();
   let parsed: unknown;
@@ -186,6 +186,9 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   if (!head.success || !isMap(parsed)) return error(400, "bad_request", "the body names no model");
   const model = d.resolve?.(head.data.model) ?? head.data.model;
   if (models && !models.includes(model)) return error(400, "model_not_allowed", `this session may not call ${model}`);
+  // The Claude plan serves only its own models: a review combo naming an OpenRouter model goes to OpenRouter, under the same
+  // envelope (the plan's own Claude Code calls never come here).
+  if (provider === "claude" && d.price(model, "claude") === "unlisted") provider = "openrouter";
   const listed = d.price(model, provider);
   if (listed === "unlisted") return error(400, "model_not_allowed", `${LABEL[provider]} lists no model ${model}`);
   // Before the list loads there is no known output ceiling to send: the harness retries shortly.

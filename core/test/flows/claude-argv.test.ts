@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { AgentSessionSpec, type CodeSessionSpec } from "../../launcher/protocol.ts";
 import { runArgs } from "../../launcher/kinds.ts";
 import { claude, claudeAgentArgv, claudeArgv, claudeEnv, claudeStep } from "../../image/runner/harness-claude.ts";
-import { planPause } from "../../src/sandbox/reconcile.ts";
+import { planPause } from "../../src/sandbox/index.ts";
 import { lineSink, loadSession, redact, saveSession } from "../../image/runner/harness.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "claude-harness-"));
@@ -160,14 +160,14 @@ test("an agent's plan run is legacy engine-claude's: the handbook as the system 
   expect(at("--tools")?.split(",")).toEqual(expect.arrayContaining(["Bash", "Edit", "WebSearch", "WebFetch"]));
   expect(at("--resume")).toBe("sess-1");
   expect(at("--plugin-dir")).toBe("/h/plugin");
-  // A resumed thread's total runs on: its budget starts above what it already reported.
-  expect(at("--max-budget-usd")).toBe("6.5");
+  // Claude Code counts the budget from this process, though its reported total includes the resumed thread's.
+  expect(at("--max-budget-usd")).toBe("5");
   const fresh = claudeAgentArgv(agentRun({ web: false }), { home: "/h", mcpConfig: "/h/mcp.json", resume: null });
   expect(fresh[fresh.indexOf("--max-budget-usd") + 1]).toBe("5");
   expect(fresh[fresh.indexOf("--tools") + 1]).not.toContain("Web");
   expect(fresh).not.toContain("--resume");
   const env = claudeEnv({ PATH: "/bin", ANTHROPIC_BASE_URL: "http://x" }, agentRun(), "/h", "tok");
-  expect(env).toMatchObject({ CLAUDE_CONFIG_DIR: "/claude-login", MCP_TOOL_TIMEOUT: "600000", AIDENHQ_SANDBOX_TOKEN: "tok" });
+  expect(env).toMatchObject({ CLAUDE_CONFIG_DIR: "/claude-login", MCP_TOOL_TIMEOUT: "600000", AIDENHQ_SANDBOX_TOKEN: "tok", OPENROUTER_API_KEY: "tok" });
   expect(env.ANTHROPIC_BASE_URL).toBeUndefined();
   // Claude Code runs an agent on the plan only, and the plan runs only Claude Code.
   expect(AgentSessionSpec.safeParse({ ...agentRun(), plan: undefined }).success).toBe(false);

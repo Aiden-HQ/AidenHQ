@@ -124,6 +124,8 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       // Claude plan calls Anthropic itself, on the login its box mounts: it has no model calls here.
       const provider = boxProvider(s);
       if (!provider) return status(403, `a session on ${s.provider} calls its vendor itself`);
+      // A task that now holds outside code spends nothing more of the owner's Claude plan (ADR 0022).
+      if (provider === "claude" && s.c.untrusted) return status(403, "this task holds code from outside its repositories: it gets no calls on the Claude plan");
       // An agent box searches the web as its agent may now (its `web.search` grant, checked on use), never on an untrusted task
       // (ADR 0022: it reaches no connection either).
       const ref = s.c.ref;
