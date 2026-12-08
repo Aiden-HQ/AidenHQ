@@ -205,6 +205,19 @@ const messageOf = (item: Obj, emoji: string, userId: string, noBots: boolean): R
 // A message's identity in a continuation: a short hash of channel and ts, so a long walk's cursor stays small.
 const keyOf = (m: ReactionMessage): string => createHash("sha256").update(`${m.channel}\u0000${m.ts}`).digest("base64url").slice(0, KEY_LEN);
 
+const CUT = " [cut]";
+/** The message within `room` bytes serialized, its text shortened if that is what it takes; undefined when even no text won't fit. */
+function fitText(m: ReactionMessage, room: number): ReactionMessage | undefined {
+  const len = (x: ReactionMessage) => Buffer.byteLength(JSON.stringify(x), "utf8");
+  if (len(m) <= room) return m;
+  const { text: whole = "", ...rest } = m;
+  if (len({ ...rest, text: CUT }) > room) return undefined;
+  // Characters, not bytes: shrink until the serialized message fits.
+  let keep = Math.min(whole.length, room);
+  while (keep > 0 && len({ ...rest, text: whole.slice(0, keep) + CUT }) > room) keep = Math.floor(keep * 0.9);
+  return { ...rest, text: whole.slice(0, keep) + CUT };
+}
+
 type Got = { ok: true; json: Obj; headers: Record<string, string> } | { ok: false; detail: string; error?: string; needed?: unknown; method: string };
 
 /** One Web API read with legacy's retry on a rate limit (twice, within the deadline). */
@@ -249,6 +262,7 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
   const visibility = new Map<string, boolean>();
   const start = plan.cursor ?? "";
   const position = decodePosition(start);
+  if (start.startsWith(POSITION) && !position) return { ok: false, detail: "the cursor is not one this reaction search can continue; start it without a cursor" };
   // A continuation names the search that issued it (emoji, channel scope, bots, Slack user and workspace, granted search scopes): `seen` keys identify messages, not one account's or scope set's view, so reuse after any of those changes is refused rather than answered short. The scope set is sorted so its order can't change the identity.
   const granted = [...(plan.scopes ?? [])].sort().join(",");
   const scopeKey = { e: plan.emoji, pub: Boolean(plan.publicOnly), b: Boolean(plan.noBots), u: signIn.userId, t: signIn.teamId ?? "", s: granted };
@@ -329,16 +343,18 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
       if (full) return { ok: true, messages, nextCursor: continuation() };
       // The whole reply fits the budget, its continuation included (which carries every message returned so far). One message
       // always goes in so an oversized message can't loop forever; the rest becomes a continuation.
-      const size = Buffer.byteLength(JSON.stringify(message), "utf8") + 1;
       seen.add(key);
       const after = continuation().length;
-      if (messages.length && bytes + size + after > budget) {
+      if (messages.length && bytes + Buffer.byteLength(JSON.stringify(message), "utf8") + 1 + after > budget) {
         seen.delete(key);
         return { ok: true, messages, nextCursor: continuation() };
       }
+      // A first message too long to sit beside the continuation has its text cut to fit.
+      const shown = messages.length ? message : fitText(message, budget - bytes - after - 1);
       // Rare: a walk so long that its continuation alone no longer fits one answer fails loudly rather than losing its place.
-      if (after > budget) return { ok: false, detail: `the continuation of a walk that has returned ${seen.size - 1} messages no longer fits one answer; start without a cursor and a larger limit` };
-      messages.push(message);
+      if (!shown) return { ok: false, detail: `the continuation of a walk that has returned ${seen.size - 1} messages no longer fits one answer; start without a cursor and a larger limit` };
+      const size = Buffer.byteLength(JSON.stringify(shown), "utf8") + 1;
+      messages.push(shown);
       bytes += size;
       if (reachedLimit()) full = true;
     }

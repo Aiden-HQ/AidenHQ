@@ -222,6 +222,13 @@ describe("scanMyReactions", () => {
       at = r.nextCursor;
     }
     expect(total).toBe(300);
+    // A message too long for the reply has its text cut, and the reply still fits; a cursor this search didn't issue is refused.
+    const long = fakeSlackByCursor({ start: page([item("C1", "1.1", "pushpin", [ME], { text: "y".repeat(20_000) }), item("C2", "2.1")]) });
+    const cut = await scanMyReactions({ emoji: "pushpin" }, { slack: long.slack, userId: ME }, { budget: 8_000 });
+    if (!cut.ok) throw new Error(cut.detail);
+    expect(cut.messages[0]?.text?.endsWith(" [cut]")).toBe(true);
+    expect(JSON.stringify({ messages: cut.messages, next_cursor: cut.nextCursor }).length).toBeLessThan(8_100);
+    expect(await scanMyReactions({ emoji: "pushpin", cursor: "aidenhq:pos:bm90LWEtY3Vyc29y" }, { slack: long.slack, userId: ME })).toMatchObject({ ok: false });
     expect((rest as { messages: unknown[] }).messages).toHaveLength(8 - got);
   });
 });
