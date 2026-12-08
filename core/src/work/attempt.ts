@@ -379,10 +379,11 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       // The kernel names the conversation and the message answered; the agent gives only the words.
       // A chat never suspends on the write's approval or delivery: a self-task holds the wait.
       const send = (step: string, at: { connection: string; tool: string }) => tool(step, { connection: at.connection, tool: at.tool, args: { conversation: to.conversation, message: to.message, text }, account: to.account, ...(to.chat ? { detachDelivery: true } : {}) });
-      // The source's app answers where it can post; where the vendor turned it away (a `failed` write: nothing was posted), the owner's own
-      // account does. A refusal, a held or an unknown delivery stands: only a settled failure proves the words did not go out.
+      // The source's app answers where it can post; where the vendor turned it away (a `failed` write) or the app is not connected (refused
+      // in preparation, before any write), nothing was posted and the owner's own account answers. Any other refusal, a held or an unknown
+      // delivery stands: only these prove the words did not go out.
       let sent = to.first ? await send(name, to.first) : undefined;
-      if (!sent || sent.kind === "failed") sent = await send(to.first ? `${name}:owner` : name, to);
+      if (!sent || sent.kind === "failed" || (sent.kind === "refused" && sent.code === "not_connected")) sent = await send(to.first ? `${name}:owner` : name, to);
       // The answer went into the conversation, may have (its delivery is unknown), or is held by a self-task for the owner's word: the
       // finish step then sends no notice of the same words. A refused or failed write left the conversation unanswered, so the channel
       // still hears it.

@@ -29,7 +29,7 @@ afterEach(async () => {
 });
 
 // `botRefuses`: the Slack source declares `reply_first` (the Aiden app answers first) and Slack turns the bot away from these channels.
-async function setup(o: { review?: ReviewHook; botFirst?: boolean; botRefuses?: (channel: string) => boolean } = {}) {
+async function setup(o: { review?: ReviewHook; botFirst?: boolean; botRefuses?: (channel: string) => boolean; botDown?: boolean } = {}) {
   const sent: { connection: string; tool: string; args: unknown }[] = [];
   const executor: Executor = {
     execute: async (c) => {
@@ -44,7 +44,7 @@ async function setup(o: { review?: ReviewHook; botFirst?: boolean; botRefuses?: 
   // The reviewer's verdict is the test's (the AI reviewer is its own suite): every send is reviewed, as a destructive one is.
   const reviewed: string[] = [];
   const review: ReviewHook = async (r) => (reviewed.push(`${r.write.connection}.${r.write.tool}`), o.review ? o.review(r) : { decision: "approve", reason: "fine" });
-  const lw = await loopWorld({ executor, review, attests: (c) => ["slack", "telegram_account", "whatsapp_account", "google_workspace"].includes(c), sources: { loaded: o.botFirst ? SOURCES.map((x) => (x.module === "slack" ? { ...x, summon: { ...x.summon, reply_first: "slack_bot.summon_reply" } } : x)) : SOURCES, calls, vault: memVault() } });
+  const lw = await loopWorld({ executor, review, ...(o.botDown ? { prepare: async (_ref, c) => (c.connection === "slack_bot" ? { kind: "refused" as const, code: "not_connected", why: "slack_bot is not connected" } : { args: c.args }) } : {}), attests: (c) => ["slack", "telegram_account", "whatsapp_account", "google_workspace"].includes(c), sources: { loaded: o.botFirst ? SOURCES.map((x) => (x.module === "slack" ? { ...x, summon: { ...x.summon, reply_first: "slack_bot.summon_reply" } } : x)) : SOURCES, calls, vault: memVault() } });
   w = lw;
   for (const [connection, tool] of [...REPLY_TOOLS, ["slack_bot", "add_reaction"]]) {
     await lw.q("insert into core.tools (workspace_id, connection, tool, access, description, input_schema, signs) values ($1, $2, $3, $4, 'x', '{}', $5) on conflict do nothing", [lw.ws, connection, tool, tool === "add_reaction" ? "write" : "destructive", tool === "add_reaction" ? null : "text"]);
@@ -479,4 +479,13 @@ test("the reply grant covers the app's first write and the account's fallback, n
   expect(isSummonReply(to, { ...call, connection: "slack_user" })).toBe(true);
   expect(isSummonReply(to, { ...call, tool: "slack_post" })).toBe(false);
   expect(isSummonReply({ ...to, first: undefined }, call)).toBe(false);
+});
+
+test("Slack: with no bot connected the owner's account answers, as before the app existed", async () => {
+  const s = await setup({ botFirst: true, botDown: true });
+  s.lw.replyAs(s.ada, { events: answer("No bot here.") });
+  await s.post({ connection: "slack", id: "C0PUB:340.1", resource: "C0PUB", thread: "340.1", text: "cc Ada look", owner: true });
+  await s.lw.settled(await s.filed());
+  expect(s.sent.filter((x) => x.tool === "summon_reply").map((x) => x.connection)).toEqual(["slack_user"]);
+  expect(await slackWrites(s)).toEqual(["slack_user:delivered"]);
 });
