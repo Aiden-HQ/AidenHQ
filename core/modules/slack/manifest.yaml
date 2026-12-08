@@ -226,7 +226,23 @@ connections:
         - send_notice
       destructive:
         - post
+        # The kernel's summoned reply in a conversation that came in through this app (`sources.slack.summon.reply_by_entry`).
+        - summon_reply
     sends:
+      summon_reply:
+        signs: text
+        recheck: true
+        verify:
+          format: json
+          content:
+            arg: text
+            at: /text
+          fixed:
+            /unfurl_links: false
+          routes:
+            - POST /api/chat\.postMessage
+          only:
+            body: [channel, text, unfurl_links, thread_ts]
       add_reaction:
         none: an emoji reaction carries no message text
         recheck: true
@@ -304,9 +320,24 @@ connections:
       # Every agent post is read by the AI reviewer before it goes, as today.
       destructive:
         - slack_post
+        # The kernel's summoned reply in a conversation that came in through the bot (`sources.slack.summon.reply_by_entry`).
+        - summon_reply
       app:
         - slack_post
     sends:
+      summon_reply:
+        signs: text
+        verify:
+          format: json
+          content:
+            arg: text
+            at: /text
+          fixed:
+            /unfurl_links: false
+          routes:
+            - POST /api/chat\.postMessage
+          only:
+            body: [channel, text, unfurl_links, thread_ts, username]
       slack_post:
         signs: text
         listed:
@@ -429,6 +460,11 @@ sources:
         "slack:bot": slack_bot.add_reaction
         # An agent's own app: its bot reacts (the app is named by the entry).
         "slack:app:*": slack_app.add_reaction
+      # Someone who reached an agent through the bot or the agent's own app is answered there, as the agent (the owner's own summons
+      # are chats, answered where they wrote through the notice's thread).
+      reply_by_entry:
+        "slack:bot": slack_bot.summon_reply
+        "slack:app:*": slack_app.summon_reply
     webhook:
       path: /slack/events
       verify:

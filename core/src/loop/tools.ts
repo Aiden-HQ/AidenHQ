@@ -47,6 +47,32 @@ const MEMORY_PAGE = 12_000;
 const TEXT_MIME = /^(text\/|application\/(json|xml|yaml|x-yaml|toml|x-ndjson)\b|[^;]*\+(json|xml)\b)/i;
 const ATTACHMENT_PAGE = 8_000;
 
+// `notify`'s arguments: an owner notice as an agent may send one, with legacy's structured questions, the decision's detail,
+// one-tap actions and the task it is about.
+const NotifyArgs = z.object({
+  ...AgentNotice.omit({ questions: true }).shape,
+  task: Num.optional(),
+  questions: Questions.optional(),
+  detail: z.string().trim().min(1).max(2_000).optional(),
+  actions: z.array(z.string().trim().min(1).max(40)).min(1).max(4).optional(),
+});
+const NOTICE_TEXT = 4_000;
+// The questions as text, for every channel: numbered, each option lettered, the first marked recommended.
+const spellOut = (q: z.infer<typeof Questions> | undefined): string =>
+  (q ?? []).map((x, n) => [`\n\n**${n + 1}. ${x.question}**${x.multi ? " (pick any)" : ""}`, ...x.options.map((o, i) => `- ${String.fromCharCode(97 + i)}) ${o}${i === 0 ? " (recommended)" : ""}`)].join("\n")).join("");
+/** The notice a `notify` records: its words, the detail quoted and the questions spelled out under them, and its one-tap
+ *  answers (the actions, else a single single-choice question's options). */
+function noticeOf(p: z.infer<typeof NotifyArgs>, kind: z.infer<typeof AgentNotice>["kind"]): z.infer<typeof AgentNotice> {
+  const quoted = p.detail ? `\n\n${p.detail.split("\n").map((l) => `> ${l}`).join("\n")}` : "";
+  const spelled = spellOut(p.questions);
+  const room = Math.max(0, NOTICE_TEXT - spelled.length);
+  const head = `${p.text}${quoted}`;
+  const text = `${head.length > room ? `${head.slice(0, Math.max(0, room - 1))}…` : head}${spelled}`.slice(0, NOTICE_TEXT);
+  const one = p.questions?.length === 1 ? p.questions[0] : undefined;
+  const taps = p.actions ?? (one && !one.multi ? one.options.map((o) => o.slice(0, 200)) : undefined);
+  return { kind, text, ...(p.dedupe_key ? { dedupe_key: p.dedupe_key } : {}), ...(taps?.length ? { questions: taps } : {}) };
+}
+
 /** Every core tool, in the order they are offered: the basics here, then the task tools (task-tools.ts). */
 const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   task_create: coreTool({
@@ -169,21 +195,28 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   notify: coreTool({
     access: "write", fenced: false,
-    text: `Tell the owner directly, on the first of their channels that delivers it. \`kind\`: \`decision\` needs their call, \`alert\` something wrong now, \`report\` one they scheduled (these go at once); \`done\` a finished result and \`info\` news wait for their 9:00 digest. The same words about the same task within 10 minutes go once (\`dedupe_key\` names that sameness yourself, on the same task). At most ${NOTIFY_LIMIT} notices about one task go until the owner writes there (a decision always goes): batch the rest into one. \`questions\`: up to 5 options for a decision, the recommended one first.`,
-    schema: z.object(AgentNotice.shape),
+    text: `Tell the owner directly, on the first of their channels that delivers it. **bold**, \`code\`, - bullets and task numbers render. \`kind\`: \`decision\` needs their call (any message with \`questions\` is one), \`alert\` something wrong now, \`report\` one they scheduled (these go at once; a report always reaches them at once and is never held for the digest); \`done\` a finished result and \`info\` news wait for their 9:00 digest. \`task\`: the task it is about, this one or another open task assigned to you (by number; this task when omitted): the owner's answer lands there. The same words about the same task within 10 minutes go once (\`dedupe_key\` names that sameness yourself, on the same task). At most ${NOTIFY_LIMIT} notices about one task go until the owner writes there (a decision always goes): batch the rest into one. \`questions\`: up to 4 multiple-choice questions, each with its options (the recommended one first; \`multi\`: they may pick several), spelled out on their phone; put the context in \`text\` and the questions here, not both. They can always answer in their own words, so add no "Other" option. One single-choice question's options are one-tap answers. \`detail\`: the text a decision is about (e.g. the draft to send), quoted under the message. \`actions\`: up to 4 one-tap answers; a press sends the label as the owner's own message on the task, so write each as the exact words they'd type.`,
+    schema: NotifyArgs,
     run: async ({ e, a, store, ws, name }, p) => {
+      const kind = p.questions?.length ? "decision" : p.kind;
+      const notice = noticeOf(p, kind);
       // The brake is checked inside the step, so a replay of a notice already recorded is not counted against itself.
       const held = await a.step(name, () =>
         store.tx(async (tx) => {
           if (!(await holds(tx, refOf(a)))) throw stale();
-          const limit = await notifyBrake(tx, ws, { agent: a.agent, task: a.task, kind: p.kind, now: e.now(), timezone: e.facts().timezone, key: { source: "core", id: a.effectKey(name) } });
-          if (limit) return limit;
-          await recordNotice(tx, ws, { source: "core", key: a.effectKey(name), actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, task: a.task, notice: p });
+          // Legacy's `task`: this task, or another open one assigned to the caller that the message is about.
+          const about = p.task === undefined ? a.task : (await tx.query("select id from core.tasks where workspace_id = $1 and number = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled')", [ws, p.task, a.agent])).rows[0]?.id;
+          if (about === undefined) return { code: "not_your_task", why: `task #${p.task} is not an open task assigned to you: pass this task or one of yours that the message is about` };
+          const task = TaskId.parse(about);
+          const limit = await notifyBrake(tx, ws, { agent: a.agent, task, kind, now: e.now(), timezone: e.facts().timezone, key: { source: "core", id: a.effectKey(name) } });
+          if (limit) return { code: "notify_limit", why: limit };
+          await recordNotice(tx, ws, { source: "core", key: a.effectKey(name), actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, task, notice });
           return null;
         }),
       );
-      if (held) return error("notify_limit", held);
-      return ok(p.kind === "done" || p.kind === "info" ? "queued for the owner's next digest" : "queued for the owner's channels");
+      const refused = z.object({ code: z.string(), why: z.string() }).nullable().parse(held);
+      if (refused) return error(refused.code, refused.why);
+      return ok(kind === "done" || kind === "info" ? "queued for the owner's next digest" : "queued for the owner's channels");
     },
   }),
   // Legacy's grant: the chief of staff's and the settler's, the agents that speak to the owner for the fleet.

@@ -29,7 +29,10 @@ const disabled = async (tx: Tx, ws: WorkspaceId, connection: string) =>
 
 // The only caller of `check`: everything it decides on is read fresh and share-locked in the caller's transaction, so a
 // revocation either commits first and is seen, or waits until the caller's write is claimed.
-export async function authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string }, limits: Limits): Promise<Authorized | Refused> {
+// `bound`: a grant the kernel derives from the task itself, for a signed tool only (a summoned task's reply into its own
+// conversation, which every summonable agent makes with no grant of its own; the kernel composes its arguments).
+export type Bound = (tx: Tx, ref: AttemptRef, call: { connection: string; tool: string }) => Promise<boolean>;
+export async function authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string }, limits: Limits, bound?: Bound): Promise<Authorized | Refused> {
   const r = await held(tx, ref);
   if (!r) return stale;
   if (await disabled(tx, ref.ws, call.connection)) return off;
@@ -47,7 +50,7 @@ export async function authorize(tx: Tx, ref: AttemptRef, call: { connection: str
     agent: r.agent_id,
     enabled: r.enabled,
     // A tool with no row is unknown to the install, so nobody holds a grant for it.
-    granted: Boolean(grant.rowCount) && tool !== undefined && inScope,
+    granted: (Boolean(grant.rowCount) || (Boolean(tool?.signs) && bound !== undefined && (await bound(tx, ref, call)))) && tool !== undefined && inScope,
     tool: toolInput(tool),
     authority,
     spend: await spent(tx, ref.ws, limits),

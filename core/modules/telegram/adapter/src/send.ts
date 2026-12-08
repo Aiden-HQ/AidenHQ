@@ -18,6 +18,7 @@ const DROPPED = "The adapter lost its connection to Telegram while sending. Chec
 export const ACTIONS = {
   telegram_send: "send",
   telegram_reply: "reply",
+  telegram_summon_reply: "reply",
   telegram_react: "react",
   telegram_edit_own: "edit",
   telegram_delete_own: "delete",

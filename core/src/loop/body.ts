@@ -6,7 +6,7 @@ import { AgentModels, ModelError, Turn, type Models, type TurnRequest } from "..
 import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
 import { startOfDay } from "../notify/index.ts";
-import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE } from "./chat.ts";
+import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE, replyRefused } from "./chat.ts";
 import type { IsolatedRun } from "./pdf.ts";
 import { contextStep, readContext, type ContextDeps } from "./context.ts";
 import { next, type LoopState } from "./decide.ts";
@@ -230,6 +230,15 @@ export function createBody(d: BodyDeps): AttemptBody {
       let armed = false;
       let followUpChecked = false;
       let label = `m${++m}`;
+      // A summoned task's answer goes into its conversation before the run ends: what the conversation refuses goes back to the
+      // model to fix (the words to send back), and a vendor's failure is noted on the task. A chat answers through its notice.
+      const answer = async (text: string): Promise<string | undefined> => {
+        if (chat) return undefined;
+        const r = await beating(a, d.heartbeatMs, d.log, () => progress.waiting(() => a.conversationReply(`reply:${label}`, text)));
+        if (r?.kind === "refused" && r.code !== "stale_authority") return replyRefused(`${r.code}: ${r.why}`);
+        if (r?.kind === "failed") await a.notice(`reply:${label}`, `The reply was not posted in the conversation: ${r.error.slice(0, 500)}`);
+        return undefined;
+      };
       for (;;) {
         const stalled = progress.check();
         if (stalled) throw new Error(stalled);
@@ -315,7 +324,14 @@ export function createBody(d: BodyDeps): AttemptBody {
               return { reply: NO_WORK_STOPPED };
             }
             // The reply is the run's record: a close note, which says the same, is posted only by a run that ends without one.
-            return { reply: reported ? `${reported}\n\n${action.text}` : action.text, ...(close ? { close } : {}) };
+            const reply = reported ? `${reported}\n\n${action.text}` : action.text;
+            const refused = await answer(reply);
+            if (refused) {
+              input.push(...turn.output, user(refused));
+              label = `m${++m}`;
+              break;
+            }
+            return { reply, ...(close ? { close } : {}) };
           }
           case "stop_silent": {
             // A silent end (a note alone included) that leaves this task held with nothing armed goes back once.
@@ -327,7 +343,15 @@ export function createBody(d: BodyDeps): AttemptBody {
             }
             // Words before a closing NO_REPLY line are the run's note: posted on the task, relayed to no one, and the close note's place.
             if (action.note) return { ...(reported ? { reply: reported } : {}), note: action.note, ...(close ? { close } : {}) };
-            if (reported) return { reply: reported, ...(close ? { close } : {}) };
+            if (reported) {
+              const refused = await answer(reported);
+              if (refused) {
+                input.push(...turn.output, user(refused));
+                label = `m${++m}`;
+                break;
+              }
+              return { reply: reported, ...(close ? { close } : {}) };
+            }
             // A close note is the run's record of why it closed, even when it says nothing else.
             if (close) return { close, ...(closeNote ? { reply: closeNote } : {}) };
             return {};

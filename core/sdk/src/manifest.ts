@@ -436,7 +436,10 @@ const SourceEntry = z.strictObject({
   // (mail) declares `summon: {}`: its summonses are filed without a reaction.
   // `by_entry`: the reaction for conversations that came in through a named entry point (Slack's `slack:bot`: the instance's bot
   // received it, so only the bot can react), in place of `react`.
-  summon: z.strictObject({ react: text.optional(), by_entry: z.record(text, text).optional() }).optional(),
+  // `reply`: the signed write tool that posts a summoned agent's answer into the conversation it was summoned in (the kernel
+  // composes its arguments: `account`, `conversation`, `message` and `text`); `reply_by_entry` names it per entry point, as
+  // `by_entry` does the reaction. A conversation with no reply tool is answered only on its task.
+  summon: z.strictObject({ react: text.optional(), by_entry: z.record(text, text).optional(), reply: text.optional(), reply_by_entry: z.record(text, text).optional() }).optional(),
   // `chats`: a conversation's messages are one chat with the agent, so each source thread (a Slack thread) opens its own chat
   // and the answer goes back there. A source without it (mail) files an ordinary task, whatever thread its `resource` names.
   chats: z.boolean().optional(),
@@ -878,6 +881,14 @@ export const Manifest = z.strictObject({
       if (react === undefined || dot <= 0) continue;
       const other = m.connections?.[react.slice(0, dot)];
       if (!other?.tools.write.includes(react.slice(dot + 1))) fail(["sources", s, "summon", "react"], `${react} is not a write tool of a connection of this module`);
+    }
+    // A reply is a send to people: a write or destructive tool of a connection of this module (the source's own when bare).
+    for (const reply of [def.summon.reply, ...Object.values(def.summon.reply_by_entry ?? {})]) {
+      if (reply === undefined) continue;
+      const dot = reply.indexOf(".");
+      const c = dot > 0 ? m.connections?.[reply.slice(0, dot)] : m.connections?.[def.connection];
+      const tool = dot > 0 ? reply.slice(dot + 1) : reply;
+      if (!c?.tools.write.includes(tool) && !c?.tools.destructive.includes(tool)) fail(["sources", s, "summon", "reply"], `${reply} is not a write tool of a connection of this module`);
     }
   }
 

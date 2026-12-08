@@ -5,7 +5,7 @@ import { AgentModels } from "../models/index.ts";
 import { sandboxIdOf, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
 import { heldUnarmed, NO_WORK_RETRIES, NO_WORK_STOPPED } from "./body.ts";
-import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE } from "./chat.ts";
+import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE, replyRefused } from "./chat.ts";
 import type { codexInbox } from "./codex-input.ts";
 import { RunState } from "./codex-tools.ts";
 import { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
@@ -222,6 +222,18 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         if (end.exit === "done" && !out.failed) for (let t = 1; t <= turn; t++) await a.step(`codex:${t}:read`, () => d.inbox.settle({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, item: a.item, authority: a.authority }, sandboxIdOf(a.item, `codex:${t}`)));
         // A chat is told how its run failed where it asked (legacy's failure reply); a task gets the notice.
         if (chat && out.failed && out.notice) return { reply: out.notice, ...(out.close ? { close: out.close } : {}) };
+        // A summoned task's answer goes into its conversation; what the conversation refuses goes back, on the same thread, to fix.
+        if (!chat && end.exit === "done" && out.reply) {
+          const r = await a.conversationReply(`codex:${turn}:reply`, out.reply);
+          if (r?.kind === "refused" && r.code !== "stale_authority") {
+            carry();
+            turn++;
+            const back = replyRefused(`${r.code}: ${r.why}`);
+            prompt = { prompt: back, fullPrompt: `${p.fullPrompt}\n\n${back}` };
+            continue;
+          }
+          if (r?.kind === "failed") await a.notice(`codex:${turn}:reply`, `The reply was not posted in the conversation: ${r.error.slice(0, 500)}`);
+        }
         // A finished run's note goes with its outcome (finish posts it and tells a requesting agent); a failure notice goes now.
         const note = out.notice && !out.failed ? out.notice : undefined;
         if (out.notice && !note) await a.notice(`outcome:${turn}`, out.notice);

@@ -629,6 +629,43 @@ test("an agent's notices about one task stop at five until the owner writes ther
   await until("the next notice", async () => ((await told()).includes("Update 8") ? true : undefined));
 });
 
+test("notify carries legacy's questions, detail and one-tap actions, about this task or another of the agent's own", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("chaser");
+  const other = await w.task(agent, { title: "my other part" });
+  await w.settled(other);
+  const otherNumber = Number((await w.q("select number from core.tasks where id = $1", [other]))[0]?.["number"]);
+  const foreign = await w.task(await w.agent("someone"), { title: "not mine" });
+  await w.settled(foreign);
+  const foreignNumber = Number((await w.q("select number from core.tasks where id = $1", [foreign]))[0]?.["number"]);
+  const questions = [{ question: "Send this chaser?", options: ["Send", "Dismiss"] }];
+  w.replyAs(
+    agent,
+    {
+      events: calls(
+        call("q1", "core__notify", { kind: "info", text: "Chase draft ready: Bo, the contract", detail: "Hi Bo,\nany news on the contract?", questions, task: otherNumber }),
+        call("q2", "core__notify", { kind: "report", text: "Weekly numbers are in.", actions: ["Show me", "Later"] }),
+        call("q3", "core__notify", { kind: "info", text: "Two questions", questions: [{ question: "Which day?", options: ["Mon", "Tue"] }, { question: "Which rooms?", options: ["A", "B"], multi: true }] }),
+        call("q4", "core__notify", { kind: "info", text: "About someone else's task", task: foreignNumber }),
+      ),
+    },
+    { events: answer("NO_REPLY") },
+  );
+  const task = await w.task(agent, { title: "chase" });
+  await w.settled(task);
+  const told = (await w.events("notice.owner")).map((e) => ({ task: e["task_id"], body: e["body"] as { kind: string; text: string; questions?: string[] } }));
+  // Any message with questions is a decision: the detail quoted, the questions spelled out, one single-choice question's options one-tap.
+  expect(told[0]?.task).toBe(other);
+  expect(told[0]?.body).toEqual({ kind: "decision", text: "Chase draft ready: Bo, the contract\n\n> Hi Bo,\n> any news on the contract?\n\n**1. Send this chaser?**\n- a) Send (recommended)\n- b) Dismiss", questions: ["Send", "Dismiss"] });
+  // Actions are the one-tap answers.
+  expect(told[1]?.body).toMatchObject({ kind: "report", text: "Weekly numbers are in.", questions: ["Show me", "Later"] });
+  // Several questions are spelled out, with no taps.
+  expect(told[2]?.body.questions).toBeUndefined();
+  expect(told[2]?.body.text).toContain("**2. Which rooms?** (pick any)");
+  expect(told).toHaveLength(3);
+  expect(outputs(w.bodies(agent).at(-1))[3]).toStartWith("error: not_your_task");
+});
+
 test("an operator-marked comment is not the owner writing: it never reopens the notice brake", async () => {
   w = await loopWorld();
   const agent = await w.agent("noisy2");

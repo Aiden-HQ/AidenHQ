@@ -1,6 +1,6 @@
 export { BUCKETS, edit, PRIORITIES, markRead, merge, order, plan, seen, skipStep, snooze, tips, type Bucket, type Plan, type Planned, type Priority } from "./board.ts";
 export { serialPass } from "./loop.ts";
-export { attemptHandler, boxAttempt, itemOwner, stopRun, type AttemptBody, type AttemptCtx, type Outcome } from "./attempt.ts";
+export { attemptHandler, boxAttempt, itemOwner, stopRun, type AttemptBody, type AttemptCtx, type Outcome, type ReplyTarget } from "./attempt.ts";
 export { pendingStep, taskStep, type Filer, type PendingState, type Requester, type TaskState, type WaitOn } from "./decide.ts";
 export { agentReview, CATALOG_SECTIONS, fleetCatalog, fleetCosts, fleetStatus } from "./fleet.ts";
 export { block } from "./blockers.ts";
