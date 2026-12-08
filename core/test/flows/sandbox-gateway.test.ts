@@ -56,7 +56,7 @@ async function makeRepo(bare: string, n: number): Promise<string[]> {
 }
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
-async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string } = {}) {
+async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string } = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -132,6 +132,7 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
     codeHost,
     git: gitCache(dir, codeHost),
     listed: o.listed ?? (() => true),
+    ...(o.clone ? { clone: o.clone } : {}),
     render: resultText,
     tools: readTools(db.store, { read: async (r, c) => (reads.push({ ref: r, c }), { kind: "ok", result: (await o.reads?.(r, c)) ?? { ok: c.tool } }) }, () => limits),
     gateway: { limits: () => limits, price: (m) => (m === MODEL ? PRICE : "unlisted"), openrouterKey: () => "or-key", upstream: o.upstream ?? or.url, trueUp: async () => 0.25 },
@@ -451,6 +452,24 @@ test("an agent box gets the bundles of its task's repos only", async () => {
   expect(await sh(w.dir, "git", "bundle", "list-heads", file)).toContain(`${shas.at(-1)} refs/heads/main`);
   expect((await w.post("/v1/jobtools/module/design/login", {})).status).toBe(403);
   expect(w.asked).toHaveLength(0);
+});
+
+test("an agent's computer reads a repo its clone scope adds (the instance repo) and nothing more: no GitHub token, no upload", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-clone-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  await makeRepo(join(dir, "acme", "app.git"), 1);
+  await makeRepo(join(dir, "acme", "inst.git"), 1);
+  const fake: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
+  const w = await world({ agent: { repos: ["acme/app", "acme/inst"] }, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), listed: (r) => r === "acme/app", clone: (r) => r.startsWith("acme/") });
+  const get = (path: string) => fetch(`${w.http.url}/sandbox/git/${path}`, { headers: w.headers() });
+  expect((await get("acme/inst/bundle")).status).toBe(200);
+  expect((await get("acme/app/bundle")).status).toBe(200);
+  const token = (repo: string) => w.post("/git-token", { repo });
+  expect((await token("acme/app")).status).toBe(200);
+  expect((await token("acme/inst")).status).toBe(403);
+  // Without a clone scope the repo is as unreachable as ever.
+  const plain = await world({ agent: { repos: ["acme/inst"] }, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), listed: (r) => r === "acme/app" });
+  expect((await fetch(`${plain.http.url}/sandbox/git/acme/inst/bundle`, { headers: plain.headers() })).status).toBe(403);
 });
 
 test("scope and provenance hold at use", async () => {

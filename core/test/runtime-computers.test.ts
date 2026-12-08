@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { computersOpts, provisionInstanceRepo } from "../src/runtime/index.ts";
+import { computersOpts, listedRepos, provisionInstanceRepo } from "../src/runtime/index.ts";
 import { fileVault } from "../src/modhost/index.ts";
 import type { Models } from "../src/models/index.ts";
 
@@ -33,6 +33,34 @@ test("the launcher's address and key, the box address, the image, the model key 
   // The instance repo is outside the scope even inside an agents org: no bundle, no gh token.
   const withInstance = computersOpts(env, { ...o, instanceRepo: () => "aidenhq-demo/aidenhq-instance" });
   expect([withInstance?.scope.listed("aidenhq-demo/aidenhq-instance"), withInstance?.scope.listed("AidenHQ-Demo/AidenHQ-Instance"), withInstance?.scope.listed("aidenhq-demo/app")]).toEqual([false, false, true]);
+});
+
+test("the product repo and the repos the loaded official modules list are in reach; the instance repo is only read", () => {
+  const s = computersOpts(env, { ...o, instanceRepo: () => "aidenhq-demo/aidenhq-instance", productRepo: () => "Aiden-HQ/AidenHQ", listed: () => ["acme/api", "Acme/Web"] });
+  if (!s) throw new Error("computers are wired");
+  expect(["aiden-hq/aidenhq", "acme/api", "acme/web", "aidenhq-demo/app", "someone-else/app"].map((r) => s.scope.listed(r))).toEqual([true, true, true, true, false]);
+  // The instance repo is cloned by an Engineer (legacy's clone grant) but is in no write scope.
+  expect([s.scope.listed("aidenhq-demo/aidenhq-instance"), s.scope.clone?.("AidenHQ-Demo/AidenHQ-Instance"), s.scope.clone?.("someone-else/app")]).toEqual([false, true, false]);
+});
+
+test("listed repos: strings, { repo } entries and an object's keys at the declared pointer, from loaded official modules only", () => {
+  const mod = (tier: string, settings: Record<string, { repos?: string }>) => ({ tier, manifest: { settings } });
+  const host = {
+    loaded: () => ["maintainer", "ship", "stranger"],
+    registry: { modules: new Map([
+      ["maintainer", mod("official", { maintainer_repos: { repos: "/repos" } })],
+      ["ship", mod("official", { ship: { repos: "/repos" }, ship_paused: {} })],
+      ["stranger", mod("third-party", { theirs: { repos: "/" } })],
+      ["off", mod("official", { other: { repos: "/repos" } })],
+    ]) },
+  } as unknown as Parameters<typeof listedRepos>[0];
+  const values: Record<string, unknown> = {
+    maintainer_repos: { repos: [{ repo: "acme/api", fixes: true }, "acme/web", "not a repo", 5] },
+    ship: { defaults: "cautious", repos: { "acme/web": "full", "ship-only/app": {} } },
+    theirs: "victim/repo",
+    other: { repos: ["off/repo"] },
+  };
+  expect(listedRepos(host, (k) => values[k]).sort()).toEqual(["acme/api", "acme/web", "ship-only/app"]);
 });
 
 test("an agent's prompt facts carry the fleet org the settings hold, live", async () => {

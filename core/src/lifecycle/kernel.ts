@@ -10,7 +10,7 @@ import { adapterClient, detectSandbox, fileVault, isolatedRunner, netPolicy, own
 import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { computersOpts, installApps, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
+import { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
@@ -164,7 +164,7 @@ export async function runKernel(env: Env): Promise<void> {
   // Page renders run the computer image as one-shot jobs on the same launcher.
   const apps = launcherUrl && launcherKey ? { port: launcherApps({ url: launcherUrl, key: readFileSync(launcherKey, "utf8").trim() }), agentsOrgs, toolsUrl: "http://gate:3131/apps/v1", jobs: launcherJobs(launcherClient({ url: launcherUrl, key: () => readFileSync(launcherKey, "utf8").trim() })), ...(env.AIDENHQ_COMPUTER_IMAGE ? { renderImage: env.AIDENHQ_COMPUTER_IMAGE } : {}) } : undefined;
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
-  const computers = computersOpts(env, { vault, models, dataDir, ...repos, owner: async () => (await startedCore?.modules?.credentials.get("github"))?.value });
+  const computers = computersOpts(env, { vault, models, dataDir, ...repos, owner: async () => (await startedCore?.modules?.credentials.get("github"))?.value, listed: () => (startedCore?.modules && startedCore.view ? listedRepos(startedCore.modules, (k) => startedCore?.view?.get(ws, k)) : []) });
   // Fetched third-party modules land in `<data>/modules` (its git cache beside it): the Library lists and installs from it and the module host loads each pin from it.
   const library = { root: join(dataDir, "modules"), fetch: { cacheDir: join(dataDir, "modules-cache") } };
   // The owner's Update now and Retry go through the same loop the hourly check does (a fresh one per call: it bills its own review).
