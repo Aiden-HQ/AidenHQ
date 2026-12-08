@@ -216,7 +216,9 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
   /** The granted, tagged tools a complete listing didn't offer: listed with the kernel's own description so one never vanishes silently. */
   const unofferedTools = (connection: string, conn: Connection, allowed: Set<string>) => {
     const have = offered.get(connection);
-    if (!have) return [];
+    // An empty listing is a vendor that isn't connected (the connector's own answer before its sign-in): its call must reach the
+    // module, whose need says so, never be refused here as a sign-in that lacks a scope.
+    if (!have?.size) return [];
     return [...allowed].filter((n) => !have.has(n)).sort().map((n) => ({ name: n, description: unoffered(connection, n), inputSchema: { type: "object" }, annotations: annotations(conn, n) }));
   };
   /** The same, for a dispatch: an unreadable address is "moved" (nothing to compare), never the value the record holds. */
@@ -364,8 +366,9 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
         tool = typeof params?.name === "string" ? params.name : "";
         if (!listed.has(tool)) return refuse(-32602, "tool-unlisted");
         if (!allowed.has(tool)) return refuse(-32602, "no-grant");
-        // A granted, tagged tool a complete listing didn't offer: the sign-in lacks the access, so the module is never asked.
-        if (offered.has(connection) && !offered.get(connection)!.has(tool)) {
+        // A granted, tagged tool a complete, non-empty listing didn't offer: the sign-in lacks the access, so the module is never
+        // asked. An empty listing is a vendor not connected: the call goes on to answer its need.
+        if (offered.get(connection)?.size && !offered.get(connection)!.has(tool)) {
           const said = unoffered(connection, tool);
           outcome("tool-unoffered");
           if (!("id" in msg)) { res.writeHead(422, { "content-type": "text/plain" }).end(said); return; }
@@ -579,7 +582,8 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
             if (rec) done(okAnswer, !unknown ? text : text.includes(UNKNOWN_OUTCOME) ? text.replace(/^[\s\S]*?outcome unknown:/, UNKNOWN_OUTCOME) : `${UNKNOWN_OUTCOME} ${connection} sent no answer to the call (it may have run; it is not sent again)`);
             if (setupCall && status === 200) {
               if (ur.headers["mcp-session-id"]) sessionful.add(deploy);
-              else if (setupKey && captured) { if (setup.size >= SETUP_MAX) setup.clear(); setup.set(setupKey, { at: Date.now(), result: captured }); }
+              // A listing read before a sign-in replaced this one answered for the old sign-in: it is never kept.
+              else if (setupKey && captured && listedAt === (epoch.get(connection) ?? 0)) { if (setup.size >= SETUP_MAX) setup.clear(); setup.set(setupKey, { at: Date.now(), result: captured }); }
             }
             // A call served by the connection's sign-in proves the module connected: it clears a full need and wakes the tasks waiting on it.
             try { if (success && state?.down(connection, account)) state.ok(connection, { account, fullOnly: true }); } catch (e) { log("connection state not cleared", { connection, err: (e as Error).message }); }

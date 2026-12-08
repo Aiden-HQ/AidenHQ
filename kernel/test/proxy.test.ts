@@ -3,7 +3,8 @@ import { test } from "node:test";
 import http from "node:http";
 import assert from "node:assert/strict";
 import { verifyCaller } from "../sdk/src/caller.ts";
-import { kernel, moduleServer } from "./helpers.ts";
+import { needsOwner } from "../sdk/src/vendor/needs.ts";
+import { kernel, moduleServer, serve } from "./helpers.ts";
 import { ROUTES } from "../src/backplane.ts";
 
 const conn = (url, module, tools, extra = {}) => ({ url: `${url}/mcp`, auth_secret: `${module}_service_key`, module, returns: "untrusted", tools: { read: [], write: [], destructive: [], ...tools }, ...extra });
@@ -376,3 +377,63 @@ test("a new sign-in drops the kept tools/list, so the wider tool list is served 
   assert.equal(r.error, undefined);
   assert.match(r.result.content[0].text, /done/);
 });
+
+test("an empty listing is a vendor not connected, not a missing scope: its call reaches the module and its need", async (t) => {
+  // Before a sign-in the connector answers an empty list: the granted tool must reach the module, whose need says why.
+  const google = await moduleServer(t, { key: "google-key", tools: [], answer: () => needsOwner({ cause: "not_connected", detail: "no account" }) });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { google_workspace: ["gmail_search"] } } },
+    secrets: { google_service_key: "google-key" },
+    connections: { google_workspace: conn(google.url, "google", { read: ["gmail_search"] }) },
+  });
+  assert.deepEqual((await (await k.call("google_workspace", "ada", { method: "tools/list" })).json()).result.tools, []);
+  const r = await (await k.call("google_workspace", "ada", { method: "tools/call", params: { name: "gmail_search", arguments: {} } })).json();
+  assert.equal(r.result.isError, true);
+  assert.doesNotMatch(r.result.content[0].text, /connection's sign-in doesn't offer it/, "the kernel never claims a scope gap it can't know");
+  assert.equal(google.seen.filter((s) => s.method === "tools/call").length, 1, "the module is asked, so a need can be routed");
+});
+
+test("a listing in flight when a sign-in lands is never kept: the next session asks the module again", async (t) => {
+  // Each tools/list is held until the test releases it, so a listing read under the old sign-in can land after the new one's.
+  const pending = [];
+  let lists = 0, offering = ["doc_read"];
+  const docs = await serve(async (req, res) => {
+    let raw = ""; for await (const c of req) raw += c;
+    const msg = JSON.parse(raw);
+    if (msg.method === "tools/list") { lists += 1; await new Promise((r) => pending.push(r)); }
+    const result = msg.method === "tools/list" ? { tools: offering.map((n) => ({ name: n, inputSchema: { type: "object" } })) } : {};
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+  });
+  t.after(() => { docs.s.closeAllConnections(); docs.s.close(); });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { docs: ["doc_read", "doc_write"] } } },
+    secrets, connections: { docs: conn(docs.url, "docs", { read: ["doc_read"], write: ["doc_write"] }) },
+  });
+  const until = async (n) => { for (let i = 0; i < 200 && lists < n; i++) await new Promise((r) => setTimeout(r, 5)); assert.equal(lists, n); };
+  // A: the old sign-in's listing starts and stalls; the owner reconnects while it is in flight.
+  const a = k.call("docs", "ada", { id: 5, method: "tools/list" });
+  await until(1);
+  k.signedIn("docs");
+  offering = ["doc_read", "doc_write"];
+  // B: the first request after the sign-in re-derives the deployment and asks the module (it stalls too).
+  const b = k.call("docs", "ada", { id: 6, method: "tools/list" });
+  await until(2);
+  // A answers now: its stored listing is the old sign-in's and must never be served.
+  pending.shift()();
+  await (await a).text();
+  // C: with A's store in place, a session must still ask the module (the new sign-in's list), never take A's.
+  const c = k.call("docs", "ada", { id: 7, method: "tools/list" });
+  await until(3);
+  pending.shift()();
+  pending.shift()();
+  const names = (await (await c).json()).result.tools.map((x) => x.name);
+  await (await b).text();
+  assert.deepEqual(names, ["doc_read", "doc_write"]);
+  // And the kept answer from the new sign-in is what the next session is served.
+  const d = await (await k.call("docs", "ada", { id: 8, method: "tools/list" })).json();
+  assert.deepEqual(d.result.tools.map((x) => x.name), ["doc_read", "doc_write"]);
+  assert.equal(lists, 3, "A's in-flight listing was not kept, and the new one now serves the cache");
+});
+
