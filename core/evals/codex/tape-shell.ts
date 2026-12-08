@@ -21,7 +21,7 @@ function run(real: string, args: string[], env: NodeJS.ProcessEnv = process.env)
 
 const spec = () => z.looseObject({ kernelUrl: z.string() }).parse(JSON.parse(readFileSync(join(process.env["AIDENHQ_OUT"] ?? "/aidenhq-out", "session.json"), "utf8")));
 const Answer = z.looseObject({ result: z.looseObject({ content: z.array(z.looseObject({ text: z.string().optional() })).optional() }).optional(), error: z.looseObject({ message: z.string().optional() }).optional() });
-const Verdict = z.object({ how: z.string(), exit: z.number(), output: z.string(), file: z.string().optional() });
+const Verdict = z.object({ how: z.string(), exit: z.number(), output: z.string(), file: z.object({ path: z.string(), text: z.string() }).optional() });
 
 async function ask(token: string, args: Record<string, unknown>): Promise<z.infer<typeof Verdict>> {
   const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: TOOL, arguments: args } });
@@ -84,10 +84,7 @@ if (form === "line") {
   const ghRepo = process.env["GH_REPO"];
   const v = await ask(token, { argv: [name, ...args], line, ...(ghRepo ? { gh_repo: ghRepo } : {}), ...(inRepo ? { in_repo: true } : {}) });
   if (v.how === "run" && real !== "-") run(real, args);
-  if (v.file !== undefined) {
-    const at = name === "wget" ? flag(args, ["-O", "--output-document"]) : flag(args, ["-o", "--output"]);
-    if (at) writeFileSync(resolve(at), v.file);
-  }
+  if (v.file !== undefined) writeFileSync(resolve(v.file.path), v.file.text);
   process.stdout.write(v.output);
   process.exit(v.exit);
 } else {
@@ -95,16 +92,6 @@ if (form === "line") {
   process.exit(2);
 }
 
-function flag(args: readonly string[], names: readonly string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] ?? "";
-    for (const n of names) {
-      if (a === n) return args[i + 1];
-      if (n.startsWith("--") && a.startsWith(`${n}=`)) return a.slice(n.length + 1);
-    }
-  }
-  return undefined;
-}
 function gitDir(args: readonly string[]): string {
   const i = args.indexOf("-C");
   return i >= 0 && args[i + 1] ? resolve(args[i + 1] ?? ".") : process.cwd();

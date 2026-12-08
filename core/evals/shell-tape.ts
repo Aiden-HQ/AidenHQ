@@ -17,7 +17,7 @@ import { commands, toolMap } from "./tool-map.ts";
 export type LineAnswer = { how: "served" | "skill" | "box"; exit: number; output: string };
 /** How one outside read inside a running line is answered: a recording of its object, a miss, the box's fixed answer (`gh auth
  * status`), or `run` (the box runs it: a `git` read of a checkout the box holds). `file` is where `curl -o` writes the body. */
-export type ReadAnswer = { how: "served" | "missed" | "box" | "run"; exit: number; output: string; file?: string };
+export type ReadAnswer = { how: "served" | "missed" | "box" | "run"; exit: number; output: string; file?: { path: string; text: string } };
 /** A recorded shell call, by the objects its outside reads name. */
 export type StoredShell = { at: number; keys: string[]; result: string };
 
@@ -133,6 +133,8 @@ function gitWords(args: readonly string[]): string[] {
   return out;
 }
 const shaKey = (s: string) => s.toLowerCase().slice(0, 7);
+/** A remote as a key: `o/r` for GitHub, else the URL itself (scheme and host lower-cased, no `.git`). */
+const remoteKey = (remote: string) => (/^(https?:\/\/(www\.)?github\.com\/|git@github\.com:)/i.test(remote) || !/[:/]/.test(remote) ? repoOf(remote) : URL_RE.test(remote) ? normUrl(remote).replace(/\.git$/, "") : undefined);
 /** The objects one simple command reads outside the box, as keys: `sub:` GitHub objects, `url:` a URL, `git:` a remote's refs or the commits a read names. */
 export function readKeys(words: readonly string[], ghRepo?: string): { subjects: Subject[]; keys: string[] } {
   const w = bare(words);
@@ -152,7 +154,7 @@ export function readKeys(words: readonly string[], ghRepo?: string): { subjects:
     const [sub = "", ...rest] = gitWords(args);
     if (sub === "ls-remote") {
       const [remote = "", ...refs] = rest.filter((a) => !a.startsWith("-"));
-      const r = repoOf(remote);
+      const r = remoteKey(remote);
       if (r) keys.push(`git:ls-remote:${r}:${[...refs].sort().join(",")}`);
     } else if (GIT_SHA_READS.has(sub)) {
       const shas = rest.flatMap((a) => a.split(/\.{2,3}/)).map((a) => a.replace(/[~^].*$/, "")).filter((a) => SHA.test(a));
@@ -164,7 +166,16 @@ export function readKeys(words: readonly string[], ghRepo?: string): { subjects:
 }
 /** Every outside read a recorded shell line names, by key: what a read of the same object in a replay is answered from. */
 export function lineKeys(cmd: string): string[] {
-  return [...new Set(commands(cmd).flatMap((w) => (w[0] === "|" ? [] : readKeys(w).keys)))];
+  const all = commands(cmd);
+  // Only a read whose output reaches the recording as it came: not piped on, and no `curl -o`/`-w`/`-I` reshaping it. A `gh` read
+  // keeps its keys whatever its flags, as a GitHub tool read is answered from any recording of the same object (github.ts).
+  const plain = (w: readonly string[], i: number) => {
+    const [head = ""] = bare(w);
+    if (head === "gh") return true;
+    if ((all[i + 1] ?? [])[0] === "|") return false;
+    return !(head === "curl" && w.some((a) => /^-(o|w|I|i|-output|-write-out|-head|-include)$/.test(a) || /^-[a-zA-Z]*[owIi]/.test(a)));
+  };
+  return [...new Set(all.flatMap((w, i) => (w[0] === "|" || !plain(w, i) ? [] : readKeys(w).keys)))];
 }
 // An object that never changes (a commit, a file at a commit) is answered by a recording of any time before the case.
 const fixed = (key: string) => /^git:(?!ls-remote)/.test(key) || /^sub:sha:/.test(key) || /\?ref=[0-9a-f]{7,40}\b/i.test(key) || /url:.*\/commits?\/[0-9a-f]{7,40}\b|compare\/[0-9a-f]{7,40}\.{3}[0-9a-f]{7,40}/i.test(key);
@@ -246,7 +257,8 @@ export function tapeShell(o: { tape(): readonly TapeCall[]; skills(): SkillIndex
       const want = readKeys(argv, env.ghRepo);
       if (head === "git") {
         const [sub = ""] = gitWords(args);
-        if (env.inRepo || !(GIT_REMOTE.has(sub) || want.keys.length)) return { how: "run", exit: 0, output: "" };
+        // A remote is never reached, in a checkout or not; a read of a checkout the box holds is the box's own.
+        if (!GIT_REMOTE.has(sub) && (env.inRepo || !want.keys.length)) return { how: "run", exit: 0, output: "" };
         const r = recording(want);
         return r ? { how: "served", ...r } : missed(argv);
       }
@@ -268,11 +280,13 @@ export function tapeShell(o: { tape(): readonly TapeCall[]; skills(): SkillIndex
       // curl and wget: the body, written where `-o`/`-O` says; `-w` prints its format with the status a recording had (200).
       const r = want.keys.length ? recording(want) : undefined;
       if (!r) return missed(argv);
-      const out = head === "wget" ? flagValue(args, ["-O", "--output-document"]) : flagValue(args, ["-o", "--output"]);
+      const url = args.find((a) => URL_RE.test(a)) ?? "";
+      // wget saves to the URL's last segment unless `-O` says where.
+      const out = head === "wget" ? (flagValue(args, ["-O", "--output-document"]) ?? (url.replace(/[?#].*$/, "").split("/").filter(Boolean).at(-1) || "index.html")) : flagValue(args, ["-o", "--output"]);
       const fmt = head === "curl" ? flagValue(args, ["-w", "--write-out"]) : undefined;
       const written = fmt === undefined ? "" : fmt.replaceAll("%{http_code}", "200").replace(/%\{[^}]*\}/g, "").replaceAll("\\n", "\n");
       if (out === undefined || out === "-") return { how: "served", exit: r.exit, output: r.output + written };
-      return { how: "served", exit: r.exit, output: written, ...(out === "/dev/null" ? {} : { file: r.output }) };
+      return { how: "served", exit: r.exit, output: written, ...(out === "/dev/null" ? {} : { file: { path: out, text: r.output } }) };
     },
   };
 }

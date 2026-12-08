@@ -12,7 +12,7 @@ import { agentOf, buildCases, coreUsed, readStore, vocabulary, type EvalCase, ty
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
 import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
 import { agentGrants, checkIns, connectionTools, defaultGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
-import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type CaseRun, type OpenTask } from "./tape.ts";
+import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type CaseRun, type OpenTask, type ShellCounts } from "./tape.ts";
 import { codexEval } from "./codex.ts";
 
 // The recorded-task eval: `bun run eval --workload intake|aiden --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
@@ -169,7 +169,7 @@ const outcomeText = (final: string | undefined, did: readonly string[], asked?: 
 
 type AidenRef = Extract<EvalCase["reference"], { kind: "aiden" }>;
 /** What the judge reads of one case: the work, today's outcome, and the new run's (what took effect, and what else it asked for). */
-export function judgeTexts(c: EvalCase & { reference: AidenRef }, r: Pick<AidenReplay, "final" | "writes" | "effects" | "actions" | "misses">, wrote: ReadonlySet<string>) {
+export function judgeTexts(c: EvalCase & { reference: AidenRef }, r: Pick<AidenReplay, "writes" | "effects" | "actions" | "misses"> & { final?: string | undefined }, wrote: ReadonlySet<string>) {
   const did = [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects];
   const now = outcomeText(
     r.final,
@@ -354,7 +354,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
             unscored: unscored.size,
           };
         };
-        const base = { workload: o.workload, model: pick.model, effort: pick.effort, prompts, baseline: baselineOf(cases) };
+        const base = { workload: o.workload, model: pick.model, effort: pick.effort, prompts, ...(o.judge ? { judge: o.judge } : {}), baseline: baselineOf(cases) };
         if (o.workload === "intake") {
           const seed = openAtStart(store, o.from);
           const [r1, r2] = await Promise.all([replayIntake({ ...deps, models: m1, ...(model ? { model } : {}) }, cases, seed), replayIntake({ ...deps, models: m2, ...(model ? { model } : {}) }, cases, seed)]);
@@ -446,19 +446,40 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
  * and Codex) compare on the same cases with the same judge. The texts are rebuilt from each run's dump with today's code
  * (`judgeTexts`), never taken from the dump. Per dump: wins, ties and losses for the new side, and each case's verdict.
  */
-export async function rejudge(o: { dumps: readonly { workload: string; from: string; to: string; runs: readonly AidenReplay[]; judged: ReadonlySet<string> }[]; judge: Judge; key: string; cacheDir: string; concurrency?: number }) {
+// What `--rejudge` reads of a dumped run: what the judge's texts are rebuilt from.
+const DumpRun = z.looseObject({
+  id: z.string(),
+  failed: z.string().optional(),
+  final: z.string().optional(),
+  writes: z.array(z.object({ connection: z.string(), tool: z.string(), args: z.unknown() })),
+  effects: z.array(z.string()),
+  actions: z.array(z.string()),
+  misses: z.array(z.string()),
+});
+type DumpRun = z.infer<typeof DumpRun>;
+export const RejudgeDump = z.looseObject({
+  workload: z.string(),
+  from: z.string(),
+  to: z.string(),
+  // One model's runs: a dump of several (`--model a,b`) names no single arm.
+  details: z.tuple([z.looseObject({ model: z.string(), runs: z.array(DumpRun), extra: z.looseObject({ verdicts: z.record(z.string(), z.looseObject({ winner: z.string().optional() })) }) })]),
+});
+
+export async function rejudge(o: { dumps: readonly z.infer<typeof RejudgeDump>[]; judge: Judge; key: string; cacheDir: string; concurrency?: number }) {
   const [first] = o.dumps;
   if (!first || o.dumps.some((d) => d.workload !== first.workload || d.from !== first.from || d.to !== first.to)) throw new Error("--rejudge takes dumps of one workload and window");
+  const judgedIn = (d: z.infer<typeof RejudgeDump>) => new Set(Object.entries(d.details[0].extra.verdicts).flatMap(([id, v]) => (v.winner ? [id] : [])));
   const store = await readStore(defaultFiles(STORE_DIR, first.from, first.to));
   const ins = checkIns(MODULES_DIR);
   const all = [...buildCases(store, first.workload, first.from, first.to, ins).cases, ...buildCases(store, first.workload, first.from, first.to, ins, { shell: true }).cases];
   const byId = new Map(all.map((c) => [c.id, c]));
-  const shared = [...first.judged].filter((id) => o.dumps.every((d) => d.judged.has(id)) && byId.get(id)?.reference.kind === "aiden");
+  const judged = o.dumps.map(judgedIn);
+  const shared = [...(judged[0] ?? [])].filter((id) => judged.every((j) => j.has(id)) && byId.get(id)?.reference.kind === "aiden");
   const models = await evalModels(o, "1");
   try {
-    return await Promise.all(
+    const arms = await Promise.all(
       o.dumps.map(async (d) => {
-        const runs = new Map(d.runs.map((r) => [r.id, r]));
+        const runs = new Map<string, DumpRun>(d.details[0].runs.filter((r) => !r.failed).map((r) => [r.id, r]));
         const verdicts = new Map<string, JudgeVerdict & { now: string }>();
         await pool(shared, o.concurrency ?? 4, async (id) => {
           const c = byId.get(id);
@@ -468,11 +489,16 @@ export async function rejudge(o: { dumps: readonly { workload: string; from: str
           const v = await judge(models, { id, ...t, hint: c.reference.nextOwnerComment }, o.judge);
           if (v) verdicts.set(id, { ...v, now: t.now });
         });
-        const n = (w: JudgeVerdict["winner"]) => [...verdicts.values()].filter((v) => v.winner === w).length;
-        const [wins, ties, losses] = [n("new"), n("tie"), n("today")];
-        return { shared: shared.length, unscored: shared.length - verdicts.size, wins, ties, losses, share: verdicts.size ? (wins + ties / 2) / verdicts.size : 0, verdicts: Object.fromEntries(verdicts) };
+        return { model: d.details[0].model, verdicts };
       }),
     );
+    // Scored on the cases every arm got a verdict for, so the shares compare like with like.
+    const scored = shared.filter((id) => arms.every((a) => a.verdicts.has(id)));
+    return arms.map((a) => {
+      const n = (w: JudgeVerdict["winner"]) => scored.filter((id) => a.verdicts.get(id)?.winner === w).length;
+      const [wins, ties, losses] = [n("new"), n("tie"), n("today")];
+      return { model: a.model, shared: shared.length, scored: scored.length, unscored: shared.length - a.verdicts.size, wins, ties, losses, share: scored.length ? (wins + ties / 2) / scored.length : 0, verdicts: Object.fromEntries(a.verdicts) };
+    });
   } finally {
     models.close();
   }
@@ -480,8 +506,9 @@ export async function rejudge(o: { dumps: readonly { workload: string; from: str
 
 /** The Codex run's own counts: its shell's answers, Codex's time per tool call, and its score on the loop's cases alone. */
 function codexReport(runs: readonly CaseRun[], loopSet: ReturnType<typeof scoreAiden>): NonNullable<Report["codex"]> {
-  const keys = ["lines", "recorded", "skill", "box", "missed", "reads_served", "reads_missed", "reads_box"] as const;
-  const shell = Object.fromEntries(keys.map((k) => [k, runs.reduce((n, r) => n + (r.shell?.[k] ?? 0), 0)])) as Record<(typeof keys)[number], number>;
+  const shell: ShellCounts = { lines: 0, recorded: 0, skill: 0, box: 0, missed: 0, reads_served: 0, reads_missed: 0, reads_box: 0 };
+  const keys = ["lines", "recorded", "skill", "box", "missed", "reads_served", "reads_missed", "reads_box"] satisfies (keyof ShellCounts)[];
+  for (const r of runs) for (const k of keys) shell[k] += r.shell?.[k] ?? 0;
   const ms = runs.flatMap((r) => r.toolMs ?? []).sort((a, b) => a - b);
   const pct = (p: number) => ms[Math.min(ms.length - 1, Math.ceil((p / 100) * ms.length) - 1)] ?? 0;
   return {
@@ -502,17 +529,10 @@ if (import.meta.main) {
     const at = values.dump ? dirname(resolve(values.dump)) : undefined;
     // Its verdicts hold text: a new private file outside any Git worktree, as `--dump`.
     if (!values.judge || !values.dump || !at || !existsSync(at) || existsSync(values.dump) || spawnSync("git", ["-C", at, "rev-parse", "--show-toplevel"], { stdio: "ignore" }).status === 0) throw new Error("--rejudge needs --judge and a new --dump file in an existing folder outside any Git worktree");
-    const Dump = z.looseObject({ workload: z.string(), from: z.string(), to: z.string(), details: z.array(z.looseObject({ runs: z.array(z.looseObject({ id: z.string(), failed: z.string().optional() })), extra: z.looseObject({ verdicts: z.record(z.string(), z.looseObject({ winner: z.string().optional() })) }) })) });
-    const dumps = values.rejudge.split(",").map((f) => {
-      const d = Dump.parse(JSON.parse(readFileSync(f, "utf8")));
-      const det = d.details[0];
-      if (!det) throw new Error(`${f}: no runs`);
-      // The dump holds each run as the replay returned it.
-      return { workload: d.workload, from: d.from, to: d.to, runs: det.runs.filter((r) => !r.failed) as unknown as AidenReplay[], judged: new Set(Object.entries(det.extra.verdicts).filter(([, v]) => v.winner).map(([id]) => id)) };
-    });
+    const dumps = values.rejudge.split(",").map((f) => RejudgeDump.parse(JSON.parse(readFileSync(f, "utf8"))));
     const out = await rejudge({ dumps, judge: parseJudge(values.judge), key: evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]), cacheDir: join(STORE_DIR, "eval-cache"), ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}) });
     writeFileSync(values.dump, JSON.stringify({ judge: values.judge, dumps: values.rejudge.split(","), results: out }), { mode: 0o600, flag: "wx" });
-    for (const r of out) console.log(JSON.stringify({ shared: r.shared, unscored: r.unscored, wins: r.wins, ties: r.ties, losses: r.losses, share: r.share }));
+    for (const r of out) console.log(JSON.stringify({ model: r.model, judge: values.judge, shared: r.shared, scored: r.scored, unscored: r.unscored, wins: r.wins, ties: r.ties, losses: r.losses, share: r.share }));
     process.exit(0);
   }
   const workload = values.workload;
@@ -553,7 +573,7 @@ if (import.meta.main) {
   }
   for (const r of reports) {
     if (!textFree(r)) throw new Error("the report carries text: refusing to print it");
-    const name = [new Date().toISOString().slice(0, 10), r.workload, r.window.from, r.window.to, r.model, r.effort || "none", ...(r.runtime ? [r.runtime] : [])].join("-").replace(/[^a-z0-9.-]/gi, "_");
+    const name = [new Date().toISOString().slice(0, 10), r.workload, r.window.from, r.window.to, r.model, r.effort || "none", ...(r.runtime ? [r.runtime] : []), ...(r.judge ? ["judge", r.judge.model, r.judge.effort] : [])].join("-").replace(/[^a-z0-9.-]/gi, "_");
     const out = join(STORE_DIR, "reports", `${name}.json`);
     mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, `${JSON.stringify(r, null, 2)}\n`, { mode: 0o600 });
