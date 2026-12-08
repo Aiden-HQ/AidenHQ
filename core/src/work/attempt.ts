@@ -378,9 +378,11 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       // The kernel names the conversation and the message answered; the agent gives only the words.
       // A chat never suspends on the write's approval or delivery: a self-task holds the wait.
       const sent = await tool(name, { connection: to.connection, tool: to.tool, args: { conversation: to.conversation, message: to.message, text }, account: to.account, ...(to.chat ? { detachDelivery: true } : {}) });
-      // The answer went into the conversation (or may have: its delivery is unknown): the finish step then sends no notice of the same
-      // words. A refused or failed write left the conversation unanswered, so the channel still hears it.
-      if (to.chat && (sent.kind === "ok" || sent.kind === "unknown")) answeredInConversation.add(a);
+      // The answer went into the conversation, may have (its delivery is unknown), or is held by a self-task for the owner's word: the
+      // finish step then sends no notice of the same words. A refused or failed write left the conversation unanswered, so the channel
+      // still hears it.
+      const held = sent.kind === "refused" && (sent.code === "delivery_unknown" || sent.code === "awaiting_owner");
+      if (to.chat && (sent.kind === "ok" || sent.kind === "unknown" || held)) answeredInConversation.add(a);
       return sent;
     },
     comment: (name, text, on) =>
