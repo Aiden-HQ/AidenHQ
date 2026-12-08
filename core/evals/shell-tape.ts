@@ -14,10 +14,10 @@ import { commands, toolMap } from "./tool-map.ts";
 // a tape miss. What the box itself holds (`ls /workspace`, `pwd`, `git status`, `env`) is the box's own answer.
 
 /** How a command line is answered: a recording of the same line, the agent's skill files, or the box runs it. */
-export type LineAnswer = { how: "served" | "skill" | "box"; exit: number; output: string };
+type LineAnswer = { how: "served" | "skill" | "box"; exit: number; output: string };
 /** How one outside read inside a running line is answered: a recording of its object, a miss, the box's fixed answer (`gh auth
  * status`), or `run` (the box runs it: a `git` read of a checkout the box holds). `file` is where `curl -o` writes the body. */
-export type ReadAnswer = { how: "served" | "missed" | "box" | "run"; exit: number; output: string; file?: { path: string; text: string } };
+type ReadAnswer = { how: "served" | "missed" | "box" | "run"; exit: number; output: string; file?: { path: string; text: string } };
 /** A recorded shell call, by the objects its outside reads name. */
 export type StoredShell = { at: number; keys: string[]; result: string };
 

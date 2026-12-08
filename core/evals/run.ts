@@ -143,7 +143,7 @@ async function judge(models: Models, j: { id: string; work: string; today: strin
 export type Judge = { model: string; effort: string };
 // A reasoning judge spends its thinking from the same output budget as its verdict.
 const JUDGE_MAX_OUTPUT = 32_000;
-export function parseJudge(s: string): Judge {
+function parseJudge(s: string): Judge {
   const at = s.lastIndexOf(":");
   const [model, effort] = at > 0 && /^(minimal|low|medium|high|xhigh|max)$/.test(s.slice(at + 1)) ? [s.slice(0, at), s.slice(at + 1)] : [s, ""];
   return { model, effort };
@@ -169,7 +169,7 @@ const outcomeText = (final: string | undefined, did: readonly string[], asked?: 
 
 type AidenRef = Extract<EvalCase["reference"], { kind: "aiden" }>;
 /** What the judge reads of one case: the work, today's outcome, and the new run's (what took effect, and what else it asked for). */
-export function judgeTexts(c: EvalCase & { reference: AidenRef }, r: Pick<AidenReplay, "writes" | "effects" | "actions" | "misses"> & { final?: string | undefined }, wrote: ReadonlySet<string>) {
+function judgeTexts(c: EvalCase & { reference: AidenRef }, r: Pick<AidenReplay, "writes" | "effects" | "actions" | "misses"> & { final?: string | undefined }, wrote: ReadonlySet<string>) {
   const did = [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects];
   const now = outcomeText(
     r.final,
@@ -238,7 +238,7 @@ export function offered(o: { grants: ReturnType<typeof agentGrants>; defaults: r
   return out;
 }
 
-export function defaultFiles(dir: string, from: string, to: string): { day: string; path: string }[] {
+function defaultFiles(dir: string, from: string, to: string): { day: string; path: string }[] {
   const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
   // The day before the window holds the open-task markers it starts from; `to` is the last day read, so a re-run with a later `--to` brings in later corrections.
   const first = shift(from, -1);
@@ -457,7 +457,7 @@ const DumpRun = z.looseObject({
   misses: z.array(z.string()),
 });
 type DumpRun = z.infer<typeof DumpRun>;
-export const RejudgeDump = z.looseObject({
+const RejudgeDump = z.looseObject({
   workload: z.string(),
   from: z.string(),
   to: z.string(),
@@ -465,7 +465,7 @@ export const RejudgeDump = z.looseObject({
   details: z.tuple([z.looseObject({ model: z.string(), runs: z.array(DumpRun), extra: z.looseObject({ verdicts: z.record(z.string(), z.looseObject({ winner: z.string().optional() })) }) })]),
 });
 
-export async function rejudge(o: { dumps: readonly z.infer<typeof RejudgeDump>[]; judge: Judge; key: string; cacheDir: string; concurrency?: number }) {
+async function rejudge(o: { dumps: readonly z.infer<typeof RejudgeDump>[]; judge: Judge; key: string; cacheDir: string; concurrency?: number }) {
   const [first] = o.dumps;
   if (!first || o.dumps.some((d) => d.workload !== first.workload || d.from !== first.from || d.to !== first.to)) throw new Error("--rejudge takes dumps of one workload and window");
   const judgedIn = (d: z.infer<typeof RejudgeDump>) => new Set(Object.entries(d.details[0].extra.verdicts).flatMap(([id, v]) => (v.winner ? [id] : [])));
