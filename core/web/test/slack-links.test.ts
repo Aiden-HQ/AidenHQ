@@ -19,6 +19,10 @@ it("leaves other links alone: an unknown host, another path, plain http", () => 
   expect(slackAppLink("https://acme.slack.com/team/U123", TEAMS)).toBeUndefined();
   expect(slackAppLink("http://acme.slack.com/archives/C0ABC123", TEAMS)).toBeUndefined();
   expect(slackAppLink("not a url", TEAMS)).toBeUndefined();
+  // The board's host map holds every connected vendor's hosts: only a Slack address with a Slack id is rewritten.
+  expect(slackAppLink("https://wiki.example.com/archives/C0ABC123", { "wiki.example.com": "T012AB" })).toBeUndefined();
+  expect(slackAppLink("https://acme.slack.com/archives/C0ABC123", { "acme.slack.com": "not an id" })).toBeUndefined();
+  expect(slackAppLink("https://constructor.slack.com/archives/C0ABC123", TEAMS)).toBeUndefined();
 });
 
 const link = (href: string) => {

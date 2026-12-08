@@ -9,7 +9,9 @@ export function slackAppLink(href: string, teams: Record<string, string>): strin
   } catch {
     return undefined;
   }
-  const team = url.protocol === "https:" ? teams[url.hostname.toLowerCase()] : undefined;
+  // Only a Slack workspace address with a Slack id: the board's host map holds every connected vendor's.
+  const host = url.hostname.toLowerCase();
+  const team = url.protocol === "https:" && host.endsWith(".slack.com") && Object.hasOwn(teams, host) && /^[TE][A-Z0-9]+$/.test(teams[host] ?? "") ? teams[host] : undefined;
   const m = /^\/archives\/([A-Z0-9]+)(?:\/p(\d{10})(\d{6}))?\/?$/.exec(url.pathname);
   if (!team || !m) return undefined;
   const q = new URLSearchParams({ team, id: m[1]! });

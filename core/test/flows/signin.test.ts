@@ -571,5 +571,6 @@ test("account.identify records the login of the account the call is bound to, an
   // The account's name is the module's report: the one it reports for a reconnect replaces it, and signing in again clears it first.
   await s.connect("sgn-glean");
   expect(await identity()).toBeNull();
-  expect(await hosts()).toBeNull();
+  // The hosts stay until the module reports them again: the report follows each reconcile, and a cached one would not repeat.
+  expect(await hosts()).toEqual({ "acme.example.com": "T012AB" });
 });

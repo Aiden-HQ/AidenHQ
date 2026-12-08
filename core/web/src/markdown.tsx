@@ -1,14 +1,21 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { slackAppLink } from "./slack";
 
 let appHosts: Record<string, string> = {};
-/** Host → the vendor's id, from the board: links to those hosts open the vendor's app, without a tab. */
+let hostsVersion = 0;
+const hostListeners = new Set<() => void>();
+/** Host → the vendor's id, from the board: links to those hosts open the vendor's app, without a tab. Markdown already on screen renders again. */
 export function setAppHosts(hosts: Record<string, string>) {
-  if (JSON.stringify(hosts) !== JSON.stringify(appHosts)) rendered.clear();
+  if (JSON.stringify(hosts) === JSON.stringify(appHosts)) return;
+  rendered.clear();
   appHosts = hosts;
+  hostsVersion++;
+  for (const l of hostListeners) l();
 }
+const onHosts = (l: () => void) => (hostListeners.add(l), () => void hostListeners.delete(l));
+const hostsNow = () => hostsVersion;
 
 /**
  * Rendered HTML by prefix and text, shared by every view: reopening a chat, or a row React mounts again, skips parsing and
@@ -120,6 +127,7 @@ function decorate(root: HTMLElement) {
 }
 
 export function Markdown({ text, prefix, className = "" }: { text: string; prefix: string; className?: string }) {
+  const hosts = useSyncExternalStore(onHosts, hostsNow);
   const html = useMemo(() => {
     const key = `${prefix}\u0000${text}`;
     let out = rendered.get(key);
@@ -129,7 +137,7 @@ export function Markdown({ text, prefix, className = "" }: { text: string; prefi
       rendered.set(key, out);
     }
     return out;
-  }, [text, prefix]);
+  }, [text, prefix, hosts]);
   const el = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const root = el.current;
