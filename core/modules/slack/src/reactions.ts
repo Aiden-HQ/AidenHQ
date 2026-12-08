@@ -160,29 +160,29 @@ export type ScanResult =
   // `messages` rides along only when matches were verified before the failure: the answer reports them as an incomplete set.
   | { ok: false; detail: string; error?: string; needed?: unknown; method?: string; messages?: ReactionMessage[] };
 
-// A continuation: the caller's `limit` was reached, so the token carries the messages already returned and the upstream page size. A resume walks the feed from the start and skips those by identity: Slack's cursors and numbered pages are positional, so a reaction removed between calls shifts every later page; identity is the only stable key. A walk that began at a caller-supplied Slack cursor keeps it (`from`).
-// `seen` is the returned messages' keys, back to back (each KEY_LEN characters).
-type Position = { n: number; seen: string; from?: string; e: string; pub: boolean; b: boolean; u: string; t: string; s: string };
+// A continuation: where the walk stopped, so its size never grows with the set. `c` is the Slack cursor of the page the last
+// returned message was on ("" for the first page, or the caller's own Slack cursor), or `p`/`z` that numbered page and its
+// size; `i` the index after that message, `k` the message's key. A resume reads that page again and goes on after `k`
+// (after `i` when `k` is gone from it), and `n` keeps the page size. It also names the search that issued it.
+type Position = { n: number; c?: string; p?: number; z?: number; i: number; k?: string; e: string; pub: boolean; b: boolean; u: string; t: string; s: string };
 const POSITION = "aidenhq:pos:";
-const KEY_LEN = 11;
 const encodePosition = (pos: Position): string => `${POSITION}${Buffer.from(JSON.stringify(pos)).toString("base64url")}`;
 function decodePosition(value: string): Position | undefined {
   if (!value.startsWith(POSITION)) return undefined;
   try {
     const v: unknown = JSON.parse(Buffer.from(value.slice(POSITION.length), "base64url").toString("utf8"));
     if (!isMap(v)) return undefined;
-    const n = Number(v.n);
-    if (!Number.isInteger(n) || n <= 0) return undefined;
-    const seen = typeof v.seen === "string" && v.seen.length % KEY_LEN === 0 ? v.seen : "";
-    const from = typeof v.from === "string" && v.from ? v.from : undefined;
+    const n = Number(v.n), i = Number(v.i);
+    if (!Number.isInteger(n) || n <= 0 || !Number.isInteger(i) || i < 0) return undefined;
+    const p = Number(v.p), z = Number(v.z);
+    const at = v.p !== undefined ? (Number.isInteger(p) && p > 0 && Number.isInteger(z) && z > 0 ? { p, z } : undefined) : typeof v.c === "string" ? { c: v.c } : undefined;
+    const k = typeof v.k === "string" ? v.k : undefined;
     const e = typeof v.e === "string" ? v.e : undefined;
-    const pub = v.pub === true;
-    const b = v.b === true;
     const u = typeof v.u === "string" ? v.u : undefined;
     const t = typeof v.t === "string" ? v.t : undefined;
     const s = typeof v.s === "string" ? v.s : undefined;
-    if (e === undefined || u === undefined || t === undefined || s === undefined) return undefined;
-    return { n, seen, ...(from ? { from } : {}), e, pub, b, u, t, s };
+    if (!at || e === undefined || u === undefined || t === undefined || s === undefined) return undefined;
+    return { n, ...at, i, ...(k ? { k } : {}), e, pub: v.pub === true, b: v.b === true, u, t, s };
   } catch {
     return undefined;
   }
@@ -202,8 +202,8 @@ const messageOf = (item: Obj, emoji: string, userId: string, noBots: boolean): R
   return { channel, ts, ...(thread_ts !== undefined ? { thread_ts } : {}), ...(text !== undefined ? { text } : {}), ...(user !== undefined ? { user } : {}), ...(permalink !== undefined ? { permalink } : {}) };
 };
 
-// A message's identity in a continuation: a short hash of channel and ts, so a long walk's cursor stays small.
-const keyOf = (m: ReactionMessage): string => createHash("sha256").update(`${m.channel}\u0000${m.ts}`).digest("base64url").slice(0, KEY_LEN);
+// A message's identity in a continuation: a short hash of channel and ts.
+const keyOf = (m: ReactionMessage): string => createHash("sha256").update(`${m.channel}\u0000${m.ts}`).digest("base64url").slice(0, 11);
 
 const CUT = " [cut]";
 /** The message within `room` bytes serialized, its text shortened if that is what it takes; undefined when even no text won't fit. */
@@ -227,10 +227,15 @@ async function getJson(slack: SlackGet, method: string, params: Record<string, s
   let res: Awaited<ReturnType<SlackGet>> | undefined;
   for (let attempt = 0; ; attempt++) {
     if (o.deadline - o.now() <= 0) return { ok: false, detail: `${method} ran past the scan's deadline`, method };
+    // A read still in flight at the deadline is given up on, so the scan answers with what it verified before the call ends.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("ran past the scan's deadline")), Math.max(0, o.deadline - o.now()))));
     try {
-      res = await slack(String(url));
+      res = await Promise.race([slack(String(url)), late]);
     } catch (err) {
       return { ok: false, detail: `${method} couldn't be reached (${String(err instanceof Error ? err.message : err).slice(0, 200)})`, method };
+    } finally {
+      clearTimeout(timer);
     }
     if (res.status !== 429 || attempt >= 2) break;
     await o.sleep(Math.min((Number(res.headers["retry-after"]) || 30) * 1000, Math.max(0, o.deadline - o.now())));
@@ -257,19 +262,19 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
   const get = (method: string, params: Record<string, string>) => getJson(signIn.slack, method, params, { deadline, now, sleep });
   const messages: ReactionMessage[] = [];
   let bytes = 2;
+  // Messages this walk returned, against Slack listing one more than once.
   const seen = new Set<string>();
   const cursors = new Set<string>();
   const visibility = new Map<string, boolean>();
   const start = plan.cursor ?? "";
   const position = decodePosition(start);
   if (start.startsWith(POSITION) && !position) return { ok: false, detail: "the cursor is not one this reaction search can continue; start it without a cursor" };
-  // A continuation names the search that issued it (emoji, channel scope, bots, Slack user and workspace, granted search scopes): `seen` keys identify messages, not one account's or scope set's view, so reuse after any of those changes is refused rather than answered short. The scope set is sorted so its order can't change the identity.
+  // A continuation names the search that issued it (emoji, channel scope, bots, Slack user and workspace, granted search scopes): its place is in one account's view of one set, so reuse after any of those changes is refused rather than answered short. The scope set is sorted so its order can't change the identity.
   const granted = [...(plan.scopes ?? [])].sort().join(",");
   const scopeKey = { e: plan.emoji, pub: Boolean(plan.publicOnly), b: Boolean(plan.noBots), u: signIn.userId, t: signIn.teamId ?? "", s: granted };
   if (position && (position.e !== scopeKey.e || position.pub !== scopeKey.pub || position.b !== scopeKey.b || position.u !== scopeKey.u || position.t !== scopeKey.t || position.s !== scopeKey.s)) {
     return { ok: false, detail: "the cursor belongs to a different reaction search (another emoji, channel scope, bot setting, Slack account or workspace, or set of granted scopes); start it without a cursor" };
   }
-  let cursor = position ? position.from ?? "" : start;
 
   /** Whether this search may show the channel: `slack_search_public` shows public channels only; `slack_search_public_and_private` a kind only when the sign-in granted its search scope, so a reaction read never returns what the tool itself may not. A channel Slack can't describe fails the scan, unless its `missing_scope` answer names the kind. */
   const visible = async (channel: string): Promise<boolean | { detail: string; error?: string; needed?: unknown; method?: string }> => {
@@ -292,39 +297,49 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
     return ok;
   };
 
-  // Cursor pagination is the modern shape (and has no 100-page ceiling): ask for it first with `limit` as the page size, falling back to `count`+`page` only when Slack answers numbered pages. A continuation always restarts at the first page and skips by identity, so a shifted feed can't hide a match.
-  let numbered: number | undefined;
-  // Numbered pages continue at the size Slack reports using (smaller only re-reads items, larger could skip the gap).
-  let numberedSize = 0;
+  // Cursor pagination is the modern shape (and has no 100-page ceiling): ask for it first with `limit` as the page size, falling back to `count`+`page` only when Slack answers numbered pages.
   // Upstream page size: the caller's `limit` when larger than the default, never smaller: a small limit mustn't turn one scan into hundreds of requests.
   const pageSize = position?.n ?? Math.min(MAX_LIMIT, Math.max(plan.limit ?? DEFAULT_LIMIT, DEFAULT_LIMIT));
-  for (let i = 0; i < (position?.seen.length ?? 0); i += KEY_LEN) seen.add(position?.seen.slice(i, i + KEY_LEN) ?? "");
+  let cursor = position ? position.c ?? "" : start;
+  let numbered: number | undefined = position?.p;
+  // Numbered pages continue at the size Slack reports using (smaller only re-reads items, larger could skip the gap).
+  let numberedSize = position?.z ?? 0;
+  // The page being read, as a continuation names it.
+  const here = () => (numbered !== undefined ? { p: numbered, z: numberedSize || pageSize } : { c: cursor });
+  const at = (where: ReturnType<typeof here>, i: number, k?: string) => encodePosition({ n: pageSize, ...where, i, ...(k ? { k } : {}), ...scopeKey });
+  // Right after the last message returned: where every early stop resumes.
+  let resume: string | undefined;
   // The caller's `limit` bounds one answer; when reached the scan stops and returns a continuation resuming exactly where it stopped (mid-page included); `null` means exhausted.
   const reachedLimit = () => plan.limit !== undefined && messages.length >= plan.limit;
   // Past the limit the rest of the feed is walked only to learn whether one more match exists, so a continuation is never an empty page (which callers read as unknown).
   let full = false;
-  const continuation = () => encodePosition({ n: pageSize, seen: [...seen].join(""), ...scopeKey, ...(position?.from ?? (!position && start) ? { from: position?.from ?? start } : {}) });
   for (let page = 0; page < maxPages; page++) {
-    if (cursor) cursors.add(cursor);
+    if (cursor && numbered === undefined) cursors.add(cursor);
+    const where = here();
     // The page-size parameter follows the shape: `limit` with a cursor, `count` with a numbered page; `count` rides along on the first request so a numbered answer keeps one page boundary.
     const paging: Record<string, string> = numbered !== undefined ? { count: String(numberedSize || pageSize), page: String(numbered) } : { limit: String(pageSize), count: String(pageSize), ...(cursor ? { cursor } : {}) };
     const r = await get("reactions.list", { full: "true", ...paging });
-    // A later page failing after the limit was met must not discard verified matches: they are handed back with a continuation resuming past this page. With nothing new to hand back the failure itself is the answer, never an empty page behind a cursor that keeps returning it.
+    // A failure after matches were verified hands them back with a continuation right after them; a permission refusal can't be fixed by a cursor, so it stays the answer with the matches riding along. With nothing to hand back the failure itself is the answer, never an empty page.
     if (!r.ok) {
-      if (messages.length && !PERMISSION_ERROR.test(r.error ?? "") && (full || cursor || numbered !== undefined)) return { ok: true, messages, nextCursor: continuation() };
+      if (resume && messages.length && !PERMISSION_ERROR.test(r.error ?? "")) return { ok: true, messages, nextCursor: resume };
       return messages.length ? { ...r, messages } : r;
     }
     const { json } = r;
-    // A page without an item list is an answer this scan can't read: verified matches are kept with a continuation if there is a way to resume; otherwise the set is unknown.
+    // A page without an item list is an answer this scan can't read: verified matches are kept with a continuation; otherwise the set is unknown.
     if (!Array.isArray(json.items)) {
-      if (messages.length && (full || cursor || numbered !== undefined)) return { ok: true, messages, nextCursor: continuation() };
+      if (resume && messages.length) return { ok: true, messages, nextCursor: resume };
       return { ok: false, detail: "reactions.list answered without an item list" };
     }
     const items: unknown[] = json.items;
-    for (let i = 0; i < items.length; i++) {
-      const item: unknown = items[i];
-      if (!isMap(item)) continue;
-      const message = messageOf(item, plan.emoji, signIn.userId, plan.noBots === true);
+    const found = items.map((x) => (isMap(x) ? messageOf(x, plan.emoji, signIn.userId, plan.noBots === true) : undefined));
+    // A resumed page starts right after the last message returned, found by its key; at its index when it is gone.
+    let from = 0;
+    if (page === 0 && position) {
+      const last = position.k === undefined ? -1 : found.findIndex((m) => m !== undefined && keyOf(m) === position.k);
+      from = last >= 0 ? last + 1 : Math.min(position.i, items.length);
+    }
+    for (let i = from; i < items.length; i++) {
+      const message = found[i];
       if (!message) continue;
       const key = keyOf(message);
       if (seen.has(key)) continue;
@@ -334,35 +349,30 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
           const detail = `couldn't tell what ${message.channel} is (${show.detail})`;
           // A permission refusal reaches the caller even when matches were verified: a failure with those matches riding along.
           if (PERMISSION_ERROR.test(show.error ?? "")) return { ok: false, detail, method: show.method ?? "conversations.info", ...(show.error ? { error: show.error } : {}), ...(show.needed !== undefined ? { needed: show.needed } : {}), ...(messages.length ? { messages } : {}) };
-          // Any other lookup failure after matches were verified keeps them: a continuation replays by identity and re-checks this channel; the failure is the answer only when nothing was verified.
-          if (messages.length) return { ok: true, messages, nextCursor: continuation() };
+          // Any other lookup failure after matches were verified keeps them, and the continuation checks this channel again; the failure is the answer only when nothing was verified.
+          if (resume && messages.length) return { ok: true, messages, nextCursor: resume };
           return { ok: false, detail, ...(show.error ? { error: show.error } : {}), ...(show.needed !== undefined ? { needed: show.needed } : {}), ...(show.method ? { method: show.method } : {}) };
         }
         if (!show) continue;
       }
-      if (full) return { ok: true, messages, nextCursor: continuation() };
-      // The whole reply fits the budget, its continuation included (which carries every message returned so far). One message
-      // always goes in so an oversized message can't loop forever; the rest becomes a continuation.
+      if (full && resume) return { ok: true, messages, nextCursor: resume };
+      // The whole reply fits the budget, its continuation included. One message always goes in (its text cut when it is
+      // too long to sit beside the continuation) so an oversized message can't loop forever; the rest becomes a continuation.
+      const next = at(where, i + 1, key);
+      if (resume && bytes + Buffer.byteLength(JSON.stringify(message), "utf8") + 1 + next.length > budget) return { ok: true, messages, nextCursor: resume };
+      const shown = messages.length ? message : fitText(message, budget - bytes - next.length - 1);
+      if (!shown) return { ok: false, detail: "a continuation no longer fits one answer" };
       seen.add(key);
-      const after = continuation().length;
-      if (messages.length && bytes + Buffer.byteLength(JSON.stringify(message), "utf8") + 1 + after > budget) {
-        seen.delete(key);
-        return { ok: true, messages, nextCursor: continuation() };
-      }
-      // A first message too long to sit beside the continuation has its text cut to fit.
-      const shown = messages.length ? message : fitText(message, budget - bytes - after - 1);
-      // Rare: a walk so long that its continuation alone no longer fits one answer fails loudly rather than losing its place.
-      if (!shown) return { ok: false, detail: `the continuation of a walk that has returned ${seen.size - 1} messages no longer fits one answer; start without a cursor and a larger limit` };
-      const size = Buffer.byteLength(JSON.stringify(shown), "utf8") + 1;
       messages.push(shown);
-      bytes += size;
+      bytes += Buffer.byteLength(JSON.stringify(shown), "utf8") + 1;
+      resume = next;
       if (reachedLimit()) full = true;
     }
-    const next = strOf(obj(json.response_metadata).next_cursor) ?? "";
-    if (next) {
+    const nextCursor = strOf(obj(json.response_metadata).next_cursor) ?? "";
+    if (nextCursor) {
       // A cursor already visited can't advance: the set is incomplete, and handing the same cursor back would loop.
-      if (cursors.has(next)) return { ok: false, detail: "reactions.list returned a cursor this scan had already followed" };
-      cursor = next;
+      if (cursors.has(nextCursor)) return { ok: false, detail: "reactions.list returned a cursor this scan had already followed" };
+      cursor = nextCursor;
       numbered = undefined;
       continue;
     }
@@ -379,16 +389,12 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
     }
     return { ok: true, messages, nextCursor: null };
   }
-  // The cap: what was verified is real; hand it back with a continuation resuming past this page rather than discarding it for an error a retry would repeat.
-  if (full && cursor) return { ok: true, messages, nextCursor: encodePosition({ n: pageSize, seen: [...seen].join(""), ...scopeKey, from: cursor }) };
-  // Numbered pages have no cursor to resume from: a capped walk fails with the verified matches riding along, saying the set is unknown.
-  const capped = `reactions.list's pages ran past the scan's ${maxPages}-page limit before the set ended`;
-  if (full || numbered !== undefined) return { ok: false, detail: capped, ...(messages.length ? { messages } : {}) };
-  return { ok: true, messages, nextCursor: cursor ? encodePosition({ n: pageSize, seen: [...seen].join(""), ...scopeKey, from: cursor }) : null };
+  // The page cap: what was verified is real, and the walk continues from the next page it has not read.
+  return { ok: true, messages, nextCursor: full && resume ? resume : at(here(), 0) };
 }
 
 /** The search tool's result shape: `next_cursor: null` only when the set is complete. */
-export type ReactionAnswer = { result: { messages: ReactionMessage[]; next_cursor: string | null } } | { refuse: string };
+type ReactionAnswer = { result: { messages: ReactionMessage[]; next_cursor: string | null } } | { refuse: string };
 
 const unknownSet = (detail: string, messages?: ReactionMessage[]): ReactionAnswer => ({
   // Matches verified before the failure ride along; the refusal still says the set is unknown (no `next_cursor`).

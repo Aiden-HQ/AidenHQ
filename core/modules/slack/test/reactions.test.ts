@@ -217,6 +217,8 @@ describe("scanMyReactions", () => {
       const r = await scanMyReactions({ emoji: "pushpin", ...(at ? { cursor: at } : {}) }, { slack: many.slack, userId: ME }, { budget: 8_000 });
       if (!r.ok) throw new Error(r.detail);
       expect(JSON.stringify({ messages: r.messages, next_cursor: r.nextCursor }).length).toBeLessThan(8_100);
+      // The continuation does not grow with the walk.
+      expect((r.nextCursor ?? "").length).toBeLessThan(400);
       total += r.messages.length;
       if (r.nextCursor === null) break;
       at = r.nextCursor;
@@ -230,6 +232,31 @@ describe("scanMyReactions", () => {
     expect(JSON.stringify({ messages: cut.messages, next_cursor: cut.nextCursor }).length).toBeLessThan(8_100);
     expect(await scanMyReactions({ emoji: "pushpin", cursor: "aidenhq:pos:bm90LWEtY3Vyc29y" }, { slack: long.slack, userId: ME })).toMatchObject({ ok: false });
     expect((rest as { messages: unknown[] }).messages).toHaveLength(8 - got);
+  });
+});
+
+describe("continuations", () => {
+  it("resume right after the last message returned, even when an earlier reaction was removed meanwhile", async () => {
+    const pins = ["1.1", "1.2", "1.3", "1.4"].map((ts) => item("C1", ts));
+    let feed = pins;
+    const slack: SlackGet = async () => json(page(feed));
+    const first = await scanMyReactions({ emoji: "pushpin", limit: 2 }, { slack, userId: ME });
+    if (!first.ok || !first.nextCursor) throw new Error("no continuation");
+    expect(first.messages.map((m) => m.ts)).toEqual(["1.1", "1.2"]);
+    // The owner un-pins 1.1: the feed shifts, and the walk still goes on at 1.3.
+    feed = pins.slice(1);
+    const second = await scanMyReactions({ emoji: "pushpin", limit: 2, cursor: first.nextCursor }, { slack, userId: ME });
+    expect(second.ok ? second.messages.map((m) => m.ts) : second.detail).toEqual(["1.3", "1.4"]);
+  });
+
+  it("a Slack read still in flight at the deadline gives up, and the verified matches come back with a continuation", async () => {
+    let clock = 0;
+    const slack: SlackGet = async (url) => {
+      if (new URL(url).searchParams.get("cursor") === "next") return new Promise(() => {});
+      return json(page([item("C1", "1.1")], "next"));
+    };
+    const r = await scanMyReactions({ emoji: "pushpin" }, { slack, userId: ME }, { deadlineMs: 50, now: () => clock++ });
+    expect(r.ok ? { n: r.messages.length, more: typeof r.nextCursor } : r.detail).toEqual({ n: 1, more: "string" });
   });
 });
 
