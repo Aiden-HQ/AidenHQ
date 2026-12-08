@@ -39,6 +39,10 @@ const git = (cwd: string, ...args: string[]) => sh("git", ["-c", "user.name=T", 
 
 const state = mkdtempSync(join(tmpdir(), "ahq-ck-"));
 const data = mkdtempSync(join(tmpdir(), "ahq-ck-data-"));
+// The SBOM tests run inside CI's 12-minute `core-sandbox` job, so each is capped well under it: a scan that stalls fails the
+// test that ran it (bun names it) instead of the job being cancelled with the last passing test as the only clue. The host
+// scan is OS packages only, so each of these finishes in seconds on the job's runner.
+const SBOM_TEST_MS = 6 * 60_000;
 const judge = join(data, "judge");
 let kernelPort = 0, controlPort = 0, boxPort = 0, hostIp = "", proc: ReturnType<typeof Bun.spawn> | undefined;
 let head = "";
@@ -285,16 +289,20 @@ test("the check box writes the SBOM batch the security scan reads", async () => 
     expect((host[0]?.[2] ?? "").length).toBeGreaterThan(0);
     expect(linux).toBe(false);
   } else {
-    const hostDoc = z.object({ source: z.object({ name: z.string() }), artifacts: z.array(z.object({ name: z.string() })) }).parse(JSON.parse(await text(id, `sbom/${file}`, 512 << 20)));
+    const hostRaw = await text(id, `sbom/${file}`, 512 << 20);
+    const hostDoc = z.object({ source: z.object({ name: z.string() }), artifacts: z.array(z.object({ name: z.string() })) }).parse(JSON.parse(hostRaw));
     expect(hostDoc.source.name).toBe("host");
     if (linux) expect(hostDoc.artifacts.map((a) => a.name)).toContain("dpkg");
+    // The host target is its OS packages: the file catalogers that hash every file are off, so even a host whose /usr and /opt
+    // hold toolchains and caches finishes in the job's budget (2026-12-08: they ran the scan past the sandbox job's timeout).
+    expect(hostRaw).not.toMatch(/file-(content|digest|executable|metadata)-cataloger/);
   }
   // Every image the launcher staged is a line: its own image at least, scanned or with its error.
   const images = lines.filter((l) => l[0]?.startsWith("image:"));
   expect(images.map((l) => l[0])).toContain(`image:${IMAGE}`);
   for (const l of images) expect(l[1] === "-" ? (l[2] ?? "").length > 0 : /^\d{3}\.json$/.test(l[1] ?? "")).toBe(true);
   expect(await launcher().file(id, "sbom/images.complete", 16)).toBeDefined();
-}, 25 * 60_000);
+}, SBOM_TEST_MS);
 
 test("an install that cannot push to the product source scans none of the product's own targets, and still scans its host", async () => {
   const x = await kernel([]);
@@ -307,7 +315,7 @@ test("an install that cannot push to the product source scans none of the produc
   expect(lines.find((l) => l[0] === `image:${IMAGE}`)).toEqual([`image:${IMAGE}`, "-", "", "", reason]);
   expect(lines.filter((l) => l[0] === "host")).toHaveLength(1);
   expect(lines.some((l) => l[0] === "host" && l[1] !== "-") || !linux).toBe(true);
-}, 25 * 60_000);
+}, SBOM_TEST_MS);
 
 test("an image the owner also runs outside the release's stack stays in scope", async () => {
   const x = await kernel([]);
@@ -319,7 +327,7 @@ test("an image the owner also runs outside the release's stack stays in scope", 
   } finally {
     sh("docker", ["rm", "-f", own]);
   }
-}, 25 * 60_000);
+}, SBOM_TEST_MS);
 
 test("a launcher whose disk is under the free-space floor leaves the host and every image out as skipped lines", async () => {
   // The box listener's address is fixed on Linux, so the usual launcher steps aside for this one and comes back after.
@@ -346,4 +354,4 @@ test("a launcher whose disk is under the free-space floor leaves the host and ev
     await proc.exited;
     proc = await start({});
   }
-}, 25 * 60_000);
+}, SBOM_TEST_MS);

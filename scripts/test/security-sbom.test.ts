@@ -500,6 +500,9 @@ test("security-sbom: the host target scans / with /home and /root excluded, and 
   for (const dir of ["usr", "opt", "etc", "var/lib/dpkg"]) {
     assert.ok(!top.some((p) => p === dir || dir.startsWith(`${p}/`) || p.startsWith(`${dir}/`)), `${dir} is outside every exclusion: ${JSON.stringify(host.excludes)}`);
   }
+  // The host target is its OS packages: the OS catalogers only, never the file catalogers that hash every file (2026-12-08:
+  // those put the launcher's host scan past the sandbox job's 12-minute timeout).
+  assert.match(host.line, / --select-catalogers os,-file /, "the host scan runs the OS catalogers only");
 });
 
 test("security-sbom: a container with a matching name but no scanner label is never removed", { skip: NOT_LINUX }, async () => {

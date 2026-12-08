@@ -273,6 +273,9 @@ case "$exportdir" in "$PWD"/*) : ;; /*) host_excludes+=("./${exportdir#/}/**") ;
 [ "$scan_product" = true ] || host_excludes+=('./opt/aidenhq/kernel/**')
 host_args=()
 for p in "${host_excludes[@]}"; do host_args+=(--exclude "$p"); done
+# The host target is the host's OS packages: the OS package catalogers only. `-file` drops the file catalogers default
+# selection tags in (file-metadata/digest/content/executable, which hash every file), which the launcher's host scan passes too.
+host_catalogers=(--select-catalogers 'os,-file')
 # --- The image survey, under the apply lock ---
 # Between an apply's `docker compose build` and its recreate every rebuilt tag names the new image while its container
 # still runs the old one, so the targets are enumerated and every image id resolved here, with the lock held, and the
@@ -516,7 +519,7 @@ scan_container() { # <key> <container id>
   scan "image:$key" "container:$cid" -v "$root:/src:ro" -- dir:/src
   discard_tree "$root"
 }
-scan host "" -v /:/host:ro -- dir:/host "${host_args[@]}"
+scan host "" -v /:/host:ro -- dir:/host "${host_args[@]}" "${host_catalogers[@]}"
 for i in "${!q_key[@]}"; do
   if [ "${q_mode[$i]}" = container ]; then
     for cid in ${q_ref[$i]}; do scan_container "${q_key[$i]}" "$cid"; done
