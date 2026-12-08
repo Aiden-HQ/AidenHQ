@@ -1,6 +1,7 @@
 import type { ScopeDecl, SourceDecl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { backoff } from "../../src/sources/index.ts";
+import { fleetStatus } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor, type FakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
@@ -312,6 +313,61 @@ test("rate limit honours Retry-After, errors back off to 1 h", () =>
     expect(backoff(3, 60_000, 1000)).toBe(240_000);
   }), 30_000);
 
+test("a paced backfill shares one account budget, resumes to completion, and fleet_status names the gap", () =>
+  run(
+    {
+      historyDays: 1,
+      scopes: ["c1", "c2", "c3", "c4"].map((scope): ScopeDecl => ({ scope, retire: "keep", requiredBy: ["intake"] })),
+      decl: { rateLimit: { everyMs: 20 * MIN } },
+    },
+    async (s, v) => {
+      v.script.push(() => ({ rateLimited: { retryAfterMs: 20 * MIN } }));
+      await s.connect();
+      await until("the first paced rate limit is recorded", async () => (await s.w.q("select 1 from src_meta.ingest_run where source = 'test' and error = 'rate limited'")).length > 0);
+      // One scope reached the vendor; the other three waited on the account's budget instead of stampeding it.
+      expect(v.log.filter((l) => l.startsWith("fetch:")).length).toBe(1);
+      await s.api.due();
+      expect(v.log.filter((l) => l.startsWith("fetch:")).length).toBe(1);
+      // A rate limit is not a scope failure: the shared slot carries the wait, and the first pass is still visible as incomplete.
+      const first = (await s.w.q("select state, fails from core.source_scopes where scope = 'c1'"))[0];
+      expect(first).toMatchObject({ state: "history" });
+      expect(Number(first.fails)).toBe(0);
+      const gap = (await s.w.tx((x) => fleetStatus(x.tx, x.ws, s.now()))).incomplete_sources.items.find((r) => r.scope === "acct/c1");
+      expect(gap).toMatchObject({ short: false, latest_error: "rate limited", latest_finished: false, last_finished_at: null });
+
+      const names = ["c1", "c2", "c3", "c4"];
+      const covered = async () =>
+        s.w.q("select distinct scope from src_meta.ingest_run where source = 'test' and error is null and finished is true and scope = any($1)", [names.map((n) => `acct/${n}`)]);
+      await until(
+        "the backfill covers every scope",
+        async () => {
+          if ((await covered()).length === names.length) return true;
+          // Let the run in flight end before moving the clock: a jump past the pass budget would end its walk unfinished.
+          const live = await s.w.q("select 1 from core.source_scopes where live_run is not null");
+          if (live.length) return false;
+          const held = (await s.w.q("select rate_next_at from core.source_accounts where source = 'test'"))[0];
+          const slot = held?.rate_next_at instanceof Date ? held.rate_next_at.getTime() : s.now().getTime();
+          if (slot > s.now().getTime()) s.w.clock.offsetMs += slot - s.now().getTime() + 1000;
+          await s.api.due();
+          return false;
+        },
+        60_000,
+      );
+      const scopes = await s.w.q("select scope, state, fails from core.source_scopes order by scope");
+      expect(scopes.map((r) => r.state)).toEqual(names.map(() => "live"));
+      expect(scopes.every((r) => Number(r.fails) === 0)).toBe(true);
+      expect((await s.w.tx((x) => fleetStatus(x.tx, x.ws, s.now()))).incomplete_sources.items).toEqual([]);
+      // Every read followed the shared pace, rather than a burst of per-scope retries.
+      const starts = (await s.w.q("select started_at from src_meta.ingest_run where source = 'test' order by started_at")).map((r) => new Date(r.started_at).getTime());
+      for (let i = 1; i < starts.length; i++) {
+        const prev = starts[i - 1];
+        const cur = starts[i];
+        if (prev === undefined || cur === undefined) continue;
+        expect(cur - prev).toBeGreaterThanOrEqual(20 * MIN - 1000);
+      }
+    },
+  ), 60_000);
+
 test("consecutive authorization refusals back off into one needs-authorization state; a good pass or a reconnect resumes", () =>
   run({ origin: "https://board.example" }, async (s, v) => {
     await s.connect();
@@ -408,12 +464,14 @@ test("a history refusal's streak survives the live page that commits before it",
     const t0 = s.now().getTime();
     for (let d = 1; d <= 4; d++) v.add("c1", `old${d}`, t0 - d * DAY);
     const sso = { cause: "sso" as const, message: "Access to the requested organization (o) is blocked by SAML SSO.", url: "https://github.com/orgs/o/sso" };
-    // Every history page is refused; the live page each pass is read first and commits. Its success must not clear the
-    // history refusal's run, so the third history refusal trips the bound.
+    // Every history page is refused. The live page read before it commits each pass; the test clears `polled_at` so the
+    // resumed history walk still takes that boundary read first. Its success must not clear the history refusal's run, so
+    // the third history refusal trips the bound.
     for (let i = 0; i < 3; i++) v.script.push(() => undefined, () => ({ needsAuthorization: sso }));
     await s.connect();
     await s.idle();
     const duePass = async () => {
+      await s.w.q("update core.source_scopes set polled_at = null where scope = 'c1'");
       const s0 = await s.scope();
       const due = new Date(s0.next_at).getTime();
       if (due > s.now().getTime()) s.w.clock.offsetMs += due - s.now().getTime() + 1000;

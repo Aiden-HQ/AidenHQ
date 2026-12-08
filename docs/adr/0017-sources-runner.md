@@ -24,6 +24,10 @@ ingest into the kernel on the one Postgres.
   Views, and the tables a declaration marks `open` (a source's `users`, which other rows join), are read by `agents_open`
   (and app logins granted per source), so a function in a view runs with a reader's rights, never the writer's. Column types come from a closed vocabulary; no trigger, rule or function may exist in a
   source schema.
+- A source may declare one shared read budget per account (`rateLimit.everyMs`): each scope reserves its next read slot
+  before calling the vendor, and a vendor `RateLimited` defers that account's budget by its `Retry-After` without failing
+  the scope, so a backfill resumes instead of opening a timer per conversation. A pending history walk resumes before the
+  next ordinary live poll.
 - Bulk ingest is a per-connection toggle, off by default: only streams an enabled feature (`requiredBy`) or an enabled
   app's declared source needs are written.
 

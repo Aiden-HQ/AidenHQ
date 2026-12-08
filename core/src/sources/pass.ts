@@ -121,6 +121,38 @@ async function eligible(tx: Tx, ws: WorkspaceId, src: LoadedSource, account: str
   return rowCount === 1;
 }
 
+// One scope reserves the account's next read slot before calling the vendor; no slot free returns the wait.
+async function takeBudget(deps: SourcesDeps, ws: WorkspaceId, src: LoadedSource, account: string, now: Date): Promise<number> {
+  const everyMs = src.decl.rateLimit?.everyMs;
+  if (everyMs === undefined) return 0;
+  return deps.store.tx(async (tx) => {
+    const { rows } = await tx.query(
+      `update core.source_accounts
+         set rate_next_at = greatest(coalesce(rate_next_at, $4::timestamptz), $4::timestamptz) + ($5::double precision * interval '1 millisecond')
+       where workspace_id = $1 and source = $2 and account = $3 and (rate_next_at is null or rate_next_at <= $4::timestamptz)
+       returning rate_next_at`,
+      [ws, src.decl.name, account, now, everyMs],
+    );
+    if (rows.length) return 0;
+    const held = await tx.query("select rate_next_at from core.source_accounts where workspace_id = $1 and source = $2 and account = $3", [ws, src.decl.name, account]);
+    const at = held.rows[0]?.rate_next_at;
+    return at instanceof Date ? Math.max(1, at.getTime() - now.getTime()) : 1;
+  });
+}
+
+// A vendor's Retry-After moves the whole account's budget, not only the scope that happened to receive it.
+async function deferBudget(deps: SourcesDeps, ws: WorkspaceId, src: LoadedSource, account: string, now: Date, waitMs: number): Promise<void> {
+  if (src.decl.rateLimit === undefined) return;
+  const until = new Date(now.getTime() + waitMs);
+  await deps.store.tx(async (tx) => {
+    await tx.query(
+      `update core.source_accounts set rate_next_at = greatest(coalesce(rate_next_at, $4::timestamptz), $5::timestamptz)
+       where workspace_id = $1 and source = $2 and account = $3`,
+      [ws, src.decl.name, account, now, until],
+    );
+  });
+}
+
 // Which tables this page may write: everything with bulk ingest on; otherwise the tables an enabled feature requires,
 // or every table of a source an enabled app declares.
 export async function writesOf(deps: Pick<SourcesDeps, "needs">, tx: Tx, ws: WorkspaceId, src: LoadedSource): Promise<(table: string) => boolean> {
@@ -241,12 +273,24 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     const walk = walkOf(s, liveDone);
     if (!walk) return stop;
     const readCursor = walk === "live" ? s.live : s.history;
+    const budgetWait = await takeBudget(deps, ws, src, key.account, deps.now());
+    if (budgetWait > 0) {
+      await apply({ kind: "ended", run: ctx.runId, unfinished: true, delayMs: budgetWait });
+      return stop;
+    }
     const fetchedAt = deps.now();
     const raw = await leased(ctx, () => deps.calls.fetch(src, key.account, key.scope, fetchFrom(s, src.decl, walk), walk, s.moduleState, deadline(), fetchedAt));
     const res = FetchResult.safeParse(raw);
     if (!res.success) return fail(`fetch answered something that is not a page: ${res.error.issues[0]?.message ?? "invalid"}`);
     const r = res.data;
-    if ("rateLimited" in r) return fail("rate limited", r.rateLimited.retryAfterMs);
+    if ("rateLimited" in r) {
+      if (src.decl.rateLimit === undefined) return fail("rate limited", r.rateLimited.retryAfterMs);
+      // A shared budget turns the vendor's wait into the account's next slot, not a failure of this scope's backfill place.
+      const retry = Math.max(src.decl.rateLimit.everyMs, r.rateLimited.retryAfterMs ?? 0);
+      await deferBudget(deps, ws, src, key.account, deps.now(), retry);
+      await apply({ kind: "ended", run: ctx.runId, unfinished: true, delayMs: retry, error: "rate limited" });
+      return stop;
+    }
     if ("needsAuthorization" in r) return needsAuth(r.needsAuthorization, walk);
     if ("cursorInvalid" in r) return repair(deps, ctx, ws, src, key, s, walk, deadline());
     const page = r.page;
@@ -289,6 +333,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
       if (last) break;
     }
     const measured = page.measured ? { ...(page.measured.total === undefined ? {} : { total: page.measured.total }), ...(page.measured.fetched === undefined ? {} : { fetched: page.measured.fetched }) } : undefined;
+    if (page.retryAfterMs !== undefined) await deferBudget(deps, ws, src, key.account, deps.now(), page.retryAfterMs);
     return { walk, done: page.done, stop: false, rows, ...(page.retryAfterMs === undefined ? {} : { delayMs: page.retryAfterMs }), ...(measured ? { measured } : {}) };
   } catch (err) {
     if (isEngineControl(err)) throw err;
@@ -333,14 +378,23 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
   const now = deps.now();
   // Only loaded sources on connected connections are candidates, so ineligible rows never crowd the batch.
   const loaded = deps.loaded();
+  const paced = loaded.filter((l) => l.decl.rateLimit !== undefined).map((l) => l.decl.name);
   const { rows } = await deps.store.pool.query(
-    `select s.workspace_id, s.source, s.account, s.scope from core.source_scopes s
-     join core.source_accounts a using (workspace_id, source, account)
-     join unnest($2::text[], $3::text[]) as l(source, connection) on l.source = s.source
-     join core.connections c on c.workspace_id = s.workspace_id and c.name = l.connection and c.status = 'connected'
-     where s.state in ('starting', 'history', 'live', 'needs_authorization') and s.live_run is null and s.next_at <= $1 and a.live and a.disconnected_at is null
-     order by s.next_at limit 500`,
-    [now, loaded.map((l) => l.decl.name), loaded.map((l) => l.connection)],
+    `select workspace_id, source, account, scope from (
+       select s.workspace_id, s.source, s.account, s.scope, s.next_at,
+              row_number() over (partition by s.workspace_id, s.source, s.account
+                                 order by (case when s.state = 'history' then 0 else 1 end), s.next_at, s.scope) as rn
+       from core.source_scopes s
+       join core.source_accounts a using (workspace_id, source, account)
+       join unnest($2::text[], $3::text[]) as l(source, connection) on l.source = s.source
+       join core.connections c on c.workspace_id = s.workspace_id and c.name = l.connection and c.status = 'connected'
+       where s.state in ('starting', 'history', 'live', 'needs_authorization') and s.live_run is null and s.next_at <= $1 and a.live and a.disconnected_at is null
+         and (not (s.source = any($4::text[])) or (coalesce(a.rate_next_at, '-infinity'::timestamptz) <= $1
+           and not exists (select 1 from core.source_scopes p where p.workspace_id = s.workspace_id and p.source = s.source and p.account = s.account and p.live_run is not null)))
+     ) q
+     where not (q.source = any($4::text[])) or q.rn = 1
+     order by (case when q.source = any($4::text[]) then 0 else 1 end), q.next_at, q.scope limit 500`,
+    [now, loaded.map((l) => l.decl.name), loaded.map((l) => l.connection), paced],
   );
   const Due = z.object({ workspace_id: WorkspaceId, source: z.string(), account: z.string(), scope: z.string() });
   for (const r of rows.map((x) => Due.parse(x))) {

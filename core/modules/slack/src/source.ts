@@ -72,7 +72,9 @@ const READS = {
   orphans: "SELECT DISTINCT channel_id FROM src_slack.message m WHERE workspace_id = $1 AND team_id = $2 AND NOT EXISTS (SELECT 1 FROM src_slack.channel c WHERE c.workspace_id = m.workspace_id AND c.team_id = m.team_id AND c.channel_id = m.channel_id)",
 };
 
-export const decl: SourceDecl = { name: "slack", tables: [MESSAGE, CHANNEL, USERS], views: VIEWS, reads: READS, cursor: "time", overlapMs: OVERLAP_MS, historyDays: 7, everyMs: 15 * 60_000 };
+// Slack's history tier allows 50 calls a minute for a workspace; every scope reads through that one account budget.
+const RATE_LIMIT_MS = 1_200;
+export const decl: SourceDecl = { name: "slack", tables: [MESSAGE, CHANNEL, USERS], views: VIEWS, reads: READS, cursor: "time", overlapMs: OVERLAP_MS, historyDays: 7, everyMs: 15 * 60_000, rateLimit: { everyMs: RATE_LIMIT_MS } };
 
 export class SlackError extends Error {
   readonly code: string;

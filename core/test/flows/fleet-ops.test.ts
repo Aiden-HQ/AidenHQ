@@ -303,15 +303,17 @@ test("fleet_status names a scope whose last two finished passes read fewer recor
   await run("o/newer", 40, { total: 10, fetched: 8 });
   await run("o/newer", 30, { total: 10, fetched: 8 });
   await run("o/newer", 20, {});
-  // A writer that never records completion (no finished marker, no total) is in neither list.
+  // A writer that never records completion (no finished marker, no total) is incomplete: the newest pass never succeeded.
   await run("o/silent", 3);
   await worldNow.db.owner.pool.query("update src_meta.ingest_run set finished = null where workspace_id = $1 and scope = 'o/silent'", [worldNow.ws]);
   const s = await worldNow.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
-  expect(s.incomplete_sources.items.map((r) => r.scope)).toEqual(["o/between", "o/cut", "o/failed", "o/short"]);
+  expect(s.incomplete_sources.items.map((r) => r.scope)).toEqual(["o/between", "o/cut", "o/failed", "o/never", "o/short", "o/silent"]);
   const by = (scope: string) => s.incomplete_sources.items.find((r) => r.scope === scope);
   expect(by("o/short")).toMatchObject({ short: true, total: 10, fetched: 9, latest_finished: true, detail: null });
   expect(by("o/cut")).toMatchObject({ short: true, total: 558, fetched: 540, latest_finished: false, detail: "the rate reserve ended this pass" });
   expect(by("o/failed")).toMatchObject({ short: true, latest_error: "credentials were rejected" });
+  expect(by("o/never")).toMatchObject({ short: false, latest_finished: false, last_finished_at: null, detail: "a releases batch was refused" });
+  expect(by("o/silent")).toMatchObject({ short: false, latest_finished: null, last_finished_at: null, latest_error: null });
 }, 60_000);
 
 test("fleet_status names an all-sources gap when the kernel ticked straight through it, and no incident when it slept or restarted", async () => {

@@ -60,6 +60,8 @@ export const SourceDecl = z.strictObject({
   overlapMs: z.number().int().min(0).default(0),
   historyDays: z.number().int().min(0),
   everyMs: z.number().int().min(0),
+  // The minimum spacing between one account's vendor reads; every scope shares it so a backfill cannot stampede the vendor.
+  rateLimit: z.strictObject({ everyMs: z.number().int().min(1) }).optional(),
 });
 export type SourceDecl = z.input<typeof SourceDecl>;
 export type ParsedSourceDecl = z.infer<typeof SourceDecl>;

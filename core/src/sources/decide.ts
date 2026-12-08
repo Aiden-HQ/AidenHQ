@@ -86,7 +86,9 @@ export type ScopeState = {
 type SourceShape = { cursor: "time" | "token"; overlapMs: number };
 
 // Which walk a pass step reads: the live cursor until its walk is done this pass, then the history cursor.
-export function walkOf(s: Pick<ScopeState, "state">, liveDone: boolean): Walk | undefined {
+export function walkOf(s: Pick<ScopeState, "state" | "polledAt">, liveDone: boolean): Walk | undefined {
+  // A backfill whose boundary live read landed resumes history first; otherwise a budget-cut pass never reaches it.
+  if (!liveDone && s.state === "history" && s.polledAt !== null) return "history";
   if (!liveDone) return "live";
   return s.state === "history" ? "history" : undefined;
 }
@@ -144,8 +146,8 @@ export type ScopeEvent =
   | { kind: "resync"; live: Cursor | null; history: Cursor; from: string; to: string }
   // S8: no longer declared, or the account disconnected; `purge` only when the source asked for it.
   | { kind: "retired"; purge: boolean }
-  // S9: the pass ended; `unfinished` when a walk stopped before `done`.
-  | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number }
+  // S9: the pass ended; `unfinished` when a walk stopped before `done`, `error` a paced read's vendor rate limit (not a scope failure).
+  | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number; error?: string }
   // S10: the run died without ending the pass.
   | { kind: "lost"; run: string };
 
@@ -289,7 +291,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       const next = e.unfinished ? now : s.everyMs === 0 ? null : new Date(now.getTime() + s.everyMs);
       // A vendor that asked for a pause on a good page is not called again before it.
       const nextAt = e.delayMs && next ? new Date(Math.max(next.getTime(), now.getTime() + e.delayMs)) : next;
-      return { state: { ...s, liveRun: null, nextAt }, effects: [{ kind: "ingest_run", status: null, finished: !e.unfinished }] };
+      return { state: { ...s, liveRun: null, nextAt }, effects: [{ kind: "ingest_run", status: null, finished: !e.unfinished, ...(e.error === undefined ? {} : { error: e.error }) }] };
     }
     case "lost": {
       if (!mine) return { refused: "superseded" };
