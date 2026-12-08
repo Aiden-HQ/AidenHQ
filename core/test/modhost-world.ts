@@ -7,6 +7,7 @@ import type { Executor, ReviewHook } from "../src/writes/index.ts";
 import { loadConfig } from "../src/config/index.ts";
 import { startCore } from "../src/runtime/index.ts";
 import { world, type WorldOpts } from "./fixture.ts";
+import { until } from "./until.ts";
 
 export const fixtures = new URL("./fixtures/modules/", import.meta.url).pathname;
 export const linux = process.platform === "linux";
@@ -76,6 +77,15 @@ export async function hostWorld(
   return { ...w, host, vault: v, runDir, restart };
 }
 export type HostWorld = Awaited<ReturnType<typeof hostWorld>>;
+
+// For a world whose modules declare a loaded source: the kernel queues each source connection's account sync at start, and a
+// pending run executes whenever the engine reaches it. A test that adds accounts of its own would see it disconnect them (the sync
+// keeps accounts to the connection's sign-ins), so it waits for the run before adding any.
+export const accountsSynced = (h: HostWorld) =>
+  until("the start-up account sync has run", async () => {
+    const r = await h.q("select count(*) filter (where state not in ('completed', 'failed', 'cancelled'))::int as open, count(*)::int as n from absurd.t_runs where task_name = 'accounts'");
+    return r[0]?.n >= 1 && r[0]?.open === 0;
+  }, 20_000);
 
 // The probe's tool runs these host calls in order and returns each result or error.
 // A `tag` keeps the run's results in the worker once it finishes, for a later `{ recall: tag }` step.
