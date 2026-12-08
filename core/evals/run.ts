@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, realpathSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, renameSync, mkdirSync, realpathSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -532,7 +532,21 @@ function codexReport(runs: readonly CaseRun[], loopSet: ReturnType<typeof scoreA
 }
 
 // What a resumed case must hold to be taken as replayed.
-const Done = z.looseObject({ id: z.string(), writes: z.array(z.unknown()), actions: z.array(z.string()), misses: z.array(z.string()), effects: z.array(z.string()) });
+const Done = z.looseObject({
+  id: z.string(),
+  failed: z.string().optional(),
+  writes: z.array(z.object({ connection: z.string(), tool: z.string(), args: z.unknown() })),
+  actions: z.array(z.string()),
+  misses: z.array(z.string()),
+  effects: z.array(z.string()),
+  delegated: z.array(z.string()),
+  marked: z.array(z.unknown()),
+  unanswered: z.array(z.unknown()),
+  calls: z.number(),
+  usd: z.number(),
+  input: z.number(),
+  cached: z.number(),
+});
 
 if (import.meta.main) {
   const { values } = parseArgs({
@@ -570,7 +584,7 @@ if (import.meta.main) {
   const partial = dump && !values.model?.includes(",") ? `${dump}.cases.ndjson` : undefined;
   const replayed = new Map<string, AidenReplay>();
   // Its first line names the run it belongs to: a re-run with other settings never takes its cases.
-  const config = JSON.stringify({ workload, from: values.from, to: values.to, model: values.model ?? "default", runtime: runtime ?? "loop", instance: values.instance ?? null, judge: values.judge ?? null });
+  const config = JSON.stringify({ workload, from: values.from, to: values.to, code: spawnSync("git", ["-C", import.meta.dirname, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim(), files: defaultFiles(STORE_DIR, values.from, values.to).map((f) => `${f.day}:${statSync(f.path).size}:${statSync(f.path).mtimeMs}`), model: values.model ?? "default", runtime: runtime ?? "loop", instance: values.instance ?? null, judge: values.judge ?? null });
   if (partial && existsSync(partial)) {
     if (lstatSync(partial).isSymbolicLink()) throw new Error(`${partial} is a link: refusing it`);
     const [head, ...lines] = readFileSync(partial, "utf8").split("\n");
@@ -578,10 +592,13 @@ if (import.meta.main) {
     for (const line of lines) {
       // A line cut short by a crash is the last one: the cases before it stand.
       const r = Done.safeParse(parseJSON(line));
-      // as: our own file, each line written below from the replay's own result.
-      if (r.success) replayed.set(r.data.id, r.data as unknown as AidenReplay);
+      // A failed case (a model or Docker outage) is replayed again.
+      // as: our own file, each line written below from the replay's own result and checked by `Done`.
+      if (r.success && !r.data.failed) replayed.set(r.data.id, r.data as unknown as AidenReplay);
     }
-    writeFileSync(partial, `${[config, ...[...replayed.values()].map((r) => JSON.stringify(r))].join("\n")}\n`, { mode: 0o600 });
+    // Rewritten whole beside it, then moved over it: an interrupted rewrite loses nothing.
+    writeFileSync(`${partial}.tmp`, `${[config, ...[...replayed.values()].map((r) => JSON.stringify(r))].join("\n")}\n`, { mode: 0o600 });
+    renameSync(`${partial}.tmp`, partial);
   } else if (partial) writeFileSync(partial, `${config}\n`, { mode: 0o600, flag: "wx" });
   const reports = await runEval({
     ...(partial ? { replayed, onCase: (r: AidenReplay) => appendFileSync(partial, `${JSON.stringify(r)}\n`, { mode: 0o600 }) } : {}),

@@ -136,6 +136,17 @@ function gitWords(args: readonly string[]): string[] {
   return out;
 }
 const shaKey = (s: string) => s.toLowerCase().slice(0, 7);
+const RAW_FILE = /^https?:\/\/raw\.githubusercontent\.com\//i;
+/** A Contents API answer's file (base64 `content`); any other text as it is. */
+function contentsBody(text: string): string {
+  try {
+    const j: unknown = JSON.parse(text);
+    if (j && typeof j === "object" && "content" in j && "encoding" in j && j.encoding === "base64" && typeof j.content === "string") return Buffer.from(j.content, "base64").toString("utf8");
+  } catch {
+    // not JSON: a raw recording already
+  }
+  return text;
+}
 /** Whether wget sends its body to stdout: `-O -`, `-qO-`, `--output-document=-`. */
 const wgetStdout = (w: readonly string[]) => w.some((a, j) => (a === "-O" && w[j + 1] === "-") || /^-[a-zA-Z]*O-$/.test(a) || a === "--output-document=-");
 /** A remote as a key: `o/r` for GitHub, else the URL itself (scheme and host lower-cased, no `.git`). */
@@ -288,8 +299,10 @@ export function tapeShell(o: { tape(): readonly TapeCall[]; skills(): SkillIndex
         return r ? { how: "served", ...r } : missed(argv);
       }
       // curl and wget: the body, written where `-o`/`-O` says; `-w` prints its format with the status a recording had (200).
-      const r = want.keys.length ? recording(want) : undefined;
-      if (!r) return missed(argv);
+      const found = want.keys.length ? recording(want) : undefined;
+      if (!found) return missed(argv);
+      // A raw file answered from a Contents API recording is that recording's file, decoded.
+      const r = RAW_FILE.test(args.find((x) => URL_RE.test(x)) ?? "") ? { ...found, output: contentsBody(found.output) } : found;
       const url = args.find((a) => URL_RE.test(a)) ?? "";
       // wget saves to the URL's last segment unless `-O` says where.
       const out = head === "wget" ? (wgetStdout(args) ? "-" : flagValue(args, ["-O", "--output-document"]) ?? (new URL(url).pathname.split("/").at(-1) || "index.html")) : flagValue(args, ["-o", "--output"]);

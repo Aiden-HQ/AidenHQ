@@ -10,6 +10,7 @@ import { beyond, evalModels, offered, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
 import { byOperator, deployOf, evalDatabases, latestWarehouse, tablesOf, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
 import { action, coverage, effectful, SAME_ANSWER, sideEffect, toolMap } from "../../evals/tool-map.ts";
+import type { TapeCall } from "../../evals/cases.ts";
 import { lineKeys, NOT_RECORDED, recordedRun, same, tapeShell } from "../../evals/shell-tape.ts";
 import { sessionToolTimes } from "../../evals/codex.ts";
 import type { SkillIndex } from "../../src/loop/index.ts";
@@ -960,7 +961,7 @@ test("the Codex runtime's shell: a recorded line or a skill read is answered, th
   writeFileSync(join(skillDir, "SKILL.md"), "one\ntwo\nthree\n");
   const skills: SkillIndex = new Map([["chief-of-staff.triage", { summary: "Triage.", file: join(skillDir, "SKILL.md"), refs: [] }]]);
   const at = T("2030-01-02");
-  let tape = [
+  let tape: TapeCall[] = [
     { i: 0, tool: "shell", args: { cmd: "curl -s  https://example.test/a" }, result: `${head(0)}first\n` },
     { i: 1, tool: "shell", args: { cmd: "curl -s https://example.test/a" }, result: `${head(0)}second\n` },
     { i: 2, tool: "github_official.pull_request_read", args: { owner: "o", repo: "r", pullNumber: 7 }, result: '{"number":7}' },
@@ -1013,6 +1014,8 @@ test("the Codex runtime's shell: a recorded line or a skill read is answered, th
   expect(lineKeys("wget -qO- https://x.test/b 2>&1")).toEqual(["url:https://x.test/b"]);
   expect((await sh.read(["wget", "https://example.test/a/"])).file?.path).toBe("index.html");
   expect(lineKeys("curl -s https://raw.githubusercontent.com/O/R/main/a/b.md")).toContain("sub:file:o/r:a/b.md?ref=main");
+  tape = [...tape, { i: 3, tool: "github_official.get_file_contents", args: { owner: "o", repo: "r", path: "a/b.md", ref: "main" }, result: JSON.stringify({ encoding: "base64", content: Buffer.from("# b\n").toString("base64") }) }];
+  expect((await sh.read(["curl", "-s", "https://raw.githubusercontent.com/o/r/main/a/b.md"])).output).toBe("# b\n");
   expect(lineKeys("git ls-remote https://gitlab.test/A/b.git HEAD")).toEqual(["git:ls-remote:https://gitlab.test/A/b:HEAD"]);
   expect(missed).toHaveLength(4);
   // A new case's tape starts with every recording unused.
