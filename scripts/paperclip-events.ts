@@ -18,7 +18,11 @@ export function pluginVersion(pluginDir: string) {
 }
 
 /** Installs the plugin unless Paperclip has it at `version` without error and with the directory hash `stateFile` records (kept across applies; Paperclip can't report it; its directory may not exist yet). */
-export async function ensureEventsPlugin({ api, step, pluginDir, stateFile }: { api: Api; step: (msg: string) => void; pluginDir: string; stateFile: string }) {
+export async function ensureEventsPlugin({ api, step, pluginDir, stateFile, skipIfLocked }: { api: Api; step: (msg: string) => void; pluginDir: string; stateFile: string; skipIfLocked?: () => boolean }) {
+  if (skipIfLocked?.()) {
+    step("Skipped the Paperclip plugin check: an apply holds the host lock");
+    return;
+  }
   const version = pluginVersion(pluginDir);
   const hash = dirHash(pluginDir);
   const installed = existsSync(stateFile) ? readFileSync(stateFile, "utf8").trim() : "";
@@ -53,3 +57,4 @@ export async function ensureAgentKeys({ api, agents, secretsDir, baseUrl, step }
     step(`Minted the kernel's Paperclip key for ${key}`);
   });
 }
+
