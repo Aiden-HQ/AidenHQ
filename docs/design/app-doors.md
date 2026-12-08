@@ -123,11 +123,17 @@ links. One module door per install: a second module sharing with no host fails c
 one per install, served by the same gate as the app doors. The updater derives the door's origin from the exposure
 (`doorOriginOf`, `compose.ts`): `http://localhost:3130` (local; none on a LAN board), `https://<ip>:8447` (public),
 `https://<tailnet name>:8447` (tailscale), `https://door.<domain>` (cloudflare, already a tunnel route). It hands the origin to the
-kernel (`AIDENHQ_DOOR_ORIGIN`) and to the service (`${settings.door_url}`, Primer's `AIDENHQ_APP_URL`); Caddy gets the 8447 site, compose
-publishes 8447 and ufw opens it in public mode, and the gate joins the module networks to reach the service by its derived name.
+kernel (`AIDENHQ_DOOR_ORIGIN`) and to the service (`${settings.door_url}`, Primer's `AIDENHQ_APP_URL`; empty on a LAN board, where Primer
+says it has no address, as legacy's did). 8447 exists only while a door does: the kernel's host push carries `module_door` (the gate's own
+predicate, `doorService`, on the settings as of that revision), and only then does Caddy get the 8447 site, compose publish 8447 and ufw
+open it in public mode; the gate joins the module networks to reach the service by its derived name.
+At the board's own host name (public, tailscale, local) the gate adds the board's origin to the door's `frame-ancestors` and drops
+X-Frame-Options (`framedBy`), and the Board's page lets itself frame its own host name on any port (`frame-src`, `pageCsp`), so an
+app's Studio shows its plan inside the board; `door.<domain>` (cloudflare) is another host name and is not framed.
 The kernel's route table (`gateTable`) adds the door host (`door: true`, the owner only, its own gate session cookie) while the
-service's `when` holds; an agent app of the module's name is dropped from the table. A shared host for the module (`primer_host`)
-is not served in the core.
+service's `when` holds; an agent app of the module's name is dropped from the table. Legacy's shared host for Primer
+(`primer_host`, with `edge`: people beyond the admins, signing in through the app's roles) is not ported: the setting is removed
+from the core manifest.
 
 **A shared host name.** The door is the board's and the admin listener's host name on another port, and cookies ignore
 ports, so:

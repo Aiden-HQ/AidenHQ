@@ -134,7 +134,7 @@ const HEAD = "# written by aidenhq-updater; edits are replaced\n";
 const off = (global: string) => global.replace("auto_https disable_redirects", "auto_https off");
 
 /** The Caddyfile for one mode. Every site forwards to the one kernel listener with the Host header kept. */
-export function renderCaddy(e: Exposure): string {
+export function renderCaddy(e: Exposure, door = false): string {
   checked(e);
   switch (e.mode) {
     case "local":
@@ -159,12 +159,12 @@ ${tls(" force_automate")}	import outside
 	import response
 	header Cache-Control no-store
 }
-# The module door: a module's own web app for AidenHQ admins, on the board's own address (the gate sets nothing a board cookie answers to).
+${door ? `# The module door: a module's own web app for AidenHQ admins, on the board's own address (the gate sets nothing a board cookie answers to).
 https://${e.ip}:${DOOR_PORT} {
 ${tls()}	import gate_outside
 	import response
 }
-https://*.${dashes(e.ip)}.sslip.io {
+` : ""}https://*.${dashes(e.ip)}.sslip.io {
 	tls {
 		on_demand
 		issuer acme {
@@ -182,12 +182,12 @@ https://*.${dashes(e.ip)}.sslip.io {
 	import outside
 	import response
 }
-# The module door: a module's own web app for AidenHQ admins, on the board's own name.
+${door ? `# The module door: a module's own web app for AidenHQ admins, on the board's own name.
 https://${e.name}:${DOOR_PORT} {
 	import gate_outside
 	import response
 }
-`;
+` : ""}`;
     case "cloudflare":
       // The tunnel reaches Caddy over the compose network: no inbound port, and the Host the visitor used is what the upstream sees.
       // The board and sign-in names go to the kernel; apps, doors and every other name under the domain go to the gate.

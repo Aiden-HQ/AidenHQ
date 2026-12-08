@@ -127,7 +127,7 @@ function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: s
   const config = configStore(dir);
   const exposure = exposureStore(dir);
   const calls: string[] = [];
-  const ops: ExposureOps = { paths: { opt: join(dir, "opt"), data: dir, secrets: dir, dumps: dir, run: dir }, run: async () => ({ code: 0, out: "", err: "" }), compose: ["docker", "compose"], rerender: async (e) => void calls.push(`rerender ${e.mode}`), vault: (n) => (n === "cloudflared_credentials.json" ? JSON.stringify({ TunnelID: "123e4567-e89b-12d3-a456-426614174000" }) : undefined) };
+  const ops: ExposureOps = { paths: { opt: join(dir, "opt"), data: dir, secrets: dir, dumps: dir, run: dir }, run: async () => ({ code: 0, out: "", err: "" }), compose: ["docker", "compose"], rerender: async (e) => void calls.push(`rerender ${e.mode}`), door: () => false, vault: (n) => (n === "cloudflared_credentials.json" ? JSON.stringify({ TunnelID: "123e4567-e89b-12d3-a456-426614174000" }) : undefined) };
   const alerts: string[] = [];
   const apply = applyConfig({
     config, exposure, ops,
@@ -143,8 +143,8 @@ function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: s
       calls.push(`routes ${e.mode === "cloudflare" ? (e.hosts ?? []).join(",") : ""}`);
       if (o.routesOk === false) throw new Error("cloudflared did not restart");
     },
-    foreign: async (names, env, services) => {
-      calls.push(`foreign ${names.join(",")}${Object.keys(env).length ? ` ${JSON.stringify(env)}` : ""}${services.length ? ` svc:${services.map((x) => `${x.module}/${x.service}`).join(",")}` : ""}`);
+    foreign: async (names, env, services, door) => {
+      calls.push(`foreign ${names.join(",")}${door ? " door" : ""}${Object.keys(env).length ? ` ${JSON.stringify(env)}` : ""}${services.length ? ` svc:${services.map((x) => `${x.module}/${x.service}`).join(",")}` : ""}`);
       if (o.foreignFails?.(services)) throw new Error("docker compose up failed");
     },
     front: async (f) => {

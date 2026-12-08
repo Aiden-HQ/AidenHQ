@@ -3,7 +3,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createLocalJWKSet, exportJWK, jwtVerify, SignJWT } from "jose";
-import { createAppDoor, createGate, parsePool, SESSION_COOKIE, target, type Table } from "../src/gate.ts";
+import { createAppDoor, createGate, framedBy, parsePool, SESSION_COOKIE, target, type Table } from "../src/gate.ts";
 import { signer, subOf } from "../src/identity.ts";
 import { kernelClient } from "../src/kernel.ts";
 
@@ -507,4 +507,17 @@ test("a module door's service is reached by its derived name, never an app's or 
   expect(target("evil.example.com:80", pool, { service: true })).toBeUndefined();
   expect(target("aidenhq-x:0", pool, { service: true })).toBeUndefined();
   expect(target("10.232.0.8:8080", pool, { service: true })).toEqual({ host: "10.232.0.8", port: 8080 });
+});
+
+test("framedBy opens a response's frame-ancestors to the board, and leaves one that says 'none' shut", () => {
+  const h: IncomingHttpHeaders = { "content-security-policy": "default-src 'self'; frame-ancestors 'self'", "x-frame-options": "SAMEORIGIN" };
+  framedBy(h, ["https://board.example"]);
+  expect(h["content-security-policy"]).toBe("default-src 'self'; frame-ancestors 'self' https://board.example");
+  expect(h["x-frame-options"]).toBeUndefined();
+  const bare: IncomingHttpHeaders = {};
+  framedBy(bare, ["https://board.example"]);
+  expect(bare["content-security-policy"]).toBe("frame-ancestors 'self' https://board.example");
+  const shut: IncomingHttpHeaders = { "content-security-policy": "frame-ancestors 'none'", "x-frame-options": "DENY" };
+  framedBy(shut, ["https://board.example"]);
+  expect(shut).toEqual({ "content-security-policy": "frame-ancestors 'none'", "x-frame-options": "DENY" });
 });

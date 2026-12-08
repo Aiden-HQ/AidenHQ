@@ -74,6 +74,8 @@ export type ExposureOps = {
   run: Exec;
   compose: string[];
   rerender(e: Exposure): Promise<void>;
+  /** A module door exists (the kernel said so): 8447 is routed, published and opened only then. */
+  door(): boolean;
   /** A vault secret by name (the cloudflared credentials). */
   vault(name: string): string | undefined;
 };
@@ -126,7 +128,7 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
   const dir = join(paths.opt, "cloudflared");
   // Everything is checked before anything is written: a bad credential never leaves a copy behind.
   const tunnel = e.mode === "cloudflare" ? tunnelOf(ops, e) : undefined;
-  writeWhole(join(paths.opt, "Caddyfile"), renderCaddy(e));
+  writeWhole(join(paths.opt, "Caddyfile"), renderCaddy(e, ops.door()));
   if (e.mode === "cloudflare" && tunnel) {
     // The credential is readable by the updater and the cloudflared runtime's group only.
     writeWhole(join(dir, "credentials.json"), tunnel.creds, 0o640);
@@ -137,7 +139,7 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
     // Another mode: the staged tunnel credential goes.
     rmSync(dir, { recursive: true, force: true });
   }
-  await firewall(ops, paths, e);
+  await syncFirewall(ops, e);
   await ops.rerender(e);
   // The kernel's board origin is part of its environment: compose recreates it only when the new mode changed that. Caddy reads its
   // file once (admin is off), so it is always recreated: that is its reload.
@@ -145,18 +147,19 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
   await must(ops, [...ops.compose, "up", "-d", "--force-recreate", "caddy", ...(e.mode === "cloudflare" ? ["cloudflared"] : [])], "starting Caddy");
 }
 
-// 443 and the module door's 8447 are opened in an active ufw only for public mode, and only by the updater: a marker per port records a
+// 443 and the module door's 8447 (only while a door exists) are opened in an active ufw only for public mode, and only by the updater: a marker per port records a
 // rule it added, so leaving public mode removes exactly those rules and never an operator's own. A host without ufw needs nothing.
-async function firewall(ops: ExposureOps, paths: Paths, e: Exposure): Promise<void> {
+export async function syncFirewall(ops: ExposureOps, e: Exposure): Promise<void> {
+  const paths = ops.paths ?? Paths;
   const status = await ops.run(["ufw", "status"]);
   const active = status.code === 0 && /^Status: active/m.test(status.out);
-  for (const port of [443, DOOR_PORT]) await firewallPort(ops, paths, e, port, status, active);
+  for (const port of [443, DOOR_PORT]) await firewallPort(ops, paths, e, port, status, active, port !== DOOR_PORT || ops.door());
 }
 
-async function firewallPort(ops: ExposureOps, paths: Paths, e: Exposure, port: number, status: { code: number; out: string }, active: boolean): Promise<void> {
+async function firewallPort(ops: ExposureOps, paths: Paths, e: Exposure, port: number, status: { code: number; out: string }, active: boolean, wanted: boolean): Promise<void> {
   // 443's marker keeps the name it always had.
   const marker = join(paths.opt, `ufw-${port}-added`);
-  if (e.mode === "public") {
+  if (e.mode === "public" && wanted) {
     if (!active) return;
     if (new RegExp(`^${port}(/tcp)?\\s+ALLOW`, "m").test(status.out)) return;
     await must(ops, ["ufw", "allow", `${port}/tcp`], `allowing ${port} in ufw`);

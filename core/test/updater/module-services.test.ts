@@ -41,7 +41,7 @@ const declaring = readdirSync(modulesDir)
     })();
     return y?.services ? [{ module: m, services: y.services }] : [];
   });
-const SELF_HOST = { primer: { primer_mode: "self-host", owner_email: "ada@example.com", owner_name: "Ada", primer_host: "primer.example.com" }, monitoring: { grafana_root_url: "https://host.tailnet.ts.net:8444" }, voice: { connected_telegram_bot: "true" } };
+const SELF_HOST = { primer: { primer_mode: "self-host", owner_email: "ada@example.com", owner_name: "Ada" }, monitoring: { grafana_root_url: "https://host.tailnet.ts.net:8444" }, voice: { connected_telegram_bot: "true" } };
 
 test("the release pins every service of every official module that declares one, with the manifest's image and settings", () => {
   expect(declaring.map((d) => d.module).sort()).toEqual(["monitoring", "primer", "server-manager", "voice"]);
@@ -77,9 +77,9 @@ test("with every such module on, each service is placed on its module's network 
   const kernelNets = (t: string) => (doc(t).services.kernel as unknown as { networks: string[] }).networks;
   expect(kernelNets(text)).toEqual(["internal", "mod-monitoring", "mod-primer", "mod-server-manager", "mod-voice"]);
   expect(kernelNets(renderCompose(release, local, { launcher: false }, Paths))).toEqual(kernelNets(text));
-  // A LAN board has no door; Primer still gets a valid base URL (the board's own).
+  // A LAN board has no door: Primer gets no address and says so when it starts (as legacy's did), never links on the board's host.
   const lan = doc(renderCompose(release, { mode: "local", lan: true, ip: "192.168.1.20" }, { launcher: false, foreignEnabled: enabled, foreignEnv: SELF_HOST }, Paths)).services["primer-primer-server"] as unknown as { environment: Record<string, string> };
-  expect(lan.environment.AIDENHQ_APP_URL).toBe("http://192.168.1.20:3121");
+  expect(lan.environment.AIDENHQ_APP_URL).toBe("");
   // The gate is on them too, to reach the module door's service (Primer's server).
   if (release.images.gate) expect((doc(text).services.gate as unknown as { networks: string[] }).networks).toEqual(kernelNets(text));
   expect(Object.keys(volumes ?? {})).toContain("primer-db");

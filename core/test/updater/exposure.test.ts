@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { renderFrontCaddy, applyExposure, applyRoutes, checked, tunnelHosts, chooseDefault, exposureStore, Paths, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, switchExposure, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { renderFrontCaddy, applyExposure, applyRoutes, checked, tunnelHosts, chooseDefault, exposureStore, Paths, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, switchExposure, syncFirewall, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
 
 const modes: Record<string, Exposure> = {
   local: { mode: "local", lan: false },
@@ -52,7 +52,7 @@ test("local has no public listener and cloudflare opens no inbound port", () => 
 });
 
 test("public serves the IP, the sign-in name and the app doors, certificates by TLS-ALPN only", () => {
-  const text = renderCaddy(modes.public!);
+  const text = renderCaddy(modes.public!, true);
   expect(sites(text)).toEqual(expect.arrayContaining(["https://203.0.113.7", "https://0-signin.203-0-113-7.sslip.io", "https://*.203-0-113-7.sslip.io", "https://203.0.113.7:8447"]));
   expect(text).toContain("profile shortlived");
   expect(text).toContain("default_sni 203.0.113.7");
@@ -62,7 +62,8 @@ test("public serves the IP, the sign-in name and the app doors, certificates by 
 });
 
 test("tailscale serves the tailnet name", () => {
-  expect(sites(renderCaddy(modes.tailscale!))).toEqual(["http://:3121", "http://:3130", "https://host.tailnet.ts.net", "https://host.tailnet.ts.net:8447"]);
+  expect(sites(renderCaddy(modes.tailscale!, true))).toEqual(["http://:3121", "http://:3130", "https://host.tailnet.ts.net", "https://host.tailnet.ts.net:8447"]);
+  expect(sites(renderCaddy(modes.tailscale!))).toEqual(["http://:3121", "http://:3130", "https://host.tailnet.ts.net"]);
 });
 
 test("a value that is not an address or a name never reaches a config file", () => {
@@ -128,7 +129,7 @@ test("chooseDefault picks tailscale on a tailnet, else public with a public IPv4
   expect(chooseDefault({ tailnet: null, publicIPv4: null })).toBe("local");
 });
 
-function world(o: { ufw?: string; failUp?: (e: Exposure) => boolean; vault?: Record<string, string> } = {}) {
+function world(o: { ufw?: string; failUp?: (e: Exposure) => boolean; vault?: Record<string, string>; door?: boolean } = {}) {
   const opt = mkdtempSync(join(tmpdir(), "ahq-exp-"));
   const calls: string[] = [];
   let current: Exposure = modes.local!;
@@ -138,7 +139,7 @@ function world(o: { ufw?: string; failUp?: (e: Exposure) => boolean; vault?: Rec
     if (argv.includes("up") && o.failUp?.(current)) return { code: 1, out: "", err: "port is already allocated" };
     return { code: 0, out: "", err: "" };
   };
-  const ops: ExposureOps = { paths: { ...Paths, opt }, run, compose: ["docker", "compose"], rerender: async (e) => void ((current = e), calls.push(`rerender ${e.mode}`)), vault: (n) => o.vault?.[n] };
+  const ops: ExposureOps = { paths: { ...Paths, opt }, run, compose: ["docker", "compose"], rerender: async (e) => void ((current = e), calls.push(`rerender ${e.mode}`)), door: () => o.door ?? true, vault: (n) => o.vault?.[n] };
   return { opt, calls, ops };
 }
 
@@ -156,6 +157,24 @@ test("applying public writes the Caddyfile, opens 443 in an active ufw only if i
   const idle = world();
   await applyExposure(idle.ops, modes.public!);
   expect(idle.calls).not.toContain("ufw allow 443/tcp");
+});
+
+test("8447 is opened in ufw, and routed by Caddy, only while a module door exists", async () => {
+  const w = world({ ufw: "Status: active\n22/tcp ALLOW Anywhere", door: false });
+  await applyExposure(w.ops, modes.public!);
+  expect(w.calls).toContain("ufw allow 443/tcp");
+  expect(w.calls).not.toContain("ufw allow 8447/tcp");
+  expect(readFileSync(join(w.opt, "Caddyfile"), "utf8")).not.toContain("8447");
+  // The door appears: the firewall follows without an exposure switch, and goes again with it.
+  let door = true;
+  const live: ExposureOps = { ...w.ops, door: () => door };
+  await syncFirewall(live, modes.public!);
+  expect(w.calls).toContain("ufw allow 8447/tcp");
+  expect(existsSync(join(w.opt, "ufw-8447-added"))).toBe(true);
+  door = false;
+  await syncFirewall(live, modes.public!);
+  expect(w.calls).toContain("ufw delete allow 8447/tcp");
+  expect(existsSync(join(w.opt, "ufw-8447-added"))).toBe(false);
 });
 
 test("leaving public removes the rule the updater added, and only that one", async () => {

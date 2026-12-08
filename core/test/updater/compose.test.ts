@@ -18,7 +18,7 @@ const parse = (text: string) => {
   return JSON.parse(text.slice(HEADER.length)) as { services: Record<string, Svc>; networks: unknown };
 };
 const m = manifest();
-const render = (e: Exposure, launcher = false, foreignEnabled: string[] = []) => parse(renderCompose(m, e, { launcher, foreignEnabled }));
+const render = (e: Exposure, launcher = false, foreignEnabled: string[] = [], moduleDoor = true) => parse(renderCompose(m, e, { launcher, foreignEnabled, moduleDoor }));
 
 test("every image is pinned by digest and postgres binds no host port", () => {
   for (const e of Object.values(exposures)) {
@@ -36,12 +36,15 @@ test("ports follow the exposure", () => {
   expect(ports(exposures.public!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "443:443", "8447:8447"]);
   expect(ports(exposures.tailscale!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "100.64.0.7:443:443", "100.64.0.7:8447:8447"]);
   expect(ports(exposures.cloudflare!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130"]);
+  // 8447 is published only while a module door exists.
+  expect(render(exposures.public!, false, [], false).services.caddy?.ports).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "443:443"]);
+  expect(render(exposures.tailscale!, false, [], false).services.caddy?.ports).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "100.64.0.7:443:443"]);
   expect(render(exposures.tailscale!).services.caddy?.volumes).toContain("/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock");
 });
 
 test("a front door is its own Caddy on the host's network in every mode, and absent when unset", () => {
   for (const [name, e] of Object.entries(exposures)) {
-    const { services } = parse(renderCompose(m, e, { launcher: false, front: { address: "100.83.83.30", port: 8445 } }));
+    const { services } = parse(renderCompose(m, e, { launcher: false, moduleDoor: true, front: { address: "100.83.83.30", port: 8445 } }));
     expect([name, services.front?.image, services.front?.network_mode, services.front?.ports]).toEqual([name, m.images.caddy, "host", undefined]);
     expect([name, (services.front as { labels?: unknown } | undefined)?.labels]).toEqual([name, { "aidenhq.front": "100.83.83.30:8445" }]);
     expect([name, services.front?.volumes]).toEqual([name, [`${Paths.opt}/Caddyfile.front:/etc/caddy/Caddyfile:ro`]]);
@@ -240,7 +243,9 @@ test("the module door has one origin per exposure, handed to the kernel and (wit
     tailscale: "https://host.tailnet.ts.net:8447",
     cloudflare: "https://door.example.test",
   });
-  expect(renderCaddy(exposures.public!)).toContain("https://203.0.113.7:8447 {");
-  expect(renderCaddy(exposures.tailscale!)).toContain("https://host.tailnet.ts.net:8447 {\n\timport gate_outside");
-  for (const k of ["local", "cloudflare"] as const) expect(renderCaddy(exposures[k]!)).not.toContain("8447");
+  expect(renderCaddy(exposures.public!, true)).toContain("https://203.0.113.7:8447 {");
+  expect(renderCaddy(exposures.tailscale!, true)).toContain("https://host.tailnet.ts.net:8447 {\n\timport gate_outside");
+  for (const k of ["local", "cloudflare"] as const) expect(renderCaddy(exposures[k]!, true)).not.toContain("8447");
+  // No door, no 8447 site.
+  for (const k of ["public", "tailscale"] as const) expect(renderCaddy(exposures[k]!)).not.toContain("8447");
 });

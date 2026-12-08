@@ -353,7 +353,11 @@ test("the module door: an official module's `share` service gets one door host, 
   expect((await gateTable(deps)).hosts.localhost).toBeUndefined();
   g.settings.primer_mode = "self-host";
   const t = await gateTable(deps);
+  // The board is at another host name (board.example.com): nothing frames the door.
   expect(t.hosts.localhost).toEqual({ app: "primer", origin: "http://localhost:3130", door: true, module: true });
+  // At the board's own host name (any port) the board frames it: the Studio's Plan pane.
+  const same = await gateTable({ ...deps, signin: () => "http://localhost:3121" });
+  expect(same.hosts.localhost).toEqual({ app: "primer", origin: "http://localhost:3130", door: true, module: true, frame: ["http://localhost:3121"] });
   expect(t.apps.primer?.address).toBe(`${serviceName("primer", "primer-server")}:3000`);
   // No agent app takes the module's name (alpha is renamed to it): the module's door entry is the only one.
   await g.q("delete from core.app_tokens where workspace_id = $1 and app = 'alpha'", [g.ws]);

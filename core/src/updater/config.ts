@@ -24,12 +24,14 @@ const Stored = z.object({
   // The module services the owner's settings last placed, whole: every render (this push's and any later one's) carries them, or compose
   // would remove their containers as orphans.
   module_services: z.array(ModuleServiceSpec).default([]),
+  // A module door exists: 8447 is published, routed and opened only while it does.
+  module_door: z.boolean().default(false),
   // Where a front door reaches the gate (app_front), null when none does.
   front: z.object({ address: z.string(), port: z.number() }).nullable().default(null),
   revision: z.string(),
 });
 type StoredConfig = z.infer<typeof Stored>;
-export const DEFAULTS: StoredConfig = { auto_update: true, timezone: "UTC", deadman_url: null, foreign_enabled: [], foreign_env: {}, module_services: [], front: null, revision: "" };
+export const DEFAULTS: StoredConfig = { auto_update: true, timezone: "UTC", deadman_url: null, foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false, front: null, revision: "" };
 
 export function configStore(dir: string) {
   const file = join(dir, "config.json");
@@ -59,7 +61,7 @@ type ApplyDeps = {
   /** The Exposure for a mode the owner picked (public: this host's public address; tailscale: its tailnet name); throws with the reason. */
   resolve(mode: string, domain: string | undefined): Promise<Exposure>;
   /** Re-renders compose for these foreign-runtime modules and the local and third-party modules' own services, starting or stopping only theirs. */
-  foreign(enabled: string[], env: Record<string, Record<string, string>>, services: ModuleServiceSpec[]): Promise<void>;
+  foreign(enabled: string[], env: Record<string, Record<string, string>>, services: ModuleServiceSpec[], door: boolean): Promise<void>;
   /** Re-renders compose for this front door (null: none) and recreates Caddy; throws when it doesn't come up. */
   front(f: Front | null): Promise<void>;
   /** The tunnel's routes only (the same exposure, other app hostnames): its config again and cloudflared recreated, nothing else. */
@@ -128,9 +130,10 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       const previous = d.exposure.read();
       const enabled = [...c.foreign_enabled].sort();
       const env = c.foreign_env ?? cur.foreign_env;
-      const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort()) || JSON.stringify(env) !== JSON.stringify(cur.foreign_env) || sortedServices(services) !== sortedServices(cur.module_services);
+      const door = c.module_door ?? cur.module_door;
+      const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort()) || JSON.stringify(env) !== JSON.stringify(cur.foreign_env) || sortedServices(services) !== sortedServices(cur.module_services) || door !== cur.module_door;
       const changedFront = !isDeepStrictEqual(front, cur.front);
-      const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, front, revision: c.revision };
+      const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, module_door: door, front, revision: c.revision };
       // The foreign set first, the front door next, the exposure switch last (it verifies a real route), and the settings after
       // them: a revision that reports failed leaves neither a new route nor new settings, and a switch cut short is undone at the
       // next start.
@@ -138,15 +141,15 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       const undo = async (): Promise<string> => {
         const failures: string[] = [];
         if (changedFront) await d.front(cur.front).catch((e: unknown) => void failures.push(`the old front door did not come back either (${errText(e)})`));
-        if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services).catch(() => undefined);
+        if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services, cur.module_door).catch(() => undefined);
         return failures.length ? `; ${failures.join("; ")}` : "";
       };
       if (changedForeign) {
         try {
-          await d.foreign(enabled, env, services);
+          await d.foreign(enabled, env, services, door);
         } catch (e) {
           // A half-applied set (compose written, `up` cut short) goes back to the old one before the revision is reported failed.
-          await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services).catch(() => undefined);
+          await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services, cur.module_door).catch(() => undefined);
           return failed(errText(e));
         }
       }

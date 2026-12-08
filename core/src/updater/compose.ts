@@ -38,7 +38,7 @@ const BOARD_PORT = 3121;
 const APPS_PORT = 3130;
 /** The module door's port on the board's own host name, in public and tailscale (cloudflare's door is its own name; local's is the gate's port). */
 export const DOOR_PORT = 8447;
-/** `${settings.door_url}` in a module service's environment: filled here from the exposure (the SDK's SERVICE_DOOR_SETTING; the updater imports no SDK). */
+/** `${settings.door_url}` in a module service's environment: filled here from the exposure (the manifest's own name for it; the updater imports no SDK). */
 const DOOR_SETTING = "door_url";
 const KERNEL_PORT = 3000;
 // The computers network's gateway: where the launcher binds its box listener (core/launcher/computer-net.sh's host-network route).
@@ -199,19 +199,19 @@ function foreignService(m: CoreManifest, name: string, paths: Paths, workspace: 
   };
 }
 
-function caddy(m: CoreManifest, e: Exposure, paths: Paths): Service {
+function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean): Service {
   const loop = (port: number) => `127.0.0.1:${port}:${port}`;
   const ports = [loop(BOARD_PORT), loop(APPS_PORT)];
   if (e.mode === "local" && e.lan) ports.splice(1, 0, `${e.ip}:${BOARD_PORT}:${BOARD_PORT}`);
-  if (e.mode === "public") ports.push("443:443", `${DOOR_PORT}:${DOOR_PORT}`);
-  if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`, `${e.ip}:${DOOR_PORT}:${DOOR_PORT}`);
+  if (e.mode === "public") ports.push("443:443", ...(door ? [`${DOOR_PORT}:${DOOR_PORT}`] : []));
+  if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`, ...(door ? [`${e.ip}:${DOOR_PORT}:${DOOR_PORT}`] : []));
   const volumes = [`${paths.opt}/Caddyfile:/etc/caddy/Caddyfile:ro`, `${paths.data}/caddy:/data`];
   if (e.mode === "tailscale") volumes.push("/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock");
   return { image: m.images.caddy, restart: "unless-stopped", depends_on: ["kernel"], ports, volumes, networks: ["internal"], logging: log };
 }
 
 /** The compose file for one release and one exposure. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
-export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; runsc?: boolean }, paths: Paths = Paths): string {
+export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; runsc?: boolean }, paths: Paths = Paths): string {
   const services: Record<string, Service> = {
     postgres: {
       image: m.images.postgres,
@@ -242,7 +242,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
       networks: ["internal"],
       logging: log,
     },
-    caddy: caddy(m, e, paths),
+    caddy: caddy(m, e, paths, o.moduleDoor ?? false),
   };
   // The apps gate is its own official container: no privilege, no Docker socket, no volume; its two secrets are single read-only
   // files from the vault (made by `aidenhq provision` before `up`). A release that ships no gate image has no apps.
@@ -321,7 +321,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
   for (const name of [...(o.foreignEnabled ?? [])].sort()) {
     if (name in services || RESERVED.has(name)) throw new Error(`foreign module ${name} would replace the release's own service ${name}`);
     if (isModuleServices(m.foreign[name])) {
-      const r = renderModuleServices(m, name, { ...(o.foreignEnv?.[name] ?? {}), [DOOR_SETTING]: doorOriginOf(e) ?? originOf(e) }, paths, log);
+      const r = renderModuleServices(m, name, { ...(o.foreignEnv?.[name] ?? {}), [DOOR_SETTING]: doorOriginOf(e) ?? "" }, paths, log);
       for (const [k, svc] of Object.entries(r.services)) {
         if (k in services || RESERVED.has(k)) throw new Error(`foreign module ${name}'s service ${k} would replace the release's own service ${k}`);
         services[k] = svc;

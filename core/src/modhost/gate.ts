@@ -63,7 +63,7 @@ export const AppIdentity = z.object({ header: z.string().regex(/^[a-z0-9-]+$/), 
 /** The My apps host (setting my_apps): a lowercase DNS name as legacy's compile checked, and its audience under Access or the front door. */
 export const MyApps = z.object({ host: z.string().regex(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/), aud: z.string().min(1).optional() }).strict();
 // `parent`: a pull request preview's host (pr-<n>.<the parent's host>), opened with the parent's access (runtime/app-previews.ts).
-type Host = { app: string; origin: string; aud?: string; door?: true; module?: true; parent?: string };
+type Host = { app: string; origin: string; aud?: string; door?: true; module?: true; frame?: string[]; parent?: string };
 type GateTable = {
   login: "password" | "access" | "header-jwt";
   signin: string;
@@ -139,7 +139,15 @@ export async function gateTable(d: GateDeps): Promise<GateTable> {
   // The module door takes its host before any app door can (an app named `door` under a Cloudflare domain); an app shared at it wins.
   if (door?.origin && door.host && !Object.hasOwn(hosts, door.host) && door.host !== mine?.host) {
     apps[door.app] = { address: door.address };
-    hosts[door.host] = { app: door.app, origin: door.origin, door: true, module: true };
+    // At the board's own host name (any port) the board may frame it: the Studio's Plan pane shows the plan's Primer document.
+    const board = (() => {
+      try {
+        return new URL(d.signin());
+      } catch {
+        return undefined;
+      }
+    })();
+    hosts[door.host] = { app: door.app, origin: door.origin, door: true, module: true, ...(board && board.hostname === door.host ? { frame: [board.origin] } : {}) };
   }
   // A door never takes a host an app is shared at.
   for (const r of list) {
@@ -162,15 +170,26 @@ export async function gateTable(d: GateDeps): Promise<GateTable> {
 
 /** The module door's host, origin and the service's address on the gate's side (its derived name on the module's network), or none. */
 async function moduleDoor(d: GateDeps): Promise<{ app: string; host?: string; origin?: string; address: string } | undefined> {
-  const { rows } = await d.store.pool.query("select name, services from core.modules where workspace_id = $1 and tier = 'official' and enabled and state = 'loaded' order by name", [d.ws]);
+  const found = await doorService(d.store.pool, d.ws, (k) => String(d.setting(k) ?? ""));
+  if (!found) return undefined;
+  // The name is reserved while the service runs, door origin or not (a LAN board has none): no agent app gets a token for it.
+  const origin = d.doorOrigin ? new URL(d.doorOrigin) : undefined;
+  return { app: found.module, ...(origin ? { host: origin.hostname, origin: origin.origin } : {}), address: `${serviceName(found.module, found.service)}:${found.port}` };
+}
+
+/**
+ * The module door's service: the first official module (by name) whose enabled, loaded row declares a `share` service whose `when`
+ * holds for the settings `get` reads. One predicate for the gate's table and for the host's 8447 (the updater's `module_door`).
+ */
+export async function doorService(db: { query(sql: string, params: unknown[]): Promise<{ rows: Record<string, unknown>[] }> }, ws: WorkspaceId, get: (key: string) => string, only?: string[]): Promise<{ module: string; service: string; port: number } | undefined> {
+  const { rows } = await db.query("select name, services from core.modules where workspace_id = $1 and tier = 'official' and enabled and state = 'loaded' order by name", [ws]);
   for (const r of rows) {
+    if (only && !only.includes(String(r.name))) continue;
     const services = z.record(z.string(), z.object({ port: z.number(), share: z.boolean().optional(), when: z.record(z.string(), z.string()).optional() })).catch({}).parse(r.services);
     for (const [service, s] of Object.entries(services).sort(([a], [b]) => a.localeCompare(b))) {
       // `when` is the module's own settings, as the host runs the service by them.
-      if (!s.share || !Object.entries(s.when ?? {}).every(([k, v]) => String(d.setting(k) ?? "") === v)) continue;
-      // The name is reserved while the service runs, door origin or not (a LAN board has none): no agent app gets a token for it.
-      const origin = d.doorOrigin ? new URL(d.doorOrigin) : undefined;
-      return { app: String(r.name), ...(origin ? { host: origin.hostname, origin: origin.origin } : {}), address: `${serviceName(String(r.name), service)}:${s.port}` };
+      if (!s.share || !Object.entries(s.when ?? {}).every(([k, v]) => get(k) === v)) continue;
+      return { module: String(r.name), service, port: s.port };
     }
   }
   return undefined;

@@ -377,3 +377,12 @@ test("a JSON-map secret lists its keys and writes one entry at a time", () => {
   expect([maps.keys("kit", "kit_keys"), JSON.parse(vault.get("secrets/kit/kit_keys") ?? "{}")]).toEqual([["bob"], { bob: { private_key: "b" } }]);
   expect(() => maps.put("kit", "kit_keys", "Bad Key", null)).toThrow();
 });
+
+test("the board's page may frame its own host name on any port (the module door), and no other", async () => {
+  const { pageCsp } = await import("../../src/board/serve.ts");
+  const csp = (url: string) => pageCsp(new Request(url));
+  expect(csp("https://203.0.113.7/")).toContain("frame-src 'self' 203.0.113.7:*;");
+  expect(csp("https://host.tailnet.ts.net/setup")).toContain("frame-src 'self' host.tailnet.ts.net:*;");
+  expect(csp("http://localhost:3121/")).toContain("frame-src 'self' localhost:*;");
+  expect(csp("http://localhost:3121/")).toContain("frame-ancestors 'none'");
+});

@@ -167,11 +167,6 @@ settings:
     title: How Primer runs
     default: connect
     values: [self-host, connect]
-  # self-host: the host people open the self-hosted Primer at (its links name it), e.g. primer.example.com.
-  primer_host:
-    title: Shared Primer host
-    default: ""
-    pattern: '^([a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+)?$'
 # self-host only: the release places both (core/release-pins.json `foreign.primer`: their vault files, volumes and loopback port).
 services:
   primer-server:
