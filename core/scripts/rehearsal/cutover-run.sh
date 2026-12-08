@@ -39,7 +39,7 @@ if [ "$MODE" = drill ]; then
   [ "${PIPESTATUS[0]}" = 0 ] || { echo "FAIL the rollback verb exited non-zero"; bad=1; }
   echo "after rollback: phase $(phase), why: $(jq -r .why "$STATE")"
   [ "$(phase)" = rolled_back ] || { echo "FAIL phase is $(phase), not rolled_back"; bad=1; }
-  # Legacy serves again: its kernel unit, the freeze lifted, the warehouse writable, the new core stopped.
+  # Legacy serves again, with no hand step: its kernel unit, the freeze lifted, the warehouse writable, the new core stopped.
   [ "$(runuser -u "$U" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$U")" systemctl --user is-active aidenhq-kernel)" = active ] || { echo "FAIL the legacy kernel is not active"; bad=1; }
   fz="$("$ROOT/ops/aidenhq-freeze" status 2>&1)" || { echo "FAIL the freeze status could not be read: $fz"; bad=1; }; echo "freeze: $fz"
   [ "$(jq -r '.frozen' <<<"$fz" 2>/dev/null)" = false ] || { echo "FAIL legacy is not unfrozen (.frozen is not false)"; bad=1; }
@@ -47,6 +47,13 @@ if [ "$MODE" = drill ]; then
   [ "$ro" = off ] && echo "warehouse writable" || { echo "FAIL warehouse default_transaction_read_only is '$ro'"; bad=1; }
   if docker ps --filter label=com.docker.compose.project=aidenhq --format '{{.Names}}' | grep -qE '^aidenhq-(postgres|kernel)-1$'; then echo "FAIL: new core still running"; bad=1; else echo "new core stopped"; fi
   curl -fsS -o /dev/null --max-time 15 http://127.0.0.1:3121/ && echo "legacy board answers" || { echo "FAIL the legacy board does not answer"; bad=1; }
+  # Paperclip boots writing, so it stays up only once its read-only default is gone: healthy and not restarting for 90 s of polls.
+  pc=0; for _ in $(seq 1 45); do
+    st="$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' aidenhq-paperclip-1 2>/dev/null)"
+    if curl -fsS -o /dev/null --max-time 5 http://127.0.0.1:3100/api/health; then pc=$((pc + 1)); else pc=0; fi
+    [ "$pc" -ge 5 ] && break; sleep 2
+  done
+  [ "$pc" -ge 5 ] && echo "legacy Paperclip answers ($st)" || { echo "FAIL legacy Paperclip does not answer steadily ($st)"; bad=1; }
   exit "$bad"
 fi
 echo "end: $(phase) after $(( end - t0 ))s; why: $(jq -r '.why // "none"' "$STATE")"
