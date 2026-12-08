@@ -29,7 +29,6 @@ const LEGACY = [
   "task_amend_rubric",
   "task_propose_rule",
   "task_rebind",
-  "flow_report",
   "fleet_stale_followups",
   "fleet_followup_snooze",
   "routing_evidence",
@@ -53,8 +52,6 @@ const LEGACY = [
   "commit_status_set",
   "server_manager_patch",
   "server_manager_reboot",
-  "code_review_run_detail",
-  "code_review_report",
   "notify_owner",
 ];
 const root = join(import.meta.dirname, "../..");

@@ -2,7 +2,7 @@ import { totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
-import { boardListen, markSignedOut, setupGuide, taskIdentifier } from "../board/index.ts";
+import { boardListen, declaredJourneys, flow, markSignedOut, setupGuide, taskIdentifier } from "../board/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { installLocalTools, installWebTools, resultText, type HostPorts } from "../loop/index.ts";
@@ -326,7 +326,7 @@ export async function startCore(
   // An Engineer's run brings the repos its task names that sessions may reach, with the push policy on them.
   const named = sb ? { codeHost: sb.codeHost, listed: sb.scope.clone ?? sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, holderTools, securityPrs: publish?.securityPrs ?? (() => undefined) } : undefined;
   const runs = sb && launcher ? agentRuns({ store, limits, boxUrl: sb.launcher.boxUrl, now, ...(named ? { named } : {}), ...(host ? { reviewModels: reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => console.error(msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
-  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}), ...(code ? { code } : {}) });
+  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, flowReport: (tx, o) => flow(tx, o.ws, { ...o, declared: o.ws === host.registry.ws ? declaredJourneys(host.registry.modules.values()) : [] }), setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}), ...(code ? { code } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
   // An imported write's self-task runs its obligation, every other task the loop.

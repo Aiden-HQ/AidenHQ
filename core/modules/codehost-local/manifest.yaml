@@ -22,6 +22,8 @@ connections:
         # Opens a change request from a pushed branch, or moves the open one to the branch's tip; its check starts on that head.
         - change_open
       destructive:
+        # Closes an open change request without merging it (as GitHub's pr_close: the tiered review decides).
+        - change_close
         # Squashes the change onto the default branch, only at the head its check passed on.
         - change_merge
     sends:
@@ -29,6 +31,8 @@ connections:
         none: creates a repository on this server; nothing leaves the workspace
       change_open:
         none: opens a change request on this server; nothing leaves the workspace
+      change_close:
+        none: closes a change request on this server; nothing leaves the workspace
       change_merge:
         none: merges a change request on this server; nothing leaves the workspace
 local_repos: true

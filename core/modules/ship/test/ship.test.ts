@@ -737,9 +737,43 @@ test("the Ship page is a served view over tools and settings Ship declares, and 
     return x.value as Record<string, unknown>;
   };
   expect(await call("ship_config")).toMatchObject({ paused: false, problems: [], repos: { [REPO]: { enabled: true } } });
-  expect(await call("ship_status")).toEqual({ paused: false, holds: [] });
+  expect(await call("ship_status")).toMatchObject({ paused: false, holds: [], defaults: { preset: "cautious" }, repos: [{ repo: REPO, removable: true, preset: "cautious", enabled: true, handoff: expect.any(String), inherits: false }] });
   // The owner's page takes its last edit back with an empty call: the proposal clears.
   expect(await call("ship_configure")).toEqual({ changes: [], _aidenhq: { settings_change: [] } });
+});
+
+test("ship_configure's owner-only forms: the owner's page proposes add, remove, edits and reset; an agent's check refuses add and remove and loosening, and pins what it tightens", async () => {
+  h = await shipWorld();
+  const x = h;
+  await x.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { rounds: 5 } }, "acme/web": "cautious" } });
+  // The owner's own page call (no attempt) only proposes, as one typed settings change.
+  const page = async (args: unknown) => {
+    const r = await x.host.workers.invoke("ship", "tool:ship.ship_configure", args, 20_000, { bound: { connection: "ship", account: "default" } });
+    return "ok" in r ? (r.value as { changes: string[]; _aidenhq: { settings_change: { key: string; value: Record<string, unknown> & { repos: Record<string, unknown> } }[] } }) : r.why;
+  };
+  const added = await page({ repo: "acme/new", add: true, change: "full" });
+  expect(added).toMatchObject({ changes: ["acme/new: added to Ship"], _aidenhq: { settings_change: [{ key: "ship", value: { repos: { "acme/new": "full" } } }] } });
+  const removed = await page({ repo: "acme/web", remove: true });
+  expect(Object.keys((removed as { _aidenhq: { settings_change: { value: { repos: object } }[] } })._aidenhq.settings_change[0]?.value.repos ?? {})).toEqual([REPO]);
+  const edited = await page({ edits: { repos: { [REPO]: { reset: ["caps.rounds"] }, "acme/web": "full" }, paused: true } });
+  expect(edited).toMatchObject({ changes: [`${REPO} changed`, "acme/web changed", "ship paused"], _aidenhq: { settings_change: [{ key: "ship", value: { repos: { [REPO]: {}, "acme/web": "full" } } }, { key: "ship_paused", value: true }] } });
+  // An agent's attempt goes through hook:args first.
+  const ref = { ws: x.ws, agent: crypto.randomUUID(), task: crypto.randomUUID(), attempt: "a1", fence: 1, authority: "owner" };
+  const check = async (args: unknown) => {
+    const r = await x.host.workers.invoke("ship", "hook:args", { connection: "ship", tool: "ship_configure", args }, 20_000, { ref: ref as never });
+    if (!("ok" in r)) throw new Error(r.why);
+    return r.value as { refuse?: string; args?: { settings: Record<string, unknown>; base: Record<string, number> } };
+  };
+  expect((await check({ repo: "acme/new", add: true })).refuse).toContain("owner's");
+  expect((await check({ repo: REPO, remove: true })).refuse).toContain("owner's");
+  expect((await check({ repo: REPO, change: null })).refuse).toContain("removing a repo");
+  // Resetting a lowered cap back to the preset raises it: the owner's.
+  expect((await check({ repo: REPO, change: { reset: ["caps.rounds"] } })).refuse).toContain("loosens ");
+  expect((await check({ edits: { repos: { [REPO]: { reset: ["caps.rounds"] } } } })).refuse).toContain("loosens ");
+  // A tightening edit is pinned to the values and revisions it was computed from.
+  const tight = await check({ edits: { repos: { [REPO]: { caps: { rounds: 2 } } }, paused: true } });
+  expect(tight.refuse).toBeUndefined();
+  expect(tight.args).toMatchObject({ settings: { ship: { repos: { [REPO]: { caps: { rounds: 2 } } } }, ship_paused: true }, base: { ship: expect.any(Number), ship_paused: expect.any(Number) } });
 });
 
 test("a hand-off is judged on the PR GitHub reads now: a fork found there is declined, and the author is the PR's, not who handed it", async () => {
