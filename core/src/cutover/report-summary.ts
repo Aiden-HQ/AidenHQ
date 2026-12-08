@@ -1,7 +1,7 @@
 // The owner-channel summary of the import report (the full list stays in cutover.report and on the owner's report task).
 // Pure: rows in, text out, so the wording is tested at one seam.
 
-export type ReportRow = { kind: string; ref: string; why: string };
+type ReportRow = { kind: string; ref: string; why: string };
 
 /** Kinds whose rows ask the owner to do something again, named one by one and listed first. In this order. */
 const ACTION_KINDS = ["connection", "secret", "scope", "setting"];
