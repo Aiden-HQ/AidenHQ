@@ -16,7 +16,12 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
 - **A task keeps its Codex thread.** CODEX_HOME is on the task's workspace volume. A run resumes the thread its task's
   last run left, under the handbook frozen when the thread began. A thread starts fresh after 20 runs or when the
   provider changes. A thread Codex can't find reruns the turn once, fresh, on the full prompt. A task's home goes with
-  its volume (1 day after it closes, 3 idle), as legacy.
+  its volume (1 day after it closes, 3 idle), as legacy. The branches its computer uploaded for `code.publish` and left
+  staged in the kernel's cache go with the volume: legacy's bundles lived in the workspace.
+- **An Engineer's repos** are the ones its task names that its computer may read, as legacy's clone grant: the agents
+  orgs, the product repo, the repos the loaded official modules list (a setting's `repos` pointer: the Maintainer's and
+  Ship's) and the instance repo, which is read only. The git token, upload and publish keep legacy's `reach`, which is the
+  same without the instance repo.
 - **Prompt as legacy.** AGENTS.md is the agent's compiled handbook with the owner's profile and decisions; skills sit in
   CODEX_HOME/skills. The turn input is legacy's job prompt (`buildPrompt`, short form on a resumed thread), built from the
   item's context.
@@ -43,8 +48,9 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
   - Legacy's progress watchdog stops a box that stalls: the reconciler reads each running agent box's progress steps (the
     harness's, in legacy's words: `Running …`, `Editing …`, `<server> · <tool>`) through legacy's judge (`sandbox/stall.ts`: no
     edit, commit or run for 35 minutes, or one identical read 20 times with none between), sets the box's stop reason
-    `progress` and the reason's words on its run state, and the task gets `**Stopped:** <reason>. Rethink the approach, or say
-    **continue** to pick up where it stopped.`
+    `progress` and the reason's words on its run state. The run comes back as legacy's scheduled retry did, a wake of the
+    task 2, 4, 8, 16 and 30 minutes later, and says nothing; the sixth run in a row it stops gets
+    `**Stopped:** <reason>. Rethink the approach, or say **continue** to pick up where it stopped.`
   - The reply, close note and `NO_REPLY` follow legacy's `outcome()`.
 - **Owner chat** runs the same way, under the lane's rules kept in code: the 8 s acknowledgement, the promise check (one
   more turn on the thread), the failure reply after the last retry, the 30-minute check on filed work, no destructive
@@ -58,6 +64,13 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
 Engineers are plain Codex agents and publish from their run (`code.publish`, under `code.push`'s rules). An untrusted task's
 run gets only the core's own tools (ADR 0022). Wake → first model call is measured against legacy's
 17.7 s, and Aiden's replay drives Codex's MCP calls through the tape.
+
+The computer's `aidenhq` (core/image/bin/aidenhq) is legacy's CLI cut to what needs the box: `publish` (refused for a head no
+`self-review.ts` ran on, as legacy's was), `clone` (a refresh from the kernel's bundle route) and `ship checkout` (a PR's head
+fetched with the box's repo-narrowed read token). What legacy filed as cards from the CLI is a tool of the run: `pr_merge`,
+`pr_close` and `pr_hold` (the github connection), `advisor_ask`, `task_get`, `task_search`, `change_settings`. Reviewing a change
+before publishing is `node /opt/aidenhq/code-review/self-review.ts`, which the image carries and which asks the review gate's
+combos over the box's MCP.
 
 ## Supersedes
 

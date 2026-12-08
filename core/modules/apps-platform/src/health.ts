@@ -55,15 +55,18 @@ const EffectRow = z.union([
   z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), prefer: z.literal("fleet_ops"), title: z.string(), body: z.string(), markers: z.array(z.string()) }),
 ]);
 
+const REDEPLOY_MS = 10 * 60_000;
+
 /** One pass over every app: the incidents it owes, as calls of the module's own (the event comes from a bound call). A deploy still going (a claim fresh enough to be a live one), or one inside its grace, is not judged; an app with no good generation behind a failed deploy has nothing running. */
 async function look(ctx: HostApi, position: string, now: number): Promise<{ calls: CallEffect[]; alerts: Alert[] }> {
   const out: CallEffect[] = [];
   const looks = Look.parse(await ctx.host("apps.health", {}));
   for (const l of looks) {
     const { rows } = await ctx.db.query(
-      `select gen, state, auto, no_auto_rollback, extract(epoch from at) * 1000 as at, exists (select 1 from deploys g where g.app = d.app and g.state = 'healthy') as good,
+      `select gen, state, sha, image, auto, no_auto_rollback, extract(epoch from at) * 1000 as at, exists (select 1 from deploys g where g.app = d.app and g.state = 'healthy') as good,
               (select max(gen) from deploys g where g.app = d.app and g.state = 'healthy') as served,
-              exists (select 1 from ops o where o.app = d.app and o.since > now() - make_interval(secs => $2)) as busy
+              exists (select 1 from ops o where o.app = d.app and o.since > now() - make_interval(secs => $2)) as busy,
+              exists (select 1 from pending_deploys p where p.app = d.app) as asked
        from deploys d where d.app = $1 order by gen desc limit 1`,
       [l.name, CLAIM_STALE_S],
     );
@@ -71,6 +74,17 @@ async function look(ctx: HostApi, position: string, now: number): Promise<{ call
     if (!last || last.busy === true || (last.state === "failed" && last.good !== true) || now - Number(last.at) < l.grace_sec * 1000) continue;
     // A platform fault: unknown, no incident, nothing closed.
     if (l.fault !== undefined) continue;
+    // A deploy no claim holds any more but still `starting`: a kernel restart cut it off after its start replaced the serving
+    // generation's route and before it routed its own. It is deployed again, unless a newer ask waits on its build; that deploy,
+    // under the claim, records the cut-off one failed. The key allows one filing per REDEPLOY_MS: one that started nothing (a
+    // host that failed for a while) is filed again.
+    if (last.state === "starting") {
+      if (last.asked !== true) {
+        const args = typeof last.sha === "string" ? { name: l.name, sha: last.sha } : { name: l.name, image: String(last.image) };
+        await ctx.host("apps.file", { tool: "app_deploy", args, key: `interrupted:${l.name}:${Number(last.gen)}:${Math.floor(now / REDEPLOY_MS)}` }).catch((err: unknown) => console.error(`apps: filing ${l.name}'s deploy again failed`, err));
+      }
+      continue;
+    }
     // A container of another generation than the newest record or the one serving (a deploy landed between the launcher's answer and this read) says nothing about the app.
     // The one that stays in service after a refused deploy (the newest healthy record, below the failed one) is the generation to judge.
     if (l.status && l.status.gen !== Number(last.gen) && l.status.gen !== Number(last.served)) continue;

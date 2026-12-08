@@ -9,9 +9,13 @@
 //   - each preview's PR note (`previews`, src/previews.ts): the comment legacy posted and the head it was for, so the next pass
 //     rewrites that comment (its address, or `removed` once the PR closed) instead of posting a second; the container itself is
 //     built again by the new kernel at the PR's head.
+//   - each open access request and unread feedback item (`requests`), under its legacy id, so its visitor still reads it and the
+//     app's maintainer lists it.
 //   - what the new core cannot restore (a compose-era image, a running container) is owed instead: `deploy:<app>` for
 //     each app that was running, `token:<app>` for each of those that calls connections (the new core mints a fresh `ahqa_`
-//     token when the app starts; legacy tokens are never copied), `build:`, `incident:` and `request:` for open work.
+//     token when the app starts; legacy tokens are never copied), `build:`, `incident:` and `request:` for open work. Each
+//     running stateful app is also asked to deploy again at the commit it ran (`pending_deploys`, handed to the kernel by the
+//     minute tick): it gets no first deploy of its own, as a stateless one does.
 //   - every other table is dropped, with its reason.
 // A legacy app the new modules no longer declare gets nothing written and nothing owed: its rows are reported as dropped.
 import { legacyImport, z, type HostApi, type LegacyResult } from "@aidenhq/core-sdk";
@@ -19,7 +23,7 @@ import { legacyImport, z, type HostApi, type LegacyResult } from "@aidenhq/core-
 export const ACCOUNTS_DB = "data/kernel/auth/auth.db";
 export const APPS_DB = "data/apps-mcp/apps-mcp.sqlite";
 
-const Gate = z.record(z.string(), z.object({ declared: z.boolean(), calls: z.boolean(), roles: z.number(), refused_roles: z.number(), default: z.number(), task: z.number() }));
+const Gate = z.record(z.string(), z.object({ declared: z.boolean(), calls: z.boolean(), stateful: z.boolean(), roles: z.number(), refused_roles: z.number(), default: z.number(), task: z.number() }));
 type GateRow = z.infer<typeof Gate>[string];
 const str = (v: unknown) => String(v ?? "");
 
@@ -40,7 +44,7 @@ async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: H
   for (const x of rows(accounts, "app_roles", "select app, email, role from app_roles order by app, email")) roles.set(str(x.app), [...(roles.get(str(x.app)) ?? []), { email: str(x.email), role: str(x.role) }]);
   // A custom role carries as it is: the new gate admits any role but blocked and hands it to the app, which decides what it may do.
   const defaults = new Map(rows(accounts, "app_defaults", "select app, role from app_defaults").map((x) => [str(x.app), str(x.role)]));
-  const requests = rows(accounts, "app_requests", "select id, app, kind, status from app_requests order by at, id");
+  const requests = rows(accounts, "app_requests", "select id, app, kind, status, email, role, text, context, at from app_requests order by at, id");
   const running = rows(platform, "running", "select app, sha from running order by app");
   const builds = rows(platform, "builds", "select name, stage from builds order by name");
   const incidents = rows(platform, "incidents", "select id, app, kind from incidents where closed_at is null order by id");
@@ -72,6 +76,9 @@ async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: H
     const app = str(x.app);
     if (!declared(app)) continue;
     owe(app, `deploy:${app}`, `app.running@${str(x.sha)}`, APPS_DB);
+    // A stateful app gets no first deploy of its own: it is asked to deploy again at the commit it ran.
+    if (gate[app]?.stateful && /^[0-9a-f]{40}$/.test(str(x.sha)))
+      counts.deploys_asked = (counts.deploys_asked ?? 0) + (await r.db.query("insert into pending_deploys (app, req, sha) values ($1, $2, $3) on conflict (app) do nothing", [app, crypto.randomUUID(), str(x.sha)])).rowCount;
     if (gate[app]?.calls) owe(app, `token:${app}`, "app.token", APPS_DB);
   }
   // A build still in flight (any stage before live) is the owner's work; a live one is only the Studio's seven-day record.
@@ -89,9 +96,20 @@ async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: H
     counts.previews += done.rowCount;
   }
   let settled = 0;
+  counts.app_requests = 0;
   for (const q of requests) {
-    if (str(q.status) === "open" && declared(str(q.app))) owe(str(q.id), `request:${str(q.id)}`, `app.request.${str(q.kind)}`, ACCOUNTS_DB);
-    else settled++;
+    if (str(q.status) !== "open" || !declared(str(q.app))) {
+      settled++;
+      continue;
+    }
+    owe(str(q.id), `request:${str(q.id)}`, `app.request.${str(q.kind)}`, ACCOUNTS_DB);
+    // An access request or feedback item is answered from the app's request list. An ask or action was a line in legacy's chat
+    // lane, closed unanswered after a day: it stays owed only.
+    if ((q.kind === "access" || q.kind === "feedback") && /^req_[0-9a-f]{12}$/.test(str(q.id)))
+      counts.app_requests += (await r.db.query(
+        "insert into requests (id, app, kind, email, role, text, context, at) values ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz) on conflict (id) do nothing",
+        [str(q.id), str(q.app), str(q.kind), str(q.email).trim().toLowerCase(), str(q.role), str(q.text), q.context === null || q.context === undefined ? null : str(q.context), str(q.at)],
+      )).rowCount;
   }
 
   if (gone.size) dropped.push({ table: "apps", why: `${[...gone].sort().join(", ")}: no enabled app of a loaded module has this name now, so its roles, default, requests, incidents and running record are not carried` });

@@ -475,6 +475,81 @@ test("a task updates only a PR it opened", async () => {
   expect(sent(w).filter((r) => r.method === "PATCH")).toHaveLength(1);
 }, 60_000);
 
+test("a task holds only its own PR: the label goes on, a queued PR leaves the queue first, and a lift takes off only the label this tool put on", async () => {
+  g = await githubWorld({ publish: {} });
+  const w = g;
+  let state = mergeState();
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
+    if (p === "/repos/acme/api/pulls" && r.method === "POST") return { status: 201, body: { number: 7 } };
+    if (isBranchQuery(r)) return branchPrs(r, () => []);
+    if (p === "/graphql" && String(json(r).query).startsWith("mutation")) return { status: 200, body: { data: { dequeuePullRequest: { mergeQueueEntry: { state: "UNMERGEABLE" } } } } };
+    if (p === "/graphql") return { status: 200, body: state };
+    if (p.startsWith("/repos/acme/api/issues/7/labels")) return { status: 200, body: [] };
+    return { status: 404 };
+  };
+  const holds = async () => (await w.h.db.owner.pool.query("select repo, number from mod_github.pr_holds")).rows;
+  const out: { step: string; result: ToolResult; holds: unknown[] }[] = [];
+  let done = false;
+  w.h.bodies.set(w.agent, async (a) => {
+    const [t] = await w.h.q("select number from core.tasks where id = $1", [a.task]);
+    const call = async (step: string, tool: string, args: Record<string, unknown>) => void out.push({ step, result: await a.tool(step, { connection: CONN, tool, args }), holds: await holds() });
+    const mine = { repo: "acme/api", number: 7 };
+    await call("open", "pr_open", { repo: "acme/api", head: `agent/${Number(t?.number)}/fix`, title: "Fix", body: "x" });
+    await call("hold", "pr_hold", mine);
+    state = mergeState({ labels: ["ship:stop"] });
+    await call("again", "pr_hold", mine);
+    state = mergeState({ labels: ["ship:stop"], queued: true });
+    await call("dequeue", "pr_hold", mine);
+    state = mergeState({ labels: ["ship:stop"] });
+    await call("lift", "pr_hold", { ...mine, hold: false });
+    state = mergeState();
+    await call("lift again", "pr_hold", { ...mine, hold: false });
+    // A person's label stays theirs: it is neither lifted nor recorded as ours, though a queued PR still leaves the queue.
+    state = mergeState({ labels: ["ship:stop"] });
+    await call("theirs lift", "pr_hold", { ...mine, hold: false });
+    state = mergeState({ labels: ["ship:stop"], queued: true });
+    await call("theirs dequeue", "pr_hold", mine);
+    // Queued with no label: out of the queue first, then the label.
+    state = mergeState({ queued: true });
+    await call("queued", "pr_hold", mine);
+    // The label put on with the dequeue is ours: the lift takes it off.
+    state = mergeState({ labels: ["ship:stop"] });
+    await call("lift queued", "pr_hold", { ...mine, hold: false });
+    done = true;
+    return {};
+  });
+  await w.h.task(w.agent);
+  await until("the script", async () => done);
+  const by = Object.fromEntries(out.map((o) => [o.step, o]));
+  expect(out.map((o) => [o.step, o.result.kind])).toEqual([["open", "ok"], ["hold", "ok"], ["again", "refused"], ["dequeue", "ok"], ["lift", "ok"], ["lift again", "refused"], ["theirs lift", "refused"], ["theirs dequeue", "ok"], ["queued", "ok"], ["lift queued", "ok"]]);
+  expect(by["lift queued"]?.holds).toEqual([]);
+  expect(by["hold"]?.holds).toEqual([{ repo: "acme/api", number: 7 }]);
+  expect(by["again"]?.result).toMatchObject({ why: expect.stringContaining("already held") });
+  expect(by["lift"]?.holds).toEqual([]);
+  expect(by["lift again"]?.result).toMatchObject({ why: expect.stringContaining("carries no hold of this tool's") });
+  expect(by["theirs lift"]?.result).toMatchObject({ why: expect.stringContaining("a person's") });
+  expect(by["theirs dequeue"]?.holds).toEqual([]);
+  expect(by["queued"]?.holds).toEqual([{ repo: "acme/api", number: 7 }]);
+  // What reached GitHub, in order: the label, the dequeue alone, the label's removal, the dequeue alone, then the label before the dequeue, then its removal.
+  const writes = sent(w).filter((r) => !(r.method === "POST" && path(r) === "/repos/acme/api/pulls"));
+  expect(writes.map((r) => `${r.method} ${path(r)}${path(r) === "/graphql" ? ` ${String(json(r).query).slice(0, 28)} ${JSON.stringify(json(r).variables)}` : ""}`)).toEqual([
+    "POST /repos/acme/api/issues/7/labels",
+    'POST /graphql mutation($id: ID!) { dequeue {"id":"PR_7"}',
+    "DELETE /repos/acme/api/issues/7/labels/ship%3Astop",
+    'POST /graphql mutation($id: ID!) { dequeue {"id":"PR_7"}',
+    "POST /repos/acme/api/issues/7/labels",
+    'POST /graphql mutation($id: ID!) { dequeue {"id":"PR_7"}',
+    "DELETE /repos/acme/api/issues/7/labels/ship%3Astop",
+  ]);
+  expect(json(writes[0]).labels).toEqual(["ship:stop"]);
+  // Another task's PR is not this task's to hold.
+  const before = sent(w).length;
+  expect((await callIn(w, "pr_hold", () => ({ repo: "acme/api", number: 7 }))).result).toMatchObject({ kind: "refused", why: expect.stringContaining("isn't a pull request this task opened") });
+  expect(sent(w)).toHaveLength(before);
+}, 120_000);
+
 test("a title edit bound to the title it was decided on is sent only while that is still the PR's title", async () => {
   g = await githubWorld({ publish: {} });
   const w = g;

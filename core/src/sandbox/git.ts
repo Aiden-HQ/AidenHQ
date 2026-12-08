@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TreeEntry } from "../kinds/index.ts";
 import { repoParts, type CodeHost } from "./codehost.ts";
@@ -57,6 +57,9 @@ export type GitCache = {
   stage(repo: string, file: string, ref: string): Promise<string | undefined>;
   // Drops a staged ref while it still holds `sha` (a later upload of the branch is kept).
   unstage(repo: string, ref: string, sha: string): Promise<void>;
+  // Drops every staged branch (`stagedRef`), in every cached repo, whose box `alive` does not name: a run's bundles went with its
+  // workspace in legacy, so a box whose volume is reclaimed keeps none.
+  sweepStaged(alive: (sandbox: string) => Promise<boolean>): Promise<void>;
   // Whether `head` descends from `base` (both full shas).
   descends(repo: string, base: string, head: string): Promise<boolean>;
   // The merge base of `head` and the cached branch `onto`, or null when the branch does not exist or shares nothing.
@@ -394,6 +397,31 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       serial(repo, async () => {
         if (STAGED.test(ref) && SHA.test(sha)) await git(repo, ["update-ref", "-d", ref, sha]);
       }),
+    async sweepStaged(alive) {
+      const dirs = (path: string, hidden: boolean) => {
+        try {
+          return readdirSync(path, { withFileTypes: true }).filter((e) => e.isDirectory() && (hidden || !e.name.startsWith(".")));
+        } catch {
+          return [];
+        }
+      };
+      for (const owner of dirs(root, false)) {
+        for (const dir of dirs(join(root, owner.name), true)) {
+          if (!dir.name.endsWith(".git")) continue;
+          const repo = `${owner.name}/${dir.name.slice(0, -4)}`;
+          try {
+            repoParts(repo);
+          } catch {
+            continue;
+          }
+          await serial(repo, async () => {
+            const listed = await git(repo, ["for-each-ref", "--format=%(refname)", "refs/aidenhq/box/"]);
+            if (listed.code !== 0) return;
+            for (const ref of listed.out.toString("utf8").split("\n").filter((r) => STAGED.test(r))) if (!(await alive(ref.split("/")[3] ?? ""))) await git(repo, ["update-ref", "-d", ref]);
+          });
+        }
+      }
+    },
     dropRef: (repo, id) =>
       serial(repo, async () => {
         if (/^[a-z0-9_-]{1,64}$/.test(id)) await git(repo, ["update-ref", "-d", `refs/aidenhq/push/${id}`]);

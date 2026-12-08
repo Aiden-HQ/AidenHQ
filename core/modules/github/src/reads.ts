@@ -266,7 +266,7 @@ async function jobLog(repo: string, jobId: number, opts: { full?: boolean | unde
 
 async function prFiles(r: Ref, opts: { patches?: boolean | undefined; offset?: number | undefined }, { gh }: Ctx): Promise<unknown> {
   const offset = opts.offset ?? 0;
-  type F = { filename: string; status: string; additions: number; deletions: number; patch?: string };
+  type F = { filename: string; previous_filename?: string; status: string; additions: number; deletions: number; patch?: string };
   const pageOf = (p: number) => gh.get<F[]>(`/repos/${r.owner}/${r.repo}/pulls/${r.number}/files`, { per_page: 100, page: p });
   const p0 = Math.floor(offset / 100) + 1;
   let files = await pageOf(p0);
@@ -289,7 +289,7 @@ async function prFiles(r: Ref, opts: { patches?: boolean | undefined; offset?: n
   });
   const fits = (list: unknown[]) => JSON.stringify(build(list), null, 2).length <= FILES_BUDGET;
   for (const f of rest) {
-    const item: Record<string, unknown> = { filename: f.filename, status: f.status, additions: f.additions, deletions: f.deletions };
+    const item: Record<string, unknown> = { filename: f.filename, ...(f.previous_filename ? { previous_filename: f.previous_filename } : {}), status: f.status, additions: f.additions, deletions: f.deletions };
     if (opts.patches) {
       const patch = f.patch ?? "";
       const room = Math.max(500, FILES_BUDGET - JSON.stringify(build([...shown, item]), null, 2).length - 300);

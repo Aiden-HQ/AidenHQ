@@ -2,14 +2,14 @@
 
 A cancelled task's PR stays open for a successor (the code host never closes it or deletes its branch). Publish to the
 branch it is already on. `aidenhq clone` brings the default branch only, so:
-- A workspace clone that already has the branch (the same task resumed, or your job's start fetched it): fetch and check it out there.
-- Otherwise get the code host's bundle of the branch (`codehost bundle` with its `ref: "HEAD"` replaced by the branch),
-  fetch it into your clone and check the branch out:
+- A workspace clone that already has the branch (the same task resumed, or your job's start fetched it): check it out there.
+- Otherwise take the PR's head (`pr_state`'s `head`) with `aidenhq ship checkout <PR link> <head>`, which puts it on
+  `ship-pr-<n>` through the box's read token, and name the branch it is on again:
 
 ```sh
-git -C <clone> fetch <bundle-of-that-branch> "+refs/heads/agent/<old-task>/topic:refs/remotes/origin/agent/<old-task>/topic"
-git -C <clone> checkout -B agent/<old-task>/topic origin/agent/<old-task>/topic
-# ... your commits on top ...
+aidenhq ship checkout https://github.com/<org>/<repo>/pull/<n> <head sha>
+git -C <clone> checkout -B agent/<old-task>/topic ship-pr-<n>
+# ... your commits on top, then skill `publish`'s self-review ...
 aidenhq publish <org/repo> agent/<old-task>/topic
 ```
 

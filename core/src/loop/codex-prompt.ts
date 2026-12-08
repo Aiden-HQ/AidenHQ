@@ -27,6 +27,7 @@ const RESUME: Record<string, string> = {
   assigned: "This task was handed to you",
   "import.wake": "This task was handed to you",
   "import.resume": "Your last run on this task ended before finishing (it was stopped before the turn was done)",
+  retry: "Your last run on this task ended before finishing (it was stopped before the turn was done)",
 };
 
 type Words = {

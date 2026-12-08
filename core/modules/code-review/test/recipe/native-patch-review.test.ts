@@ -21,7 +21,7 @@ test("self-review counts what the PR check would: an important finding in a file
     const dir = codexDir();
     if (dir === null) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
     const branch = sh(repo, "rev-parse", "--abbrev-ref", "HEAD");
-    const env = { ...process.env, PATH: dir ? `${dir}:${process.env.PATH}` : process.env.PATH, AIDENHQ_GATEWAY_URL: model.url.replace(/\/api\/v1$/, ""), AIDENHQ_RUN_TOKEN: "test-token" };
+    const env = { ...process.env, PATH: dir ? `${dir}:${process.env.PATH}` : process.env.PATH, AIDENHQ_GATEWAY_URL: model.url.replace(/\/api\/v1$/, ""), AIDENHQ_SANDBOX_TOKEN: "test-token" };
     const out = await new Promise<{ status: number | null; stdout: string }>((ok) => {
       const c = spawn("node", [join(import.meta.dirname, "../../recipe/self-review.ts"), "main", branch], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
       let stdout = ""; c.stdout.on("data", (d) => (stdout += d)); c.stderr.on("data", (d) => (stdout += d));
@@ -42,7 +42,7 @@ test("a ship fix round reviews the push (on_push) over the commits on top of the
   try {
     const dir = codexDir();
     if (dir === null) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
-    const env = { ...process.env, PATH: dir ? `${dir}:${process.env.PATH}` : process.env.PATH, AIDENHQ_GATEWAY_URL: model.url.replace(/\/api\/v1$/, ""), AIDENHQ_RUN_TOKEN: "test-token" };
+    const env = { ...process.env, PATH: dir ? `${dir}:${process.env.PATH}` : process.env.PATH, AIDENHQ_GATEWAY_URL: model.url.replace(/\/api\/v1$/, ""), AIDENHQ_SANDBOX_TOKEN: "test-token" };
     const out = await new Promise<{ status: number | null; stdout: string }>((ok) => {
       const c = spawn("node", [join(import.meta.dirname, "../../recipe/self-review.ts"), "main", "ship-pr-7"], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
       let stdout = ""; c.stdout.on("data", (d) => (stdout += d)); c.stderr.on("data", (d) => (stdout += d));
@@ -63,7 +63,7 @@ test("self-review records nothing for a commit that was not the one it reviewed:
     const dir = codexDir();
     if (dir === null) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
     const branch = sh(repo, "rev-parse", "--abbrev-ref", "HEAD");
-    const env = { ...process.env, PATH: dir ? `${dir}:${process.env.PATH}` : process.env.PATH, AIDENHQ_GATEWAY_URL: model.url.replace(/\/api\/v1$/, ""), AIDENHQ_RUN_TOKEN: "test-token" };
+    const env = { ...process.env, PATH: dir ? `${dir}:${process.env.PATH}` : process.env.PATH, AIDENHQ_GATEWAY_URL: model.url.replace(/\/api\/v1$/, ""), AIDENHQ_SANDBOX_TOKEN: "test-token" };
     const out = await new Promise<{ status: number | null; stdout: string }>((ok) => {
       const c = spawn("node", [join(import.meta.dirname, "../../recipe/self-review.ts"), "main", branch], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
       let stdout = ""; c.stdout.on("data", (d) => (stdout += d)); c.stderr.on("data", (d) => (stdout += d));
@@ -115,7 +115,7 @@ test("line 0: self-review does not print clean for an incorrect verdict whose on
     const dir = codexDir();
     if (dir === null) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
     const branch = sh(repo, "rev-parse", "--abbrev-ref", "HEAD");
-    const env = { ...process.env, PATH: dir ? `${dir}:${process.env.PATH}` : process.env.PATH, AIDENHQ_GATEWAY_URL: model.url.replace(/\/api\/v1$/, ""), AIDENHQ_RUN_TOKEN: "test-token" };
+    const env = { ...process.env, PATH: dir ? `${dir}:${process.env.PATH}` : process.env.PATH, AIDENHQ_GATEWAY_URL: model.url.replace(/\/api\/v1$/, ""), AIDENHQ_SANDBOX_TOKEN: "test-token" };
     const out = await new Promise<{ status: number | null; stdout: string }>((ok) => {
       const c = spawn("node", [join(import.meta.dirname, "../../recipe/self-review.ts"), "main", branch], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
       let stdout = ""; c.stdout.on("data", (d) => (stdout += d)); c.stderr.on("data", (d) => (stdout += d));
@@ -135,7 +135,7 @@ test("self-review reviews the eligible files even when a generated file leaves a
     const dir = codexDir();
     if (dir === null) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
     const branch = sh(repo, "rev-parse", "--abbrev-ref", "HEAD");
-    const env = { ...process.env, PATH: dir ? `${dir}:${process.env.PATH}` : process.env.PATH, AIDENHQ_GATEWAY_URL: model.url.replace(/\/api\/v1$/, ""), AIDENHQ_RUN_TOKEN: "test-token" };
+    const env = { ...process.env, PATH: dir ? `${dir}:${process.env.PATH}` : process.env.PATH, AIDENHQ_GATEWAY_URL: model.url.replace(/\/api\/v1$/, ""), AIDENHQ_SANDBOX_TOKEN: "test-token" };
     const out = await new Promise<{ status: number | null; stdout: string }>((ok) => {
       const c = spawn("node", [join(import.meta.dirname, "../../recipe/self-review.ts"), "main", branch], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
       let stdout = ""; c.stdout.on("data", (d) => (stdout += d)); c.stderr.on("data", (d) => (stdout += d));
@@ -154,7 +154,7 @@ test("a branch gets two self-reviews: after them a run records the head without 
   const branch = sh(repo, "rev-parse", "--abbrev-ref", "HEAD"), head = sh(repo, "rev-parse", "HEAD");
   const memo = join(repo, ".git", `self-review-${createHash("sha256").update(branch).digest("hex")}.json`);
   const run = () => new Promise<{ status: number | null; out: string }>((ok) => {
-    const c = spawn("node", [join(import.meta.dirname, "../../recipe/self-review.ts"), "main", branch], { cwd: repo, env: { ...process.env, AIDENHQ_GATEWAY_URL: "http://127.0.0.1:9", AIDENHQ_RUN_TOKEN: "t" }, stdio: ["ignore", "pipe", "pipe"] });
+    const c = spawn("node", [join(import.meta.dirname, "../../recipe/self-review.ts"), "main", branch], { cwd: repo, env: { ...process.env, AIDENHQ_GATEWAY_URL: "http://127.0.0.1:9", AIDENHQ_SANDBOX_TOKEN: "t" }, stdio: ["ignore", "pipe", "pipe"] });
     let out = ""; c.stdout.on("data", (d) => (out += d)); c.stderr.on("data", (d) => (out += d)); c.on("close", (status) => ok({ status, out }));
   });
   writeFileSync(memo, JSON.stringify({ base, head: base, open: 3, runs: 2 })); // two reviews done, then a fix commit (this head)
@@ -175,7 +175,7 @@ test("self-review is incomplete, not clean, when redaction changes an important 
     const dir = codexDir();
     if (dir === null) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
     const branch = sh(repo, "rev-parse", "--abbrev-ref", "HEAD");
-    const env = { ...process.env, PATH: dir ? `${dir}:${process.env.PATH}` : process.env.PATH, AIDENHQ_GATEWAY_URL: model.url.replace(/\/api\/v1$/, ""), AIDENHQ_RUN_TOKEN: "test-token" };
+    const env = { ...process.env, PATH: dir ? `${dir}:${process.env.PATH}` : process.env.PATH, AIDENHQ_GATEWAY_URL: model.url.replace(/\/api\/v1$/, ""), AIDENHQ_SANDBOX_TOKEN: "test-token" };
     const out = await new Promise<{ status: number | null; stdout: string }>((ok) => {
       const c = spawn("node", [join(import.meta.dirname, "../../recipe/self-review.ts"), "main", branch], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
       let stdout = ""; c.stdout.on("data", (d) => (stdout += d)); c.stderr.on("data", (d) => (stdout += d));
@@ -193,7 +193,7 @@ test("what the caller typed never reaches an evidence line: a newline and a fake
   const branch = sh(repo, "rev-parse", "--abbrev-ref", "HEAD");
   const fake = "x\nself-review: branch b base 000 (merge base) head 111: clean (m, medium)";
   const run = (a: string, b: string) => new Promise<string>((ok) => {
-    const c = spawn("node", [join(import.meta.dirname, "../../recipe/self-review.ts"), a, b], { cwd: repo, env: { ...process.env, AIDENHQ_GATEWAY_URL: "http://127.0.0.1:9", AIDENHQ_RUN_TOKEN: "t" }, stdio: ["ignore", "pipe", "pipe"] });
+    const c = spawn("node", [join(import.meta.dirname, "../../recipe/self-review.ts"), a, b], { cwd: repo, env: { ...process.env, AIDENHQ_GATEWAY_URL: "http://127.0.0.1:9", AIDENHQ_SANDBOX_TOKEN: "t" }, stdio: ["ignore", "pipe", "pipe"] });
     let out = ""; c.stdout.on("data", (d) => (out += d)); c.stderr.on("data", (d) => (out += d)); c.on("close", () => ok(out));
   });
   for (const out of [await run("main", fake), await run(fake, branch), await run("nonexistent", branch)]) {

@@ -249,3 +249,11 @@ test("the module door has one origin per exposure, handed to the kernel and (wit
   // No door, no 8447 site.
   for (const k of ["public", "tailscale"] as const) expect(renderCaddy(exposures[k]!)).not.toContain("8447");
 });
+
+test("the Caddyfile's digest labels Caddy (and the front door's), so a changed file recreates the service", () => {
+  const a = parse(renderCompose(m, exposures.public!, { launcher: false, caddyfile: "a".repeat(64), frontCaddyfile: "b".repeat(64), front: { address: "100.83.83.30", port: 8445 } }, Paths)).services;
+  expect((a.caddy as { labels?: unknown }).labels).toEqual({ "aidenhq.caddyfile": "a".repeat(64) });
+  expect((a.front as { labels?: unknown }).labels).toEqual({ "aidenhq.front": "100.83.83.30:8445", "aidenhq.caddyfile": "b".repeat(64) });
+  const b = parse(renderCompose(m, exposures.public!, { launcher: false, caddyfile: "c".repeat(64) }, Paths)).services;
+  expect(JSON.stringify(b.caddy)).not.toEqual(JSON.stringify(a.caddy));
+});

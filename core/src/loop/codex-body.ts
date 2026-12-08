@@ -35,6 +35,11 @@ const Named = z.object({ repos: z.array(z.string()), notes: z.array(z.string()) 
 const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: do the work now, or close, block or hand off the task, and then report what you did.";
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
 const AGAIN = "Say **continue** to pick up where it stopped.";
+// Legacy dispatch's retry of a run its machinery cut off (loop.ts RETRY, MAX_RAN_TRIES): a later wake of the task, each time later
+// (doubling from 2 minutes to 30), until this many runs in a row ended that way; then the notice goes out.
+const RETRY = { base: 2 * 60_000, max: 30 * 60_000 };
+const MAX_RAN_TRIES = 6;
+const RETRY_NOTE = "Your last run on this task ended before finishing (the progress watchdog stopped it)";
 // Stops another actor made (the owner's Stop, a reassignment, a closed task): the stop is already said where it happened.
 const QUIET_STOPS = new Set(["stopped", "superseded", "reassigned", "disabled", "closed"]);
 
@@ -166,6 +171,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           await a.notice(`outcome:${turn}`, NO_WORK_STOPPED);
           return {};
         }
+        // A run the progress watchdog stopped comes back later, as legacy's scheduled retry did, and says nothing until the last try.
+        if (end.stopReason === "progress" && end.exit !== "done" && !state.close && (await retryLater(a, turn))) return {};
         const out = codexOutcome(end, state);
         // What the turns read of the comments that arrived while they ran is answered by this run, once the run finished: no second
         // run starts for them. A run that failed leaves them owed.
@@ -183,6 +190,32 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       if (!suspended) clearTimeout(ack);
     }
   };
+
+  // Arms the retry of a run the watchdog stopped (a wake of the task, so a comment before it starts the work at once, and a task
+  // closed, handed to the owner or reassigned by then drops it). The tries are the agent's runs on this task in a row that ended
+  // so, this one included. False: the cap is reached or the task is no longer in the agent's hands.
+  async function retryLater(a: AttemptCtx, turn: number): Promise<boolean> {
+    const seen = await a.step(`codex:${turn}:retry`, () =>
+      store.tx(async (tx) => {
+        const { rows } = await tx.query(
+          `select stop_reason from core.sandboxes where workspace_id = $1 and agent_id = $2 and task_id = $3 and kind = 'session' and spec->>'mode' = 'agent' and state in ('exited', 'collected')
+           order by coalesce(ended_at, created_at) desc, created_at desc limit $4`,
+          [a.ws, a.agent, a.task, MAX_RAN_TRIES],
+        );
+        let tries = 0;
+        for (const r of rows) {
+          if (r.stop_reason !== "progress") break;
+          tries++;
+        }
+        const t = await tx.query("select status, assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task]);
+        return { tries, open: t.rows[0]?.status === "open" && t.rows[0]?.assignee_agent_id === a.agent, at: d.now().getTime() };
+      }),
+    );
+    const { tries, open, at } = z.object({ tries: z.number(), open: z.boolean(), at: z.number() }).parse(seen);
+    if (!open || tries >= MAX_RAN_TRIES) return false;
+    await a.wake(`retry:${turn}`, { due: new Date(at + Math.min(RETRY.base * 2 ** Math.max(0, tries - 1), RETRY.max)), note: RETRY_NOTE, kind: "retry" });
+    return true;
+  }
 
   // Launch, the durable wait on the box (and on its late stop past the deadline), then how it ended: each a step.
   async function run(a: AttemptCtx, name: string, ask: AgentRunAsk): Promise<z.infer<typeof End>> {

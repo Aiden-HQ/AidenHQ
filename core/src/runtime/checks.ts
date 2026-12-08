@@ -32,7 +32,7 @@ const REPLY_MAX = 15 * 1024 * 1024;
 
 const Repo = z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/, "owner/name");
 const Sha = z.string().regex(/^[0-9a-f]{40}$/, "a full commit sha");
-const RunArgs = z.strictObject({ check: z.string().min(1).max(100), repo: Repo, sha: Sha, spec: z.record(z.string(), z.string()).optional() });
+const RunArgs = z.strictObject({ check: z.string().min(1).max(100), repo: Repo, sha: Sha, spec: z.record(z.string(), z.string()).optional(), key: z.string().min(1).max(200).optional() });
 const InputArgs = z.strictObject({ content: z.string().min(1) });
 const ResultArgs = z.strictObject({ id: SandboxId });
 const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -96,7 +96,7 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
       // The spec is checked before anything is recorded: a malformed one is the caller's error, not a failed check.
       const parsed = CheckSpec.safeParse({ module: call.module.name, recipe, repo: a.repo, sha: a.sha, run: a.check, judge: null, policy: null, spec });
       if (!parsed.success) throw new HostRefused(parsed.error.issues.map((i) => i.message).join("; ").slice(0, 500));
-      const id = await d.checks.run({ ws: d.ws, module: call.module.name, recipe: { ...recipe, judgeDir: dir }, repo: a.repo, sha: a.sha, run: a.check, spec }).catch((e: unknown) => {
+      const id = await d.checks.run({ ws: d.ws, module: call.module.name, recipe: { ...recipe, judgeDir: dir }, repo: a.repo, sha: a.sha, run: a.check, spec, ...(a.key === undefined ? {} : { key: `${hash}:${a.key}` }) }).catch((e: unknown) => {
         throw new HostRefused(errText(e));
       });
       return { id, hash };

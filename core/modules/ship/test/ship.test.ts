@@ -646,6 +646,8 @@ test("ship's setting is checked whole, what loosens is the owner's, and retired 
   expect(plan({ repo: REPO, change: "full" }, ship, false, []).loosened.length).toBeGreaterThan(0);
   expect(plan({ repo: "acme/new", change: "cautious" }, ship, false, []).loosened).toEqual(["acme/new.enabled"]);
   expect(plan({ paused: false }, ship, true, []).loosened).toEqual(["paused"]);
+  // A repo a fleet pattern already covers: its own entry also lists it for fleet work (git reach), so adding one is the owner's.
+  expect(plan({ repo: "acme/covered", change: "cautious" }, ship, false, ["acme/*"]).loosened).toEqual(["acme/covered.listed"]);
   // S22: turning Dependabot on is the owner's.
   expect(plan({ repo: REPO, change: { dependabot: "failing" } }, ship, false, []).loosened).toEqual([`${REPO}.dependabot`]);
   // A value saved before the cut keeps its repo: the retired caps and workflow actions are dropped, the rest read.

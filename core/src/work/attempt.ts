@@ -65,7 +65,8 @@ export type AttemptCtx = {
   // A self-task under `on` (default this task), due at `due`, that reports the note there and closes itself.
   remind(name: string, b: { due: Date; note: string; body: string; on?: TaskId; check: TaskId }): Promise<TaskId>;
   // A timed wake of this task: at `due` its agent runs again on it with the note as input. False when one is already armed for that minute.
-  wake(name: string, b: { due: Date; note: string }): Promise<boolean>;
+  // `kind: "retry"`: the run's own machinery-cut retry (the input says so, not "a reminder you set").
+  wake(name: string, b: { due: Date; note: string; kind?: "retry" }): Promise<boolean>;
   assign(name: string, task: TaskId, to: AgentId): Promise<void>;
   // One journaled local action in a transaction that still holds this attempt's task: a replay returns its first result.
   // `by` is who acts and with what authority, and `effect` the step's own effect key, for an op that claims one.
@@ -356,7 +357,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       local(`remind:${name}`, (w) =>
         remind(w, { agent: i.agent, parent: b.on ?? i.task, due: b.due, note: b.note, body: b.body, check: b.check, by: actor, authority: ref.authority, key: effectKey(i.item, `remind:${name}`), item: i.item }),
       ),
-    wake: (name, b) => local(`wake:${name}`, (w) => wake(w, { agent: i.agent, task: i.task, due: b.due, note: b.note, sender: actor, authority: ref.authority, key: effectKey(i.item, `wake:${name}`) })),
+    wake: (name, b) => local(`wake:${name}`, (w) => wake(w, { agent: i.agent, task: i.task, due: b.due, note: b.note, sender: actor, authority: ref.authority, key: effectKey(i.item, `wake:${name}`), ...(b.kind ? { kind: b.kind } : {}) })),
     assign: async (name, task, to) =>
       void (await local(`assign:${name}`, async (w) => {
         const k = key(`assign:${name}`);

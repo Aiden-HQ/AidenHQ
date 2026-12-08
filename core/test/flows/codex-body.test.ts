@@ -160,9 +160,10 @@ test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a no
 
 test("an Engineer's run brings the repos its task names in scope with the push policy, and goes back when it only wrote a message", async () => {
   const l = await codexWorld({
-    local: ["demo", "two"],
+    local: ["demo", "two", "inst"],
     sandbox: {
-      scope: { listed: (repo) => repo.startsWith("local/"), agentsOrgs: () => ["local"] },
+      // local/inst stands for the instance repo: an Engineer may read it (legacy's clone grant) but it is in no write scope.
+      scope: { listed: (repo) => repo.startsWith("local/") && repo !== "local/inst", clone: (repo) => repo.startsWith("local/"), agentsOrgs: () => ["local"] },
       // Security fixes open no PRs on local/demo; local/two is an agents-org repo, where they do.
       publish: { instanceRepo: () => undefined, productRepo: () => undefined, platform: () => false, securityPrs: (repo) => (repo === "local/demo" ? false : undefined), holderTools: () => ["security.finding_verdict"] },
     },
@@ -171,11 +172,11 @@ test("an Engineer's run brings the repos its task names in scope with the push p
   await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'publish')", [l.ws, eng]);
   // Its work is security work: it holds the security module's holder tool.
   await l.tool(eng, "security", "finding_verdict");
-  const text = "Fix https://github.com/local/demo/pull/3 and local/two (see #12, acme/2, local/missing and .github/x).";
+  const text = "Fix https://github.com/local/demo/pull/3 and local/two and local/inst (see #12, acme/2, local/missing and .github/x).";
   const task = await l.task(eng, { title: "Patch the scanner finding", body: text });
   const first = await box(l, task, 1);
   // Named, in scope and reachable, first mention first: no issue number, no repo the code host lacks, no dot-folder.
-  expect(first.spec.repos).toEqual(["local/demo", "local/two"]);
+  expect(first.spec.repos).toEqual(["local/demo", "local/two", "local/inst"]);
   expect(first.spec.notes).toHaveLength(1);
   expect(first.spec.notes[0]).toStartWith("Before you build: Security fix PRs are off for local/demo (");
 
