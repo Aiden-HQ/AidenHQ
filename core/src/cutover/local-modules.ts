@@ -229,6 +229,8 @@ export async function localModulesFinal(ctx: StepCtx): Promise<Counts> {
     }
   }
   rmSync(scratch, { recursive: true, force: true });
+  // A module an earlier pass left off that loads now is no longer listed, so the task step never asks for its port.
+  await ctx.owner.pool.query("delete from cutover.report where workspace_id = $1 and kind = 'local_module' and not (ref = any($2))", [ctx.ws, left.map((l) => l.m.module)]);
   for (const { m, why } of left) {
     counts.dropped.needs_agent = (counts.dropped.needs_agent ?? 0) + 1;
     await ctx.owner.tx(async (tx) => {

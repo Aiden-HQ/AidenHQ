@@ -31,7 +31,7 @@ export const identityStep: ImportStep = { name: "identity", stage: "final", run:
 export const pairingsStep: ImportStep = { name: "pairings", stage: "final", run: importPairings };
 // In order within each stage: the owner and projects before the agents and tasks that name them; settings, grants and
 // spend after them (they read agents and tasks through the idmap); markers, memory and Board state on imported tasks.
-const STEPS: ImportStep[] = [
+export const STEPS: ImportStep[] = [
   { name: "warehouse", stage: "pre", run: (ctx) => warehousePre(ctx, ctx.dumpSchema) },
   identityStep,
   pairingsStep,

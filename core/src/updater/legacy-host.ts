@@ -570,8 +570,10 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       const pc = rec.containers.find(isPaperclip);
       if (!pc) return;
       await stop([pc.id]);
-      const image = (await ok(["docker", "inspect", "--format", "{{.Image}}", pc.id], "reading Paperclip's image")).out.trim();
-      await ok(["docker", "run", "--rm", "--network", "none", "--volumes-from", pc.id, "--user", "0", "--entrypoint", "sh", image, "-c", PC_RESET_SH], "resetting Paperclip's read-only default");
+      // Its image, and the home and instance its container runs with (a compose override may set them): --volumes-from copies only mounts.
+      const [image = "", ...env] = (await ok(["docker", "inspect", "--format", '{{.Image}}{{range .Config.Env}}{{"\\n"}}{{.}}{{end}}', pc.id], "reading Paperclip's container")).out.trim().split("\n");
+      const pass = env.filter((e) => /^PAPERCLIP_(HOME|INSTANCE_ID)=/.test(e)).flatMap((e) => ["-e", e]);
+      await ok(["docker", "run", "--rm", "--network", "none", "--volumes-from", pc.id, ...pass, "--user", "0", "--entrypoint", "sh", image, "-c", PC_RESET_SH], "resetting Paperclip's read-only default");
     },
     async dumpPaperclip(rec, image, file) {
       const pc = await paperclipUp(rec, image);

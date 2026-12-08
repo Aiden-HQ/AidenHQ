@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { localModulesFinal, localModulesTask, portLocalModules, stageCopy, type StepCtx } from "../../src/cutover/index.ts";
+import { localModulesFinal, localModulesTask, portLocalModules, STEPS, stageCopy, type StepCtx } from "../../src/cutover/index.ts";
 import { fetchLocal, loadModules, pinnedRoots, placeLocal, type FetchOpts, type Registry } from "../../src/modhost/index.ts";
 import { seedDefault, type ModuleFacts, type SettingsPorts } from "../../src/settings/index.ts";
 import { world } from "../fixture.ts";
@@ -241,4 +241,10 @@ test("an apps.yaml app a hand-ported manifest doesn't declare makes the module n
   const digest = portLocalModules(instance, temp("scratch-"), OFFICIAL).find((m) => m.module === "digest");
   expect(digest).toMatchObject({ state: "needs_agent", written: false });
   expect(digest?.findings.map((f) => f.message)).toEqual(["apps.yaml declares digest, which the hand-ported manifest.yaml does not"]);
+});
+
+test("the local modules' task is filed after the tasks step, which keeps legacy task numbers", () => {
+  const final = STEPS.filter((s) => s.stage === "final").map((s) => s.name);
+  expect(final.indexOf("local_modules")).toBeLessThan(final.indexOf("agents"));
+  expect(final.indexOf("local_modules_task")).toBeGreaterThan(final.indexOf("tasks"));
 });
