@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CODE_REVIEW_STATUS, FAILING_CONCLUSIONS, GATE_CHECK, ROLLUP_FIELDS, contextRank, gateJudgedNothing, isGateCheck, isRedNode, judgedChecks, latestChecks, namedChecks, rollupOf, skippedImageScan } from "../src/checks.ts";
+import { CODE_REVIEW_STATUS, FAILING_CONCLUSIONS, GATE_CHECK, ROLLUP_FIELDS, contextRank, gateJudged, gateJudgedNothing, isGateCheck, isRedNode, judgedChecks, latestChecks, namedChecks, rollupOf, skippedImageScan } from "../src/checks.ts";
 
 const run = (name, status, conclusion = null) => ({ __typename: "CheckRun", name, status, conclusion });
 const rollup = (...nodes) => ({ contexts: { nodes } });
@@ -92,6 +92,12 @@ test("the aggregate gate is recognised under its own spellings, and a cancelled 
   assert.equal(gateJudgedNothing({ name: RAW, status: "CANCELLED" }), true, "the raw-named cancelled aggregate judged nothing");
   assert.equal(gateJudgedNothing({ name: "nightly-required", status: "SKIPPED" }), true);
   assert.equal(gateJudgedNothing({ name: "build", status: "CANCELLED" }), false, "a suite's own cancel is a real result");
+
+  // A bare cancelled aggregate judged nothing, so CI facts must not call the head green or finished; a report replaces it.
+  const gateRuns = [{ name: GATE_CHECK, status: "SUCCESS" }, { name: "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'", status: "CANCELLED" }];
+  assert.equal(gateJudged(gateRuns), true, "a real aggregate on the head finishes it");
+  assert.equal(gateJudged([{ name: GATE_CHECK, status: "CANCELLED" }]), false, "nothing replaced the cancelled aggregate");
+  assert.equal(gateJudged([{ name: "build", status: "SUCCESS" }]), true, "a head with no aggregate is judged by its own checks");
 
   // PR #3481's head: a cancelled raw-named aggregate and an older cancel under a newer skip are both dropped; the pass stays.
   const checkRun = (name, conclusion, databaseId) => ({ __typename: "CheckRun", name, databaseId, status: "COMPLETED", conclusion });

@@ -88,6 +88,9 @@ export function judgedChecks<T extends Judged>(checks: T[]): T[] {
   return checks.filter((c) => !gateJudgedNothing(c) && !(isSkipped(c) && real.has(c.name ?? "")));
 }
 
+/** Whether the aggregate gate on a head has a judged result: a gate whose newest context was skipped or cancelled, with no run replacing it, has none (the head is not green and not finished). */
+export const gateJudged = (checks: { name?: string; status?: string | null }[]): boolean => !checks.some((c) => isGateCheck(c.name)) || checks.some((c) => isGateCheck(c.name) && !gateJudgedNothing(c));
+
 const IMAGE_FILE = /(^|\/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$/i;
 /** `image-scan` skipped on a PR that changes an image definition (or whose files weren't read): nothing was scanned. A truncated file list is answered on the pages read (paging is the caller's). Deleting an image definition is not a change: the workflow selects Dockerfiles from the head's tree, so no commit could unskip it. A missing `changeType` counts as a change (fail closed). */
 export function skippedImageScan(pr: Json): boolean {
