@@ -155,6 +155,18 @@ function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: numbe
 const BEFORE = new Set(["checked", "installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"]);
 
 describe("the new core's cutover adapter", () => {
+  test("the held kernel is prepared before the first stage asks its control socket", async () => {
+    const t = setup();
+    expect((await t.run()).phase).toBe("good");
+    const line = (c: { argv: string[] }) => c.argv.join(" ");
+    const up = t.calls.findIndex((c) => line(c).includes("up -d kernel"));
+    const prepared = t.calls.findIndex((c, i) => i > up && line(c).includes("kernel aidenhq prepared"));
+    const pre = t.calls.findIndex((c) => c.argv.includes("--stage") && c.argv.includes("pre"));
+    expect(up).toBeGreaterThan(-1);
+    expect(prepared).toBeGreaterThan(up);
+    expect(pre).toBeGreaterThan(prepared);
+  });
+
   test("legacy's app volume is copied read-only into the new app's own, before the tail and with the host's facts", async () => {
     const t = setup();
     expect((await t.run()).phase).toBe("good");
