@@ -13,7 +13,7 @@ import { withActors } from "./actors.ts";
 import { createMerges as mergesWith } from "../service/src/merges.ts";
 /** The merge queue with every merge as the owner, through the test's own fake GitHub (github-mcp's actorFor picks it in the service). */
 const createMerges = (d: any) => mergesWith({ actorFor: async () => ({ key: "owner", rest: d.gh }), actorByKey: async () => ({ rest: d.gh }), ...d });
-import { decide } from "../service/src/merge-gate.ts";
+import { decide, withGate } from "../service/src/merge-gate.ts";
 import { createReviewGate } from "../service/src/review-gate.ts";
 
 const listen = (handler) => new Promise((ok) => { const s = createServer(handler); s.listen(0, "127.0.0.1", () => ok({ s, url: `http://127.0.0.1:${s.address().port}` })); });
@@ -1145,6 +1145,25 @@ test("a skipped or cancelled aggregate is no verdict: ship reads the run that ju
   // A suite that failed, then skipped in a retarget's run, is still the failure.
   assert.equal(decide(data(), H, { queue: false, approve: false, required: ["packages (2)"], checks: [gate("FAILURE", 1, "packages (2)"), gate("SKIPPED", 4, "packages (2)")] }).do, "fix_ci",
     "a later skip never replaces a suite's failure");
+});
+
+test("a scheduled run's nightly-required is not the PR's aggregate: a head with only that green still waits for ci-required", () => {
+  // A repo that relies on the implicit gate (no GitHub required-check rule): withGate synthesises a pending `ci-required` on a head
+  // that lacks the PR's aggregate. A `nightly-required` context is the scheduled run's name, never the PR's own report.
+  const H = "a".repeat(40);
+  const state = (headRuns, baseNames) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
+    number: 1, state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: H, mergeStateStatus: "CLEAN", latestOpinionatedReviews: { nodes: [] },
+    labels: { nodes: [] }, files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "lib/x.mjs" }] },
+    commits: { nodes: [{ commit: { statusCheckRollup: rollup("SUCCESS", { runs: headRuns }) } }] },
+    baseRef: { target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS", { names: baseNames }) } },
+  } } });
+  // The raw expression is the PR's own cancelled run, so a head carrying it does have the PR's gate.
+  const nightlyOnly = state([{ name: "nightly-required", state: "SUCCESS" }, { name: "build", state: "SUCCESS" }], ["ci-required"]);
+  assert.deepEqual(decide(withGate(nightlyOnly), H), { do: "wait", why: "checks are still running on its head" },
+    "a nightly-required pass leaves the PR's gate pending, so the head waits");
+  // The same head with the PR's own ci-required SUCCESS merges.
+  const realGate = state([{ name: "ci-required", state: "SUCCESS" }, { name: "build", state: "SUCCESS" }], ["ci-required"]);
+  assert.deepEqual(decide(withGate(realGate), H).do, "merge");
 });
 
 test("PR #3481's head: a cancelled aggregate under its raw name and a skip over an older cancel are no verdicts, and the head merges", () => {

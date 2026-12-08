@@ -21,6 +21,9 @@ const APPROVAL_OBSERVE = "aidenhq/approval-holds (observe)";
 const GATE_CHECK = "ci-required";
 const GATE_CHECK_NAMES = new Set([GATE_CHECK, "nightly-required", "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'"]);
 const isGateCheck = (name: string | null | undefined): boolean => !!name && GATE_CHECK_NAMES.has(name);
+/** The gate spellings a pull_request run posts (its static name and the raw `name:` expression a cancelled run leaves), never the scheduled run's `nightly-required`: a scheduled pass is not the PR's aggregate. What "the PR's gate is coming" tests. */
+const PR_GATE_NAMES = new Set([GATE_CHECK, "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'"]);
+const isPrGateCheck = (name: string | null | undefined): boolean => !!name && PR_GATE_NAMES.has(name);
 /** The label that holds a PR from every automatic merge. */
 export const HOLD_LABEL = "ship:stop";
 /** GitHub treats label names as one whatever their case: `Ship:Stop` is the hold. */
@@ -210,9 +213,9 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
   // The observe twin of the approval check never gates (neutral, or in progress while the module judges); the required one gates when it failed.
   const all = contextChecks(rollup).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status") && c.name !== APPROVAL_OBSERVE);
   // The base is read only to tell whether an aggregate gate is still to come on a head that lacks it.
-  if (!all.some((c) => isGateCheck(c.name)) && pr.baseRef?.target?.statusCheckRollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its base, so its aggregate gate can't be ruled out" };
-  // The base's rollup has the aggregate gate and the head's does not yet: its jobs are still running.
-  const gateComing = names(pr.baseRef?.target?.statusCheckRollup).some((n) => isGateCheck(n)) && !all.some((c) => isGateCheck(c.name));
+  if (!all.some((c) => isPrGateCheck(c.name)) && pr.baseRef?.target?.statusCheckRollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its base, so its aggregate gate can't be ruled out" };
+  // The base's rollup has the PR's aggregate gate and the head's does not yet: its jobs are still running. A scheduled run's `nightly-required` on either is not the PR's gate.
+  const gateComing = names(pr.baseRef?.target?.statusCheckRollup).some((n) => isPrGateCheck(n)) && !all.some((c) => isPrGateCheck(c.name));
   const named = latestChecks(judgedRuns(all));
   if (!named.length) return { do: "wait", why: "no checks on its head yet" };
   // Check names are set by whoever can push to the repo: counted, never quoted.

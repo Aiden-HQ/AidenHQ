@@ -8,7 +8,7 @@
 // for a new merge at its new head. Missing evidence (no checks, a truncated page of checks, the base's aggregate gate
 // check not yet on the head) never counts as passing.
 
-import { CODE_REVIEW_STATUS, GATE_CHECK, ROLLUP_FIELDS, rollupOf, contextChecks, contextStatus, isGateCheck, judgedChecks, latestChecks, namedChecks, skippedImageScan } from "./aidenhq-sdk/checks.ts";
+import { CODE_REVIEW_STATUS, GATE_CHECK, ROLLUP_FIELDS, rollupOf, contextChecks, contextStatus, isGateCheck, isPrGateCheck, judgedChecks, latestChecks, namedChecks, skippedImageScan } from "./aidenhq-sdk/checks.ts";
 import type { ReviewGate } from "./review-gate.ts";
 
 /** A check on a head, by name (service.ts checksAt, checks.ts namedChecks): `kind` and `rank` are what pick the newest of a name. */
@@ -86,8 +86,8 @@ export async function allPrFiles<T extends { pageInfo?: Json; nodes?: Json[] }>(
   return { pageInfo: { hasNextPage: false }, nodes };
 }
 
-/** The aggregate gate check a repo's CI may end with (the product's `ci-required`): it appears only once its jobs finish, so a head can look green before it. When the base's rollup has it, a head without it is pending. */
-const hasGate = (rollup: Json) => (rollup?.contexts?.nodes ?? []).some((n: Json) => isGateCheck(n.name ?? n.context));
+/** The aggregate gate check a repo's CI may end with (the product's `ci-required`): it appears only once its jobs finish, so a head can look green before it. When the base's rollup has it, a head without it is pending. A scheduled run's `nightly-required` is not the PR's gate: only the PR's own spelling (or its raw expression) says the head has reported it. */
+const hasGate = (rollup: Json) => (rollup?.contexts?.nodes ?? []).some((n: Json) => isPrGateCheck(n.name ?? n.context));
 export function withGate(data: Json) {
   const pr = data?.repository?.pullRequest;
   if (pr?.state && pr.state !== "OPEN") return data;

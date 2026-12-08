@@ -10,6 +10,9 @@ export const GATE_CHECK = "ci-required";
 export const GATE_CHECK_NAMES: ReadonlySet<string> = new Set([GATE_CHECK, "nightly-required", "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'"]);
 /** Whether a context's name is the aggregate gate in one of its spellings. */
 export const isGateCheck = (name?: string | null): boolean => name !== null && name !== undefined && GATE_CHECK_NAMES.has(name);
+/** The gate spellings a pull_request run posts: its static name, and the raw `name:` expression GitHub leaves on a run it cancelled before interpolating it. Never `nightly-required`, the scheduled run's name: a scheduled pass is not the PR's aggregate. This is what `withGate` and "is the PR's gate coming" test, where the gate must actually be the PR's own report. */
+export const PR_GATE_NAMES: ReadonlySet<string> = new Set([GATE_CHECK, "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'"]);
+export const isPrGateCheck = (name?: string | null): boolean => name !== null && name !== undefined && PR_GATE_NAMES.has(name);
 
 /** The conclusions a check run fails a head on: a re-run is the recovery for the transient ones. */
 export const FAILING_CONCLUSIONS = new Set(["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]);

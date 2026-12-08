@@ -156,3 +156,45 @@ test("a lower-numbered PR created after the checkpoint is not skipped", async ()
   kernel.close();
   kernel.closeAllConnections();
 });
+
+test("a backfill of a head whose superseded run was cancelled writes no failed checks_completed", async () => {
+  // A PR edit cancelled an earlier run; its CANCELLED aggregate and nightly-alert stay on the head beside the replacement run's
+  // real ci-required SUCCESS. The live path judges each name by its newest run; the backfill must do the same, never write the
+  // head as failed on the cancelled context (the head-keyed fact can't be corrected once written).
+  const REPO = "acme-agents/widget";
+  const posts: { facts: { type: string; subject?: string; data?: { failed?: string[] } }[] }[] = [];
+  const kernel = createServer((q, r) => {
+    let body = "";
+    q.on("data", (c) => (body += c)).on("end", () => {
+      if (q.url === "/v1/facts") { posts.push(JSON.parse(body || "{}")); return r.writeHead(200, { "content-type": "application/json" }).end("{}"); }
+      r.writeHead(404).end("{}");
+    });
+  });
+  const url = await listen(kernel);
+  const SHA = "a".repeat(40);
+  const pr = { number: 7, head: { sha: SHA, ref: "feature" }, created_at: created(1), updated_at: created(1), title: "t", body: "b", user: { login: "x" }, state: "open" };
+  const run = (name: string, conclusion: string, id: number) => ({ name, conclusion, status: "completed", id, started_at: "2026-12-08T08:03:51Z", completed_at: "2026-12-08T08:05:36Z" });
+  const runs = [
+    run("github.event_name == 'schedule' && 'nightly-required' || 'ci-required'", "cancelled", 147305283140),
+    run("nightly-alert", "cancelled", 147305284413),
+    run("nightly-alert", "skipped", 147306161550),
+    run("ci-required", "success", 147306119723),
+  ];
+  const gh = async (_m: string, path: string) => {
+    const [clean] = path.split("?");
+    if (clean === `/repos/${REPO}/issues` || clean === `/repos/${REPO}/issues/events`) return { status: 200, body: [], headers: new Headers() };
+    if (clean === `/repos/${REPO}/pulls`) return { status: 200, body: [pr], headers: new Headers() };
+    if (clean === `/repos/${REPO}/issues/${pr.number}/timeline`) return { status: 200, body: [], headers: new Headers() };
+    if (clean === `/repos/${REPO}/commits/${SHA}/check-runs`) return { status: 200, body: { check_runs: runs }, headers: new Headers() };
+    return { status: 200, body: [], headers: new Headers() };
+  };
+  const cacheDir = mkdtempSync(join(tmpdir(), "flow-backfill-"));
+  const flow = createFlow({ kernelUrl: url, key: "k", cacheDir, log: () => {}, repos: async () => [REPO], gh, ours: async () => false, self: async () => "owner1", bot: async () => undefined });
+  await flow.backfill();
+  const completed = posts.flatMap((b) => b.facts).filter((f) => f.type === "pr.checks_completed");
+  assert.equal(completed.length, 1, "the settled head gets one completed fact");
+  assert.deepEqual((completed[0]!.data as { failed?: string[] } | undefined)?.failed ?? [], [], "a superseded cancellation is not a failed check");
+  assert.equal((completed[0]!.data as { conclusion?: string } | undefined)?.conclusion, "success", "the green head is written green, not failed");
+  kernel.close();
+  kernel.closeAllConnections();
+});
