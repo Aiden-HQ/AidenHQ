@@ -1024,6 +1024,21 @@ describe("legacy host commands", () => {
     expect(calls).toContainEqual(["systemctl", "restart", "aidenhq-ci-net.service"]);
   });
 
+  test("a rollback starts a periodic job's timer, not the job its timer runs", async () => {
+    const calls: string[][] = [];
+    const exec: Exec = async (argv) => {
+      calls.push(argv);
+      if (argv[0] === "id") return { code: 0, out: "owner\n", err: "" };
+      return { code: 0, out: "", err: "" };
+    };
+    const host = legacyHost({ root: mkdtempSync(join(tmpdir(), "ahq-restore-")), exec, sleep: async () => undefined });
+    const unit = (name: string) => ({ name, scope: "user" as const, enabled: true, active: true });
+    await host.restore({ units: [unit("aidenhq-kernel.service"), unit("aidenhq-security-sbom.service"), unit("aidenhq-security-sbom.timer")], containers: [] });
+    const start = calls.find((c) => c.includes("start") && c.includes("aidenhq-kernel.service"));
+    expect(start).toEqual(expect.arrayContaining(["aidenhq-kernel.service", "aidenhq-security-sbom.timer"]));
+    expect(calls.some((c) => c.includes("start") && c.includes("aidenhq-security-sbom.service"))).toBe(false);
+  });
+
   test("a runner Docker can't read counts as busy; a vanished one as idle", async () => {
     const exec: Exec = async (argv) => {
       if (argv[0] === "id") return { code: 0, out: "owner\n", err: "" };
