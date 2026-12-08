@@ -8,7 +8,8 @@ import { BOX_BODY_MAX, Hint, LAUNCHER_HEADER, SessionSpec } from "../../launcher
 import type { Identity } from "../identity/index.ts";
 import type { Store } from "../store/index.ts";
 import { repoParts, repoScope, type CodeHost } from "./codehost.ts";
-import { forwardModel, modelList, type BoxProvider, type GatewayDeps, type ModelRoute } from "./gateway.ts";
+import { forwardModel, modelList, type BoxProvider, type GatewayDeps, type ModelRoute, type Pause } from "./gateway.ts";
+import { authorize } from "../policy/index.ts";
 import { CheckSpec } from "./check.ts";
 import { SHA, stagedRef, type GitCache } from "./git.ts";
 import { branchName } from "./session.ts";
@@ -121,9 +122,14 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       // Claude plan calls Anthropic itself, on the login its box mounts: it has no model calls here.
       const provider = boxProvider(s);
       if (!provider) return status(403, `a session on ${s.provider} calls its vendor itself`);
-      // An agent box searches the web as its agent may, never on an untrusted task (ADR 0022: it reaches no connection either).
-      const web = s.spec.mode === "agent" && s.spec.web && !s.c.untrusted;
-      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, web, provider }, { ...d.gateway, store });
+      // An agent box searches the web as its agent may now (its `web.search` grant, checked on use), never on an untrusted task
+      // (ADR 0022: it reaches no connection either).
+      const ref = s.c.ref;
+      const web = s.spec.mode === "agent" && s.spec.web && !s.c.untrusted && ref !== null && (await store.tx(async (tx) => (await authorize(tx, ref, { connection: "web", tool: "search" }, await d.gateway.limits(tx, ref.ws))).kind !== "refused"));
+      // An agent run waits out a provider pause (its plan limit, a lost sign-in): its box's run state says so, for this generation.
+      const box = { ws: s.c.ws, id: s.c.sandbox, gen: s.c.gen };
+      const paused = s.spec.mode === "agent" ? (p: Pause) => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('paused', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [box.ws, box.id, box.gen, JSON.stringify(p)]))) : undefined;
+      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, web, provider, ...(paused ? { paused } : {}) }, { ...d.gateway, store });
     }),
   }));
 
@@ -273,6 +279,17 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       return ack ? serveAck(who.c, req, { inbox: d.agentInbox }) : serveInput(who.c, req, { inbox: d.agentInbox, again: async () => (await caller(req))?.c });
     });
 
+  // Whether this box is the first generation of the first box on its workspace volume: nothing ran there before it.
+  const firstOnVolume = async (c: SandboxCaller) => {
+    if (c.gen !== 1) return false;
+    const { rows } = await store.pool.query(
+      `select s.volume is not null and not exists (select 1 from core.sandboxes p where p.workspace_id = s.workspace_id and p.volume = s.volume and p.id <> s.id and p.created_at <= s.created_at) as first
+       from core.sandboxes s where s.workspace_id = $1 and s.id = $2`,
+      [c.ws, c.sandbox],
+    );
+    return rows[0]?.first === true;
+  };
+
   // An agent run's live text, published as the attempt that holds its work item now: a preview only, never kept.
   const streamed = box(async (who, req) => {
     if (who.spec?.mode !== "agent" || who.c.kind !== "session") return status(403, "forbidden");
@@ -296,8 +313,9 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     const name = params["op"] ?? "";
     if (!MODULE.test(module) || !OP.test(name)) return status(404, "no such op");
     const body: unknown = await req.json().catch(() => undefined);
-    // An agent run's repos are brought at their default branch's head (ADR 0024), never a branch or base of its own.
-    const repos = s.spec.mode === "agent" ? { repos: s.spec.repos, defaultBase: true } : { repos: [s.spec.repo], defaultBase: s.spec.base === s.spec.computerFrom };
+    // An agent run's repos are brought at their default branch's head (ADR 0024), but onto its task's workspace, which keeps
+    // what earlier runs left checked out: they started at that head only in the first box on a fresh workspace.
+    const repos = s.spec.mode === "agent" ? { repos: s.spec.repos, defaultBase: await firstOnVolume(s.c) } : { repos: [s.spec.repo], defaultBase: s.spec.base === s.spec.computerFrom };
     const r = await op(s.c.ref, module, name, body, { sandbox: s.c.sandbox, gen: s.c.gen, ...repos });
     // The box is read again before the answer leaves: a session ended, relaunched or marked untrusted meanwhile gets nothing.
     const again = await caller(req);

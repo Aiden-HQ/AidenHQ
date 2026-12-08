@@ -40,6 +40,8 @@ export const RunState = z.object({
   advice: z.number().int().default(0),
   // Why the box was stopped for making no progress (the reconciler's watchdog), the words its notice carries.
   stalled: z.string().optional(),
+  // The provider refused a call for its limit or a lost sign-in (the box gateway): the run waits it out and goes on.
+  paused: z.object({ kind: z.enum(["quota", "auth"]), resetAt: z.string().optional(), message: z.string() }).optional(),
   // The calls whose effect on this state is applied (their step names): a retried request is not applied twice.
   applied: z.array(z.string()).optional(),
   // The completed answers of the calls `applied` names, by step: a retried request reads its first answer back rather

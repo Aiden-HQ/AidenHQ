@@ -808,7 +808,7 @@ export async function startCore(
       ...(sb.publish ? { instanceRepo: sb.publish.instanceRepo } : {}),
       tools: readTools(store, tools, limits),
       render: resultText,
-      gateway: { limits, price: sb.price, ...(sb.resolve ? { resolve: sb.resolve } : {}), openrouterKey: sb.openrouterKey, ...(sb.chatgpt ? { chatgpt: sb.chatgpt } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) },
+      gateway: { limits, price: sb.price, ...(sb.resolve ? { resolve: sb.resolve } : {}), openrouterKey: sb.openrouterKey, ...(sb.chatgpt ? { chatgpt: sb.chatgpt } : {}), ...(sb.classify ? { classify: sb.classify } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) },
       // A box's container ended: the sandbox reconciler looks, and a runner's slot starts its next runner.
       wake: () => {
         reconciler.wake();

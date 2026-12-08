@@ -15,7 +15,8 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
   and no repo is needed. The agent's own model pick goes through the box gateway (OpenRouter with ZDR, or the ChatGPT plan's
   Codex backend, as legacy's gateway served both), with one spend envelope per run. A launch that open reservations crowd out
   (a burst of launches) waits for them and tries again, as legacy's held job did; the install's limit itself refuses the
-  attempt as it refuses the owned loop's.
+  attempt as it refuses the owned loop's. A provider that refuses for its plan limit or a lost sign-in pauses the run: the
+  box is told not to retry, and the attempt sleeps until the reset (or the loop's pause) and goes on, on the same thread.
 - **A task keeps its Codex thread.** CODEX_HOME is on the task's workspace volume. A run resumes the thread its task's
   last run left, under the handbook frozen when the thread began. A thread starts fresh after 20 runs or when the
   provider changes. A thread Codex can't find reruns the turn once, fresh, on the full prompt. A task's home goes with
@@ -31,7 +32,7 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
 - **The attempt waits on its box,** as `code_session` does: launch, the durable `sandbox` wait, collect. A kernel restart or
   deploy loses nothing and holds no engine slot while Codex works.
 - **Web search as legacy.** Codex's own `web_search` is live for an agent that holds `web.search` (its `web_search: disabled`,
-  or its recipe, takes that away), and never on an untrusted task. The box gateway sends Codex's `web_search` tool up unchanged, as legacy's
+  or its recipe, takes that away; the gateway checks the grant on each call), and never on an untrusted task. The box gateway sends Codex's `web_search` tool up unchanged, as legacy's
   did, and reserves an estimate of its searches with the call. The kernel's `web` tools stay offered as well.
 - **Tools over the kernel's MCP.** `/sandbox/mcp` lists the tools the loop would offer the item, less
   `code_session`, and runs each call through the loop's own dispatch as the attempt that holds the box's work item now
@@ -56,7 +57,8 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
     `**Stopped:** <reason>. Rethink the approach, or say **continue** to pick up where it stopped.`
   - The reply, close note and `NO_REPLY` follow legacy's `outcome()`.
   - The run's computer asks modules' box ops (legacy's job tools: the UI review's sign-in and evidence) as a coding session
-    does, its named repos counting as brought at their default branch; never from an untrusted run.
+    does, never from an untrusted run. Its named repos count as at their default branch only in the first box on a fresh
+    workspace (later runs find what earlier ones checked out).
   - The turn's agent messages stream to the live preview as the owned loop's text does (`/stream`, as the attempt that holds
     the box), ending when the run does.
 - **Owner chat** runs the same way, under the lane's rules kept in code: the 8 s acknowledgement, the promise check (one

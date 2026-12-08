@@ -35,6 +35,8 @@ export type SandboxOpts = {
   openrouterKey(): string | undefined;
   // The ChatGPT plan's provider, which an agent run on that plan calls through the box gateway.
   chatgpt?: GatewayDeps["chatgpt"];
+  // How each provider reads a refusal (a plan limit, a lost sign-in).
+  classify?: GatewayDeps["classify"];
   image(): string;
   skillDir?(ws: WorkspaceId, id: string): string | undefined;
   harness?(agent: { models: unknown }, plan: boolean): SessionHarness;
@@ -97,7 +99,7 @@ const roleModel = (models: Models) => (id: string): string => {
   }
 };
 
-export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>; models: Models; dataDir: string; /** The owner's own GitHub sign-in token (the github connection's default account), once the module host is up: the code host's credential where the App is not installed. */ owner?: () => Promise<string | undefined>; /** The repos the loaded modules list (`listedRepos`), once the module host is up. */ listed?: () => string[]; /** The ChatGPT plan's provider. */ chatgpt?: GatewayDeps["chatgpt"] } & ReturnType<typeof repoSettings>): SandboxOpts | undefined {
+export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>; models: Models; dataDir: string; /** The owner's own GitHub sign-in token (the github connection's default account), once the module host is up: the code host's credential where the App is not installed. */ owner?: () => Promise<string | undefined>; /** The repos the loaded modules list (`listedRepos`), once the module host is up. */ listed?: () => string[]; /** The ChatGPT plan's provider. */ chatgpt?: GatewayDeps["chatgpt"]; /** How each provider reads a refusal. */ classify?: GatewayDeps["classify"] } & ReturnType<typeof repoSettings>): SandboxOpts | undefined {
   const image = env.AIDENHQ_COMPUTER_IMAGE;
   const url = env.AIDENHQ_LAUNCHER_URL;
   const boxUrl = env.AIDENHQ_LAUNCHER_BOX_URL;
@@ -135,6 +137,7 @@ export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>
     resolve: roleModel(o.models),
     openrouterKey: () => o.vault.get("openrouter_key"),
     ...(o.chatgpt ? { chatgpt: o.chatgpt } : {}),
+    ...(o.classify ? { classify: o.classify } : {}),
     image: () => image,
   };
 }

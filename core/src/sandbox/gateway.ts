@@ -1,6 +1,6 @@
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import { GENERATION, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel, type Provider } from "../models/index.ts";
+import { GENERATION, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
 import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { isMap } from "../kinds/index.ts";
@@ -21,6 +21,8 @@ export type GatewayDeps = {
   price(model: string, provider?: BoxProvider): CatalogModel | "cold" | "unlisted";
   // The ChatGPT plan's provider, whose `send` takes a Responses body; absent, a session on it gets no model calls.
   chatgpt?: Pick<Provider, "send">;
+  // How the provider reads a refusal (its plan limit, a lost sign-in): a caller that may pause learns of one.
+  classify?(provider: BoxProvider, status: number, text: string): Classified;
   // A `role:<name>` the box names (a review combo may) as the model id the role is on this install; any other id as it is.
   resolve?(model: string): string;
   openrouterKey(): string | undefined;
@@ -160,7 +162,10 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
 // `env` is the session's envelope and `models` its allowed list, both from the sandbox's own record; null (a model check):
 // any model the install's list prices.
 // `provider`: the one the session launched on (OpenRouter unless named); the ChatGPT plan serves the Responses route only.
-export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; web?: boolean; provider?: BoxProvider }, d: GatewayDeps): Promise<Response> {
+// `paused`: told when the provider refuses for its limit or a lost sign-in; the box then gets a refusal it doesn't retry, and
+// its run waits out the pause as the owned loop's does (legacy's gateway parked the work).
+export type Pause = { kind: "quota" | "auth"; resetAt?: string; message: string };
+export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; web?: boolean; provider?: BoxProvider; paused?(p: Pause): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
   const provider = call.provider ?? "openrouter";
   if (provider !== "openrouter" && route !== "responses") return error(400, "unsupported", `the ${provider} provider serves the Responses API only`);
@@ -240,6 +245,11 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
     await tap.end();
     // Only a whole refusal naming no generation proves nothing ran; a body cut off keeps the hold for the reconciler.
     if (!generation && whole && res.status >= 400) await releaseChild(d.store, c);
+    const why = res.ok || !call.paused || !d.classify ? undefined : d.classify(provider, res.status, text);
+    if (call.paused && why && (why.kind === "quota" || why.kind === "auth")) {
+      await call.paused({ kind: why.kind, message: why.message.slice(0, 300), ...(why.resetAt ? { resetAt: why.resetAt } : {}) });
+      return error(400, why.kind === "quota" ? "provider_paused" : "provider_signed_out", `model calls are paused: ${why.message.slice(0, 300)}`);
+    }
     return new Response(text, { status: res.ok ? 502 : res.status, headers: { "content-type": res.headers.get("content-type") ?? "application/json" } });
   }
 

@@ -362,3 +362,17 @@ test("a Codex run's streamed text reaches the live preview, which ends when the 
   await l.settled(task);
   await until("the preview ends", async () => seen.includes("<done>"));
 });
+
+test("a turn the provider paused waits the pause out and goes on, on the same thread, saying nothing of a failure", async () => {
+  const l = await codexWorld({ pauseMs: 300 });
+  const agent = await l.agent("aiden");
+  const task = await l.task(agent, { title: "Paused midway" });
+  const first = await box(l, task, 1);
+  await ends(l, first, { exit: "harness_failed", final: "", why: "model calls are paused", harnessSession: "thread-p" }, { paused: { kind: "quota", message: "the plan's limit is reached" }, worked: true, created: 0 });
+  const second = await box(l, task, 2);
+  expect(second.spec.prompt).toContain("paused your last turn");
+  expect(second.spec.fresh).toBe(false);
+  await ends(l, second, { exit: "done", final: "Finished after the pause.", harnessSession: "thread-p" });
+  await l.settled(task);
+  expect((await l.comments(task)).map((c) => c.body)).toEqual(["Finished after the pause."]);
+}, 30_000);

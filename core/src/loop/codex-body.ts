@@ -5,7 +5,7 @@ import { AgentModels, type ProviderId } from "../models/index.ts";
 import { PolicyRefused } from "../policy/index.ts";
 import { sandboxIdOf, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
-import { heldUnarmed, NO_WORK_RETRIES, NO_WORK_STOPPED } from "./body.ts";
+import { heldUnarmed, NO_WORK_RETRIES, NO_WORK_STOPPED, PAUSE_MS } from "./body.ts";
 import type { TaskWaits } from "./core-kit.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
 import type { codexInbox } from "./codex-input.ts";
@@ -39,6 +39,8 @@ const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: 
 // A final that wrote a tool call as text (DeepSeek's DSML markup) goes back once on the same thread, as the loop's corrective
 // turn does; its markup is never posted.
 const MARKUP_CONTINUE = "Your last answer held tool-call markup as text, so that call was not run. Make the call through your tools now, then answer in plain words.";
+// A turn the provider's pause cut off goes on once the pause is over, on the same thread.
+const PAUSED_CONTINUE = "The model provider paused your last turn (its usage limit or sign-in); it is back now. Continue where you left off.";
 const MARKUP_STOPPED = "**Stopped:** the agent wrote a tool call as text instead of making it, so it did not run.";
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
 const AGAIN = "Say **continue** to pick up where it stopped.";
@@ -199,6 +201,24 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           ? { ...own, ...(own.close ? {} : { close: carried.close, closeNote: carried.closeNote }), reported: [carried.reported, own.reported].filter(Boolean).join("\n\n") || undefined, worked: own.worked || carried.worked, reads: [...(carried.reads ?? []), ...(own.reads ?? [])], ...(own.wrote || carried.wrote ? { wrote: true as const } : {}) }
           : own;
         const steps = end.steps + (carried?.steps ?? 0);
+        // The provider paused mid-turn (its plan limit, a lost sign-in): the run waits it out as the owned loop's does, then the
+        // same thread goes on. What the turn did before stands.
+        if (own.paused && end.exit !== "done" && !(end.stopReason && QUIET_STOPS.has(end.stopReason))) {
+          const pause = own.paused;
+          // Until the vendor's reset time when it names one, else the owned loop's pause.
+          const at = z.number().parse(
+            await a.step(`codex:${turn}:paused`, async () => {
+              const now = d.now().getTime();
+              const reset = pause.resetAt ? Date.parse(pause.resetAt) : NaN;
+              return Number.isFinite(reset) && reset > now ? reset : now + (d.pauseMs ?? PAUSE_MS);
+            }),
+          );
+          await a.sleepUntil(`codex:${turn}:paused`, new Date(at), { kind: "model", state: pause.kind, message: pause.message.slice(0, 300) });
+          carried = { close: state.close, closeNote: state.closeNote, reported: state.reported, worked: state.worked, reads: state.reads, ...(state.wrote ? { wrote: true as const } : {}), steps };
+          turn++;
+          prompt = { prompt: PAUSED_CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${PAUSED_CONTINUE}` };
+          continue;
+        }
         const carry = () => (carried = { close: state.close, closeNote: state.closeNote, reported: state.reported, worked: state.worked, reads: state.reads, ...(state.wrote ? { wrote: true as const } : {}), steps });
         if (end.exit === "done" && leaksMarkup(end.final)) {
           if (!markup) {

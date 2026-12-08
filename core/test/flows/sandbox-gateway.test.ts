@@ -73,6 +73,11 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
     await tx.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, 'w1', $2, $3, 0, 1, 'o')", [ws, agent, task]);
     await tx.query("insert into core.pending (workspace_id, agent_id, task_id, revision, item, live_run) values ($1, $2, $3, 1, 'w1', 'run-1')", [ws, agent, task]);
     await tx.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, 'run-1', $2, $3, 's', 'w1', 'owner', 1)", [ws, agent, task]);
+    // An agent run's hosted search needs its agent's web.search grant, checked on each call.
+    if (o.agent && o.agent.web !== false) {
+      await tx.query("insert into core.tools (workspace_id, connection, tool, access, description, input_schema) values ($1, 'web', 'search', 'read', 'search', '{}')", [ws]);
+      await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'web', 'search')", [ws, agent]);
+    }
     return { agent, task };
   });
   const ref: AttemptRef = { ws, agent: ids.agent, task: ids.task, attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" };
@@ -103,7 +108,7 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
     ? { sandbox: sbx, mode: "agent", prompt: "p", handbook: "", fresh: false, web: o.agent.web ?? true, repos: o.agent.repos ?? [], notes: [], agent: "A", harness: "codex", model: MODEL, effort: "high", models: [MODEL], skills: [], deadlineAt: code.deadlineAt, kernelUrl: code.kernelUrl }
     : code;
   await db.owner.tx((tx) =>
-    tx.query("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec, envelope, provider) values ($1, $2, 'session', 'w1', 'run-1', $3, $4, 'running', $5, $6, $7)", [
+    tx.query("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec, envelope, provider, volume) values ($1, $2, 'session', 'w1', 'run-1', $3, $4, 'running', $5, $6, $7, $8)", [
       ws,
       sbx,
       ids.agent,
@@ -111,6 +116,7 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
       JSON.stringify(spec),
       env.id,
       o.provider ?? "openrouter",
+      o.agent ? "ws-0123456789ab" : null,
     ]),
   );
   const or = fakeServer();
@@ -148,6 +154,7 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
       upstream: o.upstream ?? or.url,
       trueUp: async () => 0.25,
       ...(o.chatgpt ? { chatgpt: { send: async (body: Record<string, unknown>) => o.chatgpt!(body) } } : {}),
+      classify: (_p, status, text) => (status === 429 && text.includes("usage_limit_reached") ? { kind: "quota" as const, message: "the plan's limit is reached", resetAt: new Date(2_000_000_000_000).toISOString() } : { kind: "transient" as const, message: text }),
     },
     ...(o.stream ? { agentStream: o.stream } : {}),
     wake: () => void woken++,
@@ -738,10 +745,14 @@ test("an agent run's own computer asks box ops as a coding session does: its nam
   const r = await w.post("/v1/jobtools/module/design/app-session", { app: "acme" });
   expect(r.status).toBe(200);
   expect(w.asked).toEqual([{ ref: w.ref, module: "design", op: "app-session", body: { app: "acme" }, session: { sandbox: w.sbx, gen: 1, repos: ["acme/app", "acme/docs"], defaultBase: true } }]);
+  // A later box on the same workspace (or a relaunched generation) holds whatever earlier runs checked out: not the default base.
+  await w.db.owner.tx((tx) => tx.query("insert into core.sandboxes (workspace_id, id, kind, work_item, state, spec, deadline_at, volume, created_at) select workspace_id, 'sbx_00000000000000000000000a', kind, work_item, 'collected', spec, deadline_at, volume, created_at - interval '1 hour' from core.sandboxes where id = $1", [w.sbx]));
+  expect((await w.post("/v1/jobtools/module/design/app-session", { app: "acme" })).status).toBe(200);
+  expect(w.asked.at(-1)?.session).toMatchObject({ defaultBase: false });
   // Never from an untrusted run.
   await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
   expect((await w.post("/v1/jobtools/module/design/app-session", { app: "acme" })).status).toBe(403);
-  expect(w.asked).toHaveLength(1);
+  expect(w.asked).toHaveLength(2);
 });
 
 test("an agent run on the ChatGPT plan calls the Codex backend through the gateway, priced on the plan's list and billed to its envelope", async () => {
@@ -771,6 +782,24 @@ test("an agent run on the ChatGPT plan calls the Codex backend through the gatew
   // A coding session on the plan's provider gets no model calls here.
   const code = await world({ provider: "chatgpt", chatgpt: () => new Response("{}") });
   expect((await code.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(403);
+});
+
+test("a revoked web.search grant turns an agent box's hosted search off on its next call", async () => {
+  const w = await world({ agent: {} });
+  w.or.reply({ status: 200, body: JSON.stringify({ id: "gen-w2", object: "response", usage: { input_tokens: 1, output_tokens: 1, cost: 0.001 } }), headers: { "content-type": "application/json" } });
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "web_search" }] })).status).toBe(200);
+  await w.db.owner.tx((tx) => tx.query("delete from core.grants where connection = 'web'"));
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "web_search" }] })).status).toBe(403);
+});
+
+test("a provider's plan limit pauses an agent run: the box is told not to retry and its run state says when it resets", async () => {
+  const limit = JSON.stringify({ error: { code: "usage_limit_reached", resets_at: 2_000_000_000 } });
+  const w = await world({ agent: {}, provider: "chatgpt", chatgpt: () => new Response(limit, { status: 429, headers: { "content-type": "application/json" } }) });
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(r.status).toBe(400);
+  expect(((await r.json()) as { error: { type: string } }).error.type).toBe("provider_paused");
+  const state = (await w.db.store.pool.query("select run_state from core.sandboxes where id = $1", [w.sbx])).rows[0]?.run_state;
+  expect(state).toMatchObject({ paused: { kind: "quota", message: expect.any(String) } });
 });
 
 test("an agent run's streamed text reaches the live preview as the attempt that holds it; a coding session's never does", async () => {
