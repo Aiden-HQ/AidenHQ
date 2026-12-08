@@ -721,8 +721,12 @@ export const Manifest = z.strictObject({
   events: z.strictObject({ kinds: z.array(text) }).optional(),
   calls: Calls.optional(),
   migrations: z.boolean().optional(),
-  // The cutover (phase 8): the legacy files this module's `legacy_import` op reads, relative to the legacy root.
-  legacy_import: z.strictObject({ files: z.array(text).min(1) }).optional(),
+  // The cutover (phase 8): the legacy files this module's `legacy_import` op reads, relative to the legacy root, and the legacy
+  // warehouse tables (`src_<schema>.<table>`) whose rows it is handed, which the warehouse copy then leaves to it.
+  legacy_import: z
+    .strictObject({ files: z.array(text).default([]), warehouse: z.array(z.string().regex(/^src_[a-z0-9_]+\.[a-z_][a-z0-9_]*$/)).optional() })
+    .refine((l) => l.files.length > 0 || (l.warehouse?.length ?? 0) > 0, "legacy_import names at least one file or warehouse table")
+    .optional(),
   worker: z.strictObject({ entry: text }).optional(),
   license: text.optional(),
   replaces: z.array(name).optional(),

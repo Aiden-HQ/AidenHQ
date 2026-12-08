@@ -40,6 +40,9 @@ export const Table = z.strictObject({
   // A history write never revives a row whose `deleted` column is true, nor overwrites one whose `edited` time is newer.
   deleted: Ident.optional(),
   edited: Ident.optional(),
+  // Readers (agents' warehouse_query, an app's reads) select the table itself, as they do a view: a people table that other
+  // tables' rows join (`USERS`).
+  open: z.boolean().optional(),
 });
 export type Table = z.infer<typeof Table>;
 

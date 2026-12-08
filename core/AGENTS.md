@@ -84,7 +84,9 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   `warehouseReader` in `src/sources/schema.ts`; cursors are the module's own table), in-app requests (the gate's `/.aidenhq/ask` and `/.aidenhq/requests` forward each, with the visitor it verified, to
   `/v1/gate/app-request/{new,one,mine}`, `src/runtime/app-requests.ts`: one child task per viewer under the app's durable task; the owner's own request is the chief of staff's `app_request_from_owner` tool),
   people roles (`core.app_roles`), `app_run_request` (`AppPort.run`, the launcher's `/runs/<id>/exec`), build records and the people
-  tables. The apps connection opens no tool to apps (`tools.app: []`): an app reads sources through its own login only.
+  tables (`src/people.ts`: the hourly `people` tick proposes a link where every source's open `users` table gives the same email,
+  legacy's rules; `person_identity_decide` settles one; the cutover hands it legacy's `src_meta.person*` rows through
+  `legacy_import.warehouse`). The apps connection opens no tool to apps (`tools.app: []`): an app reads sources through its own login only.
 - Pull request previews (setting `app_previews`): the apps platform's subscriber (`core/modules/apps-platform/src/previews.ts`) keeps the
   open PRs from the change feed's events and, on each event and its minute tick, asks the kernel to run the newest 3 same-repository PRs
   into each eligible app's deploy branch (a shared app whose `own_repo`/`repo` is in an agents org and in `github_repos`) and to remove the rest. The kernel
@@ -191,7 +193,8 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   modules under `local-modules/<name>/`) by `import --archive` as root once legacy is stopped (`src/cutover/archive.ts`), kept there,
   listed in the import report and reported once by the chief of staff; a module's `legacy_import` may read it from there later.
   What of the warehouse the import cannot carry (a schema neither `src_*` nor `app_*`, a keyless `src_*` table) is dumped whole
-  (custom format) into `legacy-archive/warehouse/` the same way. Live data is carried, never archived: the local code host's bare
+  (custom format) into `legacy-archive/warehouse/` the same way. A legacy `src_*` table with no table of its name in the new core that a
+  module declares in `legacy_import.warehouse` is left by the warehouse copy and handed to that module's import as rows. Live data is carried, never archived: the local code host's bare
   repositories go whole into the kernel's (`carryLocalRepos`), the server manager's state folder into its service's volume.
   `test/flows/cutover-census.test.ts` checks the map names every store, table and file legacy's official modules and kernel can create.
 - The release image and the kernel's lifecycle (phase 7): `Dockerfile` (build context: the repository root; `bun run build:image`) holds the
