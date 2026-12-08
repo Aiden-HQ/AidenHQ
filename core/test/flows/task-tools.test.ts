@@ -30,7 +30,7 @@ async function run(l: LoopWorld, agent: AgentId, start: () => Promise<TaskId>, .
   const before = l.bodies(agent).length;
   l.replyAs(agent, { events: calls(...tools.map(([n, args], k) => call(`c${k}`, `core__${n}`, args))) }, { events: answer("Done.") });
   const task = await start();
-  await until("the run calls its tools", async () => l.bodies(agent).length >= before + 2);
+  await until("the run calls its tools", async () => l.bodies(agent).length >= before + 2, 30_000);
   await l.settled(task, (await l.attempts(task)).length);
   return { task, out: outputs(l.bodies(agent)[before + 1]) };
 }

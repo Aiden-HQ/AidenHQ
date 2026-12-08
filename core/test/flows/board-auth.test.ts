@@ -766,6 +766,8 @@ test("a link replaced while its holder's account is being made creates no accoun
     const lost = await racing;
     expect([lost.status, (await lost.json()).code]).toEqual([422, "invalid_invite"]);
   } finally {
+    // A failed wait leaves the row held: end the transaction (a harmless no-op after the commit) before the client goes back to the pool.
+    await held.query("rollback").catch(() => undefined);
     held.release();
   }
   expect((await b.w.core.store.pool.query("select 1 from core.users where email = 'ray@example.com'")).rowCount).toBe(0);
