@@ -24,9 +24,10 @@ test("a message whose update failed is read back from history before the next on
   let fails = 1;
   td.on("getChat", () => {
     if (fails-- > 0) throw new TdError(500, "Timeout");
-    return chat(7, 5);
+    return chat(7, 6);
   });
-  td.on("getChatHistory", { messages: [msg(5)] });
+  // History already holds message 6, still to come as its own update: recovery stops at the failed message.
+  td.on("getChatHistory", { messages: [msg(6), msg(5)] });
   await ingest.handle({ _: "updateNewMessage", message: msg(5) });
   await ingest.handle({ _: "updateNewMessage", message: msg(6) });
   expect(ids()).toEqual(["5", "6"]);
