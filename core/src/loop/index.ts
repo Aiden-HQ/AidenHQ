@@ -5,7 +5,7 @@ export type { PromptId, Prompts } from "./prompts.ts";
 export { applies, contextBlocks, PromptApplies, render, ToolView, type AgentView, type Context, type Envelope, type Facts, type Item, type Line } from "./render.ts";
 export { codexPrompt, type CodexPromptOptions } from "./codex-prompt.ts";
 export { loadSkills, type Skill, type SkillIndex } from "./skills.ts";
-export type { Deploy, DeployPort, PageFetch, SetupGuide, SetupGuidePort, TaskSearch } from "./core-kit.ts";
+export type { Deploy, DeployPort, FlowRead, PageFetch, SetupGuide, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 export { installWebTools, WEB } from "./web.ts";
 export { createLoop, type HostPorts } from "./loop.ts";
 export { myChat, ownerWords } from "./task-tools.ts";

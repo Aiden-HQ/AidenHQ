@@ -41,12 +41,13 @@ async function resolveFindings(a: Record<string, unknown>, ctx: HostApi): Promis
   const list = (key: string, max: number): string[] | undefined => {
     const v = a[key];
     if (v === undefined) return undefined;
-    if (!Array.isArray(v) || !v.length || v.length > max || v.some((x) => typeof x !== "string" || !x || x.length > 300)) throw new Error(`${key} is a list of 1 to ${max} texts`);
-    return v as string[];
+    const parsed = z.array(z.string().min(1).max(300)).min(1).max(max).safeParse(v);
+    if (!parsed.success) throw new Error(`${key} is a list of 1 to ${max} texts`);
+    return parsed.data;
   };
   const one = (key: string, max: number): string | undefined => (a[key] === undefined ? undefined : need(a, key, max));
   const id = one("finding_id", 64);
-  const ids = list("finding_ids", 1000);
+  const ids = list("finding_ids", VERDICT_MAX_IDS);
   const [pkg, version, vuln] = [one("package", 300), one("version", 300), one("vuln_id", 100)];
   const targets = list("targets", VERDICT_MAX_IDS);
   const scoped = pkg !== undefined || version !== undefined || vuln !== undefined;

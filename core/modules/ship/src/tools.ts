@@ -30,11 +30,13 @@ const RESETTABLE = new Set([
 function drop(m: Dict, path: string[]): Dict {
   const [k, ...rest] = path;
   const out = { ...m };
-  if (!rest.length) { delete out[k as string]; return out; }
-  const sub = isMap(m[k as string]) ? m[k as string] : undefined;
-  if (!isMap(sub)) return out;
-  const left = drop({ ...sub }, rest);
-  if (Object.keys(left).length) out[k as string] = left; else delete out[k as string];
+  if (k === undefined) return out;
+  const sub = m[k];
+  if (!rest.length) delete out[k];
+  else if (isMap(sub)) {
+    const left = drop({ ...sub }, rest);
+    if (Object.keys(left).length) out[k] = left; else delete out[k];
+  }
   return out;
 }
 
@@ -49,14 +51,15 @@ export function applyChange(raw: unknown, repo: string, change: unknown): Dict {
   else if (typeof change === "string") holder[key] = change;
   else if (isMap(change)) {
     const base: Dict = typeof old === "string" ? { preset: old } : isMap(old) ? old : {};
-    const { reset, ...fields } = change;
-    if (reset !== undefined && !Array.isArray(reset)) throw new Error('reset is a list of fields, such as ["caps.rounds", "by_tier.trivial.merge"]');
+    const { reset: asked, ...fields } = change;
+    const reset = z.array(z.string()).optional().safeParse(asked);
+    if (!reset.success) throw new Error('reset is a list of fields, such as ["caps.rounds", "by_tier.trivial.merge"]');
     const nested = (k: string) => (isMap(fields[k]) ? { [k]: { ...(isMap(base[k]) ? base[k] : {}), ...fields[k] } } : {});
     const tiers = isMap(fields.by_tier) ? { by_tier: Object.fromEntries([...Object.keys(isMap(base.by_tier) ? base.by_tier : {}), ...Object.keys(fields.by_tier)].map((t) => [t, { ...(isMap(base.by_tier) && isMap(base.by_tier[t]) ? base.by_tier[t] : {}), ...(isMap(fields.by_tier) && isMap(fields.by_tier[t]) ? fields.by_tier[t] : {}) }])) } : {};
     let entry: Dict = { ...base, ...fields, ...nested("caps"), ...nested("unwatched"), ...tiers };
-    for (const p of (reset as unknown[] | undefined) ?? []) {
-      if (!RESETTABLE.has(String(p))) throw new Error(`can't reset ${String(p).slice(0, 40)} (one of ${[...RESETTABLE].join(", ")})`);
-      entry = drop(entry, String(p).split("."));
+    for (const p of reset.data ?? []) {
+      if (!RESETTABLE.has(p)) throw new Error(`can't reset ${p.slice(0, 40)} (one of ${[...RESETTABLE].join(", ")})`);
+      entry = drop(entry, p.split("."));
     }
     holder[key] = entry;
   } else throw new Error("change is a preset name (cautious or full), a map of fields, or null");
@@ -85,8 +88,9 @@ export function plan(input: unknown, raw: unknown, paused: boolean, fleet: strin
     let value: Dict;
     if (a.remove) {
       if (!removable(a.repo, fleet, key !== undefined)) throw new Error(`${a.repo} has no entry of its own to remove (a fleet repo stays covered)`);
+      const repo = a.repo;
       const base: Dict = structuredClone(isMap(raw) ? raw : {});
-      base.repos = Object.fromEntries(Object.entries(isMap(base.repos) ? base.repos : {}).filter(([k]) => !sameRepo(k, a.repo as string)));
+      base.repos = Object.fromEntries(Object.entries(isMap(base.repos) ? base.repos : {}).filter(([k]) => !sameRepo(k, repo)));
       value = base;
       summary.push(`${a.repo}: removed from Ship`);
     } else {

@@ -1,12 +1,11 @@
 import { z } from "zod";
-import type { JourneyDecl } from "../board/reads/flow.ts";
 import { startOfDay } from "../notify/index.ts";
 import { scopeOf } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import { AgentModels, ModelError, type Models, type Role } from "../models/index.ts";
 import type { ContextDeps } from "./context.ts";
-import type { DeployPort, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
+import type { DeployPort, FlowRead, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 import type { IsolatedRun } from "./pdf.ts";
 import type { BilledCall, ToolEnv } from "./tools.ts";
 
@@ -21,7 +20,7 @@ export type EnvDeps = Pick<ContextDeps, "prompts" | "skills" | "facts" | "now"> 
   fetchPage?: PageFetch;
   searchTasks?: TaskSearch;
   deploy?: DeployPort;
-  journeys?: () => JourneyDecl[];
+  flowReport?: FlowRead;
 };
 
 const AgentRow = z.object({ chat: z.boolean(), models: z.unknown(), model: z.string(), effort: z.string().nullable(), skills: z.array(z.string()), standing: z.boolean(), every: z.unknown(), executor: z.object({ model: z.string().optional(), effort: z.string().optional(), provider: z.string().optional() }).nullable() });
@@ -77,7 +76,7 @@ export async function runEnv(d: EnvDeps, a: AttemptCtx): Promise<{ row: AgentRow
     ...(d.fetchPage ? { fetchPage: d.fetchPage } : {}),
     ...(d.searchTasks ? { searchTasks: d.searchTasks } : {}),
     ...(d.deploy ? { deploy: d.deploy } : {}),
-    ...(d.journeys ? { journeys: d.journeys } : {}),
+    ...(d.flowReport ? { flowReport: d.flowReport } : {}),
     counters: { created: 0, advice: 0 },
   };
   return { row, chat, standing, scope, taskSince, env };

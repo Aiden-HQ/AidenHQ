@@ -128,7 +128,7 @@ test("finding_verdict records one verdict over a verified group, each row keepin
   await tool(h, "security_record_scan", { result: result([finding({ finding_id: "g9", package: "zlib" })]) });
   await refused({ finding_ids: ["g9", "nope"], verdict: "confirmed" }, "no finding nope");
   expect(await rows(h, "select verdict from mod_security.findings where finding_id = 'g9'")).toEqual([{ verdict: null }]);
-  await refused({ finding_ids: Array.from({ length: 201 }, (_, i) => `x${i}`) }, "over the 200");
+  await refused({ finding_ids: Array.from({ length: 201 }, (_, i) => `x${i}`) }, "1 to 200");
 });
 
 test("a pass that scanned no target is recorded failed and keeps the findings it could not verify", async () => {

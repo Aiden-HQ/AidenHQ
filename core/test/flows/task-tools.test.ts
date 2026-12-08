@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
 import { setupGuide } from "../../src/board/index.ts";
-import { AttemptId, TaskId, type Actor, type AgentId, type Authority } from "../../src/kinds/index.ts";
+import { flow } from "../../src/board/reads/flow.ts";
+import { AttemptId, TaskId, WorkspaceId, type Actor, type AgentId, type Authority } from "../../src/kinds/index.ts";
 import { isolatedRunner } from "../../src/modhost/index.ts";
 import { block, close, comment, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
@@ -441,7 +442,7 @@ test("the daily brief's Still open: fleet_status lists the owner's idle tasks, t
 }, 30_000);
 
 test("flow_report: the period's totals and journeys, and one task's journey by number", async () => {
-  w = await loopWorld();
+  w = await loopWorld({ flowReport: async (tx, o) => flow(tx, WorkspaceId.parse((await tx.query("select id from core.workspaces")).rows[0]?.id), o) });
   const l = w;
   const aiden = await l.agent("chief-of-staff");
   await grantCore(l, aiden, "flow_report");

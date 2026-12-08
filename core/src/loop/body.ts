@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import type { JourneyDecl } from "../board/reads/flow.ts";
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import { WriteId, type AgentId } from "../kinds/index.ts";
@@ -16,7 +15,7 @@ import { fence } from "./fence.ts";
 import { parse, type ParseTurn } from "./parse.ts";
 import { fromComputer, suspends, type Item } from "./render.ts";
 import type { CodeSession } from "../sandbox/index.ts";
-import type { DeployPort, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
+import type { DeployPort, FlowRead, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 import type { StreamBus } from "./stream.ts";
 import { billedTurn } from "./billing.ts";
 import { coreToolOf, refOf, sideCall, type BilledCall, type Status } from "./tools.ts";
@@ -70,7 +69,7 @@ type BodyDeps = ContextDeps & {
   fetchPage?: PageFetch;
   searchTasks?: TaskSearch;
   deploy?: DeployPort;
-  journeys?: () => JourneyDecl[];
+  flowReport?: FlowRead;
 };
 
 const Called = z.union([z.object({ turn: Turn }), z.object({ paused: z.enum(["quota", "auth"]), message: z.string() })]);

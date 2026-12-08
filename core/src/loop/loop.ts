@@ -1,5 +1,4 @@
 import type { Models } from "../models/index.ts";
-import type { JourneyDecl } from "../board/reads/flow.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody } from "../work/index.ts";
 import type { CodeSession } from "../sandbox/index.ts";
@@ -10,7 +9,7 @@ import type { ContextDeps } from "./context.ts";
 import { createReviewer } from "./review.ts";
 import type { IsolatedRun } from "./pdf.ts";
 import { createStream, type StreamBus } from "./stream.ts";
-import type { DeployPort, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
+import type { DeployPort, FlowRead, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 import { coreTools, type BilledCall } from "./tools.ts";
 import { codexCalls } from "./codex-tools.ts";
 import { createCodexBody, type CodexBodyDeps } from "./codex-body.ts";
@@ -21,7 +20,7 @@ import type { AttemptCtx } from "../work/index.ts";
 import type { AttemptRef } from "../kinds/index.ts";
 
 // What the context reads from the module host, when the core runs one: the loaded modules and their skills.
-export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides"> & { setupGuide?: SetupGuidePort; journeys?: () => JourneyDecl[] };
+export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides"> & { setupGuide?: SetupGuidePort; flowReport?: FlowRead };
 
 type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   models: Models;

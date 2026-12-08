@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { JourneyDecl } from "../board/reads/flow.ts";
 import { TaskId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import type { Models } from "../models/index.ts";
 import { PolicyRefused, type BilledOpts } from "../policy/index.ts";
@@ -34,6 +33,9 @@ export type Deploy = {
 export type DeployPort = () => Promise<Deploy>;
 /** A keyword search over tasks, best match first (`open`: only tasks not done or cancelled, before the limit applies), within the caller's transaction. */
 export type TaskSearch = (tx: Tx, ws: string, q: string, o: { limit: number; open: boolean }) => Promise<{ identifier: string; status: string; title: string }[]>;
+/** The fleet's flow over a window, as the Board draws it: totals, each declared journey, code churn and the latest tasks (one task's alone when `task` is given). */
+export type FlowRead = (tx: Tx, o: { since: Date; limit: number; now: Date; task?: number }) => Promise<unknown>;
+
 export type ToolEnv = {
   a: AttemptCtx;
   store: Store;
@@ -55,8 +57,8 @@ export type ToolEnv = {
   searchTasks?: TaskSearch;
   // The updater's view of the live deploy; absent where the install has no updater (a development run).
   deploy?: DeployPort;
-  // The journeys the loaded modules declare (`flow_report` reads the lifecycles over them); absent without a module host.
-  journeys?: () => JourneyDecl[];
+  // The Flow read `flow_report` answers from (the Board's, over the journeys the loaded modules declare); absent without a module host.
+  flowReport?: FlowRead;
   // Rebuilt in the same order on every replay, so they count what the journal holds.
   // Per run: tasks it created, and advisor answers it got (replayed calls count again, so a rerun counts the same).
   counters: { created: number; advice: number };
