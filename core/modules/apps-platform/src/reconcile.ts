@@ -5,12 +5,12 @@ import { CLAIM_STALE_S } from "./incidents.ts";
 // The reconcile pass (ported from apps-mcp loops.ts reconcileTick): an app deploys itself when its branch moves, and once it is
 // first declared. The code hosts announce a branch move (`push`, the change feed's and the local code host's), which leaves the
 // app's ask here; the minute tick files each ask as the module's own `app_deploy`, the one deploy path. A deploy that ran,
-// healthy or not, settles its commit; one that never got running (a build or host error) is filed again at the next tick, with
-// no limit (legacy retried each tick), and raised once after BUILD_ATTEMPTS failures. A branch reset to a commit that ever ran
+// healthy or not, settles its commit; one that never got running (a build or host error) is filed again at the next tick, BUILD_ATTEMPTS
+// in all (legacy's cap per commit), then raised once and left alone until a new commit arrives. A branch reset to a commit that ever ran
 // deploys nothing (legacy: that commit's deploys settle it). Stateful apps deploy only when asked (their `auto_deploy` turns it on).
 
 type Query = HostApi["db"]["query"];
-/** The failed deploys of one commit (none of them got running) after which the app's incident is raised, once; retries go on. */
+/** The failed deploys of one commit (none of them got running) after which the app's incident is raised, once, and the commit is not tried again. */
 export const BUILD_ATTEMPTS = 3;
 // A filed deploy's call lasts at most five minutes (the tool cap); it is filed again only after that.
 const REFILE_MIN = 6;
@@ -84,8 +84,11 @@ export async function reconcileTick(ctx: HostApi): Promise<void> {
         continue;
       }
       const tries = Number(r.tries);
-      // Raised once per ask (the kernel files each key once); the retries go on every tick, as legacy's did.
-      if (tries >= BUILD_ATTEMPTS) out.push({ tool: "app_incident", args: { app, kind: "build_failed", detail: `the deploy of ${sha ? sha.slice(0, 12) : "its branch head"} never got running after ${tries} tries (a build or host error): it is tried again every minute; run app_deploy to see why` }, key: `auto-deploy-failed:${app}:${token}` });
+      if (tries >= BUILD_ATTEMPTS) {
+        // Once per ask: the kernel files each key once. A new commit is a new ask and tries again.
+        out.push({ tool: "app_incident", args: { app, kind: "build_failed", detail: `the deploy of ${sha ? sha.slice(0, 12) : "its branch head"} never got running after ${tries} tries (a build or host error): run app_deploy to see why` }, key: `auto-deploy-failed:${app}:${token}` });
+        continue;
+      }
       // Under way: a deploy asked and building (an older auto ask's is replaced by this one), a claim fresh enough to be a live
       // operation, or a filing still in its time.
       const busy = await q(

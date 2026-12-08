@@ -107,14 +107,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   domain: {
     title: "Domain",
-    doc: "Exposure cloudflare only: the zone on the owner's Cloudflare account everything is served under, one label deep (ops/setup.sh --exposure cloudflare --domain writes it with board_hostname board.<domain>, admin_hostname signin.<domain>, app_login password and the tunnel in edge). scripts/edge.ts adds the module door at door.<domain> and every app's door at <app>.<domain> through one *.<domain> rule to the gate.",
-    writers: ["owner"],
-    install: true,
-    apply: "host",
-  },
-  board_hostname: {
-    title: "Board hostname",
-    doc: "Exposure cloudflare only: the board's own hostname on the Cloudflare tunnel (setup writes board.<domain>), behind board sign-in (password and authenticator) with no Cloudflare Access in front, the same exposure as public mode. Needs settings.edge (the tunnel) and admin_hostname; scripts/edge.ts adds the ingress rule to 127.0.0.1:3121 and refuses a hostname an app or My apps already uses.",
+    doc: "Exposure cloudflare only: the zone on the owner's Cloudflare account everything is served under, one label deep (ops/setup.sh --exposure cloudflare --domain writes it, with the board at board.<domain>, sign-in at signin.<domain>, app_login password and the tunnel in edge). scripts/edge.ts adds the module door at door.<domain> and every app's door at <app>.<domain> through one *.<domain> rule to the gate.",
     writers: ["owner"],
     install: true,
     apply: "host",

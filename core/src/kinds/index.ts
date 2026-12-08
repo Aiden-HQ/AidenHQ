@@ -93,7 +93,6 @@ export const HostConfig = z.strictObject({
   timezone: z.string().nullable(),
   exposure: z.enum(["public", "tailscale", "cloudflare", "local", "gateway"]).nullable(),
   domain: z.string().optional(),
-  board_hostname: z.string().optional(),
   app_front: z.string().optional(),
   // Every hostname an enabled app, or My apps, is shared at: the Cloudflare tunnel routes each, whatever its zone.
   app_hosts: z.array(z.string()).optional(),
