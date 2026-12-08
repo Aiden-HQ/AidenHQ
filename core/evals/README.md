@@ -31,18 +31,34 @@ bun run eval --workload aiden --from 2026-12-05 --to 2026-12-07 --runtime codex 
   boxes run on runc. The world removes its boxes and volumes when the case ends.
 - The model calls go through the box gateway to OpenRouter on the eval key, ZDR, with no answer cache: a re-run spends again.
   The judge still uses the cache.
-- Codex's shell is the image's tape shim (`codex/tape-shell.ts`): Codex runs every command as `bash -lc <command>`, and the shim
-  sends it to the replay (`shell-tape.ts`, from the agent-shell spike), never to a real shell. A command the legacy run's shell
-  recorded gets that output and exit code, once per recording; a plain read of the agent's own skill files (`cat`,
-  `sed -n 'a,bp'`, `head -n`) is answered from the skill index; anything else answers `not_recorded` and counts as a tape
-  miss. So legacy shell work no longer leaves a case uncovered (a `gh` write still does), and no command runs or reaches the
-  network. The shim's tool is answered by the replay and never listed to Codex. Intake's batches stay on the loop.
+- Codex's shell is the image's tape shim (`codex/tape-shell.ts`). Codex runs every command as `bash -lc <command>`; the shim asks
+  the replay first (`shell-tape.ts`): a line the legacy run's shell recorded gets that output and exit code, once per recording,
+  and a plain read of the agent's own skill files (`cat`, `sed -n 'a,bp'`, `head -n`) is answered from the skill index. Any
+  other line runs in the box itself, which is real: `ls /workspace`, `pwd`, `env`, `git status`, `rg` give the box's own answer.
+  Inside a running line, the commands that read outside the box never run: `gh`, `curl`, `wget` and `git` are shims there,
+  answered by what they read, as GitHub tool reads are (a pull request or issue by repo and number, a commit by sha, a file by
+  path and ref, any other URL by itself, a remote's refs, the commits a `git` read names), from the case's tape, then from the
+  store's recordings in the hour before the case (any time before for a commit). A read with no recording of its object answers
+  `not_recorded` and counts as a tape miss. What the box's own `gh` answers without a login (`gh auth status`, a call naming no
+  repository, a refused write) is answered as the box does; `git` in a checkout the box holds runs for real. Other network
+  access from a box (a script's own HTTP call) is not intercepted: a limit of the replay. Legacy shell work no longer leaves a
+  case uncovered (a `gh` write still does). Intake's batches stay on the loop.
 - A Docker that runs AidenHQ CI runners is refused: a launcher retires runner containers that are not its own.
 - The image's `/etc/codex/managed_config.toml` turns off Codex's hosted `web_search` (no tape serves it) and its shell
   snapshot, above the runner's flags.
-- The report adds `runtime: "codex"` and `codex`: the shell's answers (`served`, `skill`, `missed`), the cases with a non-shell
-  miss, Codex's own time per tool call (from its session log), and the score on the cases the loop's run covers alone, to
-  compare with a loop baseline.
+- The report adds `runtime: "codex"` and `codex`: the shell's lines by how each was answered (`recorded`, `skill`, `box`;
+  `missed`: lines with an outside read no recording answered), its outside reads (`reads_served`, `reads_missed`, `reads_box`),
+  the cases with a shell miss and with a non-shell miss, Codex's own time per tool call (from its session log), and the score on
+  the cases the loop's run covers alone, to compare with a loop baseline.
+- With `--dump <file>` (one model), each agent case's replay is also appended to `<file>.cases.ndjson` as it ends; a re-run with
+  the same `--dump` takes those cases as they are and replays the rest (the file goes when the dump is written). Every Docker
+  call the eval makes is bounded (2 minutes): a wedged Docker fails one call, not the run.
+- The replay world has the fleet's shape the modules declare (whom each agent reports to, the settler), so a lead's comment on a
+  teammate's task starts work as in the core. A comment the agent posts on another task counts as done for the judge, as
+  legacy's do.
+- `--judge <model>[:effort]` sets the pairwise judge (default: the checker role). `--rejudge a.json,b.json --judge … --dump
+  <out>` judges earlier single-model `--dump` files again with that judge, on the cases judged in all of them, rebuilding what the judge
+  reads from each run with today's code: two arms (the loop and Codex) compare on the same cases with the same judge.
 
 ## Every agent's eval
 
