@@ -202,7 +202,7 @@ test("a front door address re-renders only when it changes, is a tailnet address
   expect(a.config.read().front).toEqual({ address: "100.83.83.30", port: 8445 });
   await a.push({ revision: "r2", app_front: "100.83.83.30:8445", timezone: "UTC" });
   expect(a.calls.filter((c) => c.startsWith("front"))).toEqual(["front 100.83.83.30:8445"]);
-  for (const bad of ["95.216.21.102:8445", "100.83.83.30:80", "100.83.83.30:3130", "100.83.83.30", "host:8445", "100.200.1.1:8445"]) expect([bad, (await a.push({ revision: "r3", app_front: bad })).state]).toEqual([bad, "failed"]);
+  for (const bad of ["95.216.21.102:8445", "100.83.83.30:80", "100.83.83.30:3130", "100.83.83.30:8447", "100.83.83.30", "host:8445", "100.200.1.1:8445"]) expect([bad, (await a.push({ revision: "r3", app_front: bad })).state]).toEqual([bad, "failed"]);
   const down = await a.push({ revision: "r4", app_front: "100.64.0.9:8445" });
   expect(down.state).toBe("failed");
   expect(down.detail).toContain("100.64.0.9:8445");

@@ -123,8 +123,8 @@ links. One module door per install: a second module sharing with no host fails c
 one per install, served by the same gate as the app doors. The updater derives the door's origin from the exposure
 (`doorOriginOf`, `compose.ts`): `http://localhost:3130` (local; none on a LAN board), `https://<ip>:8447` (public),
 `https://<tailnet name>:8447` (tailscale), `https://door.<domain>` (cloudflare, already a tunnel route). It hands the origin to the
-kernel (`AIDENHQ_DOOR_ORIGIN`) and to the service (`${settings.door_url}`, Primer's `AIDENHQ_APP_URL`; empty on a LAN board, where Primer
-says it has no address, as legacy's did). 8447 exists only while a door does: the kernel's host push carries `module_door` (the gate's own
+kernel (`AIDENHQ_DOOR_ORIGIN`) and to the service (`${settings.door_url}`, Primer's `AIDENHQ_APP_URL`; on a LAN board, which has no door, the board's own origin: Primer starts and the agents'
+connector works, but its document links don't open there; legacy's Primer did not start at all on a LAN board). 8447 exists only while a door does: the kernel's host push carries `module_door` (the gate's own
 predicate, `doorService`, on the settings as of that revision), and only then does Caddy get the 8447 site, compose publish 8447 and ufw
 open it in public mode; the gate joins the module networks to reach the service by its derived name.
 At the board's own host name (public, tailscale, local) the gate adds the board's origin to the door's `frame-ancestors` and drops

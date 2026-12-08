@@ -321,7 +321,7 @@ export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boole
   for (const name of [...(o.foreignEnabled ?? [])].sort()) {
     if (name in services || RESERVED.has(name)) throw new Error(`foreign module ${name} would replace the release's own service ${name}`);
     if (isModuleServices(m.foreign[name])) {
-      const r = renderModuleServices(m, name, { ...(o.foreignEnv?.[name] ?? {}), [DOOR_SETTING]: doorOriginOf(e) ?? "" }, paths, log);
+      const r = renderModuleServices(m, name, { ...(o.foreignEnv?.[name] ?? {}), [DOOR_SETTING]: doorOriginOf(e) ?? originOf(e) }, paths, log);
       for (const [k, svc] of Object.entries(r.services)) {
         if (k in services || RESERVED.has(k)) throw new Error(`foreign module ${name}'s service ${k} would replace the release's own service ${k}`);
         services[k] = svc;

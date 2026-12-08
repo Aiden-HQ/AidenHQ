@@ -35,7 +35,7 @@ export function parseFront(v: string): Front | { problem: string } {
   // A tailnet address only (100.64.0.0/10): the front door reaches it over the tailnet, and nothing listens on a public interface.
   if (!m || !isIPv4(m[1] ?? "") || o[0] !== 100 || (o[1] ?? 0) < 64 || (o[1] ?? 0) > 127) return { problem: `app_front ${JSON.stringify(v)} must be a tailnet IPv4 address (100.64.0.0/10) and a port, such as 100.64.0.1:8445` };
   const port = Number(m[2]);
-  if (port < 1024 || port > 65535 || port === 3121 || port === 3130) return { problem: `app_front's port must be 1024-65535 and not 3121 or 3130 (the board's and the gate's own), not ${port}` };
+  if (port < 1024 || port > 65535 || port === 3121 || port === 3130 || port === DOOR_PORT) return { problem: `app_front's port must be 1024-65535 and not 3121, 3130 or ${DOOR_PORT} (the board's, the gate's and the module door's own), not ${port}` };
   return { address: m[1] ?? "", port };
 }
 

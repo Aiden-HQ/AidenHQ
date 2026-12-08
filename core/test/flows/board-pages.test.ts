@@ -3,9 +3,10 @@ import { boardHttp } from "../board-http.ts";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import type { z } from "zod";
-import { allowedKeysOf, pageRoutes, reachRoutes, type PageDecl, type PagesPort, type SecretsPort } from "../../src/board/index.ts";
+import { startHttp } from "../../src/http/index.ts";
+import { allowedKeysOf, boardListen, pageRoutes, reachRoutes, type PageDecl, type PagesPort, type SecretsPort } from "../../src/board/index.ts";
 import { fileVault, secretMaps } from "../../src/modhost/index.ts";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InvokeResult } from "../../src/modhost/index.ts";
@@ -379,10 +380,16 @@ test("a JSON-map secret lists its keys and writes one entry at a time", () => {
 });
 
 test("the board's page may frame its own host name on any port (the module door), and no other", async () => {
-  const { pageCsp } = await import("../../src/board/serve.ts");
-  const csp = (url: string) => pageCsp(new Request(url));
-  expect(csp("https://203.0.113.7/")).toContain("frame-src 'self' 203.0.113.7:*;");
-  expect(csp("https://host.tailnet.ts.net/setup")).toContain("frame-src 'self' host.tailnet.ts.net:*;");
-  expect(csp("http://localhost:3121/")).toContain("frame-src 'self' localhost:*;");
-  expect(csp("http://localhost:3121/")).toContain("frame-ancestors 'none'");
+  const web = mkdtempSync(join(tmpdir(), "ahq-board-web-"));
+  writeFileSync(join(web, "index.html"), "<!doctype html><title>board</title>");
+  const http = startHttp(boardListen({ port: 0, hostname: "127.0.0.1", webDir: web }));
+  try {
+    const csp = async (host: string) => (await fetch(`http://${host}:${new URL(http.url).port}/`)).headers.get("content-security-policy") ?? "";
+    expect(await csp("localhost")).toContain("frame-src 'self' localhost:*;");
+    expect(await csp("127.0.0.1")).toContain("frame-src 'self' 127.0.0.1:*;");
+    expect(await csp("localhost")).toContain("frame-ancestors 'none'");
+  } finally {
+    await http.stop();
+    rmSync(web, { recursive: true, force: true });
+  }
 });

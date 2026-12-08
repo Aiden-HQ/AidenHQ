@@ -46,10 +46,10 @@ const short = (sha?: string) => sha?.slice(0, 7);
 const DEPLOY_TONE: Record<string, StatusTone> = { healthy: "ok", failed: "failed", starting: "idle" };
 const DEPLOY_WORD: Record<string, string> = { healthy: "Healthy", failed: "Failed", starting: "Starting" };
 
-/** The board's CSP frames only its own origin (`frame-src 'self'`): a Primer at that origin shows here; any other opens in its own tab. */
+/** The board's CSP frames its own host name on any port (`frame-src 'self' <host>:*`, the module door's): a Primer there shows here; any other opens in its own tab. */
 const framable = (url: string) => {
   try {
-    return new URL(url).origin === location.origin && signsIn(url);
+    return new URL(url).hostname === location.hostname && signsIn(url);
   } catch {
     return false;
   }
@@ -162,7 +162,7 @@ function PaneBar({ label, children, link, dot }: { label: string; children?: Rea
   );
 }
 
-function PlanPane({ build, kind }: { build: BuildRow; kind: StudioKind }) {
+export function PlanPane({ build, kind }: { build: BuildRow; kind: StudioKind }) {
   const url = build.plan_url;
   const open = url && <a href={safeHref(url)} target="_blank" rel="noreferrer noopener">Open in Primer ↗</a>;
   return (

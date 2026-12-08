@@ -203,7 +203,8 @@ export async function appUrl(d: GateDeps, app: string): Promise<string | undefin
 /** Every app's address from one route table, for a list. */
 export async function appUrls(d: GateDeps): Promise<Map<string, string>> {
   const urls = new Map<string, string>();
-  for (const h of Object.values((await gateTable(d)).hosts)) if (!urls.has(h.app)) urls.set(h.app, h.origin);
+  // Never the module door's: its service is no agent app, whatever an app of its name is called.
+  for (const h of Object.values((await gateTable(d)).hosts)) if (h.module !== true && !urls.has(h.app)) urls.set(h.app, h.origin);
   return urls;
 }
 
