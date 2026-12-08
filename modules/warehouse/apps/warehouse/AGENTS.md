@@ -46,7 +46,9 @@ apps-mcp's `sql/sources.sql` (idempotent; it runs it from each source module's `
   2. `ops/app-deploy.sh deploy warehouse` (init creates the base roles). Let apps-mcp's next tick run, so each source's writer exists
      (a dump carries no cluster roles); each app's login exists once the app is deployed (`ops/app-deploy.sh deploy <app>`). An app
      that cannot deploy yet (no GitHub access) needs a stub `CREATE ROLE <app role> LOGIN` for the owners the dump names, or the
-     restore stops at `role ... does not exist`; the app's later deploy sets its password.
+     restore stops at `role ... does not exist` (owners and grantees alike: read `pg_restore -s -f -` for the names). When the old
+     vault came back with the app's `DATABASE_URL` file, give the stub that URL's password (`ALTER ROLE <role> PASSWORD '...'`):
+     provisioning leaves an existing role's password alone when the URL is already saved. Otherwise the app's later deploy sets it.
   3. `docker run --rm -i --network host -e PGPASSWORD="$(cat <secrets dir>/apps/warehouse/POSTGRES_PASSWORD)" postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f pg_restore -h 127.0.0.1 -p 5433 -U warehouse -d warehouse --clean --if-exists --exit-on-error < <dump file>`
 
 ## Upgrades

@@ -203,10 +203,11 @@ restore() {
     # instance's apps (private repos, no GitHub App on this host) cannot deploy here, so the owners the dump names that the cluster lacks get
     # an inert login role (no password) that the app's later deploy gives its password to.
     local wsql=(docker exec -i app-warehouse-postgres-1 psql -U warehouse -d warehouse -At -v ON_ERROR_STOP=1) o
-    for o in $(docker run --rm -i "$pg17" pg_restore -l <"$bk/warehouse.dump" | awk '!/^;/ && !/ EXTENSION / { print $NF }' | sort -u); do
-      [ "$("${wsql[@]}" -c "select count(*) from pg_roles where rolname = '$o'")" = 1 ] || { "${wsql[@]}" -c "create role \"$o\" login" >/dev/null && info "stub login role $o (its app is not deployed on this host)"; }
+    # Every role the schema names (an owner or a grantee: a retired source's read role is only ever a grantee) must exist.
+    for o in $(docker run --rm -i "$pg17" pg_restore -s -f - <"$bk/warehouse.dump" | sed -n -e 's/^GRANT .* TO "\{0,1\}\([a-z_][a-z0-9_]*\)"\{0,1\}\( WITH GRANT OPTION\)\{0,1\};$/\1/p' -e 's/^ALTER .* OWNER TO "\{0,1\}\([a-z_][a-z0-9_]*\)"\{0,1\};$/\1/p' | sort -u); do
+      [ "$("${wsql[@]}" -c "select count(*) from pg_roles where rolname = '$o'")" = 1 ] || { "${wsql[@]}" -c "create role \"$o\" login" >/dev/null && info "stub login role $o (its app or source is not deployed on this host)"; }
     done
-    docker run --rm -i --network host -e PGPASSWORD="$(cat "$(getent passwd "$svc" | cut -d: -f6)/.config/aidenhq/apps/warehouse/POSTGRES_PASSWORD")" "$pg17" pg_restore -h 127.0.0.1 -p 5433 -U warehouse -d warehouse --clean --if-exists --exit-on-error <"$bk/warehouse.dump" 2>&1 | head -5 | cut -c1-300 | sed 's/^/     /'
+    PGPASSWORD="$(cat "$(getent passwd "$svc" | cut -d: -f6)/.config/aidenhq/apps/warehouse/POSTGRES_PASSWORD")" docker run --rm -i --network host -e PGPASSWORD "$pg17" pg_restore -h 127.0.0.1 -p 5433 -U warehouse -d warehouse --clean --if-exists --exit-on-error <"$bk/warehouse.dump" 2>&1 | head -5 | cut -c1-300 | sed 's/^/     /'
     [ "${PIPESTATUS[0]}" = 0 ] && pass "warehouse.dump restored" || bad "pg_restore of warehouse.dump failed"
     got="$(docker exec app-warehouse-postgres-1 psql -U warehouse -d warehouse -At -c "select count(*) from information_schema.tables where table_schema like 'src\_%' and table_type = 'BASE TABLE'" 2>&1)"
     [ "${got:-0}" -gt 0 ] 2>/dev/null && pass "the restored warehouse holds $got source tables" || bad "the restored warehouse holds no source tables ($got)"
