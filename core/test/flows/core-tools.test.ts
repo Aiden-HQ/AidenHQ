@@ -466,6 +466,13 @@ test("a comment with reopen takes up a closed task the agent asked for, refuses 
   // The comment is the woken run's own input (its request), not only history.
   const woke = await w.q("select c.body from core.inputs i join core.comments c on c.id = i.comment_id where i.task_id = $1", [child]);
   expect(woke.map((r) => r.body)).toContain("One more pass, please.");
+
+  // Its own assignee can't reopen a closed task with its own comment: it asks nothing of itself.
+  w.replyAs(worker, { events: calls(call("c4", "core__task_comment", { task: await num(theirs), body: "me again", reopen: true })) }, { events: answer("NO_REPLY") });
+  const mine = await w.task(worker, { title: "tidy", by: byAgent(boss) });
+  await w.settled(mine);
+  expect(w.bodies(worker).flatMap(outputs).join("\n")).toContain("not one you asked for");
+  expect((await w.q("select status from core.tasks where id = $1", [theirs]))[0]?.status).toBe("done");
 });
 
 test("a standing task only ends the turn", async () => {
