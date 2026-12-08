@@ -1,5 +1,9 @@
 import { request } from "node:http";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AddressInfo } from "node:net";
+import { stringify as toYaml } from "yaml";
 import pino from "pino";
 import { afterAll, beforeAll, expect, it } from "bun:test";
 import { createApp, readOnlyScopes } from "../src/app.js";
@@ -177,6 +181,57 @@ it("a first connect whose recommended set includes a writing scope opens the pic
     expect(jiraSeen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/jira/callback", scopes: ["read:me", "read:jira:agent-interface", "search:jira:agent-interface", "read:confluence:agent-interface"] } });
   } finally {
     void app.close();
+  }
+});
+
+it("the module connection list marks a first connect that must pick its scopes, so its tile opens the dialog not a tab", async () => {
+  const jira = new McpAuth("Jira", "http://jira", "t", undefined, (async (u: string | URL) => {
+    const path = new URL(String(u)).pathname;
+    if (path === "/auth/status") return Response.json({ state: "missing", configured: true, since: "2026-11-30T00:00:00Z" });
+    if (path === "/auth/scopes") return Response.json({ supported: ["read:me", "write:jira:agent-interface", "manage:jira-configuration"], recommended: ["read:me", "write:jira:agent-interface"] });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch);
+  const lapsed = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: string | URL) => {
+    const path = new URL(String(u)).pathname;
+    if (path === "/auth/status") return Response.json({ state: "expired", configured: true, since: "2026-11-30T00:00:00Z" });
+    if (path === "/auth/scopes") return Response.json({ supported: ["read", "write"], recommended: ["read", "write"] });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch);
+  const readOnly = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: string | URL) => {
+    const path = new URL(String(u)).pathname;
+    if (path === "/auth/status") return Response.json({ state: "missing", configured: true, since: "2026-11-30T00:00:00Z" });
+    if (path === "/auth/scopes") return Response.json({ supported: ["read", "write"], recommended: ["read"] });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch);
+  // /api/settings/connections lists the compiled connections: these three, each module's own.
+  const dir = mkdtempSync(join(tmpdir(), "connect-modules-"));
+  const servers = Object.fromEntries(["jira", "lapsed", "readonly"].map((name) => [name, { url: `http://${name}`, tools: { read: ["ping"], write: [] } }]));
+  writeFileSync(join(dir, "paperclip.yaml"), toYaml({ mcp_servers: servers, agents: {} }));
+  writeFileSync(join(dir, "modules.json"), JSON.stringify(["jira", "lapsed", "readonly"].map((name) => ({ name, enabled: true, connections: [name] }))));
+  // The board reads the compiled settings and the module catalog from these paths at each request.
+  const before = { config: process.env.BOARD_PAPERCLIP_CONFIG, modules: process.env.BOARD_MODULES_FILE };
+  process.env.BOARD_PAPERCLIP_CONFIG = join(dir, "paperclip.yaml");
+  process.env.BOARD_MODULES_FILE = join(dir, "modules.json");
+  const restore = () => {
+    if (before.config === undefined) delete process.env.BOARD_PAPERCLIP_CONFIG;
+    else process.env.BOARD_PAPERCLIP_CONFIG = before.config;
+    if (before.modules === undefined) delete process.env.BOARD_MODULES_FILE;
+    else process.env.BOARD_MODULES_FILE = before.modules;
+  };
+  const app = createApp({ records, paperclip: {} as Paperclip, store: new Store(":memory:"), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", signIns: [signIn("jira", jira), signIn("lapsed", lapsed), signIn("readonly", readOnly)], session: () => ({ accountId: "owner", role: "admin" as const }), allowedHosts: ["localhost:3121"], mode: "lan" });
+  await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+  const port = (app.address() as AddressInfo).port;
+  try {
+    const list = await new Promise<string>((resolve, reject) => request(`http://127.0.0.1:${port}/api/settings/connections`, { headers: { host: "localhost:3121" } }, (res) => { let b = ""; res.on("data", (c) => (b += c)); res.on("end", () => resolve(b)); }).on("error", reject).end());
+    const rows = (JSON.parse(list) as { connections: { name: string; signIn: { firstPick?: boolean } | null }[] }).connections;
+    const signIn = (name: string) => rows.find((r) => r.name === name)?.signIn;
+    // A first connect whose recommended set names a write is marked; a lapsed one and a reads-only recommendation are not.
+    expect(signIn("jira")).toMatchObject({ firstPick: true });
+    expect(signIn("lapsed")).not.toHaveProperty("firstPick");
+    expect(signIn("readonly")).not.toHaveProperty("firstPick");
+  } finally {
+    void app.close();
+    restore();
   }
 });
 

@@ -2135,7 +2135,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       ),
     ]);
     // Its Connect: the picker first where the proxy offers a choice of scopes, and the per-install values first while it has none.
-    const signIns = Object.fromEntries(states.map((s) => [s.id, s.status && { ...s.status, id: s.id, offer: s.offer, ...(s.mode === "device" || s.mode === "qr" ? { mode: s.mode } : {}), ...(s.disconnect ? { disconnect: true as const } : {}), ...signInFields(s) }] as const));
+    const signIns = Object.fromEntries(states.map((s) => [s.id, s.status && { ...s.status, id: s.id, offer: s.offer, ...(s.firstPick ? { firstPick: true as const } : {}), ...(s.mode === "device" || s.mode === "qr" ? { mode: s.mode } : {}), ...(s.disconnect ? { disconnect: true as const } : {}), ...signInFields(s) }] as const));
     // Whether the Google sign-in returns to the board's own callback (a Web client on an https board) or to the loopback page
     // pasted back (a Desktop client, or a board without https). The settings page and its dialog show it in words (Connect.tsx).
     // Per account, its own client decides a reconnect's redirect, so the dialog says what the account's client does.
@@ -2160,7 +2160,10 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const lapsed = seen?.state === "missing" && seen.configured && x.fields.length && (x.mode ?? "redirect") === "redirect" && Boolean(store.meta(`signin_landed:${x.id}`));
     const status = lapsed ? { ...seen, state: "expired" as const, detail: "Sign in again so agents can use it." } : seen;
     const offer = await x.auth.offers();
-    return { ...x, status: status?.lines ? { ...status, lines: undismissed(x.id, status.lines) } : status, offer };
+    // A first connect (never connected, no per-install value missing) whose recommended set includes a scope that changes
+    // things opens the picker in its own dialog; the Connect button reads this to open the dialog rather than a tab.
+    const firstPick = offer && status?.state === "missing" && !asksValues(status) && firstPicksScopes(await x.auth.scopes());
+    return { ...x, status: status?.lines ? { ...status, lines: undismissed(x.id, status.lines) } : status, offer, firstPick };
   }));
 
   /** What a Connect asks first: every field while values are missing, else its address fields (shown with the saved one, to change). */

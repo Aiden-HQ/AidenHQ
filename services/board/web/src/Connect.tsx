@@ -219,8 +219,9 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
         if (fresh.state === "ok" && !moved) return (w?.close(), onClose());
         if (inDialog) return (setView(fresh), setBusy(""));
         now = fresh;
-        // Its scopes are on offer only once it knows its address: the picker comes now, and Connect again.
-        if (fresh.scopes && !on && fresh.state !== "missing") {
+        // Its scopes are on offer only once it knows its address: the picker comes now, and Connect again. A never-connected
+        // sign-in opens it too when `firstPick` (its recommended set includes a write the owner can untick), rather than a tab.
+        if (fresh.scopes && !on && (fresh.state !== "missing" || fresh.firstPick)) {
           w?.close();
           setView(fresh);
           setOn(new Set((fresh.scopes.granted ?? fresh.scopes.recommended).filter((s) => fresh.scopes!.supported.includes(s))));
