@@ -129,7 +129,7 @@ async function judge(models: Models, j: { id: string; work: string; today: strin
   for (const again of [false, true]) {
     const input = [{ role: "user", content: text }, ...(again ? [{ role: "user", content: "Answer with the JSON object only." }] : [])];
     const r = await models.turn(
-      { model: pick.model, effort: pick.effort, instructions: PAIRWISE, input, tools: [], affinity: "eval-judge", maxOutput: by ? JUDGE_MAX_OUTPUT : 2_000 },
+      { model: pick.model, effort: pick.effort, instructions: PAIRWISE, input, tools: [], affinity: "eval-judge", maxOutput: by?.effort ? JUDGE_MAX_OUTPUT : 2_000 },
       { signal: AbortSignal.timeout(300_000), effectKey: `judge:${id}`, stamp: async () => undefined, release: async () => undefined },
     );
     const said = JudgeOut.safeParse(parseJSON(r.value.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")));
@@ -139,13 +139,13 @@ async function judge(models: Models, j: { id: string; work: string; today: strin
   }
   return undefined;
 }
-/** `--judge <model>[:effort]`: the pairwise judge in place of the checker role (`~openai/gpt-sol-latest:high`). */
+/** `--judge <model>[:effort]`: the pairwise judge in place of the checker role (`~openai/gpt-sol-latest:high`); no effort, as the checker. */
 export type Judge = { model: string; effort: string };
 // A reasoning judge spends its thinking from the same output budget as its verdict.
 const JUDGE_MAX_OUTPUT = 32_000;
 export function parseJudge(s: string): Judge {
   const at = s.lastIndexOf(":");
-  const [model, effort] = at > 0 && /^(minimal|low|medium|high|xhigh|max)$/.test(s.slice(at + 1)) ? [s.slice(0, at), s.slice(at + 1)] : [s, "medium"];
+  const [model, effort] = at > 0 && /^(minimal|low|medium|high|xhigh|max)$/.test(s.slice(at + 1)) ? [s.slice(0, at), s.slice(at + 1)] : [s, ""];
   return { model, effort };
 }
 const JudgeOut = z.object({ winner: z.enum(["A", "B", "tie"]), reason: z.string() });
