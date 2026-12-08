@@ -10,7 +10,7 @@ import { refuse, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Re
 import { appSources, appUrl, appUrls, asText, createGate, gateSecret, identityKeys, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
-import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
+import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, phoneDecides, reviewWrapper, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fleet-ops.ts";
 import { validZone } from "../schedule/index.ts";
@@ -248,7 +248,7 @@ export async function startCore(
         verify: identity.verifyCapToken,
         // The loader writes manifest values through settings (a saved value is kept) and takes the install's timezone
         // from its saved row.
-        seed: seedDefault,
+        seed: settings.seed,
         // A stored zone that no longer reads as one (saved before validation) runs as UTC rather than refusing modules.
         timezone: async () => {
           const v = (await store.pool.query("select value from core.settings where workspace_id = $1 and key = 'timezone'", [mods.ws])).rows[0]?.value;

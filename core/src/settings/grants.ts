@@ -10,7 +10,15 @@ export const LEGACY_WRITE_TOOLS: Record<string, readonly string[]> = {
   "github.create_repo": ["github.repo_create"],
 };
 
-/** The `<connection>.<tool>` names in `tools` that replace one of `connection`'s legacy write kinds. */
+/** The legacy write kinds a job profile held on a connection: legacy froze write kinds by profile at admission. */
+export function legacyWriteKinds(connection: string, profile: string): string[] {
+  if (profile !== "engineer" && profile !== "session") return [];
+  return Object.keys(LEGACY_WRITE_TOOLS).filter(
+    (kind) => kind.startsWith(`${connection}.`) && (profile === "engineer" || kind.endsWith(".merge") || kind.endsWith(".close")),
+  );
+}
+
+/** The bare tool names in `tools` that replace one of `connection`'s legacy write kinds. */
 export function legacyWriteReplacements(connection: string, tools: Iterable<string>): string[] {
   const named = new Set(Object.entries(LEGACY_WRITE_TOOLS).flatMap(([kind, replaced]) => (kind.startsWith(`${connection}.`) ? replaced : [])));
   return [...tools].filter((tool) => named.has(`${connection}.${tool}`));

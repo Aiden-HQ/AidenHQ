@@ -5,7 +5,7 @@ import { nextSlot } from "../schedule/index.ts";
 import pg from "pg";
 import { z } from "zod";
 import { AgentId } from "../kinds/index.ts";
-import { HOST_KEYS, LEGACY_WRITE_TOOLS, legacyWriteReplacements, type Change, type Settings } from "../settings/index.ts";
+import { HOST_KEYS, LEGACY_WRITE_TOOLS, legacyWriteKinds, type Change, type Settings } from "../settings/index.ts";
 import type { Subject } from "../settings/index.ts";
 import { listed } from "./idmap.ts";
 import { withSqlite } from "./legacy.ts";
@@ -36,7 +36,8 @@ export async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unkno
 const ModulesJson = z.array(z.object({ name: z.string(), enabled: z.boolean() }));
 const Instance = z.object({ product_fork: z.unknown().optional(), modules: z.array(z.unknown()).nullish(), settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional(), teams: z.record(z.string(), z.unknown()).nullish(), overrides: z.object({ agents: z.record(z.string(), z.record(z.string(), z.unknown()).nullish()).nullish() }).loose().nullish() });
 export const GrantsJson = z.object({
-  agents: z.record(z.string(), z.object({ key: z.string(), tools: z.record(z.string(), z.array(z.string())).default({}) })).default({}),
+  // Legacy froze write kinds by the job's profile (kernel admission), and its grants table records it beside the tools.
+  agents: z.record(z.string(), z.object({ key: z.string(), profile: z.enum(["crew", "engineer", "check", "session"]).default("crew"), tools: z.record(z.string(), z.array(z.string())).default({}) })).default({}),
   routine_keys: z.record(z.string(), z.string()).default({}),
 });
 /** The connections legacy had: the compiled config's `mcp_servers` and every connection a legacy agent held tools on. */
@@ -361,14 +362,15 @@ export function renamed(connection: string, tool: string, known: Map<string, Set
 
 /**
  * Every new tool a legacy agent's grant on one connection covers: its tool names mapped, plus the manifest's replacement
- * tools for the write kinds legacy expressed without a tool name.
+ * tools for the write kinds its profile held (legacy froze write kinds by profile at admission).
  */
-export function legacyHeld(connection: string, tools: string[], known: Map<string, Set<string>>): { connection: string; tool: string }[] {
+export function legacyHeld(connection: string, tools: string[], known: Map<string, Set<string>>, profile: string): { connection: string; tool: string }[] {
   const out = tools.flatMap((tool) => renamed(connection, tool, known));
-  if (!tools.length) return out;
-  for (const name of legacyWriteReplacements(connection, known.get(connection) ?? [])) {
-    const at = name.indexOf(".");
-    if (at > 0) out.push({ connection: name.slice(0, at), tool: name.slice(at + 1) });
+  for (const kind of legacyWriteKinds(connection, profile)) {
+    for (const name of LEGACY_WRITE_TOOLS[kind] ?? []) {
+      const at = name.indexOf(".");
+      if (at > 0) out.push({ connection: name.slice(0, at), tool: name.slice(at + 1) });
+    }
   }
   return out;
 }
@@ -417,9 +419,9 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
     }
     const agent = found.id;
     const mine = new Map<string, Set<string>>();
+    const add = (t: { connection: string; tool: string }) => (mine.get(t.connection) ?? mine.set(t.connection, new Set()).get(t.connection))?.add(t.tool);
+    const have = (t: { connection: string; tool: string }) => held.get(`${agent}\0${t.connection}`)?.has(t.tool) ?? false;
     for (const [connection, tools] of Object.entries(g.tools)) {
-      const add = (t: { connection: string; tool: string }) => (mine.get(t.connection) ?? mine.set(t.connection, new Set()).get(t.connection))?.add(t.tool);
-      const have = (t: { connection: string; tool: string }) => held.get(`${agent}\0${t.connection}`)?.has(t.tool) ?? false;
       for (const tool of tools) {
         counts.legacy++;
         const to = renamed(connection, tool, known);
@@ -430,9 +432,12 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
         }
         for (const t of to) add(t);
       }
-      // A connection legacy held carries its write kinds by profile or role, not as tool names: keep the manifest's
-      // replacement tools for them that this agent holds.
-      if (tools.length) for (const name of legacyWriteReplacements(connection, known.get(connection) ?? [])) {
+    }
+    // A write kind a profile held is not a tool name: keep the manifest's replacement tools for it that this agent holds.
+    for (const kind of Object.keys(LEGACY_WRITE_TOOLS)) {
+      const connection = kind.slice(0, kind.indexOf("."));
+      if (!legacyWriteKinds(connection, g.profile).includes(kind)) continue;
+      for (const name of LEGACY_WRITE_TOOLS[kind] ?? []) {
         const at = name.indexOf(".");
         if (at < 1) continue;
         const t = { connection: name.slice(0, at), tool: name.slice(at + 1) };

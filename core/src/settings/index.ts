@@ -8,14 +8,14 @@ import { gateOf } from "./decide.ts";
 import { coreTools } from "./executor.ts";
 import type { SettingsPorts } from "./kinds.ts";
 import { autonomyIn, limitsIn, loginIn } from "./live.ts";
-import { ctxOf, hostStates, read, revisions, save, undo, type Change, type SaveInput, type Via } from "./revisions.ts";
+import { ctxOf, hostStates, read, revisions, save, seedDefault, undo, type Change, type SaveInput, type Via } from "./revisions.ts";
 
 export { reviewWrapper } from "./authority.ts";
 export { catalogOf, type Catalog, type ModuleFacts } from "./catalog.ts";
 export { CORE_SETTINGS } from "./core-settings.ts";
 export { classify, gateOf, numberProblem, SettingDecl, Subject, subjectKey, urlProblem, whenActive, type Autonomy, type Rating } from "./decide.ts";
 export { CORE_CONNECTION, installCoreTools } from "./executor.ts";
-export { LEGACY_WRITE_TOOLS, legacyWriteReplacements } from "./grants.ts";
+export { LEGACY_WRITE_TOOLS, legacyWriteKinds } from "./grants.ts";
 export { HostConfig, HostResult, startHostApply, type UpdaterClient } from "./host-apply.ts";
 export { scheduleProblem, type Organisation, type SettingsPorts } from "./kinds.ts";
 export { autonomyIn, moduleScope, phoneDecides, signatureOf, summonsOn, startSettingsView, type LoginPolicy, type SettingsView } from "./live.ts";
@@ -68,6 +68,8 @@ export function createSettings(store: Store, ports: SettingsPorts, now: () => Da
     // A save whose caller already decided who may make it (an import, a migration); everyone else goes through the above
     // or the `core` tools.
     save: (ws: WorkspaceId, b: SaveInput) => store.tx((tx) => save(tx, ws, b, ctx(ws))),
+    // The loader's seed, bound to this install's ports so a repair is a revisioned save like any other.
+    seed: (tx: Tx, ws: WorkspaceId, s: Parameters<typeof seedDefault>[2], value: unknown) => seedDefault(tx, ws, s, value, ctx(ws)),
     checkSecret: (ws: WorkspaceId, s: Parameters<typeof checkSecret>[1]) => checkSecret(ws, s, ports),
     // One snapshot, so each value comes with the revision it was saved at.
     read: (ws: WorkspaceId, subjects?: Parameters<typeof read>[2]) =>

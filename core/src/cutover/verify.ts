@@ -166,7 +166,7 @@ async function grantProblems(c: Ctx): Promise<string[]> {
     const [agent] = await c.rows(Id, "select id::text as id from core.agents where workspace_id = $1 and key = $2", [c.ws, g.key]);
     if (!agent) continue;
     for (const connection of connections) {
-      const allowed = new Set(legacyHeld(connection, g.tools[connection] ?? [], known).map((t) => `${t.connection}.${t.tool}`));
+      const allowed = new Set(legacyHeld(connection, g.tools[connection] ?? [], known, g.profile).map((t) => `${t.connection}.${t.tool}`));
       const effective = await c.rows(Pair, "select connection as a, tool as b from core.grants where workspace_id = $1 and agent_id::text = $2 and connection = $3", [c.ws, agent.id, connection]);
       for (const e of effective) if (!allowed.has(`${e.a}.${e.b}`)) problems.push(`grant ${g.key} ${e.a}.${e.b}: wider than its legacy grants`);
     }
