@@ -708,11 +708,23 @@ const Created = z.looseObject({ number: z.number().int().positive() });
 export async function recordDelivered(tool: string, args: unknown, result: unknown, task: string | null, ctx: HostApi): Promise<void> {
   await announce(tool, args, result, ctx);
   if (tool === "pr_hold") return recordLift(args, ctx);
+  if (tool === "pr_approve") return recordApproval(args, result, ctx);
   if (tool !== "pr_open") return;
   const a = Opened.safeParse(args);
   const pr = Created.safeParse(result);
   if (!a.success || !pr.success || !task) return;
   await ctx.db.query("insert into pr_tasks (repo, number, branch, task_id) values ($1, $2, $3, $4) on conflict (repo, number) do nothing", [a.data.repo.toLowerCase(), pr.data.number, a.data.head, task]);
+}
+
+const Approved = z.object({ repo: z.string(), number: z.number().int(), head: z.string() });
+/** An approval GitHub confirmed: its review id is recorded with the head it stands on, so it is the App's (the earlier ones it replaces are gone). */
+async function recordApproval(args: unknown, result: unknown, ctx: HostApi): Promise<void> {
+  const a = Approved.safeParse(args);
+  const r = z.looseObject({ id: z.number().int().positive() }).safeParse(result);
+  if (!a.success || !r.success) return;
+  const repo = a.data.repo.toLowerCase();
+  await ctx.db.query("delete from app_approvals where repo = $1 and number = $2 and head <> $3", [repo, a.data.number, a.data.head]);
+  await ctx.db.query("insert into app_approvals (repo, number, review_id, head) values ($1, $2, $3, $4) on conflict do nothing", [repo, a.data.number, r.data.id, a.data.head]);
 }
 
 const Lifted = z.object({ repo: z.string(), number: z.number().int(), label: z.literal("remove") });

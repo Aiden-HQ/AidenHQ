@@ -10,6 +10,8 @@ import { read, write, type Read, type Write } from "./tool.ts";
 // it under its own `calls` makes it with no agent and no review. The note and the assignment are reversible.
 
 const SHA = /^[0-9a-f]{40}$/;
+/** The words of an App approval's dismissal: fixed, so the manifest's check can pin them. */
+const APPROVAL_DISMISS = "Ship: this approval was made on another commit; the current head is approved afresh once it is ready";
 const repoArg = z.string().min(3).max(201).describe("owner/repo");
 const number = z.number().int().min(1).max(9_999_999_999);
 const head = z.string().regex(SHA).describe("The head commit it is for (40 hex): nothing is sent once the PR has moved past it");
@@ -154,6 +156,46 @@ export const upkeepWrites: Record<string, Write> = {
         await publishable(ctx, headRepo);
       }
       return { ...a, repo: `${owner}/${name}` };
+    },
+  ),
+  pr_approve: write(
+    "Approve a pull request as the GitHub App at the head you name (the review is bound to that commit), and dismiss the App's own earlier approvals made on another commit. Never the owner's sign-in (that would count as a person's): where the App isn't installed on the repo with pull requests write, or opened the PR itself, the call is refused with \"needs a person\". Only a module's own filing (Ship's), only while the PR is open at that head.",
+    z.object({
+      repo: repoArg,
+      number,
+      head,
+      ask: z.string().min(1).max(200).optional().describe("A module's own filing names its ask (its event position)"),
+      dismiss: z.array(z.number().int().positive()).max(20).optional().describe("Set by the code host"),
+    }),
+    async (a) => {
+      const { owner, name } = splitRepo(a.repo);
+      if (!a.dismiss) throw new Refused("the approval was not checked: ask for it again");
+      const base = `/repos/${owner}/${name}/pulls/${a.number}/reviews`;
+      return { requests: [...a.dismiss.map((id) => request("PUT", `${base}/${id}/dismissals`, { message: APPROVAL_DISMISS })), request("POST", base, { event: "APPROVE", commit_id: a.head })] };
+    },
+    async (a, { gh, ctx }, recheck) => {
+      const { owner, name } = splitRepo(a.repo);
+      const repo = `${owner}/${name}`;
+      if (!ctx.call.ref?.task && !a.ask) throw new Refused("an approval is a module's own filing: it names its ask");
+      await publishable(ctx, repo);
+      const got = await gh.raw(`/repos/${owner}/${name}/pulls/${a.number}`);
+      if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET /repos/${repo}/pulls/${a.number}: ${errorDetail(parse(got.body))}`);
+      // The App is the only approver: a read that went as the owner's sign-in means the write would too.
+      if (got.app === undefined) throw new Refused(`${repo}#${a.number}: approval needs a person (the GitHub App isn't installed on this repo with pull requests write)`);
+      const pr = Pull.parse(parse(got.body));
+      if (pr.state !== "open") throw new Refused(`${repo}#${a.number} is ${pr.state}: nothing was sent`);
+      if (pr.head.sha !== a.head) throw new Refused(`${repo}#${a.number} moved to \`${pr.head.sha.slice(0, 12)}\` since \`${a.head.slice(0, 12)}\`: nothing was sent`);
+      // The App's own earlier approvals (recorded ids, never another bot's) that still stand on another commit.
+      const { rows } = await ctx.db.query("select review_id::text as id from app_approvals where repo = $1 and number = $2 and head <> $3 order by review_id", [repo.toLowerCase(), a.number, a.head]);
+      const dismiss: number[] = [];
+      for (const r of rows) {
+        const id = Number(r.id);
+        const review = await gh.raw(`/repos/${owner}/${name}/pulls/${a.number}/reviews/${id}`);
+        if (review.status < 300 && z.looseObject({ state: z.string() }).safeParse(parse(review.body)).data?.state === "APPROVED") dismiss.push(id);
+      }
+      // Right before sending, exactly the approvals decided on must still be the ones to dismiss.
+      if (recheck && !same(a.dismiss, dismiss)) throw new Refused(`${repo}#${a.number}'s earlier App approvals changed since the approval was decided: nothing was sent`);
+      return { ...a, repo, dismiss };
     },
   ),
   pr_rerun: write(

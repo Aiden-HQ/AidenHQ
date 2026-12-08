@@ -1079,3 +1079,75 @@ test("a hold's status note whose post failed is sent again while the PR is still
   await delivered(h, again);
   expect(calls(await feedRaw(h, event("status", { head: "h1", prs: [26] })), "pr_note")).toEqual([]);
 });
+
+// The App's approving review (legacy `github.approve`): asked at a head the branch rules need a review on, per the tier's `approve`.
+const approval = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github", tool: "pr_approve", args: { repo: REPO, number: n, head, ask: expect.stringMatching(/^ship:/) }, ref: `approve:${REPO.toLowerCase()}#${n}@${head}` });
+
+test("a PR the branch rules need a review on is approved by the App where the tier's approve is on, once per head, and never merged before", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  // Trivial is `on` under cautious: the approval is asked, once; the merge waits for the next round at the approved head.
+  await h.facts({ needsApproval: true, tier: "trivial" });
+  const first = await feed(h, event("pull_request.labeled", { number: 40, label: "ship", actor: "maya" }));
+  expect(without(first, "pr_note")).toEqual([approval(40, "h1")]);
+  expect(calls(first, "pr_merge")).toEqual([]);
+  expect(await feed(h, event("status", { head: "h1", prs: [40] }))).toEqual([]);
+  // The review landed: GitHub's rules pass, and the merge is asked.
+  await h.facts({ tier: "trivial" });
+  expect(without(await feed(h, event("status", { head: "h1", prs: [40] })), "pr_note")).toEqual([merge(40, "h1")]);
+  // A new head needs its own approval.
+  await h.facts({ needsApproval: true, tier: "trivial", head: "h2" });
+  expect(without(await feed(h, event("check_run.completed", { head: "h2", prs: [40] })), "pr_note")).toEqual([approval(40, "h2")]);
+});
+
+test("approve is per tier: observe and off leave the approval to a person, and the full preset turns it on for standard and sensitive", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ needsApproval: true, tier: "standard" });
+  expect(without(await feed(h, event("pull_request.labeled", { number: 41, label: "ship", actor: "maya" })), "pr_note")).toEqual([]);
+  await h.facts({ needsApproval: true, tier: "sensitive" });
+  expect(without(await feed(h, event("status", { head: "h1", prs: [41] })), "pr_note")).toEqual([]);
+  // No tier (a repo code review doesn't watch): nothing to approve on.
+  await h.facts({ needsApproval: true, tier: null });
+  expect(without(await feed(h, event("status", { head: "h1", prs: [41] })), "pr_note")).toEqual([]);
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "full" } });
+  await h.facts({ needsApproval: true, tier: "sensitive" });
+  expect(without(await feed(h, event("status", { head: "h1", prs: [41] })), "pr_note")).toEqual([approval(41, "h1")]);
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { by_tier: { sensitive: { approve: "off" } }, preset: "full" } } });
+  await h.facts({ needsApproval: true, tier: "sensitive", head: "h3" });
+  expect(without(await feed(h, event("status", { head: "h3", prs: [41] })), "pr_note")).toEqual([]);
+});
+
+test("an approval is asked again after ten minutes, a few times, then the PR is held; the App that can't approve holds it at once, said once", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ needsApproval: true, tier: "trivial" });
+  expect(calls(await feed(h, event("pull_request.labeled", { number: 42, label: "ship", actor: "maya" })), "pr_approve")).toHaveLength(1);
+  for (let i = 0; i < 2; i++) {
+    await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where kind = 'approve'");
+    expect(calls(await feed(h, event("status", { head: "h1", prs: [42] })), "pr_approve")).toHaveLength(1);
+  }
+  await h.db.owner.pool.query("update mod_ship.asks set at = now() - interval '11 minutes' where kind = 'approve'");
+  expect(await feed(h, event("status", { head: "h1", prs: [42] }))).toContainEqual(expect.objectContaining({ kind: "call", tool: "pr_note" }));
+  expect((await rows(h, "select state, held_kind from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "stall" });
+  // The App isn't installed on the repo (or opened the PR): a person approves it, and the PR is held at once with that said.
+  h = await (async () => { await h.close(); return shipWorld(); })();
+  await h.setting("ship", ship);
+  await h.facts({ needsApproval: true, tier: "trivial", head: "h5" });
+  await feed(h, event("pull_request.labeled", { number: 43, label: "ship", actor: "maya" }));
+  const held = await said(h, `approve:${REPO.toLowerCase()}#43@h5`, "pr_approve", "refused", "refused (refused): acme/api#43: approval needs a person (the GitHub App isn't installed on this repo with pull requests write)");
+  expect(calls(held, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("the GitHub App can't approve it (the GitHub App isn't installed on this repo with pull requests write): a person approves it") })]);
+  expect((await rows(h, "select state, held_kind from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "stall" });
+});
+
+test("the App's approve setting is checked, defaults per preset, and raising it is the owner's", async () => {
+  h = await shipWorld();
+  const { validateSettings, plan } = await import("../src/tools.ts");
+  expect(effective(ship, REPO, [])?.by_tier).toEqual({ skip: { approve: "off", merge: "ready" }, trivial: { approve: "on", merge: "ready" }, standard: { approve: "observe", merge: "ready" }, sensitive: { approve: "off", merge: "ready" } });
+  expect(effective({ repos: { [REPO]: "full" } }, REPO, [])?.by_tier).toEqual({ skip: { approve: "off", merge: "ready" }, trivial: { approve: "on", merge: "ready" }, standard: { approve: "on", merge: "ready" }, sensitive: { approve: "on", merge: "ready" } });
+  expect(validateSettings({ settings: { ship: { repos: { [REPO]: { by_tier: { standard: { approve: "sometimes" } } } } } } })).toMatchObject({ ok: false });
+  expect(validateSettings({ settings: { ship: { repos: { [REPO]: { by_tier: { skip: { approve: "on" } } } } } } })).toMatchObject({ ok: false });
+  expect(validateSettings({ settings: { ship: { repos: { [REPO]: { by_tier: { standard: { approve: "on" } } } } } } })).toEqual({ ok: true });
+  expect(plan({ repo: REPO, change: { by_tier: { standard: { approve: "on" } } } }, ship, false, []).loosened).toEqual([`${REPO}.by_tier.standard.approve`]);
+  expect(plan({ repo: REPO, change: { by_tier: { trivial: { approve: "observe" } } } }, ship, false, []).loosened).toEqual([]);
+});

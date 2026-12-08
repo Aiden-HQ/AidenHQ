@@ -133,6 +133,8 @@ connections:
         - branch_delete
         - pr_update_branch
         - pr_rerun
+        # The App's approving review at a head, Ship's alone to file (no agent is granted it): see `gated`.
+        - pr_approve
         - github_issue_comment
         - github_issue_create
         - github_issue_update
@@ -163,6 +165,9 @@ connections:
         - branch_delete
         - pr_update_branch
         - pr_rerun
+        # Its own check (the PR open at the head it names, the App installed to sign it, made again right before sending) is its
+        # gate: Ship approves with no agent and no review (legacy's `approve` was Tier 0 the same way).
+        - pr_approve
         # Its own check (the kernel's merge with the check's files on generated paths and conflicted lockfiles only, the PR
         # still at the head it names and on its own repository) is its gate: Ship repairs with no agent and no review.
         - pr_apply_repair
@@ -360,6 +365,21 @@ connections:
           only: { body: [expected_head_sha] }
           allowed:
             /expected_head_sha: ["[0-9a-f]{40}"]
+      pr_approve:
+        recheck: true
+        none: posts the GitHub App's approving review at the head it names (no text) and dismisses the App's own earlier approvals with fixed words
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/pulls/\d+/reviews
+            - PUT /repos/[^/]+/[^/]+/pulls/\d+/reviews/\d+/dismissals
+          member:
+            - { arg: head, at: /commit_id, required: true, route: "POST /repos/[^/]+/[^/]+/pulls/\\d+/reviews" }
+          only: { body: [event, commit_id, message] }
+          allowed:
+            /event: [APPROVE]
+            /commit_id: ["[0-9a-f]{40}"]
+            /message: ["Ship: this approval was made on another commit; the current head is approved afresh once it is ready"]
       pr_rerun:
         recheck: true
         none: re-runs the failed jobs of a pull request's red Actions runs and its wedged jobs; it carries no text

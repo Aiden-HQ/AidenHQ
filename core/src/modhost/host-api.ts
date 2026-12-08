@@ -509,6 +509,13 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     const { rows } = await d.store.pool.query("select key, name from core.agents where workspace_id = $1 and id = $2", [d.ws, id]);
     return { key: z.string().parse(rows[0]?.key), name: z.string().parse(rows[0]?.name) };
   });
+  // The source conversation (a Slack thread) the call's own task is a chat for: the channel and thread root, null for a task that is not one.
+  // A module that writes only from a conversation of its own (a channel's note) checks it here, never from the call's arguments.
+  add("task.conversation", z.strictObject({}), () => true, async (call) => {
+    const id = call.ref?.task ?? refuse("only a task's own call asks which conversation it is for");
+    const { rows } = await d.store.pool.query("select conversation_channel, conversation_thread from core.tasks where workspace_id = $1 and id = $2", [d.ws, id]);
+    return { channel: rows[0]?.conversation_channel ?? null, thread: rows[0]?.conversation_thread ?? null };
+  });
   // A short hash of one entry of a map secret (tokens, which are long and random): a module notices that a pasted value changed
   // without ever holding it. null while there is none.
   add("secret.fingerprint", z.strictObject({ name: z.string(), key: z.string() }), (m) => Boolean(m.manifest.secrets), async (call, a) => {

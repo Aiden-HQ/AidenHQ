@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
+import type { AppMint } from "../../../src/modhost/index.ts";
 import { githubWorld, type GithubWorld } from "../../../test/github-world.ts";
 
 // A PR's upkeep writes through the module's real worker against a fake GitHub: each gated one is bound to the head it was
@@ -202,3 +203,36 @@ test("a job that finished while its check still reads as running is re-run once,
   expect(await w.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
   expect(sent(w).map((r) => path(r))).toEqual(["/repos/acme/api/actions/jobs/601/rerun"]);
 }, 60_000);
+
+// The App's approving review (legacy `github.approve`): only as the App, bound to the head, its id recorded, its earlier ones on other heads dismissed.
+const appMint = (installed: boolean): ((api: string) => AppMint) => () => ({ token: async () => (installed ? { token: "app-token", app: "12345" } : undefined), forget() {} });
+test("an approval is the App's review at the head, dismissing its own earlier ones on other heads, recorded once GitHub confirmed it; never the owner's", async () => {
+  g = await githubWorld({ publish: {}, app: appMint(true) });
+  const w = g;
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: pull() };
+    if (p === "/repos/acme/api/pulls/7/reviews/55") return { status: 200, body: { id: 55, state: "APPROVED" } };
+    if (p === "/repos/acme/api/pulls/7/reviews/56") return { status: 200, body: { id: 56, state: "DISMISSED" } };
+    if (p === "/repos/acme/api/pulls/7/reviews") return { status: 200, body: { id: 99, state: "APPROVED" } };
+    return { status: 200, body: {} };
+  };
+  await w.h.db.owner.pool.query("insert into mod_github.app_approvals (repo, number, review_id, head) values ('acme/api', 7, 55, $1), ('acme/api', 7, 56, $1)", ["c".repeat(40)]);
+  expect(await w.call("pr_approve", { repo: "acme/api", number: 7, head: HEAD, ask: "ship:1" })).toMatchObject({ kind: "ok" });
+  expect(sent(w).map((r) => [r.method, path(r), json(r)])).toEqual([
+    ["PUT", "/repos/acme/api/pulls/7/reviews/55/dismissals", { message: expect.stringContaining("another commit") }],
+    ["POST", "/repos/acme/api/pulls/7/reviews", { event: "APPROVE", commit_id: HEAD }],
+  ]);
+  expect(sent(w).every((r) => r.headers.authorization === "Bearer app-token")).toBe(true);
+  expect((await w.h.db.owner.pool.query("select review_id::text as id, head from mod_github.app_approvals order by review_id")).rows.map((r) => [r.id, r.head])).toEqual([["99", HEAD]]);
+  // A PR that moved on is never approved at the old head.
+  expect(await w.call("pr_approve", { repo: "acme/api", number: 7, head: "d".repeat(40), ask: "ship:2" })).toMatchObject({ kind: "refused", why: expect.stringContaining("moved") });
+  expect(sent(w)).toHaveLength(2);
+  await g.close();
+  // Where the App isn't installed the write would go as the owner's sign-in, which counts as a person's: it needs a person instead.
+  g = await githubWorld({ publish: {}, app: appMint(false) });
+  const v = g;
+  v.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull() } : { status: 200, body: { id: 1 } });
+  expect(await v.call("pr_approve", { repo: "acme/api", number: 7, head: HEAD, ask: "ship:3" })).toMatchObject({ kind: "refused", why: expect.stringContaining("needs a person") });
+  expect(sent(v)).toHaveLength(0);
+}, 90_000);

@@ -178,7 +178,7 @@ function mergeMethod(s: MergeState): "squash" | "merge" | "rebase" | undefined {
 export type Path = { queue: boolean; parent?: { kind: "open" | "merged"; number: number } | { kind: "none" } };
 export type Decision =
   | { do: "merge"; method: "squash" | "merge" | "rebase"; via: "direct" | "queue" }
-  | { do: "wait"; why: string; retarget?: string }
+  | { do: "wait"; why: string; retarget?: string; approval?: true }
   | { do: "done" | "fail"; why: string };
 
 /** The one readiness rule for a merge at `head`. `now` reads GitHub's BLOCKED as still settling just after the last check. */
@@ -233,6 +233,8 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
     case "BEHIND":
       return { do: "fail", why: `it is behind \`${def}\`: merge \`${def}\` into it and ask for its merge again` };
     case "BLOCKED": {
+      // Everything passes and GitHub's rules ask for an approving review: the App's approval (Ship's `pr_approve`, where the repo's settings allow it) or a person's.
+      if (pr.reviewDecision === "REVIEW_REQUIRED") return review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "wait", why: "its branch rules need an approving review on its head", approval: true };
       // On a merge-queue branch a direct merge always reads BLOCKED and everything above passed: entering the queue is the
       // path, and GitHub's refusal of it is its own answer.
       if (path.queue) return review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "merge", method, via: "queue" };
