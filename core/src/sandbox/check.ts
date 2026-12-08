@@ -100,6 +100,8 @@ export type CheckRequest = {
   judge?: string;
   policy?: string;
   spec?: Record<string, string>;
+  // The caller's stable key for this ask: asking again with it finds the same check instead of starting another.
+  key?: string;
 };
 
 /** What a check's start says of it, for Flow's journeys (`check.started` is no module's subscription: only the Board reads it): who ran what on which commit, and the short plain values of its spec (a pull request's number, never its text). */
@@ -113,13 +115,14 @@ export async function runCheck(store: Store, b: CheckRequest, o: { now?: Date; l
   const { judgeDir, ...recipe } = b.recipe;
   const spec = CheckSpec.parse({ module: b.module, recipe, repo: b.repo, sha: b.sha, run: b.run, judge: b.judge ?? null, policy: b.policy ?? null, spec: b.spec ?? {} });
   const judge = judgeDir ? await packJudge(judgeDir) : null;
-  // A fresh id per request (the nonce): asking again runs it again.
-  const digest = createHash("sha256").update(JSON.stringify([spec.module, spec.recipe, spec.repo, spec.sha, randomUUID()])).digest("hex");
+  // A fresh id per request (the nonce): asking again runs it again; with a `key`, the id is the key's, so a replay finds the check.
+  const digest = createHash("sha256").update(JSON.stringify(b.key === undefined ? [spec.module, spec.recipe, spec.repo, spec.sha, randomUUID()] : [b.ws, spec.module, "key", b.key])).digest("hex");
   const id = SandboxId.parse(`chk_${digest.slice(0, 32)}`);
   // The launcher kills the run at its own limit; the row's deadline also covers the time it may wait for a computer.
   const deadline = new Date(now.getTime() + queuedExpiryMs + spec.recipe.timeoutMs);
   await store.tx(async (tx) => {
-    await tx.query("insert into core.sandboxes (workspace_id, id, kind, spec, deadline_at, judge) values ($1, $2, 'check', $3, $4, $5)", [b.ws, id, JSON.stringify(spec), deadline, judge]);
+    const added = await tx.query("insert into core.sandboxes (workspace_id, id, kind, spec, deadline_at, judge) values ($1, $2, 'check', $3, $4, $5) on conflict (id) do nothing returning id", [b.ws, id, JSON.stringify(spec), deadline, judge]);
+    if (!added.rows.length) return;
     if (spec.recipe.model) {
       if (!o.limits) throw new Error("a model check needs the install's spend limits");
       const env = await reserveEnvelope(tx, { ws: b.ws, check: id }, `check:${spec.run}`, envelopeUsd, await o.limits(tx, b.ws));
