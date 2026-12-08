@@ -274,7 +274,8 @@ const offsets: Check = async (c) => {
   // A table copied from legacy keeps legacy's shape (no workspace_id): all its rows are this workspace's.
   const Seq = z.object({ id: z.string(), scoped: z.boolean() });
   const seqTables = `select s.table_schema || '.' || s.table_name as id, exists (select 1 from information_schema.columns w where w.table_schema = s.table_schema and w.table_name = s.table_name and w.column_name = 'workspace_id') as scoped
-    from information_schema.columns s where s.column_name = 'seq' and s.table_schema ~ '^src_[a-z0-9_]+$' and s.table_schema <> 'src_meta'`;
+    from information_schema.columns s join information_schema.tables t on t.table_schema = s.table_schema and t.table_name = s.table_name and t.table_type = 'BASE TABLE'
+    where s.column_name = 'seq' and s.table_schema ~ '^src_[a-z0-9_]+$' and s.table_schema <> 'src_meta'`;
   for (const t of await c.rows(Seq, seqTables)) {
     const table = t.id.split(".").map((p) => pg.escapeIdentifier(p)).join(".");
     const [max] = await c.rows(Num, `select coalesce(max(seq), 0) as n from ${table}${t.scoped ? " where workspace_id = $1" : ""}`, t.scoped ? [c.ws] : []);
