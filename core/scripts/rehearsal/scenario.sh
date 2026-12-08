@@ -76,7 +76,8 @@ setup() {
   pc -X PATCH -d '{"status":"cancelled"}' "$PC/api/issues/$t3" >/dev/null || echo "WARNING: could not cancel the TEST task $t3"
   for _ in $(seq 1 120); do [ "$(live_jobs "$t3")" = 0 ] && break; sleep 1; done
   [ "$(rec "$n3" | cut -d' ' -f2)" = claimed ] || die "the send left claimed before the kill ($(rec "$n3")): the executor did not hang; is the LOCK dropping slack.com?"
-  pkill -9 -P "$(ucl show -p MainPID --value aidenhq-kernel)" node || die "could not kill the kernel's node child"
+  # The child is node, but it names its main thread MainThread, so it is matched by its command line, not its process name.
+  pkill -9 -f -P "$(ucl show -p MainPID --value aidenhq-kernel)" '^node ' || die "could not kill the kernel's node child"
   for _ in $(seq 1 60); do [ "$(ucl is-active aidenhq-kernel)" = active ] && break; sleep 1; done
   wait_rec "$n3" claimed 40 && s3=claimed || s3="$(rec "$n3" | cut -d' ' -f2)"
   jq -n --arg task "$t3" --arg t2 "$t2" --arg agent "$agent" --arg ch "$CH" --arg key "$key" --arg cron "$cron" --arg slot "$slot" --arg r2 "$id2" --arg n2 "$n2" --arg r3 "$id3" --arg n3 "$n3" --arg s3 "$s3" \
