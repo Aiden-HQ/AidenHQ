@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ensureGrafanaToken } from "../../src/updater/grafana-token.ts";
+import { ensureGrafanaToken } from "../../src/updater/index.ts";
 
 // A Grafana that answers the calls the mint makes, recording what it was asked.
 function grafana(o: { up?: boolean; existing?: boolean; goodToken?: string; refuse?: boolean } = {}) {
@@ -23,12 +23,13 @@ function grafana(o: { up?: boolean; existing?: boolean; goodToken?: string; refu
   return { f, asked };
 }
 
-function host(files: Record<string, string> = {}) {
+function host(files: Record<string, string> = {}, running = true) {
   const secrets = mkdtempSync(join(tmpdir(), "gtoken-"));
   const paths = { opt: secrets, data: secrets, secrets, dumps: secrets, run: secrets };
   for (const [n, v] of Object.entries(files)) writeFileSync(join(secrets, n), v);
   const alerts: string[] = [];
-  return { paths, alerts, alert: async (id: string, text: string) => void alerts.push(`${id}: ${text}`), at: (n: string) => join(secrets, n) };
+  const run = async (argv: string[]) => ({ code: 0, out: running && argv.join(" ").includes("service=monitoring-grafana") ? "abc123\n" : "", err: "" });
+  return { paths, run, alerts, alert: async (id: string, text: string) => void alerts.push(`${id}: ${text}`), at: (n: string) => join(secrets, n) };
 }
 
 describe("Grafana's Viewer token", () => {
@@ -79,6 +80,26 @@ describe("Grafana's Viewer token", () => {
     expect(await ensureGrafanaToken({ ...down, fetch: grafana({ up: false }).f })).toBeNull();
     expect(existsSync(down.at("grafana_service_account_token"))).toBe(false);
     expect(down.alerts).toEqual([]);
+  });
+
+  test("credentials go only to a Grafana container this install runs, and an inconclusive token check keeps the token", async () => {
+    const g = grafana();
+    const off = host({ grafana_admin_password: "pw" }, false);
+    expect(await ensureGrafanaToken({ ...off, fetch: g.f })).toBeNull();
+    expect(g.asked).toEqual([]);
+    const flaky = host({ grafana_admin_password: "pw", grafana_service_account_token: "glsa_KEEP" });
+    const f = (async (url: string) => (new URL(url).pathname === "/api/health" ? new Response("{}") : new Response("{}", { status: 503 }))) as unknown as typeof fetch;
+    expect(await ensureGrafanaToken({ ...flaky, fetch: f })).toBeNull();
+    expect(readFileSync(flaky.at("grafana_service_account_token"), "utf8")).toBe("glsa_KEEP");
+  });
+
+  test("a link in the token's place is never followed", async () => {
+    const h = host({ grafana_admin_password: "pw" });
+    const outside = join(mkdtempSync(join(tmpdir(), "outside-")), "victim");
+    writeFileSync(outside, "keep");
+    symlinkSync(outside, h.at("grafana_service_account_token"));
+    await expect(ensureGrafanaToken({ ...h, fetch: grafana().f })).rejects.toThrow();
+    expect(readFileSync(outside, "utf8")).toBe("keep");
   });
 
   test("a Grafana that refuses the password is told to the owner once a day", async () => {

@@ -54,7 +54,7 @@ export async function serve(): Promise<void> {
   const server = serveSocket(socket, (req) => api.fetch(req), { gid: UID });
   const health = startHealth(w.health.tick);
   const metrics = startHostMetrics(w.hostMetrics);
-  const grafana = startGrafanaToken({ paths: w.paths, alert: (id, text) => w.store.alert(id, text) });
+  const grafana = startGrafanaToken({ paths: w.paths, run: w.ops.run, alert: (id, text) => w.store.alert(id, text) });
   const stop = () => {
     health.stop();
     metrics.stop();

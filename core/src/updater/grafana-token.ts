@@ -2,10 +2,11 @@
 // as admin with the vault's `grafana_admin_password`), so the updater, which holds the vault, keeps it in place: every round it
 // finds Grafana up and the token missing or refused and makes a new one. One path for a fresh install, a cutover (legacy's Grafana
 // database is not carried, so its token is dead) and a wiped Grafana volume; with no password in the vault there is no local Grafana.
-import { chmodSync, chownSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fchmodSync, fchownSync, fstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { UID, type Paths } from "./compose.ts";
+import { PROJECT, UID, type Paths } from "./compose.ts";
+import type { Exec } from "./host.ts";
 import { errText } from "../kinds/index.ts";
 
 /** Grafana is published on the host's loopback here (monitoring's module). */
@@ -20,6 +21,7 @@ const Key = z.object({ key: z.string().optional() });
 
 export type GrafanaTokenDeps = {
   paths: Paths;
+  run: Exec;
   fetch?: typeof fetch;
   now?(): Date;
   /** A failure Grafana's own answer explains (a password it refuses): told to the owner, once a day. */
@@ -29,30 +31,42 @@ export type GrafanaTokenDeps = {
 const read = (paths: Paths, name: string) => (existsSync(join(paths.secrets, name)) ? readFileSync(join(paths.secrets, name), "utf8").trim() : "");
 
 /** In place, never a rename: mcp-grafana mounts the file and reads it on each call, and a renamed file leaves it holding the deleted one.
- * Readable by the vault's group as `provision --shared` leaves it, owned by the kernel's uid like the rest of the vault. */
+ * Readable by the vault's group as `provision --shared` leaves it, owned by the kernel's uid like the rest of the vault. The updater is
+ * root and the kernel's uid may write the vault, so a link in the token's place is never followed: everything goes through the opened file. */
 function writeInPlace(paths: Paths, name: string, text: string) {
   const file = join(paths.secrets, name);
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const fd = openSync(file, "w", 0o640);
+  const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o640);
   try {
+    if (!fstatSync(fd).isFile()) throw new Error(`${name} in the vault is not a regular file`);
     writeSync(fd, text);
+    fchmodSync(fd, 0o640);
+    if (process.getuid?.() === 0) fchownSync(fd, UID, UID);
   } finally {
     closeSync(fd);
   }
-  chmodSync(file, 0o640);
-  if (process.getuid?.() === 0) chownSync(file, UID, UID);
+}
+
+/** Whether monitoring's Grafana container of this install is running: the credentials go only to the listener it publishes. */
+async function grafanaRuns(run: Exec): Promise<boolean> {
+  const r = await run(["docker", "ps", "-q", "--filter", `label=com.docker.compose.project=${PROJECT}`, "--filter", "label=com.docker.compose.service=monitoring-grafana", "--filter", "status=running"], { timeoutMs: 15_000 });
+  return r.code === 0 && r.out.trim() !== "";
 }
 
 /** One round. Null when there is nothing to do (no local Grafana, not up yet, or its token already works), else what it made. */
 export async function ensureGrafanaToken(d: GrafanaTokenDeps): Promise<string | null> {
   const password = read(d.paths, GRAFANA_PASSWORD);
-  if (!password) return null;
+  if (!password || !(await grafanaRuns(d.run))) return null;
   const http = d.fetch ?? fetch;
   const call = (path: string, init: RequestInit, headers: Record<string, string>) => http(`${GRAFANA_URL}${path}`, { ...init, headers, signal: AbortSignal.timeout(15_000) });
   // Grafana starts a while after `up` (and only a release that places monitoring has one): not up is not a failure, the next round asks again.
   if (!(await call("/api/health", {}, {}).then((r) => r.ok, () => false))) return null;
   const have = read(d.paths, GRAFANA_TOKEN);
-  if (have && (await call("/api/user", {}, { authorization: `Bearer ${have}` }).then((r) => r.ok, () => false))) return null;
+  // Only Grafana's own refusal makes the token dead: a timeout or a 5xx leaves it, and the next round asks again.
+  if (have) {
+    const check = await call("/api/user", {}, { authorization: `Bearer ${have}` }).catch(() => null);
+    if (!check || check.status !== 401) return null;
+  }
   const admin = { authorization: `Basic ${Buffer.from(`admin:${password}`).toString("base64")}`, "content-type": "application/json" };
   const told = async (what: string) => {
     const day = (d.now?.() ?? new Date()).toISOString().slice(0, 10);

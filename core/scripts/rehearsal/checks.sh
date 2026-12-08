@@ -56,16 +56,16 @@ core() {
   info "vendor attempts (dropped): $(bash "$NFT" counters | tr '\n' ' ')"
 
   # Grafana's Viewer token: the updater makes it once monitoring's Grafana is up (legacy's Grafana database is not carried), within a
-  # few rounds of its 60 s loop. The check is the state: a token in the vault that Grafana itself accepts. No admin password means no local Grafana.
+  # few rounds of its 60 s loop. The check is the state: a token in the vault that Grafana itself accepts, when monitoring placed a Grafana.
   local V=/var/lib/aidenhq/secrets gt i
-  if [ -s "$V/grafana_admin_password" ]; then
+  if [ -n "$(docker ps -q --filter label=com.docker.compose.service=monitoring-grafana --filter status=running)" ]; then
     for i in $(seq 1 30); do
       gt="$(cat "$V/grafana_service_account_token" 2>/dev/null)"
-      [ -n "$gt" ] && curl -fsS -o /dev/null -H "Authorization: Bearer $gt" http://127.0.0.1:3131/api/user 2>/dev/null && break
+      [ -n "$gt" ] && printf 'Authorization: Bearer %s\n' "$gt" | curl -fsS -o /dev/null -H @- http://127.0.0.1:3131/api/user 2>/dev/null && break
       gt=""; sleep 10
     done
     [ -n "$gt" ] && pass "grafana: the Viewer token in the vault is accepted by Grafana" || bad "grafana: no Viewer token Grafana accepts after 5 minutes (journalctl -u aidenhq-updater | grep -i grafana)"
-  else info "grafana: no admin password in the vault, so no local Grafana"; fi
+  else info "grafana: monitoring is not placed here, so no local Grafana"; fi
 
   # The instance repo: a local remote only (nothing here can push to GitHub's instance repo).
   local d remotes
