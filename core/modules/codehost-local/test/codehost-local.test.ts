@@ -144,6 +144,27 @@ test("a local change request merges after its check passes, and only at that hea
   expect((await merge(h2)).error).toContain("is merged");
 }, 300_000);
 
+test("an open local change is closed without merging; a closed or merged one can't be closed again, and the branch opens a new change", async () => {
+  const { x, repos, agent, platform } = await localWorld();
+  expect((await call(x, agent, "repo_create", () => ({ repo: REPO }))).ok).toMatchObject({ created: true });
+  let branch = "";
+  const opened = await call(x, agent, "change_open", (n) => ({ repo: REPO, branch: `agent/${n}/abandon` }), (n) => void push(repos, (branch = `agent/${n}/abandon`), "a.txt", "one\n"));
+  expect(opened.ok).toMatchObject({ number: 1 });
+  const bare = join(repos, "app.git");
+  const main = git(root, "--git-dir", bare, "rev-parse", "refs/heads/main");
+  expect(await call(x, agent, "change_close", () => ({ repo: REPO, number: 1 }))).toEqual({ ok: { change: "codehost:local/app/change/1", state: "closed" } });
+  expect((await call(x, agent, "change_state", () => ({ repo: REPO, number: 1 }))).ok).toMatchObject({ state: "closed" });
+  // Nothing landed, and the branch is still there.
+  expect(git(root, "--git-dir", bare, "rev-parse", "refs/heads/main")).toBe(main);
+  expect(git(root, "--git-dir", bare, "for-each-ref", "--format=%(refname)", "refs/heads/agent")).toContain(branch);
+  expect((await call(x, agent, "change_close", () => ({ repo: REPO, number: 1 }), () => undefined)).error).toContain("is closed");
+  expect((await call(x, agent, "change_close", () => ({ repo: REPO, number: 7 }))).error).toContain("has no change 7");
+  // Publishing the branch again and opening it makes a new change.
+  // (the platform role may publish outside a task's own branch namespace)
+  const again = await call(x, platform, "change_open", () => ({ repo: REPO, branch }), (n) => void push(repos, branch, `b${n}.txt`, "two\n"));
+  expect(again.ok).toMatchObject({ number: 2 });
+}, 300_000);
+
 test("the instance repo is never created or changed here (legacy plan.ts rules)", async () => {
   const { x, agent } = await localWorld(REPO);
   expect((await call(x, agent, "repo_create", () => ({ repo: REPO }))).error).toContain("changes only through apply");

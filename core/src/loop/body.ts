@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { JourneyDecl } from "../board/reads/flow.ts";
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import { WriteId, type AgentId } from "../kinds/index.ts";
@@ -69,6 +70,7 @@ type BodyDeps = ContextDeps & {
   fetchPage?: PageFetch;
   searchTasks?: TaskSearch;
   deploy?: DeployPort;
+  journeys?: () => JourneyDecl[];
 };
 
 const Called = z.union([z.object({ turn: Turn }), z.object({ paused: z.enum(["quota", "auth"]), message: z.string() })]);

@@ -1,4 +1,5 @@
 import type { Models } from "../models/index.ts";
+import type { JourneyDecl } from "../board/reads/flow.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody } from "../work/index.ts";
 import type { CodeSession } from "../sandbox/index.ts";
@@ -20,7 +21,7 @@ import type { AttemptCtx } from "../work/index.ts";
 import type { AttemptRef } from "../kinds/index.ts";
 
 // What the context reads from the module host, when the core runs one: the loaded modules and their skills.
-export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides"> & { setupGuide?: SetupGuidePort };
+export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides"> & { setupGuide?: SetupGuidePort; journeys?: () => JourneyDecl[] };
 
 type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   models: Models;

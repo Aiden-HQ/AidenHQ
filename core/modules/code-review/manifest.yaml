@@ -31,6 +31,9 @@ connections:
         - code_review_gate
         # A repo's review runs and what each came to (a one-off's included).
         - code_review_runs
+        # One run with its review, findings and the PR's merge gate; a finished repo review's markdown report.
+        - code_review_run_detail
+        - code_review_report
       write:
         # An agent's answer to an open finding (fixed, disputed, by design, won't fix, with a reason): closes it at once.
         - code_review_resolve
@@ -81,7 +84,7 @@ pages:
     order: 5
     connection: code_review
     view: ui://code-review/page
-    tools: [code_review_overview, code_review_findings, code_review_configure, code_review_dismiss, code_review_catalog, code_review_available]
+    tools: [code_review_overview, code_review_findings, code_review_configure, code_review_dismiss, code_review_catalog, code_review_available, code_review_run_detail, code_review_report]
     settings: [code_review]
 migrations: true
 # The cutover carries the legacy engine's store: the open PRs with their tier, runs and findings (src/legacy-import.ts).
@@ -238,6 +241,8 @@ agents:
         - code_review_audit
         - code_review_run
         - code_review_runs
+        - code_review_run_detail
+        - code_review_report
       github:
         - github_pr_files
         - github_issue_read

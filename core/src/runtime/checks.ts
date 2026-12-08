@@ -202,11 +202,12 @@ const Dry = z.boolean().optional();
 const CreateArgs = z.strictObject({ repo: LocalRepo, dry: Dry });
 const OpenArgs = z.strictObject({ repo: LocalRepo, branch: z.string().min(1).max(200), title: z.string().max(300).optional(), body: z.string().max(20_000).optional(), dry: Dry });
 const ReadArgs = z.strictObject({ repo: LocalRepo, number: z.number().int().positive() });
+const CloseArgs = z.strictObject({ repo: LocalRepo, number: z.number().int().positive(), dry: Dry });
 const MergeArgs = z.strictObject({ repo: LocalRepo, number: z.number().int().positive(), head: Sha, check: z.string().min(1).max(100), id: SandboxId, dry: Dry });
 
 /**
  * The local code host's powers over the bare repos of org `local`, for a module declaring `local_repos: true`: create a repo,
- * open (or move) a change request from a branch, read one, and merge one. A merge lands only the head it names, and only
+ * open (or move) a change request from a branch, read one, close one, and merge one. A merge lands only the head it names, and only
  * when the check `check` the caller started (`id`) passed on that exact head: the kernel reads its receipt and verifies it
  * against the caller's recipe as installed now, under the repo's lock, before the compare-and-swap.
  */
@@ -263,6 +264,22 @@ export function bindLocalRepoFns(host: ModuleHost, d: { store: Store; ws: Worksp
     declared,
   );
   host.registerHostFn("codehost.local_read", ReadArgs, async (_call, args) => local(() => d.changes.read(ReadArgs.parse(args).repo, ReadArgs.parse(args).number)), declared);
+  // Closes an open change request without merging it (an abandoned change); `dry` reads whether it could.
+  host.registerHostFn(
+    "codehost.local_close",
+    CloseArgs,
+    async (call, args) => {
+      const a = CloseArgs.parse(args);
+      writing(call, a.repo, a.dry);
+      return local(async () => {
+        if (!a.dry) return d.changes.close(a.repo, a.number);
+        const c = await d.changes.read(a.repo, a.number);
+        if (c.state !== "open") throw new LocalRefused(`change ${a.number} of ${a.repo} is ${c.state}`);
+        return { ok: true };
+      });
+    },
+    declared,
+  );
   host.registerHostFn(
     "codehost.local_merge",
     MergeArgs,

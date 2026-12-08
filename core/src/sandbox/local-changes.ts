@@ -22,6 +22,8 @@ export type LocalChanges = {
   read(repo: string, n: number): Promise<LocalChange>;
   // The branch's tip, or undefined when the repo has no such branch.
   tip(repo: string, branch: string): Promise<string | undefined>;
+  // Closes the open change `n` (its head ref stays; a branch pushed again opens a new change). Throws when it is not open.
+  close(repo: string, n: number): Promise<LocalChange>;
   // Lands change `n` at exactly `head` once `verify(head)` (called under the lock) answers no reason; else throws the reason.
   // Answers the squashed commit, the default branch it landed on and that branch's tip before.
   land(repo: string, n: number, head: string, verify: (head: string) => Promise<string | undefined>): Promise<{ sha: string; branch: string; before: string }>;
@@ -134,6 +136,14 @@ export function localChanges(dir: string): LocalChanges {
       need(repo);
       if (!BRANCH.test(branch)) throw new LocalRefused(`${branch} is not a branch name`);
       return (await rev(repo, `refs/heads/${branch}`)) || undefined;
+    },
+    close(repo, n) {
+      return locked(repo, async () => {
+        const c = await read(repo, n);
+        if (c.state !== "open") throw new LocalRefused(`change ${n} of ${repo} is ${c.state}`);
+        await refs(repo, [`create refs/changes/${n}/closed ${c.head}`]);
+        return { ...c, state: "closed" };
+      });
     },
     land(repo, n, head, verify) {
       return locked(repo, async () => {

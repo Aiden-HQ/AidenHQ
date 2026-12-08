@@ -113,6 +113,32 @@ test("a repo audit runs its lenses on request", async () => {
   expect(await tool(h, "code_review_audit", { repo: REPO, commit: "main" })).toMatchObject({ error: expect.stringContaining("40-character") });
 });
 
+test("a run's detail carries its review, findings with outcomes and the open PR's gate; a repo review's report reads the audit's findings", async () => {
+  h = await reviewWorld({ code_review: WATCHED });
+  const [queued] = (await deliver(h, event("pull_request.opened", A))).filter((e) => "run" in e) as unknown as { run: string }[];
+  const run = queued?.run ?? (await rows(h, `select id from ${T}.runs`))[0]?.id;
+  await finish(h, run, [imp("f1"), { ...imp("f2"), severity: "nit" }]);
+  await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "f1", word: "disputed", reason: "src/a.ts:3 reads it as a number" });
+  const d = (await tool(h, "code_review_run_detail", { id: run })) as { ok: { run: { id: string; status: string; posted: string }; findings: { id: string; severity: string; outcome: string | null }[]; gate: { verdict: string; head: string; open: unknown[] } | null } };
+  expect(d.ok.run).toMatchObject({ id: run, status: "done", posted: "posted" });
+  expect(d.ok.findings.map((f) => [f.id, f.severity, f.outcome])).toEqual([["f1", "important", "dismissed"], ["f2", "nit", null]]);
+  expect(d.ok.gate).toMatchObject({ head: A, open: [] });
+  expect(await tool(h, "code_review_run_detail", { id: "cr-000000000000" })).toMatchObject({ error: expect.stringContaining("no review") });
+  expect(await tool(h, "code_review_run_detail", { id: "nope" })).toMatchObject({ error: expect.stringContaining("run id") });
+  // A repo review: the report waits for its runs, then says the verdict and each lens's findings.
+  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: C, lenses: ["security", "performance"] })) as { ok: { runs: { run: string; target: string }[] } };
+  expect(await tool(h, "code_review_report", { repo: REPO, commit: C })).toMatchObject({ error: expect.stringContaining("hasn't finished") });
+  const [sec, perf] = out.ok.runs;
+  await h.db.owner.pool.query(`update ${T}.runs set status = 'done' where id = any($1)`, [[sec?.run, perf?.run]]);
+  await h.db.owner.pool.query(`insert into ${T}.run_findings (run, id, severity, path, line, title, why, evidence) values ($1, 's1', 'important', 'src/db.ts', 9, 'sql built from input', 'user text reaches a query', 'select ${"`"}x${"`"}')`, [sec?.run]);
+  const r = (await tool(h, "code_review_report", { repo: REPO, commit: C })) as { ok: { verdict: string; markdown: string } };
+  expect(r.ok.verdict).toBe("blocked");
+  expect(r.ok.markdown).toContain("## security");
+  expect(r.ok.markdown).toContain("**important** src/db.ts:9: sql built from input");
+  expect(r.ok.markdown).toContain("## performance");
+  expect(await tool(h, "code_review_report", { repo: REPO, commit: "d".repeat(40) })).toMatchObject({ error: expect.stringContaining("no repo review") });
+});
+
 test("bulk off, review still fed", async () => {
   // Code review reads PRs live (the event and the GitHub module's reader), so it needs no bulk-ingested table: it declares no
   // source, and a review is queued with nothing but the delivered event.

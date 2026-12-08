@@ -186,9 +186,9 @@ export async function requestReply(input: unknown, ctx: HostApi): Promise<unknow
 }
 
 const RoleList = z.strictObject({ name: AppName });
-const HostRoles = z.object({ app: z.string(), host: z.string(), default_role: z.string(), roles: z.array(z.object({ email: z.string(), role: z.string() })) });
+const HostRoles = z.object({ app: z.string(), host: z.string(), default_role: z.string(), roles: z.array(z.object({ name: z.string(), meaning: z.string() })), assignments: z.array(z.object({ email: z.string(), role: z.string() })) });
 
-/** A shared app's people roles: its default, every assignment by email, and the last 50 changes (who changed, who asked). */
+/** A shared app's people roles (core blocked, member and admin and the app's own, with meanings), its default, every assignment by email, and the last 50 changes (who changed, who asked). */
 export async function appRoles(input: unknown, ctx: HostApi): Promise<unknown> {
   const a = parse(RoleList, input, "app_roles");
   const r = HostRoles.parse(await ctx.host("apps.roles", { name: a.name }));
