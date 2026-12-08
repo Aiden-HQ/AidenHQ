@@ -908,7 +908,7 @@ export async function instanceModule(git: GitCache, repo: string | undefined, na
 
 /** Puts the local module `name` at the instance-repository commit `sha`: its pinned source is saved as the owner's own settings save, once the reviewed change that made the commit has landed. */
 function pinLocal(store: Store, host: ModuleHost, settings: Settings, ws: WorkspaceId, repoOf: () => string | undefined, remote: (repo: string) => string) {
-  return async (name: string, sha: string): Promise<string | undefined> => {
+  return async (name: string, sha: string, current?: () => Promise<boolean>): Promise<string | undefined> => {
     const repo = repoOf();
     if (!repo) return "this install has no instance repository";
     const got = await host.localDigest(name, sha, remote(repo));
@@ -918,6 +918,9 @@ function pinLocal(store: Store, host: ModuleHost, settings: Settings, ws: Worksp
     if (!had) await store.pool.query("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, $2, 'local', $3, 'refused', 'pinned: loading') on conflict do nothing", [ws, name, got.digest]);
     const subject = { kind: "module" as const, module: name };
     const [cur] = await settings.read(ws, [subject]);
+    // The target is still the branch's tip after the revision was read: a newer commit pinned meanwhile keeps its pin (a pin
+    // landing after this read moves the revision, and the save below then conflicts).
+    if (current && !(await current())) return undefined;
     const on = had ? had.enabled === true : true;
     const saved = await settings.save(ws, { changes: [{ subject, value: { on, source: { repo, path: `modules/${name}`, sha, digest: got.digest } }, base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "import" });
     return "why" in saved ? saved.why : undefined;

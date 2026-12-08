@@ -41,7 +41,7 @@ export type PushScope = {
 };
 // `pin`: puts the instance's local module at a landed commit (its pinned source), answering the problem when it can't.
 // `app`: what an app's code from the owner's Claude (`code.publish_app`) needs besides the code host: the pull request side and the app starter.
-export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; launcher: LauncherClient; facts: PublishFacts; scope: PushScope; pin?: (name: string, sha: string) => Promise<string | undefined>; app?: Pick<PublishDeps, "pulls" | "starter" | "published"> & { tickets: OwnerTickets } };
+export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; launcher: LauncherClient; facts: PublishFacts; scope: PushScope; pin?: (name: string, sha: string, current?: () => Promise<boolean>) => Promise<string | undefined>; app?: Pick<PublishDeps, "pulls" | "starter" | "published"> & { tickets: OwnerTickets } };
 const isProposal = (tool: string) => tool === "propose_module" || tool === "library_change";
 
 const MAX_DEPTH = 25;
@@ -385,7 +385,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   // hidden. At the branch's tip now, never an older commit: a pin that ran late must not roll the module back.
   async function landed(p: ProposePrepared, pin: boolean): Promise<Record<string, string>> {
     const tip = pin ? await git.fetch(p.repo).then(() => git.resolve(p.repo, `refs/heads/${p.branch}`)).catch(() => undefined) : undefined;
-    const unpinned = !pin || !d.pin ? undefined : tip ? await d.pin(p.name, tip).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed")) : "the branch's tip could not be read";
+    const unpinned = !pin || !d.pin ? undefined : tip ? await d.pin(p.name, tip, async () => { await git.fetch(p.repo); return (await git.resolve(p.repo, `refs/heads/${p.branch}`)) === tip; }).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed")) : "the branch's tip could not be read";
     return { repo: p.repo, branch: p.branch, commit: p.expected, ...(unpinned ? { not_applied: `landed in the instance repository, but the module could not be pinned yet: ${unpinned}` } : {}) };
   }
 

@@ -75,12 +75,15 @@ export async function runEnv(d: EnvDeps, a: AttemptCtx): Promise<{ row: AgentRow
 
 // The agent's declared model and effort (its manifest's `model` and `effort`) stand where it has no pick of its own on the
 // provider in use, as legacy's admission ran them: a role is that provider's pick for it, a model id is OpenRouter's. A
-// declared id the provider doesn't list leaves the role's pick, said in the log.
+// declared id another provider runs, or one the provider doesn't list (said in the log), leaves the role's model at the
+// declared effort.
 function declared(models: Models, row: AgentRow, role: Role): AgentModels {
   const own = AgentModels.parse(row.models ?? {});
   const p = models.provider();
   const id = (row.model.trim() || "role:default").replace(/^openrouter\//, "");
-  if (own[p] || (id === "role:default" && !row.effort) || (!id.startsWith("role:") && p !== "openrouter")) return own;
+  if (own[p] || (id === "role:default" && !row.effort)) return own;
+  const roleAtEffort = (): AgentModels => (row.effort ? { ...own, [p]: { model: models.resolve(`role:${role}`).model, effort: row.effort } } : own);
+  if (!id.startsWith("role:") && p !== "openrouter") return roleAtEffort();
   try {
     const base = models.resolve(id === "role:default" ? `role:${role}` : id);
     const picks = { ...own, [p]: { model: base.model, effort: row.effort || base.effort } };
@@ -90,6 +93,6 @@ function declared(models: Models, row: AgentRow, role: Role): AgentModels {
   } catch (err) {
     if (!(err instanceof ModelError)) throw err;
     console.error(`loop: the agent's declared model ${id.slice(0, 120)} is not run (${err.message}): its role's pick runs`);
-    return own;
+    return roleAtEffort();
   }
 }

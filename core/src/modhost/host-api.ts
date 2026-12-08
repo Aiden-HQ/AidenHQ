@@ -341,7 +341,8 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       // A vendor's answer, or a failure, may echo the path, and with it a path token.
       const token = r.token;
       const cut = [token, ...(r.redact ?? [])].filter((v): v is string => v !== undefined && v !== "");
-      const clean = (t: string) => cut.reduce((x, v) => x.split(v).join("<redacted>").split(encodeURIComponent(v)).join("<redacted>"), t);
+      // Each value as sent, URL-encoded and JSON-escaped (a JSON answer that escapes a `/` or a `"` in it).
+      const clean = (t: string) => cut.reduce((x, v) => x.split(v).join("<redacted>").split(encodeURIComponent(v)).join("<redacted>").split(JSON.stringify(v).slice(1, -1).replaceAll("/", "\\/")).join("<redacted>"), t);
       const bytes = a.answer === "base64";
       const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: remaining(call), maxBytes: bytes ? FILE_MAX : MAX_BODY, signal: e.ctrl.signal }).catch((err: unknown) => {
         throw new Error(clean(errText(err)));
