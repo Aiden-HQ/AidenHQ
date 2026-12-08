@@ -4,7 +4,7 @@
 // dropped or skipped, with Replay on a poisoned event and Resync on a subscription that fell behind.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SignInRequired } from "./kernel";
-import { agentsApi, type FlowRead, type Journey, type Lifecycle, type WhyHit } from "./kernel-agents";
+import { agentsApi, type Churn, type FlowRead, type Journey, type Lifecycle, type WhyHit } from "./kernel-agents";
 import { Banner, Button, Dialog, EmptyState, Input, Page, PageHeader, Section, Segmented, StatBlock, StatusDot, Tabs, Tag, type StatusTone } from "./ui";
 import { agoLabel } from "./util";
 import "./flow.css";
@@ -60,7 +60,7 @@ export function FlowView({ onSignIn }: { onSignIn: () => void }) {
       <PageHeader title="Flow" sub="Where work went: what started, what finished and what stalled." actions={<Segmented label="Period" value={days} onChange={setDays} options={PERIODS} />} />
       <Tabs<Tab> label="View" value={tab} tabs={TABS} href={(k) => `#/agents/flow${k === "overview" ? "" : `/${k}`}`} />
       {error && <Banner tone="danger" action={<Button size="sm" onClick={() => void load()}>Try again</Button>}>Couldn't load flow: {error}</Banner>}
-      {!data ? (error ? null : <p className="cost-empty" role="status">Loading flow…</p>) : tab === "overview" ? <Overview journeys={data.journeys} lifecycles={data.lifecycles} /> : <Timeline journeys={data.journeys} lifecycles={data.lifecycles} days={Number(days)} />}
+      {!data ? (error ? null : <p className="cost-empty" role="status">Loading flow…</p>) : tab === "overview" ? <Overview journeys={data.journeys} lifecycles={data.lifecycles} churn={data.churn} /> : <Timeline journeys={data.journeys} lifecycles={data.lifecycles} days={Number(days)} />}
       {tab === "overview" && <Why onSignIn={onSignIn} />}
     </Page>
   );
@@ -149,15 +149,30 @@ function Waterfall({ row }: { row: Row }) {
   );
 }
 
-function Overview({ journeys, lifecycles }: { journeys: Journey[]; lifecycles: Lifecycle[] }) {
+/** How much of the code that merged is rewritten soon after: "rewritten" counts a planned refactor too, so it points at where to look, not at defects. */
+function ChurnStats({ churn }: { churn: Churn | null }) {
+  if (!churn) return null;
+  return (
+    <Section title="Code churn" info="Of the lines pull requests added, how many a later pull request removed or changed within 30 days. It includes planned refactors.">
+      <div className="flow-stats">
+        <StatBlock label="Lines added" value={churn.added.toLocaleString()} />
+        <StatBlock label="Rewritten within 30 days" value={churn.share30d === null ? "Too early" : `${Math.round(churn.share30d * 100)}%`} />
+        <StatBlock label="Lines rewritten by 3 or more PRs" value={churn.hotLines.toLocaleString()} tone={churn.hotLines ? "bad" : undefined} />
+      </div>
+    </Section>
+  );
+}
+
+function Overview({ journeys, lifecycles, churn }: { journeys: Journey[]; lifecycles: Lifecycle[]; churn: Churn | null }) {
   const done = journeys.filter((j) => j.status === "done").length;
   const open = journeys.filter((j) => j.status === "open" || j.status === "waiting_owner").length;
   const failed = journeys.reduce((n, j) => n + j.failed, 0);
   const slowest = useMemo(() => [...journeys].sort((a, b) => span(b) - span(a)).slice(0, 5), [journeys]);
-  if (!journeys.length) return lifecycles.some((l) => l.rows.length) ? <Lifecycles lifecycles={lifecycles} /> : <EmptyState>No work in this period.</EmptyState>;
+  if (!journeys.length) return lifecycles.some((l) => l.rows.length) || churn ? <><Lifecycles lifecycles={lifecycles} /><ChurnStats churn={churn} /></> : <EmptyState>No work in this period.</EmptyState>;
   return (
     <>
       <Lifecycles lifecycles={lifecycles} />
+      <ChurnStats churn={churn} />
       <div className="flow-stats">
         <StatBlock label="Started" value={journeys.length} />
         <StatBlock label="Finished" value={done} />

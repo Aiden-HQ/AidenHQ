@@ -46,7 +46,7 @@ const ATTACHMENT_PAGE = 8_000;
 const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   task_create: coreTool({
     access: "write", fenced: false,
-    text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. `markers` (such as source:<conversation>) let a later run find it with task_search. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none.",
+    text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. `markers` (such as source:<conversation>) let a later run find it with task_search. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none. The task is filed as a child of this one; `parent` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.",
     schema: z.object({
       title: z.string().min(1).max(200),
       body: z.string().max(20_000).optional(),
@@ -54,8 +54,17 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       project: z.string().optional(),
       markers: z.array(z.string().min(1).max(300)).max(10).optional(),
       priority: z.enum(PRIORITIES).optional(),
+      parent: Num.optional(),
     }),
     run: async ({ e, a, store, ws, name }, p) => {
+      // As in legacy: the parent is this run's task or one assigned to the caller, never someone else's.
+      let parent: TaskId | undefined;
+      if (p.parent !== undefined) {
+        const t = (await store.tx((tx) => tx.query("select id, assignee_agent_id from core.tasks where workspace_id = $1 and number = $2", [ws, p.parent]))).rows[0];
+        if (!t) return error("unknown_task", `no task #${p.parent}`);
+        if (t.id !== a.task && t.assignee_agent_id !== a.agent) return error("parent_not_yours", "parent must be this task or a task assigned to you");
+        parent = TaskId.parse(t.id);
+      }
       let assignee: { agent: AgentId } | { user: UserId };
       if (p.assignee === "owner") {
         const { rows } = await store.tx((tx) => tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null order by id limit 1", [ws]));
@@ -66,7 +75,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         if (!id) return error("unknown_agent", `no enabled agent with key ${p.assignee.agent.slice(0, 60)}; core__team lists them`);
         assignee = { agent: id };
       }
-      const id = await a.createTask(name, { title: p.title, needsRequest: true, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}) });
+      const id = await a.createTask(name, { title: p.title, needsRequest: true, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(parent ? { parent } : {}) });
       e.counters.created++;
       const n = await numberOf(store, ws, id);
       // Work filed from the chat gets a check of its own half an hour later; owner messages never run it early.

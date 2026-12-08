@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TreeEntry } from "../kinds/index.ts";
@@ -6,18 +7,29 @@ import { repairMerge, type RepairAsk, type RepairMerge } from "./repair.ts";
 
 // The kernel's bare cache of each repo a session uses (`<dir>/git/<owner>/<repo>.git`), fetched with a read token
 // handed to git through GIT_ASKPASS from the environment, never on argv or in a log. Boxes get bundles made from it.
+/** Where a branch an agent run uploaded waits for `code.publish`: one ref per run and branch (a digest, so no two names collide). */
+export const stagedRef = (sandbox: string, branch: string) => `refs/aidenhq/box/${sandbox}/${createHash("sha256").update(branch).digest("hex")}`;
+
+const STAGED = /^refs\/aidenhq\/box\/[a-z0-9_-]{1,64}\/[0-9a-f]{64}$/;
+
 export type GitCache = {
   // `want`: a commit the session is pinned to that no branch may hold (a PR's head), fetched by its sha if missing.
-  fetch(repo: string, want?: string): Promise<{ head: string; defaultBranch: string }>;
+  // `anonymous`: read without the code host's credential (a public repository outside the install's orgs).
+  fetch(repo: string, want?: string, o?: { anonymous?: boolean }): Promise<{ head: string; defaultBranch: string }>;
   // A bundle file of `refs` (full ref names that exist in the cache, plus `HEAD`), and `extra` commits reachable under
   // their own refs; without the objects `have` already holds. The caller removes the file once sent.
   bundle(repo: string, refs: string[], o?: { have?: string; extra?: string[] }): Promise<{ file: string; done(): void }>;
   has(repo: string, ref: string): Promise<boolean>;
   // The commit a ref names, or undefined.
   resolve(repo: string, ref: string): Promise<string | undefined>;
+  // The tree a commit holds, or undefined.
+  treeOf(repo: string, sha: string): Promise<string | undefined>;
   // Whether a commit is on one of the repo's own branches: a commit fetched only by its sha (a fork's PR head) is not.
   reachable(repo: string, sha: string): Promise<boolean>;
   readFile(repo: string, sha: string, path: string): Promise<Buffer | undefined>;
+  // A regular file at `sha` (already fetched): `absent` when the commit has no entry there; a link, a folder, a
+  // submodule, a file over `max` bytes or a failed read throws.
+  blob(repo: string, sha: string, path: string, max: number): Promise<Buffer | "absent">;
   // A commit's full message (the cache holds it), or undefined.
   message(repo: string, sha: string): Promise<string | undefined>;
   // Every entry under the folder `dir` at `sha` (fetched first if the cache lacks it), with its path inside `dir`, its
@@ -39,6 +51,12 @@ export type GitCache = {
   // the commit it holds, or undefined when the bundle does not apply. `dropRef` releases it once the push is decided.
   importBundle(repo: string, file: string, id: string): Promise<string | undefined>;
   dropRef(repo: string, id: string): Promise<void>;
+  // A branch an agent run's computer uploaded (`aidenhq publish`): a bundle of exactly one ref, `refs/aidenhq/publish/<sha>`,
+  // fetched into `ref` (a `stagedRef`) for `code.publish`. The commit it holds, or undefined when the bundle is not that or
+  // does not apply.
+  stage(repo: string, file: string, ref: string): Promise<string | undefined>;
+  // Drops a staged ref while it still holds `sha` (a later upload of the branch is kept).
+  unstage(repo: string, ref: string, sha: string): Promise<void>;
   // Whether `head` descends from `base` (both full shas).
   descends(repo: string, base: string, head: string): Promise<boolean>;
   // The merge base of `head` and the cached branch `onto`, or null when the branch does not exist or shares nothing.
@@ -62,7 +80,7 @@ export type GitCache = {
   commitEdits(repo: string, base: string, edits: Record<string, string | null>, message: string, who: { name: string; email: string }): Promise<string>;
   // `notAfter`: a push still queued then is not started (rejected, nothing sent). `gate`: run inside the repo's queue just
   // before git; a reason refuses the push with nothing sent.
-  push(repo: string, sha: string, branch: string, token: string, expected: string | null, notAfter: number, gate?: () => Promise<string | undefined>): Promise<"pushed" | { refused: string } | { rejected: string } | { lost: string }>;
+  push(repo: string, sha: string, branch: string, token: string, expected: string | null, notAfter: number, gate?: () => Promise<string | undefined>): Promise<"pushed" | { refused: string } | { rejected: string; signatures?: true } | { lost: string }>;
   // A conflict repair's merge of `head` and `base` with a check's kept files over it (repair.ts), both fetched first, and only
   // while `base` is still on the history of the branch `baseRef`: a base force-pushed away is never merged in.
   repairMerge(repo: string, baseRef: string, a: RepairAsk): Promise<RepairMerge>;
@@ -160,13 +178,37 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
   };
   const has = async (repo: string, rev: string) => (await git(repo, ["rev-parse", "--verify", "-q", `${rev}^{commit}`])).code === 0;
 
-  const fetchRepo = (repo: string, want?: string) =>
+  // The push refs this process holds (imported, not yet dropped), by repo. A ref a dead kernel left behind is in no set:
+  // the first fetch of a repo after a start deletes every push ref not held.
+  const held = new Map<string, Set<string>>();
+  const pruned = new Set<string>();
+  const prunePushRefs = async (repo: string) => {
+    if (pruned.has(repo)) return;
+    const listed = await git(repo, ["for-each-ref", "--format=%(refname)", "refs/aidenhq/push/"]);
+    if (listed.code !== 0) return;
+    let clean = true;
+    for (const ref of listed.out.toString("utf8").split("\n").filter(Boolean)) {
+      if (!held.get(repo)?.has(ref.slice("refs/aidenhq/push/".length)) && (await git(repo, ["update-ref", "-d", ref])).code !== 0) clean = false;
+    }
+    // A ref git could not delete is tried again on the next fetch.
+    if (clean) pruned.add(repo);
+  };
+
+  const anonymousHead = async (repo: string): Promise<string> => {
+    const out = await ok(repo, ["ls-remote", "--symref", "--", codeHost.remote(repo), "HEAD"]);
+    const m = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(out);
+    if (!m?.[1]) throw new Error(`${repo} names no default branch`);
+    return m[1];
+  };
+  const fetchRepo = (repo: string, want?: string, o: { anonymous?: boolean } = {}) =>
     serial(repo, async () => {
       mkdirSync(pathOf(repo), { recursive: true, mode: 0o700 });
       await ok(repo, ["init", "-q", "--bare"]);
-      const defaultBranch = await codeHost.defaultBranch(repo);
+      await prunePushRefs(repo);
+      // Anonymous: the remote's own HEAD names the default branch, and no credential is sent.
+      const token = o.anonymous ? undefined : (await codeHost.as(repo, "read")).token;
+      const defaultBranch = o.anonymous ? await anonymousHead(repo) : await codeHost.defaultBranch(repo);
       if (defaultBranch.startsWith("-") || (await git(repo, ["check-ref-format", `refs/heads/${defaultBranch}`])).code !== 0) throw new Error(`${repo}'s default branch has a name git refuses`);
-      const { token } = await codeHost.token(repo, "read");
       await ok(repo, ["fetch", "-q", "--prune", "--no-tags", "--", codeHost.remote(repo), "+refs/heads/*:refs/heads/*"], token);
       if (want && SHA.test(want) && !(await has(repo, want))) await git(repo, ["fetch", "-q", "--no-tags", "--", codeHost.remote(repo), want], token);
       await ok(repo, ["symbolic-ref", "HEAD", `refs/heads/${defaultBranch}`]);
@@ -180,6 +222,12 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       const r = await git(repo, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
       const sha = r.out.toString("utf8").trim();
       return r.code === 0 && SHA.test(sha) ? sha : undefined;
+    },
+    async treeOf(repo, sha) {
+      if (!SHA.test(sha)) return undefined;
+      const r = await git(repo, ["rev-parse", "--verify", "-q", `${sha}^{tree}`]);
+      const tree = r.out.toString("utf8").trim();
+      return r.code === 0 && SHA.test(tree) ? tree : undefined;
     },
     async reachable(repo, sha) {
       if (!SHA.test(sha)) return false;
@@ -310,7 +358,7 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     },
     async prHead(repo, pr) {
       const want = repo.startsWith("local/") ? `refs/changes/${pr}/head` : `refs/pull/${pr}/head`;
-      const { token } = await codeHost.token(repo, "read");
+      const { token } = await codeHost.as(repo, "read");
       const out = await ok(repo, ["ls-remote", "--", codeHost.remote(repo), want], token);
       for (const line of out.split("\n")) {
         const [sha, name] = line.split("\t");
@@ -325,11 +373,28 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         const r = await git(repo, ["fetch", "-q", "--no-tags", file, `+HEAD:${ref}`]);
         if (r.code !== 0) return undefined;
         const sha = (await git(repo, ["rev-parse", "--verify", "-q", `${ref}^{commit}`])).out.toString("utf8").trim();
+        if (SHA.test(sha)) held.set(repo, (held.get(repo) ?? new Set()).add(id));
         return SHA.test(sha) ? sha : undefined;
+      }),
+    stage: (repo, file, ref) =>
+      serial(repo, async () => {
+        if (!STAGED.test(ref)) return undefined;
+        const heads = await git(repo, ["bundle", "list-heads", file]);
+        const [only, ...more] = heads.out.toString("utf8").split("\n").filter(Boolean);
+        const [sha = "", name] = (only ?? "").split(" ");
+        if (heads.code !== 0 || more.length || !SHA.test(sha) || name !== `refs/aidenhq/publish/${sha}`) return undefined;
+        // The box's objects are checked as they come in: a malformed one refuses the whole upload.
+        if ((await git(repo, ["-c", "fetch.fsckObjects=true", "fetch", "-q", "--no-tags", file, `+${name}:${ref}`])).code !== 0) return undefined;
+        return (await git(repo, ["rev-parse", "--verify", "-q", `${ref}^{commit}`])).out.toString("utf8").trim() === sha ? sha : undefined;
+      }),
+    unstage: (repo, ref, sha) =>
+      serial(repo, async () => {
+        if (STAGED.test(ref) && SHA.test(sha)) await git(repo, ["update-ref", "-d", ref, sha]);
       }),
     dropRef: (repo, id) =>
       serial(repo, async () => {
         if (/^[a-z0-9_-]{1,64}$/.test(id)) await git(repo, ["update-ref", "-d", `refs/aidenhq/push/${id}`]);
+        held.get(repo)?.delete(id);
       }),
     async descends(repo, base, head) {
       return SHA.test(base) && SHA.test(head) && (await git(repo, ["merge-base", "--is-ancestor", base, head])).code === 0;
@@ -364,7 +429,7 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       return { files: [...files], diff, cut };
     },
     async remoteTip(repo, branch) {
-      const { token } = await codeHost.token(repo, "read");
+      const { token } = await codeHost.as(repo, "read");
       const want = `refs/heads/${branch}`;
       const out = await ok(repo, ["ls-remote", "--", codeHost.remote(repo), want], token);
       // ls-remote matches by suffix: only the exact ref counts.
@@ -437,7 +502,7 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         if (stop) return { refused: stop };
         if (Date.now() > notAfter) return { rejected: "waited too long to start" };
         const ref = `refs/heads/${branch}`;
-        const r = await git(repo, ["push", "--porcelain", `--force-with-lease=${ref}:${expected ?? ""}`, "--", codeHost.remote(repo), `${sha}:${ref}`], token);
+        const r = await git(repo, ["push", "--porcelain", `--force-with-lease=${ref}:${expected ?? ""}`, "--", codeHost.remote(repo), `${sha}^{commit}:${ref}`], token);
         const said = (r.out.toString("utf8") + r.err).replaceAll(token || "\u0000", "***");
         if (r.code === 0) return "pushed";
         // Only the ref's porcelain line with an explicit refusal is definite; `[remote failure]` and the rest are not.
@@ -445,7 +510,8 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
           const [flag, refs, summary] = l.split("\t");
           return flag === "!" && refs?.endsWith(`:${ref}`) && /^\[(rejected|remote rejected)\]/.test(summary ?? "");
         });
-        if (refused) return { rejected: said.trim().slice(0, 300) };
+        // `signatures`: the remote's refusal names a signed-commits rule, read before the words are cut for display.
+        if (refused) return { rejected: said.trim().slice(0, 300), ...(/verified signatures|signed commits|required_signatures/i.test(said) ? { signatures: true as const } : {}) };
         return { lost: said.trim().slice(0, 300) || `git push exited ${r.code}` };
       }),
     async repairMerge(repo, baseRef, a) {
@@ -463,6 +529,19 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       if (!SHA.test(sha)) return undefined;
       const r = await git(repo, ["log", "-1", "--format=%B", sha]);
       return r.code === 0 ? r.out.toString("utf8") : undefined;
+    },
+    async blob(repo, sha, path, max) {
+      if (!SHA.test(sha) || path.startsWith("-") || path.includes("\0")) throw new Error(`${path.slice(0, 80)} is not a plain path`);
+      if (!(await has(repo, sha))) throw new Error(`${repo} has no commit ${sha.slice(0, 12)} in the cache: fetch it first`);
+      // NUL-separated and literal: a path git would quote, or one with glob characters, is matched as written.
+      const entry = (await ok(repo, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", sha, "--", path])).split("\0").find((l) => l.endsWith(`\t${path}`));
+      if (!entry) return "absent";
+      const [mode = "", type = "", oid = ""] = entry.split("\t")[0]?.split(" ") ?? [];
+      if (type !== "blob" || !(mode === "100644" || mode === "100755")) throw new Error(`${path} is not a regular file at ${sha.slice(0, 12)}`);
+      if (Number(await ok(repo, ["cat-file", "-s", oid])) > max) throw new Error(`${path} is over ${max} bytes`);
+      const r = await git(repo, ["cat-file", "blob", oid]);
+      if (r.code !== 0) throw new Error(`reading ${path} at ${sha.slice(0, 12)} failed`);
+      return r.out;
     },
     async readFile(repo, sha, path) {
       // `<sha>:<path>` names the blob whatever the path starts with (a leading dash cannot read as an option).

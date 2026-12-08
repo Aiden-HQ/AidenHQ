@@ -3,7 +3,7 @@ import { cpSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { BuildResult, CheckResult, CONTEXT_MAX, redactTokens, SessionResult, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
+import { BuildResult, CheckResult, CodeSessionSpec, CONTEXT_MAX, redactTokens, SessionResult, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
 import type { Engine } from "../engine/index.ts";
 import { append } from "../events/index.ts";
 import { SandboxId, TaskId, WorkspaceId, checkInputKey } from "../kinds/index.ts";
@@ -17,6 +17,7 @@ import { CheckSpec } from "./check.ts";
 import { BUILD_MS, BuildSpec } from "./prebuild.ts";
 import { checkVerdict, desiredRun, queuedExpiryMs, sandboxStep, type Completion, type ItemOwner, type SandboxEffect, type SandboxState, type StopReason } from "./decide.ts";
 import { SHA, type GitCache } from "./git.ts";
+import { stallJudge, WINDOW_MS } from "./stall.ts";
 import { resultHash, signReceipt, type Receipt } from "./receipts.ts";
 
 // The one mover of sandboxes: it drives the launcher toward what each row and its work item want. Launcher hints and
@@ -48,8 +49,11 @@ type ReconcileDeps = {
   // A plan session's CLI said the owner's Claude login is no good (revoked or expired): the connection needs a reconnect,
   // unless the owner signed in again after `startedAt` (epoch ms).
   planSignedOut?(ws: WorkspaceId, startedAt: number): Promise<void>;
+  // How long an agent box may show no progress before it is stopped (legacy's 35 minutes; a test shortens it).
+  stallMs?: number;
 };
 
+const AgentBox = z.looseObject({ mode: z.literal("agent") });
 const SESSION_LIMITS: Limits = { memoryMb: 8192, cpus: 4, pids: 4096 };
 const LOCK = "select pg_try_advisory_lock(hashtext('sandbox-reconciler')) as ok";
 const UNLOCK = "select pg_advisory_unlock(hashtext('sandbox-reconciler'))";
@@ -65,7 +69,7 @@ const Row = z.object({
   state: z.enum(["launching", "running", "stopping"]),
   gen: z.number(),
   relaunches: z.number(),
-  stop_reason: z.enum(["deadline", "stopped", "superseded", "reassigned", "disabled", "closed"]).nullable(),
+  stop_reason: z.enum(["deadline", "stopped", "superseded", "reassigned", "disabled", "closed", "progress"]).nullable(),
   queued_at: z.date(),
   deadline_at: z.date().nullable(),
   spec: z.unknown(),
@@ -123,7 +127,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     }
   }
 
-  async function tick() {
+  // The live rows with their work item's state; `skip` leaves out rows a pass already has, `only` keeps one state.
+  async function liveRows(skip: string[] = [], only?: Row["state"]): Promise<Row[]> {
     const { rows } = await store.pool.query(
       `select s.workspace_id, s.id, s.kind, s.state, s.gen, s.relaunches, s.stop_reason, s.queued_at, s.deadline_at, s.spec, s.envelope::text as envelope,
               s.wait, s.task_id, s.volume, s.provider,
@@ -134,23 +139,70 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
        left join core.tasks t on t.workspace_id = wi.workspace_id and t.id = wi.task_id
        left join core.agents g on g.workspace_id = wi.workspace_id and g.id = wi.agent_id
        left join core.pending p on p.workspace_id = wi.workspace_id and p.agent_id = wi.agent_id and p.task_id = wi.task_id and p.item = wi.id
-       where s.state in ('launching', 'running', 'stopping')
-       order by s.queued_at, s.id`,
+       where s.state = coalesce($2, s.state) and s.state in ('launching', 'running', 'stopping') and s.id <> all($1::text[])
+       order by (s.state = 'launching') desc, s.queued_at, s.id`,
+      [skip, only ?? null],
     );
-    const live = rows.map((r) => Row.parse(r));
+    return rows.map((r) => Row.parse(r));
+  }
+
+  async function tick() {
+    const live = await liveRows();
     const runs = new Map((await d.launcher.runs()).map((v) => [v.id, v]));
     // Running computers per workspace: rows the launcher has a container for, whatever their kind.
     const busy = new Map<string, number>();
     // A row whose launch the launcher is still staging (images, a base) holds a computer too.
     for (const r of live) if (runs.get(r.id)?.state === "running" || [...contexted].some((k) => k.startsWith(`${r.id}:`))) busy.set(r.workspace_id, (busy.get(r.workspace_id) ?? 0) + 1);
-    for (const r of live) {
+    const alive = new Set(live.map((r) => `${r.id}:${r.gen}`));
+    for (const k of judges.keys()) if (!alive.has(k)) judges.delete(k);
+    const handle = async (r: Row) => {
+      try {
+        await watch(r, runs.get(r.id));
+      } catch (e) {
+        console.error(`sandbox: ${r.id}'s progress could not be read`, e);
+      }
       try {
         await one(r, runs.get(r.id), busy);
       } catch (e) {
         console.error(`sandbox: ${r.id} could not be reconciled`, e);
       }
+    };
+    // A box committed while the pass runs is reached at once, not after the pass: launching rows go first, and a launching row
+    // that was not in this pass's read is handled before the next of the rest.
+    const seen = live.map((r) => r.id);
+    for (const r of live) {
+      if (r.state !== "launching") {
+        const fresh = await liveRows(seen, "launching");
+        seen.push(...fresh.map((f) => f.id));
+        for (const f of fresh) await handle(f);
+      }
+      await handle(r);
     }
     await removeFinished();
+  }
+
+  // An agent box that shows no progress (stall.ts, legacy's dispatch judge) is stopped: the row's stop reason says so and keeps the
+  // reason's words for the notice its task gets. An earlier stop (the owner's, a reassignment) stands, and a restart judges afresh.
+  const judges = new Map<string, { judge: ReturnType<typeof stallJudge>; after: number }>();
+  async function watch(r: Row, view: RunView | undefined) {
+    if (r.kind !== "session" || r.state !== "running" || r.stop_reason || view?.state !== "running" || !AgentBox.safeParse(r.spec).success) return;
+    const key = `${r.id}:${r.gen}`;
+    const now = d.now().getTime();
+    const had = judges.get(key) ?? { judge: stallJudge({ start: now, windowMs: d.stallMs ?? WINDOW_MS }), after: 0 };
+    judges.set(key, had);
+    const got = await d.launcher.progress(r.id, had.after);
+    had.after = got.next;
+    had.judge.add(got.lines.filter((l) => l.step).map((l) => ({ at: l.at, text: l.line })));
+    const why = had.judge.check(now);
+    if (!why) return;
+    const stopped = await store.pool.query(
+      `update core.sandboxes set stop_reason = 'progress', run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('stalled', $3::text), updated_at = now()
+       where workspace_id = $1 and id = $2 and gen = $4 and state = 'running' and stop_reason is null`,
+      [r.workspace_id, r.id, why.slice(0, 500), r.gen],
+    );
+    if (!stopped.rowCount) return;
+    r.stop_reason = "progress";
+    console.error(`sandbox: ${r.id} stopped for lack of progress: ${why}`);
   }
 
   async function one(r: Row, view: RunView | undefined, busy: Map<string, number>) {
@@ -177,7 +229,9 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const relaunch = effects.find((e) => e.kind === "relaunch");
     const checkpoint = read?.checkpoint?.n ?? null;
     const moved = await store.tx(async (tx) => {
-      const spec = relaunch && r.kind === "session" && checkpoint !== null ? { ...SessionSpec.parse(r.spec), resumeFrom: { sandbox: r.id, checkpoint } } : undefined;
+      // An agent run keeps no checkpoint (its volume is its state): its relaunch starts from the same spec.
+      const parsed = relaunch && r.kind === "session" && checkpoint !== null ? SessionSpec.parse(r.spec) : undefined;
+      const spec = parsed && parsed.mode !== "agent" ? { ...parsed, resumeFrom: { sandbox: r.id, checkpoint } } : undefined;
       const u = await tx.query(
         `update core.sandboxes set state = $4, gen = $5, relaunches = $6, stop_reason = $7, updated_at = now(),
            started_at = case when $4 = 'running' then coalesce(started_at, now()) else started_at end,
@@ -214,7 +268,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const spec = SessionSpec.parse(rows[0].spec);
     // The plan login never goes to a box whose task was marked as holding outside code since this session was admitted (a
     // relaunch included): it ends instead.
-    if (spec.plan && r.task_id && (await store.pool.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [r.workspace_id, r.task_id])).rowCount) {
+    if (spec.mode !== "agent" && spec.plan && r.task_id && (await store.pool.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [r.workspace_id, r.task_id])).rowCount) {
       await exited({ ...r, gen }, { exit: "lost", why: "untrusted", checkpoint: null }, r.stop_reason);
       return "refused";
     }
@@ -375,7 +429,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   // What a plan run cost beyond what was already billed: Claude Code reports a resumed conversation's running total, so what
   // its continuation's spec says was billed before comes off (a relaunch keeps the spec); a box can't claim past its budget.
   function planCost(r: Row, total: number): number {
-    const plan = SessionSpec.safeParse(r.spec).data?.plan;
+    const plan = CodeSessionSpec.safeParse(r.spec).data?.plan;
     return Math.min(Math.max(0, total - (plan?.billedUsd ?? 0)), plan?.budgetUsd ?? 0);
   }
 
@@ -426,6 +480,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       try {
         // A bounded batch per hold of the lock, so a backlog never keeps stops and launches waiting.
         await sandboxRetention(store, d.launcher, d.now(), RETAIN_BATCH);
+        await reclaimVolumes(store, d.launcher, d.now(), RETAIN_BATCH);
       } finally {
         await lock.query(UNLOCK).catch(() => undefined);
       }
@@ -457,7 +512,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
 export async function sandboxRetention(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<void> {
   const { rows } = await store.pool.query(
     `select s.workspace_id, s.id, s.gen from core.sandboxes s left join core.work_items wi on wi.workspace_id = s.workspace_id and wi.id = s.work_item
-     where s.state in ('exited', 'collected') and (
+     where s.state in ('exited', 'collected') and s.volume is null and (
        (s.kind = 'session' and wi.state in ('done', 'abandoned') and wi.ended_at < $1 and s.ended_at < $1)
        or (s.kind in ('check', 'build') and s.ended_at < $2))
      limit $3`,
@@ -469,10 +524,52 @@ export async function sandboxRetention(store: Store, launcher: LauncherClient, n
   }
 }
 
+// Agent volumes (legacy's engine homes, workspaces.ts): a task's volume goes 1 day after its task closed with no run started
+// since, or after 3 idle days (its last box's end) whatever the task's state. Never while any of its boxes is launching,
+// running or stopping: each is checked again under the volume's lock, which a launch on the volume takes too. The rows
+// then lose their `volume`, so the task's next run starts a fresh thread (agent-run.ts threadOf). Legacy's tighter limits
+// under disk pressure are the host's to do (Docker's own prune), not this pass's.
+const VOLUME_IDLE_DAYS = 3;
+const VOLUME_CLOSED_DAYS = 1;
+const LIVE = "('launching', 'running', 'stopping')";
+export async function reclaimVolumes(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<void> {
+  const idle = new Date(now.getTime() - VOLUME_IDLE_DAYS * DAY), closed = new Date(now.getTime() - VOLUME_CLOSED_DAYS * DAY);
+  // The volumes no box uses whose idle or closed time has passed: asked for the batch, and again for one volume under its lock.
+  const due = (db: Pick<Tx, "query">, volume?: string, limit = batch) =>
+    db.query(
+      `select v.workspace_id, v.volume, v.task_id from (
+         select workspace_id, volume, task_id, bool_or(state in ${LIVE}) as live, max(created_at) as started, max(coalesce(ended_at, updated_at)) as ended
+         from core.sandboxes where volume is not null and volume = coalesce($4, volume) group by workspace_id, volume, task_id) v
+       left join core.tasks t on t.workspace_id = v.workspace_id and t.id = v.task_id
+       where not v.live and (
+         v.ended < $1
+         or (t.status in ('done', 'cancelled') and t.updated_at < $2 and v.started <= t.updated_at))
+       limit $3`,
+      [idle, closed, limit, volume ?? null],
+    );
+  for (const r of (await due(store.pool)).rows) {
+    const volume = z.string().parse(r.volume);
+    try {
+      await store.tx(async (tx) => {
+        await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
+        // The task row stays as read until the removal commits: a reopen waits for it, then finds the volume gone and starts afresh.
+        if (r.task_id) await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for share", [r.workspace_id, r.task_id]);
+        // A task reopened or a box queued since the batch was read keeps its volume.
+        if (!(await due(tx, volume, 1)).rowCount) return;
+        // Docker keeps a volume a container still mounts: left for the next pass.
+        if (!(await launcher.removeVolume(volume))) return;
+        await tx.query("update core.sandboxes set volume = null where volume = $1", [volume]);
+      });
+    } catch (e) {
+      console.error(`sandbox: volume ${volume} could not be reclaimed`, e);
+    }
+  }
+}
+
 // A generation that never started left no checkpoint of its own: the one it was to resume from stands.
 function kept(r: Row, result: Completion): Completion {
   if (r.kind !== "session" || !("exit" in result) || result.exit !== "stopped" || result.checkpoint !== null) return result;
-  const from = SessionSpec.safeParse(r.spec).data?.resumeFrom;
+  const from = CodeSessionSpec.safeParse(r.spec).data?.resumeFrom;
   return from?.sandbox === r.id ? { ...result, checkpoint: from.checkpoint } : result;
 }
 

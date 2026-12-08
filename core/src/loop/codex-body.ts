@@ -1,0 +1,215 @@
+import { z } from "zod";
+import { isEngineControl } from "../engine/index.ts";
+import { refuse, SandboxId, WriteId } from "../kinds/index.ts";
+import { AgentModels } from "../models/index.ts";
+import { sandboxIdOf, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
+import type { AttemptBody, AttemptCtx } from "../work/index.ts";
+import { NO_WORK_RETRIES, NO_WORK_STOPPED } from "./body.ts";
+import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE } from "./chat.ts";
+import type { codexInbox } from "./codex-input.ts";
+import { RunState } from "./codex-tools.ts";
+import { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
+import { resultText } from "./dispatch.ts";
+import { runEnv, type EnvDeps } from "./env.ts";
+import { fence } from "./fence.ts";
+import { NO_REPLY } from "./parse.ts";
+import { WEB } from "./web.ts";
+import { fromComputer, suspends, type Context } from "./render.ts";
+import { sideCall } from "./tools.ts";
+
+// An agent's run on the new kernel as legacy ran it (ADR 0024): one Codex turn in its computer, on the task's own thread.
+// The attempt launches the box and waits on it durably, as `code_session` does; the box's tool calls act as this attempt
+// (codex-tools.ts). What the run posts follows legacy's `outcome()`: the final words are the reply, exactly NO_REPLY posts
+// nothing, and a run that did not finish says how it stopped.
+
+const Exited = z.object({ exited: z.literal(true) });
+const Launched = z.union([z.object({ id: SandboxId, deadline: z.string() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() })]);
+const Late = z.boolean();
+const End = z.union([
+  z.object({ exit: z.enum(["done", "timeout", "stopped", "harness_failed", "lost"]), final: z.string(), why: z.string().nullable(), stopReason: z.string().nullable(), runState: z.unknown(), steps: z.number().default(0) }),
+  z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() }),
+]);
+const Prompt = z.object({ prompt: z.string(), fullPrompt: z.string(), name: z.string() });
+const Named = z.object({ repos: z.array(z.string()), notes: z.array(z.string()) });
+// Legacy dispatch's retry of an Engineer run that only wrote a message (`madeNoChange`), as the turn after it.
+const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: do the work now, or close, block or hand off the task, and then report what you did.";
+const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
+const AGAIN = "Say **continue** to pick up where it stopped.";
+// Stops another actor made (the owner's Stop, a reassignment, a closed task): the stop is already said where it happened.
+const QUIET_STOPS = new Set(["stopped", "superseded", "reassigned", "disabled", "closed"]);
+
+/** The turn input a Codex run gets, from its work item's context (legacy's `buildPrompt`). */
+export type CodexPrompt = (c: Context, o: { agentName: string; number: number; held: string[] }) => { prompt: string; fullPrompt: string };
+export type CodexBodyDeps = ContextDeps &
+  EnvDeps & {
+    runs: AgentRuns;
+    ackAfterMs: number;
+    // The turn input as legacy built it (`buildPrompt`): the full first-turn form, and the short form a resumed thread gets.
+    prompt: CodexPrompt;
+    // The comments the box's turn read mid-run become part of the run's work item when it ends done (codex-input.ts).
+    inbox: Pick<ReturnType<typeof codexInbox>, "settle">;
+  };
+
+const SILENT = /\n\s*NO_REPLY\s*$/;
+
+/**
+ * An Engineer's run that ended on words alone (legacy dispatch `madeNoChange`): no work in its computer, no call that did work,
+ * no close and no deliberate silence. Its words are a plan, not an answer.
+ */
+export function madeNoChange(end: Pick<AgentRunEnd, "exit" | "final" | "steps">, state: RunState): boolean {
+  const final = end.final.trim();
+  return end.exit === "done" && final !== "" && final !== NO_REPLY && !SILENT.test(final) && end.steps === 0 && !state.worked && !state.close;
+}
+
+/** What a finished Codex run posts, as legacy's `outcome()` decides it; a notice says how a run that did not finish stopped. */
+// `failed`: the notice says the run did not finish; in a chat it is the reply (the lane's failure reply), never a silent note.
+export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState): { reply?: string; notice?: string; failed?: true; close?: "done" | "cancelled" } {
+  const close = state.close ? { close: state.close } : {};
+  if (end.stopReason && QUIET_STOPS.has(end.stopReason)) return {};
+  const final = end.final.trim();
+  if (end.exit === "done" && (final || state.close || state.reported)) {
+    // Legacy's silent reply: words ending in a NO_REPLY line are a note on the task, never a reply anyone is told of.
+    const silent = SILENT.exec(final);
+    const note = silent ? final.slice(0, silent.index).trim() : undefined;
+    const words = final === NO_REPLY || silent ? undefined : final || undefined;
+    const said = [state.reported, words].filter((x): x is string => Boolean(x)).join("\n\n");
+    // One post per close: the close note is posted only by a run that says nothing else.
+    const reply = said || (note ? "" : (state.closeNote ?? ""));
+    return { ...(reply ? { reply } : {}), ...(note ? { notice: note } : {}), ...close };
+  }
+  // Legacy's progress judge: the run was stopped for making none, and the notice says what it last did.
+  if (end.stopReason === "progress" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run made no progress"}. Rethink the approach, or ${AGAIN.charAt(0).toLowerCase()}${AGAIN.slice(1)}`, failed: true };
+  if (end.exit === "timeout" || end.stopReason === "deadline") return { notice: `**Timed out.** ${AGAIN}`, failed: true };
+  if (end.exit === "harness_failed") return { notice: `**Failed**${end.why ? `: ${end.why.split("\n")[0]?.slice(0, 300)}` : "."} ${AGAIN}`, failed: true };
+  if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run. ${AGAIN}`, failed: true };
+  return { notice: `**Stopped before finishing:** the agent ended without a reply. ${AGAIN}`, failed: true };
+}
+
+export function createCodexBody(d: CodexBodyDeps): AttemptBody {
+  const { store, models } = d;
+  return async (a) => {
+    const { row, chat, taskSince, env } = await runEnv(d, a);
+    // A stalled-work check whose task has closed has nothing to say: it ends without a run.
+    const settled = await store.tx((tx) =>
+      tx.query(
+        `select 1 from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id::text = substr(m.marker, 7)
+         where m.workspace_id = $1 and m.task_id = $2 and m.marker like 'check:%' and t.status in ('done', 'cancelled')`,
+        [a.ws, a.task],
+      ),
+    );
+    if (settled.rowCount) return { close: "done" };
+
+    // A self-task holding a write the owner approved sends that same write first; its result goes into the turn. A send whose
+    // delivery is unknown stays held: the turn ends, and the owner's word on it is the next input.
+    const held: string[] = [];
+    for (const n of a.inputs) {
+      const made = DecisionMade.safeParse(n.body);
+      if (!made.success) continue;
+      const r = await a.tool(`resume:${made.data.write}`, { resume: made.data.write });
+      if (r.kind === "refused" && r.code === "delivery_unknown") return {};
+      held.push(`The owner approved the held write ${made.data.write}. Its result:\n${fence(resultText(r, { connection: "write", tool: "result", fenced: false }), "write result")}`);
+    }
+
+    await contextStep(a, store, d);
+    const ctx = await store.tx((tx) => readContext(tx, a));
+    const own = models.resolveAgent(AgentModels.parse(row.models ?? {}), chat ? "chat" : "default");
+    // A model or effort the owner set on this task wins over its agent's pick, on the provider it was picked for.
+    const ex = row.executor && (!row.executor.provider || row.executor.provider === models.provider()) ? row.executor : undefined;
+    const pick = { model: ex?.model ?? own.model, effort: ex?.effort ?? own.effort };
+    const p = Prompt.parse(
+      await a.step("codex:prompt", () =>
+        store.tx(async (tx) => {
+          const { context } = await loadContext(tx, a, d, ctx.at);
+          const meta = await tx.query("select g.name, t.number from core.agents g, core.tasks t where g.workspace_id = $1 and g.id = $2 and t.workspace_id = $1 and t.id = $3", [a.ws, a.agent, a.task]);
+          const name = String(meta.rows[0]?.name);
+          return { ...d.prompt(context, { agentName: name, number: Number(meta.rows[0]?.number), held }), name };
+        }),
+      ),
+    );
+    // An Engineer (one that codes and publishes) gets the repos its task names, as legacy's engineer profile did.
+    const engineer = ctx.tools.some((t) => suspends(t) || fromComputer(t));
+    const named = engineer ? Named.parse(await a.step("codex:repos", () => d.runs.named(a))) : { repos: [], notes: [] };
+    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt"> = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, web: ctx.tools.some((t) => t.connection === WEB), agentName: p.name, provider: "openrouter", ...(taskSince ? { since: taskSince } : {}) };
+
+    // The lane's acknowledgement: a chat answer still owed after 8 s gets "On it", once, whatever restarts in between.
+    let suspended = false;
+    const ack = chat ? setTimeout(() => void ackIfOwed(a).catch((e: unknown) => d.log("codex: acknowledgement not posted", { error: String(e) })), d.ackAfterMs) : undefined;
+    try {
+      let turn = 1;
+      let nudged = 0;
+      let prompt = { prompt: p.prompt, fullPrompt: p.fullPrompt };
+      for (;;) {
+        const end = await run(a, `codex:${turn}`, { ...ask, ...prompt });
+        if ("kind" in end) {
+          const said = `**Couldn't start:** ${end.why}. ${AGAIN}`;
+          if (chat) return { reply: said };
+          await a.notice(`refused:${turn}`, said);
+          return {};
+        }
+        const state = RunState.parse(end.runState ?? {});
+        // A chat answer that only promises the answer goes back once or twice on the same thread, unless the work was filed.
+        if (chat && end.exit === "done" && PROMISE.test(end.final) && state.created === 0 && turn <= CONTINUE_TRIES) {
+          const verdict = await sideCall(env, `judge:${turn}`, "checker", d.prompts.deferred.text, `The reply:\n${fence(end.final, "reply")}`);
+          if ("text" in verdict && deferred(verdict.text)) {
+            turn++;
+            prompt = { prompt: CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${CONTINUE}` };
+            continue;
+          }
+        }
+        // An Engineer's run that only wrote a message goes back, a few times, then says it stopped (legacy MAX_RAN_TRIES).
+        if (engineer && !chat && madeNoChange(end, state)) {
+          if (nudged++ < NO_WORK_RETRIES) {
+            turn++;
+            prompt = { prompt: NO_WORK_CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${NO_WORK_CONTINUE}` };
+            continue;
+          }
+          await a.notice(`outcome:${turn}`, NO_WORK_STOPPED);
+          return {};
+        }
+        const out = codexOutcome(end, state);
+        // What the turns read of the comments that arrived while they ran is answered by this run, once the run finished: no second
+        // run starts for them. A run that failed leaves them owed.
+        if (end.exit === "done" && !out.failed) for (let t = 1; t <= turn; t++) await a.step(`codex:${t}:read`, () => d.inbox.settle({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, item: a.item, authority: a.authority }, sandboxIdOf(a.item, `codex:${t}`)));
+        // A chat is told how its run failed where it asked (legacy's failure reply); a task gets the notice.
+        if (chat && out.failed && out.notice) return { reply: out.notice, ...(out.close ? { close: out.close } : {}) };
+        if (out.notice) await a.notice(`outcome:${turn}`, out.notice);
+        return { ...(out.reply ? { reply: out.reply } : {}), ...(out.close ? { close: out.close } : {}) };
+      }
+    } catch (e) {
+      // Waiting on the box unwinds the body; the acknowledgement stays armed across that wait.
+      if (isEngineControl(e)) suspended = true;
+      throw e;
+    } finally {
+      if (!suspended) clearTimeout(ack);
+    }
+  };
+
+  // Launch, the durable wait on the box (and on its late stop past the deadline), then how it ended: each a step.
+  async function run(a: AttemptCtx, name: string, ask: AgentRunAsk): Promise<z.infer<typeof End>> {
+    // A computer's model calls go through the box gateway, which serves OpenRouter only (as legacy's Codex did): another
+    // provider's pick would fail its first call, so the launch is refused. Inside the step, so a run already launched is
+    // collected whatever the provider is now.
+    const launched = Launched.parse(
+      await a.step(`${name}:launch`, () =>
+        models.provider() === "openrouter" ? d.runs.launch(a, ask, name) : Promise.resolve(refuse("provider", `agent computers call models through OpenRouter, and this install uses ${models.provider()}`)),
+      ),
+    );
+    if ("kind" in launched) return launched;
+    const id = launched.id;
+    const deadline = new Date(launched.deadline).getTime();
+    const first = await a.waitOn(id, { kind: "sandbox", expiresAt: new Date(deadline + d.runs.lateMs), schema: Exited });
+    if (first === "expired" && Late.parse(await a.step(`${name}:deadline`, () => d.runs.late(a, id)))) {
+      await a.waitOn(`${id}:late`, { kind: "sandbox", expiresAt: new Date(deadline + d.runs.lateMs + d.runs.stopWaitMs), schema: Exited });
+    }
+    return End.parse(await a.step(`${name}:collect`, () => d.runs.collect(a, id)));
+  }
+
+  // Only while the run's box has not yet ended: a reply already on its way never gets an "On it" after it.
+  async function ackIfOwed(a: AttemptCtx) {
+    const { rows } = await store.pool.query(
+      "select 1 from core.sandboxes where workspace_id = $1 and work_item = $2 and spec->>'mode' = 'agent' and state in ('launching', 'running')",
+      [a.ws, a.item],
+    );
+    if (rows.length) await a.notice("ack", ACK);
+  }
+}

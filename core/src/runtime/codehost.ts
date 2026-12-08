@@ -65,6 +65,24 @@ export function moduleFacts(host: ModuleHost, codeHost: CodeHost): PublishFacts 
   };
 }
 
+/**
+ * Tells the code host about the pull request the kernel opens for the owner's own app code (`codehost:published`, to every module declaring
+ * `provides: [pr_origin]`): the branch before it opens, so the PR is known as the install's own the moment it exists, and its number (and
+ * head) once GitHub confirmed it. A module that errors throws: the publication is asked again, never opened unrecorded. No such module
+ * loaded: nothing to tell.
+ */
+export function publicationRecorder(host: ModuleHost): (repo: string, branch: string, opened?: { number: number; head?: string }) => Promise<void> {
+  return async (repo, branch, opened) => {
+    for (const m of host.registry.modules.values()) {
+      if (!m.manifest.provides?.includes("pr_origin")) continue;
+      // The call speaks for the module's first connection, so the event it says (the PR opened) is the module's own like any it sends.
+      const connection = Object.keys(m.manifest.connections ?? {})[0];
+      const r = await host.workers.invoke(m.name, "codehost:published", { repo, branch, ...(opened ? { number: opened.number, ...(opened.head ? { head: opened.head } : {}) } : {}) }, FACTS_MS, connection ? { bound: { connection, account: "default" } } : {});
+      if (!("ok" in r)) throw new Error(`${m.name} could not record the publication of ${repo} ${branch}: ${r.why}`);
+    }
+  };
+}
+
 const ReviewAsk = z.strictObject({ repo: z.string().min(3).max(201), number: z.number().int().positive(), head: z.string().regex(/^[0-9a-f]{40}$/) });
 const ReviewVerdict = z.looseObject({ verdict: z.enum(["pass", "wait"]), reasons: z.array(z.looseObject({ code: z.string(), text: z.string() })), open_important: z.number().int().min(0).optional(), tier: z.string().max(40).optional() });
 const PublishCheck = z.strictObject({ repo: z.string().min(3).max(201), branch: z.string().min(1).max(255).optional() });
@@ -79,7 +97,7 @@ const MarkUntrusted = z.strictObject({ task: TaskId, why: z.string().min(1).max(
  */
 export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId, scope: Pick<PushScope, "listed" | "securityPrs" | "agentsOrgs" | "holderTools" | "instanceRepo" | "platform"> | undefined): void {
   const codeHost = (m: { manifest: { provides?: string[] | undefined } }) => m.manifest.provides?.includes("publish_facts") === true;
-  host.registerOpNamespace("codehost", z.enum(["facts"]));
+  host.registerOpNamespace("codehost", z.enum(["facts", "published"]));
   host.registerOpNamespace("review", z.literal("gate"));
   host.registerOpNamespace("maintained", z.literal("security_prs"));
   // Code review's verdict on a PR's head, from the module declaring `provides: [review_gate]`; none loaded (code review
@@ -200,4 +218,22 @@ export function securityPrsKnown(host: ModuleHost | undefined, base: PushScope["
     if (!answer?.success) throw new Error("the Maintainer's security-PR setting could not be read");
     return answer.data.repos.find((x) => x.repo === repo.toLowerCase())?.security_prs ?? (await base(repo));
   };
+}
+
+/**
+ * `codehost.create_check`: whether a repository may be created or shared under this name: never the instance repository's
+ * (it changes only through apply). The code host's alone; it reads the install's settings and writes nothing.
+ */
+export function bindCreateCheckFn(host: ModuleHost, instanceRepo: (() => string | undefined) | undefined): void {
+  host.registerHostFn(
+    "codehost.create_check",
+    z.strictObject({ repo: z.string().min(3).max(201) }),
+    async (_call, args) => {
+      const { repo } = z.strictObject({ repo: z.string() }).parse(args);
+      // Without the install's publish settings the instance repository isn't known: nothing is created or shared.
+      if (!instanceRepo) return refuse("no_publish_settings", "this install has no publish settings, so no repository can be created or shared to");
+      return instanceRepo()?.toLowerCase() === repo.toLowerCase() ? refuse("instance-repo", "the instance repo changes only through apply") : { ok: true };
+    },
+    (m) => m.manifest.provides?.includes("publish_facts") === true,
+  );
 }

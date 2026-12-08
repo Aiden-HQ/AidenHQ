@@ -313,6 +313,26 @@ test("a job's own `task_finish` marks the job; another task's close, or a cancel
   assert.deepEqual(finished, ["job-ada"], "a cancelled task is not a finish");
 });
 
+test("a done the owner's close left in place is not marked: the job did not close the task", async (t) => {
+  const { h, act, finished, jobs } = await setup(t);
+  // The owner closed the task while its run still went on; the run's own task_finish then finds it done and changes no status.
+  Object.assign(h.issues[OWN], { status: "done" });
+  const r = await act("ada", "PATCH", "/api/issues/WOR-1", { status: "done", comment: "Done." });
+  assert.equal(r.status, 200);
+  assert.deepEqual(finished, [], "no close of this job's: nothing is marked");
+  assert.equal((await jobs.get("dispatch", "job-ada")).selfFinished, false, "so its reply is still dropped as a closed task's");
+});
+
+test("a task the owner cancelled is not marked self-finished: its close was not this job's", async (t) => {
+  const { h, act, finished, jobs } = await setup(t);
+  // The owner cancelled the task while its run still went on; the run's own task_finish then finds it cancelled (no status transition).
+  Object.assign(h.issues[OWN], { status: "cancelled" });
+  const r = await act("ada", "PATCH", "/api/issues/WOR-1", { status: "done", comment: "Done." });
+  assert.equal(r.status, 200);
+  assert.deepEqual(finished, [], "a cancelled task's close is not this job's finish");
+  assert.equal((await jobs.get("dispatch", "job-ada")).selfFinished, false, "so its reply is still dropped as a cancelled task's");
+});
+
 test("a finish whose first answer was lost is still marked: the retry a later call makes reads its pending note", async (t) => {
   const { h, act, finished, jobs, failFirstPost } = await setup(t);
   failFirstPost();   // the first write's outcome is unknown (a 5xx): cp.ts holds its key and tells the caller to retry

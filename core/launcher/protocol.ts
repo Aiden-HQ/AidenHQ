@@ -54,11 +54,11 @@ export const redactTokens = (s: string) => s.replace(OAUTH_TOKEN, "[redacted]");
 /** Where a plan session's box sees the claude box's login folder (legacy engine-claude's mount point). */
 export const PLAN_LOGIN = "/claude-login";
 
-export const SessionSpec = z
+// A coding session (ADR 0022): one repo, one branch, its declared evidence.
+export const CodeSessionSpec = z
   .object({
     sandbox: RunId,
-    // `agent`: an agent's own run (ADR 0024), whose tools are its live attempt's over MCP; absent, a coding session (ADR 0022).
-    mode: z.literal("agent").optional(),
+    mode: z.undefined().optional(),
     repo: z.string().min(1),
     branch: z.string().min(1),
     base: sha,
@@ -90,6 +90,44 @@ export const SessionSpec = z
     message: "declared must be every evidence name computer.yaml declares",
     path: ["declared"],
   });
+export type CodeSessionSpec = z.infer<typeof CodeSessionSpec>;
+
+/** The most repos an agent run clones (legacy MAX_CLONES). */
+export const AGENT_REPOS_MAX = 5;
+/** A repo an agent run may name: `owner/name`, neither part starting with a dot. */
+export const AGENT_REPO = /^[\w-][\w.-]{0,99}\/[\w-][\w.-]{0,99}$/;
+// An agent's own run (ADR 0024): a Codex turn on the task's thread in its workspace volume, whose tools are its live attempt's over
+// MCP. `prompt` is the turn input on a resumed thread; `fullPrompt` the first-turn prompt when none resumes (absent: `prompt`).
+// `handbook`: the AGENTS.md the kernel froze for the thread. `fresh`: start a new thread. `repos`: the task's named repos, cloned
+// (or fetched) under /workspace/<name>. `web`: live web search (legacy's per-agent `web_search`, off for a recipe run that
+// doesn't declare it).
+export const AgentSessionSpec = z
+  .object({
+    sandbox: RunId,
+    mode: z.literal("agent"),
+    prompt: z.string(),
+    fullPrompt: z.string().optional(),
+    handbook: z.string(),
+    fresh: z.boolean(),
+    repos: z.array(z.string().regex(AGENT_REPO, "owner/name")).max(AGENT_REPOS_MAX),
+    // What the kernel has to say before the turn (legacy's "Before you build" push policy): each leads the prompt as a kernel note.
+    notes: z.array(z.string().max(2000)).max(AGENT_REPOS_MAX).default([]),
+    // Codex's own web search, as legacy's job had it: on unless the agent (`web_search: disabled`) or its recipe turned it off.
+    web: z.boolean(),
+    agent: z.string().min(1),
+    harness: z.literal("codex"),
+    model: z.string().min(1),
+    // "": the pick names no reasoning effort, and Codex is given none (legacy's adapter).
+    effort: z.string(),
+    models: z.array(z.string().min(1)).min(1),
+    skills: z.array(z.string().min(1)),
+    deadlineAt: z.iso.datetime(),
+    kernelUrl: z.url(),
+  })
+  .strict();
+export type AgentSessionSpec = z.infer<typeof AgentSessionSpec>;
+
+export const SessionSpec = z.union([CodeSessionSpec, AgentSessionSpec]);
 export type SessionSpec = z.infer<typeof SessionSpec>;
 
 // A long-running app (the apps platform's, or any caller's). Its run id is `appRunId(name)`; a deploy, a redeploy, a secret
@@ -120,6 +158,14 @@ export const AppSpec = z
     caps: z.array(z.string().regex(/^[A-Z][A-Z_]{1,31}$/, "a capability name like NET_ADMIN")).max(16).optional(),
     // Runs only under gVisor (its declaration's `isolation: untrusted`, and every third-party module's app): refused without it.
     untrusted: z.boolean().optional(),
+    // The compose file's container settings (legacy ran its service as written): a read-only root with tmpfs mounts, the
+    // command and entrypoint after the image (an empty entrypoint clears the image's), the user and working directory.
+    readOnly: z.literal(true).optional(),
+    tmpfs: z.array(z.string().regex(/^\/[A-Za-z0-9._/-]{0,200}(:(rw|ro|nosuid|nodev|noexec|size=[0-9]+[kmg]?|mode=[0-7]{3,4})(,(rw|ro|nosuid|nodev|noexec|size=[0-9]+[kmg]?|mode=[0-7]{3,4}))*)?$/).refine((t) => !t.split(":")[0]?.split("/").includes(".."), "a plain path")).max(8).optional(),
+    command: z.array(z.string().max(4096)).max(256).optional(),
+    entrypoint: z.array(z.string().max(4096)).max(256).optional(),
+    user: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,31})?$/).optional(),
+    workdir: z.string().regex(/^\/[A-Za-z0-9._/-]{0,200}$/).optional(),
   })
   .strict();
 export type AppSpec = z.infer<typeof AppSpec>;
@@ -324,6 +370,8 @@ export const SessionResult = z
     // The harness's own error text when its run failed (Claude Code's result error, never model output), for the kernel to read
     // a refused plan login from.
     harnessError: z.string().max(4000).optional(),
+    // An agent run's work in its box (commands run, files changed, web searches), for the Engineer's no-work check.
+    steps: z.number().int().nonnegative().optional(),
   })
   .strict();
 export type SessionResult = z.infer<typeof SessionResult>;
@@ -364,6 +412,18 @@ export type Hint = z.infer<typeof Hint>;
 // while the launcher's build runs, failed while its log is kept, else missing.
 export const APP_IMAGE = "aidenhq-app/";
 export const BuildId = z.string().regex(/^ab-[0-9a-f]{40}$/, "an app build id");
+// An app build's options from its compose file (legacy `compose up --build`): a Dockerfile inside the context, a stage, and
+// literal build args (no secret is ever resolved into one). Sent as query parameters, each its own argv element.
+const RelPath = z.string().max(200).refine((p) => p.split("/").every((x) => x !== "" && x !== "." && x !== ".." && !/[\0\\]/.test(x)), "a plain path inside the context");
+export const AppBuildOptions = z.strictObject({
+  dockerfile: RelPath.optional(),
+  target: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, "a build stage name").optional(),
+  args: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/, "a build arg name"), z.string().max(4096).refine((v) => !v.includes("\0"), "no NUL")).refine((a) => Object.keys(a).length <= 64, "at most 64 build args")
+    // They travel in the request's URL, whose line the HTTP parser caps at 16 KiB.
+    .refine((a) => new URLSearchParams(Object.entries(a).map(([k, v]) => ["arg", `${k}=${v}`])).toString().length <= 8192, "the build args are over 8 KiB encoded")
+    .default({}),
+});
+export type AppBuildOptions = z.infer<typeof AppBuildOptions>;
 export const ImageApp = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "an app name");
 export const AppBuildView = z.discriminatedUnion("state", [
   z.object({ state: z.literal("ready"), image: z.string().regex(/^sha256:[0-9a-f]{64}$/) }).strict(),

@@ -571,7 +571,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
 
     async adopt(release, manifestSha256) {
       const at = now().toISOString();
-      const state: UpdaterState = { phase: "good", settled: true, to: release, from: null, origin: "cli", manifestSha256, attempt: at, force: false, dumpDue: false, dumped: false, replaced: false, why: null, at };
+      const state: UpdaterState = { phase: "good", settled: true, to: release, from: null, origin: "cli", manifestSha256, attempt: at, force: false, nightly: false, dumpDue: false, dumped: false, replaced: false, why: null, at };
       // The service runs the release's own updater, checked against its digest, never whichever binary ran the cutover.
       await d.updater(release);
       await d.store.write(state);

@@ -26,6 +26,8 @@ export type ToolView = z.infer<typeof ToolView>;
  * steps and a wait of up to hours. So the watchdog counts it as a write, and owner chat is never offered it. [R:core.no-chat-suspension]
  */
 export const suspends = (t: Pick<ToolView, "connection" | "tool">): boolean => t.connection === "code" && t.tool === "code_session";
+/** `code.publish`: pushes a branch an agent's own run uploaded from its computer (ADR 0024), so only a Codex run is offered it. */
+export const fromComputer = (t: Pick<ToolView, "connection" | "tool">): boolean => t.connection === "code" && (t.tool === "publish" || t.tool === "publish_reviewed");
 
 // A module prompt's selectors, as today's manifests write them: every `when` test holds and no `unless` test does.
 // `tools` and `tools_any` name `<connection>.<tool>`; `modules` names loaded modules; `fields` tests the agent's fields
@@ -54,7 +56,9 @@ export type Facts = { ownerName: string; timezone: string; timeFormat: "12h" | "
 // A thread line or input, classified by the shell from its verified author: only the owner principal is a user turn.
 // `operator`: the owner's operator (their own Claude) posted it for them, as code recorded from how it came in.
 // `kind`: the body kind of an input that is no comment (a reminder, a wake), which `contextBlocks` frames in one fixed line.
-export type Line = { from: "owner" | "self" | "other"; label: string; sender: string; text: string; operator?: boolean; kind?: string };
+// `envelope`: that input's fields and who sent it, so the Codex turn prompt can say who asked (render reads only `text`).
+export type Line = { from: "owner" | "self" | "other"; label: string; sender: string; text: string; operator?: boolean; kind?: string; envelope?: Envelope };
+export type Envelope = { kind: string; by: "owner" | "agent" | "schedule" | "other"; body: Record<string, unknown> };
 // A granted connection that is down now: never connected, signed out after it worked, or failing its check; `account`: only that account is.
 export type Down = { connection: string; cause: "not_connected" | "expired" | "problem"; since: string | null; account?: string };
 export type ModulePrompt = { module: string; id: string; text: string; first: boolean; applies: PromptApplies };
@@ -83,7 +87,7 @@ export type Context = {
 };
 
 // A sender's label is outside the fence, so it stays one short line that cannot open a turn of its own.
-const label = (s: string) => head(s.replace(/[\u0000-\u001f\u007f[\]]+/g, " ").trim(), 80);
+export const label = (s: string) => head(s.replace(/[\u0000-\u001f\u007f[\]]+/g, " ").trim(), 80);
 const byteOrder = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const user = (content: string): Item => ({ role: "user", content });
 

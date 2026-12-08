@@ -2,7 +2,7 @@ export { checkVerdict, codeStatus, desiredRun, sandboxStep, type ItemOwner, type
 
 export { sandboxCaller, verifySandboxToken } from "./token.ts";
 export { codeHostFor, githubCodeHost, localCodeHost, repoScope, type CodeHost } from "./codehost.ts";
-export { gitCache, type GitCache } from "./git.ts";
+export { gitCache, stagedRef, type GitCache } from "./git.ts";
 export { globRe, KeptEntry } from "./repair.ts";
 export { type GatewayDeps } from "./gateway.ts";
 export { readTools } from "./tools.ts";
@@ -12,7 +12,7 @@ export { sandboxRoutes } from "./listener.ts";
 export { launcherClient, type LauncherClient } from "./client.ts";
 export { launcherJobs, type JobOutcome, type JobPort, type JobRun } from "./job.ts";
 export { CODE, CodeResult, codeSession, installCodeTools, markUntrusted, sandboxIdOf, stopSandbox, type CodeSession, type SessionHarness } from "./session.ts";
-export { sandboxRetention, startReconciler } from "./reconcile.ts";
+export { reclaimVolumes, sandboxRetention, startReconciler } from "./reconcile.ts";
 export { checkResult, CheckSpec, runCheck, type CheckRequest, type CheckView } from "./check.ts";
 export { Receipt, resultHash, signReceipt, verifyReceipt, type Binding } from "./receipts.ts";
 export { startPrebuilder } from "./prebuild.ts";
@@ -24,3 +24,6 @@ export { codePush, openPrFacts, publishScopeRefusal, securityPrsOpen, unverified
 export { publishParts, type Branch, type Part, type Ship } from "./publish.ts";
 export { localChanges, LocalRefused, type LocalChanges } from "./local-changes.ts";
 export { serveAgentMcp, type AgentCalls, type AgentTool } from "./agent-mcp.ts";
+export { INPUT_WAIT_MS, serveAck, serveInput, type AgentInbox, type AgentInput } from "./agent-input.ts";
+export { agentRuns, agentVolume, mentionedRepos, THREAD_RUNS, type AgentRunAsk, type AgentRunEnd, type AgentRuns, type Named } from "./agent-run.ts";
+export { stallJudge, WINDOW_MS, type Step } from "./stall.ts";

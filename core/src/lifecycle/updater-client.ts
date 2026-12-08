@@ -63,8 +63,7 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
     },
     async config(body: HostConfig): Promise<HostResult> {
       const { revision } = body;
-      // Module services go as identifiers only: what they run is never named over the socket.
-      const r = await must("PUT", "/config", { ...body, module_services: body.module_services.map((s) => ({ module: s.module, service: s.service })) });
+      const r = await must("PUT", "/config", body);
       // Busy (an update is running): the revision stays pending and the next pass pushes it again.
       if (r.status === 409) throw new Error("the updater is busy with an update; the settings are pushed again at the next pass");
       const parsed = HostResult.safeParse(r.body);

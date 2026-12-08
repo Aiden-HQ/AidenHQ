@@ -36,6 +36,8 @@ export type SandboxOpts = {
   computersMax?(ws: WorkspaceId): number;
   upstream?: string;
   backstopMs?: number;
+  // How long an agent box may show no progress before it is stopped (default legacy's 35 minutes; a test shortens it).
+  stallMs?: number;
   prebuildEveryMs?: number;
   // GitHub's API address for the CI runners' registration tokens (tests: a stub); unset, api.github.com.
   githubApi?: string;
@@ -58,7 +60,7 @@ export function repoSettings(get: (key: string) => unknown): { agentsOrgs(): str
   return { agentsOrgs: () => [text("github_fleet_org"), "local"].filter((o): o is string => Boolean(o)), instanceRepo: () => text("instance_repo"), productRepo: () => text("github_product_repo") };
 }
 
-export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>; models: Models; dataDir: string } & ReturnType<typeof repoSettings>): SandboxOpts | undefined {
+export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>; models: Models; dataDir: string; /** The owner's own GitHub sign-in token (the github connection's default account), once the module host is up: the code host's credential where the App is not installed. */ owner?: () => Promise<string | undefined> } & ReturnType<typeof repoSettings>): SandboxOpts | undefined {
   const image = env.AIDENHQ_COMPUTER_IMAGE;
   const url = env.AIDENHQ_LAUNCHER_URL;
   const boxUrl = env.AIDENHQ_LAUNCHER_BOX_URL;
@@ -66,7 +68,7 @@ export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>
   if (!image || !url || !boxUrl || !keyFile) return undefined;
   return {
     launcher: { url, boxUrl, key: () => readFileSync(keyFile, "utf8").trim() },
-    codeHost: codeHostFor({ local: localCodeHost(join(o.dataDir, "codehost-local")), github: githubCodeHost((name) => o.vault.get(name)) }),
+    codeHost: codeHostFor({ local: localCodeHost(join(o.dataDir, "codehost-local")), github: githubCodeHost((name) => o.vault.get(name), o.owner ? { owner: o.owner } : {}) }),
     localRepos: join(o.dataDir, "codehost-local"),
     dataDir: o.dataDir,
     // Never the instance repo, wherever it lives (legacy `reach`): it changes only through apply.

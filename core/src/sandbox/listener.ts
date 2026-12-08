@@ -1,4 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AttemptRef, SandboxId } from "../kinds/index.ts";
 import { BOX_BODY_MAX, Hint, LAUNCHER_HEADER, SessionSpec } from "../../launcher/protocol.ts";
 import type { Identity } from "../identity/index.ts";
@@ -6,10 +9,12 @@ import type { Store } from "../store/index.ts";
 import { repoParts, repoScope, type CodeHost } from "./codehost.ts";
 import { forwardModel, modelList, type GatewayDeps, type ModelRoute } from "./gateway.ts";
 import { CheckSpec } from "./check.ts";
-import { SHA, type GitCache } from "./git.ts";
+import { SHA, stagedRef, type GitCache } from "./git.ts";
+import { branchName } from "./session.ts";
 import { verifySandboxToken, type SandboxCaller } from "./token.ts";
 import { serveMcp, type ReadTools, type RenderResult } from "./tools.ts";
 import { serveAgentMcp, type AgentCalls } from "./agent-mcp.ts";
+import { serveAck, serveInput, type AgentInbox } from "./agent-input.ts";
 
 // The kernel's side of the box route, mounted under `/sandbox/` on the one kernel listener. Every request must come
 // through the launcher (its key in `x-aidenhq-launcher`, else 403); every box route then verifies the box's sandbox
@@ -34,6 +39,8 @@ type SandboxDeps = {
   render: RenderResult;
   // An agent box's MCP calls (ADR 0024), answered as the attempt that holds its work item.
   agentCalls?: AgentCalls;
+  // The comments that reach an agent's run while it runs (ADR 0024).
+  agentInbox?: AgentInbox;
   gateway: Omit<GatewayDeps, "store">;
   // Wakes the reconciler (a launcher's exit hint).
   wake(): void;
@@ -101,7 +108,9 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       // The provider the session was launched on. A session on the owner's Claude plan calls Anthropic itself, on the login
       // its box mounts: it has no model calls here.
       if (s.provider !== "openrouter") return status(403, `a session on ${s.provider} calls its vendor itself`);
-      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req }, { ...d.gateway, store });
+      // An agent box searches the web as its agent may, never on an untrusted task (ADR 0022: it reaches no connection either).
+      const web = s.spec.mode === "agent" && s.spec.web && !s.c.untrusted;
+      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, web }, { ...d.gateway, store });
     }),
   }));
 
@@ -109,20 +118,22 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     const s = session(who);
     if (!s) return status(403, "forbidden");
     const repo = `${params["owner"] ?? ""}/${params["repo"] ?? ""}`;
-    const own = repo === s.spec.repo;
-    if ((!own && !s.spec.also.includes(repo)) || !(await repoScope(repo, d))) return status(403, "forbidden");
+    // An agent run's repos (ADR 0024) come as a session's `also` do: the default branch, never a branch or base of its own.
+    const code = s.spec.mode === "agent" ? undefined : s.spec;
+    const own = code !== undefined && repo === code.repo;
+    if ((!own && !(s.spec.mode === "agent" ? s.spec.repos : s.spec.also).includes(repo)) || !(await repoScope(repo, d))) return status(403, "forbidden");
     const have = new URL(req.url).searchParams.get("have") ?? undefined;
     if (have !== undefined && !SHA.test(have)) return status(400, "have must be a full commit sha");
     let made: { file: string; done(): void };
     try {
-      const { defaultBranch } = await d.git.fetch(repo, own ? s.spec.base : undefined);
+      const { defaultBranch } = await d.git.fetch(repo, own ? code.base : undefined);
       const refs = ["HEAD", `refs/heads/${defaultBranch}`];
       const extra: string[] = [];
       if (own) {
-        const branch = `refs/heads/${s.spec.branch}`;
-        if (s.spec.branch !== defaultBranch && (await d.git.has(repo, branch))) refs.push(branch);
-        if (!(await d.git.has(repo, s.spec.base))) return status(409, "the session's base commit is not in its repository");
-        extra.push(s.spec.base);
+        const branch = `refs/heads/${code.branch}`;
+        if (code.branch !== defaultBranch && (await d.git.has(repo, branch))) refs.push(branch);
+        if (!(await d.git.has(repo, code.base))) return status(409, "the session's base commit is not in its repository");
+        extra.push(code.base);
       }
       made = await d.git.bundle(repo, refs, { ...(have ? { have } : {}), extra });
     } catch (e) {
@@ -178,6 +189,42 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     return Response.json({ token: minted.token, expiresAt: minted.expiresAt.toISOString() }, { headers: { "cache-control": "no-store" } });
   });
 
+  // An agent run's branch (ADR 0024), uploaded by `aidenhq publish` in its computer for `code.publish`: a bundle of the one commit,
+  // staged in the kernel's cache under the run and branch. Only a trusted agent run, a repo in scope; the trust is read again
+  // once it is staged, so a run marked untrusted meanwhile stages nothing.
+  const upload = box(async (who, req, params) => {
+    const s = session(who);
+    if (!s || s.spec.mode !== "agent" || s.c.untrusted) return status(403, "forbidden");
+    const repo = `${params["owner"] ?? ""}/${params["repo"] ?? ""}`;
+    const branch = new URL(req.url).searchParams.get("branch") ?? "";
+    if (!branchName(branch)) return status(400, "give the branch to publish (?branch=)");
+    if (!(await repoScope(repo, d))) return status(403, `${repo} is not a repository this run may publish to`);
+    // Only a run whose agent may publish code stages anything in the kernel's cache.
+    const granted = await store.pool.query(
+      "select 1 from core.sandboxes s join core.grants g on g.workspace_id = s.workspace_id and g.agent_id = s.agent_id where s.workspace_id = $1 and s.id = $2 and g.connection = 'code' and g.tool in ('publish', 'publish_reviewed')",
+      [s.c.ws, s.c.sandbox],
+    );
+    if (!granted.rowCount) return status(403, "this run's agent may not publish code");
+    const dir = mkdtempSync(join(tmpdir(), "ahq-upload-"));
+    const ref = stagedRef(s.c.sandbox, branch);
+    let head: string | undefined;
+    try {
+      const file = join(dir, "branch.bundle");
+      await Bun.write(file, await req.arrayBuffer());
+      await d.git.fetch(repo);
+      head = await d.git.stage(repo, file, ref);
+    } catch (e) {
+      console.error(`sandbox: the upload of ${repo} failed`, e);
+      return status(502, "the repository could not be fetched");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    if (!head) return status(422, "the bundle is not one commit of this repository (aidenhq publish makes one)");
+    const again = await caller(req);
+    if (!again || again.c.untrusted) return status(403, "forbidden");
+    return Response.json({ head }, { headers: { "cache-control": "no-store" } });
+  });
+
   const mcp = box(async (who, req) => {
     const trusted = async () => {
       const again = await caller(req);
@@ -191,13 +238,22 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     });
   });
 
+  // An agent run's inbox: only an agent box asks, as the attempt that holds its work item now.
+  const input = (ack: boolean) =>
+    box(async (who, req) => {
+      if (who.spec?.mode !== "agent") return status(403, "forbidden");
+      if (!d.agentInbox) return status(503, "this kernel answers no agent box");
+      return ack ? serveAck(who.c, req, { inbox: d.agentInbox }) : serveInput(who.c, req, { inbox: d.agentInbox, again: async () => (await caller(req))?.c });
+    });
+
   // A module's box op (legacy's job tools, same path): only a trusted session whose work item an attempt holds now asks, and the
   // module answers from the kernel's record of that attempt, never from what the box names. The answer may hold a released
   // secret, so it is never logged or cached.
   const boxOp = box(async (who, req, params) => {
     const s = session(who);
     const op = d.boxOp;
-    if (!s || !op || s.c.untrusted) return status(403, "forbidden");
+    // A box op is decided from a coding session's repo and base: an agent run has none.
+    if (!s || !op || s.c.untrusted || s.spec.mode === "agent") return status(403, "forbidden");
     if (!s.c.ref) return new Response("the session's work item is between attempts; retry shortly", { status: 503, headers: { "retry-after": "2" } });
     const module = params["module"] ?? "";
     const name = params["op"] ?? "";
@@ -240,7 +296,11 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     { method: "POST", pattern: "/sandbox/mcp", maxBody: MCP_MAX, stream: true, handler: mcp },
     // A stateless server has no stream to offer: 405 tells a client not to reconnect for one.
     { method: "GET", pattern: "/sandbox/mcp", handler: box(async () => new Response("this server answers POST only", { status: 405, headers: { allow: "POST" } })) },
+    // A long poll: the connection may stay silent until a comment arrives.
+    { method: "GET", pattern: "/sandbox/input", stream: true, handler: input(false) },
+    { method: "POST", pattern: "/sandbox/input/ack", maxBody: 4096, handler: input(true) },
     { method: "GET", pattern: "/sandbox/git/:owner/:repo/bundle", stream: true, handler: bundle },
+    { method: "POST", pattern: "/sandbox/git/:owner/:repo/publish", maxBody: BOX_BODY_MAX, handler: upload },
     { method: "POST", pattern: "/sandbox/git-token", maxBody: 4096, handler: gitToken },
     {
       method: "POST",

@@ -1,0 +1,184 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AgentId, TaskId } from "../../src/kinds/index.ts";
+import { agentVolume, codeHostFor, launcherClient, localCodeHost, reclaimVolumes, sandboxRetention } from "../../src/sandbox/index.ts";
+import { world, type World } from "../fixture.ts";
+import { until } from "../until.ts";
+
+// Codex-runtime housekeeping on real Postgres with a stub launcher: agent volumes are reclaimed on legacy's schedule, and the
+// reconciler reaches a box that has just committed before the rows it was already tracking.
+
+let w: World | undefined;
+const cleanup: (() => void | Promise<void>)[] = [];
+afterEach(async () => {
+  await w?.close();
+  w = undefined;
+  for (const f of cleanup.splice(0).reverse()) await f();
+});
+
+const DAY = 86_400_000;
+
+// `inUse`: volumes Docker refuses to remove; `hold`: when set, a tracked row's result read waits for it (a slow launcher call).
+function stubLauncher() {
+  const calls: { at: number; call: string }[] = [];
+  const inUse = new Set<string>();
+  const gate: { hold?: Promise<void> } = {};
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const u = new URL(req.url);
+      calls.push({ at: performance.now(), call: `${req.method} ${u.pathname}${u.search}` });
+      if (u.pathname === "/runs") return Response.json([]);
+      if (u.pathname.endsWith("/result")) {
+        if (gate.hold && u.pathname.startsWith("/runs/bld-")) await gate.hold;
+        return Response.json({ result: null, checkpoint: null });
+      }
+      const v = /^\/volumes\/(.+)$/.exec(u.pathname);
+      if (req.method === "DELETE" && v) return inUse.has(v[1] ?? "") ? Response.json({ error: "in_use" }, { status: 409 }) : Response.json({ removed: v[1] });
+      return req.method === "DELETE" || u.pathname.endsWith("/context") ? Response.json({ ok: true }) : new Response("{}", { status: 503 });
+    },
+  });
+  cleanup.push(() => void server.stop(true));
+  return { url: `http://127.0.0.1:${server.port}`, calls, inUse, gate };
+}
+
+async function setup(launcher: ReturnType<typeof stubLauncher>) {
+  const dir = mkdtempSync(join(tmpdir(), "hk-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  w = await world({
+    sandbox: {
+      launcher: { url: launcher.url, key: () => "launcher-key", boxUrl: "http://10.231.10.1:8200" },
+      codeHost: codeHostFor({ local: localCodeHost(join(dir, "local")) }),
+      dataDir: dir,
+      scope: { listed: () => false, agentsOrgs: () => [] },
+      price: () => "unlisted",
+      openrouterKey: () => undefined,
+      image: () => "aidenhq-computer:test",
+      backstopMs: 60_000,
+    },
+  });
+  return w;
+}
+
+test("an agent volume is reclaimed on legacy's schedule and never while a box uses it", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const a: AgentId = await x.agent("eng");
+  const now = new Date();
+  const ago = (days: number) => new Date(now.getTime() - days * DAY);
+  // One task per case: its status, when it closed, and its boxes (state, when each ended).
+  const mk = async (name: string, c: { status?: "done" | "open"; closed?: number; boxes: { state: string; ended: number; created?: number }[] }) => {
+    const task: TaskId = await x.task(a, { title: name });
+    await x.settled(task);
+    const volume = agentVolume(x.ws, a, task);
+    await x.db.owner.tx(async (t) => {
+      if (c.status === "done") await t.query("update core.tasks set status = 'done', updated_at = $3 where workspace_id = $1 and id = $2", [x.ws, task, ago(c.closed ?? 0)]);
+      for (const [i, b] of c.boxes.entries()) {
+        const item = `wi-${name}-${i}`, live = ["launching", "running", "stopping"].includes(b.state);
+        await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [x.ws, item, a, task]);
+        await t.query(
+          "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen) values ($1, $2, 'session', $3, $4, $5, $6, '{}', $7, $8, $8, $9, 1)",
+          [x.ws, `sbx-${name}-${i}`, item, a, task, b.state, live ? null : ago(b.ended), ago(b.created ?? b.ended), volume],
+        );
+      }
+    });
+    return volume;
+  };
+  const closed = await mk("closed", { status: "done", closed: 2, boxes: [{ state: "collected", ended: 2 }] });
+  const justClosed = await mk("just-closed", { status: "done", closed: 0.5, boxes: [{ state: "collected", ended: 0.5 }] });
+  const idle = await mk("idle", { boxes: [{ state: "collected", ended: 4 }] });
+  const recent = await mk("recent", { boxes: [{ state: "collected", ended: 1 }] });
+  // A run started after the task closed: the closed rule no longer applies, and the box's end is recent.
+  const resumed = await mk("resumed", { status: "done", closed: 2, boxes: [{ state: "collected", ended: 3 }, { state: "collected", ended: 0.2, created: 1 }] });
+  const stopping = await mk("stopping", { status: "done", closed: 5, boxes: [{ state: "collected", ended: 5 }, { state: "stopping", ended: 0, created: 4 }] });
+  const busy = await mk("busy", { status: "done", closed: 5, boxes: [{ state: "collected", ended: 5 }] });
+  launcher.inUse.add(busy);
+
+  await reclaimVolumes(x.core.store, launcherClient({ url: launcher.url, key: () => "k" }), now);
+  const removed = launcher.calls.filter((c) => c.call.startsWith("DELETE /volumes/")).map((c) => c.call.replace("DELETE /volumes/", ""));
+  expect(removed.sort()).toEqual([closed, idle, busy].sort());
+  const volumes = Object.fromEntries((await x.q("select id, volume from core.sandboxes")).map((r) => [r.id, r.volume]));
+  expect(volumes["sbx-closed-0"]).toBeNull();
+  expect(volumes["sbx-idle-0"]).toBeNull();
+  for (const [id, v] of [["sbx-just-closed-0", justClosed], ["sbx-recent-0", recent], ["sbx-resumed-1", resumed], ["sbx-stopping-1", stopping], ["sbx-busy-0", busy]] as const) expect(volumes[id]).toBe(v);
+  expect(removed).not.toContain(stopping);
+  expect(removed).not.toContain(resumed);
+});
+
+const tracked = async (x: World, n: number) => {
+  const a: AgentId = await x.agent("eng");
+  const task: TaskId = await x.task(a, { title: "t" });
+  await x.settled(task);
+  // Running rows the launcher knows nothing of: a pass reads one result per row, in `queued_at` order.
+  const old = new Date(Date.now() - 3600_000);
+  await x.db.owner.tx(async (t) => {
+    for (let i = 0; i < n; i++) await t.query("insert into core.sandboxes (workspace_id, id, kind, state, spec, queued_at, started_at, deadline_at) values ($1, $2, 'build', 'running', '{}', $3, $3, now() + interval '1 hour')", [x.ws, `bld-${String(i).padStart(2, "0")}`, old]);
+    await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, 'wi-new', $2, $3, 0, 1, 'wi-new', 'open')", [x.ws, a, task]);
+  });
+  return async () => {
+    await x.db.owner.tx(async (t) => {
+      await t.query("insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec) values ($1, 'sbx-new', 'session', 'wi-new', $2, $3, 'launching', '{}')", [x.ws, a, task]);
+      await t.query("select pg_notify('sandbox', 'sbx-new')");
+    });
+  };
+};
+test("retention keeps a box's record until its volume is reclaimed", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const a: AgentId = await x.agent("eng");
+  const task: TaskId = await x.task(a, { title: "t" });
+  await x.settled(task);
+  const old = new Date(Date.now() - 63 * DAY);
+  const volume = agentVolume(x.ws, a, task);
+  await x.db.owner.tx(async (t) => {
+    await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state, ended_at) values ($1, 'wi-old', $2, $3, 0, 1, 'wi-old', 'done', $4)", [x.ws, a, task, old]);
+    await t.query("insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, volume, gen) values ($1, 'sbx-old', 'session', 'wi-old', $2, $3, 'collected', '{}', $4, $5, 1)", [x.ws, a, task, old, volume]);
+  });
+  const client = launcherClient({ url: launcher.url, key: () => "k" });
+  await sandboxRetention(x.core.store, client, new Date());
+  expect((await x.q("select id from core.sandboxes where id = 'sbx-old'")).length).toBe(1);
+  await reclaimVolumes(x.core.store, client, new Date());
+  await sandboxRetention(x.core.store, client, new Date());
+  expect((await x.q("select id from core.sandboxes where id = 'sbx-old'")).length).toBe(0);
+  expect(launcher.calls.filter((c) => c.call.startsWith("DELETE /volumes/")).map((c) => c.call)).toEqual([`DELETE /volumes/${volume}`]);
+});
+
+// The tracked rows the launcher was asked about before the new box was first looked at.
+const readsBefore = (launcher: ReturnType<typeof stubLauncher>) => {
+  const at = launcher.calls.findIndex((c) => c.call.startsWith("GET /runs/sbx-new"));
+  return at < 0 ? undefined : launcher.calls.slice(0, at).filter((c) => c.call.startsWith("GET /runs/bld-")).length;
+};
+
+test("a box that has just committed is reached before the rows already tracked", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const commit = await tracked(x, 20);
+  launcher.calls.length = 0;
+  await commit();
+  await until("the new box is looked at", async () => readsBefore(launcher) !== undefined);
+  expect(readsBefore(launcher)).toBe(0);
+});
+
+test("a pass in flight takes a box that commits during it before its next tracked row", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const commit = await tracked(x, 20);
+  // The pass is held on its first tracked row while the box commits.
+  const release = Promise.withResolvers<void>();
+  launcher.gate.hold = release.promise;
+  launcher.calls.length = 0;
+  x.core.sandbox?.wake();
+  await until("the pass reads its first tracked row", async () => launcher.calls.some((c) => c.call.startsWith("GET /runs/bld-")));
+  await commit();
+  release.resolve();
+  await until("the new box is looked at", async () => readsBefore(launcher) !== undefined);
+  // Only the row the pass was already on came first; the other nineteen wait behind the new box, and are still reconciled.
+  expect(readsBefore(launcher)).toBe(1);
+  // In the same pass: the launcher's run list is not read again between the held row and the new box.
+  const calls = launcher.calls.map((c) => c.call);
+  const held = calls.findIndex((c) => c.startsWith("GET /runs/bld-"));
+  expect(calls.slice(held, calls.findIndex((c) => c.startsWith("GET /runs/sbx-new"))).filter((c) => c === "GET /runs")).toEqual([]);
+  await until("every tracked row is read", async () => new Set(launcher.calls.filter((c) => c.call.startsWith("GET /runs/bld-")).map((c) => c.call)).size === 20);
+});

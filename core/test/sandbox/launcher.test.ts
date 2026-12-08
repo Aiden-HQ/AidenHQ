@@ -820,3 +820,25 @@ test("a killed run ends at once, and a new computer image replaces the idle box"
     claudeImage = IMAGE;
   }
 });
+
+test("an agent's workspace volume is removed on request, and kept while a container mounts it", async () => {
+  const client = launcherClient({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
+  const vol = `ws-${Math.random().toString(16).slice(2, 14).padEnd(12, "0")}`;
+  const box = `${RUN}-vol`;
+  sh("docker", ["volume", "create", vol]);
+  try {
+    sh("docker", ["create", "--name", box, "-v", `${vol}:/workspace`, IMAGE]);
+    // A stopped container still mounts it: Docker refuses, and the volume stays for another pass.
+    expect(await client.removeVolume(vol)).toBe(false);
+    expect(sh("docker", ["volume", "ls", "-q", "--filter", `name=${vol}`]).trim()).toBe(vol);
+    sh("docker", ["rm", "-f", box]);
+    expect(await client.removeVolume(vol)).toBe(true);
+    expect(sh("docker", ["volume", "ls", "-q", "--filter", `name=${vol}`]).trim()).toBe("");
+    // Already gone counts as removed; a name that is not a workspace volume is refused.
+    expect(await client.removeVolume(vol)).toBe(true);
+    await expect(client.removeVolume("aidenhq-app-x-data")).rejects.toThrow("400");
+  } finally {
+    spawnSync("docker", ["rm", "-f", box]);
+    spawnSync("docker", ["volume", "rm", "-f", vol]);
+  }
+}, 60_000);

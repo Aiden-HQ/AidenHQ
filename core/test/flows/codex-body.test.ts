@@ -1,0 +1,245 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import type { TaskId } from "../../src/kinds/index.ts";
+import { codexOutcome, madeNoChange } from "../../src/loop/index.ts";
+import { codeHostFor, launcherClient, localCodeHost, mentionedRepos, reclaimVolumes } from "../../src/sandbox/index.ts";
+import { comment, resumeWait, startChat } from "../../src/work/index.ts";
+import { loopWorld, type LoopWorld } from "../loop-world.ts";
+import { until } from "../until.ts";
+
+// ADR 0024: an agent's run is a Codex turn in its computer. The attempt launches its box and waits on it; how the box
+// ended decides what the run posts (legacy's outcome()). No computer here: a stub launcher, and each box ended by hand.
+
+let w: LoopWorld | undefined;
+const cleanup: (() => void | Promise<void>)[] = [];
+afterEach(async () => {
+  await w?.close();
+  w = undefined;
+  for (const f of cleanup.splice(0).reverse()) await f();
+});
+
+function stubLauncher() {
+  const server = Bun.serve({
+    port: 0,
+    fetch(req) {
+      const u = new URL(req.url);
+      if (u.pathname === "/runs") return Response.json([]);
+      if (u.pathname.endsWith("/result")) return Response.json({ result: null, checkpoint: null });
+      return req.method === "DELETE" || u.pathname.endsWith("/context") ? Response.json({ ok: true }) : new Response("{}", { status: 503 });
+    },
+  });
+  cleanup.push(() => void server.stop(true));
+  return `http://127.0.0.1:${server.port}`;
+}
+
+async function codexWorld(o: { local?: string[]; sandbox?: Partial<NonNullable<Parameters<typeof loopWorld>[0]>["sandbox"]> } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "codexrt-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of o.local ?? []) Bun.spawnSync(["git", "init", "-q", "--bare", join(dir, "local", `${name}.git`)]);
+  w = await loopWorld({
+    runtime: "codex",
+    sandbox: {
+      launcher: { url: stubLauncher(), key: () => "launcher-key", boxUrl: "http://10.231.10.1:8200" },
+      codeHost: codeHostFor({ local: localCodeHost(join(dir, "local")) }),
+      dataDir: dir,
+      scope: { listed: () => false, agentsOrgs: () => [] },
+      price: () => "unlisted",
+      openrouterKey: () => undefined,
+      image: () => "aidenhq-computer:test",
+      backstopMs: 60_000,
+      ...o.sandbox,
+    },
+  });
+  return w;
+}
+
+const Spec = z.looseObject({ mode: z.literal("agent"), web: z.boolean(), prompt: z.string(), fullPrompt: z.string(), handbook: z.string(), fresh: z.boolean(), model: z.string(), repos: z.array(z.string()), notes: z.array(z.string()) });
+// The newest agent box on a task, once its attempt waits on it.
+async function box(l: LoopWorld, task: TaskId, n: number) {
+  await until(`box ${n} waits`, async () => {
+    const rows = await l.q("select s.id from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]);
+    return rows.length >= 1 && (await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n === n;
+  });
+  const r = (await l.q("select id, wait, spec, volume from core.sandboxes where task_id = $1 order by created_at desc limit 1", [task]))[0];
+  return { id: String(r?.id), wait: String(r?.wait), spec: Spec.parse(r?.spec), volume: String(r?.volume) };
+}
+// The box ends as the runner reports it.
+async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Record<string, unknown>, runState?: Record<string, unknown>) {
+  await l.tx(async (t) => {
+    await t.tx.query("update core.sandboxes set state = 'exited', result = $2, run_state = $3, ended_at = now() where id = $1", [b.id, JSON.stringify(result), runState ? JSON.stringify(runState) : null]);
+    await resumeWait(t, b.wait, { exited: true });
+  });
+}
+
+test("a run is a Codex turn in a box: launched with the legacy prompt, its final words the reply, and the task's thread resumed next time", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  // Its agent holds the web, so Codex's own search is on (legacy's default).
+  await l.tool(agent, "web", "search");
+  const task = await l.task(agent, { title: "Check the deploy", body: "Is it live?" });
+  const first = await box(l, task, 1);
+  expect(first.spec.fresh).toBe(true);
+  expect(first.spec.fullPrompt).toContain("Check the deploy");
+  expect(first.spec.fullPrompt).toContain("You are aiden, one of AidenHQ's agents");
+  // AGENTS.md is the agent's rendered instructions: the core's rules and how it works, with its handbook.
+  expect(first.spec.handbook).toContain("## Rules");
+  expect(first.volume).toMatch(/^ws-[0-9a-f]{12}$/);
+  expect(first.spec.web).toBe(true);
+  await ends(l, first, { exit: "done", final: "It is live.", harnessSession: "thread-1" });
+  await l.settled(task);
+  expect((await l.comments(task)).map((c) => c.body)).toContain("It is live.");
+
+  // The owner writes again: the next run resumes the task's thread under the handbook it began with.
+  await l.tx((x) => comment(x, task, { body: "And the dashboard?", by: l.owner }));
+  const second = await box(l, task, 2);
+  expect(second.spec.fresh).toBe(false);
+  expect(second.spec.handbook).toBe(first.spec.handbook);
+  expect(second.spec.prompt).toContain("And the dashboard?");
+  expect(second.volume).toBe(first.volume);
+  await ends(l, second, { exit: "done", final: "NO_REPLY", harnessSession: "thread-1" });
+  await l.settled(task, 2);
+  expect((await l.comments(task)).map((c) => c.body)).not.toContain("NO_REPLY");
+}, 30_000);
+
+test("a close a call asked for closes the task at the finish, and a timed-out box says so", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const task = await l.task(agent, { title: "Tidy up" });
+  const b = await box(l, task, 1);
+  await ends(l, b, { exit: "done", final: "Done: removed the stale branches.", harnessSession: "t" }, { close: "done", closeNote: "Stale branches removed.", worked: true, created: 0 });
+  await l.settled(task);
+  expect((await l.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe("done");
+  // One post per close: the reply says it; the note is not posted again.
+  expect((await l.comments(task)).map((c) => c.body)).toEqual(["Done: removed the stale branches."]);
+
+  const t2 = await l.task(agent, { title: "Long job" });
+  const b2 = await box(l, t2, 1);
+  await ends(l, b2, { exit: "timeout", final: "", harnessSession: "t2" });
+  await l.settled(t2);
+  expect((await l.comments(t2)).map((c) => c.body).join("\n")).toContain("**Timed out.**");
+}, 30_000);
+
+test("a chat whose run fails is told so in the chat, and an untrusted task's computer asks for no hosted search", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const made = await l.tx((x) => startChat(x, agent, l.owner, "what changed today?"));
+  if ("code" in made) throw new Error(made.why);
+  const b = await box(l, made.task, 1);
+  await ends(l, b, { exit: "harness_failed", final: "", why: "codex app-server exited (1)", harnessSession: null });
+  await l.settled(made.task);
+  const said = (await l.comments(made.task)).filter((c) => c.author.kind === "agent").map((c) => c.body);
+  expect(said).toEqual(["**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped."]);
+
+  await l.tool(agent, "web", "search");
+  // The first run is trusted and searches; once the task is marked untrusted, its next run's computer asks for no search.
+  const task = await l.task(agent, { title: "From a fork" });
+  const trusted = await box(l, task, 1);
+  expect(trusted.spec.web).toBe(true);
+  await ends(l, trusted, { exit: "done", final: "Looked.", harnessSession: "t" });
+  await l.settled(task);
+  await l.q("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [l.ws, task]);
+  await l.tx((x) => comment(x, task, { body: "go on", by: l.owner }));
+  expect((await box(l, task, 2)).spec.web).toBe(false);
+}, 30_000);
+
+test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a note, and a run that stopped says how", () => {
+  const s = { worked: false, created: 0, advice: 0 };
+  const end = (exit: "done" | "timeout" | "stopped" | "harness_failed" | "lost", final = "", why: string | null = null, stopReason: string | null = null) => ({ exit, final, why, stopReason });
+  expect(codexOutcome(end("done", "NO_REPLY"), s)).toEqual({});
+  expect(codexOutcome(end("done", "Noted the deploy.\nNO_REPLY"), s)).toEqual({ notice: "Noted the deploy." });
+  expect(codexOutcome(end("done", "Here it is."), s)).toEqual({ reply: "Here it is." });
+  expect(codexOutcome(end("done", "NO_REPLY"), { ...s, close: "done", closeNote: "Closed: merged." })).toEqual({ reply: "Closed: merged.", close: "done" });
+  expect(codexOutcome(end("done", "", null), s).notice).toStartWith("**Stopped before finishing:**");
+  expect(codexOutcome(end("harness_failed", "", "codex app-server exited (1)\nmore"), s).notice).toBe("**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped.");
+  // A stop another actor made (the owner's Stop, a reassignment) is said where it happened.
+  expect(codexOutcome(end("stopped", "", null, "stopped"), s)).toEqual({});
+});
+
+test("an Engineer's run brings the repos its task names in scope with the push policy, and goes back when it only wrote a message", async () => {
+  const l = await codexWorld({
+    local: ["demo", "two"],
+    sandbox: {
+      scope: { listed: (repo) => repo.startsWith("local/"), agentsOrgs: () => ["local"] },
+      // Security fixes open no PRs on local/demo; local/two is an agents-org repo, where they do.
+      publish: { instanceRepo: () => undefined, productRepo: () => undefined, platform: () => false, securityPrs: (repo) => (repo === "local/demo" ? false : undefined), holderTools: () => ["security.finding_verdict"] },
+    },
+  });
+  const eng = await l.agent("eng");
+  await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'publish')", [l.ws, eng]);
+  // Its work is security work: it holds the security module's holder tool.
+  await l.tool(eng, "security", "finding_verdict");
+  const text = "Fix https://github.com/local/demo/pull/3 and local/two (see #12, acme/2, local/missing and .github/x).";
+  const task = await l.task(eng, { title: "Patch the scanner finding", body: text });
+  const first = await box(l, task, 1);
+  // Named, in scope and reachable, first mention first: no issue number, no repo the code host lacks, no dot-folder.
+  expect(first.spec.repos).toEqual(["local/demo", "local/two"]);
+  expect(first.spec.notes).toHaveLength(1);
+  expect(first.spec.notes[0]).toStartWith("Before you build: Security fix PRs are off for local/demo (");
+
+  // A run that only wrote its plan goes back on the same thread; its words are not posted.
+  await ends(l, first, { exit: "done", final: "I'll patch it next.", harnessSession: "t", steps: 0 });
+  const second = await box(l, task, 2);
+  expect(second.spec.prompt).toStartWith("You wrote a message and stopped, but nothing is done");
+  expect(second.spec.repos).toEqual(first.spec.repos);
+  await ends(l, second, { exit: "done", final: "Patched and published.", harnessSession: "t", steps: 4 });
+  await l.settled(task);
+  const said = (await l.comments(task)).map((c) => c.body);
+  expect(said).toContain("Patched and published.");
+  expect(said).not.toContain("I'll patch it next.");
+  // Once the task holds code from outside the repository, its runs bring no named repo and no note.
+  await l.q("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [l.ws, task]);
+  await l.tx((x) => comment(x, task, { body: "carry on", by: l.owner }));
+  const third = await box(l, task, 3);
+  expect([third.spec.repos, third.spec.notes]).toEqual([[], []]);
+
+  // An agent that doesn't publish code is given no repos, whatever its task names.
+  const crew = await l.agent("crew");
+  const t2 = await l.task(crew, { title: "Read local/demo" });
+  expect((await box(l, t2, 1)).spec.repos).toEqual([]);
+}, 30_000);
+
+test("legacy's no-work rule: only an Engineer's words with no work, no close and no silence", () => {
+  const s = { worked: false, created: 0, advice: 0 };
+  const end = (final: string, steps = 0) => ({ exit: "done" as const, final, steps });
+  expect(madeNoChange(end("I'll do it."), s)).toBe(true);
+  expect(madeNoChange(end("Done.", 2), s)).toBe(false);
+  expect(madeNoChange(end("Done."), { ...s, worked: true })).toBe(false);
+  expect(madeNoChange(end("Done."), { ...s, close: "done" })).toBe(false);
+  expect(madeNoChange(end("NO_REPLY"), s)).toBe(false);
+  expect(madeNoChange(end("Noted.\nNO_REPLY"), s)).toBe(false);
+  expect(madeNoChange(end(""), s)).toBe(false);
+  expect(madeNoChange({ ...end("I'll do it."), exit: "timeout" }, s)).toBe(false);
+  expect(mentionedRepos("see git@github.com:acme/app.git, https://github.com/Acme/App/pull/1 and acme/lib. Also 2/3 and #4")).toEqual(["acme/app", "acme/lib"]);
+});
+
+test("a chat's run carries the owner-day window, and a task whose volume was reclaimed starts a fresh thread", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const made = await l.tx((x) => startChat(x, agent, l.owner, "hello"));
+  if ("code" in made) throw new Error(made.why);
+  const chat = await box(l, made.task, 1);
+  const since = async (id: string) => (await l.q("select e.since from core.spend e join core.sandboxes b on b.envelope = e.id where b.id = $1", [id]))[0]?.since as Date | null;
+  const day = await since(chat.id);
+  expect(day).toBeInstanceOf(Date);
+  expect(day!.getTime()).toBeLessThanOrEqual(Date.now());
+  expect(Date.now() - day!.getTime()).toBeLessThan(25 * 3_600_000);
+  await ends(l, chat, { exit: "done", final: "Hi.", harnessSession: "c-1" });
+
+  // An ordinary task keeps the whole-life cap.
+  const task = await l.task(agent, { title: "Check" });
+  const first = await box(l, task, 1);
+  expect(await since(first.id)).toBeNull();
+  await ends(l, first, { exit: "done", final: "Done.", harnessSession: "t-1" });
+  await l.settled(task);
+  // Idle for four days: the volume is reclaimed, and the thread it held with it.
+  await l.db.owner.tx((t) => t.query("update core.sandboxes set ended_at = now() - interval '4 days', updated_at = now() - interval '4 days' where task_id = $1", [task]));
+  await reclaimVolumes(l.core.store, launcherClient({ url: stubLauncher(), key: () => "k" }), new Date());
+  expect((await l.q("select volume from core.sandboxes where task_id = $1", [task]))[0]?.volume).toBeNull();
+  await l.tx((x) => comment(x, task, { body: "Again", by: l.owner }));
+  const second = await box(l, task, 2);
+  expect(second.spec.fresh).toBe(true);
+  expect(second.volume).toBe(first.volume);
+}, 30_000);

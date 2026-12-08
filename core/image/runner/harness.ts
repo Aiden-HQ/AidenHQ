@@ -15,8 +15,15 @@ export type HarnessOpts = {
   abort: AbortSignal;
   progress(line: string): void;
   log(chunk: string): void;
+  // A step the harness took (a command, an edit, a tool call), in legacy's words: what the kernel's progress judge reads.
+  step?(text: string): void;
+  // An agent run's inbox (ADR 0024): the comments that arrive while it runs, for a harness that can steer its turn.
+  inbox?: Inbox;
 };
-export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string };
+/** `poll` answers the comments not yet read, held open a while for one to arrive; `read` says which the turn has read. */
+export type Inbox = { poll(signal: AbortSignal): Promise<{ id: string; text: string }[]>; read(ids: string[]): Promise<void> };
+// `steps`: the work a Codex turn did in its box (commands, file changes, web searches), never its MCP calls (the kernel counts those).
+export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string; steps?: number };
 export type Harness = { name: "codex" | "claude"; run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> };
 
 // An adapter writes the session id here the moment it knows it, so it travels in the checkpoint's harness.tar.
@@ -27,6 +34,8 @@ export function saveSession(stateDir: string, id: string) {
   writeFileSync(`${f}.tmp`, id, { flag: "wx" });
   renameSync(`${f}.tmp`, f);
 }
+/** The marker goes (a link there included, never followed): the next run starts a fresh session. */
+export const forgetSession = (stateDir: string) => rmSync(join(stateDir, SESSION_FILE), { force: true });
 // Restored from a checkpoint the box wrote: read only through a descriptor that never follows a link (on the plan one could reach
 // the login), small, holding a session id; written by replacing the marker, so a link left there is never written through.
 const SESSION_ID = /^[A-Za-z0-9._:-]{1,200}$/;
@@ -128,7 +137,7 @@ export const CONTINUE = "You were interrupted by a restart. Your working tree is
 export async function runHarness(h: Harness, spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> {
   let r = await h.run(spec, o);
   // A plan session calls Anthropic, not the listener, and a new CLI process would get its whole budget again: no retry.
-  for (let tries = 0; tries < 3 && !spec.plan && r.exit === "failed" && r.session && CONNECTION.test(r.final) && !o.abort.aborted; tries++) {
+  for (let tries = 0; tries < 3 && (spec.mode === "agent" || !spec.plan) && r.exit === "failed" && r.session && CONNECTION.test(r.final) && !o.abort.aborted; tries++) {
     o.progress("waiting for the model listener");
     if (!(await listenerAnswers(spec.kernelUrl, o))) break;
     r = await h.run(spec, { ...o, resume: r.session, prompt: CONTINUE });

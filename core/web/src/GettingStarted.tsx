@@ -111,6 +111,22 @@ function Body({ id, gs, onSignIn }: { id: StepId; gs: GetStarted; onSignIn: () =
   );
 }
 
+/**
+ * A model pause that outlasts Get started: the provider's plan limit or a lost sign-in stops every run, so Home says it here
+ * (until the cause is fixed) with where to fix it, rather than only a notice that goes once seen.
+ */
+export function ModelPauseCard({ model }: { model: GetStarted["model"] }) {
+  // Only a reached plan limit keeps runs waiting here: a rejected sign-in ends the run with its own plain reply instead
+  // (the loop's AuthEnd), so a "waiting" card for it would promise a resume that will not come.
+  if (model.state !== "quota") return null;
+  return (
+    <section className="gs-card gs-pause enter" aria-label="Model paused">
+      <p className="gs-text"><b>Paused:</b> your model plan's usage or credit limit is reached, so every run is waiting for it to reset or credit to be added.</p>
+      <div className="gs-actions"><LinkButton variant="primary" href="#/settings/model">Settings › Model and provider</LinkButton></div>
+    </section>
+  );
+}
+
 /** The Get started card while anything is left; nothing once setup is finished. */
 export function GetStartedCard({ gs, reload, onSignIn }: { gs: GetStarted; reload: () => Promise<unknown>; onSignIn: () => void }) {
   const [error, setError] = useState("");

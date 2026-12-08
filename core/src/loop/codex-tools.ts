@@ -8,15 +8,19 @@ import { runCall } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import { suspends, type ToolView } from "./render.ts";
 import { coreToolOf } from "./tools.ts";
+import { formMarker, Questions } from "./core-kit.ts";
+import { askAndWait } from "./task-tools.ts";
 
 // A Codex run's tools (ADR 0024): what the loop would offer its work item, less what can't run inside one MCP call. Each
 // call is validated against its tool's schema and run through the loop's own dispatch as the attempt that holds the box's
 // work item now. What a call leaves for the attempt's finish (a close, a report, whether work went through) is written on
 // the box's row in the call's own turn, so a kernel restart loses none of it.
 
-// `ask` and the coding tool hold the attempt on a wait; a Codex turn asks with `task_handoff` (its `questions` keep the
-// one-tap choices), whose answer wakes the task, as legacy's `task_wait {for, question}` did.
-const HELD = (t: Pick<ToolView, "connection" | "tool">) => suspends(t) || (t.connection === "core" && t.tool === "ask");
+// The coding tool holds the attempt on a box of its own; a Codex run is already in its computer. Its `ask` files the question
+// and ends the turn, and the answer wakes the task (legacy's `task_wait {for, question}`), as `askAndWait` does.
+const HELD = (t: Pick<ToolView, "connection" | "tool">) => suspends(t);
+const isAsk = (t: Pick<ToolView, "connection" | "tool">) => t.connection === "core" && t.tool === "ask";
+const AskArgs = z.object({ question: z.string(), questions: Questions.optional() });
 // What an untrusted run may still use (ADR 0022): the core's own tools, which reach no connection.
 const UNTRUSTED_OK = (t: Pick<ToolView, "connection">) => t.connection === "core";
 
@@ -29,6 +33,10 @@ export const RunState = z.object({
   created: z.number().int().default(0),
   // Advisor calls this run made: the cap holds across the run's calls, as the loop's per-run counter does.
   advice: z.number().int().default(0),
+  // Why the box was stopped for making no progress (the reconciler's watchdog), the words its notice carries.
+  stalled: z.string().optional(),
+  // The comments the box's turn has read (steered into it mid-run), by generation: the run's work item covers them once the box ends done.
+  read: z.object({ gen: z.number().int(), ids: z.array(z.string()) }).optional(),
 });
 export type RunState = z.infer<typeof RunState>;
 
@@ -73,7 +81,8 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // Each call is its own step, never replayed: a second call is a second action, as a call to legacy's MCP was.
       let r: Awaited<ReturnType<typeof runCall>>;
       try {
-        r = await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: `mcp:${randomUUID()}`, tool, args: parsed.data, detach: true });
+        const step = `mcp:${randomUUID()}`;
+        r = isAsk(tool) ? await askLater(a, step, AskArgs.parse(parsed.data)) : await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: step, tool, args: parsed.data, detach: true });
       } catch (e) {
         // The attempt lost the task (fenced, reassigned, closed) or a step failed: the call is answered, never left hanging.
         const why = errText(e);
@@ -100,6 +109,16 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       return { text: r.output, isError: !r.moved, ...(r.images?.length ? { images: r.images } : {}) };
     },
   };
+
+  // The question goes to whoever decides this task, with its one-tap choices; the task waits on the answer, which wakes it.
+  async function askLater(a: AttemptCtx, step: string, p: z.infer<typeof AskArgs>) {
+    await a.act(step, async (w, by) => {
+      const n = Number((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task])).rows[0]?.number);
+      await askAndWait(w, by, { id: a.task, number: n }, `${p.question}${formMarker(p.questions)}`);
+      return null;
+    });
+    return { output: "Asked. The answer comes back to this task and wakes you: end your turn now.", moved: true };
+  }
 
   async function readState(ws: string, sandbox: string): Promise<RunState> {
     const { rows } = await store.pool.query("select run_state from core.sandboxes where workspace_id = $1 and id = $2", [ws, sandbox]);

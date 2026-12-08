@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ModuleServiceSpec } from "../../src/kinds/index.ts";
 import { Refused, applyConfig, configStore, createApi, exposureStore, fileStore, serveSocket, type ApiDeps, type Available, type Config, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
 import { PREVIOUS, TARGET, h, memFs, state } from "./world.ts";
 
@@ -121,7 +122,7 @@ test("the socket is group-writable only and answers HTTP", async () => {
   }
 });
 
-function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean; routesOk?: boolean } = {}) {
+function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean; routesOk?: boolean; foreignFails?: (services: ModuleServiceSpec[]) => boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ahq-cfg-"));
   const config = configStore(dir);
   const exposure = exposureStore(dir);
@@ -142,7 +143,10 @@ function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: s
       calls.push(`routes ${e.mode === "cloudflare" ? (e.hosts ?? []).join(",") : ""}`);
       if (o.routesOk === false) throw new Error("cloudflared did not restart");
     },
-    foreign: async (names, env) => void calls.push(`foreign ${names.join(",")}${Object.keys(env).length ? ` ${JSON.stringify(env)}` : ""}`),
+    foreign: async (names, env, services) => {
+      calls.push(`foreign ${names.join(",")}${Object.keys(env).length ? ` ${JSON.stringify(env)}` : ""}${services.length ? ` svc:${services.map((x) => `${x.module}/${x.service}`).join(",")}` : ""}`);
+      if (o.foreignFails?.(services)) throw new Error("docker compose up failed");
+    },
     front: async (f) => {
       calls.push(`front ${f ? `${f.address}:${f.port}` : "none"}`);
       if (f && o.frontUp && !o.frontUp(f.address)) throw new Error(`cannot assign ${f.address}`);
@@ -224,16 +228,54 @@ test("a settings push waits for an update: the lock is shared, and busy leaves t
   expect([r.status, r.body.error]).toEqual([409, "busy"]);
 });
 
-test("module services arrive as identifiers only, and the updater refuses to claim it placed them", async () => {
+const spec = (module: string, service: string, o: Partial<ModuleServiceSpec> = {}): ModuleServiceSpec => ({ module, service, tier: "local", image: `docker.io/library/${service}@sha256:${"a".repeat(64)}`, port: 80, env: {}, volume: false, limits: { memoryMb: 128, cpus: 0.5, pids: 256 }, ...o });
+
+test("module services arrive whole, are stored and handed to every render, and an unrelated push keeps them", async () => {
   const a = applier();
-  const named = await a.push({ module_services: [{ module: "svc", service: "echo" }] } as Partial<Config>);
-  expect(named.state).toBe("failed");
-  expect(named.detail).toContain("module services");
-  // The same (empty) list again is not a change: unrelated settings go through.
-  expect((await a.push({ timezone: "Asia/Dubai" })).state).toBe("applied");
+  const echo = spec("svc", "echo");
+  expect(await a.push({ module_services: [echo] })).toEqual({ revision: "r1", state: "applied" });
+  expect(a.config.read().module_services).toEqual([echo]);
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign  svc:svc/echo"]);
+  // The kernel sends the same list with every push: not a change, and a push that omits it keeps what is stored.
+  await a.push({ revision: "r2", timezone: "UTC", module_services: [echo] });
+  await a.push({ revision: "r3", timezone: "Asia/Dubai" });
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toHaveLength(1);
+  expect(a.config.read()).toMatchObject({ revision: "r3", module_services: [echo] });
+  // A changed spec (another image) re-renders; the same specs in another order do not.
+  const two = spec("svc", "zed");
+  await a.push({ revision: "r4", module_services: [two, echo] });
+  await a.push({ revision: "r5", module_services: [echo, two] });
+  expect(a.calls.filter((c) => c.startsWith("foreign")).slice(1)).toEqual(["foreign  svc:svc/zed,svc/echo"]);
+  await a.push({ revision: "r6", module_services: [] });
+  expect(a.config.read().module_services).toEqual([]);
+  expect(a.calls.at(-1)).toBe("foreign ");
+});
+
+test("a failed module-service apply puts the old services back and keeps the old settings; a repeated service is refused", async () => {
+  const a = applier({ foreignFails: (s) => s.some((x) => x.service === "bad") });
+  const echo = spec("svc", "echo");
+  await a.push({ revision: "r0", module_services: [echo] });
+  const r = await a.push({ revision: "r1", timezone: "UTC", module_services: [echo, spec("svc", "bad")] });
+  expect(r).toEqual({ revision: "r1", state: "failed", detail: "docker compose up failed" });
+  expect(a.calls.filter((c) => c.startsWith("foreign")).slice(-2)).toEqual(["foreign  svc:svc/echo,svc/bad", "foreign  svc:svc/echo"]);
+  expect(a.config.read()).toMatchObject({ revision: "r0", module_services: [echo] });
+  const twice = await a.push({ revision: "r2", module_services: [echo, spec("svc", "echo", { port: 81 })] });
+  expect(twice.detail).toContain("listed twice");
+  // A revision that fails at the exposure puts the old services back too.
+  const b = applier({ verifyOk: (e) => e.mode !== "public" });
+  await b.push({ revision: "r0", module_services: [echo] });
+  expect((await b.push({ revision: "r1", exposure: "public", module_services: [] })).state).toBe("failed");
+  expect(b.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign  svc:svc/echo", "foreign ", "foreign  svc:svc/echo"]);
+  expect(b.config.read().module_services).toEqual([echo]);
+});
+
+test("the socket takes only the closed spec: a mount, an unpinned image or an extra field is a 400", async () => {
   const w = setup();
-  const withImage = await w.call("PUT", "/config", { revision: "r1", auto_update: true, timezone: "UTC", exposure: "local", foreign_enabled: [], module_services: [{ module: "svc", service: "echo", image: "evil" }] });
-  expect(withImage.status).toBe(400);
+  const push = (module_services: unknown[]) => w.call("PUT", "/config", { revision: "r1", auto_update: true, timezone: "UTC", exposure: "local", foreign_enabled: [], module_services });
+  expect((await push([{ module: "svc", service: "echo" }])).status).toBe(400);
+  expect((await push([{ ...spec("svc", "echo"), volumes: ["/:/host"] }])).status).toBe(400);
+  expect((await push([spec("svc", "echo", { image: "evil:latest" })])).status).toBe(400);
+  expect((await push([spec("svc", "echo")])).status).toBe(200);
 });
 
 test("a dead-man URL is a public https address", async () => {
@@ -275,6 +317,22 @@ test("status reports the release the last run failed and the pull-only retry the
   newer.fs.files.set(`${DIR}/state.json`, JSON.stringify(state("good", { to: { ...PREVIOUS, release: "core-2026.12.21" }, from: null, settled: true })));
   await newer.store.retryFailed("core-2026.12.20", new Date("2026-12-06T00:00:00Z"));
   expect((await newer.call("GET", "/status")).body.retry).toBeNull();
+});
+
+test("the updater refuses a night filing of a non-pull failure, so an older kernel cannot re-file it hourly; Update now starts it", async () => {
+  const w = setup();
+  w.fs.files.set(`${DIR}/state.json`, JSON.stringify(state("failed", { to: TARGET, from: PREVIOUS, last: "prepared" })));
+  const night = await w.call("POST", "/update", { release: TARGET.release, review, nightly: true });
+  expect([night.status, night.body.error]).toEqual([409, "retry_refused"]);
+  expect(w.started).toEqual([]);
+  // An absent field is an older kernel, whose Update now its night cannot be told apart from: it is let through rather than
+  // taking away the owner's only recovery.
+  expect((await w.call("POST", "/update", { release: TARGET.release, review })).status).toBe(202);
+  await w.api.idle();
+  expect(w.started).toEqual([TARGET.release]);
+  expect((await w.call("POST", "/update", { release: TARGET.release, review, nightly: false })).status).toBe(202);
+  await w.api.idle();
+  expect(w.started).toEqual([TARGET.release, TARGET.release]);
 });
 
 test("the updater refuses a night filing before the backoff and at the cap, and always starts Update now", async () => {

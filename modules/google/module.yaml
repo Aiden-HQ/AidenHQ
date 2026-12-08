@@ -1,6 +1,6 @@
 name: google
 title: "Google Workspace"
-description: "Gmail, Calendar, Drive, Docs, Sheets and Slides. Agents read them, draft and send mail, change your calendar and edit documents as you; each change is reviewed first, except labels and read marks."
+description: "Gmail, Calendar, Drive, Docs, Sheets and Slides. Agents read them, draft and send mail, change your calendar and edit documents as you; each change is reviewed first, except labels, read marks and restoring a thread to the Inbox."
 requires:
   - warehouse # its source schema lives in the shared warehouse
   - board # its guided setup
@@ -22,7 +22,7 @@ contributes:
   board.setup_flows:
     - order: 40
       title: Google
-      why: "Aiden reads your calendar, Drive and Gmail; agents can change your calendar, send email, mark threads read at once, and archive or delete them after review."
+      why: "Aiden reads your calendar, Drive and Gmail; agents can edit them, send email, mark threads read or restore them at once, and archive or delete after review."
       effort: "about 5 minutes, in the Google Cloud console"
       secrets: [google_client_id, google_client_secret]
       connect_url: /google/connect
@@ -105,10 +105,11 @@ connections:
       read: [ calendar_list_events, calendar_today, calendar_search_events, calendar_get_event, calendar_find_occurrence, calendar_find_times, calendar_free_busy, calendar_check_times, drive_list_recent_files, drive_list_meeting_documents, drive_search_files, drive_read_file, gmail_search, gmail_read_thread, docs_read, sheets_read ]
       write: []
       # Writes act as the owner on one account (`account`, default the primary): destructive, so only a grant naming one reaches it and every call is a record the AI reviewer decides first (floor 1),
-      # except gmail_label (upkeep of the owner's own existing labels, checked in code) and gmail_mark_read (read/unread is flipped back in one call, on exactly the reviewed message ids): each runs at once (Tier 0).
+      # except gmail_label (upkeep of the owner's own existing labels, checked in code), gmail_mark_read (read/unread is flipped back in one call, on exactly the message ids read), and gmail_untrash / gmail_restore_to_inbox (a restore only removes TRASH and adds INBOX, both reversible in one call on exactly the message ids the caller read; a thread that lost a message is refused, a gained one is left alone): each runs at once (Tier 0).
+      # gmail_archive, gmail_trash and gmail_trash's permanent mode keep the exact-set guard and the AI reviewer's decision.
       # gmail_trash's mode permanent permanently deletes only the reviewed message ids; mode trash moves the whole thread to Trash, recoverable for 30 days; gmail_untrash restores a trashed thread to the Inbox (removes TRASH, adds INBOX), leaving its other labels as they are; gmail_restore_to_inbox puts an archived thread back in the Inbox (adds INBOX), and fails if Gmail did not. Rules for agents: skills calendar-changes, gmail-writes, docs-writes.
       destructive: [ calendar_create_event, calendar_update_event, calendar_delete_event, calendar_respond, gmail_draft, gmail_send, gmail_draft_delete, gmail_label, gmail_mark_read, gmail_archive, gmail_restore_to_inbox, gmail_trash, gmail_untrash, docs_write, drive_create_file, sheets_write, slides_write, sheets_share ]
-      unreviewed: [ gmail_label, gmail_mark_read ]
+      unreviewed: [ gmail_label, gmail_mark_read, gmail_untrash, gmail_restore_to_inbox ]
       # An agent's gmail_send ends with its signature (setting agent_signature), appended by the kernel before review; a draft is the owner's to finish, unsigned.
       signed: { gmail_send: body }
       # gmail_send is the AI reviewer's by default; the owner's setting google_send_needs_owner makes every send wait for the owner's approval card instead.

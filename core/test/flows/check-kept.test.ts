@@ -38,7 +38,7 @@ async function keptWorld(files: Map<string, Uint8Array>) {
   const x = await hostWorld({ dirs: { official: root }, livenessMs: 10_000 });
   for (const m of ["keeper", "outsider"]) if (!x.host.registry.modules.has(m)) throw new Error(`${m} did not load: ${x.host.registry.refused.get(m) ?? "absent"}`);
   const store = x.core.store, limits = x.core.settings.limits;
-  const reach: CodeHost = { reach: async () => true, defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, openPulls: async () => [] };
+  const reach: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, openPulls: async () => [] };
   bindCheckFns(x.host, { store, ws: x.ws, codeHost: reach, listed: () => true, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: async (id) => files.get(id) } });
   return x;
 }

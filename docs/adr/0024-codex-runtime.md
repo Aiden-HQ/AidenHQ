@@ -22,15 +22,30 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
   item's context.
 - **The attempt waits on its box,** as `code_session` does: launch, the durable `sandbox` wait, collect. A kernel restart or
   deploy loses nothing and holds no engine slot while Codex works.
-- **Tools over the kernel's MCP.** `/sandbox/mcp` lists the tools the loop would offer the item, less `ask` and
+- **Web search as legacy.** Codex's own `web_search` is live unless the agent's `web_search: disabled` (or its recipe)
+  turned it off, and never on an untrusted task. The box gateway sends Codex's `web_search` tool up unchanged, as legacy's
+  did, and reserves an estimate of its searches with the call. The kernel's `web` tools stay offered as well.
+- **Tools over the kernel's MCP.** `/sandbox/mcp` lists the tools the loop would offer the item, less
   `code_session`, and runs each call through the loop's own dispatch as the attempt that holds the box's work item now
   (from the box token), one at a time per box. Grants,
   fencing, the write record, AI review and signatures are unchanged.
   - A write never blocks a turn: a held or escalated write returns at once, and its outcome reaches the task.
-  - A question ends the turn (`task_handoff` with its one-tap `questions`), and the answer wakes the task.
+  - A question never blocks either: `ask` (or `task_handoff` with `questions`) posts it with its one-tap options and
+    ends the turn, and the answer wakes the task.
   - What a call leaves for the finish (a close and its note, a report) is written on the box's row before Codex hears it.
-  - A comment that arrives mid-run steers the turn (`turn/steer`), as legacy did.
-  - The reply, close note and `NO_REPLY` follow legacy's `outcome()`. Legacy's progress watchdog stops a box that stalls.
+  - A comment that arrives mid-run steers the turn (`turn/steer`), as legacy did. The runner long-polls `/input` with the box's
+    token for the comments the core filed as input for this agent and task after the run's snapshot (the owner's raw, anyone
+    else's fenced), as an unbroken run from the oldest; one that carries a recipe scope, or less authority than the run holds,
+    waits for the next run. Once Codex has read one (its user message started) the runner acks it at `/input/ack`, which the
+    box's row keeps. When the box ends done the run's work item grows to cover what was read, so the finish counts it answered,
+    routes the reply by it, and no second run starts. A box that dies first, or a comment Codex refuses or never reads, stays
+    owed: the replacement box or the next run gets it (legacy ran another turn in the same job).
+  - Legacy's progress watchdog stops a box that stalls: the reconciler reads each running agent box's progress steps (the
+    harness's, in legacy's words: `Running …`, `Editing …`, `<server> · <tool>`) through legacy's judge (`sandbox/stall.ts`: no
+    edit, commit or run for 35 minutes, or one identical read 20 times with none between), sets the box's stop reason
+    `progress` and the reason's words on its run state, and the task gets `**Stopped:** <reason>. Rethink the approach, or say
+    **continue** to pick up where it stopped.`
+  - The reply, close note and `NO_REPLY` follow legacy's `outcome()`.
 - **Owner chat** runs the same way, under the lane's rules kept in code: the 8 s acknowledgement, the promise check (one
   more turn on the thread), the failure reply after the last retry, the 30-minute check on filed work, no destructive
   tools.

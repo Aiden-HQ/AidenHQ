@@ -40,8 +40,11 @@ export const call = (position: string, t: { connection: string; tool: string }, 
 const Value = z.object({ value: z.unknown(), rev: z.number().optional() }).optional();
 /** Ship's settings from one read: the values, and the revisions they are at (a change computed from them is pinned to those). */
 export async function readConfig(ctx: HostApi): Promise<{ raw: unknown; paused: boolean; fleet: string[]; revs: Record<string, number> }> {
-  const got = z.record(z.string(), Value).parse(await ctx.host("settings.read", { keys: ["ship", "ship_paused", "ship_fleet"] }));
-  return { raw: got.ship?.value, paused: got.ship_paused?.value === true, fleet: z.array(z.string()).catch([]).parse(got.ship_fleet?.value), revs: Object.fromEntries(Object.entries(got).map(([k, v]) => [k, v?.rev ?? 0])) };
+  const got = z.record(z.string(), Value).parse(await ctx.host("settings.read", { keys: ["ship", "ship_paused", "ship_fleet", "github_fleet_org"] }));
+  // The fleet's own repos are Ship's with no entry: the agents org (the github module's `github_fleet_org`, whose repos the change feed watches), and what the owner lists.
+  const text = (key: string) => z.string().trim().min(1).catch("").parse(got[key]?.value);
+  const own = text("github_fleet_org") ? [`${text("github_fleet_org")}/*`] : [];
+  return { raw: got.ship?.value, paused: got.ship_paused?.value === true, fleet: [...z.array(z.string()).catch([]).parse(got.ship_fleet?.value), ...own], revs: Object.fromEntries(Object.entries(got).map(([k, v]) => [k, v?.rev ?? 0])) };
 }
 export type Cfg = Awaited<ReturnType<typeof readConfig>>;
 
@@ -168,8 +171,10 @@ async function closeFixes(q: Query, e: Ev, repo: string, n: number, how: string)
 
 async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise<Effect[]> {
   // A fleet task PR is the one the code host recorded a task opening (never the feed's footer-based author_kind).
-  const task = e.kind === "pull_request.opened" || e.kind === "pull_request.reopened" ? (await readFacts(ctx, e.repo, n)).task : null;
-  const said = await watch(q, e, n, task !== null);
+  // So is a PR the kernel opened for the owner's own app code (its publication, recorded before the PR opened): the install's own, with no task.
+  const opening = e.kind === "pull_request.opened" || e.kind === "pull_request.reopened" || (e.kind === "codehost.pr_changed" && e.data.change === "opened") ? await readFacts(ctx, e.repo, n) : undefined;
+  const ours = opening !== undefined && (opening.task !== null || opening.published);
+  const said = await watch(q, e, n, ours);
   // Paused, nothing is adopted and no round runs, but stops, drafts, closes and reopens still land, so a resume starts from the PR as it is.
   const adopting = !cfg.paused;
   const s = effective(cfg.raw, e.repo, cfg.fleet);
@@ -187,8 +192,10 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
   switch (e.kind) {
     case "pull_request.opened":
       if (!adopting) break;
-      if (task !== null) await adopt(q, e, n, "task", null);
-      else if (isDependabot(e) && s.dependabot !== "off") {
+      if (ours) {
+        // Adopted already by the code host's word that it opened (below): its opening adds nothing.
+        if (!row) await adopt(q, e, n, "task", null);
+      } else if (isDependabot(e) && s.dependabot !== "off") {
         await adopt(q, e, n, "dependabot", null);
         if (s.dependabot === "all") {
           // Kept with the fixes, so the task filed under it is one the push gate lets push to the PR.
@@ -198,6 +205,10 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
             out.push({ position: e.position, kind: "create_task", agent: ENGINEER, title: `Ship: take the Dependabot bump ${e.repo}#${n}`, body: `Dependabot opened ${url(e.repo, n)}. Follow your dependabot skill to get it green, publishing to its own branch with code_session.`, markers: [marker, `dependabot:${repo}/${n}`] });
         }
       } else if (s.handoff === "all" && !e.bot && e.data.fork !== true) await adopt(q, e, n, "label", e.author);
+      break;
+    case "codehost.pr_changed":
+      // The code host's word that the kernel opened this PR for the owner's app code: adopted now, whether or not the feed's own opening comes.
+      if (e.data.change === "opened" && adopting && ours && !row) await adopt(q, e, n, "task", null);
       break;
     case "pull_request.labeled": {
       const label = e.data.label ?? "";

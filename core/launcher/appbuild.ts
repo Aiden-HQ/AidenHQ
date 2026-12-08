@@ -2,13 +2,13 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { docker as dockerCli, type Result } from "./docker.ts";
-import { APP_IMAGE, type AppBuildView, appImageTag, BuildId, ImageApp } from "./protocol.ts";
+import { APP_IMAGE, type AppBuildOptions, type AppBuildView, appImageTag, BuildId, ImageApp } from "./protocol.ts";
 
 // App images built from source (legacy apps-mcp's `compose up --build` of a repo app): the host daemon's own BuildKit builds
 // the app's folder at one commit, so its layer cache is shared across builds and a Dockerfile that upgrades libc6 (gVisor
 // can't run that) still builds. The launcher is the one Docker client: the build gets only the tar the kernel sent as its
-// folder and these fixed flags. No `--allow` (so `RUN --network=host` and insecure mode are refused), secret, ssh, build
-// arg, extra context or platform; the host daemon's own builder (a buildx config of the launcher's own, empty, so no
+// folder, these fixed flags and the compose file's Dockerfile, stage and build args. No `--allow` (so `RUN --network=host`
+// and insecure mode are refused), secret, ssh, extra context or platform; the host daemon's own builder (a buildx config of the launcher's own, empty, so no
 // container or remote builder anyone selected is used); the default build network, as legacy. A build runs as this launcher's child: a restart
 // ends it, and the kernel asks again (protocol.ts AppBuildView).
 
@@ -17,9 +17,11 @@ const APP_BUILD_MS = 30 * 60_000;
 const LOG_MAX = 64 * 1024;
 export const LABELS = { keep: "aidenhq.keep", app: "aidenhq.app-image", build: "aidenhq.app-build" } as const;
 
-// The exact argv: nothing of the app's choosing but the bytes of its context folder (its `.dockerignore` included).
-const buildArgs = (app: string, id: string, ctx: string) => [
-  "buildx", "build", "--progress", "plain", "--file", join(ctx, "Dockerfile"), "--tag", appImageTag(app, id),
+// The exact argv: of the app's choosing only the bytes of its context folder (its `.dockerignore` included) and the
+// validated options, each its own element.
+const buildArgs = (app: string, id: string, ctx: string, o: AppBuildOptions) => [
+  "buildx", "build", "--progress", "plain", "--file", join(ctx, o.dockerfile ?? "Dockerfile"), "--tag", appImageTag(app, id),
+  ...(o.target ? ["--target", o.target] : []), ...Object.entries(o.args).flatMap(([k, v]) => ["--build-arg", `${k}=${v}`]),
   "--label", `${LABELS.keep}=1`, "--label", `${LABELS.app}=${app}`, "--label", `${LABELS.build}=${id}`, ctx,
 ];
 
@@ -82,14 +84,14 @@ export function appBuilds(o: { state: string; docker?: Docker; build?: typeof bu
   }
 
   // Starts the build of the context already in `context(id)` (the caller unpacked it). Its outcome is the tag (ready) or the log.
-  function start(app: string, id: string): AppBuildView {
+  function start(app: string, id: string, o: AppBuildOptions): AppBuildView {
     const at = dir(id);
     rmSync(join(at, "failed.log"), { force: true });
     const since = now();
     const done = (async () => {
       let r: Result;
       try {
-        r = await run(buildArgs(app, id, context(id)), APP_BUILD_MS, buildx);
+        r = await run(buildArgs(app, id, context(id), o), APP_BUILD_MS, buildx);
       } finally {
         rmSync(context(id), { recursive: true, force: true });
       }

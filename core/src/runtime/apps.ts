@@ -2,6 +2,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { z } from "zod";
 import { AppSpec, type AppStats, JOB_INPUT_MAX, type AppPort } from "../../launcher/protocol.ts";
 import type { JobPort } from "../sandbox/index.ts";
+import { ComposeRun } from "./app-compose.ts";
 import { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER } from "./app-identity.ts";
 import { plainPath, publicUrl, type Lookup } from "./app-render.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
@@ -66,6 +67,7 @@ export const Decl = z.object({
   own_repo: z.string().optional(),
   path: z.string().optional(),
   branch: z.string().optional(),
+  compose: z.string().optional(),
   port: z.number().optional(),
   health: z.object({ url: z.string().optional(), grace_sec: z.number().optional() }).optional(),
   database: z.literal("warehouse").optional(),
@@ -112,15 +114,26 @@ const megabytes = (memory: string) => Number(memory.slice(0, -1)) * (memory.ends
 export const limitsOf = (d: Decl) => (d.limits ? { memoryMb: megabytes(d.limits.memory), cpus: d.limits.cpus, pids: d.limits.pids } : DEFAULT_LIMITS);
 
 // The container port and health path from `health.url` (an in-container address); `port` is the host side.
-export function healthOf(d: Decl): { port: number; health: string } {
+/** The compose file's container settings as the launcher's app spec names them. */
+export function runOf(r: ComposeRun | null | undefined): Partial<AppSpec> {
+  if (!r) return {};
+  return { ...(r.read_only ? { readOnly: true as const } : {}), ...(r.tmpfs ? { tmpfs: r.tmpfs } : {}), ...(r.command ? { command: r.command } : {}), ...(r.entrypoint ? { entrypoint: r.entrypoint } : {}), ...(r.user ? { user: r.user } : {}), ...(r.working_dir ? { workdir: r.working_dir } : {}) };
+}
+
+export function healthOf(d: Decl, run?: ComposeRun | null): { port: number; health: string } {
   if (d.health?.url) {
     const u = new URL(d.health.url);
     // The launcher probes over plain http inside the app's own network.
     if (u.protocol !== "http:") throw new HostRefused(`health.url must be an http:// address inside the container (got ${u.protocol}//)`);
-    return { port: Number(u.port || 80), health: `${u.pathname}${u.search}` };
+    const port = Number(u.port || 80);
+    // One port is probed and routed: a compose service serving on another than its health listener is refused, never misrouted.
+    if (run?.port !== undefined && run.port !== port) throw new HostRefused(`health.url listens on ${port} but the compose service serves on ${run.port}: an app is probed and served on one port`);
+    return { port, health: `${u.pathname}${u.search}` };
   }
-  if (d.port === undefined) throw new HostRefused("the app declares neither health.url nor port: say where it listens");
-  return { port: d.port, health: "/" };
+  // `port:` is the host side; the container listens on its compose file's published target when it names one (legacy).
+  const port = run?.port ?? d.port;
+  if (port === undefined) throw new HostRefused("the app declares neither health.url nor port: say where it listens");
+  return { port, health: "/" };
 }
 
 // One stalled launcher request never holds the health look (nor the tick's other work) past its own bound.
@@ -228,13 +241,14 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   // The app's image built from its repository at `sha` (default: its branch's head). A build still running after `wait_s`
   // answers `building` with the commit; it carries on, and asking again joins it.
   const images = () => d.images ?? (() => { throw new HostRefused("this install builds no app images (no computers launcher): deploy a digest-pinned image"); })();
-  // What an app builds from. A third-party module's app builds nowhere on this server (its code would leave the module
-  // sandbox, [R:core.module-sandbox]): it deploys a digest-pinned image.
+  // What an app builds from, and whether it runs untrusted (every third-party module's app does, under gVisor, and reads its
+  // source anonymously: the install's private repositories never reach a third-party module's image).
   const sourceOf = async (name: string, decl: Decl) => {
     const { rows } = await d.store.pool.query("select m.tier from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module where a.workspace_id = $1 and a.name = $2", [d.ws, name]);
-    if (rows[0]?.tier === "third-party") throw new HostRefused(`app ${name} is a third-party module's: it builds no image on this server; deploy a digest-pinned image`);
     const repo = decl.own_repo ?? decl.repo;
-    return { name, ...(repo ? { repo } : {}), ...(decl.path ? { path: decl.path } : {}), ...(decl.branch ? { branch: decl.branch } : {}) };
+    const tier = rows[0]?.tier === undefined ? undefined : String(rows[0].tier);
+    const { untrusted } = confinement(decl, tier);
+    return { name, ...(repo ? { repo } : {}), ...(decl.path ? { path: decl.path } : {}), ...(decl.branch ? { branch: decl.branch } : {}), ...(decl.compose ? { compose: decl.compose } : {}), ...(untrusted ? { untrusted } : {}), ...(tier === "third-party" ? { thirdParty: true } : {}) };
   };
   const Sha = z.string().regex(/^[0-9a-f]{7,40}$/);
   // The full commit a deploy of `sha` (default: the branch's head) builds, building nothing.
@@ -249,12 +263,12 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     return { no_auto_rollback: check ? await check(await sourceOf(a.name, decl), a.sha) : false };
   });
   // The apps the platform's own reconcile pass deploys (for no agent), as legacy's reconcileTick: every enabled app with a
-  // repository to build from, not a third-party module's, with its repository (lowercase, as the change feed names it) and
+  // repository to build from, with its repository (lowercase, as the change feed names it) and
   // branch. `auto`: it deploys when its branch moves (`auto_deploy`, default unless stateful); `first`: it gets its first
   // deploy once declared (every stateless app).
   const autoDeploying = async () => {
     const { rows } = await d.store.pool.query(
-      `select a.name, a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled and m.tier <> 'third-party'
+      `select a.name, a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
        where a.workspace_id = $1 and a.enabled order by a.name`,
       [d.ws],
     );
@@ -344,7 +358,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   // A new generation of the app at `image`, with its secrets read now and a credential staged for it (the serving one
   // stays valid until this generation is healthy). Answers the launcher's status, the app's grace and whether it is judged
   // by staying up (no health.url) rather than by its health path.
-  add("apps.start", z.strictObject({ name: NAME, gen: z.number().int().positive(), image: IMAGE, cutover_by: z.number().int().positive() }), async (call, a) => {
+  // `run`: the compose file's settings the generation was built with (apps.image's answer, kept with the generation).
+  add("apps.start", z.strictObject({ name: NAME, gen: z.number().int().positive(), image: IMAGE, cutover_by: z.number().int().positive(), run: ComposeRun.nullable().optional() }), async (call, a) => {
     const decl = await live(call, a.name);
     const startBy = Math.min(Date.now() + START_WINDOW_MS, a.cutover_by);
     if (startBy <= Date.now()) throw new HostRefused(`no time is left to start app ${a.name} in this call`);
@@ -361,9 +376,10 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     if (calls) secrets.AIDENHQ_APP_TOKEN = await host.apps.stage(a.name, a.gen);
     if (d.identityKeys) secrets.AIDENHQ_IDENTITY_KEYS = await d.identityKeys();
     const url = await d.appUrl?.(a.name);
-    const env: Record<string, string> = { AIDENHQ_APP: a.name, ...(calls && d.toolsUrl ? { AIDENHQ_TOOLS_URL: d.toolsUrl } : {}), ...(url ? { AIDENHQ_APP_URL: url } : {}) };
+    // The platform's own values win over the compose file's.
+    const env: Record<string, string> = { ...a.run?.env, AIDENHQ_APP: a.name, ...(calls && d.toolsUrl ? { AIDENHQ_TOOLS_URL: d.toolsUrl } : {}), ...(url ? { AIDENHQ_APP_URL: url } : {}) };
     const tier = (await d.store.pool.query("select m.tier from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module where a.workspace_id = $1 and a.name = $2", [d.ws, a.name])).rows[0]?.tier;
-    const spec = AppSpec.parse({ image: a.image, ...healthOf(decl), limits: limitsOf(decl), stateful: decl.stateful === true, env, secrets, startBy, ...confinement(decl, tier === undefined ? undefined : String(tier)) });
+    const spec = AppSpec.parse({ image: a.image, ...healthOf(decl, a.run), limits: limitsOf(decl), stateful: decl.stateful === true, env, secrets, startBy, ...confinement(decl, tier === undefined ? undefined : String(tier)), ...runOf(a.run) });
     // The launcher keeps the running generation serving through the pull and replaces it only at the cutover. A refused
     // or late start leaves it running and routed; only this generation's staged credential goes.
     const started = d.port.start(a.name, a.gen, spec);

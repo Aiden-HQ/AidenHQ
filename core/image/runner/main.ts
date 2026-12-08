@@ -1,11 +1,12 @@
 // aidenhq-session: the one process a session box runs. It reads session.json, syncs the repo, runs the harness, checkpoints while
-// it works, gathers the declared evidence and writes result.json on every exit path.
+// it works, gathers the declared evidence and writes result.json on every exit path. An agent run (ADR 0024) is agent.ts's.
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { SessionResult, SessionSpec, setupDecl } from "../../launcher/protocol.ts";
+import { type AgentSessionSpec, type CodeSessionSpec, SessionResult, SessionSpec, setupDecl } from "../../launcher/protocol.ts";
+import { BundleUnavailable, kernelInbox, runAgent } from "./agent.ts";
 import { checkpointer, restore } from "./checkpoint.ts";
 import { gatherEvidence } from "./evidence.ts";
 import { CONTINUE, installSkills, isHarness, lineSink, loadSession, redact, runHarness, type Harness, type HarnessResult } from "./harness.ts";
@@ -44,6 +45,8 @@ async function loadHarness(spec: SessionSpec, module: string | undefined): Promi
 }
 
 const progress = (line: string) => appendFileSync(join(OUT, "progress.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), line: redact(line) })}\n`);
+// A harness step, marked so the kernel's progress judge reads it and not the runner's own words.
+const step = (text: string) => appendFileSync(join(OUT, "progress.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), line: redact(text), step: true })}\n`);
 const bash = async (cmd: string, o: { cwd: string; log: string; timeoutMs?: number }) => {
   const sink = lineSink((s) => appendFileSync(join(OUT, o.log), s));
   try {
@@ -60,16 +63,20 @@ function writeResult(r: SessionResult) {
 }
 
 // Bounded by the session deadline and cut short by SIGTERM, so a stuck kernel never keeps result.json from being written.
-async function download(spec: SessionSpec, repo: string, to: string, have?: string) {
+async function download(spec: { kernelUrl: string }, repo: string, to: string, have?: string) {
   const signal = AbortSignal.any([ABORT.signal, AbortSignal.timeout(budget())]);
-  const res = await fetch(`${spec.kernelUrl}/git/${repo}/bundle${have ? `?have=${have}` : ""}`, { headers: { authorization: `Bearer ${env.AIDENHQ_SANDBOX_TOKEN}` }, signal });
-  if (!res.ok) throw new Failed(`the bundle for ${repo} answered ${res.status}`);
-  await Bun.write(to, res);
+  const res = await fetch(`${spec.kernelUrl}/git/${repo}/bundle${have ? `?have=${have}` : ""}`, { headers: { authorization: `Bearer ${env.AIDENHQ_SANDBOX_TOKEN}` }, signal }).catch((e: unknown) => {
+    throw new BundleUnavailable(e instanceof Error ? e.message : String(e));
+  });
+  if (!res.ok) throw new (res.status >= 500 ? BundleUnavailable : Failed)(`the bundle for ${repo} answered ${res.status}`);
+  await Bun.write(to, res).catch((e: unknown) => {
+    throw new BundleUnavailable(e instanceof Error ? e.message : String(e));
+  });
 }
 
 // The repo is in the image at /workspace/repo (or a parked workspace holds it), else it starts empty. Either way the kernel's
 // bundle brings what is newer, and the branch is checked out without touching untracked files or build output.
-async function syncRepo(spec: SessionSpec) {
+async function syncRepo(spec: CodeSessionSpec) {
   mkdirSync(REPO, { recursive: true });
   const have = existsSync(join(REPO, ".git")) ? await git(REPO, ["rev-parse", "HEAD"]).catch(() => undefined) : undefined;
   if (!have) await git(REPO, ["init", "-q"]);
@@ -82,7 +89,7 @@ async function syncRepo(spec: SessionSpec) {
 }
 
 // A read-only copy under /workspace/also/<owner>/<repo>, keyed by the full identity and brought to the requested bundle on reuse.
-async function syncAlso(spec: SessionSpec, other: string) {
+async function syncAlso(spec: CodeSessionSpec, other: string) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(other) || other.split("/").includes("..")) throw new Failed(`also: ${other} is not owner/repo`);
   const dir = join(WS, "also", other);
   mkdirSync(dir, { recursive: true });
@@ -99,7 +106,7 @@ async function syncAlso(spec: SessionSpec, other: string) {
 // Setup runs when no earlier run left its marker, when the effective declaration (setup command and cache_key list) is not the
 // marked one, when a cache_key file differs from the marked commit's, or (with no cache_key) when the marked commit is not HEAD. It
 // comes from spec.computer only, never from the working tree. The marker is `<commit> <declaration hash>`.
-async function setup(spec: SessionSpec) {
+async function setup(spec: CodeSessionSpec) {
   const cmd = spec.computer.setup;
   if (!cmd) return;
   const head = await git(REPO, ["rev-parse", "HEAD"]);
@@ -119,7 +126,7 @@ async function setup(spec: SessionSpec) {
   writeFileSync(MARKER, `${head} ${decl}`);
 }
 
-async function services(spec: SessionSpec, children: number[]) {
+async function services(spec: CodeSessionSpec, children: number[]) {
   for (const s of spec.computer.services ?? []) {
     progress(`service ${s.name}`);
     const log = join(OUT, `service-${s.name}.log`);
@@ -179,7 +186,7 @@ async function main() {
   const agent = spec.agent;
   env.AIDENHQ_AGENT_NAME = agent;
   // `gh` with no -R reads the session's repo (image/bin/gh); a local repository has no GitHub.
-  if (!spec.repo.startsWith("local/")) env.GH_REPO ??= spec.repo;
+  if (spec.mode !== "agent" && !spec.repo.startsWith("local/")) env.GH_REPO ??= spec.repo;
   env.GIT_AUTHOR_NAME ??= `AidenHQ ${agent}`;
   env.GIT_COMMITTER_NAME ??= env.GIT_AUTHOR_NAME;
   env.GIT_AUTHOR_EMAIL ??= "noreply@aidenhq.ai";
@@ -191,6 +198,7 @@ async function main() {
   const deadline = new Date(spec.deadlineAt);
   DEADLINE = deadline;
   const margin = Math.min(MARGIN_MS, Math.max(0, deadline.getTime() - Date.now()) / 4);
+  if (spec.mode === "agent") return agentMain(spec, new Date(deadline.getTime() - margin));
   let harness: HarnessResult = { exit: "failed", final: "", session: null };
   let why: string | undefined;
   const cp = checkpointer({ repo: REPO, out: OUT, stateDir: STATE, base: spec.base, start: spec.resumeFrom?.checkpoint ?? 0, minMs: CKPT_MIN_MS, maxMs: CKPT_MAX_MS });
@@ -256,6 +264,22 @@ async function main() {
   const exit = stopped ? "stopped" : why !== undefined || harness.exit === "failed" ? "harness_failed" : harness.exit;
   if (exit === "harness_failed") why ??= harness.final.slice(0, 2000) || "the harness failed";
   writeResult({ exit, base: spec.base, ...state, final: harness.final, evidence, checkpoint: cp.latest(), harnessSession: harness.session, steered: [], ...(why === undefined ? {} : { why }), ...(harness.costUsd === undefined ? {} : { costUsd: harness.costUsd }), ...(harness.error === undefined ? {} : { harnessError: harness.error }) });
+}
+
+async function agentMain(spec: AgentSessionSpec, deadline: Date) {
+  const token = env.AIDENHQ_SANDBOX_TOKEN;
+  const sink = lineSink((s) => appendFileSync(join(OUT, "harness.log"), s));
+  try {
+    if (!token) throw new Failed("AIDENHQ_SANDBOX_TOKEN is not set");
+    writeResult(
+      await runAgent(spec, {
+        ws: WS, in: IN, out: OUT, token, harness: await loadHarness(spec, env.AIDENHQ_HARNESS_MODULE), deadline, abort: ABORT.signal, progress, step,
+        log: (chunk) => sink.write(chunk), bundle: (repo, to, have) => download(spec, repo, to, have), inbox: kernelInbox(spec.kernelUrl, token),
+      }),
+    );
+  } finally {
+    sink.end();
+  }
 }
 
 // Every path writes result.json; an exit without it is an infra loss.

@@ -175,8 +175,8 @@ cite them) for any change under `core/`.
   reclaims, retries and contract successors and dies with a relaunch. No vendor credential ever enters a box. Enforced
   by: `core/test/flows/identity.test.ts`, `core/test/flows/sandbox-gateway.test.ts`.
 - **[R:core.box-no-credentials]** No vendor credential ever enters a box: repos arrive as kernel-made bundles, reads go
-  through granted read tools, and writes go through write tools (`code.push`), where the kernel pushes what the session
-  left. The exceptions. A box's `gh` (legacy parity): per call it is handed the code
+  through granted read tools, and writes go through write tools (`code.push`; `code.publish` for a branch an agent run
+  uploaded as a bundle), where the kernel pushes what the session left. The exceptions. A box's `gh` (legacy parity): per call it is handed the code
   host's token narrowed to one repo in the legacy scope (never the instance repo) and to contents and pull requests
   read, one hour at most, only into the real gh process's environment and only while the session is trusted
   (`/sandbox/git-token`); it is never a write token. An untrusted session (its task's code came from outside the

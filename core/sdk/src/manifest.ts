@@ -589,6 +589,8 @@ const App = z
     repo: Repo.optional(),
     path: z.string().refine((p) => !p.startsWith("/") && !p.split(/[\\/]/).includes(".."), "a folder relative to the repository or module, without ..").optional(),
     branch: z.string().min(1).optional(),
+    // Its compose file in the folder (legacy's registry field; default compose.yaml): the service's build and container settings.
+    compose: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/, "a file name in the app's folder").refine((n) => n !== "." && n !== "..", "a file name").optional(),
     port: z.number().int().min(1024).max(65535).optional(),
     expose: z.boolean().optional(),
     health: z.strictObject({ url: z.url().optional(), grace_sec: z.number().int().positive().optional() }).optional(),
@@ -655,8 +657,10 @@ const laterShape = { teammate: Later, subscribes: Later, summon: Later };
 // PRs, which the push gate reads; `review_gate` is the op `review:gate`, code review's verdict on a PR's head, which the
 // code host's merge rule reads; `security_prs` is the op `maintained:security_prs`; `fleet_ops` makes the module's one agent
 // the fleet's settler (the questions and failures nobody nearer answers, and the monitoring alerts); `ci_runners` is the op
-// `runners:plan`, the self-hosted CI runners each org asks for, which the kernel's runner reconciler reads.
-const Provides = z.array(z.enum(["publish_facts", "review_gate", "security_prs", "fleet_ops", "ci_runners"])).min(1);
+// `runners:plan`, the self-hosted CI runners each org asks for, which the kernel's runner reconciler reads; `pr_origin` is the op
+// `codehost:published` (the call speaks for the module's first connection), told the branch of each pull request the kernel opens for the owner's own app code, so the code host records
+// that a PR from it is the install's own (what Ship adopts).
+const Provides = z.array(z.enum(["publish_facts", "review_gate", "security_prs", "fleet_ops", "ci_runners", "pr_origin"])).min(1);
 // Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an
 // agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
 const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });

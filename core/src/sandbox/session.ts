@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ComputerYaml, declaredEvidence, SessionResult, SessionSpec } from "../../launcher/protocol.ts";
+import { ComputerYaml, declaredEvidence, SessionResult, CodeSessionSpec } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
 import { effectKey } from "../engine/index.ts";
 import { SandboxId, refuse, type Actor, type AttemptRef, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
@@ -121,6 +121,8 @@ const lower = (s: string) => s.toLowerCase();
 const inAgentsOrg = (repo: string, orgs: string[]) => orgs.some((o) => lower(o) === lower(repoParts(repo)[0]));
 // A branch name git accepts and that no option or ref trick can hide in.
 const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)(?!.*\.lock(\/|$))[A-Za-z0-9._/-]+(?<![/.])$/;
+/** A branch name a session or a publish may name: one git accepts, no longer than 200, and no option or ref trick. */
+export const branchName = (b: string) => b.length <= 200 && BRANCH.test(b) && b !== "HEAD" && Bun.spawnSync(["git", "check-ref-format", "--branch", b]).exitCode === 0;
 
 const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
 const loadRow = async (tx: Tx, ws: WorkspaceId, id: string, lock = false) => {
@@ -193,6 +195,16 @@ const PUBLISH_SCHEMA = {
   additionalProperties: false,
 };
 const PUSH_SCHEMA = { type: "object", required: ["session"], properties: { session: { type: "string", description: "The finished session to push (CodeResult.session)" } }, additionalProperties: false };
+const BOX_PUBLISH_SCHEMA = {
+  type: "object",
+  required: ["repo", "branch", "head"],
+  properties: {
+    repo: { type: "string", description: "The repository (owner/name)" },
+    branch: { type: "string", description: "The branch `aidenhq publish` uploaded" },
+    head: { type: "string", description: "The commit it uploaded (full sha): refused if the branch was uploaded again since" },
+  },
+  additionalProperties: false,
+};
 // The coding tool is granted, never a write; `push` is the one write; `push_reviewed` is the same push when it holds a
 // part the AI reviewer reads (a default-branch push in the agents org, a `.github/` change).
 const CODE_TOOLS = [
@@ -221,6 +233,16 @@ const CODE_TOOLS = [
     schema: LIBRARY_SCHEMA,
   },
   { tool: "push_reviewed", access: "destructive", fenced: true, description: "Push a finished session whose push needs the AI reviewer (a default-branch push in the agents org, a change under .github/).", schema: PUSH_SCHEMA },
+  // An agent's own run (ADR 0024) publishes a branch its computer uploaded, as `push` does a session's: `aidenhq publish` in the
+  // computer uploads it and calls these.
+  {
+    tool: "publish",
+    access: "write",
+    fenced: true,
+    description: "Push a branch of your computer's clone onto the repository under the publish rules: run `aidenhq publish <org/repo> <branch>` in your computer, which uploads the branch and calls this. A push that needs review says so: it calls code.publish_reviewed then.",
+    schema: BOX_PUBLISH_SCHEMA,
+  },
+  { tool: "publish_reviewed", access: "destructive", fenced: true, description: "code.publish for a branch whose push needs the AI reviewer (a default-branch push in the agents org, a change under .github/): `aidenhq publish` calls it.", schema: BOX_PUBLISH_SCHEMA },
 ] as const;
 
 /** Writes the `code` connection's tool rows for a workspace (idempotent). */
@@ -265,7 +287,7 @@ export function codeSession(d: SessionDeps): CodeSession {
     // A retry or successor of the work item finds the box its predecessor launched, running or not.
     const had = await store.tx((tx) => loadRow(tx, a.ws, id));
     if (had) return { id, deadline: (had.deadline_at ?? d.now()).toISOString() };
-    if (!BRANCH.test(args.branch) || args.branch === "HEAD" || Bun.spawnSync(["git", "check-ref-format", "--branch", args.branch]).exitCode !== 0) {
+    if (!branchName(args.branch)) {
       return refuse("bad_branch", `\`${args.branch.slice(0, 100)}\` is not a branch name`);
     }
     // Authority before the first repository read: the code host's credentials serve only a granted call.
@@ -307,7 +329,7 @@ export function codeSession(d: SessionDeps): CodeSession {
       if (args.continue) {
         // Before anything of that session is read or copied.
         const prev = await loadRow(tx, a.ws, args.continue);
-        const spec = SessionSpec.safeParse(prev?.spec);
+        const spec = CodeSessionSpec.safeParse(prev?.spec);
         if (!prev || !spec.success || prev.task_id !== a.task || prev.agent_id !== a.agent || spec.data.repo !== args.repo || prev.state !== "collected") {
           return refuse("not_your_session", "continue names a finished session of this task, by this agent, on this repo");
         }
@@ -342,7 +364,7 @@ export function codeSession(d: SessionDeps): CodeSession {
       // A continuation of an OpenRouter session stays on OpenRouter: its saved state is not in the plan login's folder.
       const h = continuedOn && !continuedPlan && picked.provider === "claude" ? openRouterHarness({ models: agent.models }) : picked;
       const deadline = new Date(d.now().getTime() + (args.timeoutMin ?? 120) * 60_000);
-      const spec = SessionSpec.parse({
+      const spec = CodeSessionSpec.parse({
         sandbox: id, repo: args.repo, branch: args.branch, base, also, prompt: args.prompt, preamble: "", agent: agent.name,
         harness: continuedOn ?? h.harness, model: h.model, effort: h.effort, models: h.models, skills: agent.skills,
         computer, computerFrom: head, declared: declaredEvidence(computer), deadlineAt: deadline.toISOString(),
@@ -397,7 +419,7 @@ export function codeSession(d: SessionDeps): CodeSession {
       if (!row) return refuse("lost", "the session's record is gone");
       if (row.code_result) return CodeResult.parse(row.code_result);
       if (row.state === "exited" && first.state !== "exited") return EXITED_MEANWHILE;
-      const spec = SessionSpec.parse(row.spec);
+      const spec = CodeSessionSpec.parse(row.spec);
       let result: SessionResult | Synthesized;
       if (row.state === "exited") result = completionOf(row.result);
       else {

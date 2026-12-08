@@ -12,7 +12,7 @@ import { next, type LoopState } from "./decide.ts";
 import { createProgress } from "./progress.ts";
 import { fence } from "./fence.ts";
 import { parse, type ParseTurn } from "./parse.ts";
-import { suspends, type Item } from "./render.ts";
+import { fromComputer, suspends, type Item } from "./render.ts";
 import type { CodeSession } from "../sandbox/index.ts";
 import type { DeployPort, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 import type { StreamBus } from "./stream.ts";
@@ -30,14 +30,14 @@ export { resultText } from "./dispatch.ts";
 export const PAUSE_MS = 5 * 60_000;
 // An engineer run (one granted code_session) whose only tool calls were the core's status calls (`status` in its table) made
 // no work, so a report built from any other read (GitHub, Glean) is work. Its retries are legacy's six tries less the first.
-const NO_WORK_RETRIES = 5;
+export const NO_WORK_RETRIES = 5;
 // The same read made this many times since the last write moves the run to a fresh routing session (and again at each multiple).
 const REROUTE_AFTER = 3;
 const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: do the work now (run code_session), or close, block or hand off the task, and then report what you did.";
 // A model call the provider refused for its key or sign-in ends the run: waiting five minutes would only repeat it, and the chat would say "working" forever.
 class AuthEnd extends Error {}
 const AUTH_STOPPED = "I couldn't think just now: the model provider didn't accept its key or sign-in. Reconnect it in Settings > Model and provider, then send this again.";
-const NO_WORK_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, with no code change. Say continue to try again.";
+export const NO_WORK_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, with no code change. Say continue to try again.";
 // A run ending with nothing said, closed or armed, on a task its agent still holds, after a wake or a refused call, goes back
 // once: the follow-up it was woken for, or the one a refused call left, would otherwise be dropped without a word.
 const SILENT_END = (why: string) =>
@@ -136,7 +136,7 @@ export function createBody(d: BodyDeps): AttemptBody {
       // A model or effort the owner set on this task wins over its agent's pick, on the provider it was picked for.
       const ex = row.executor && (!row.executor.provider || row.executor.provider === models.provider()) ? row.executor : undefined;
       const pick = { model: ex?.model ?? own.model, effort: ex?.effort ?? own.effort };
-      const offered = ctx.tools;
+      const offered = ctx.tools.filter((t) => !fromComputer(t));
       const schemas = offered.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
       // A run that makes no progress is stopped (progress.ts).
       const progress = createProgress({ now: d.now });
@@ -149,6 +149,8 @@ export function createBody(d: BodyDeps): AttemptBody {
       let route = 0;
       const call = async (label: string): Promise<ParseTurn> => {
         const req: TurnRequest = { model: pick.model, effort: pick.effort, instructions: ctx.instructions, input: [...input], tools: schemas, affinity: route ? `${a.agent}:${a.attempt}:${route}` : a.agent, maxOutput: 0 };
+        // Whether this call is in a plan-limit pause: the pause and its resume are logged once each, not on every five-minute try.
+        let paused: "quota" | "auth" | undefined;
         for (let n = 1; ; n++) {
           const out = Called.parse(
             await beating(a, d.heartbeatMs, d.log, () =>
@@ -156,12 +158,23 @@ export function createBody(d: BodyDeps): AttemptBody {
               a.step(n === 1 ? label : `${label}:try${n}`, async () => {
                 const turn = await billedTurn({ store, models, billedCall: d.billedCall }, refOf(a), label, req, { taskSince, onText: (delta) => d.stream.publish(a, delta) });
                 if (!(turn instanceof ModelError)) return { turn };
-                if (turn.kind === "quota" || turn.kind === "auth") return { paused: turn.kind, message: turn.message.slice(0, 300) };
+                if (turn.kind === "quota" || turn.kind === "auth") {
+                  // Only the provider's live answer logs, once per transition (a five-minute retry or a replayed step logs nothing);
+                  // an auth refusal ends the run below and its own log line names it.
+                  if (turn.kind === "quota" && paused !== turn.kind) {
+                    paused = turn.kind;
+                    d.log("loop: model calls paused (quota)", { attempt: a.attempt, step: label, try: n });
+                  }
+                  return { paused: turn.kind, message: turn.message.slice(0, 300) };
+                }
                 throw turn;
               }),
             ),
           );
-          if ("turn" in out) return out.turn;
+          if ("turn" in out) {
+            if (paused) d.log(`loop: model calls resumed (${paused} cleared)`, { attempt: a.attempt, step: label, try: n });
+            return out.turn;
+          }
           if (out.paused === "auth") {
             // Said once an hour on Home (and Get started asks for the model again), and logged for whoever reads the kernel. Journaled, so a replay
             // of this attempt neither logs nor tells twice.
@@ -181,6 +194,7 @@ export function createBody(d: BodyDeps): AttemptBody {
             });
             throw new AuthEnd(out.message);
           }
+          paused = out.paused;
           // A plan or key limit: the owner hears once an hour per kind, and this same call runs again in 5 minutes.
           const hour = d.now().toISOString().slice(0, 13);
           await store.tx((tx) =>
@@ -192,7 +206,8 @@ export function createBody(d: BodyDeps): AttemptBody {
               notice: { kind: "alert", text: `Model calls are paused (${out.message}). Runs pick up again by themselves every 5 minutes.` },
             }),
           );
-          await progress.waiting(() => a.sleepUntil(`pause:${label}:${n}`, new Date(d.now().getTime() + (d.pauseMs ?? PAUSE_MS))));
+          // The sleep's wait record carries the pause, so the chat's live row says why instead of "is working" while it waits.
+          await progress.waiting(() => a.sleepUntil(`pause:${label}:${n}`, new Date(d.now().getTime() + (d.pauseMs ?? PAUSE_MS)), { kind: "model", state: out.paused, message: out.message.slice(0, 300) }));
         }
       };
 

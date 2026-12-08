@@ -120,6 +120,23 @@ describe("agent page", () => {
     expect(el.querySelector<HTMLAnchorElement>(".flow-list a")?.getAttribute("href")).toBe("https://github.com/acme/api/pull/3");
   });
 
+  it("Flow's Overview shows code churn: lines added, the share rewritten within 30 days, and the hot lines", async () => {
+    kernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles: [], churn: { added: 1200, rewritten: 90, share30d: 0.15, hotLines: 36 } } : undefined));
+    location.hash = "#/agents/flow";
+    const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
+    expect(el.textContent).toContain("Code churn");
+    expect(el.textContent).toContain("1,200");
+    expect(el.textContent).toContain("15%");
+    expect(el.textContent).toContain("Lines rewritten by 3 or more PRs");
+  });
+
+  it("Flow's churn says too early while no pull request is 30 days old", async () => {
+    kernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles: [], churn: { added: 40, rewritten: 0, share30d: null, hotLines: 0 } } : undefined));
+    location.hash = "#/agents/flow";
+    const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
+    expect(el.textContent).toContain("Too early");
+  });
+
   it("Flow shows each pull request's step, author and what it waits on, and the Steps dialog draws its steps and waits", async () => {
     const t = (hoursAgo: number) => new Date(Date.now() - hoursAgo * 3600_000).toISOString();
     const lifecycles = [{ module: "github", name: "pull_request", label: "Pull request", open: 2, waiting: 1, finished: 0, medianMs: null,
