@@ -114,6 +114,12 @@ host network, docker and tailscaled sockets, devices, extra capabilities and the
 `cap_drop: ALL`, and rewrites networks and ports. An app joins only the shared networks its registry entry names with
 `connects`, and gets secrets as files. See [access.md](access.md) and [app-identity.md](app-identity.md).
 
+On the new core, `core/src/runtime/app-compose.ts` reads the compose file at the deployed commit with the same refusals per
+service (an allowlist of keys, so privileged, host namespaces, devices and sockets are refused; host binds, a second published
+port, `edge-` service names and the platform's or an app's own image names too), and the launcher runs every service as its
+own container on the app's network with `--cap-drop ALL`, `no-new-privileges`, the app's limits and secrets as files
+(`core/AGENTS.md`, compose apps).
+
 ## Verification
 
 `scripts/verify-security.sh` on the host after exposure changes checks module containers, published ports and shared apps.
