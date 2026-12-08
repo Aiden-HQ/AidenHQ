@@ -281,6 +281,10 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
   // [legacy fleet-ops UNPAUSABLE]
   async function pausesUnpausable(tx: Tx, ws: WorkspaceId, effective: { key: string; before: unknown; after: unknown }[]): Promise<Refusal | undefined> {
     for (const e of effective) {
+      // The chief's role is its grant, so an agent never drops it (legacy roles were not an agent's to change).
+      const g = new RegExp(`^grant:[^:]+:${CORE_CONNECTION}$`).test(e.key);
+      if (g && Array.isArray(e.before) && e.before.includes("fleet_control") && !(Array.isArray(e.after) && e.after.includes("fleet_control")))
+        return refuse("never_paused", "the chief of staff keeps core.fleet_control: only the owner changes it");
       const m = /^agent:([^:]+):enabled$/.exec(e.key);
       if (!m || e.after !== false) continue;
       const { rows } = await tx.query(

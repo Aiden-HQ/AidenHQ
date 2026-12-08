@@ -592,6 +592,11 @@ test("an agent never pauses the chief of staff or the settler; the owner can", a
     expect(await run(by, "change_settings", target)).toMatchObject({ kind: "refused", code: "never_paused" });
   expect(await run(other, "change_authority", chief)).toMatchObject({ kind: "refused", code: "never_paused" });
   expect((await x.q("select enabled from core.agents where id in ($1, $2)", [chief, steward])).map((r) => r.enabled)).toEqual([true, true]);
+  // Dropping the chief's grant, the role it is found by, is refused too.
+  const drop = { changes: [{ subject: { kind: "grant" as const, agent: chief, connection: "core" }, value: ["change_settings", "change_authority", "record_decision"], base: 0 }] };
+  const dropped = await call(x, other, "change_settings", drop);
+  await x.settled(dropped.task);
+  expect(dropped.results[0]).toMatchObject({ kind: "refused", code: "never_paused" });
   // Any other agent pauses as before.
   expect(await run(other, "change_settings", plain)).toMatchObject({ kind: "ok" });
   // The owner's pause of each.
