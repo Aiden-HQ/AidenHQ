@@ -49,7 +49,17 @@ track_phases() {
 }
 redact() { sed -E 's/(token=)[^ &]+/\1<redacted>/g'; }
 ready() { docker exec aidenhq-kernel-1 aidenhq ready >/dev/null 2>&1 && pass "kernel ready" || bad "kernel not ready"; }
-link() { "$BIN" link 2>&1 | grep -q '^open ' && pass "a setup link is issued" || bad "no setup link"; }
+# answers <url> <what>: the link is fetched on this host, as the person's browser would (through the tunnel when local), and its token
+# is checked where the first-run page checks it (GET /v1/firstrun/state, which reads the token without using it): a printed link
+# that answers nothing is the failure a new install meets first. The URL goes to curl on stdin (-K -), never in argv.
+answers() {
+  local code state; [ -n "$1" ] || { bad "$2: none printed"; return; }
+  code="$(printf 'url = "%s"\n' "$1" | curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -K - 2>/dev/null)"
+  state="$(printf 'url = "%s/v1/firstrun/state?token=%s"\n' "${1%%/setup*}" "${1##*token=}" | curl -sS --max-time 15 -K - 2>/dev/null)"
+  if [ "$code" = 200 ] && jq -e '.step == "account"' <<<"$state" >/dev/null 2>&1; then pass "$2 answers (HTTP 200) and its token opens the first-run page"
+  else bad "$2 ($(redact <<<"$1")) answers HTTP ${code:-none}, first-run state: $(redact <<<"${state:0:120}")"; fi
+}
+link() { answers "$("$BIN" link 2>&1 | sed -n 's/^open \([^ ]*\).*/\1/p' | head -1)" "a new setup link (aidenhq-updater link)"; }
 
 online() {
   local rel="${1:?online <core-release>}" irc url="https://github.com/$REPO/releases/download/$1/install.sh"
@@ -57,13 +67,16 @@ online() {
   bash "$NFT" apply open >/dev/null 2>&1 || info "no egress table (not applied): the VM is open anyway"
   curl -fsSL "$url" -o /root/install.sh && pass "downloaded $rel's own install.sh" || { bad "could not download $url"; done_; }
   track_phases /root/phases.txt & local tp=$!
-  sh /root/install.sh --exposure local --no-tailscale --non-interactive 2>&1 | tail -15 | redact | sed 's/^/     /'
+  local out; out="$(mktemp)"
+  sh /root/install.sh --exposure local --no-tailscale --non-interactive 2>&1 | tee "$out" | tail -15 | redact | sed 's/^/     /'
   irc=${PIPESTATUS[0]}; [ "$irc" = 0 ] && pass "install.sh exited 0" || bad "install.sh exited $irc"
   sleep 2; kill "$tp" 2>/dev/null; wait "$tp" 2>/dev/null
   while read -r l; do info "phase $l"; done </root/phases.txt
   info "phases seen: $(awk '{printf "%s ", $2}' /root/phases.txt)"
   [ "$irc" = 0 ] || done_   # a failed install never reaches good: waiting out FRESH_TIMEOUT would only delay (and interleave) the verdict
-  wait_good "$rel" && { ready; link; }
+  wait_good "$rel" && { ready; answers "$(sed -n 's/^AIDENHQ_SETUP_URL=//p' "$out" | tail -1)" "the installer's setup link"; link; }
+  grep -q '^AIDENHQ_SSH_TUNNEL=ssh .*@[^<]' "$out" && pass "the printed tunnel names this host" || bad "the printed tunnel names no host: $(sed -n 's/^AIDENHQ_SSH_TUNNEL=//p' "$out")"
+  rm -f "$out"
   # The same release again: `aidenhq-updater update` refuses a release that is not newer (core/src/updater/run.ts), so the no-op is the
   # installer itself, which for the running release only re-verifies (core/src/updater/install.ts, "the same release only re-verifies").
   sh /root/install.sh --exposure local --no-tailscale --non-interactive 2>&1 | tail -3 | redact | sed 's/^/     /'; [ "${PIPESTATUS[0]}" = 0 ] && pass "re-running the release's install.sh is a no-op that ends good" || bad "re-running install.sh on the running release failed"

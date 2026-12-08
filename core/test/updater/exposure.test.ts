@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { renderFrontCaddy, applyExposure, applyRoutes, checked, tunnelHosts, chooseDefault, exposureStore, Paths, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, switchExposure, syncFirewall, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { renderFrontCaddy, applyExposure, applyRoutes, checked, tunnelHosts, chooseDefault, exposureStore, sshTunnel, ancestorSshSession, Paths, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, switchExposure, syncFirewall, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
 
 const modes: Record<string, Exposure> = {
   local: { mode: "local", lan: false },
@@ -320,4 +320,36 @@ test("the apps go to the gate and everything else to the kernel, in every mode",
   const cf = renderCaddy(modes.cloudflare!);
   expect(cf).toContain("@kernel host board.example.test signin.example.test");
   expect(cf).toMatch(/handle @kernel \{\s+import outside\s+\}\s+handle \{\s+import gate_outside\s+\}/);
+});
+
+test("the printed tunnel names an address a laptop can reach: the operator's public session address, else the public IPv4, else the hostname", () => {
+  const base = { user: "me", publicIPv4: "203.0.113.7", hostname: "box.example" };
+  expect(sshTunnel({ ...base, sshConnection: "198.51.100.2 51000 198.51.100.9 2222" })).toBe("ssh -N -p 2222 -L 3121:localhost:3121 me@198.51.100.9");
+  expect(sshTunnel({ ...base, sshConnection: "198.51.100.2 51000 2001:db8::5 22" })).toBe("ssh -N -L 3121:localhost:3121 me@2001:db8::5");
+  // A private or loopback session address (a jump host, NAT) is one the laptop may not share: the public address instead, on 22.
+  expect(sshTunnel({ ...base, sshConnection: "10.0.0.2 51000 10.0.0.9 2222" })).toBe("ssh -N -L 3121:localhost:3121 me@203.0.113.7");
+  expect(sshTunnel({ ...base, sshConnection: "::1 51000 fd00::9 22" })).toBe("ssh -N -L 3121:localhost:3121 me@203.0.113.7");
+  expect(sshTunnel({ ...base, sshConnection: undefined })).toBe("ssh -N -L 3121:localhost:3121 me@203.0.113.7");
+  // No public address at all: the private one the operator's session reached (same LAN or VPN), with its port; else the hostname.
+  expect(sshTunnel({ ...base, publicIPv4: null, sshConnection: "10.0.0.2 51000 10.0.0.9 2222" })).toBe("ssh -N -p 2222 -L 3121:localhost:3121 me@10.0.0.9");
+  expect(sshTunnel({ ...base, publicIPv4: null, sshConnection: "::1 51000 ::1 22" })).toBe("ssh -N -L 3121:localhost:3121 me@box.example");
+  expect(sshTunnel({ ...base, publicIPv4: null })).toBe("ssh -N -L 3121:localhost:3121 me@box.example");
+  // Anything but an IP address and a port number in the session is never printed into the command.
+  expect(sshTunnel({ ...base, publicIPv4: null, sshConnection: "1.2.3.4 1 a:$(touch x) 22" })).toBe("ssh -N -L 3121:localhost:3121 me@box.example");
+  expect(sshTunnel({ ...base, sshConnection: "1.2.3.4 1 198.51.100.9 22;id" })).toBe("ssh -N -L 3121:localhost:3121 me@198.51.100.9");
+});
+
+test("a direct `sudo aidenhq-updater link` finds the operator's SSH session on its nearest ancestor that has one", () => {
+  const proc: Record<string, string> = {
+    "/proc/900/environ": "SUDO_USER=me\0PATH=/usr/bin\0",
+    "/proc/900/stat": "900 (sudo) S 850 900 850 0",
+    "/proc/850/environ": "HOME=/home/me\0",
+    "/proc/850/stat": "850 (my (odd) shell) S 800 850 800 0",
+    "/proc/800/environ": "SSH_CONNECTION=198.51.100.2 51000 203.0.113.9 2222\0USER=me\0",
+  };
+  const read = (p: string) => proc[p] ?? null;
+  expect(ancestorSshSession(900, read)).toBe("198.51.100.2 51000 203.0.113.9 2222");
+  // No session anywhere up the chain (a console login, a cron job): none, and the tunnel falls back to the host's own address.
+  expect(ancestorSshSession(850, (p) => (p.endsWith("environ") ? "" : (proc[p] ?? null)))).toBeUndefined();
+  expect(ancestorSshSession(1, read)).toBeUndefined();
 });
