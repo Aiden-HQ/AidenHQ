@@ -18,7 +18,7 @@ import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
 import { upkeepReads, upkeepWrites } from "./upkeep.ts";
 import { onDeploy } from "./deploys.ts";
-import { onWait, waitReads } from "./waits.ts";
+import { armedFor, onWait, waitReads } from "./waits.ts";
 import { writes as coreWrites } from "./writes.ts";
 
 // The github module's code: every tool of the `github` connection. A read runs here with the connection's credential; a
@@ -91,6 +91,8 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
     },
     hooks: {
       validate: async (input) => validateRepos(input),
+      // Whether a task holds a wait `github_wait` armed (waits.ts, deploys.ts): the kernel's follow-up check asks.
+      waits: async (input, ctx) => ({ armed: await armedFor(z.object({ task: z.string() }).parse(input).task, ctx) }),
       tools: () => ({
         [CONNECTION]: Object.fromEntries([...Object.entries(reads), ...Object.entries(writes)].map(([name, t]) => [name, describe(t)])),
         [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, describe(t)])),

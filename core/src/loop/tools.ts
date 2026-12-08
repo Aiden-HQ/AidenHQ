@@ -396,7 +396,7 @@ ${fence(r.reply, "answer")}`);
     // Either a marker (an exact lookup) or `query` (the request's words, matched against tasks' titles, descriptions and comments).
     schema: z.object({ marker: z.string().min(1).max(300).optional(), query: z.string().min(1).max(300).optional(), closed: z.boolean().optional(), limit: z.number().int().min(1).max(25).optional() }),
     run: async ({ e, ws, read }, p) => {
-      if ((p.marker === undefined) === (p.query === undefined)) return error("invalid", "give `marker` or `query`, not both");
+      if ((p.marker === undefined) === (p.query === undefined)) return error("invalid", p.marker === undefined ? "the call had neither `marker` nor `query`: give one" : "give `marker` or `query`, not both");
       if (p.query !== undefined) {
         const q = p.query;
         const search = e.searchTasks;
