@@ -17,6 +17,8 @@ import type { Counts, StepCtx } from "./step.ts";
 // is stopped (one consumer per source).
 
 const EVENTS = "data/kernel/events.db";
+/** The report line of a reader no subscription reads: verification's offsets check knows it by this text. */
+export const NO_CONSUMER = "no subscription in the new core reads it (its consumer is retired, or its module is off): its checkpoint is not carried, and a module switched on later starts at the head";
 const Reader = z.object({ reader: z.string(), acked: z.number() });
 const Meta = z.object({ v: z.coerce.number() });
 const Pruned = z.object({ pruned_through: z.coerce.bigint() });
@@ -71,7 +73,7 @@ export async function readerPositions(ctx: StepCtx): Promise<Counts> {
     const carried = await store.tx(async (tx) => {
       const sub = await subscriptionOf(tx, ws, r.reader);
       if (!sub) {
-        await listed(tx, ws, "tail", { kind: "reader", ref: r.reader, why: "no subscription in the new core reads it (its consumer is retired, or its module is off): its checkpoint is not carried, and a module switched on later starts at the head" });
+        await listed(tx, ws, "tail", { kind: "reader", ref: r.reader, why: NO_CONSUMER });
         return false;
       }
       const t = await translatedPosition(tx, ws, r.acked, found);
@@ -147,8 +149,16 @@ export async function sourceScopes(ctx: StepCtx): Promise<Counts> {
       await store.tx((tx) => listed(tx, ws, "tail", { kind: "scope", ref: r.connection, why: "its approved chats belong to the account the adapter reports once it links, which legacy's stored messages do not name: approve them again then" }));
       continue;
     }
-    await store.tx((tx) => importSourceState(tx, ws, { source: c.source, account, ...(r.resources === "*" ? {} : { approved: r.resources }), liveSince: r.at }, ctx.now()));
-    counts.imported++;
+    const held = await store.tx(async (tx) => {
+      if (!(await tx.query("select 1 from core.source_schemas where workspace_id = $1 and source = $2", [ws, c.source])).rowCount) {
+        await listed(tx, ws, "tail", { kind: "scope", ref: r.connection, why: `source ${c.source}'s module is not loaded: its approved scope is not carried; approve it again once the module is on` });
+        return false;
+      }
+      await importSourceState(tx, ws, { source: c.source, account, ...(r.resources === "*" ? {} : { approved: r.resources }), liveSince: r.at }, ctx.now());
+      return true;
+    });
+    if (held) counts.imported++;
+    else counts.dropped.module_off = (counts.dropped.module_off ?? 0) + 1;
   }
   return counts;
 }

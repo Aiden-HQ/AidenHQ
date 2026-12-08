@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { connectionDir } from "../../src/modhost/index.ts";
 import { verifyImport, writeVerifyReport } from "../../src/cutover/index.ts";
+import { NO_CONSUMER } from "../../src/cutover/cursors.ts";
 import { append } from "../../src/events/index.ts";
 import { comment } from "../../src/work/index.ts";
 import { importedWorld, INTAKE, KERNEL, VAPID_PAIR, type Imported } from "../cutover-world.ts";
@@ -99,6 +100,15 @@ describe("import verification", () => {
     open = await importedWorld();
     await open.q("update core.subscriptions set position = 3 where owner_kind = 'module'");
     await breaks(open, "offsets", "translates to 2");
+  });
+
+  test("a reader with no carried position fails offsets, unless the import listed it as having no consumer", async () => {
+    open = await importedWorld();
+    const [r] = await open.q("select legacy_id from cutover.idmap where kind = 'reader' limit 1");
+    await open.q("delete from cutover.idmap where kind = 'reader' and legacy_id = $1", [r.legacy_id]);
+    await breaks(open, "offsets", `reader ${r.legacy_id}: no subscription carries it`);
+    await open.q("insert into cutover.report (workspace_id, stage, kind, ref, why) select id, 'tail', 'reader', $1, $2 from core.workspaces", [r.legacy_id, NO_CONSUMER]);
+    expect((await verify(open)).checks.find((c) => c.name === "offsets")?.ok).toBe(true);
   });
 
   test("a held line the import commented is not an event that acts", async () => {
