@@ -281,6 +281,7 @@ export function createSummon(o: {
   async function forward(l: Line) {
     const ev = JSON.parse(l.event) as SourceEvent;
     const done = (state: string) => db.prepare("UPDATE summon_lines SET state = ? WHERE id = ?").run(state, l.id);
+    // as: rows of this module's own summons table
     const tasks = db.prepare("SELECT DISTINCT task, agent, entry FROM summons WHERE conv = ? AND state = 'filed' AND task IS NOT NULL").all(l.conv) as { task: string; agent: string; entry: string | null }[];
     if (!tasks.length && db.prepare("SELECT 1 FROM summons WHERE conv = ? AND state = 'claimed'").get(l.conv)) return; // its task is still being filed
     const a = adapter(l.connection);
