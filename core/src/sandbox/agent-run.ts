@@ -37,6 +37,9 @@ export type AgentRunAsk = {
   agentName: string;
   // `openrouter` through the box gateway (the only provider of agent runs for now).
   provider: "openrouter";
+  // A standing task's (owner chat, subscription) spend window: the owner-day start. The run's envelope and its model calls
+  // count toward the task's cap from then, as the loop's own calls do; absent, the cap is the task's whole life.
+  since?: Date;
 };
 export type AgentRunEnd = {
   exit: "done" | "timeout" | "stopped" | "harness_failed" | "lost";
@@ -72,7 +75,7 @@ type NamedDeps = { codeHost: CodeHost; listed(repo: string): boolean } & Pick<Pu
 /** The task's workspace volume: one per agent and task, kept across runs (its Codex thread and clones). */
 export const agentVolume = (ws: string, agent: string, task: string) => `ws-${createHash("sha256").update(`${ws}:${agent}:${task}`).digest("hex").slice(0, 12)}`;
 
-const Thread = z.object({ spec: z.unknown(), provider: z.string(), harness_session: z.string().nullable() });
+const Thread = z.object({ spec: z.unknown(), provider: z.string(), harness_session: z.string().nullable(), volume: z.string().nullable() });
 const Frozen = z.looseObject({ handbook: z.string(), fresh: z.boolean() });
 
 /**
@@ -82,14 +85,15 @@ const Frozen = z.looseObject({ handbook: z.string(), fresh: z.boolean() });
  */
 async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, provider: string, handbook: string): Promise<{ fresh: boolean; handbook: string }> {
   const { rows } = await tx.query(
-    `select spec, provider, result->>'harnessSession' as harness_session from core.sandboxes
+    `select spec, provider, volume, result->>'harnessSession' as harness_session from core.sandboxes
      where workspace_id = $1 and agent_id = $2 and task_id = $3 and kind = 'session' and spec->>'mode' = 'agent'
      order by created_at desc limit $4`,
     [a.ws, a.agent, a.task, THREAD_RUNS],
   );
   const runs = rows.map((r) => Thread.parse(r));
   const last = runs[0];
-  if (!last || last.provider !== provider || !last.harness_session) return { fresh: true, handbook };
+  // A reclaimed volume (reclaimVolumes) took the thread's files with it: the next run starts afresh.
+  if (!last || last.provider !== provider || !last.harness_session || last.volume === null) return { fresh: true, handbook };
   // The runs since the thread began, the one that began it included.
   const began = runs.findIndex((r) => Frozen.safeParse(r.spec).data?.fresh === true);
   if (began < 0 || began + 1 >= THREAD_RUNS) return { fresh: true, handbook };
@@ -150,7 +154,11 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
         if (had.rowCount) return { id, deadline: z.date().parse(had.rows[0]?.deadline_at).toISOString() };
         if (!(await holds(tx, refOf(a)))) return refuse("stale_authority", "this attempt no longer holds the task");
         const limits = await d.limits(tx, a.ws);
-        const env = await reserveEnvelope(tx, { workItem: a.item, attempt: refOf(a) }, step, envelopeUsd, limits);
+        const volume = agentVolume(a.ws, a.agent, a.task);
+        // Held until this commits, so a reclaim of the volume (reclaimVolumes) either finished first and the thread starts
+        // fresh, or sees this box and leaves the volume.
+        await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
+        const env = await reserveEnvelope(tx, { workItem: a.item, attempt: refOf(a), ...(ask.since ? { since: ask.since } : {}) }, step, envelopeUsd, limits);
         if ("kind" in env) return env;
         const thread = await threadOf(tx, a, ask.provider, ask.handbook);
         // A task already marked untrusted asks for no hosted search (the gateway would refuse its every call): ADR 0022.
@@ -166,7 +174,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
           `insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, wait, spec, envelope, untrusted, deadline_at, provider, volume)
            values ($1, $2, 'session', $3, $4, $5, $6, $7, $8, $9,
                    $13, $10, $11, $12)`,
-          [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(spec), env.id, deadline, ask.provider, agentVolume(a.ws, a.agent, a.task), untrusted],
+          [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(spec), env.id, deadline, ask.provider, volume, untrusted],
         );
         await append(tx, a.ws, { source: "core", sourceId: `sandbox.requested:${id}`, kind: "sandbox.requested", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body: { sandbox: id, mode: "agent" } });
         await tx.query("select pg_notify('sandbox', $1)", [id]);

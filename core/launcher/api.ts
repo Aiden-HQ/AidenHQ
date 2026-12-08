@@ -759,6 +759,16 @@ export function controlServer(cfg: Config, runtime: string) {
       if (r.exitCode === 0 || /No such image/i.test(r.stderr)) return json(res, 200, { removed: ref });
       throw new Problem(409, "in_use", r.stderr.trim().slice(0, 300));
     }
+    // An agent's workspace volume (`ws-<12 hex>`), reclaimed by the kernel when its task is done or idle. Docker refuses a
+    // volume a container (even a stopped one) still mounts: 409, kept for another pass; one already gone counts as removed.
+    const wv = /^\/volumes\/(.+)$/.exec(p);
+    if (m === "DELETE" && wv) {
+      const name = decodeURIComponent(wv[1] ?? "");
+      if (!/^ws-[0-9a-f]{12}$/.test(name)) throw new Problem(400, "bad_volume", "an agent workspace volume");
+      const r = await docker(["volume", "rm", name]);
+      if (r.exitCode === 0 || /no such volume/i.test(r.stderr)) return json(res, 200, { removed: name });
+      throw new Problem(409, "in_use", r.stderr.trim().slice(0, 300));
+    }
     const ab = /^\/app-builds\/([^/]+)$/.exec(p);
     if (ab) {
       const id = BuildId.parse(ab[1]), app = ImageApp.parse(url.searchParams.get("app") ?? "");

@@ -291,7 +291,9 @@ export async function reconcileSpend(store: Store, trueUp?: TrueUp): Promise<voi
 // the install's day or month limit, or the task's cap, refuses.
 export const envelopeUsd = 5;
 const envelopeStepUsd = 5;
-export type EnvelopeOwner = { workItem: string; attempt: AttemptRef } | { ws: WorkspaceId; check: string };
+// `since`: a standing run's window, the owner-day start; its envelope and children count toward the task's cap from then
+// (a whole-life cap when absent), the same window the loop's own calls use.
+export type EnvelopeOwner = { workItem: string; attempt: AttemptRef; since?: Date } | { ws: WorkspaceId; check: string };
 // A spend row, always named with its workspace.
 export type SpendRef = { ws: WorkspaceId; id: string };
 const Envelope = z.object({
@@ -302,6 +304,7 @@ const Envelope = z.object({
   reserved_usd: z.coerce.number(),
   used: z.coerce.number(),
   task_id: z.string().nullable(),
+  since: z.date().nullable(),
 });
 
 // Rolls a charge back when its result breaks a limit: the check runs on the state after the change, so a call only
@@ -338,12 +341,12 @@ export async function reserveEnvelope(tx: Tx, owner: EnvelopeOwner, step: string
   if (had[0]) return { id: z.string().parse(had[0].id) };
   if (!fits) return refuse("spend_limit", "the install's spend limit would be exceeded by this session's spend envelope");
   if (!("check" in owner)) {
-    const over = await taskOver(tx, ws, owner.attempt.task, usd, limits);
+    const over = await taskOver(tx, ws, owner.attempt.task, usd, limits, owner.since);
     if (over) return over;
   }
   const { rows } = await tx.query(
-    "insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, component) values ($1, $2, $3, $4, 1, 'reserved', $5, 'sandbox') returning id",
-    [ws, "check" in owner ? null : owner.attempt.attempt, key, step, usd],
+    "insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, component, since) values ($1, $2, $3, $4, 1, 'reserved', $5, 'sandbox', $6) returning id",
+    [ws, "check" in owner ? null : owner.attempt.attempt, key, step, usd, "check" in owner ? null : (owner.since ?? null)],
   );
   return { id: z.string().parse(rows[0]?.id) };
 }
@@ -358,7 +361,7 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
       await tx.query(SPEND_LOCK);
       const limits = typeof limitsOf === "function" ? await limitsOf(tx, env.ws) : limitsOf;
       const { rows } = await tx.query(
-        `select e.attempt_id, e.effect_key, e.step, e.status, e.reserved_usd, a.task_id,
+        `select e.attempt_id, e.effect_key, e.step, e.status, e.reserved_usd, e.since, a.task_id,
                 coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c where c.workspace_id = e.workspace_id and c.parent_id = e.id), 0) as used
          from core.spend e left join core.attempts a on a.workspace_id = e.workspace_id and a.id = e.attempt_id
          where e.workspace_id = $1 and e.id = $2 and e.parent_id is null for update of e`,
@@ -367,6 +370,12 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
       if (!rows[0]) return refuse("envelope_closed", "this session's spend envelope does not exist");
       const e = Envelope.parse(rows[0]);
       if (e.status !== "reserved") return refuse("envelope_closed", "this session's spend envelope is closed");
+      // A standing run's window is the owner's day of each charge: one that runs past midnight starts the new day afresh.
+      let since: Date | undefined;
+      if (e.since) {
+        await inZone(tx, limits);
+        since = z.date().parse((await tx.query("select greatest($1::timestamptz, date_trunc('day', now())) as since", [e.since])).rows[0]?.since);
+      }
       const { rows: child } = await tx.query(
         `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, model, parent_id, component)
          values ($1, $2, $3, $4, (select count(*) + 1 from core.spend where workspace_id = $1 and parent_id = $5), 'reserved', $6, $7, $5, 'sandbox') returning id`,
@@ -383,7 +392,7 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
         if (to) await tx.query(`update core.spend set reserved_usd = ${to} where workspace_id = $1 and id = $2`, to.includes("$3") ? [env.ws, env.id, envelopeStepUsd] : [env.ws, env.id]);
         refusal = (await fitsNow(tx, limits))
           ? e.task_id
-            ? await taskOver(tx, env.ws, e.task_id, 0, limits)
+            ? await taskOver(tx, env.ws, e.task_id, 0, limits, since)
             : undefined
           : refuse("spend_limit", "the install's spend limit would be exceeded by this model call");
         if (!refusal) break;

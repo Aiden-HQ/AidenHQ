@@ -88,7 +88,7 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
 export function createCodexBody(d: CodexBodyDeps): AttemptBody {
   const { store, models } = d;
   return async (a) => {
-    const { row, chat, env } = await runEnv(d, a);
+    const { row, chat, taskSince, env } = await runEnv(d, a);
     // A stalled-work check whose task has closed has nothing to say: it ends without a run.
     const settled = await store.tx((tx) =>
       tx.query(
@@ -129,7 +129,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // An Engineer (one that codes and publishes) gets the repos its task names, as legacy's engineer profile did.
     const engineer = ctx.tools.some((t) => suspends(t) || fromComputer(t));
     const named = engineer ? Named.parse(await a.step("codex:repos", () => d.runs.named(a))) : { repos: [], notes: [] };
-    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt"> = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, web: ctx.tools.some((t) => t.connection === WEB), agentName: p.name, provider: "openrouter" };
+    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt"> = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, web: ctx.tools.some((t) => t.connection === WEB), agentName: p.name, provider: "openrouter", ...(taskSince ? { since: taskSince } : {}) };
 
     // The lane's acknowledgement: a chat answer still owed after 8 s gets "On it", once, whatever restarts in between.
     let suspended = false;

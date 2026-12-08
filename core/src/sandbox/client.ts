@@ -21,6 +21,8 @@ export type LauncherClient = {
   file(id: string, path: string, max: number): Promise<Uint8Array | undefined>;
   // Removes a tagged image; false when Docker keeps it because a container still uses it.
   removeImage(ref: string): Promise<boolean>;
+  // Removes an agent's workspace volume; false when Docker keeps it because a container still mounts it.
+  removeVolume(name: string): Promise<boolean>;
   // The same file streamed into `dest`: false when absent or larger than `max` (the partial file is removed).
   save(id: string, path: string, max: number, dest: string): Promise<boolean>;
   // The runner's progress lines from byte `after` (whole lines; `next` is where to read on). A box not running reads as none.
@@ -108,6 +110,12 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
       if (res.ok) return true;
       if (res.status === 409) return false;
       return fail(`DELETE /images/${ref}`, res);
+    },
+    async removeVolume(name) {
+      const res = await call("DELETE", `/volumes/${encodeURIComponent(name)}`);
+      if (res.ok) return true;
+      if (res.status === 409) return false;
+      return fail(`DELETE /volumes/${name}`, res);
     },
     async save(id, rel, max, dest) {
       const res = await call("GET", `${path(id)}/files/${rel.split("/").map(encodeURIComponent).join("/")}`);

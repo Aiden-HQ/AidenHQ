@@ -178,3 +178,38 @@ test("a shortfall is reserved exactly to the cent", async () => {
   expect(await chargeChild(x.db.store, env, 0.3, "m", limits)).toMatchObject({ id: expect.any(String) });
   expect(Number((await x.q("select reserved_usd from core.spend where id = $1", [env.id]))[0].reserved_usd)).toBe(5.2);
 });
+
+test("a standing run's envelope and calls count from its window, not the task's whole life", async () => {
+  const x = await setup();
+  const limits = { dayUsd: 100, monthUsd: 1000, taskUsd: 10 };
+  // A long-lived chat: $9.50 of earlier days' spend sits on the task.
+  await x.db.owner.tx((tx) =>
+    tx.query("insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'run-1', 'earlier', 'earlier', 1, 'settled', 9.5, 9.5, now() - interval '2 days')", [x.ws]),
+  );
+  const since = new Date(Date.now() - 3600_000);
+  // The task's whole-life cap refuses a run with no window; the owner-day window admits it.
+  expect(await x.db.store.tx((tx) => reserveEnvelope(tx, x.owner, "whole-life", 5, limits))).toMatchObject({ kind: "refused", code: "task_limit" });
+  const env = await x.db.store.tx((tx) => reserveEnvelope(tx, { ...x.owner, since }, "standing", 5, limits));
+  if (!("id" in env)) throw new Error(env.why);
+  const ref = { ws: x.ws, id: env.id };
+  // Its calls are checked on the same window, and the day's own spend still caps it.
+  await x.child(ref, 4, limits);
+  await x.child(ref, 4, limits);
+  expect(await chargeChild(x.db.store, ref, 4, "m", limits)).toMatchObject({ kind: "refused", code: "task_limit" });
+});
+
+test("a standing run that runs past midnight is charged against the new day's spend", async () => {
+  const x = await setup();
+  const limits = { dayUsd: 100, monthUsd: 1000, taskUsd: 10, timezone: "UTC" };
+  const env = await x.db.store.tx((tx) => reserveEnvelope(tx, { ...x.owner, since: new Date(Date.now() - 3600_000) }, "standing", 5, limits));
+  if (!("id" in env)) throw new Error(env.why);
+  const ref = { ws: x.ws, id: env.id };
+  // It was reserved on an earlier day, which spent $9.50 of the $10 cap; the day it is charged on has spent none.
+  await x.db.owner.tx(async (tx) => {
+    await tx.query("update core.spend set since = now() - interval '3 days', at = now() - interval '3 days' where id = $1", [env.id]);
+    await tx.query("insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'run-1', 'earlier', 'earlier', 1, 'settled', 9.5, 9.5, now() - interval '2 days')", [x.ws]);
+  });
+  await x.child(ref, 4, limits);
+  await x.child(ref, 4, limits);
+  expect(await chargeChild(x.db.store, ref, 4, "m", limits)).toMatchObject({ kind: "refused", code: "task_limit" });
+});
