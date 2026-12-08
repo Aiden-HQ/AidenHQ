@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import type { Config } from "./config.ts";
-import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
+import { type Box, boxes, docker, ensureImage, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { claimAddresses, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, serviceArgs, serviceContainer, sessionSecrets } from "./kinds.ts";
@@ -372,10 +372,7 @@ export function controlServer(cfg: Config, runtime: string) {
   }
   async function saveBase(image: string, next: string, job: { cancelled: boolean }) {
     // A base no session has pulled yet (a fresh install, a new computer image) is fetched here, the way a launch would.
-    if ((await docker(["image", "inspect", image])).exitCode !== 0) {
-      const p = await docker(["pull", image], { timeoutMs: RUN_MS });
-      if (p.exitCode !== 0) throw new Error(`docker pull ${image}: ${p.stderr.trim()}`);
-    }
+    await ensureImage(image, RUN_MS, (e) => new Error(`docker pull ${image}: ${e}`));
     if (job.cancelled) return;
     const save = await docker(["save", "-o", join(next, "base.tar"), image], { timeoutMs: 30 * 60_000 });
     if (save.exitCode !== 0) throw new Error(`docker save ${image}: ${save.stderr.trim()}`);
@@ -414,10 +411,11 @@ export function controlServer(cfg: Config, runtime: string) {
     const onApp = spec.kind === "job" && spec.network !== "boxes" ? ("app" in spec.network ? spec.network.app : spec.network.canary) : undefined;
     if (onApp !== undefined && (await docker(["network", "inspect", appNetwork(appRunId(onApp))])).exitCode !== 0)
       throw new Problem(409, "no_app_network", `app ${onApp} has no network: it isn't running`);
-    if ((spec.kind === "session" || spec.kind === "check" || spec.kind === "job") && (await docker(["image", "inspect", spec.image])).exitCode !== 0) {
-      if (spec.image.startsWith(REPO_IMAGE)) throw new Problem(400, "no_image", `${spec.image} is not in Docker`);
-      const p = await docker(["pull", spec.image], { timeoutMs: RUN_MS });
-      if (p.exitCode !== 0) throw new Problem(503, "busy", `pulling ${spec.image}: ${p.stderr.trim().slice(0, 300)}`);
+    if (spec.kind === "session" || spec.kind === "check" || spec.kind === "job") {
+      const image = spec.image;
+      if (image.startsWith(REPO_IMAGE)) {
+        if ((await docker(["image", "inspect", image])).exitCode !== 0) throw new Problem(400, "no_image", `${image} is not in Docker`);
+      } else await ensureImage(image, RUN_MS, (e) => new Problem(503, "busy", `pulling ${image}: ${e.slice(0, 300)}`));
     }
     // A check runs only on the snapshot the kernel sent; without it the run is refused, never started on an empty tree.
     if (spec.kind === "check" && !existsSync(join(inDir(cfg.state, id), "ws"))) throw new Problem(409, "no_context", `run ${id} has no workspace snapshot`);
@@ -607,10 +605,7 @@ export function controlServer(cfg: Config, runtime: string) {
     const image = cfg.ciRunnerImage;
     if (!image) throw new Problem(409, "no_runner_image", "this release has no CI runner image");
     if (!cfg.ciFirewall || !existsSync(cfg.ciFirewall) || !(await ciNetworkReady())) throw new Problem(503, "busy", "the CI network or its firewall rule is not in place (the updater makes both)");
-    if ((await docker(["image", "inspect", image])).exitCode !== 0) {
-      const p = await docker(["pull", image], { timeoutMs: RUN_MS });
-      if (p.exitCode !== 0) throw new Problem(503, "busy", `pulling ${image}: ${p.stderr.trim().slice(0, 300)}`);
-    }
+    await ensureImage(image, RUN_MS, (e) => new Problem(503, "busy", `pulling ${image}: ${e.slice(0, 300)}`));
     for (const b of have) await rmBox(b.name);
     try {
       await startRunner({ state: cfg.state, id, gen, spec, image, timeoutMs: RUN_MS, firewall: () => Boolean(cfg.ciFirewall && existsSync(cfg.ciFirewall)) });
@@ -629,10 +624,7 @@ export function controlServer(cfg: Config, runtime: string) {
     // passes for a release service (compose matches a project by its value).
     const blank = new Map<string, string[]>(), volumes = new Map<string, string[]>();
     for (const image of new Set([spec.image, ...(spec.services ?? []).map((x) => x.image)])) {
-      if ((await docker(["image", "inspect", image])).exitCode !== 0) {
-        const p = await docker(["pull", image], { timeoutMs: RUN_MS });
-        if (p.exitCode !== 0) throw new Problem(500, "docker_pull_failed", p.stderr.trim());
-      }
+      await ensureImage(image, RUN_MS, (e) => new Problem(500, "docker_pull_failed", e));
       const labels = await docker(["image", "inspect", "-f", "{{json .Config.Labels}}", image]);
       const keys = Object.keys(z.record(z.string(), z.string()).nullable().parse(JSON.parse(labels.stdout.trim() || "null")) ?? {});
       const taken = keys.find((k) => k.startsWith("aidenhq.") && !IMAGE_LABELS.has(k));

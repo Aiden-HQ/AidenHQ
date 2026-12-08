@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, parse, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
 import { checksOf, decide, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
@@ -21,7 +21,7 @@ const SHA = /^[0-9a-f]{40}$/;
 const MARK = /^AidenHQ-Merge: [0-9a-f-]{36}$/;
 const repoArg = z.string().min(3).max(201).describe("owner/repo");
 // A repository exactly as GitHub names it (no trailing slash or extra segment): what a creation or setting change is checked and sent for.
-const plainRepo = z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/).describe("owner/repo");
+const plainRepo = z.string().regex(REPO_NAME).describe("owner/repo");
 const number = z.number().int().min(1).max(9_999_999_999);
 // A branch name GitHub takes: no spaces, no `..`, no leading `-` or `/`.
 const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^\s~^:?*[\\]+$/, "a branch name");
@@ -729,7 +729,7 @@ async function recordLift(args: unknown, ctx: HostApi): Promise<void> {
  * takes it up whether or not the feed ever announces its opening (a repository first read after the PR opened only baselines it). Asked again, it records again.
  */
 export async function recordPublication(input: unknown, ctx: HostApi): Promise<Record<string, never>> {
-  const a = z.object({ repo: z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/), branch: z.string().min(1).max(255), number: z.number().int().positive().optional(), head: z.string().regex(/^[0-9a-f]{40}$/).optional() }).parse(input);
+  const a = z.object({ repo: z.string().regex(REPO_NAME), branch: z.string().min(1).max(255), number: z.number().int().positive().optional(), head: z.string().regex(/^[0-9a-f]{40}$/).optional() }).parse(input);
   const repo = a.repo.toLowerCase();
   if (a.number === undefined) {
     await ctx.db.query("insert into pr_publications (repo, branch) values ($1, $2) on conflict (repo, branch) do update set number = null, at = now()", [repo, a.branch]);

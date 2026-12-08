@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { request } from "node:http";
 import { type Duplex, PassThrough } from "node:stream";
-import { claudeQuery, type ClaudeRun, EXEC_UPGRADE, ExitFrame, FRAME } from "../../../launcher/protocol.ts";
+import { claudeQuery, type ClaudeRun, EXEC_UPGRADE, ExitFrame, FRAME, unframe } from "../../../launcher/protocol.ts";
 import type { BoxProcess } from "./claude.ts";
 
 // The kernel's side of the launcher's claude exec route (core/launcher/claude-box.ts): one run in the claude box as a
@@ -47,20 +47,16 @@ class LauncherProcess extends EventEmitter implements BoxProcess {
     let buf: Buffer = Buffer.alloc(0);
     let exit: number | null | undefined;
     const read = (chunk: Buffer) => {
-      buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
-      while (buf.length >= 5) {
-        const type = buf.readUInt8(0), len = buf.readUInt32BE(1);
-        if (len > FRAME_MAX) return this.#finish(null, "the launcher's claude stream was malformed");
-        if (buf.length < 5 + len) return;
-        const payload = buf.subarray(5, 5 + len);
-        buf = buf.subarray(5 + len);
+      const rest = unframe(buf.length ? Buffer.concat([buf, chunk]) : chunk, FRAME_MAX, (type, payload) => {
         if (type === FRAME.stdout) this.stdout.write(payload);
         else if (type === FRAME.stderr) this.stderr.write(payload);
         else if (type === FRAME.exit) {
           const e = ExitFrame.safeParse((() => { try { return JSON.parse(payload.toString("utf8")); } catch { return undefined; } })());
           exit = e.success ? e.data.code : null;
         }
-      }
+      });
+      if (!rest) return this.#finish(null, "the launcher's claude stream was malformed");
+      buf = rest;
     };
     sock.on("data", read);
     sock.on("error", () => sock.destroy());

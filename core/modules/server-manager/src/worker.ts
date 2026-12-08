@@ -1,8 +1,7 @@
-import { defineModule, objectSchema } from "@aidenhq/core-sdk";
+import { defineModule, objectSchema, isMap } from "@aidenhq/core-sdk";
 import { listProblems } from "../service/src/config.ts";
 import { serverManagerTools } from "./tools.ts";
 import { onDue, source } from "./upkeep.ts";
-import { isMap } from "./store.ts";
 
 const NAME = { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,31}$" };
 const FINGERPRINT = { type: "string", pattern: "^SHA256:[A-Za-z0-9+/]{43}$" };
