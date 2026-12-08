@@ -254,7 +254,7 @@ jobs:
     needs: checks
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -271,6 +271,10 @@ jobs:
       # code_session end to end runs the kernel too, on the core-pg job's Postgres.
       - run: docker compose -f core/compose.dev.yaml up -d --wait
       - run: cd core && bun install --frozen-lockfile --ignore-scripts && bun run test:sandbox
+        env:
+          # The launcher's host scan (syft over /) reads this runner's ~40 GB of preinstalled toolchains and runs past the job's
+          # limit; the tests need its shape and the OS package list (/var/lib/dpkg, /etc), so the runner's trees are left out.
+          LAUNCHER_HOST_SKIP: /usr,/opt,/snap,/mnt,/srv,/boot,/var/lib/snapd,/var/log,/var/cache,/var/lib/apt,/var/lib/mysql,/var/lib/postgresql
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
