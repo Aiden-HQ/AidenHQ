@@ -83,7 +83,8 @@ export type AttemptCtx = {
 };
 // `reply` is posted once by finish, and reaches an agent requester as `child.done`; `close` closes the attempt's own task
 // at finish, the only point where that cannot refuse its own outcome.
-export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; close?: "done" | "cancelled" }>;
+// `note` (legacy's silent reply) is posted on the task by finish too, relayed to no channel, and is the requester's `child.done`.
+export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled" }>;
 type AttemptDeps = WorkDeps & {
   store: Store;
   mint(attempt: AttemptId, fence: number): string;
@@ -269,11 +270,13 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               const seen = (await w.tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [w.ws, i.item])).rows.map((r) => Input.parse(r));
               await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt, origKey: ctx.origKey }, seen, out.reply, actor);
             }
+            if (out.note && !out.reply) await notice(w, i.task, { body: out.note, by: actor, effectKey: effectKey(i.item, "finish:note"), item: i.item });
             const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
             // The requesting agent hears the answer in this same transaction; a child ending NO_REPLY tells nobody.
-            const requester = out.reply ? await requesterOf(w, i.task) : undefined;
-            if (out.reply && requester?.kind === "agent") {
-              const body = { kind: "child.done", child: i.task, reply: out.reply };
+            const answer = out.reply || out.note;
+            const requester = answer ? await requesterOf(w, i.task) : undefined;
+            if (answer && requester?.kind === "agent") {
+              const body = { kind: "child.done", child: i.task, reply: answer };
               await enqueue(w, { agent: requester.agent, task: requester.task, key: `done:${i.item}`, input: { sender: actor, authority: ref.authority, body } });
             }
             // After P3, and only when nothing newer is owed: input that arrived during the run is the next item's, and closing

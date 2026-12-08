@@ -88,7 +88,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     access: "write", fenced: false, status: true,
     text: "Comment on a task (by number; this task when omitted): its agent reads it as new input. To take up a closed task you asked for, comment on it with `reopen: true`: it opens again and its agent is woken with your comment, rather than a new task for the same work. The answer says when it starts no work there (only the task's asker, the owner or a fleet overseer start work). task_get reads a task's comments.",
     schema: z.object({ task: Num.optional(), body: z.string().min(1).max(20_000), reopen: z.boolean().optional() }),
-    run: async ({ e, a, store, ws, name }, p) => {
+    run: async ({ a, store, ws, name }, p) => {
       const t = p.task === undefined ? { id: a.task, number: 0, status: "open" } : await store.tx((tx) => taskByNumber(tx, ws, p.task ?? 0));
       if (!t) return error("unknown_task", `no task #${p.task}`);
       // Legacy's `reopen`: a closed task the caller asked for opens again, the comment its new request. One keyed action, the
@@ -114,8 +114,6 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       // A closed task stays closed unless the comment carried the owner's word (which reopens it): the answer says which.
       const still = (t.status === "done" || t.status === "cancelled") && (await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and status in ('done', 'cancelled')", [ws, t.id]))).rowCount;
       if (still) return ok(`commented, but task #${t.number} is ${t.status} and stays closed; to take it up again, comment with \`reopen: true\` on a task you asked for, or file a new task`);
-      // On the run's own task this comment is its one post: the final message would repeat it.
-      if (t.id === a.task && !e.standing) return ok("commented: that is this run's comment on its own task, so end with exactly NO_REPLY unless something new comes after it");
       return ok(starts ? "commented" : NO_START);
     },
   }),

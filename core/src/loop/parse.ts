@@ -12,11 +12,11 @@ export type ParseTurn =
   | { kind: "final"; text: string; output: Record<string, unknown>[] }
   | { kind: "incomplete"; reason: string; text: string; output: Record<string, unknown>[] };
 
-export type Planned = { kind: "run"; id: string; tool: ToolView; args: unknown } | { kind: "reject"; id: string; why: "unknown_tool" | "bad_json" | "schema" | "empty_args"; detail: string };
+export type Planned = { kind: "run"; id: string; tool: ToolView; args: unknown } | { kind: "reject"; id: string; why: "unknown_tool" | "bad_json" | "schema" | "empty_args"; detail: string; call: { name: string; arguments: string } };
 export type Parsed = Decided<Planned>;
 
 export const NO_REPLY = "NO_REPLY";
-const SILENT = /\n[ \t]*NO_REPLY$/;
+const SILENT = /\nNO_REPLY$/;
 
 // The element names a model writes as a tool call when it leaks call markup into its text, the DSML spelling included.
 // The DSML prefix may carry spaces (`<｜DSML｜ invoke`), and its own wrapper is `calls`.
@@ -54,26 +54,26 @@ const requiredOf = (schema: unknown): string[] => z.object({ required: z.array(z
 
 function plan(call: { id: string; name: string; arguments: string }, tools: ReadonlyMap<string, ToolView>): Planned {
   const tool = tools.get(call.name);
-  if (!tool) return { kind: "reject", id: call.id, why: "unknown_tool", detail: `no tool named ${call.name.slice(0, 80)} is offered here` };
+  if (!tool) return { kind: "reject", id: call.id, call: { name: call.name, arguments: call.arguments }, why: "unknown_tool", detail: `no tool named ${call.name.slice(0, 80)} is offered here` };
   let args: unknown;
   // No arguments at all is the empty object: some upstreams send "" for a call without any.
   const empty = call.arguments.trim() === "";
   try {
     args = empty ? {} : JSON.parse(call.arguments);
   } catch (e) {
-    return { kind: "reject", id: call.id, why: "bad_json", detail: `the arguments are not valid JSON (${e instanceof Error ? e.message.slice(0, 120) : "parse error"})` };
+    return { kind: "reject", id: call.id, call: { name: call.name, arguments: call.arguments }, why: "bad_json", detail: `the arguments are not valid JSON (${e instanceof Error ? e.message.slice(0, 120) : "parse error"})` };
   }
   // A schema that can't be read refuses every call to that tool, loudly, rather than passing arguments unchecked.
   const v = inputValidator(tool.parameters);
-  if ("unreadable" in v) return { kind: "reject", id: call.id, why: "schema", detail: `the input schema of ${tool.name} cannot be read` };
+  if ("unreadable" in v) return { kind: "reject", id: call.id, call: { name: call.name, arguments: call.arguments }, why: "schema", detail: `the input schema of ${tool.name} cannot be read` };
   const ok = v.safeParse(args);
   // A call that arrived with no arguments to a tool that needs some: the arguments were lost on the way (an upstream that
   // drops them), so the answer names it for the model to send again, and the loop routes the next call afresh.
   if (!ok.success && (empty || isEmptyObject(args))) {
     const needs = requiredOf(tool.parameters);
-    return { kind: "reject", id: call.id, why: "empty_args", detail: `the call arrived with no arguments, but ${tool.name} needs ${needs.length ? needs.map((n) => `\`${n}\``).join(", ") : "some"}: call it again with them` };
+    return { kind: "reject", id: call.id, call: { name: call.name, arguments: call.arguments }, why: "empty_args", detail: `the call arrived with no arguments, but ${tool.name} needs ${needs.length ? needs.map((n) => `\`${n}\``).join(", ") : "some"}: call it again with them` };
   }
-  if (!ok.success) return { kind: "reject", id: call.id, why: "schema", detail: z.prettifyError(ok.error).slice(0, 600) };
+  if (!ok.success) return { kind: "reject", id: call.id, call: { name: call.name, arguments: call.arguments }, why: "schema", detail: z.prettifyError(ok.error).slice(0, 600) };
   return { kind: "run", id: call.id, tool, args: ok.data };
 }
 
@@ -93,8 +93,9 @@ export function parse(t: ParseTurn, tools: readonly ToolView[]): Parsed {
       if (text === NO_REPLY) return { kind: "no_reply" };
       if (!text) return { kind: "malformed", why: "empty_final", detail: "the answer was empty" };
       // Legacy's silent reply: words ending in a NO_REPLY line are the run's note on the task, never relayed to anyone.
+      // A NO_REPLY line inside fenced code is the reply's own text.
       const silent = SILENT.exec(text);
-      if (silent) {
+      if (silent && !fenceSpans(text).some(([a, b]) => silent.index >= a && silent.index < b)) {
         const note = text.slice(0, silent.index).trim();
         if (leaksMarkup(note)) return { kind: "malformed", why: "markup_in_final", detail: "the answer holds tool-call markup instead of a tool call" };
         return { kind: "no_reply", note };
