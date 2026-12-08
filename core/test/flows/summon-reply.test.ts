@@ -2,7 +2,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
-import type { SourceCalls } from "../../src/sources/index.ts";
+import { isSummonReply, type SourceCalls } from "../../src/sources/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -203,4 +203,16 @@ test("an agent's own chat is answered through its notice, never a summoned reply
   await s.lw.settled(task);
   expect((await s.lw.q("select chat_agent from core.tasks where id = $1", [task]))[0]?.["chat_agent"]).toBe(s.ada as AgentId);
   expect(await s.writes("summon_reply")).toEqual([]);
+});
+
+test("the reply grant covers only the claim's own conversation and message", () => {
+  const to = { connection: "telegram_account", tool: "telegram_summon_reply", account: "acct", conversation: "telegram_account|acct|-1001||", message: "-1001:42" };
+  const call = { connection: to.connection, tool: to.tool, args: { conversation: to.conversation, message: to.message, text: "hi" } };
+  expect(isSummonReply(to, call)).toBe(true);
+  // Another chat, another message or another tool gets no grant; nor does a task with no claim.
+  expect(isSummonReply(to, { ...call, args: { ...call.args, conversation: "telegram_account|acct|-1002||" } })).toBe(false);
+  expect(isSummonReply(to, { ...call, args: { ...call.args, message: "-1002:1" } })).toBe(false);
+  expect(isSummonReply(to, { ...call, args: { text: "hi" } })).toBe(false);
+  expect(isSummonReply(to, { ...call, tool: "telegram_send" })).toBe(false);
+  expect(isSummonReply(undefined, call)).toBe(false);
 });

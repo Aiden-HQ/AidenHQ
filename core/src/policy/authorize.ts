@@ -30,9 +30,11 @@ const disabled = async (tx: Tx, ws: WorkspaceId, connection: string) =>
 // The only caller of `check`: everything it decides on is read fresh and share-locked in the caller's transaction, so a
 // revocation either commits first and is seen, or waits until the caller's write is claimed.
 // `bound`: a grant the kernel derives from the task itself, for a signed tool only (a summoned task's reply into its own
-// conversation, which every summonable agent makes with no grant of its own; the kernel composes its arguments).
-export type Bound = (tx: Tx, ref: AttemptRef, call: { connection: string; tool: string }) => Promise<boolean>;
-export async function authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string }, limits: Limits, bound?: Bound): Promise<Authorized | Refused> {
+// conversation, which every summonable agent makes with no grant of its own). It sees the call's args, so it covers only
+// that conversation and message.
+type BoundCall = { connection: string; tool: string; args?: unknown };
+export type Bound = (tx: Tx, ref: AttemptRef, call: BoundCall) => Promise<boolean>;
+export async function authorize(tx: Tx, ref: AttemptRef, call: BoundCall, limits: Limits, bound?: Bound): Promise<Authorized | Refused> {
   const r = await held(tx, ref);
   if (!r) return stale;
   if (await disabled(tx, ref.ws, call.connection)) return off;

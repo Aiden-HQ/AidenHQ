@@ -59,6 +59,15 @@ export { conversationKey } from "../conversation/index.ts";
 // conversation's entry point. A chat answers through its own notice instead (work/attempt.ts `replyToChannel`), so a task that
 // is one has no reply here.
 const ClaimTo = z.object({ connection: z.string(), conversation: z.string(), message: z.string(), account: z.string() });
+// Whether a call is the summoned task's own reply: the claim's tool, into the claim's conversation and message only. The
+// account is the kernel's (bound on the call, checked by the adapter), so it is not the agent's to name here.
+const ReplyArgs = z.object({ conversation: z.string(), message: z.string() });
+export function isSummonReply(to: ReplyTarget | undefined, c: { connection: string; tool: string; args?: unknown }): boolean {
+  if (!to || to.connection !== c.connection || to.tool !== c.tool) return false;
+  const args = ReplyArgs.safeParse(c.args);
+  return args.success && args.data.conversation === to.conversation && args.data.message === to.message;
+}
+
 export async function summonReplyTo(tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId, summonOf: RouterDeps["summonOf"]): Promise<ReplyTarget | undefined> {
   const { rows } = await tx.query(
     `select c.connection, c.conversation, c.message, c.account from core.summon_claims c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id

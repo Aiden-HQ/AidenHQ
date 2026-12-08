@@ -24,7 +24,7 @@ export type WriteDeps = {
   // Kernel-composed receipts that may be written with no attempt (a tool on any connection when `connection` is absent).
   // Read at each write: a module turned on live brings its channel's tools.
   systemTools?: () => readonly { connection?: string; tool: string }[];
-  authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string }): Promise<Authorized | Refused>;
+  authorize(tx: Tx, ref: AttemptRef, call: { connection: string; tool: string; args?: unknown }): Promise<Authorized | Refused>;
   // A module's own call outside an attempt, as its `calls.as` agent (E8).
   authorizeAgent?(tx: Tx, ws: WorkspaceId, by: { module: string; agent: string }, call: { connection: string; tool: string }, authority: Authority): Promise<Authorized | Refused>;
   // The signature template, per workspace (settings binds it to `agent_signature`).
@@ -575,7 +575,7 @@ export function createWrites(d: WriteDeps) {
         if (!own.rowCount) return refuse("stale_authority", "the task this write was approved on has been reassigned or closed");
         if (approved && approval.lapsed) return refuse("stale_authority", "the approval carried from before the cutover has expired");
       }
-      const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool });
+      const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool, args: w.args });
       if (v.kind === "refused") return v;
       if (!sameRules(v, f)) return changed();
       if (!d.gate) return undefined;
@@ -624,7 +624,7 @@ export function createWrites(d: WriteDeps) {
             if (imported && !["intent", "awaiting_decision", "sending", "unknown"].includes(w.state)) return { kind: "done", result: result(w) };
             if (imported && w.agent_id !== ref.agent) return refuse("stale_authority", "the self-task no longer belongs to the agent this write was approved for");
             // Authorized before anything about the write is returned, and under the rules it was recorded by.
-            const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool });
+            const v = await d.authorize(tx, ref, { connection: w.connection, tool: w.tool, args: w.args });
             if (v.kind === "refused") return v;
             if (w.rules && !sameRules(v, w.rules)) return changed();
             // An imported write's authority is its legacy task's: reassigned or closed since, the self-task is no authority.
