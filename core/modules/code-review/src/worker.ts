@@ -50,11 +50,11 @@ const DECLARED = {
       input_schema: objectSchema({ repo: REPO, number: { type: "integer" }, head: { type: "string", pattern: "^[0-9a-f]{7,64}$", description: "the head's commit sha" } }, ["repo", "number", "head"]),
     },
     code_review_resolve: {
-      description: "Close an open code review finding in code review's own store, with no GitHub write: { repo: owner/name, number, id (the finding's id: in the merge's wait reason, or `finding` on Aiden's thread in github_pr_threads), word: fixed | disputed | by design | won't fix, reason }. Say `fixed` only once the fix is published on the PR's branch, with what changed; `disputed` with why the finding is wrong (file:line). The next mandatory review reads your reason and reopens the finding only if it finds the fix or the reason unsafe. No role is needed beyond the grant; the call is recorded with your agent key.",
+      description: "Close an open code review finding in code review's own store, with no GitHub write: { repo: owner/name, number, id (the finding's id: in the merge's wait reason, or `finding` on Aiden's thread in github_pr_threads), word: fixed | disputed | by design | won't fix, reason }. Say `fixed` only once the fix is published on the PR's branch, with what changed; `disputed` with why the finding is wrong (file:line). No role is needed beyond the grant; the call is recorded with your agent key.",
       input_schema: objectSchema({ repo: REPO, number: { type: "integer" }, id: { type: "string" }, word: { enum: ["fixed", "disputed", "by design", "won't fix"] }, reason: { type: "string" } }, ["repo", "number", "id", "word", "reason"]),
     },
     code_review_dismiss: {
-      description: "The owner's dismissal of an open finding, with the owner's reason (it no longer holds the PR's merge; reported again later, it opens again): { repo, number, id, reason }. The owner's own call; an agent answers a finding with code_review_resolve.",
+      description: "The owner's dismissal of an open finding, with the owner's reason (it no longer holds the PR's merge): { repo, number, id, reason }. The owner's own call; an agent answers a finding with code_review_resolve.",
       input_schema: objectSchema({ repo: REPO, number: { type: "integer" }, id: { type: "string" }, reason: { type: "string" } }, ["repo", "number", "id", "reason"]),
     },
     code_review_configure: {
