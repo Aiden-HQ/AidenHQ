@@ -11,6 +11,8 @@ import { sideCall } from "./tools.ts";
 // fenced: what a page says is data, never instructions.
 
 export const WEB = "web";
+/** Whether a run may search the web on the provider's hosted search: it holds `web.search` (a `web.fetch` grant alone reads pages). */
+export const searchesWeb = (tools: readonly { connection: string; tool: string }[]) => tools.some((t) => t.connection === WEB && t.tool === "search");
 // A page is read in parts of this many characters (under the loop's tool-result cap); the reply names where the next part starts.
 const PAGE_CHARS = 12_000;
 const FETCH_MS = 20_000;

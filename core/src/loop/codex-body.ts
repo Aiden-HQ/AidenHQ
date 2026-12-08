@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
 import { refuse, SandboxId, WriteId } from "../kinds/index.ts";
-import { AgentModels } from "../models/index.ts";
+import { AgentModels, type ProviderId } from "../models/index.ts";
+import { PolicyRefused } from "../policy/index.ts";
 import { sandboxIdOf, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
 import { heldUnarmed, NO_WORK_RETRIES, NO_WORK_STOPPED } from "./body.ts";
@@ -14,9 +15,10 @@ import { checkedNote, resultText, scheduled } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import { fence } from "./fence.ts";
 import { leaksMarkup, NO_REPLY } from "./parse.ts";
-import { WEB } from "./web.ts";
+import { searchesWeb } from "./web.ts";
 import { fromComputer, suspends, type Context } from "./render.ts";
 import { sideCall } from "./tools.ts";
+import type { StreamBus } from "./stream.ts";
 
 // An agent's run on the new kernel as legacy ran it (ADR 0024): one Codex turn in its computer, on the task's own thread.
 // The attempt launches the box and waits on it durably, as `code_session` does; the box's tool calls act as this attempt
@@ -44,9 +46,19 @@ const AGAIN = "Say **continue** to pick up where it stopped.";
 // (doubling from 2 minutes to 30), until this many runs in a row ended that way; then the notice goes out.
 const RETRY = { base: 2 * 60_000, max: 30 * 60_000 };
 const MAX_RAN_TRIES = 6;
+// How long a launch whose room open reservations hold waits before it tries again, doubling to the cap.
+const HELD = { base: 30_000, max: 5 * 60_000 };
 const RETRY_NOTE = "Your last run on this task ended before finishing (the progress watchdog stopped it)";
 // Stops another actor made (the owner's Stop, a reassignment, a closed task): the stop is already said where it happened.
 const QUIET_STOPS = new Set(["stopped", "superseded", "reassigned", "disabled", "closed"]);
+
+/**
+ * The providers an agent's Codex turn can call through its box's gateway: OpenRouter, and the ChatGPT plan through the Codex
+ * backend (legacy's codex-openrouter engine ran on both). On the Claude plan legacy ran Claude Code, not Codex (models-claude's
+ * engine `claude`), and the plan's envelope carries function tools only, never Codex's own: there the owned loop runs.
+ */
+export const CODEX_PROVIDERS: ReadonlySet<ProviderId> = new Set(["openrouter", "chatgpt"]);
+const codexProvider = (p: ProviderId): p is AgentRunAsk["provider"] => CODEX_PROVIDERS.has(p);
 
 /** The turn input a Codex run gets, from its work item's context (legacy's `buildPrompt`). */
 export type CodexPrompt = (c: Context, o: { agentName: string; number: number; held: string[] }) => { prompt: string; fullPrompt: string };
@@ -59,6 +71,10 @@ export type CodexBodyDeps = ContextDeps &
     // The comments the box's turn read mid-run become part of the run's work item when it ends done (codex-input.ts).
     inbox: Pick<ReturnType<typeof codexInbox>, "settle">;
     waits?: TaskWaits;
+    // The live text of the run's turn (its box's agent messages as they stream), cleared when the run finishes.
+    stream: StreamBus;
+    // The first wait of a launch that open reservations crowd out (a test shortens it); it doubles to HELD.max.
+    pauseMs?: number;
   };
 
 const SILENT = /\n\s*NO_REPLY\s*$/;
@@ -145,7 +161,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // An Engineer (one that codes and publishes) gets the repos its task names, as legacy's engineer profile did.
     const engineer = ctx.tools.some((t) => suspends(t) || fromComputer(t));
     const named = engineer ? Named.parse(await a.step("codex:repos", () => d.runs.named(a))) : { repos: [], notes: [] };
-    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt"> = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, web: ctx.tools.some((t) => t.connection === WEB), agentName: p.name, provider: "openrouter", ...(taskSince ? { since: taskSince } : {}) };
+    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider"> = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, web: searchesWeb(ctx.tools), agentName: p.name, ...(taskSince ? { since: taskSince } : {}) };
 
     // The lane's acknowledgement: a chat answer still owed after 8 s gets "On it", once, whatever restarts in between.
     let suspended = false;
@@ -241,7 +257,11 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       if (isEngineControl(e)) suspended = true;
       throw e;
     } finally {
-      if (!suspended) clearTimeout(ack);
+      // A suspended run's box still streams; the preview ends only when the run does.
+      if (!suspended) {
+        clearTimeout(ack);
+        d.stream.done(a);
+      }
     }
   };
 
@@ -272,15 +292,26 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
   }
 
   // Launch, the durable wait on the box (and on its late stop past the deadline), then how it ended: each a step.
-  async function run(a: AttemptCtx, name: string, ask: AgentRunAsk): Promise<z.infer<typeof End>> {
-    // A computer's model calls go through the box gateway, which serves OpenRouter only (as legacy's Codex did): another
-    // provider's pick would fail its first call, so the launch is refused. Inside the step, so a run already launched is
+  async function run(a: AttemptCtx, name: string, ask: Omit<AgentRunAsk, "provider">): Promise<z.infer<typeof End>> {
+    // A computer's model calls go through the box gateway, on the provider the run launched on: one that serves no Codex turn
+    // (the provider changed since this attempt started) refuses the launch. Inside the step, so a run already launched is
     // collected whatever the provider is now.
-    const launched = Launched.parse(
-      await a.step(`${name}:launch`, () =>
-        models.provider() === "openrouter" ? d.runs.launch(a, ask, name) : Promise.resolve(refuse("provider", `agent computers call models through OpenRouter, and this install uses ${models.provider()}`)),
-      ),
-    );
+    let launched: z.infer<typeof Launched>;
+    for (let held = 0; ; held++) {
+      launched = Launched.parse(
+        await a.step(held ? `${name}:launch:${held}` : `${name}:launch`, () => {
+          const provider = models.provider();
+          return codexProvider(provider) ? d.runs.launch(a, { ...ask, provider }, name) : Promise.resolve(refuse("provider", `agent computers can't run Codex on ${provider}`));
+        }),
+      );
+      if (!("kind" in launched) || launched.code !== "spend_held") break;
+      // Open reservations hold the rest of the limit (a burst of launches): the launch waits for them to settle and tries
+      // again, as legacy's spend-held job did on a later tick.
+      const at = z.number().parse(await a.step(`${name}:held:${held}`, async () => d.now().getTime() + Math.min((d.pauseMs ?? HELD.base) * 2 ** held, HELD.max)));
+      await a.sleepUntil(`${name}:held:${held}`, new Date(at));
+    }
+    // The install's limit itself ends the attempt as it ends the owned loop's: refused, its work item left to retry.
+    if ("kind" in launched && launched.code === "spend_limit") throw new PolicyRefused("spend_limit", launched.why);
     if ("kind" in launched) return launched;
     const id = launched.id;
     const deadline = new Date(launched.deadline).getTime();

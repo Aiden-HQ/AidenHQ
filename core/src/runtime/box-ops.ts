@@ -12,8 +12,8 @@ import { isMap } from "../kinds/index.ts";
 
 // A module's box ops (legacy's job tools): a session's box asks its module for something bound to the work it runs, such as
 // a signed-in session for a UI review pass. The module's `box:<op>` decides from the kernel's record of the attempt
-// (`ctx.call.ref`; the markers of the asking task when this module's own subscriber filed it; the session's repo and whether
-// it started at its default branch's head), never from what the box names, and answers one of:
+// (`ctx.call.ref`; the markers of the asking task when this module's own subscriber filed it; the box's repos and whether
+// they started at their default branch's head), never from what the box names, and answers one of:
 //   refused                 given to the box as it is.
 //   answer [+ grant]        given to the box once the attempt also holds `grant` (a tool of one of the module's connections;
 //                           the module is told the attempt's grants on its connections, so it refuses before it acts).
@@ -56,12 +56,15 @@ const Signed = z.union([
   z.strictObject({ error: z.string().max(500) }),
 ]);
 type Reply = { status: number; body: Record<string, unknown> };
-/** The box the op is asked from: its record's repo, and whether it started at its repo's default-branch head. */
-type BoxSession = { sandbox: SandboxId; gen: number; repo: string; defaultBase: boolean };
+/**
+ * The box the op is asked from: its record's repos (a coding session's one, an agent run's named ones), and whether they
+ * started at their default-branch head (an agent run's always do).
+ */
+type BoxSession = { sandbox: SandboxId; gen: number; repos: string[]; defaultBase: boolean };
 const no = (status: number, error: string): Reply => ({ status, body: { error } });
 
-// A box op acts under the grant that opened the box: authorized as the session's `code.code_session` call by the attempt that
-// holds the task, in one transaction held while the module answers, so a revocation waits on the op (its grant row is read
+// A box op acts under the coding grant (`code.code_session`, the UI Reviewer's: legacy's ui-login role), authorized by the
+// attempt that holds the task, in one transaction held while the module answers, so a revocation waits on the op (its grant row is read
 // `for share`) and never lands between the check and a write the op makes. A sign-in's job runs outside it, and the grant is
 // checked again before its state leaves.
 const SESSION = { connection: "code", tool: "code_session" };
@@ -165,7 +168,7 @@ export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store, limits:
       const call = { connection: String(r.connection), tool: String(r.tool) };
       if ((await authorize(tx, ref, call, lim)).kind !== "refused") granted.push(`${call.connection}.${call.tool}`);
     }
-    const r = await host.workers.invoke(module, `box:${op}`, { body: isMap(body) ? body : {}, task, session: { repo: session.repo, default_base: session.defaultBase }, granted }, OP_MS, { ref });
+    const r = await host.workers.invoke(module, `box:${op}`, { body: isMap(body) ? body : {}, task, session: { repos: session.repos, default_base: session.defaultBase }, granted }, OP_MS, { ref });
     if (!("ok" in r)) return r.error === "no_handler" ? no(404, `no job tool ${op}`) : no(502, `${module} could not answer: ${r.why.slice(0, 200)}`);
     const a = Answer.safeParse(r.value);
     return a.success ? a.data : no(502, `${module}'s answer is out of shape`);

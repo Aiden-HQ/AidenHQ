@@ -33,6 +33,8 @@ export type SandboxOpts = {
   price: GatewayDeps["price"];
   resolve?: GatewayDeps["resolve"];
   openrouterKey(): string | undefined;
+  // The ChatGPT plan's provider, which an agent run on that plan calls through the box gateway.
+  chatgpt?: GatewayDeps["chatgpt"];
   image(): string;
   skillDir?(ws: WorkspaceId, id: string): string | undefined;
   harness?(agent: { models: unknown }, plan: boolean): SessionHarness;
@@ -95,7 +97,7 @@ const roleModel = (models: Models) => (id: string): string => {
   }
 };
 
-export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>; models: Models; dataDir: string; /** The owner's own GitHub sign-in token (the github connection's default account), once the module host is up: the code host's credential where the App is not installed. */ owner?: () => Promise<string | undefined>; /** The repos the loaded modules list (`listedRepos`), once the module host is up. */ listed?: () => string[] } & ReturnType<typeof repoSettings>): SandboxOpts | undefined {
+export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>; models: Models; dataDir: string; /** The owner's own GitHub sign-in token (the github connection's default account), once the module host is up: the code host's credential where the App is not installed. */ owner?: () => Promise<string | undefined>; /** The repos the loaded modules list (`listedRepos`), once the module host is up. */ listed?: () => string[]; /** The ChatGPT plan's provider. */ chatgpt?: GatewayDeps["chatgpt"] } & ReturnType<typeof repoSettings>): SandboxOpts | undefined {
   const image = env.AIDENHQ_COMPUTER_IMAGE;
   const url = env.AIDENHQ_LAUNCHER_URL;
   const boxUrl = env.AIDENHQ_LAUNCHER_BOX_URL;
@@ -114,9 +116,16 @@ export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>
     dataDir: o.dataDir,
     // Legacy's `reach` (what a job's git token and the merge rules cover) and its dispatch clone grant (the same, and `@instance`).
     scope: { listed, clone: (repo) => repo.toLowerCase() === o.instanceRepo()?.toLowerCase() || listed(repo), agentsOrgs: o.agentsOrgs },
-    price: (model) => {
-      // The box gateway serves OpenRouter sessions only (a plan session calls its vendor itself), whichever provider the agents use.
-      const c = o.models.catalog("openrouter");
+    price: (model, provider = "openrouter") => {
+      // The box gateway prices a call on the provider its session launched on: OpenRouter, or an agent run's ChatGPT plan
+      // (a Claude plan session calls its vendor itself).
+      let c: ReturnType<Models["catalog"]>;
+      try {
+        c = o.models.catalog(provider);
+      } catch {
+        // ignore: a provider this install doesn't have lists nothing
+        return "unlisted";
+      }
       return c === "cold" ? "cold" : (c.models.find((m) => m.id === model) ?? "unlisted");
     },
     // The publish rules' facts (a pushed branch is judged against them): the owner's settings, read live; an install that names
@@ -125,6 +134,7 @@ export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>
     // A review combo may name a role (`role:checker`): the box asks the gateway for it, and its allowlist holds the id it resolves to.
     resolve: roleModel(o.models),
     openrouterKey: () => o.vault.get("openrouter_key"),
+    ...(o.chatgpt ? { chatgpt: o.chatgpt } : {}),
     image: () => image,
   };
 }

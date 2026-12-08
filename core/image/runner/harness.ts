@@ -19,6 +19,8 @@ export type HarnessOpts = {
   step?(text: string): void;
   // An agent run's inbox (ADR 0024): the comments that arrive while it runs, for a harness that can steer its turn.
   inbox?: Inbox;
+  // The turn's agent-message text as it streams, for the kernel's live preview; never kept.
+  delta?(text: string): void;
 };
 /** `poll` answers the comments not yet read, held open a while for one to arrive; `read` says which the turn has read. */
 export type Inbox = { poll(signal: AbortSignal): Promise<{ id: string; text: string }[]>; read(ids: string[]): Promise<void> };

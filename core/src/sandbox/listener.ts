@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { z } from "zod";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import { BOX_BODY_MAX, Hint, LAUNCHER_HEADER, SessionSpec } from "../../launcher
 import type { Identity } from "../identity/index.ts";
 import type { Store } from "../store/index.ts";
 import { repoParts, repoScope, type CodeHost } from "./codehost.ts";
-import { forwardModel, modelList, type GatewayDeps, type ModelRoute } from "./gateway.ts";
+import { forwardModel, modelList, type BoxProvider, type GatewayDeps, type ModelRoute } from "./gateway.ts";
 import { CheckSpec } from "./check.ts";
 import { SHA, stagedRef, type GitCache } from "./git.ts";
 import { branchName } from "./session.ts";
@@ -47,16 +48,20 @@ type SandboxDeps = {
   agentCalls?: AgentCalls;
   // The comments that reach an agent's run while it runs (ADR 0024).
   agentInbox?: AgentInbox;
+  // The live text an agent's run streams (its turn's agent messages), for the Board's preview of the attempt.
+  agentStream?(ref: AttemptRef, delta: string): void;
   gateway: Omit<GatewayDeps, "store">;
   // Wakes the reconciler (a launcher's exit hint).
   wake(): void;
   // A module's box op asked by a session's box, as the attempt that holds its work item now (runtime/box-ops.ts).
-  boxOp?(ref: AttemptRef, module: string, op: string, body: unknown, session: { sandbox: SandboxId; gen: number; repo: string; defaultBase: boolean }): Promise<{ status: number; body: Record<string, unknown> }>;
+  boxOp?(ref: AttemptRef, module: string, op: string, body: unknown, session: { sandbox: SandboxId; gen: number; repos: string[]; defaultBase: boolean }): Promise<{ status: number; body: Record<string, unknown> }>;
   // A box's browser at an app it holds a session for (runtime/app-sessions.ts), as the launcher's box listener sends it.
   appRelay?(req: Request, app: string, path: string): Promise<Response>;
 };
 
 const MCP_MAX = 1024 * 1024;
+const STREAM_MAX = 64 * 1024;
+const StreamText = z.object({ text: z.string().min(1).max(32_000) });
 // Evidence files (8 MB a call) come this way too.
 const BOX_OP_MAX = 12 * 1024 * 1024;
 const MODULE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -99,6 +104,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     if (!who) return status(401, "unauthorized");
     return h(who, req, params);
   };
+  const boxProvider = (s: { spec: SessionSpec; provider?: string | undefined }): BoxProvider | undefined => (s.provider === "openrouter" ? "openrouter" : s.provider === "chatgpt" && s.spec.mode === "agent" ? "chatgpt" : undefined);
   const session = (who: Who) => (who.c.kind === "session" && who.spec ? { c: who.c, spec: who.spec, provider: who.provider } : undefined);
 
   const models: SandboxRoute[] = MODEL_ROUTES.map((route) => ({
@@ -111,12 +117,13 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       if (who.c.kind === "check") return who.model && who.c.envelope ? forwardModel({ env: { ws: who.c.ws, id: who.c.envelope }, models: null, route, req }, { ...d.gateway, store }) : status(403, "forbidden");
       const s = session(who);
       if (!s || !s.c.envelope) return status(403, "forbidden");
-      // The provider the session was launched on. A session on the owner's Claude plan calls Anthropic itself, on the login
-      // its box mounts: it has no model calls here.
-      if (s.provider !== "openrouter") return status(403, `a session on ${s.provider} calls its vendor itself`);
+      // The provider the session was launched on: OpenRouter, or for an agent run the ChatGPT plan. A session on the owner's
+      // Claude plan calls Anthropic itself, on the login its box mounts: it has no model calls here.
+      const provider = boxProvider(s);
+      if (!provider) return status(403, `a session on ${s.provider} calls its vendor itself`);
       // An agent box searches the web as its agent may, never on an untrusted task (ADR 0022: it reaches no connection either).
       const web = s.spec.mode === "agent" && s.spec.web && !s.c.untrusted;
-      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, web }, { ...d.gateway, store });
+      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, web, provider }, { ...d.gateway, store });
     }),
   }));
 
@@ -266,20 +273,32 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       return ack ? serveAck(who.c, req, { inbox: d.agentInbox }) : serveInput(who.c, req, { inbox: d.agentInbox, again: async () => (await caller(req))?.c });
     });
 
+  // An agent run's live text, published as the attempt that holds its work item now: a preview only, never kept.
+  const streamed = box(async (who, req) => {
+    if (who.spec?.mode !== "agent" || who.c.kind !== "session") return status(403, "forbidden");
+    if (!who.c.ref) return status(503, "the run is between attempts; retry shortly");
+    const body = StreamText.safeParse(await req.json().catch(() => undefined));
+    if (!body.success) return status(400, "send {text}");
+    d.agentStream?.(who.c.ref, body.data.text);
+    return new Response(null, { status: 204 });
+  });
+
   // A module's box op (legacy's job tools, same path): only a trusted session whose work item an attempt holds now asks, and the
   // module answers from the kernel's record of that attempt, never from what the box names. The answer may hold a released
   // secret, so it is never logged or cached.
   const boxOp = box(async (who, req, params) => {
     const s = session(who);
     const op = d.boxOp;
-    // A box op is decided from a coding session's repo and base: an agent run has none.
-    if (!s || !op || s.c.untrusted || s.spec.mode === "agent") return status(403, "forbidden");
+    // A coding session's or an agent run's box (legacy's job tools were its agents' own); never an untrusted one.
+    if (!s || !op || s.c.untrusted) return status(403, "forbidden");
     if (!s.c.ref) return new Response("the session's work item is between attempts; retry shortly", { status: 503, headers: { "retry-after": "2" } });
     const module = params["module"] ?? "";
     const name = params["op"] ?? "";
     if (!MODULE.test(module) || !OP.test(name)) return status(404, "no such op");
     const body: unknown = await req.json().catch(() => undefined);
-    const r = await op(s.c.ref, module, name, body, { sandbox: s.c.sandbox, gen: s.c.gen, repo: s.spec.repo, defaultBase: s.spec.base === s.spec.computerFrom });
+    // An agent run's repos are brought at their default branch's head (ADR 0024), never a branch or base of its own.
+    const repos = s.spec.mode === "agent" ? { repos: s.spec.repos, defaultBase: true } : { repos: [s.spec.repo], defaultBase: s.spec.base === s.spec.computerFrom };
+    const r = await op(s.c.ref, module, name, body, { sandbox: s.c.sandbox, gen: s.c.gen, ...repos });
     // The box is read again before the answer leaves: a session ended, relaunched or marked untrusted meanwhile gets nothing.
     const again = await caller(req);
     if (!again || again.c.kind !== "session" || again.c.untrusted || again.c.ref?.attempt !== s.c.ref.attempt) return status(403, "forbidden");
@@ -309,7 +328,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       pattern: "/sandbox/api/v1/models",
       handler: box(async (who) => {
         const s = session(who);
-        return s ? modelList(s.spec.models, d.gateway.price) : status(403, "forbidden");
+        return s ? modelList(s.spec.models, d.gateway.price, boxProvider(s)) : status(403, "forbidden");
       }),
     },
     // A read may run up to its connection's timeout before the answer's first byte.
@@ -319,6 +338,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     // A long poll: the connection may stay silent until a comment arrives.
     { method: "GET", pattern: "/sandbox/input", stream: true, handler: input(false) },
     { method: "POST", pattern: "/sandbox/input/ack", maxBody: 4096, handler: input(true) },
+    { method: "POST", pattern: "/sandbox/stream", maxBody: STREAM_MAX, handler: streamed },
     { method: "GET", pattern: "/sandbox/git/:owner/:repo/bundle", stream: true, handler: bundle },
     { method: "POST", pattern: "/sandbox/git/:owner/:repo/publish", maxBody: BOX_BODY_MAX, handler: upload },
     { method: "POST", pattern: "/sandbox/git-token", maxBody: 4096, handler: gitToken },

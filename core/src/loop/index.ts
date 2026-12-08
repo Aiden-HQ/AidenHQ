@@ -7,7 +7,7 @@ export { codexPrompt, type CodexPromptOptions } from "./codex-prompt.ts";
 export { loadSkills, type Skill, type SkillIndex } from "./skills.ts";
 export type { Deploy, DeployPort, PageFetch, SetupGuide, SetupGuidePort, TaskSearch, TaskWaits } from "./core-kit.ts";
 export { installWebTools, WEB } from "./web.ts";
-export { createLoop, type HostPorts } from "./loop.ts";
+export { createLoop, runtimeFor, type HostPorts, type Runtime } from "./loop.ts";
 export { myChat, ownerWords } from "./task-tools.ts";
 export { PAUSE_MS, resultText, startOfDay, TOOL_RESULT_MAX } from "./body.ts";
 export { ACK, FAILED_REPLY, failedReply, FOLLOW_UP } from "./chat.ts";

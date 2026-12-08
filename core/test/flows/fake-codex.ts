@@ -15,6 +15,9 @@ let over = false;
 const finish = () => {
   if (over) return;
   over = true;
+  // The message streams before it completes, as Codex's `item/agentMessage/delta` notifications.
+  send({ method: "item/agentMessage/delta", params: { itemId: "msg-1", delta: "all " } });
+  send({ method: "item/agentMessage/delta", params: { itemId: "msg-1", delta: "done" } });
   send({ method: "item/completed", params: { item: { type: "agentMessage", text: "all done" } } });
   send({ method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } });
 };

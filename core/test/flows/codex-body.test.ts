@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import type { TaskId } from "../../src/kinds/index.ts";
-import { codexOutcome, madeNoChange } from "../../src/loop/index.ts";
+import { codexOutcome, madeNoChange, runtimeFor } from "../../src/loop/index.ts";
+import type { ProviderId } from "../../src/models/index.ts";
+import { answer } from "../fake-openrouter.ts";
 import { codeHostFor, launcherClient, localCodeHost, mentionedRepos, reclaimVolumes } from "../../src/sandbox/index.ts";
 import { comment, resumeWait, startChat } from "../../src/work/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -35,12 +37,14 @@ function stubLauncher() {
   return `http://127.0.0.1:${server.port}`;
 }
 
-async function codexWorld(o: { local?: string[]; sandbox?: Partial<NonNullable<Parameters<typeof loopWorld>[0]>["sandbox"]> } = {}) {
+async function codexWorld(o: { local?: string[]; sandbox?: Partial<NonNullable<Parameters<typeof loopWorld>[0]>["sandbox"]>; provider?: () => ProviderId; pauseMs?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "codexrt-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   for (const name of o.local ?? []) Bun.spawnSync(["git", "init", "-q", "--bare", join(dir, "local", `${name}.git`)]);
   w = await loopWorld({
     runtime: "codex",
+    ...(o.provider ? { provider: o.provider } : {}),
+    ...(o.pauseMs ? { pauseMs: o.pauseMs } : {}),
     sandbox: {
       launcher: { url: stubLauncher(), key: () => "launcher-key", boxUrl: "http://10.231.10.1:8200" },
       codeHost: codeHostFor({ local: localCodeHost(join(dir, "local")) }),
@@ -279,3 +283,82 @@ test("a chat's run carries the owner-day window, and a task whose volume was rec
   expect(second.spec.fresh).toBe(true);
   expect(second.volume).toBe(first.volume);
 }, 30_000);
+
+test("which runtime a new attempt starts on: Codex where computers run and the provider serves it; the Claude plan runs the loop", () => {
+  expect(runtimeFor("codex", true, "openrouter")).toBe("codex");
+  expect(runtimeFor("codex", true, "chatgpt")).toBe("codex");
+  expect(runtimeFor("codex", true, "claude")).toBe("loop");
+  expect(runtimeFor("codex", false, "openrouter")).toBe("loop");
+  expect(runtimeFor(undefined, true, "openrouter")).toBe("loop");
+});
+
+test("an attempt keeps the runtime it started on: the Claude plan's runs the loop, a ChatGPT one is a Codex box on the plan, and a suspended box is collected after a switch", async () => {
+  let provider: ProviderId = "claude";
+  const l = await codexWorld({ provider: () => provider });
+  const agent = await l.agent("aiden");
+  // On the Claude plan the owned loop answers, and its attempt says so.
+  l.replyAs(agent, { events: answer("Answered on the loop.") });
+  const onPlan = await l.task(agent, { title: "On the plan" });
+  await l.settled(onPlan);
+  expect((await l.comments(onPlan)).map((c) => c.body)).toContain("Answered on the loop.");
+  expect(await l.q("select runtime from core.attempts where task_id = $1", [onPlan])).toEqual([{ runtime: "loop" }]);
+  expect(await l.q("select 1 from core.sandboxes where task_id = $1", [onPlan])).toEqual([]);
+
+  // On ChatGPT the run is a Codex box whose gateway calls the plan.
+  provider = "chatgpt";
+  const task = await l.task(agent, { title: "On ChatGPT" });
+  const b = await box(l, task, 1);
+  expect((await l.q("select provider from core.sandboxes where id = $1", [b.id]))[0]?.provider).toBe("chatgpt");
+  expect(await l.q("select runtime from core.attempts where task_id = $1", [task])).toEqual([{ runtime: "codex" }]);
+  // The provider moves to the Claude plan while the attempt waits on its box: it resumes as Codex and collects the box.
+  provider = "claude";
+  await ends(l, b, { exit: "done", final: "Collected after the switch.", harnessSession: "t" });
+  await l.settled(task);
+  expect((await l.comments(task)).map((c) => c.body)).toContain("Collected after the switch.");
+  expect(await l.q("select runtime from core.attempts where task_id = $1", [task])).toEqual([{ runtime: "codex" }]);
+}, 30_000);
+
+test("a launch that open reservations crowd out waits for them and tries again; the install's limit itself refuses the attempt", async () => {
+  const l = await codexWorld({ pauseMs: 300 });
+  const agent = await l.agent("aiden");
+  // Today's limit is all held by an open reservation (a burst of launches), none of it spent.
+  const hold = (await l.q(
+    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, component) values ($1, 'burst', 'burst', 1, 'reserved', 1000000, 'sandbox') returning id",
+    [l.ws],
+  ))[0]?.id;
+  const task = await l.task(agent, { title: "Crowded out" });
+  await until("the launch waits", async () => (await l.q("select 1 from core.attempts where task_id = $1 and state = 'running' and waiting is not null", [task])).length > 0);
+  expect(await l.q("select 1 from core.sandboxes where task_id = $1", [task])).toEqual([]);
+  // The reservation settles at nothing: the next try launches the box.
+  await l.q("update core.spend set status = 'settled', cost_usd = 0 where id = $1", [hold]);
+  const b = await box(l, task, 1);
+  await ends(l, b, { exit: "done", final: "Ran once there was room.", harnessSession: "t" });
+  await l.settled(task);
+
+  // Spend that happened is the limit: the attempt is refused as the owned loop's is, and no box starts.
+  await l.q("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, component) values ($1, 'spent', 'spent', 1, 'settled', 0, 1000000, 'sandbox')", [l.ws]);
+  const over = await l.task(agent, { title: "Over the limit" });
+  await until("refused", async () => (await l.q("select 1 from core.attempts where task_id = $1 and state = 'refused' and why = 'spend_limit'", [over])).length > 0);
+  expect(await l.q("select 1 from core.sandboxes where task_id = $1", [over])).toEqual([]);
+}, 30_000);
+
+test("hosted search is on only with a web.search grant: web.fetch alone reads pages", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  await l.tool(agent, "web", "fetch");
+  const task = await l.task(agent, { title: "Read a page" });
+  expect((await box(l, task, 1)).spec.web).toBe(false);
+});
+
+test("a Codex run's streamed text reaches the live preview, which ends when the run does", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const task = await l.task(agent, { title: "Stream it" });
+  const seen: string[] = [];
+  l.stream.subscribe(l.ws, task, (e) => void seen.push("done" in e ? "<done>" : e.delta));
+  const b = await box(l, task, 1);
+  expect(seen).toEqual([]);
+  await ends(l, b, { exit: "done", final: "Streamed.", harnessSession: "t" });
+  await l.settled(task);
+  await until("the preview ends", async () => seen.includes("<done>"));
+});

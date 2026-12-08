@@ -12,6 +12,7 @@ const ROUTES: [string, RegExp][] = [
   ["POST", /^\/git-token$/],
   ["GET", /^\/input$/],
   ["POST", /^\/input\/ack$/],
+  ["POST", /^\/stream$/],
   ["POST", /^\/v1\/jobtools\/module\/[a-z0-9][a-z0-9_-]{0,63}\/[a-z0-9][a-z0-9-]{0,39}$/],
 ];
 const PASS = ["authorization", "content-type", "accept", "anthropic-version", "anthropic-beta", "mcp-session-id", "mcp-protocol-version", "last-event-id"];

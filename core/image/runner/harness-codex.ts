@@ -31,7 +31,7 @@ export function codexArgv(spec: SessionSpec): string[] {
 const WORK_ITEMS = new Set(["commandExecution", "fileChange", "webSearch"]);
 type Turn = { id?: string; status?: string; error?: { message?: string } | null };
 type Item = { type?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[] };
-type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item } };
+type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item; delta?: unknown } };
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((ok) => (signal.aborted ? ok() : (signal.addEventListener("abort", () => ok(), { once: true }), void setTimeout(ok, ms))));
 
 export const codex: Harness = {
@@ -104,6 +104,7 @@ export const codex: Harness = {
         else if (m.method === "item/started" && m.params?.item?.type === "webSearch" && m.params.item.query) step(`Searching the web: ${clip(m.params.item.query, 120)}`);
         else if (m.method === "item/completed" && m.params?.item?.type === "fileChange") step(`Editing ${(m.params.item.changes ?? []).map((c) => c.path).join(", ") || "files"}`);
         else if (m.method === "item/completed" && m.params?.item?.type === "agentMessage" && m.params.item.text?.trim()) said = m.params.item.text.trim();
+        else if (m.method === "item/agentMessage/delta" && typeof m.params?.delta === "string" && m.params.delta) o.delta?.(m.params.delta);
       },
     });
     // Every call is answered, rejected when the app-server exits or breaks its pipe: the runner always reaches result.json.
