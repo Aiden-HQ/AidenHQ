@@ -557,7 +557,7 @@ const pushed = async (a: Awaited<ReturnType<typeof runWorld>>, position: number,
 };
 const mod = (a: Awaited<ReturnType<typeof runWorld>>, sql: string, params: unknown[] = []) => a.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"'), params).then((r) => r.rows);
 
-test("an app deploys itself once declared and whenever its branch moves; a commit that never gets running is tried every tick, and raised once after three", async () => {
+test("an app deploys itself once declared and whenever its branch moves; a commit that never gets running is tried three times, then raised once and left until a new commit", async () => {
   const failing = new Set<string>();
   let built = 0;
   const images: AppImages = {
@@ -588,7 +588,7 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
   await pushed(a, 2002, "b".repeat(40));
   expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
   expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("b".repeat(40));
-  // A commit that never builds: filed again at every tick (legacy's retry, no limit), one incident once three tries failed.
+  // A commit that never builds: filed again at each tick, three tries in all (legacy's cap), then one incident.
   failing.add("c".repeat(40));
   await pushed(a, 2003, "c".repeat(40));
   const deploy = { tool: "app_deploy", args: { name: "dash", auto: "token" } };
@@ -598,12 +598,12 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
     expect(await mod(a, "select tries from <m>.auto_deploys")).toEqual([{ tries: i }]);
     expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([]);
   }
-  // After the third failure the pass raises it once, and still files the retry; every later tick files the retry alone.
-  expect((await tick()).map((c) => c.tool).sort()).toEqual(["app_deploy", "app_incident"]);
+  // After the third failure the pass raises it once and files no more retries of that commit.
+  expect((await tick()).map((c) => c.tool)).toEqual(["app_incident"]);
   expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([{ kind: "build_failed" }]);
-  for (let i = 5; i <= 7; i++) {
-    expect(await tick()).toEqual([deploy]);
-    expect(await mod(a, "select tries from <m>.auto_deploys")).toEqual([{ tries: i }]);
+  for (let i = 0; i < 3; i++) {
+    expect(await tick()).toEqual([]);
+    expect(await mod(a, "select tries from <m>.auto_deploys")).toEqual([{ tries: 3 }]);
   }
   // An older move delivered late never replaces a newer one.
   await pushed(a, 2004, "d".repeat(40));
@@ -625,6 +625,31 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
   branch.head = "f".repeat(40);
   expect(await tick()).toEqual([deploy]);
   expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("f".repeat(40));
+}, 120_000);
+
+test("a first deploy that failed three times starts over when the branch moves, whatever the app's auto_deploy", async () => {
+  const failing = new Set<string>(["a".repeat(40)]);
+  let built = 0;
+  const images: AppImages = {
+    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
+    async image(_app, sha) {
+      if (sha && failing.has(sha)) throw new BuildFailed(`the build of ${sha.slice(0, 12)} failed`);
+      built++;
+      return { image: digest(built), sha: sha ?? branch.head };
+    },
+  };
+  const a = await runWorld({ images });
+  h = a;
+  const tick = await healthTicks(a);
+  await a.q(`update core.apps set decl = decl || '{"stateful": false}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
+  const deploy = { tool: "app_deploy", args: { name: "dash", auto: "token" } };
+  for (let i = 1; i <= 3; i++) expect(await tick()).toEqual([deploy]);
+  expect((await tick()).map((c) => c.tool)).toEqual(["app_incident"]);
+  expect(await tick()).toEqual([]);
+  // The fix is pushed: the first deploy is tried again, on the new head.
+  await pushed(a, 3001, "b".repeat(40));
+  expect(await tick()).toEqual([deploy]);
+  expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("b".repeat(40));
 }, 120_000);
 
 test("an auto-deploy whose build a newer push overtook never goes live, and its waiting ask holds nothing up", async () => {

@@ -18,7 +18,6 @@ export const Config = z.strictObject({
   timezone: z.unknown(),
   exposure: z.unknown(),
   domain: z.unknown().optional(),
-  board_hostname: z.unknown().optional(),
   app_front: z.unknown().optional(),
   // Every hostname an app or My apps is shared at (the tunnel routes each, whatever its zone).
   app_hosts: z.array(z.string()).optional(),
