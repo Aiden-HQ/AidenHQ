@@ -98,7 +98,7 @@ const MarkUntrusted = z.strictObject({ task: TaskId, why: z.string().min(1).max(
 export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId, scope: Pick<PushScope, "listed" | "securityPrs" | "agentsOrgs" | "holderTools" | "instanceRepo" | "platform"> | undefined): void {
   const codeHost = (m: { manifest: { provides?: string[] | undefined } }) => m.manifest.provides?.includes("publish_facts") === true;
   host.registerOpNamespace("codehost", z.enum(["facts", "published"]));
-  host.registerOpNamespace("review", z.literal("gate"));
+  host.registerOpNamespace("review", z.enum(["gate", "models"]));
   host.registerOpNamespace("maintained", z.literal("security_prs"));
   // Code review's verdict on a PR's head, from the module declaring `provides: [review_gate]`; none loaded (code review
   // off, or failed to load) is `{ none: true }`, which the merge rule reads as no verdict. An error or an answer out of
@@ -206,6 +206,21 @@ const Maintained = z.object({ repos: z.array(z.object({ repo: z.string(), securi
 export function securityPrsFrom(host: ModuleHost | undefined, base: PushScope["securityPrs"]): (repo: string) => Promise<boolean | undefined> {
   const known = securityPrsKnown(host, base);
   return async (repo) => known(repo).catch(() => false);
+}
+
+/**
+ * The models code review's gating reviews run (`review:models` of the module declaring `provides: [review_gate]`), which an
+ * Engineer's box may call for its self-review (legacy's self-review ran the gate's models). None loaded, or an answer that
+ * does not parse, is no models: the self-review then ends "incomplete" and the PR's own review stands.
+ */
+export function reviewModelsFrom(host: ModuleHost | undefined): () => Promise<string[]> {
+  return async () => {
+    const m = [...(host?.registry.modules.values() ?? [])].find((x) => x.manifest.provides?.includes("review_gate"));
+    if (!host || !m) return [];
+    const r = await host.workers.invoke(m.name, "review:models", {}, FACTS_MS);
+    const list = "ok" in r ? z.array(z.string().min(1).max(200)).max(64).safeParse(r.value) : undefined;
+    return list?.success ? list.data : [];
+  };
 }
 
 /** The same answer, but an unreadable setting rejects instead of saying no: a reader that must not mistake "unknown" for "off" (the scan's scope) waits and asks again. */

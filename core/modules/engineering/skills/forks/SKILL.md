@@ -33,6 +33,6 @@ third-party module). Only the sha runs. Entering or moving a fork is the owner's
 3. For each ready fork, name the change: delete `product_fork:`, or the entry's `fork:` and `upstream_pr:` (keep the
    module's full id, e.g. `twin@acme`), and change only the pin from step 2, to a revision you verified in step 2 (never an
    unchecked M); leave every other pin as it is, and name any other module whose revision a marketplace `sha:` change moves.
-   An Engineer has no write onto the instance repository or the pins (`change_settings` takes no fork or pin subject), so the
+   `aidenhq apply` lands a local module's files only and `change_settings` takes no fork or pin subject, so the
    change is the owner's: put it on the task.
 4. Close with one line per fork: ready (with the change and the verified revision), waiting on the PR, or waiting for a release.

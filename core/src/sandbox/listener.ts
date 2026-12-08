@@ -37,6 +37,8 @@ type SandboxDeps = {
   listed(repo: string): boolean;
   // The repos a run's computer may also read (the instance repo too); absent, the same as `listed`.
   clone?(repo: string): boolean;
+  // The instance repository: the one repository an upload stages for `code.apply`, which no publish reaches.
+  instanceRepo?(): string | undefined;
   // Why this run gets no GitHub read token (legacy's caller checks), or undefined.
   tokenRefusal(c: SandboxCaller): Promise<string | undefined>;
   tools: ReadTools;
@@ -211,13 +213,15 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     const repo = `${params["owner"] ?? ""}/${params["repo"] ?? ""}`;
     const branch = new URL(req.url).searchParams.get("branch") ?? "";
     if (!branchName(branch)) return status(400, "give the branch to publish (?branch=)");
-    if (!(await repoScope(repo, d))) return status(403, `${repo} is not a repository this run may publish to`);
-    // Only a run whose agent may publish code stages anything in the kernel's cache.
+    // The instance repository is staged only for `aidenhq apply` (code.apply, which lands one module's files); every other repository for a publish.
+    const instance = d.instanceRepo?.()?.toLowerCase() === repo.toLowerCase();
+    if (!instance && !(await repoScope(repo, d))) return status(403, `${repo} is not a repository this run may publish to`);
+    // Only a run whose agent may publish code (or apply it, for the instance repository) stages anything in the kernel's cache.
     const granted = await store.pool.query(
-      "select 1 from core.sandboxes s join core.grants g on g.workspace_id = s.workspace_id and g.agent_id = s.agent_id where s.workspace_id = $1 and s.id = $2 and g.connection = 'code' and g.tool in ('publish', 'publish_reviewed')",
-      [s.c.ws, s.c.sandbox],
+      "select 1 from core.sandboxes s join core.grants g on g.workspace_id = s.workspace_id and g.agent_id = s.agent_id where s.workspace_id = $1 and s.id = $2 and g.connection = 'code' and g.tool = any($3)",
+      [s.c.ws, s.c.sandbox, instance ? ["apply"] : ["publish", "publish_reviewed"]],
     );
-    if (!granted.rowCount) return status(403, "this run's agent may not publish code");
+    if (!granted.rowCount) return status(403, instance ? "this run's agent may not apply to the instance repository" : "this run's agent may not publish code");
     const dir = mkdtempSync(join(tmpdir(), "ahq-upload-"));
     const ref = stagedRef(s.c.sandbox, branch);
     let head: string | undefined;

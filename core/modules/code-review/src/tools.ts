@@ -67,6 +67,15 @@ export const codeReviewCombos = async (a: unknown, ctx: HostApi) => {
   return { tier: c.tier, ignore: entry.ignore, on_open: mandatory(entry.tiers[c.tier].on_open), on_push: mandatory(entry.tiers[c.tier].on_push) };
 };
 
+/** Every model a gating review of any watched repo or tier runs, the default entry's too: what an Engineer's box may call for its self-review (the op `review:models`). */
+export async function reviewModels(ctx: HostApi): Promise<string[]> {
+  const cfg = await config(ctx);
+  const entries = [...cfg.repos, ...(readConfig({ repos: [{ repo: "owner/name" }] }).repos)];
+  const out = new Set<string>();
+  for (const e of entries) for (const t of Object.values(e.tiers)) for (const c of [...t.on_open, ...t.on_push]) if (c.mandatory) out.add(c.model);
+  return [...out];
+}
+
 /** Every ready-made reviewer a repo review may tick, in the board's words. */
 export const codeReviewCatalog = async () => ({ options: CATALOG.map(described) });
 

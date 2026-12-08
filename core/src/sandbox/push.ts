@@ -42,7 +42,9 @@ export type PushScope = {
 // `pin`: puts the instance's local module at a landed commit (its pinned source), answering the problem when it can't.
 // `app`: what an app's code from the owner's Claude (`code.publish_app`) needs besides the code host: the pull request side and the app starter.
 export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; launcher: LauncherClient; facts: PublishFacts; scope: PushScope; pin?: (name: string, sha: string) => Promise<string | undefined>; app?: Pick<PublishDeps, "pulls" | "starter" | "published"> & { tickets: OwnerTickets } };
-const isProposal = (tool: string) => tool === "propose_module" || tool === "library_change";
+const isProposal = (tool: string) => tool === "propose_module" || tool === "library_change" || tool === "apply";
+// A library change and an apply take effect once the module is pinned at the commit that landed.
+const pins = (tool: string) => tool === "library_change" || tool === "apply";
 
 const MAX_DEPTH = 25;
 const PushArgs = z.object({ session: SandboxId }).strict();
@@ -307,7 +309,40 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     }
   }
 
+  // Legacy's `aidenhq apply` of an instance-repository branch, for what core keeps there (a local module's files): the branch the run's
+  // computer uploaded, on the instance's current main, changing one module's folder; the proposal is that folder at the branch's head.
+  async function applyBranch(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal> {
+    if (!ref?.box) return refuse("not_in_computer", "code.apply applies a branch from an agent's own run in its computer: run `aidenhq apply <org/repo> <branch>`");
+    const args = BoxPublishArgs.safeParse(c.args);
+    if (!args.success) return refuse("bad_args", "pass { repo, branch, head }");
+    const bad = await agentProposalRefusal(c.ws, ref.task);
+    if (bad) return bad;
+    const { repo, branch, head } = args.data;
+    const instance = d.scope.instanceRepo();
+    if (!instance || repo.toLowerCase() !== instance.toLowerCase()) return refuse("not_instance_repo", `apply lands only on the instance repository${instance ? ` (${instance})` : ""}, not ${repo.slice(0, 200)}: other repositories are published`);
+    try {
+      if (!(await d.codeHost.reach(instance))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
+      const staged = await git.resolve(instance, stagedRef(ref.box.sandbox, branch));
+      if (!staged) return refuse("nothing_uploaded", `nothing of ${instance} \`${branch.slice(0, 200)}\` was uploaded from this run: run \`aidenhq apply ${instance} <branch>\` in your computer`);
+      if (staged !== head) return refuse("state_mismatch", "the branch was uploaded again since: apply again");
+      const { head: tip } = await git.fetch(instance);
+      if (!(await git.descends(instance, tip, head))) return refuse("base_moved", `${branch.slice(0, 200)} is not on the instance's main (${tip.slice(0, 12)}): \`aidenhq clone ${instance}\`, merge origin/main in, apply again`);
+      const { files: changed } = await git.publishes(instance, head, [tip], DIFF_MAX);
+      const names = new Set(changed.map((f) => /^modules\/([^/]+)\//.exec(f)?.[1] ?? ""));
+      const [name = ""] = names;
+      if (!changed.length) return refuse("nothing_to_apply", `${branch.slice(0, 200)} changes nothing the instance's main lacks`);
+      if (names.size !== 1 || !name) return refuse("one_module", `apply lands the files of one local module (modules/<name>/…) at a time: this branch changes ${changed.slice(0, 5).join(", ").slice(0, 300)}${changed.length > 5 ? ", …" : ""}. Settings, agents, grants, routines and module switches are change_settings and change_authority`);
+      const had = filesOf(await git.tree(instance, head, `modules/${name}`, 2_000_000), `modules/${name}`);
+      if (refused(had)) return had;
+      if (!had) return refuse("module_removed", `modules/${name}/ is gone from the branch: a module is removed from the board's Modules page`);
+      return await propose.prepare(c.ws, { name, base: tip, files: had, plan: `Applied from \`${branch}\` at ${head} of ${instance}, task ${ref.task}.` });
+    } catch (e) {
+      return refuse("proposal_unavailable", `the change could not be checked, so nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
+    }
+  }
+
   async function prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal> {
+    if (c.tool === "apply") return applyBranch(ref, c);
     // A module proposal is the owner's (its owner tool, no task) or an agent's; an agent's task must be trusted.
     if (c.tool === "propose_module") return (ref && (await agentProposalRefusal(c.ws, ref.task))) ?? propose.prepare(c.ws, c.args);
     if (c.tool === "library_change") return libraryChange(ref, c);
@@ -393,7 +428,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       if (isProposal(w.tool)) {
         const r = await stored(w.ws, { writeId: w.writeId }).catch(() => undefined);
         const p = r && r.tool === w.tool ? ProposePrepared.safeParse(r.args) : undefined;
-        return p?.success && r ? sendProposal(w, p.data, r.task_id, w.tool === "library_change") : { outcome: "failed", error: "the stored request no longer matches what was authorized" };
+        return p?.success && r ? sendProposal(w, p.data, r.task_id, pins(w.tool)) : { outcome: "failed", error: "the stored request no longer matches what was authorized" };
       }
       const notAfter = Date.now() + PREFLIGHT_MS;
       // Until git.push runs nothing can have reached the remote, so any refusal or error before it is a definite failure.

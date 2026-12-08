@@ -5,7 +5,7 @@ import { configure } from "./configure.ts";
 import legacyImport from "./legacy-import.ts";
 import { overview } from "./overview.ts";
 import page from "./page.html" with { type: "text" };
-import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewResolve, gate } from "./tools.ts";
+import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewResolve, gate, reviewModels } from "./tools.ts";
 import { onCheckFinished } from "./runs.ts";
 import { onHeadChanged, onPostOutcome, onPullRequest } from "./subscriber.ts";
 
@@ -47,6 +47,7 @@ export default defineModule({
     legacy_import: legacyImport,
     // The merge rule's one read: has the review gate passed for this repo, PR and head.
     review: (rest, input, ctx) => {
+      if (rest === "models") return reviewModels(ctx);
       if (rest !== "gate") throw new Error(`code-review has no review op ${rest}`);
       return gate(input, ctx);
     },

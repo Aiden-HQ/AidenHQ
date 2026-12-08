@@ -151,14 +151,14 @@ When the owner (or the chief of staff for them) asks for an app that doesn't exi
    `aidenhq publish`; and a local module in the instance repo (`modules/<app-name>/`) from the `app` template
    (`core/modules/library-hub/kits/app/` in the product): the app's entry (`title:` the record's title, `own_repo:` that repo; declaring only the sources,
    connection calls and actions the app needs) and its owning agent and routine (or `owner: app-maintainer` and no agent,
-   for an app with no questions, actions or background jobs); done when the code is merged and the module's apply lands.
+   for an app with no questions, actions or background jobs); done when the code is merged and the module has landed with the Engineer's `aidenhq apply`.
 4. **Who builds.** With the design module on (`team` lists the UI/UX Designer), `task_create` for the UI/UX Designer (`ui-designer`) with
    the plan and the build brief: a child of this request, so its finish wakes you; set `stage: "design"`. It makes the mockups,
    gets the owner's one pick, records it and delegates the one build to an Engineer from its own task. Without it, set
    `stage: "build"` and `task_create` the build brief to the Engineer. Send `pr` when the build's pull request opens, and
    `checks` as each row turns true: `code` (written and merged), `review` (checks and review passed), `setup` (the module's
-   apply landed). The module lands through its apply card like any local module.
-5. **Run.** Once the apply lands the app deploys by itself: check it with `app_status`, `app_check` and `app_view` (with
+   apply landed). The module lands through `aidenhq apply` like any local module: the Engineer's, reviewed by the AI reviewer.
+5. **Run.** Once the module's apply lands the app deploys by itself: check it with `app_status`, `app_check` and `app_view` (with
    `screenshot: true`, which the Apps page shows), set `checks.live` and `stage: "live"`, and answer with its working link.
 
 ## Other app tasks
@@ -167,7 +167,7 @@ Do what the task asks with the tools above, check the result with `app_status`, 
 true.
 
 An app's definition is its module's `apps:` entry, and sharing it with people (`share`) or pinning it in the board's nav
-(`panel`) is the owner's setting in instance.yaml `apps.<name>`: both change through the Engineer, as an instance apply.
+(`panel`) is the owner's setting in instance.yaml `apps.<name>`: both change through the Engineer.
 
 **New apps publish their port.** Pick a free `port`; on deploy the platform publishes the starter's loopback line
 (`"127.0.0.1:8080:8080"` in `compose.yaml`) on that port, so the compose file needs no change. The board's Open link and the

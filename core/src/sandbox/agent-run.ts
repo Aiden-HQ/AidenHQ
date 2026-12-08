@@ -118,7 +118,7 @@ export type AgentRuns = {
 const Row = z.object({ state: z.string(), result: z.unknown().nullable(), stop_reason: z.string().nullable(), run_state: z.unknown().nullable(), envelope: z.string().nullable() });
 const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
 
-export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; now(): Date; trueUp?: TrueUp; named?: NamedDeps; log?(msg: string, f?: Record<string, unknown>): void }): AgentRuns {
+export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; now(): Date; trueUp?: TrueUp; named?: NamedDeps; reviewModels?(): Promise<string[]>; log?(msg: string, f?: Record<string, unknown>): void }): AgentRuns {
   const { store } = d;
   const load = async (tx: Tx, ws: WorkspaceId, id: string, lock = false) => {
     const { rows } = await tx.query(`select state, result, stop_reason, run_state, envelope::text as envelope from core.sandboxes where workspace_id = $1 and id = $2${lock ? " for update" : ""}`, [ws, id]);
@@ -149,6 +149,9 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
     },
     async launch(a, ask, step) {
       const id = sandboxIdOf(a.item, step);
+      // The models the gate's reviews run, beside the run's own: its self-review calls them through this box's gateway, billed to
+      // the run (legacy's self-review ran them). Asked before the transaction; a read that fails leaves the run's own model only.
+      const review = ask.repos.length ? await (d.reviewModels?.() ?? Promise.resolve([])).catch((e: unknown) => (d.log?.("codex: review models not read", { task: a.task, error: String(e).slice(0, 200) }), [])) : [];
       return store.tx(async (tx) => {
         const had = await tx.query("select deadline_at from core.sandboxes where workspace_id = $1 and id = $2", [a.ws, id]);
         if (had.rowCount) return { id, deadline: z.date().parse(had.rows[0]?.deadline_at).toISOString() };
@@ -166,7 +169,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
         const deadline = new Date(d.now().getTime() + RUN_MIN * 60_000);
         // Built through the runner's own schema, so a spec the box would refuse fails here, loudly.
         const spec = AgentSessionSpec.parse({
-          mode: "agent", sandbox: id, agent: ask.agentName, harness: "codex", model: ask.model, effort: ask.effort, models: [ask.model], skills: ask.skills,
+          mode: "agent", sandbox: id, agent: ask.agentName, harness: "codex", model: ask.model, effort: ask.effort, models: [...new Set([ask.model, ...review])], skills: ask.skills,
           // An untrusted task's box brings no repo its text names (ADR 0022: its code reaches nothing beyond what it holds).
           repos: untrusted ? [] : ask.repos, notes: untrusted ? [] : ask.notes, web: ask.web && !untrusted, handbook: thread.handbook, fresh: thread.fresh, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
         });

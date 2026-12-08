@@ -13,7 +13,7 @@ import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } f
 import { OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope } from "../../src/policy/index.ts";
 import { boxAppSessions } from "../../src/runtime/index.ts";
-import { gitTokenGate, codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
+import { agentRuns, gitTokenGate, codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
 import { autonomyIn, catalogOf, type Catalog } from "../../src/settings/index.ts";
 import { boxServer } from "../../launcher/forward.ts";
 import type { AddressInfo } from "node:net";
@@ -57,7 +57,7 @@ async function makeRepo(bare: string, n: number): Promise<string[]> {
 }
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
-async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string } = {}) {
+async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; instanceRepo?: string; price?: (m: string) => CatalogModel | "unlisted" } = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -134,10 +134,11 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
     git: gitCache(dir, codeHost),
     listed: o.listed ?? (() => true),
     ...(o.clone ? { clone: o.clone } : {}),
+    ...(o.instanceRepo ? { instanceRepo: () => o.instanceRepo } : {}),
     tokenRefusal: gitTokenGate(db.store, (tx, ws) => autonomyIn(tx, ws, (o.catalog ?? (() => catalogOf([]).catalog))(ws))),
     render: resultText,
     tools: readTools(db.store, { read: async (r, c) => (reads.push({ ref: r, c }), { kind: "ok", result: (await o.reads?.(r, c)) ?? { ok: c.tool } }) }, () => limits),
-    gateway: { limits: () => limits, price: (m) => (m === MODEL ? PRICE : "unlisted"), openrouterKey: () => "or-key", upstream: o.upstream ?? or.url, trueUp: async () => 0.25 },
+    gateway: { limits: () => limits, price: (m) => (m === MODEL ? PRICE : (o.price?.(m) ?? "unlisted")), openrouterKey: () => "or-key", upstream: o.upstream ?? or.url, trueUp: async () => 0.25 },
     wake: () => void woken++,
     ...(o.agentCalls ? { agentCalls: o.agentCalls } : {}),
     appRelay: sessions.relay,
@@ -1097,4 +1098,83 @@ test("an agent run's `aidenhq clone` makes or refreshes a clone from the kernel'
   await sh(join(ws, "app"), "git", "checkout", "-q", "mine");
   expect((await aidenhq("ship", "checkout", link, head2)).err).toContain("has commits beyond");
   expect((await aidenhq("ship", "checkout", "https://github.com/acme/app/issues/5", head)).code).toBe(2);
+}, 60_000);
+
+// An Engineer's self-review runs the gate's models in its box: the run launched through agentRuns is allowed them beside its own,
+// billed to its own envelope; a model in neither list is still refused.
+test("an agent box's gateway allows the code-review models the module names, billed to the run", async () => {
+  const SOL = "openai/gpt-6.2-sol";
+  const w = await world({ agent: {}, price: (m) => (m === SOL ? { ...PRICE, id: SOL } : "unlisted") });
+  const at = { ws: w.ws, agent: w.agent, task: w.task, attempt: w.ref.attempt, fence: 1, item: "w1", authority: "owner" as const, origKey: "o" } as never;
+  const ask = { prompt: "p", fullPrompt: "p", handbook: "", model: MODEL, effort: "high", skills: [], repos: ["acme/app"], notes: [], web: false, agentName: "A", provider: "openrouter" as const };
+  const runs = agentRuns({ store: w.db.store, limits: async () => limits, boxUrl: "http://10.0.0.1:8200", now: () => new Date(), reviewModels: async () => [SOL] });
+  const launched = await runs.launch(at, ask, "codex:1");
+  if ("kind" in launched) throw new Error(launched.why);
+  const spec = (await w.db.store.pool.query("select spec, envelope from core.sandboxes where workspace_id = $1 and id = $2", [w.ws, launched.id])).rows[0];
+  expect(spec.spec.models).toEqual([MODEL, SOL]);
+  // A run that names no repository has no self-review: its list is its own model alone.
+  const bare = await runs.launch(at, { ...ask, repos: [] }, "codex:2");
+  if ("kind" in bare) throw new Error(bare.why);
+  expect((await w.db.store.pool.query("select spec from core.sandboxes where id = $1", [bare.id])).rows[0].spec.models).toEqual([MODEL]);
+
+  const token = w.id.mintSandboxToken(launched.id, 1);
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-s1" } }, { type: "response.completed", response: { id: "gen-s1", usage: { input_tokens: 10, output_tokens: 5, cost: 0.01 } } }));
+  const ok = await w.post("/api/v1/responses", { model: SOL, input: "review", stream: true }, w.headers(token));
+  expect(ok.status).toBe(200);
+  expect(await ok.text()).toContain("response.completed");
+  expect(w.or.requests[0]?.body["model"]).toBe(SOL);
+  const charged = (await w.db.store.pool.query("select count(*)::int as n from core.spend where parent_id = $1 and model = $2", [spec.envelope, SOL])).rows[0];
+  expect(charged.n).toBe(1);
+  const no = await w.post("/api/v1/responses", { model: "openai/gpt-other", input: "x" }, w.headers(token));
+  expect(((await no.json()) as { error: { type: string } }).error.type).toBe("model_not_allowed");
+  expect(w.or.requests).toHaveLength(1);
+}, 60_000);
+
+test("an agent run's `aidenhq apply` stages the instance repository's branch only for code.apply, and needs no self-review", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "p6b-apply-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  await makeRepo(join(dir, "acme", "inst.git"), 1);
+  const fake: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
+  const called: { name: string; args: unknown }[] = [];
+  const agentCalls: AgentCalls = { tools: async () => [], call: async (_c, name, args) => (called.push({ name, args }), { text: "{\"landed\":true}", isError: false }) };
+  // The instance repository is outside every list a publish reaches (`listed`).
+  const w = await world({ agent: {}, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), agentCalls, listed: () => false, instanceRepo: "acme/inst" });
+  const grant = (tool: string) =>
+    w.db.owner.tx(async (tx) => {
+      await tx.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'code', $2, 'write') on conflict do nothing", [w.ws, tool]);
+      await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', $3)", [w.ws, w.agent, tool]);
+    });
+  const fwd = boxServer({ kernelUrl: w.http.url, key: LAUNCHER_KEY });
+  await new Promise<void>((r) => fwd.listen(0, "127.0.0.1", r));
+  cleanup.push(() => void fwd.close());
+  const gateway = `http://127.0.0.1:${(fwd.address() as AddressInfo).port}`;
+  const ws = join(dir, "workspace");
+  await sh(dir, "git", "clone", "-q", join(dir, "acme", "inst.git"), join(ws, "inst"));
+  await sh(join(ws, "inst"), "git", "remote", "set-url", "origin", "aidenhq://acme/inst");
+  await sh(join(ws, "inst"), "git", "checkout", "-q", "-b", "fleet/kit");
+  await Bun.write(join(ws, "inst", "modules", "kit", "manifest.yaml"), "protocol: 2\n");
+  await sh(join(ws, "inst"), "git", "add", "-A");
+  await sh(join(ws, "inst"), "git", "commit", "-q", "-m", "kit");
+  const sha = await sh(join(ws, "inst"), "git", "rev-parse", "HEAD");
+  const cli = async (verb: string) => {
+    const p = Bun.spawn(["sh", join(import.meta.dir, "../../image/bin/aidenhq"), verb, "acme/inst", "fleet/kit"], {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { PATH: process.env.PATH ?? "", HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", AIDENHQ_SANDBOX_TOKEN: w.token, AIDENHQ_GATEWAY_URL: gateway, AIDENHQ_WORKSPACE: ws },
+    });
+    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    return { code, out, err };
+  };
+  // Nothing granted: nothing staged. A publish grant never reaches the instance repository.
+  expect((await cli("apply")).err).toContain("may not apply to the instance repository");
+  await grant("publish");
+  expect((await cli("apply")).err).toContain("may not apply to the instance repository");
+  expect((await cli("publish")).err).toContain("self-review");
+  await grant("apply");
+  const r = await cli("apply");
+  expect(r.err).toBe("");
+  expect(r.code).toBe(0);
+  expect(r.out).toContain(`acme/inst fleet/kit at ${sha.slice(0, 12)}: {"landed":true}`);
+  expect(called).toEqual([{ name: "code__apply", args: { repo: "acme/inst", branch: "fleet/kit", head: sha } }]);
+  expect(await sh(dir, "git", "--git-dir", join(w.dir, "git", "acme", "inst.git"), "rev-parse", stagedRef(w.sbx, "fleet/kit"))).toBe(sha);
 }, 60_000);
