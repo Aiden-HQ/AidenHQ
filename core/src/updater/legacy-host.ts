@@ -3,7 +3,7 @@
 // method is idempotent, so a resumed or repeated step converges. Every method throws on failure; the state machine decides.
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import { type AppHostFacts, type CiFacts, type ConnectionHostFacts, type LegacyContainer, type LegacyUnit, RUNNER_UNIT, isLegacyUnit } from "./decide-cutover.ts";
 import { type Exec, exec as realExec, reason } from "./host.ts";
@@ -718,7 +718,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
           for (const wants of real(dir) ? readdirSync(dir).filter((d) => d.endsWith(".wants") && real(join(dir, d))) : []) {
             for (const link of readdirSync(join(dir, wants))) {
               const at = join(dir, wants, link);
-              if (lstatSync(at).isSymbolicLink() && basename(readlinkSync(at)) === t) rmSync(at, { force: true });
+              if (lstatSync(at).isSymbolicLink() && resolve(join(dir, wants), readlinkSync(at)) === join(dir, t)) rmSync(at, { force: true });
             }
           }
         }

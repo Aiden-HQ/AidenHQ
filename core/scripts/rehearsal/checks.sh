@@ -123,7 +123,7 @@ adapters() {
     # Legacy's data folder as the cutover resolves it: AIDENHQ_DATA_DIR in the checkout's .env (relative to it), else data/, links followed.
     unpaired=0
     if [ "$svc" = whatsapp ]; then
-      local co="/home/$U/aidenhq" dd; dd="$(sed -n 's/^[[:space:]]*AIDENHQ_DATA_DIR=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "$co/.env" 2>/dev/null | tail -1)"
+      local co="/home/$U/aidenhq" dd; dd="$(sed -n 's/^[[:space:]]*AIDENHQ_DATA_DIR=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "$co/.env" 2>/dev/null | tr -d '\r' | sed 's/[[:space:]]*$//' | tail -1)"
       dd="${dd:-data}"; case "$dd" in /*) ;; *) dd="$co/$dd" ;; esac; dd="$(readlink -f "$dd")"
       if [ ! -d "$dd" ]; then bad "legacy's data folder ($dd) cannot be read: whether WhatsApp had a session is unknown"; continue; fi
       find -L "$dd" -path '*/wa/session.db' -size +0 2>/dev/null | grep -q . || unpaired=1
