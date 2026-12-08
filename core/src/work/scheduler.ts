@@ -11,6 +11,7 @@ import { TICK } from "./subscribe.ts";
 import { plan } from "./board.ts";
 import { rebalance } from "./rebalance.ts";
 import { applyPending, authorityFor, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
+import { routineModel } from "./routine-model.ts";
 
 const DAY = 86_400_000;
 const STALE_DAYS = 14;
@@ -45,15 +46,6 @@ async function render(w: W, t: z.infer<typeof Template>, at: Date, tz: string | 
   });
 }
 
-// A routine's own `model` runs its tasks instead of the agent's (legacy admission's): a role resolves on whatever provider
-// runs, a model id is OpenRouter's (the loop's runEnv resolves both).
-async function routineModel(w: W, task: TaskId, t: z.infer<typeof Template>): Promise<void> {
-  if (!t.model) return;
-  const id = t.model.replace(/^openrouter\//, "");
-  const executor = id.startsWith("role:") ? { model: id } : { model: id, provider: "openrouter" };
-  await w.tx.query("update core.tasks set executor = coalesce(executor, $3::jsonb) where workspace_id = $1 and id = $2", [w.ws, task, JSON.stringify(executor)]);
-}
-
 // One run of a schedule: a task for its agent, carrying the routine's tools (a recipe's `uses`), so the run is held to them.
 // A routine's task points at its schedule, so the Board shows it as recurring and the stale pass leaves it alone.
 async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template>; tz: string | null }, input: { key: string; body: unknown }, markers?: string[]) {
@@ -69,7 +61,7 @@ async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: 
     ...(markers ? { markers } : {}),
   });
   await w.tx.query("update core.tasks set schedule_id = $3 where workspace_id = $1 and id = $2 and schedule_id is null", [w.ws, id, s.id]);
-  await routineModel(w, id, s.task_template);
+  await routineModel(w, id, s.task_template.model);
   return id;
 }
 
@@ -107,7 +99,7 @@ export async function runNow(w: W, schedule: string, b: { request: string; by: A
     effect: { key, item: key },
     input: { key, body: { kind: "run_now" } },
   });
-  await routineModel(w, id, t);
+  await routineModel(w, id, t.model);
   return id;
 }
 

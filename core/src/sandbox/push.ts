@@ -385,7 +385,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   // hidden. At the branch's tip now, never an older commit: a pin that ran late must not roll the module back.
   async function landed(p: ProposePrepared, pin: boolean): Promise<Record<string, string>> {
     const tip = pin ? await git.fetch(p.repo).then(() => git.resolve(p.repo, `refs/heads/${p.branch}`)).catch(() => undefined) : undefined;
-    const unpinned = pin && d.pin ? await d.pin(p.name, tip ?? p.expected).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed")) : undefined;
+    const unpinned = !pin || !d.pin ? undefined : tip ? await d.pin(p.name, tip).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed")) : "the branch's tip could not be read";
     return { repo: p.repo, branch: p.branch, commit: p.expected, ...(unpinned ? { not_applied: `landed in the instance repository, but the module could not be pinned yet: ${unpinned}` } : {}) };
   }
 

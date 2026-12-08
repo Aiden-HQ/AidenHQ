@@ -17,7 +17,7 @@ test("a message whose update failed is read back from history before the next on
   const td = new FakeTd().on("getMessageLocally", { id: 1, is_outgoing: true }).on("getScopeNotificationSettings", { mute_for: 0 });
   const store = openStore(tmp("t.sqlite"));
   const feed = updateFeed(store.db);
-  const ingest = createIngest({ td, store, feed, me: () => ME, excluded: new Set(), agentSends: new Set(), log });
+  const ingest = createIngest({ td, store, feed, now: () => (T0 + 60) * 1000, me: () => ME, excluded: new Set(), agentSends: new Set(), log });
   const ids = () => (feed.page(0, 100).updates as Update[]).map((u) => (u.kind === "message" ? u.message_id : u.kind)); // as: the page holds what ingest pushed
 
   // The first message of a chat not loaded yet: its chat lookup fails once; the history read that follows finds it.

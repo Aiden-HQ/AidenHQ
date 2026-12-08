@@ -83,7 +83,10 @@ function declared(models: Models, row: AgentRow, role: Role): AgentModels {
   if (own[p] || (id === "role:default" && !row.effort) || (!id.startsWith("role:") && p !== "openrouter")) return own;
   try {
     const base = models.resolve(id === "role:default" ? `role:${role}` : id);
-    return { ...own, [p]: { model: base.model, effort: row.effort || base.effort } };
+    const picks = { ...own, [p]: { model: base.model, effort: row.effort || base.effort } };
+    // Listed by the provider now, as the loop will ask.
+    models.resolveAgent(picks, role);
+    return picks;
   } catch (err) {
     if (!(err instanceof ModelError)) throw err;
     console.error(`loop: the agent's declared model ${id.slice(0, 120)} is not run (${err.message}): its role's pick runs`);

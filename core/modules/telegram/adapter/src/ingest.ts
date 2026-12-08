@@ -213,8 +213,8 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
     for (const { chat_id, last } of q.seen.all() as { chat_id: number; last: number }[]) await recover(chat_id, last); // as: the columns selected
   }
 
-  /** One chat's messages above `last`, read back from history and queued in order. */
-  async function recover(chat_id: number, last: number): Promise<void> {
+  /** One chat's messages above `last` (up to `upTo`), read back from history and queued in order. */
+  async function recover(chat_id: number, last: number, upTo = Infinity): Promise<void> {
     const floor = now() / 1000 - 30 * DAY;
     try {
       const c = fromTd(await td.invoke<Td.chat>({ _: "getChat", chat_id }));
@@ -230,7 +230,7 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
           continue;
         }
         stalled = false;
-        missed.push(...page.filter((m) => m.id > last && m.date >= floor));
+        missed.push(...page.filter((m) => m.id > last && m.id <= upTo && m.date >= floor));
         from = Math.min(...page.map((m) => m.id));
         if (from <= last || page.some((m) => m.date < floor)) break;
       }
@@ -243,12 +243,13 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
 
   return {
     /** Updates are handled one at a time, in order. TDLib redelivers none: a message whose update failed is read back from its
-     *  chat's history before the next update, so no later message raises the chat's recovery floor past it. */
+     *  chat's history before the next update, so no later message raises the chat's recovery floor past it. Only up to that
+     *  message: a later one is still to come as its own update (an agent's send, told apart there). */
     handle(u: TdUpdate): Promise<void> {
       chain = chain.then(() => process(u)).catch(async (err) => {
         o.log.warn({ update: u._, err: String(err).slice(0, 300) }, "update not handled");
         const m = (u as { message?: { chat_id?: unknown; id?: unknown } }).message; // as: a message update names its message; any other has none
-        if (typeof m?.chat_id === "number" && typeof m.id === "number") await recover(m.chat_id, (q.last.get(m.chat_id) as { last: number | null }).last ?? m.id - 1); // as: the column selected
+        if (typeof m?.chat_id === "number" && typeof m.id === "number") await recover(m.chat_id, (q.last.get(m.chat_id) as { last: number | null }).last ?? m.id - 1, m.id); // as: the column selected
       });
       return chain;
     },
