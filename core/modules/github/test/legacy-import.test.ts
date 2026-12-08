@@ -24,9 +24,11 @@ test("which task opened each PR carries as pr_tasks, by the task's legacy identi
   }));
   const run = () => legacyInvoke(h!.h, "github", root, [PR_TASKS], { identifiers: { "WOR-42": TASK } });
   const first = await run();
-  expect(first).toMatchObject({ ok: true, value: { counts: { pr_tasks: 1 } } });
-  expect((first as { value: { dropped: { why: string }[] } }).value.dropped.map((d) => d.why)).toEqual(expect.arrayContaining([expect.stringContaining("1 PR(s) whose ship:stop"), expect.stringContaining("1 PR(s) whose task")]));
+  expect(first).toMatchObject({ ok: true, value: { counts: { pr_tasks: 1, pr_holds: 1 } } });
+  expect((first as { value: { dropped: { why: string }[] } }).value.dropped.map((d) => d.why)).toEqual(expect.arrayContaining([expect.stringContaining("1 PR(s) whose task")]));
+  // The publisher's own hold carries, so `pr_hold` with `hold: false` lifts that label.
+  expect((await h.h.db.owner.pool.query("select repo, number, task_id from mod_github.pr_holds")).rows).toEqual([{ repo: "acme/app", number: 12, task_id: TASK }]);
   expect((await h.h.db.owner.pool.query("select repo, number, branch, task_id from mod_github.pr_tasks")).rows).toEqual([{ repo: "acme/app", number: 12, branch: "agent/WOR-42/fix", task_id: TASK }]);
-  expect(await run()).toMatchObject({ ok: true, value: { counts: { pr_tasks: 0 } } });
+  expect(await run()).toMatchObject({ ok: true, value: { counts: { pr_tasks: 0, pr_holds: 0 } } });
 });
 

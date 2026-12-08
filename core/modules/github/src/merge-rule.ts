@@ -20,7 +20,9 @@ const APPROVAL_OBSERVE = "aidenhq/approval-holds (observe)";
 /** The aggregate check a repository's CI may end with (the product's `ci-required`). */
 const GATE_CHECK = "ci-required";
 /** The label that holds a PR from every automatic merge. */
-const HOLD_LABEL = "ship:stop";
+export const HOLD_LABEL = "ship:stop";
+/** GitHub treats label names as one whatever their case: `Ship:Stop` is the hold. */
+export const isHold = (name: string): boolean => name.toLowerCase() === HOLD_LABEL;
 /** How long after the head's last check GitHub's BLOCKED may still be its merge state catching up. */
 const SETTLE_MS = 2 * 60_000;
 
@@ -199,7 +201,7 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
   if (pr.reviewDecision === "CHANGES_REQUESTED" || (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "CHANGES_REQUESTED")) return { do: "fail", why: "changes are requested on it" };
   if (pr.isDraft) return { do: "fail", why: "it is a draft" };
   if (pr.labels?.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 labels on it, so a hold can't be ruled out" };
-  if ((pr.labels?.nodes ?? []).some((l) => l.name === HOLD_LABEL)) return { do: "wait", why: `it carries the \`${HOLD_LABEL}\` label: merged once the label is removed` };
+  if ((pr.labels?.nodes ?? []).some((l) => isHold(l.name))) return { do: "wait", why: `it carries the \`${HOLD_LABEL}\` label: merged once the label is removed` };
   const rollup = rollupOf(pr);
   if (rollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its head, so not all of them can be read" };
   // The observe twin of the approval check never gates (neutral, or in progress while the module judges); the required one gates when it failed.

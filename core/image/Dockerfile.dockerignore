@@ -2,6 +2,7 @@
 !core/image
 !core/launcher/protocol.ts
 !core/modules/ci/template/.github/supply-chain
+!core/modules/code-review/recipe
 **/node_modules
 core/image/Dockerfile*
 core/image/ui-review/test
