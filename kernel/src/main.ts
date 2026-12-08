@@ -89,6 +89,7 @@ import type { Executor } from "../sdk/src/executor.ts";
 import { createApply, hostApply } from "./apply.ts";
 import { applyLockHeld, applySides, checkoutMain, checkoutTree, compilerStamp, createSettingsChanges } from "./settings-change.ts";
 import { loadInputs } from "../../scripts/compiler/inputs.ts";
+import { ensureEventsPlugin } from "../../scripts/paperclip-events.ts";
 import { createCompileCheck } from "./compile-check.ts";
 import { appBuildOf, appService, dockerRun, ensureContextImage, ensureUploadedImage } from "./local-images.ts";
 import { noBox, remoteBuilder } from "./kube/cloudbuild.ts";
@@ -487,6 +488,24 @@ afterPrevious(() => {
 // The instance's products map (instance.yaml `projects:`): a repo moved into a product moves its project, at start and after an apply.
 loop("project sync", () => projects.sync(), 60_000);
 if (selfHosted) once(() => void advisories.tick(), 30_000);
+// The kernel's Paperclip plugin (scripts/paperclip-events.ts): a record left in `status: error` fails every agent write for the
+// life of that state (a retryable 502), so recover it between applies; a healthy record costs one GET and logs nothing.
+const eventsPluginPass = () => {
+  const lock = applyLockHeld(env("AIDENHQ_DIR", repo));
+  return ensureEventsPlugin({
+    api: asApi(async (p, init) => {
+      const r = await cpApi(p, init);
+      if (!r.ok) throw new Error(`control plane ${String(init.method ?? "GET")} ${p.split("?")[0]} → ${r.status}`);
+      return r;
+    }),
+    step: log, skipIfLocked: () => lock?.() === true,
+    pluginDir: path.join(repo, "services/paperclip-events"), stateFile: path.join(configDir, "grants", "paperclip-events-installed.json"),
+  });
+};
+if (selfHosted) {
+  loop("paperclip plugin check", eventsPluginPass, 2 * 60_000);
+  once(() => void eventsPluginPass().catch((e) => log("paperclip plugin check failed", { err: errText(e) })), 15_000);
+}
 // The public front door's certificate (exposure public, compiled into config/exposure; the IP is the host's .env): hourly.
 const certWatch = createCertWatch({
   ip: () => { try { return readFileSync(path.join(configDir, "exposure"), "utf8").trim() === "public" ? env("AIDENHQ_PUBLIC_IP") || undefined : undefined; } catch { return undefined; } },

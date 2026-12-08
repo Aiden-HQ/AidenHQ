@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 import { dirHash } from "../dir-hash.ts";
 import { ensureEventsPlugin, pluginVersion } from "../paperclip-events.ts";
 
-/** A plugin dir as mounted (package.json + manifest.js + post.js) and the Paperclip API that answers with an install. */
-function fixture(post: string) {
+/** A plugin dir as mounted (package.json + manifest.js + post.js) and the Paperclip API that answers `plugins` (none: an empty list). */
+function fixture(post: string, plugins: { id: string; pluginKey: string; version: string; status: string }[] = [{ id: "p1", pluginKey: "aidenhq.events", version: "0.4.0", status: "active" }]) {
   const root = mkdtempSync(join(tmpdir(), "pce-"));
   const pluginDir = join(root, "plugin");
   mkdirSync(pluginDir, { recursive: true });
@@ -21,7 +21,7 @@ function fixture(post: string) {
   const calls: { method: string; path: string }[] = [];
   const api = async (method: string, path: string) => {
     calls.push({ method, path });
-    if (method === "GET" && path === "/api/plugins") return { json: [{ id: "p1", pluginKey: "aidenhq.events", version: "0.4.0", status: "active" }] };
+    if (method === "GET" && path === "/api/plugins") return { json: plugins };
     return { json: {} };
   };
   return { root, pluginDir, stateFile: join(root, "state", "installed.json"), calls, api };
@@ -92,4 +92,53 @@ test("ensureEventsPlugin drops the stamp before reinstalling, so an interrupted 
 test("the repository's own plugin has equal manifest.js and package.json versions", async () => {
   const pluginDir = fileURLToPath(new URL("../../services/paperclip-events", import.meta.url));
   assert.match(await pluginVersion(pluginDir), /^\d+\.\d+\.\d+$/);
+});
+
+test("ensureEventsPlugin reinstalls a plugin record Paperclip left in status error", async () => {
+  const f = fixture("export const SCOPES = ['own'];\n", [{ id: "p1", pluginKey: "aidenhq.events", version: "0.4.0", status: "error" }]);
+  mkdirSync(join(f.root, "state"), { recursive: true });
+  writeFileSync(f.stateFile, dirHash(f.pluginDir));
+  const steps: string[] = [];
+  await ensureEventsPlugin({ api: f.api as any, step: (m) => steps.push(m), pluginDir: f.pluginDir, stateFile: f.stateFile });
+  assert.deepEqual(f.calls.map((c) => `${c.method} ${c.path}`), ["GET /api/plugins", "DELETE /api/plugins/p1", "POST /api/plugins/install"]);
+  assert.deepEqual(steps, [`Installed the kernel's Paperclip plugin 0.4.0 (${dirHash(f.pluginDir).slice(0, 12)})`]);
+});
+
+test("ensureEventsPlugin installs the plugin when Paperclip has no record of it", async () => {
+  const f = fixture("export const SCOPES = ['own'];\n", []);
+  const steps: string[] = [];
+  await ensureEventsPlugin({ api: f.api as any, step: (m) => steps.push(m), pluginDir: f.pluginDir, stateFile: f.stateFile });
+  assert.deepEqual(f.calls.map((c) => `${c.method} ${c.path}`), ["GET /api/plugins", "POST /api/plugins/install"]);
+  assert.equal(steps.length, 1);
+});
+
+test("a pass skips when an apply takes the lock while the plugin list is being read", async () => {
+  const f = fixture("export const SCOPES = ['own'];\n", [{ id: "p1", pluginKey: "aidenhq.events", version: "0.4.0", status: "error" }]);
+  let held = false;
+  const api = async (method: string, path: string) => {
+    const page = await f.api(method, path);
+    if (method === "GET") held = true;
+    return page;
+  };
+  const steps: string[] = [];
+  await ensureEventsPlugin({ api: api as any, step: (m) => steps.push(m), pluginDir: f.pluginDir, stateFile: f.stateFile, skipIfLocked: () => held });
+  assert.deepEqual(f.calls.map((c) => `${c.method} ${c.path}`), ["GET /api/plugins"]);
+  assert.match(steps[0]!, /apply holds the host lock/);
+});
+
+test("ensureEventsPlugin reinstalls a plugin at another version", async () => {
+  const f = fixture("export const SCOPES = ['own'];\n", [{ id: "p1", pluginKey: "aidenhq.events", version: "0.3.9", status: "active" }]);
+  mkdirSync(join(f.root, "state"), { recursive: true });
+  writeFileSync(f.stateFile, dirHash(f.pluginDir));
+  await ensureEventsPlugin({ api: f.api as any, step: () => {}, pluginDir: f.pluginDir, stateFile: f.stateFile });
+  assert.deepEqual(f.calls.map((c) => `${c.method} ${c.path}`), ["GET /api/plugins", "DELETE /api/plugins/p1", "POST /api/plugins/install"]);
+});
+
+test("a pass skips while an apply holds the host lock, touching nothing", async () => {
+  const f = fixture("export const SCOPES = ['own'];\n", [{ id: "p1", pluginKey: "aidenhq.events", version: "0.4.0", status: "error" }]);
+  const steps: string[] = [];
+  await ensureEventsPlugin({ api: f.api as any, step: (m) => steps.push(m), pluginDir: f.pluginDir, stateFile: f.stateFile, skipIfLocked: () => true });
+  assert.deepEqual(f.calls, []);
+  assert.equal(steps.length, 1);
+  assert.match(steps[0]!, /apply holds the host lock/);
 });
