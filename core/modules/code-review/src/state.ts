@@ -93,11 +93,11 @@ export async function recordReview(tx: Tx, run: string, review: unknown, o: { cl
   // A review that had to drop important findings (its verifier did not finish, or the result was cut to fit) did not finish: the
   // gate waits on it as a failed run, never passes the head as clean.
   const lost = isMap(review.withheld) ? num(review.withheld.important) || 0 : 0;
-  if (lost > 0) await tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1", [run, `the review withheld ${lost} important finding${lost === 1 ? "" : "s"}: it did not finish`]);
+  if (lost > 0) await tx.query("update runs set status = 'failed', why = $2, review = $3, ended_at = now() where id = $1", [run, `the review withheld ${lost} important finding${lost === 1 ? "" : "s"}: it did not finish`, JSON.stringify(review)]);
   else {
     // Partial coverage is said, never waited on (legacy): the next review of the PR reads it whole.
     const partial = isMap(review.coverage) && typeof review.coverage.incomplete === "string" && review.coverage.incomplete ? review.coverage.incomplete.slice(0, 500) : null;
-    await tx.query("update runs set status = 'done', posted = 'pending', partial = $2, ended_at = now() where id = $1", [run, partial]);
+    await tx.query("update runs set status = 'done', posted = 'pending', partial = $2, review = $3, ended_at = now() where id = $1", [run, partial, JSON.stringify(review)]);
   }
   return { filed, fixed: closed.rowCount };
 }

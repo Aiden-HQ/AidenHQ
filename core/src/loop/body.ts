@@ -15,7 +15,7 @@ import { fence } from "./fence.ts";
 import { bareCall, lostRepeat, parse, type ParseTurn } from "./parse.ts";
 import { fromComputer, suspends, type Item } from "./render.ts";
 import type { CodeSession } from "../sandbox/index.ts";
-import type { DeployPort, FlowRead, LinkedState, PageFetch, SetupGuidePort, TaskSearch, TaskWaits } from "./core-kit.ts";
+import type { DeployPort, LinkedState, PageFetch, SetupGuidePort, TaskSearch, TaskWaits } from "./core-kit.ts";
 import type { StreamBus } from "./stream.ts";
 import { billedTurn } from "./billing.ts";
 import { coreToolOf, refOf, sideCall, type BilledCall, type Status } from "./tools.ts";
@@ -69,7 +69,6 @@ type BodyDeps = ContextDeps & {
   fetchPage?: PageFetch;
   searchTasks?: TaskSearch;
   deploy?: DeployPort;
-  flowReport?: FlowRead;
   waits?: TaskWaits;
   linkedState?: LinkedState;
 };

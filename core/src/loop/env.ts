@@ -5,7 +5,7 @@ import type { Store } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import { AgentModels, ModelError, type Models, type Role } from "../models/index.ts";
 import type { ContextDeps } from "./context.ts";
-import type { DeployPort, FlowRead, LinkedState, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
+import type { DeployPort, LinkedState, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
 import type { IsolatedRun } from "./pdf.ts";
 import type { BilledCall, ToolEnv } from "./tools.ts";
 
@@ -20,7 +20,6 @@ export type EnvDeps = Pick<ContextDeps, "prompts" | "skills" | "facts" | "now"> 
   fetchPage?: PageFetch;
   searchTasks?: TaskSearch;
   deploy?: DeployPort;
-  flowReport?: FlowRead;
   linkedState?: LinkedState;
 };
 
@@ -77,7 +76,6 @@ export async function runEnv(d: EnvDeps, a: AttemptCtx): Promise<{ row: AgentRow
     ...(d.fetchPage ? { fetchPage: d.fetchPage } : {}),
     ...(d.searchTasks ? { searchTasks: d.searchTasks } : {}),
     ...(d.deploy ? { deploy: d.deploy } : {}),
-    ...(d.flowReport ? { flowReport: d.flowReport } : {}),
     ...(d.linkedState ? { linkedState: d.linkedState } : {}),
     counters: { created: 0, advice: 0 },
   };

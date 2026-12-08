@@ -194,6 +194,9 @@ const Tools = z.strictObject({
   // Destructive tools gated in code by their own deterministic check, made again right before sending (product-only;
   // `sends.<tool>.recheck: true`): a module that lists one under its own `calls` may make it with no agent and no review.
   gated: z.array(ToolName).optional(),
+  // Tools an agent holding the key tool also holds (the tool is useless without them, such as the read of a result the key tool may
+  // leave running): the grant seed adds them beside it, so an existing grant of the key tool needs no edit.
+  companions: z.record(ToolName, z.array(ToolName).min(1)).optional(),
 });
 
 const Connection = z
@@ -623,6 +626,17 @@ const App = z
         reads: z.array(Prefix).optional(),
       })
       .optional(),
+    // The app's own people roles beside the core blocked, member and admin: each a name and one line of plain text that says what it
+    // lets a person do. Assignable on the app's Access page and by its maintainer; `app_roles` and the page show the meanings.
+    roles: z
+      .array(
+        z.strictObject({
+          name: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/, "a role name is lowercase letters, digits and -").refine((n) => !["blocked", "member", "admin"].includes(n), "blocked, member and admin are core roles"),
+          meaning: z.string().min(1).max(120).refine((m) => !/[\p{Cc}<>]/u.test(m), "a meaning is one line of plain text"),
+        }),
+      )
+      .max(10)
+      .optional(),
     // app_check's pages to render and agent-API paths to read, instead of the inferred `/` and `<first api path>/schema`; []
     // turns a kind off. Declared paths are judged strictly.
     checks: z.strictObject({ render: z.array(Prefix).max(5).optional(), agent: z.array(Prefix).max(5).optional() }).optional(),
@@ -640,6 +654,8 @@ const App = z
     for (const p of a.checks?.agent ?? []) if (a.api && !a.api.paths.some((r) => p === r || p.startsWith(r.endsWith("/") ? r : `${r}/`))) fail("checks", `checks.agent ${p} isn't under api.paths`);
     const actions = (a.actions ?? []).map((x) => x.name);
     if (new Set(actions).size !== actions.length) fail("actions", "action names are unique");
+    const roles = (a.roles ?? []).map((x) => x.name);
+    if (new Set(roles).size !== roles.length) fail("roles", "role names are unique");
   });
 
 /** One field of a secret-map entry the owner types on a module page. */
