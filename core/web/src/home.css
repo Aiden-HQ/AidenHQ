@@ -3,7 +3,6 @@
 .home-head { display: grid; gap: 6px; }
 .home-date { margin: 0; font-size: var(--text-md); color: var(--muted); font-variant-numeric: tabular-nums; }
 .home-head h1 { margin: 0; font-size: var(--text-3xl); font-weight: 700; letter-spacing: -0.025em; line-height: 1.2; text-wrap: balance; }
-.home-banner-actions { display: flex; gap: 6px; }
 
 /* Home's rows (Needs you | Waiting on, Today | Since): two equal halves, one gutter for both; a lone cell takes the row; stacked on a phone. */
 .home-pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--stack); align-items: stretch; }
@@ -12,7 +11,6 @@
 /* Cards in a row share the taller one's height (10 rows beside 9 makes both 10; 9 and 9 stay 9); rows stay at the top. */
 .home-pair-cell > * { flex: 1 1 auto; }
 .home-side { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--stack); align-content: start; }
-.home-side > .ui-detail, .home-side > div > .ui-detail { width: auto; }
 .home-bone { display: block; width: 100%; border-radius: var(--radius); }
 
 .home-keys { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
@@ -66,7 +64,6 @@
 .home-explain { justify-self: start; }
 /* Every item of Since, expanded, is read in full. */
 .home-since-all .ui-digest-row, .home-since-all .ui-digest-text { white-space: normal; }
-.home-ident { font-family: var(--mono); font-size: var(--text-sm); color: var(--muted); }
 .home-draft { margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: var(--radius-md); background: var(--surface-2); color: var(--text); font-size: var(--text-body); line-height: 1.55; white-space: pre-line; }
 .home-done { display: flex; align-items: center; gap: 8px; margin: 0; font-weight: 600; color: var(--ok-text); }
 .home-since-who { display: block; padding: 0 0 2px; font-size: var(--text-sm); }

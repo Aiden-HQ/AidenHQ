@@ -1,6 +1,6 @@
 // Settings reads and saves on the kernel's revision API, shared by the pages that edit a setting where it lives: an agent's
 // fields, a module's settings tab, Agents › Modules' switch. The settings lane's cards use the same routes.
-import { kernel, path, type C, type In, type Of } from "./kernel";
+import { kernel, type C, type In, type Of } from "./kernel";
 
 export type SettingRow = Of<typeof C.SettingRow>;
 export type SettingSubject = SettingRow["subject"];
@@ -26,6 +26,4 @@ export const settingsApi = {
   skills: () => kernel.get<Of<typeof C.SkillList>>("/api/skills"),
   /** Retry that refused update (named by its manifest, the one shown): the loop re-runs it through the review as the owner's own request. */
   retryUpdate: (manifestSha256: string) => kernel.post<Of<typeof C.UpdateRetried>>("/api/settings/updates/retry", { manifestSha256 } satisfies In<typeof C.UpdateRetry>),
-  /** A module's on/off is its `module` setting: the route keeps the pinned source with it. */
-  toggleModule: (name: string, on: boolean, base?: number) => kernel.post<Saved>(path`/api/modules/${name}`, { on, ...(base === undefined ? {} : { base }) } satisfies In<typeof C.ModuleToggle>),
 };

@@ -117,14 +117,6 @@ export function startUpdates(d: Deps) {
   return { loop, ...startUpdateLoop(loop) };
 }
 
-/**
- * The owner's Retry on a refused update (Settings › Updates and the refusal's notice): re-runs the exact release and manifest
- * the reviewer refused through the review again, as the owner's own request, whatever the hour and with auto-updates off.
- */
-export function retryRefusedUpdate(d: Deps): (manifestSha256?: string) => Promise<string> {
-  return (manifestSha256?: string) => createUpdateLoop(loopDeps(d)).retryRefused(manifestSha256);
-}
-
 type Refused = { release: string; manifestSha256: string; reason: string; at: Date };
 /** The update loop's owner entry points for the Board: Update now, Retry, and the refusal Retry offers. */
 export function ownerUpdates(d: Deps): { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<Refused | undefined>; status(): Promise<{ running: string | null; available: { release: string; notes: string[] } | null; phase: string; settled: boolean; error: string | null }> } {

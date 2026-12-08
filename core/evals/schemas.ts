@@ -50,9 +50,10 @@ export function agentGrants(modulesDir: string, agent: string): Map<string, Gran
 }
 
 const ToolLists = z.looseObject({ read: z.array(z.string()).default([]), write: z.array(z.string()).default([]), destructive: z.array(z.string()).default([]), named: z.array(z.string()).default([]) });
-const AgentDecl = z.looseObject({ skills: z.array(z.string()).optional(), connections: z.record(z.string(), z.unknown()).optional() });
+const AgentDecl = z.looseObject({ skills: z.array(z.string()).optional(), connections: z.record(z.string(), z.unknown()).optional(), reports_to: z.string().optional() });
 const ModuleManifest = z.looseObject({
   name: z.string().optional(),
+  provides: z.array(z.string()).optional(),
   agents: z.record(z.string(), AgentDecl).optional(),
   agent_skills: z.record(z.string(), z.array(z.string())).optional(),
   connections: z.record(z.string(), z.looseObject({ tools: ToolLists.optional() })).optional(),
@@ -67,6 +68,21 @@ const manifests = (modulesDir: string) =>
     const parsed = ModuleManifest.safeParse(parse(readFileSync(file, "utf8")));
     return parsed.success ? [{ name: parsed.data.name ?? m, dir: join(modulesDir, m), manifest: parsed.data }] : [];
   });
+
+/** The fleet's shape as the modules declare it: whom each agent reports to, and the settler (`provides: [fleet_ops]`'s agent). */
+export function fleetShape(modulesDir: string): { reportsTo: Map<string, string>; settler?: string } {
+  const reportsTo = new Map<string, string>();
+  let settler: string | undefined;
+  for (const m of manifests(modulesDir)) {
+    const keys = Object.keys(m.manifest.agents ?? {});
+    for (const k of keys) {
+      const to = m.manifest.agents?.[k]?.reports_to;
+      if (to) reportsTo.set(k, to);
+    }
+    if (m.manifest.provides?.includes("fleet_ops") && keys.length === 1) settler = keys[0];
+  }
+  return { reportsTo, ...(settler ? { settler } : {}) };
+}
 
 /** An agent as its module ships it: the module's handbook (`agents/<key>/AGENTS.md`) and the instance's rules for it, and its skills (its own list, then those other modules add to it by key). */
 export type ShippedAgent = { module: string; handbook: string; skills: string[] };

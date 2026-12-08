@@ -1,8 +1,6 @@
-// The detail of one item beside its list, sliding in from the right. Non-modal: no backdrop, the page stays usable.
-// Escape closes it and focus goes back to what opened it; on a phone it fills the screen. The caller places it (e.g.
-// Home's side column); it is --pane-w wide where there is room.
-import { useEffect, useId, useRef, useState } from "react";
-import { Kbd } from "./Kbd";
+// The behaviour of a side pane (SidePanel): slides in from the right, non-modal, Escape closes it and focus goes back to what
+// opened it.
+import { useEffect, useRef, useState } from "react";
 
 /** The open panes, oldest first: one Escape closes one pane (the one holding focus, else the newest). */
 const panes: HTMLElement[][] = [];
@@ -48,20 +46,4 @@ export function usePane(open: boolean, onClose: () => void) {
     leaving: shown && !open,
     onAnimationEnd: (e: React.AnimationEvent) => e.target === e.currentTarget && !open && setShown(false),
   };
-}
-
-export function DetailPane({ open, title, onClose, actions, children }: { open: boolean; title: React.ReactNode; onClose: () => void; actions?: React.ReactNode; children: React.ReactNode }) {
-  const p = usePane(open, onClose);
-  const id = useId();
-  if (!p.shown) return null;
-  return (
-    <aside ref={p.ref} className={`ui-pane ui-detail${p.leaving ? " leaving" : ""}`} aria-labelledby={id} onAnimationEnd={p.onAnimationEnd}>
-      <header className="ui-detail-head">
-        <h2 id={id}>{title}</h2>
-        <button type="button" className="btn quiet sm" onClick={onClose} aria-label="Close details">Close <Kbd>Esc</Kbd></button>
-      </header>
-      <div className="ui-detail-body">{children}</div>
-      {actions && <footer className="ui-detail-actions">{actions}</footer>}
-    </aside>
-  );
 }

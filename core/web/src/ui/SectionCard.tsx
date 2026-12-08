@@ -1,5 +1,5 @@
 // A card with a header: its title, a count of what needs the owner (amber), a muted note, and one action on the right.
-// `flush` drops the body's padding for a list of rows (DecisionRow, DigestList).
+// `flush` drops the body's padding for a list of rows (DigestList).
 export function SectionCard({ title, meta, count, action, flush, children }: { title: React.ReactNode; meta?: React.ReactNode; count?: number; action?: React.ReactNode; flush?: boolean; children: React.ReactNode }) {
   return (
     <section className="ui-sc">

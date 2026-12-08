@@ -191,17 +191,6 @@ export function volumeOwners(m: CoreManifest, enabled: string[]): { volume: stri
     .sort((a, b) => a.volume.localeCompare(b.volume));
 }
 
-/** The settings each enabled module's entries read (`${settings.k}` in an environment, the keys of a `when`). */
-export function settingsRead(m: CoreManifest, module: string): string[] {
-  const spec = moduleServicesOf(m, module);
-  const keys = new Set<string>();
-  for (const s of Object.values(spec.services)) {
-    for (const v of Object.values(s.env ?? {})) for (const [, k = ""] of v.matchAll(SETTING_REF)) keys.add(k);
-    for (const k of Object.keys(s.when ?? {})) keys.add(k);
-  }
-  return [...keys].sort();
-}
-
 // A local or third-party module's own container, as the kernel sends it (`ModuleServiceSpec`, `module_services` of the host-apply
 // body). The kernel names no mount, socket, secret or network: this derives them all, so one rule places every such service.
 const PLACED_DATA = "/data";

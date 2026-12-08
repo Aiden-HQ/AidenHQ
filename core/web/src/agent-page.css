@@ -37,7 +37,6 @@ a.agp-ctx:hover { color: var(--text); text-decoration: underline; }
 .tl-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-hover); }
 .tl-head { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; font-size: var(--text-row); }
 .tl-time { flex: none; min-width: 4.6em; white-space: nowrap; color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
-.tl-trigger { flex: none; padding: 1px var(--sp-2); border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent); font-size: var(--text-sm); font-weight: 550; white-space: nowrap; }
 .tl-task { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 550; text-decoration: none; }
 a.tl-task:hover { text-decoration: underline; }
 .tl-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-3); margin: 0; font-size: var(--text-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -45,7 +44,6 @@ a.tl-task:hover { text-decoration: underline; }
 .tl-why { margin: 0; font-size: var(--text-sm); color: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; }
 .tl-why.bad { color: var(--bad-text); }
 .tl-writes { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: var(--text-sm); }
-.tl-step { overflow-wrap: anywhere; white-space: pre-wrap; }
 @media (max-width: 720px) {
   .tl-head { flex-wrap: wrap; row-gap: 4px; }
   .tl-task { flex-basis: 100%; order: 5; white-space: normal; }
