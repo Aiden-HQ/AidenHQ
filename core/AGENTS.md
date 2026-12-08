@@ -147,7 +147,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   the files (`task_files`, `task_file_read`: text, a PDF as its text (poppler's pdftotext, run in the module workers' bwrap sandbox: no network, no vault, no kernel env), or a PNG/JPEG/GIF/WebP up to 5 MB the model sees as an `input_image` part after the call batch; `task_file_upload`), `task_block` (first-class blockers, `core.task_blockers`: the
   blocked task's agent runs again when the last one closes), `task_handoff`, `task_join` and `task_approvals`. The rest are granted
   per agent like any connection's tools (`core: [<tool>]`, rows written at start; a tool's `granted` and `settler` flags in `src/loop/tools.ts` and `src/loop/task-tools.ts`): the chief of staff's
-  fleet reads (`fleet_status`, `flow_report`: totals, the declared journeys and code churn over the last days) and `fleet_control`, `chat_open`, `task_stale`, and the Researcher's `task_recurring`,
+  fleet reads and `fleet_control`, `chat_open`, `task_stale`, and the Researcher's `task_recurring`,
   `task_merge` and `task_pass_on`. A tool that carries the owner's words (`task_pass_on`, `chat_open`,
   `fleet_control`'s quote) takes the id of the owner's own comment and copies it as theirs, never text from the agent. A module tool that does
   (the apps platform's `app_request_from_owner`: files the words as an in-app access request, which the app builder answers by id) reads them

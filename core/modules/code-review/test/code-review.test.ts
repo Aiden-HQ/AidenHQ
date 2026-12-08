@@ -133,9 +133,10 @@ test("a run's detail carries its review, findings with outcomes and the open PR'
   await h.db.owner.pool.query(`insert into ${T}.run_findings (run, id, severity, path, line, title, why, evidence) values ($1, 's1', 'important', 'src/db.ts', 9, 'sql built from input', 'user text reaches a query', 'select ${"`"}x${"`"}')`, [sec?.run]);
   const r = (await tool(h, "code_review_report", { repo: REPO, commit: C })) as { ok: { verdict: string; markdown: string } };
   expect(r.ok.verdict).toBe("blocked");
-  expect(r.ok.markdown).toContain("## security");
-  expect(r.ok.markdown).toContain("**important** src/db.ts:9: sql built from input");
-  expect(r.ok.markdown).toContain("## performance");
+  expect(r.ok.markdown).toContain("### Security");
+  expect(r.ok.markdown).toContain("#### sql built from input");
+  expect(r.ok.markdown).toContain("important · `src/db.ts:9`");
+  expect(r.ok.markdown).toContain("- performance: ran");
   expect(await tool(h, "code_review_report", { repo: REPO, commit: "d".repeat(40) })).toMatchObject({ error: expect.stringContaining("no repo review") });
 });
 
@@ -157,6 +158,33 @@ test("a repo review's report keeps a failed run's lens and counts a retried targ
   // A rerun id the carried-over engine made ends in -again.
   await sql(`insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ('cr-bbbbbbbbbbbbbbbb-again', $1, 7, $2, 'open', 'auto', 'codex', 'm', 'medium', true, 'queued')`, [REPO, A]);
   expect(await tool(h, "code_review_run_detail", { id: "cr-bbbbbbbbbbbbbbbb-again" })).toMatchObject({ ok: { run: { id: "cr-bbbbbbbbbbbbbbbb-again", status: "queued" }, findings: [] } });
+});
+
+test("a run stores its review whole: run detail returns it, and the report reads its cost, coverage, merged findings and fix briefs", async () => {
+  h = await reviewWorld({ code_review: WATCHED });
+  const [queued] = (await deliver(h, event("pull_request.opened", A))).filter((e) => "run" in e) as unknown as { run: string }[];
+  const run = queued?.run ?? (await rows(h, `select id from ${T}.runs`))[0]?.id;
+  await finishCheck(h, run, { findings: [imp("f1")], coverage: { reviewed: ["src/a.ts"], excluded: [], incomplete: null }, cost_usd: 0.42, withheld: { important: 0, nit: 0, pre_existing: 0 }, stale_guidance: [] });
+  await postOutcome(h, run);
+  const d = (await tool(h, "code_review_run_detail", { id: run })) as { ok: { run: { review: { cost_usd: number; coverage: { reviewed: string[] } } } } };
+  expect(d.ok.run.review).toMatchObject({ cost_usd: 0.42, coverage: { reviewed: ["src/a.ts"] } });
+  // A repo review: two targets report one finding (overlapping lines, one title) with a fix brief, one run covered part, costs add up.
+  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: C, lenses: ["security", "correctness"] })) as { ok: { runs: { run: string }[] } };
+  const [a, b] = out.ok.runs.map((r) => r.run);
+  const f = (option: string, line: number, end: number) => ({ id: `${option}1`, severity: "important", path: "src/db.ts", line, end_line: end, title: "sql built from input", why: "user text reaches a query", evidence: "q(x)", fix_brief: "bind the value", option, lens: "security" });
+  const review = (findings: unknown[], cost: number, incomplete: string | null) => JSON.stringify({ findings, cost_usd: cost, coverage: { reviewed: [], excluded: [], incomplete }, withheld: { important: 0, nit: 0, pre_existing: 0 } });
+  await h.db.owner.pool.query(`update ${T}.runs set status = 'done', review = $2 where id = $1`, [a, review([f("security", 9, 12)], 0.25, null)]);
+  await h.db.owner.pool.query(`update ${T}.runs set status = 'done', review = $2 where id = $1`, [b, review([f("correctness", 11, 14)], 0.5, "half the files were unreadable")]);
+  const r = (await tool(h, "code_review_report", { repo: REPO, commit: C })) as { ok: { verdict: string; markdown: string } };
+  expect(r.ok.verdict).toBe("blocked");
+  // The two findings are one entry, found by both options, lines 9-14, with the fix brief and a fix prompt line.
+  expect(r.ok.markdown.match(/#### sql built from input/g)).toHaveLength(1);
+  expect(r.ok.markdown).toContain("`src/db.ts:9-14` · found by security, correctness");
+  expect(r.ok.markdown).toContain("Fix: bind the value");
+  expect(r.ok.markdown).toContain("- correctness: partial: half the files were unreadable");
+  expect(r.ok.markdown).toContain("- Total: $0.75");
+  expect(r.ok.markdown).toContain("## Fix prompt");
+  expect(r.ok.markdown).toContain("- src/db.ts:9: sql built from input. bind the value");
 });
 
 test("bulk off, review still fed", async () => {

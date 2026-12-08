@@ -19,16 +19,20 @@ export type AppsData = {
   vault: Vault;
   port: AppPort;
   reader: ReturnType<typeof warehouseReader>;
+  /** How long one call waits for a run before it answers with the run's handle (tests shorten it). */
+  runWaitMs?: number;
 };
 
 // Session headers outlive the 300 s identity token, so the agent never gets them.
 const SESSION_HEADERS = new Set(["set-cookie", "set-cookie2"]);
 const HEADER_CAP = 4096;
 const SCRIPT = /^[a-z0-9][a-z0-9:_-]{0,63}$/;
-// A script runs inside the tool call, and a connection's call limit is at most 300 s (the manifest's `timeout_s` cap): the
-// script's own limit sits under it with room for the kill grace and the launcher's round trip. Legacy's 10 minutes needs the
-// run to outlive one call, which the platform does not offer.
-const RUN_LIMIT_MS = 240_000;
+// A script may run up to 10 minutes (legacy's limit), but one tool call lasts at most 300 s (the manifest's `timeout_s` cap): a call waits
+// RUN_WAIT_MS for the run, then answers `running` with the run's handle, and `app_run_result` with that handle waits again.
+const RUN_LIMIT_MS = 600_000;
+const RUN_WAIT_MS = 240_000;
+// A finished run's result stays readable this long.
+const RUN_KEEP_MS = 3_600_000;
 const ROLE = /^[a-z][a-z0-9-]{1,30}$/;
 const NAME = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
 const EMAIL = z.string().max(200).transform((e) => e.trim().toLowerCase()).pipe(z.string().regex(/^[^@\s]+@[^@\s]+$/));
@@ -210,7 +214,20 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     }),
   );
 
-  // `app_run_request`: `npm run <script>` once in the running app, by its owner alone (never a platform agent, never an app).
+  // `app_run_request`: `npm run <script>` once in the running app, by its owner alone (never a platform agent, never an app). It runs up
+  // to RUN_LIMIT_MS; past one call's wait the answer is `{ running: true, handle }`, and `apps.exec_result` (`app_run_result`) waits on that handle.
+  type Outcome = { exitCode: number | null; timedOut: boolean; output: string };
+  type Run = { app: string; owner: string; script: string; startedAt: string; outcome?: Outcome; failed?: string; ended: Promise<void> };
+  const runs = new Map<string, Run>();
+  const waitMs = d.runWaitMs ?? RUN_WAIT_MS;
+  const answer = async (id: string, r: Run) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = await Promise.race([r.ended.then(() => true), new Promise<false>((res) => { timer = setTimeout(() => res(false), waitMs); timer.unref?.(); })]);
+    clearTimeout(timer);
+    if (!waited) return { running: true, handle: id, app: r.app, script: r.script, started_at: r.startedAt };
+    if (r.failed !== undefined) throw new HostRefused(r.failed);
+    return r.outcome!;
+  };
   add("apps.exec", z.strictObject({ name: NAME, script: z.string() }), (call, a) => before(async () => {
     const who = await whoOf(call);
     const app = await appOf(a.name);
@@ -220,7 +237,23 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     if (!run) throw new HostRefused("this install's deploy port cannot run commands inside an app yet");
     const s = await d.port.status(app.name);
     if (s?.state !== "running") throw new HostRefused(`app ${app.name} isn't running: deploy or restart it first`);
-    return run(app.name, s.gen, a.script, RUN_LIMIT_MS);
+    const id = `run_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+    const r: Run = { app: app.name, owner: app.owner, script: a.script, startedAt: new Date().toISOString(), ended: Promise.resolve() };
+    r.ended = run(app.name, s.gen, a.script, RUN_LIMIT_MS).then(
+      (o) => { r.outcome = o; },
+      (e: unknown) => { r.failed = errText(e); },
+    ).finally(() => { setTimeout(() => runs.delete(id), RUN_KEEP_MS).unref?.(); });
+    runs.set(id, r);
+    return answer(id, r);
+  }));
+  // `app_run_result`: the run's result when it has finished, else (after one call's wait) `running` again. A run is lost when the kernel restarts.
+  add("apps.exec_result", z.strictObject({ name: NAME, handle: z.string().regex(/^run_[0-9a-f]{16}$/) }), (call, a) => before(async () => {
+    const who = await whoOf(call);
+    const app = await appOf(a.name);
+    if (who.app !== undefined || who.key !== app.owner) throw new HostRefused(`only ${app.name}'s owner (${app.owner}) can read a command's result in it`);
+    const r = runs.get(a.handle);
+    if (!r || r.app !== app.name) throw new HostRefused(`no run ${a.handle} of ${app.name} is known (the kernel restarted since, or it ended over an hour ago): check the app's logs and state before running it again`);
+    return answer(a.handle, r);
   }));
 
   // The people roles of a shared app (core.app_roles, core.app_access: the gate reads them).
@@ -247,7 +280,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   add("apps.roles", z.strictObject({ name: NAME }), async (call, a) => {
     const s = await shared(call, a.name);
     const v = await accessView(d.store.pool, d.ws, a.name, s.host);
-    // `roles` are the role definitions (core blocked, member, admin, and any role of the app's own already in use, with meanings).
+    // `roles` are the role definitions (core blocked, member, admin, the roles the app declares in its module's `apps:` entry (`roles:`), and any other role already in use, with meanings).
     return { app: a.name, host: s.host, default_role: v.default, roles: v.roles, assignments: v.assignments.map((r) => ({ email: r.email, role: r.role })) };
   });
   // Whether an enabled app exists and where it is shared (its host), for a tool that files something about an app for a caller who need not maintain it.

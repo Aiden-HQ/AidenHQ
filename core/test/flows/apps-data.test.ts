@@ -40,7 +40,7 @@ afterEach(async () => {
   h = undefined;
 }, 30_000);
 
-async function dataWorld(o: { run?: boolean } = {}) {
+async function dataWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<void> } = {}) {
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-data-"));
   cpSync(OFFICIAL, official, { recursive: true });
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
@@ -59,7 +59,7 @@ async function dataWorld(o: { run?: boolean } = {}) {
       sent.push({ url: `http://10.232.0.5:8080${r.path}`, method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), gen });
       return { ...answer };
     },
-    ...(o.run === false ? {} : { run: async (name, gen, script, timeoutMs) => (ran.push({ name, gen, script, timeoutMs }), { exitCode: 0, timedOut: false, output: `ran ${script}` }) }),
+    ...(o.run === false ? {} : { run: async (name, gen, script, timeoutMs) => { ran.push({ name, gen, script, timeoutMs }); if (script === "slow") await o.hold; return { exitCode: 0, timedOut: false, output: `ran ${script}` }; } }),
   };
   const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async () => ({ image: `example.test/x@sha256:${"a".repeat(64)}`, sha: "a".repeat(40) }) };
   const sourceVault = memVault();
@@ -67,7 +67,7 @@ async function dataWorld(o: { run?: boolean } = {}) {
     http: true,
     livenessMs: 20_000,
     dirs: { official, local: LOCAL },
-    apps: { port, images, toolsUrl: "http://gate:3130/apps/v1" },
+    apps: { port, images, toolsUrl: "http://gate:3130/apps/v1", ...(o.runWaitMs === undefined ? {} : { runWaitMs: o.runWaitMs }) },
     sources: { loaded: [{ module: "tracker", connection: "apps", decl: testDecl() }, { module: "tracker", connection: "apps", decl: usersDecl("slack") }, { module: "tracker", connection: "apps", decl: usersDecl("github") }], calls: noCalls, vault: sourceVault },
   });
   const refused = [...w.host.registry.refused.entries()];
@@ -400,7 +400,9 @@ test("access requests and feedback reach the app builder, and roles change only 
   expect(await set("req_000000000000", "dev@x.test", "member")).toMatchObject({ ok: false, error: expect.stringContaining("no access request") });
   const roles = (await a.read("app_roles", { name: "tracker" }, a.as("tracker-bot"))) as { default_role: string; roles: { name: string; meaning: string }[]; assignments: { email: string; role: string }[]; changes: { email: string; role: string | null; requested_by: string }[] };
   expect(roles.default_role).toBe("member");
-  expect(roles.roles.map((r) => r.name)).toEqual(["blocked", "member", "admin"]);
+  // The app's own role is the one its declaration defines, with its own meaning.
+  expect(roles.roles.map((r) => r.name)).toEqual(["blocked", "member", "admin", "viewer"]);
+  expect(roles.roles.at(-1)?.meaning).toBe("Reads every board, never edits one.");
   expect(roles.roles.every((r) => r.meaning.length > 0)).toBe(true);
   expect(roles.assignments).toEqual([{ email: "boss@x.test", role: "admin" }, { email: "dev@x.test", role: "member" }, { email: "ghost@x.test", role: "admin" }]);
   expect(roles.changes).toMatchObject([{ email: "dev@x.test", role: "member", requested_by: "boss@x.test" }]);
@@ -458,7 +460,7 @@ test("a one-off script is a destructive write, and runs in the running container
   h = a;
   const run = (args: Record<string, unknown>, by = a.as("ledger-bot")) => a.direct("app_run_request", { name: "ledger", reason: "seed the demo rows", task: "WOR-1", ...args }, by);
   expect(await run({ script: "seed:demo" })).toMatchObject({ ok: true, value: { ok: true, app: "ledger", script: "seed:demo", exitCode: 0, output: "ran seed:demo" } });
-  expect(a.ran).toEqual([{ name: "ledger", gen: 3, script: "seed:demo", timeoutMs: 240_000 }]);
+  expect(a.ran).toEqual([{ name: "ledger", gen: 3, script: "seed:demo", timeoutMs: 600_000 }]);
   // Only the owner: another agent, the apps platform's own app builder, and a bad script name are refused before anything runs.
   expect(await run({ script: "seed:demo" }, a.as("reader-bot"))).toMatchObject({ value: { ok: false, error: expect.stringContaining("only ledger's owner (ledger-bot)") } });
   expect(await run({ script: "seed:demo" }, a.as("app-maintainer", "apps-platform"))).toMatchObject({ value: { ok: false, error: expect.stringContaining("only ledger's owner (ledger-bot)") } });
@@ -471,6 +473,28 @@ test("a one-off script is a destructive write, and runs in the running container
   const gated = await a.core.writes.moduleWrite(a.ws, { ...a.as("ledger-bot"), authority: "external", key: "gate", connection: "apps", tool: "app_run_request", args: { name: "ledger", script: "seed", reason: "x", task: "WOR-1" } });
   expect(gated).toMatchObject({ kind: "refused", code: "needs_review" });
   expect(a.ran).toHaveLength(1);
+}, 120_000);
+
+test("a script past one call's wait answers running with a handle, and app_run_result waits on it until the result", async () => {
+  let release = () => {};
+  const hold = new Promise<void>((r) => { release = r; });
+  const a = await dataWorld({ runWaitMs: 100, hold });
+  h = a;
+  const run = (args: Record<string, unknown>, by = a.as("ledger-bot")) => a.direct("app_run_request", { name: "ledger", reason: "backfill", task: "WOR-1", ...args }, by);
+  const result = (args: Record<string, unknown>, by = a.as("ledger-bot")) => a.read("app_run_result", { name: "ledger", ...args }, by);
+  const first = (await run({ script: "slow" })) as { value: { ok: boolean; status: string; handle: string } };
+  const handle = first.value.handle;
+  expect(handle).toMatch(/^run_[0-9a-f]{16}$/);
+  expect(first.value).toMatchObject({ ok: true, status: "running" });
+  expect(a.ran).toEqual([{ name: "ledger", gen: 3, script: "slow", timeoutMs: 600_000 }]);
+  // Still going: the check waits its own turn, then says so; it starts nothing.
+  expect(await result({ handle: handle })).toMatchObject({ ok: true, status: "running", handle: handle });
+  expect(a.ran).toHaveLength(1);
+  release();
+  expect(await result({ handle: handle })).toMatchObject({ ok: true, status: "finished", exitCode: 0, output: "ran slow" });
+  // Only an agent granted the tool reads it, an unknown handle is said.
+  expect(await a.fails(() => result({ handle: handle }, a.as("reader-bot")))).toContain("no grant");
+  expect(await result({ handle: "run_0000000000000000" })).toMatchObject({ ok: false, error: expect.stringContaining("no run run_0000000000000000") });
 }, 120_000);
 
 test("a deploy port that cannot run commands answers plainly", async () => {

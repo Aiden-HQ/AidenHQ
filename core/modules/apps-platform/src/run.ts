@@ -13,6 +13,7 @@ const Args = z.strictObject({
   task: z.string().max(64),
 });
 const Done = z.object({ exitCode: z.number().nullable(), timedOut: z.boolean(), output: z.string() });
+const Running = z.object({ running: z.literal(true), handle: z.string(), app: z.string(), script: z.string(), started_at: z.string() });
 
 export async function runRequest(input: unknown, ctx: HostApi): Promise<unknown> {
   // Bad arguments are an answer, never an unknown write: nothing ran.
@@ -22,6 +23,22 @@ export async function runRequest(input: unknown, ctx: HostApi): Promise<unknown>
   const got = await ctx.host("apps.exec", { name: a.name, script: a.script});
   const no = z.object({ refused: z.string() }).safeParse(got);
   if (no.success) return { ok: false, error: no.data.refused };
+  const live = Running.safeParse(got);
+  if (live.success) return { ok: true, status: "running", app: a.name, script: a.script, task: a.task, handle: live.data.handle, started_at: live.data.started_at, next: "the command is still running: app_run_result with this handle waits for it, until it has finished" };
   const r = Done.parse(got);
   return { ok: r.exitCode === 0, app: a.name, script: a.script, task: a.task, ...r };
+}
+
+const ResultArgs = z.strictObject({ name: AppName, handle: z.string().regex(/^run_[0-9a-f]{16}$/, "the run handle (run_…) app_run_request returned") });
+/** `app_run_result`: waits (up to one call's limit) for a run `app_run_request` left running, and returns its result when it has finished. */
+export async function runResult(input: unknown, ctx: HostApi): Promise<unknown> {
+  const p = ResultArgs.safeParse(input);
+  if (!p.success) return { ok: false, error: `app_run_result: ${p.error.issues.map((i) => `${i.path.join(".") || "args"}: ${i.message}`).join("; ")}` };
+  const got = await ctx.host("apps.exec_result", { name: p.data.name, handle: p.data.handle });
+  const no = z.object({ refused: z.string() }).safeParse(got);
+  if (no.success) return { ok: false, error: no.data.refused };
+  const live = Running.safeParse(got);
+  if (live.success) return { ok: true, status: "running", app: live.data.app, script: live.data.script, handle: live.data.handle, started_at: live.data.started_at, next: "still running: call app_run_result again" };
+  const r = Done.parse(got);
+  return { ok: r.exitCode === 0, status: "finished", app: p.data.name, handle: p.data.handle, ...r };
 }
