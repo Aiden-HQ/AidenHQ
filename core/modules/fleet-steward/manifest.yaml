@@ -43,7 +43,8 @@ agents:
     # (an internal record of a proposed link). Product bugs go to the Maintainer.
     connections:
       # Pausing a looping routine narrows authority (change_settings); resuming it widens it, so the AI reviewer reads it.
-      core?: [change_settings, change_authority, fleet_catalog]
+      # fleet_operate (stop a run, restart a module's service) is the settler's alone; the AI reviewer reads each one.
+      core?: [change_settings, change_authority, fleet_catalog, fleet_operate]
       monitoring?: [alerts, prometheus_query]
       grafana?: read
       # The host's own Grafana (the monitoring module's mcp-grafana), where Grafana isn't Grafana Cloud.

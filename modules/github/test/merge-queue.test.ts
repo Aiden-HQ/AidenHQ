@@ -13,7 +13,7 @@ import { withActors } from "./actors.ts";
 import { createMerges as mergesWith } from "../service/src/merges.ts";
 /** The merge queue with every merge as the owner, through the test's own fake GitHub (github-mcp's actorFor picks it in the service). */
 const createMerges = (d: any) => mergesWith({ actorFor: async () => ({ key: "owner", rest: d.gh }), actorByKey: async () => ({ rest: d.gh }), ...d });
-import { decide } from "../service/src/merge-gate.ts";
+import { decide, withGate } from "../service/src/merge-gate.ts";
 import { createReviewGate } from "../service/src/review-gate.ts";
 
 const listen = (handler) => new Promise((ok) => { const s = createServer(handler); s.listen(0, "127.0.0.1", () => ok({ s, url: `http://127.0.0.1:${s.address().port}` })); });
@@ -1132,6 +1132,11 @@ test("a skipped or cancelled aggregate is no verdict: ship reads the run that ju
   // A cancelled aggregate is no verdict either: GitHub reports `cancelled` for a job an in-flight run cancelled before it started.
   assert.deepEqual(decide(data(), H, ctx([gate("CANCELLED", 6)])), { do: "wait", why: "the aggregate that judged its head was superseded; waiting for the run that replaces it (`ci-required`)" },
     "a cancelled gate waits, so a superseded run posts no false red and no false green");
+  // A branch-required name is matched exactly: a separate `nightly-required` pass never stands in for a cancelled `ci-required`.
+  assert.equal(decide(data(), H, ctx([gate("CANCELLED", 1), gate("SUCCESS", 2, "nightly-required")])).do, "wait",
+    "a nightly pass is not the required ci-required verdict");
+  assert.equal(decide(data(), H, ctx([gate("SUCCESS", 1), gate("SUCCESS", 2, "nightly-required")])).do, "merge",
+    "the real ci-required pass still merges beside a nightly pass");
   // Unchanged: a newest green over an older cancelled run merges.
   assert.equal(decide(data(), H, ctx([gate("CANCELLED", 1), gate("SUCCESS", 2)])).do, "merge");
   // A suite's own skipped result is legitimate (the change didn't touch it): only the gate's skip is no verdict.
@@ -1140,6 +1145,52 @@ test("a skipped or cancelled aggregate is no verdict: ship reads the run that ju
   // A suite that failed, then skipped in a retarget's run, is still the failure.
   assert.equal(decide(data(), H, { queue: false, approve: false, required: ["packages (2)"], checks: [gate("FAILURE", 1, "packages (2)"), gate("SKIPPED", 4, "packages (2)")] }).do, "fix_ci",
     "a later skip never replaces a suite's failure");
+});
+
+test("a scheduled run's nightly-required is not the PR's aggregate: a head with only that green still waits for ci-required", () => {
+  // A repo that relies on the implicit gate (no GitHub required-check rule): withGate synthesises a pending `ci-required` on a head
+  // that lacks the PR's aggregate. A `nightly-required` context is the scheduled run's name, never the PR's own report.
+  const H = "a".repeat(40);
+  const state = (headRuns, baseNames) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
+    number: 1, state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: H, mergeStateStatus: "CLEAN", latestOpinionatedReviews: { nodes: [] },
+    labels: { nodes: [] }, files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "lib/x.mjs" }] },
+    commits: { nodes: [{ commit: { statusCheckRollup: rollup("SUCCESS", { runs: headRuns }) } }] },
+    baseRef: { target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS", { names: baseNames }) } },
+  } } });
+  // The raw expression is the PR's own cancelled run, so a head carrying it does have the PR's gate.
+  const nightlyOnly = state([{ name: "nightly-required", state: "SUCCESS" }, { name: "build", state: "SUCCESS" }], ["ci-required"]);
+  assert.deepEqual(decide(withGate(nightlyOnly), H), { do: "wait", why: "checks are still running on its head" },
+    "a nightly-required pass leaves the PR's gate pending, so the head waits");
+  // The same head with the PR's own ci-required SUCCESS merges.
+  const realGate = state([{ name: "ci-required", state: "SUCCESS" }, { name: "build", state: "SUCCESS" }], ["ci-required"]);
+  assert.deepEqual(decide(withGate(realGate), H).do, "merge");
+});
+
+test("PR #3481's head: a cancelled aggregate under its raw name and a skip over an older cancel are no verdicts, and the head merges", () => {
+  const H = "8219d6c5d4421bdff196b191fba3508a7b589081";
+  const data = (runs) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
+    number: 3481, state: "OPEN", headRefOid: H, baseRefName: "main", mergeStateStatus: "CLEAN", reviewDecision: null, isDraft: false, isInMergeQueue: false,
+    labels: { nodes: [] }, latestOpinionatedReviews: { nodes: [] }, files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "lib/x.mjs" }] },
+    commits: { nodes: [{ commit: { statusCheckRollup: rollup("SUCCESS", { runs }) } }] },
+    baseRef: { target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS", { names: ["ci-required"] }) } },
+  } } });
+  // The superseded run's cancelled contexts (08:03:51Z) sit beside the replacement run's skip and real pass (08:05:36Z).
+  const replay = [
+    { name: "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'", state: "CANCELLED", rank: 147305283140 },
+    { name: "nightly-alert", state: "CANCELLED", rank: 147305284413 },
+    { name: "nightly-alert", state: "SKIPPED", rank: 147306161550 },
+    { name: "ci-required", state: "SUCCESS", rank: 147306119723 },
+  ];
+  assert.deepEqual(decide(data(replay), H), { do: "merge" }, "the cancelled raw-named aggregate and the skip over the older cancel hold nothing");
+  // Ship's path, told the branch's required checks, merges the same head.
+  assert.deepEqual(decide(data(replay), H, { queue: false, approve: false, required: ["ci-required"], checks: replay.map((r) => ({ ...r, kind: "run", status: r.state, ok: ["SUCCESS", "SKIPPED", "NEUTRAL"].includes(r.state), success: r.state === "SUCCESS", pending: false, skipped: r.state === "SKIPPED" })) }).do, "merge");
+  // A required name whose only run is cancelled is still red, never a wait.
+  const cancelledRuns = [...replay, { name: "build", state: "CANCELLED", rank: 147306119724 }];
+  const cancelled = decide(data(cancelledRuns), H);
+  assert.equal(cancelled.do, "fail", "a job cancelled on the current head fails the gate");
+  assert.match(cancelled.why, /1 check\(s\) failed on its head/);
+  assert.equal(decide(data(cancelledRuns), H, { queue: false, approve: false, required: ["ci-required", "build"], checks: cancelledRuns.map((r) => ({ ...r, kind: "run", status: r.state, ok: ["SUCCESS", "SKIPPED", "NEUTRAL"].includes(r.state), success: r.state === "SUCCESS", pending: false, skipped: r.state === "SKIPPED" })) }).do, "fix_ci",
+    "and ship fixes CI for it rather than waiting");
 });
 
 test("a skipped aggregate or image-scan newer than a real result never masks it", () => {

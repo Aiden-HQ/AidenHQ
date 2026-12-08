@@ -21,7 +21,6 @@ const LEGACY = [
   "chat_send",
   "coach_evidence",
   "fleet_detector",
-  "fleet_operate",
   "handbook_read",
   "handbook_list",
   // The rest of the legacy tools core serves under another name or not at all (the tool audit, 2026-12-08).
