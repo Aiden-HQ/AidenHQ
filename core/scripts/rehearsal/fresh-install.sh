@@ -128,6 +128,10 @@ mirror() {
 }
 
 restore() {
+  # The lock before the dry run drops every flow opened before it, the ssh session that started this one included: the run carries
+  # on without it (no SIGHUP, writes to the gone terminal ignored) and everything is also in the log.
+  local log=/srv/rehearsal/fresh-restore.log; mkdir -p /srv/rehearsal; trap '' HUP PIPE
+  exec > >(tee --output-error=warn -a "$log") 2>&1; info "also logged to $log (read it there if this session drops at the lock)"
   local bk rel svc pw
   bk="$(cd "${1:?restore <backup-dir> <core-release>}" && pwd)"; rel="${2:?restore <backup-dir> <core-release>}"
   [ -f "$bk/MANIFEST" ] || { bad "$bk is not an AidenHQ backup (no MANIFEST)"; done_; }
@@ -161,7 +165,9 @@ restore() {
     want="$(cat "$bk/paperclip.counts")"
     got="$(docker run --rm --network "container:$pc" -e PGPASSWORD=paperclip "$pg18" psql -h 127.0.0.1 -p 54329 -U paperclip -d paperclip -At -F ' ' -v ON_ERROR_STOP=1 -c "select table_schema || '.' || table_name, (xpath('/row/c/text()', query_to_xml('select count(*) c from ' || quote_ident(table_schema) || '.' || quote_ident(table_name), false, true, '')))[1]::text from information_schema.tables where table_type = 'BASE TABLE' and table_schema not in ('pg_catalog','information_schema') order by 1" 2>&1)"
     [ -n "$got" ] && [ "$got" = "$want" ] && pass "every Paperclip table has the backup's row count ($(wc -l <<<"$want") tables)" || bad "Paperclip's row counts differ from the backup's: $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | head -5 | tr '\n' ' ')"
-    runuser -u "$svc" -- bash -c "cd '$home' && ops/aidenhq-apply --wait --force" >/dev/null 2>&1 && pass "apply after the Paperclip import succeeded" || bad "apply after the Paperclip import failed"
+    # The user's systemd (aidenhq-apply runs as a user unit) needs its runtime dir; the apply's own output is kept in the log.
+    runuser -u "$svc" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$svc")" bash -c "cd '$home' && ops/aidenhq-apply --wait --force" 2>&1 | tail -5 | sed 's/^/     /'
+    [ "${PIPESTATUS[0]}" = 0 ] && pass "apply after the Paperclip import succeeded" || bad "apply after the Paperclip import failed"
   else
     bad "the backup has no paperclip.dump and paperclip.counts: take it with legacy-backup.sh, or Paperclip's tasks are not part of this restore"
   fi
