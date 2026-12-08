@@ -59,7 +59,7 @@ export type GitCache = {
   unstage(repo: string, ref: string, sha: string): Promise<void>;
   // Drops every staged branch (`stagedRef`), in every cached repo, whose box `alive` does not name: a run's bundles went with its
   // workspace in legacy, so a box whose volume is reclaimed keeps none.
-  sweepStaged(alive: (sandbox: string) => boolean): Promise<void>;
+  sweepStaged(alive: (sandbox: string) => Promise<boolean>): Promise<void>;
   // Whether `head` descends from `base` (both full shas).
   descends(repo: string, base: string, head: string): Promise<boolean>;
   // The merge base of `head` and the cached branch `onto`, or null when the branch does not exist or shares nothing.
@@ -417,7 +417,7 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
           await serial(repo, async () => {
             const listed = await git(repo, ["for-each-ref", "--format=%(refname)", "refs/aidenhq/box/"]);
             if (listed.code !== 0) return;
-            for (const ref of listed.out.toString("utf8").split("\n").filter((r) => STAGED.test(r))) if (!alive(ref.split("/")[3] ?? "")) await git(repo, ["update-ref", "-d", ref]);
+            for (const ref of listed.out.toString("utf8").split("\n").filter((r) => STAGED.test(r))) if (!(await alive(ref.split("/")[3] ?? ""))) await git(repo, ["update-ref", "-d", ref]);
           });
         }
       }
