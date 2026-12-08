@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import { deliverOnce, type HostApi } from "@aidenhq/core-sdk";
+import { deliverOnce, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { serverManagerTools } from "./tools.ts";
-import { isMap } from "./store.ts";
 
 // Server upkeep runs in code, as legacy's service did: the `due` source asks the schedule every 15 minutes (the checks a
 // due slot needs run here, with no model), and only a pass with a run due or a note for the owner becomes a row. That row

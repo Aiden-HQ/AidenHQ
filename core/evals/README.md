@@ -59,6 +59,12 @@ bun run eval --workload aiden --from 2026-12-05 --to 2026-12-07 --runtime codex 
 - `--judge <model>[:effort]` sets the pairwise judge (default: the checker role). `--rejudge a.json,b.json --judge … --dump
   <out>` judges earlier single-model `--dump` files again with that judge, on the cases judged in all of them, rebuilding what the judge
   reads from each run with today's code: two arms (the loop and Codex) compare on the same cases with the same judge.
+  With `--self`, each of those cases' legacy outcome is judged against itself: the replay ceiling, whose share shows the judge's
+  position bias (about 0.5 when it has none).
+- `--prompt legacy` is the control arm: the agent runs on each day's recorded legacy handbook verbatim, with none of the core's
+  rules, loop prompt or module prompts, so a harness effect is told apart from a prompt effect. Tool names stay the core's.
+- `AIDENHQ_PRODUCT_REPO` and `AIDENHQ_INSTANCE_REPO` (legacy's names) set the product and instance repositories the facts line
+  names, as the install's settings do.
 
 ## Every agent's eval
 

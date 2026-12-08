@@ -4,7 +4,7 @@ import { setDefaultTimeout, test } from "bun:test";
 
 setDefaultTimeout(180_000);
 import assert from "node:assert/strict";
-import { entryProblems, listProblems, machinesUsingKey, readMachines, withDefaults, DEFAULTS } from "../src/config.ts";
+import { entryProblems, listProblems, readMachines, withDefaults, DEFAULTS } from "../src/config.ts";
 
 const entry = { name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key" };
 
@@ -43,10 +43,5 @@ test("a bad entry is left out whole: a run never acts on a machine the list got 
   const { machines, problems } = readMachines(JSON.stringify([entry, { ...entry, name: "vm-two", port: 70000 }]));
   assert.deepEqual(machines.map((m) => m.name), ["vm-one"]);
   assert.ok(problems.some((p) => p.field === "servers_machines[1].port"));
-});
-
-test("machinesUsingKey names every machine that still signs in with a key", () => {
-  assert.deepEqual(machinesUsingKey([entry, { ...entry, name: "vm-two" }, { ...entry, name: "vm-three", key: "other" }], "vm-one-key"), ["vm-one", "vm-two"]);
-  assert.deepEqual(machinesUsingKey([entry], "other"), []);
 });
 

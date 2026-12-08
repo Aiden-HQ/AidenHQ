@@ -1,8 +1,9 @@
 // The worker's one way to the SSH service: `ctx.services.call("ssh", ...)` on its fixed API. Answers are narrowed by hand (a worker bundle
 // carries no schema library), and an error answer is only ever the service's own words, which never hold a key.
+import { isMap } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { withDefaults, type Machine, type Problem } from "../service/src/config.ts";
-import { isMap, type Row } from "./store.ts";
+import { type Row } from "./store.ts";
 
 export type Reply = { status: number; body: Row };
 

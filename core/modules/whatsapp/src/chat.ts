@@ -1,3 +1,4 @@
+import { isMap } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 
 // What the owner writes in their Aiden group, handed to an agent's chat as the owner's own words (the `reply` effect with `agent`):
@@ -14,7 +15,6 @@ type Effect =
 
 const AIDEN = "chief-of-staff";
 const CONNECTION = "whatsapp_account";
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string" && typeof v.kind === "string";
 // A plain yes or no, nothing else (a longer line is the owner's words to the task).
 const YES = /^\s*(yes|y|approve|approved|ok|okay|apply|\u{1F44D})\s*[.!]?\s*$/iu;

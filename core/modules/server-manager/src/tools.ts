@@ -2,6 +2,7 @@
 // destructive tool, `maintenance_run`, runs a patch or a reboot through the service's fixed steps; the owner's own writes re-pin a host
 // key and set or clear a named private key, which go straight to the service and are never stored here.
 import { createHash, randomUUID } from "node:crypto";
+import { isMap } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { inWindow } from "../service/src/clock.ts";
 import { DEFAULTS, MACHINE_FIELDS, type Machine } from "../service/src/config.ts";
@@ -9,7 +10,7 @@ import { dueFor } from "./schedule.ts";
 import { expired, rebootDue } from "./reboots.ts";
 import { fleet, ok, svc } from "./service.ts";
 import * as db from "./store.ts";
-import { isMap, type Row } from "./store.ts";
+import { type Row } from "./store.ts";
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const arg = (input: unknown, k: string): unknown => (isMap(input) ? input[k] : undefined);

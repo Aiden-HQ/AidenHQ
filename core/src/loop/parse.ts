@@ -42,7 +42,7 @@ function fenceSpans(text: string): [number, number][] {
 }
 
 /** Whether the text carries tool-call markup outside its fenced code. */
-function leaksMarkup(text: string): boolean {
+export function leaksMarkup(text: string): boolean {
   let outside = text;
   for (const [a, b] of fenceSpans(text).reverse()) outside = outside.slice(0, a) + outside.slice(b);
   return CALL_MARKUP.test(outside);
