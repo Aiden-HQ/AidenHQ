@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { gateOf, type Change } from "../../src/settings/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolResult } from "../../src/writes/index.ts";
-import type { AgentId, TaskId } from "../../src/kinds/index.ts";
+import { WriteId, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { until } from "../until.ts";
 import { settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 
@@ -170,7 +170,7 @@ for (const lost of [false, true]) {
     await x.grantTools(agent, "chat", ["send"]);
     await autonomy(x, "off");
     const results: ToolResult[] = [];
-    let id: string | undefined;
+    let id: WriteId | undefined;
     x.bodies.set(agent, async (ctx) => {
       if (!id) return (await ctx.tool("w", { connection: "chat", tool: "send", args: { text: "hi" } }), { reply: "done" });
       results.push(await ctx.tool("resume", { resume: id }));
@@ -180,7 +180,7 @@ for (const lost of [false, true]) {
     const dec = await pending(x, task);
     const [held] = await x.q("select id, wait_task from core.writes where task_id = $1", [task]);
     expect(held?.wait_task).toBeNull();
-    id = String(held?.id);
+    id = WriteId.parse(held?.id);
     await x.tx((t) => x.core.writes.decide(t.tx, t.ws, dec.id, { digest: dec.digest, decision: "approve", by: { user: x.ownerId }, via: "board" }));
     await x.settled(task);
     expect(calls).toHaveLength(1);
