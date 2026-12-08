@@ -56,6 +56,9 @@ export const claudeEnv = (base: NodeJS.ProcessEnv, spec: Pick<SessionSpec, "kern
   };
   if (!spec.plan) return { ...env, CLAUDE_CONFIG_DIR: stateDir, ANTHROPIC_BASE_URL: `${spec.kernelUrl}/api`, ANTHROPIC_AUTH_TOKEN: token };
   for (const k of VENDOR_ENV) delete env[k];
+  // An agent run's shell tools (`ui-review`, self-review) reach the box gateway with the box token under OpenRouter's name, as
+  // the launcher sets it; Claude Code itself never reads that variable.
+  if (spec.mode === "agent") env.OPENROUTER_API_KEY = token;
   return { ...env, CLAUDE_CONFIG_DIR: base.AIDENHQ_CLAUDE_LOGIN || PLAN_LOGIN };
 };
 

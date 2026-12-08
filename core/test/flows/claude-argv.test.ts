@@ -167,7 +167,7 @@ test("an agent's plan run is legacy engine-claude's: the handbook as the system 
   expect(fresh[fresh.indexOf("--tools") + 1]).not.toContain("Web");
   expect(fresh).not.toContain("--resume");
   const env = claudeEnv({ PATH: "/bin", ANTHROPIC_BASE_URL: "http://x" }, agentRun(), "/h", "tok");
-  expect(env).toMatchObject({ CLAUDE_CONFIG_DIR: "/claude-login", MCP_TOOL_TIMEOUT: "600000", AIDENHQ_SANDBOX_TOKEN: "tok" });
+  expect(env).toMatchObject({ CLAUDE_CONFIG_DIR: "/claude-login", MCP_TOOL_TIMEOUT: "600000", AIDENHQ_SANDBOX_TOKEN: "tok", OPENROUTER_API_KEY: "tok" });
   expect(env.ANTHROPIC_BASE_URL).toBeUndefined();
   // Claude Code runs an agent on the plan only, and the plan runs only Claude Code.
   expect(AgentSessionSpec.safeParse({ ...agentRun(), plan: undefined }).success).toBe(false);
