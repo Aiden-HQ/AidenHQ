@@ -11,7 +11,7 @@ import { APP_HOST_ENV, type AppHostFacts, ArchiveOut, AppsPlanOut, CONNECTION_HO
 import { LEGACY_ARCHIVE, LOCAL_ARCHIVE } from "../kinds/index.ts";
 import { adapterVolume, HEADER, PROJECT, type Paths, UID } from "./compose.ts";
 import { adapterLine, adapterPlans } from "./adapters-plan.ts";
-import { type Exec, failure, writeWhole } from "./host.ts";
+import { type Exec, reason, writeWhole } from "./host.ts";
 import type { LegacyHost, LegacyMounts, LocalRepo } from "./legacy-host.ts";
 import type { Host } from "./run.ts";
 import type { StateStore } from "./state.ts";
@@ -194,8 +194,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
   const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const ok = async (argv: string[], what: string, x: Parameters<Exec>[1] = {}) => {
     const r = await run(argv, x);
-    // The output's end: compose prints its warnings first and the error last.
-    if (r.code !== 0) throw failure(what, r);
+    if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${reason(r)}`);
     return r;
   };
   // `-h`: a symlink planted in the tree is changed itself, never what it points at.

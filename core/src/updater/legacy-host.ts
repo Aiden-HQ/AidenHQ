@@ -6,7 +6,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { type AppHostFacts, type CiFacts, type ConnectionHostFacts, type LegacyContainer, type LegacyUnit, RUNNER_UNIT, isLegacyUnit } from "./decide-cutover.ts";
-import { type Exec, exec as realExec, failure, outputTail } from "./host.ts";
+import { type Exec, exec as realExec, reason } from "./host.ts";
 import { holdLock } from "./state.ts";
 
 /** `ops/aidenhq-freeze status`: what the drain waits on. */
@@ -160,7 +160,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const ok = async (argv: string[], what: string, x: Parameters<Exec>[1] = {}) => {
     const r = await run(argv, x);
-    if (r.code !== 0) throw failure(what, r);
+    if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${reason(r)}`);
     return r;
   };
   // As aidenhq-freeze resolves it: `AIDENHQ_DATA_DIR` in the checkout's .env, relative to the checkout, else `data`.
@@ -216,7 +216,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     if (!out.length) return out;
     // An ephemeral runner container (`--rm`) may be gone since the listing: it is dropped, never a failure.
     const policies = await run(["docker", "inspect", "--format", "{{.Id}}\t{{.HostConfig.RestartPolicy.Name}}\t{{.HostConfig.RestartPolicy.MaximumRetryCount}}", ...out.map((c) => c.id)]);
-    if (policies.code !== 0 && !GONE.test(policies.err)) throw new Error(`reading restart policies failed (exit ${policies.code}): ${outputTail(policies)}`);
+    if (policies.code !== 0 && !GONE.test(policies.err)) throw new Error(`reading restart policies failed (exit ${policies.code}): ${reason(policies)}`);
     const policy = new Map<string, string>();
     for (const line of policies.out.split("\n")) {
       const [id, name, retries] = line.split("\t");

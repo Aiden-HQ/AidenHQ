@@ -77,7 +77,8 @@ function legacyFake(): LegacyHost {
   };
 }
 
-function setup(o: { fetch?: typeof fetch } = {}) {
+function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: number; out: string; err: string } | undefined } = {}) {
+  const fail = o.fail;
   const tmp = mkdtempSync(join(tmpdir(), "cutover-core-"));
   const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
   const roots = { etc: join(tmp, "etc"), home: join(tmp, "root"), run: join(tmp, "tmpfs") };
@@ -92,6 +93,8 @@ function setup(o: { fetch?: typeof fetch } = {}) {
   const exec: Exec = async (argv, o = {}) => {
     calls.push({ argv, phase, ...(o.env ? { env: o.env } : {}) });
     const line = argv.join(" ");
+    const failed = fail?.(line);
+    if (failed) return failed;
     if (line.startsWith("systemd-creds has-tpm2")) return { code: 0, out: "no\n", err: "" };
     if (line.startsWith("systemd-creds encrypt")) return (writeFileSync(argv.at(-1) ?? "", "sealed"), { code: 0, out: "", err: "" });
     if (argv[0] === "gocryptfs" && argv[1] === "-init") return (mkdirSync(join(paths.data, "vault.enc"), { recursive: true }), writeFileSync(join(paths.data, "vault.enc", "gocryptfs.conf"), "{}"), { code: 0, out: "", err: "" });
@@ -494,5 +497,15 @@ describe("the held kernel's override", () => {
     expect(doc.services.kernel.environment.DATABASE_URL).toContain("@aidenhq-postgres-1:5432/");
     expect(doc.services.kernel.volumes).toEqual([`${join(t.paths.data, "cutover")}:${join(t.paths.data, "cutover")}:ro`]);
     expect(doc.networks.legacy_warehouse).toEqual({ external: true, name: "app-warehouse" });
+  });
+});
+
+describe("a failed step's reason", () => {
+  test("names compose's error, not the warnings it printed first", async () => {
+    const warnings = Array.from({ length: 40 }, (_, i) => `time="2026-12-08T11:02:11Z" level=warning msg="Found orphan containers (aidenhq-legacy-${i}-1)"`).join("\n");
+    const t = setup({ fail: (line) => (line.includes("up -d kernel") ? { code: 1, out: "", err: `${warnings}\ndependency failed to start: container aidenhq-postgres-1 exited (0)` } : undefined) });
+    const s = await t.run();
+    expect(s.phase).not.toBe("good");
+    expect(String(s.why)).toContain("dependency failed to start: container aidenhq-postgres-1 exited (0)");
   });
 });
