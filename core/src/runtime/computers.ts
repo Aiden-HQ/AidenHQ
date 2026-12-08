@@ -31,6 +31,7 @@ export type SandboxOpts = {
   // Who owns a branch's open PRs (3b's code host and Ship); absent, any open PR refuses the push.
   facts?: PublishFacts;
   price: GatewayDeps["price"];
+  resolve?: GatewayDeps["resolve"];
   openrouterKey(): string | undefined;
   image(): string;
   skillDir?(ws: WorkspaceId, id: string): string | undefined;
@@ -84,6 +85,16 @@ export function listedRepos(host: Pick<ModuleHost, "registry" | "loaded">, value
   return [...out.values()];
 }
 
+/** `role:<name>` as the model id the active provider picks for it; anything else, or a role the install lacks, as given. */
+const roleModel = (models: Models) => (id: string): string => {
+  if (!id.startsWith("role:")) return id;
+  try {
+    return models.resolve(id).model;
+  } catch {
+    return id;
+  }
+};
+
 export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>; models: Models; dataDir: string; /** The owner's own GitHub sign-in token (the github connection's default account), once the module host is up: the code host's credential where the App is not installed. */ owner?: () => Promise<string | undefined>; /** The repos the loaded modules list (`listedRepos`), once the module host is up. */ listed?: () => string[] } & ReturnType<typeof repoSettings>): SandboxOpts | undefined {
   const image = env.AIDENHQ_COMPUTER_IMAGE;
   const url = env.AIDENHQ_LAUNCHER_URL;
@@ -111,6 +122,8 @@ export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>
     // The publish rules' facts (a pushed branch is judged against them): the owner's settings, read live; an install that names
     // none has no instance or product repo to protect, and no platform role.
     publish: { instanceRepo: o.instanceRepo, productRepo: o.productRepo, platform: () => false, securityPrs: () => undefined },
+    // A review combo may name a role (`role:checker`): the box asks the gateway for it, and its allowlist holds the id it resolves to.
+    resolve: roleModel(o.models),
     openrouterKey: () => o.vault.get("openrouter_key"),
     image: () => image,
   };

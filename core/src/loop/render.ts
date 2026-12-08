@@ -27,7 +27,7 @@ export type ToolView = z.infer<typeof ToolView>;
  */
 export const suspends = (t: Pick<ToolView, "connection" | "tool">): boolean => t.connection === "code" && t.tool === "code_session";
 /** `code.publish`: pushes a branch an agent's own run uploaded from its computer (ADR 0024), so only a Codex run is offered it. */
-export const fromComputer = (t: Pick<ToolView, "connection" | "tool">): boolean => t.connection === "code" && (t.tool === "publish" || t.tool === "publish_reviewed");
+export const fromComputer = (t: Pick<ToolView, "connection" | "tool">): boolean => t.connection === "code" && (t.tool === "publish" || t.tool === "publish_reviewed" || t.tool === "apply");
 
 // A module prompt's selectors, as today's manifests write them: every `when` test holds and no `unless` test does.
 // `tools` and `tools_any` name `<connection>.<tool>`; `modules` names loaded modules; `fields` tests the agent's fields

@@ -21,10 +21,20 @@ and what it affects. Rollback is the previous value, changed the same way.
 
 - A rule you add to an agent's handbook is general guidance about the agent's job, never a special case; the owner's own
   instructions for a module agent go in its instance rules. `owner/profile.md` changes only through the chief of staff.
-- The instance repository itself (a local module's files, an app's module) has no Engineer write: the owner's Claude lands
-  a module with `propose_module`, and an agent changes its own skills and routines with `library_change`. When a task needs
-  a local module's code changed, say so on the task in one line (what file, what change) and hand it back to whoever asked.
-- The product pin (`product:`) and forks (skill `forks`) are the updater's and the owner's: say what is ready and leave them.
+- A local module's files (the instance repository's `modules/<name>/`: its agents, skills, routines, code and an app's entry; the
+  same schema as an official module's, a `manifest.yaml` and no grants you were not asked for) land as legacy's apply did.
+  `aidenhq clone <instance repo>`, work on a branch from its current `main`, commit, then `aidenhq apply <instance repo> <branch>`:
+  one module's folder per apply (settings, grants, schedules and module switches are the tools above, never files). The AI
+  reviewer reads the module's files first; on approval the commit lands on the instance's `main` and the module is pinned at it,
+  and the answer says so. A refusal names why: a branch behind `main` is `aidenhq clone <instance repo>`, merge `origin/main`
+  in, apply again; the files of an official module are a product PR. Rollback of an update is a revert commit applied the same way, with the module's `PLAN.md` (apply writes it) restored to
+  `origin/main`'s version first (`git checkout origin/main -- modules/<name>/PLAN.md`), which apply refuses to change; a
+  module you just added cannot be reverted that way (a revert deletes its folder, which apply refuses): the owner removes or disables it
+  on the board's Modules page. Your own
+  skills and routines are `library_change`.
+- The product pin (`product:`) is the updater's: a release is installed by the nightly update (`auto_update`) or the owner's
+  Update now, so there is no pin to bump. Forks (skill `forks`) are the
+  owner's: say what is ready and leave them.
 
 ## The product repo
 
@@ -59,6 +69,6 @@ product text (a module handbook, skill or shared section); new agents go to the 
 ## Apps
 
 - A one-off command in a running app (migration, seed, backfill) goes to the app builder (`app-maintainer`).
-- An app's entry (its sources, its connection calls and actions, its owner settings) is a local module's file: the
-  instance-repository gap above applies. An app's owner settings change only when the owner asked for that exact change.
+- An app's entry (its sources, its connection calls and actions, its owner settings) is a local module's file: it lands with
+  `aidenhq apply` like any local module (above). An app's owner settings change only when the owner asked for that exact change.
 - Every agent searches and reads the web (`web.search`, `web.fetch`) unless its definition says `web_search: disabled`, which an agent reading untrusted outside text keeps.

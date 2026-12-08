@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { AgentId, SandboxId, WorkspaceId } from "../../src/kinds/index.ts";
 import { codeHostFor, gitCache, localCodeHost, stagedRef, type AgentCalls, type CodeHost, type PublishFacts } from "../../src/sandbox/index.ts";
 import { itemOwner } from "../../src/work/index.ts";
@@ -47,7 +48,7 @@ async function rig(o: { facts?: PublishFacts } = {}) {
   await git(clone, "add", "-A");
   await git(clone, "commit", "-q", "-m", "base");
   const base = await git(clone, "rev-parse", "HEAD");
-  for (const r of ["demo", "other"]) await git(dir, "clone", "-q", "--bare", clone, join(remotes, `${r}.git`));
+  for (const r of ["demo", "other", "instance"]) await git(dir, "clone", "-q", "--bare", clone, join(remotes, `${r}.git`));
   await git(clone, "fetch", "-q", join(remotes, "demo.git"), "+refs/heads/*:refs/remotes/origin/*");
   const codeHost: CodeHost = codeHostFor({ local: localCodeHost(remotes) });
   const reviewed: string[] = [];
@@ -70,7 +71,7 @@ async function rig(o: { facts?: PublishFacts } = {}) {
   w = l;
   // The Engineer: granted code.publish, its run waiting on its agent box (it asked a question; the wait is moved onto the box).
   const agent = await l.agent("eng");
-  for (const t of ["publish", "publish_reviewed"]) await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', $3)", [l.ws, agent, t]);
+  for (const t of ["publish", "publish_reviewed", "apply"]) await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', $3)", [l.ws, agent, t]);
   l.replyAs(agent, { events: calls(fnCall("c1", "core__ask", JSON.stringify({ question: "Which one?" }))) });
   const task = await l.task(agent, { title: "Fix local/demo" });
   await until("the run waits", async () => (await l.q("select 1 from core.attempts where task_id = $1 and waiting is not null", [task])).length > 0);
@@ -90,9 +91,12 @@ async function rig(o: { facts?: PublishFacts } = {}) {
   const cache = gitCache(dir, codeHost);
   // `aidenhq publish`: a commit on `branch` in the clone, bundled as the box command bundles it and staged as the upload route stages it.
   const uploaded = new Map<string, string>();
-  const upload = async (branch: string, o: { repo?: string; file?: string; from?: string } = {}) => {
+  const upload = async (branch: string, o: { repo?: string; file?: string; from?: string; files?: Record<string, string> } = {}) => {
     await git(clone, "checkout", "-q", "-B", branch, o.from ?? base);
-    await Bun.write(join(clone, o.file ?? "VERSION"), `${branch} ${Date.now()}\n`);
+    for (const [f, text] of Object.entries(o.files ?? { [o.file ?? "VERSION"]: `${branch} ${Date.now()}\n` })) {
+      await mkdir(dirname(join(clone, f)), { recursive: true });
+      await Bun.write(join(clone, f), text);
+    }
     await git(clone, "add", "-A");
     await git(clone, "commit", "-q", "-m", `change on ${branch}`);
     const sha = await git(clone, "rev-parse", "HEAD");
@@ -172,4 +176,54 @@ test("code.publish refuses what code.push refuses: scope, nothing uploaded, an u
   await r.l.q("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [r.l.ws, r.task]);
   expect(await said(branch)).toContain("untrusted_session");
   expect(await r.tip(branch)).toBeNull();
+}, 60_000);
+
+test("code.apply lands one local module's folder from a branch on the instance's main, and nothing else", async () => {
+  const r = await rig();
+  const kit = { "modules/kit/manifest.yaml": "protocol: 2\nname: kit\ntitle: Kit\ndescription: A module.\n", "modules/kit/skills/hello/SKILL.md": "# hello\n" };
+  const instance = "local/instance";
+  const main = async () => (await git(r.dir, "--git-dir", join(r.remotes, "instance.git"), "rev-parse", "main")).trim();
+  const was = await main();
+  const apply = (branch: string, repo = instance) => r.publish(branch, { repo, tool: "apply" });
+  const refusedWith = async (res: Awaited<ReturnType<typeof apply>>) => JSON.stringify(res);
+
+  // Another repository is published, never applied.
+  await r.upload("a/other", { repo: "local/demo", files: kit });
+  expect(await refusedWith(await apply("a/other", "local/demo"))).toContain("not_instance_repo");
+  // One module's folder at a time: a branch that also changes another file or module lands nothing.
+  await r.upload("a/two", { repo: instance, files: { ...kit, "modules/other/manifest.yaml": "x" } });
+  expect(await refusedWith(await apply("a/two"))).toContain("one_module");
+  await r.upload("a/outside", { repo: instance, files: { ...kit, "instance.yaml": "x" } });
+  expect(await refusedWith(await apply("a/outside"))).toContain("one_module");
+  expect(await main()).toBe(was);
+  // The library module goes through library_change, whose checks apply would bypass.
+  await r.upload("a/lib", { repo: instance, files: { "modules/library/manifest.yaml": "protocol: 2\nname: library\ntitle: Library\ndescription: x\n" } });
+  expect(await refusedWith(await apply("a/lib"))).toContain("use_library_change");
+  // PLAN.md is apply's own: an edit to it is refused, never silently dropped.
+  await r.upload("a/plan", { repo: instance, files: { ...kit, "modules/kit/PLAN.md": "my plan\n" } });
+  expect(await refusedWith(await apply("a/plan"))).toContain("plan_generated");
+  // The module's own checks still hold: no manifest, no module.
+  await r.upload("a/bare", { repo: instance, files: { "modules/kit/skills/hello/SKILL.md": "# hello\n" } });
+  expect(await refusedWith(await apply("a/bare"))).toContain("bad_proposal");
+
+  // The change lands as one commit on the main, after the AI reviewer read it.
+  const head = await r.upload("a/kit", { repo: instance, files: kit });
+  const out = await apply("a/kit");
+  expect(out.isError).toBe(false);
+  expect(r.reviewed).toContain("apply");
+  const landed = await main();
+  expect(await git(r.dir, "--git-dir", join(r.remotes, "instance.git"), "rev-parse", `${landed}^`)).toBe(was);
+  expect((await git(r.dir, "--git-dir", join(r.remotes, "instance.git"), "diff", "--name-only", was, landed)).split("\n").sort()).toEqual(["modules/kit/PLAN.md", "modules/kit/manifest.yaml", "modules/kit/skills/hello/SKILL.md"]);
+  expect(head).not.toBe(landed);
+
+  // A branch behind the main (another apply landed since) is told to merge it in.
+  await r.upload("a/stale", { repo: instance, from: was, files: { ...kit, "modules/kit/skills/hello/SKILL.md": "# changed\n" } });
+  expect(await refusedWith(await apply("a/stale"))).toContain("base_moved");
+  expect(await main()).toBe(landed);
+  // A task that ran code from outside the repository applies nothing.
+  await git(r.dir, "--git-dir", join(r.dir, "clone", ".git"), "fetch", "-q", join(r.remotes, "instance.git"), "main");
+  await r.upload("a/next", { repo: instance, from: landed, files: { ...kit, "modules/kit/skills/hello/SKILL.md": "# again\n" } });
+  await r.l.q("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'test') on conflict do nothing", [r.l.ws, r.task]);
+  expect(await refusedWith(await apply("a/next"))).toContain("untrusted_session");
+  expect(await main()).toBe(landed);
 }, 60_000);

@@ -21,14 +21,14 @@ const Frontmatter = z.looseObject({ name: z.string().optional(), description: z.
 const isText = (b: Buffer) => { try { new TextDecoder("utf-8", { fatal: true }).decode(b); return true; } catch { return false; } };
 
 /** The module's regular files as text, by path inside it; undefined when it has none yet. */
-export function filesOf(entries: TreeEntry[] | undefined): Record<string, string> | Refusal | undefined {
+export function filesOf(entries: TreeEntry[] | undefined, dir = `modules/${LIBRARY}`): Record<string, string> | Refusal | undefined {
   if (!entries) return undefined;
   const out: Record<string, string> = {};
   for (const e of entries) {
     // Text in plain files only: a binary file or an executable would not survive being rewritten as text.
-    if (e.bytes && (e.mode !== "100644" || !isText(e.bytes))) return refuse("library_unreadable", `modules/${LIBRARY}/${e.path} is not a plain text file: fix it in the instance repository first`);
+    if (e.bytes && (e.mode !== "100644" || !isText(e.bytes))) return refuse("library_unreadable", `${dir}/${e.path} is not a plain text file: fix it in the instance repository first`);
     // The proposal replaces the whole folder: a file left out here would be deleted, so a partial snapshot is refused.
-    if (!e.bytes) return refuse("library_unreadable", `modules/${LIBRARY}/${e.path} could not be read whole (not a regular file, or the folder is too large): fix it in the instance repository first`);
+    if (!e.bytes) return refuse("library_unreadable", `${dir}/${e.path} could not be read whole (not a regular file, or the folder is too large): fix it in the instance repository first`);
     // The plan is generated into PLAN.md from each proposal's own text.
     if (e.path !== "PLAN.md") out[e.path] = e.bytes.toString("utf8");
   }

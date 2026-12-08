@@ -5,14 +5,16 @@
 #       (POST /git/<org>/<repo>/publish), and the run's own `code.publish` pushes it under code.push's rules (the write record, grants,
 #       review); a push the rules send to review goes as `code.publish_reviewed`. Only a head that `self-review.ts` left its record
 #       for (legacy's gate, kept client side); the branch's PR is then the github connection's pr_open (pr_update for an open one).
+#   aidenhq apply <org/repo> <branch>       legacy's apply for the instance repository's local-module files: the branch goes up the same way and
+#       the run's own `code.apply` lands it (one module's folder, on the instance's current main; the AI reviewer reads it first, then the module is pinned).
 #   aidenhq clone [--keep] <org/repo>       the repository's default branch into origin/<branch> of its clone (a clone made when none).
 #   aidenhq ship checkout <PR link> <head>  a PR's head onto ship-pr-<n>, fetched with the box's read token for that one repository.
 set -eu
 say() { printf 'aidenhq: %s\n' "$*" >&2; }
-USAGE="usage: aidenhq publish <org/repo> <branch> | clone [--keep] <org/repo> | ship checkout <PR link> <head sha> (a branch's PR is the github connection's pr_open, or pr_update for one already open)"
+USAGE="usage: aidenhq publish <org/repo> <branch> | apply <instance org/repo> <branch> | clone [--keep] <org/repo> | ship checkout <PR link> <head sha> (a branch's PR is the github connection's pr_open, or pr_update for one already open)"
 [ $# -ge 1 ] || { say "$USAGE"; exit 2; }
 cmd=$1; shift
-case $cmd in -h|--help|help) printf '%s\n' "$USAGE"; exit 0;; publish|clone|ship) ;; *) say "$USAGE"; exit 2;; esac
+case $cmd in -h|--help|help) printf '%s\n' "$USAGE"; exit 0;; publish|apply|clone|ship) ;; *) say "$USAGE"; exit 2;; esac
 [ -n "${AIDENHQ_SANDBOX_TOKEN:-}" ] && [ -n "${AIDENHQ_GATEWAY_URL:-}" ] || { say "this computer has no kernel address or sandbox token"; exit 1; }
 ws=${AIDENHQ_WORKSPACE:-/workspace}
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
@@ -141,7 +143,7 @@ if [ "$cmd" = ship ]; then
   exit 0
 fi
 
-[ $# -eq 2 ] || { say "usage: aidenhq publish <org/repo> <branch> (it pushes the branch; its PR is the github connection's pr_open, or pr_update for one already open)"; exit 2; }
+[ $# -eq 2 ] || { say "usage: aidenhq $cmd <org/repo> <branch> (publish pushes the branch; its PR is the github connection's pr_open, or pr_update for one already open)"; exit 2; }
 repo=$1 branch=$2
 valid_repo "$repo"
 org=${repo%%/*} name=${repo#*/}
@@ -151,11 +153,14 @@ sha=$(git -C "$dir" rev-parse --verify --quiet "refs/heads/$branch^{commit}") ||
 
 # A head goes out only if a review ran on exactly that commit, whatever it found (a finding judged wrong is published with its judgment in the PR
 # body, as the skill says): the record `self-review.ts` leaves beside the clone's git data, one file per branch, its `head` the branch's tip.
+# An apply has none (legacy's did not): the AI reviewer reads the module's files at the kernel.
+if [ "$cmd" = publish ]; then
 common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir)
 key=$(printf '%s' "$branch" | sha256)
 [ -n "$key" ] || { say "could not hash the branch name: nothing was published"; exit 1; }
 seen=$(jq -r '.head // empty' "$common/self-review-$key.json" 2>/dev/null || true)
 [ "$seen" = "$sha" ] || { say "$repo $branch at $(printf '%s' "$sha" | cut -c1-12) has no self-review. With the branch checked out in $dir, run \`node /opt/aidenhq/code-review/self-review.ts <base-branch> $branch\` and publish again (nothing was published; skill \`publish\` has the steps)"; exit 2; }
+fi
 # The head published is the head reviewed: a branch that moved since the check is not sent.
 [ "$(git -C "$dir" rev-parse --verify --quiet "refs/heads/$branch^{commit}" || true)" = "$sha" ] || { say "$repo $branch not published; it moved after its self-review check, run self-review again"; exit 1; }
 
@@ -187,9 +192,11 @@ call() {
       | if $t == "" then "error: the call gave no answer" elif .result.isError and ($t | startswith("error:") | not) then "error: " + $t else $t end end' \
     || printf 'error: the kernel answered something that is not JSON-RPC'
 }
+if [ "$cmd" = apply ]; then said=$(call code__apply); else
 said=$(call code__publish)
 case "$said" in "error: needs_review:"*) said=$(call code__publish_reviewed);; esac
+fi
 printf '%s %s at %s: %s\n' "$repo" "$branch" "$(printf '%s' "$sha" | cut -c1-12)" "$said"
 case "$said" in error:*) exit 1;; esac
 # The branch is on the code host now: the clone's origin/<branch> says so (legacy's clone refresh brought it), which self-review reads to tell a push onto an open PR from a first review.
-git -C "$dir" update-ref "refs/remotes/origin/$branch" "$sha" 2>/dev/null || true
+[ "$cmd" = apply ] || git -C "$dir" update-ref "refs/remotes/origin/$branch" "$sha" 2>/dev/null || true

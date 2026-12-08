@@ -58,16 +58,18 @@ agents:
         - change_open
         - change_state
         - change_merge
-      # The fleet's own setup (legacy's `aidenhq apply` of an instance change, tiered the same: the AI reviewer decides it, the owner what widens authority).
+      # The fleet's own setup, the settings half of legacy's `aidenhq apply` (tiered the same: the AI reviewer decides it, the owner what widens authority); local-module files are `code.apply`.
       core?:
         - change_settings
         - change_authority
       # Logs, metrics and traces when Grafana Cloud is connected (legacy: the runner's grafana-read job capability).
       grafana?: read
       # Its branches, from its computer's clones (`aidenhq publish` uploads one and calls these): pushed under code.push's rules.
+      # `apply`: legacy's `aidenhq apply` for the instance repository's local-module files (`aidenhq apply` calls it): the AI reviewer reads the module first.
       code?:
         - publish
         - publish_reviewed
+        - apply
       code_review?:
         - code_review_findings
         - code_review_resolve

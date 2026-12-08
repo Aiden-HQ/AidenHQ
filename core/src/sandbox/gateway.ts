@@ -16,6 +16,8 @@ export type GatewayDeps = {
   // OpenRouter's list price for a model: `cold` before the list loads (the dear default is reserved), `unlisted` for
   // one the loaded list lacks.
   price(model: string): CatalogModel | "cold" | "unlisted";
+  // A `role:<name>` the box names (a review combo may) as the model id the role is on this install; any other id as it is.
+  resolve?(model: string): string;
   openrouterKey(): string | undefined;
   trueUp?: TrueUp;
   upstream?: string;
@@ -160,7 +162,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   }
   const head = Body.safeParse(parsed);
   if (!head.success || !isMap(parsed)) return error(400, "bad_request", "the body names no model");
-  const model = head.data.model;
+  const model = d.resolve?.(head.data.model) ?? head.data.model;
   if (models && !models.includes(model)) return error(400, "model_not_allowed", `this session may not call ${model}`);
   const listed = d.price(model);
   if (listed === "unlisted") return error(400, "model_not_allowed", `OpenRouter lists no model ${model}`);
@@ -169,6 +171,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const prepared = prepare(route, raw, parsed, listed, call.web === true);
   if (prepared instanceof Response) return prepared;
   const { body, usd } = prepared;
+  body["model"] = model;
   const sse = body["stream"] === true;
 
   const child = await chargeChild(d.store, env, usd, model, d.limits);
