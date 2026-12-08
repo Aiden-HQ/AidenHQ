@@ -82,7 +82,8 @@ test("no prompt, skill or handbook an agent reads names a legacy tool", () => {
   ];
   expect(files.length).toBeGreaterThan(50);
   const found = files.flatMap((f) => {
-    const text = readFileSync(f, "utf8");
+    // A qualified name (`core__notify_owner`) counts as the bare one.
+    const text = readFileSync(f, "utf8").replace(/\b[a-z][a-z0-9_]*?__(?=[a-z])/g, "");
     return [...LEGACY.filter((n) => new RegExp(`\\b${n}\\b`).test(text)), ...(/reopen:\s*true/.test(text) ? ["reopen: true"] : [])].map((n) => `${relative(root, f)}: ${n}`);
   });
   expect(found).toEqual([]);

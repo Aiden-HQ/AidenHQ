@@ -73,7 +73,7 @@ Name the issue `owner/name#number` everywhere: issue numbers repeat across repos
 
 1. Read the issue and its label events. If the newest label event is not trusted, log it and stop.
 2. Settle the commit first: for the product repo that deploys here, the live `product` commit from `core__fleet_status`'s
-   `deploy` (its `modules/` holds the official modules); for any other repo, its default branch head. Then find the code path at that
+   `deploy` (its `core/modules/` holds the official modules); for any other repo, its default branch head. Then find the code path at that
    commit or reproduce the symptom: clone and check out the sha in your computer (`git log -S`, `git log --grep`,
    `git merge-base --is-ancestor <fix> <sha>` show whether the live commit carries an existing fix), or without one (or for
    a private repo) read files with `github_repo_tree` and `github_repo_file`. Check the log line the report quotes and
