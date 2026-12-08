@@ -14,8 +14,8 @@
 //   - what the new core cannot restore (a compose-era image, a running container) is owed instead: `deploy:<app>` for
 //     each app that was running, `token:<app>` for each of those that calls connections (the new core mints a fresh `ahqa_`
 //     token when the app starts; legacy tokens are never copied), `build:`, `incident:` and `request:` for open work. Each
-//     running app is also asked to deploy again at the commit it ran (`pending_deploys`, handed to the kernel by the minute
-//     tick): a stateful app gets no first deploy of its own, and a stateless one's own first deploy replaces the ask.
+//     running stateful app is also asked to deploy again at the commit it ran (`pending_deploys`, handed to the kernel by the
+//     minute tick): it gets no first deploy of its own, as a stateless one does.
 //   - every other table is dropped, with its reason.
 // A legacy app the new modules no longer declare gets nothing written and nothing owed: its rows are reported as dropped.
 import { legacyImport, z, type HostApi, type LegacyResult } from "@aidenhq/core-sdk";
@@ -23,7 +23,7 @@ import { legacyImport, z, type HostApi, type LegacyResult } from "@aidenhq/core-
 export const ACCOUNTS_DB = "data/kernel/auth/auth.db";
 export const APPS_DB = "data/apps-mcp/apps-mcp.sqlite";
 
-const Gate = z.record(z.string(), z.object({ declared: z.boolean(), calls: z.boolean(), roles: z.number(), refused_roles: z.number(), default: z.number(), task: z.number() }));
+const Gate = z.record(z.string(), z.object({ declared: z.boolean(), calls: z.boolean(), stateful: z.boolean(), roles: z.number(), refused_roles: z.number(), default: z.number(), task: z.number() }));
 type GateRow = z.infer<typeof Gate>[string];
 const str = (v: unknown) => String(v ?? "");
 
@@ -76,7 +76,8 @@ async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: H
     const app = str(x.app);
     if (!declared(app)) continue;
     owe(app, `deploy:${app}`, `app.running@${str(x.sha)}`, APPS_DB);
-    if (/^[0-9a-f]{40}$/.test(str(x.sha)))
+    // A stateful app gets no first deploy of its own: it is asked to deploy again at the commit it ran.
+    if (gate[app]?.stateful && /^[0-9a-f]{40}$/.test(str(x.sha)))
       counts.deploys_asked = (counts.deploys_asked ?? 0) + (await r.db.query("insert into pending_deploys (app, req, sha) values ($1, $2, $3) on conflict (app) do nothing", [app, crypto.randomUUID(), str(x.sha)])).rowCount;
     if (gate[app]?.calls) owe(app, `token:${app}`, "app.token", APPS_DB);
   }

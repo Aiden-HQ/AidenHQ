@@ -9,7 +9,7 @@ import { fixtures, hostWorld, type HostWorld } from "../../../test/modhost-world
 import { ACCOUNTS_DB, APPS_DB } from "../src/legacy-import.ts";
 
 // What the import makes live rather than only owed: each open access request and unread feedback item under its legacy id, and
-// a deploy ask at the commit each running app served (a stateful app gets no first deploy of its own).
+// a deploy ask at the commit each running stateful app served (it gets no first deploy of its own; `pad`, stateless, does).
 let h: HostWorld | undefined;
 let close: (() => void) | undefined;
 afterEach(async () => {
@@ -43,14 +43,13 @@ test("open requests and the running commits carry as live rows, once", async () 
   const mod = async (sql: string) => (await h!.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"'))).rows;
 
   const first = await legacyInvoke(h, "apps-platform", mini.root, [ACCOUNTS_DB, APPS_DB], {});
-  expect(first).toMatchObject({ ok: true, value: { counts: { app_requests: 2, deploys_asked: 2 } } });
+  expect(first).toMatchObject({ ok: true, value: { counts: { app_requests: 2, deploys_asked: 1 } } });
   expect(await mod("select id, app, kind, email, role, text, context, status, at from <m>.requests order by id")).toEqual([
     { id: "req_000000000001", app: "dash", kind: "access", email: "ann@example.test", role: "member", text: "please", context: "from the docs page", status: "open", at: new Date(at) },
     { id: "req_000000000002", app: "dash", kind: "feedback", email: "ann@example.test", role: "member", text: "3", context: null, status: "open", at: new Date(at) },
   ]);
   expect(await mod("select app, sha, handed from <m>.pending_deploys order by app")).toEqual([
     { app: "dash", sha: "a".repeat(40), handed: false },
-    { app: "pad", sha: "b".repeat(40), handed: false },
   ]);
   // A re-run writes nothing again.
   const again = await legacyInvoke(h, "apps-platform", mini.root, [ACCOUNTS_DB, APPS_DB], {});

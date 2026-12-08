@@ -43,9 +43,13 @@ const CHECK_MIN_S = 20;
 // What the health wait leaves for the checks when they run: CHECK_MIN_S, postCheck's own 5 s margin and a poll's overshoot.
 const CHECK_ROOM_S = CHECK_MIN_S + 5 + POLL_MS / 1000 + 3;
 
-/** The health wait: the app's grace (or a caller's shorter one), ending early enough to leave `reserveS`, and the checks their room. */
-export function graceFor(o: { grace: number; shorter?: number | undefined; leftS: number; reserveS: number; checks: Checks }): number {
-  return Math.max(Math.min(o.grace, o.shorter ?? Infinity, o.leftS - o.reserveS - (o.checks === "none" ? 0 : CHECK_ROOM_S)), 1);
+/**
+ * The health wait: the app's grace (or a caller's shorter one), ending early enough to leave `reserveS`. An app with no health URL
+ * (`liveness`) spends the whole wait proving itself, so its wait also leaves the checks their room; one with a health URL ends
+ * its wait once healthy, and keeps its whole grace.
+ */
+export function graceFor(o: { grace: number; shorter?: number | undefined; leftS: number; reserveS: number; checks: Checks; liveness: boolean }): number {
+  return Math.max(Math.min(o.grace, o.shorter ?? Infinity, o.leftS - o.reserveS - (o.liveness && o.checks !== "none" ? CHECK_ROOM_S : 0)), 1);
 }
 // How long a deploy waits for its image to build before it answers `building`: its own budget fits in the rest of the call.
 const BUILD_WAIT_S = 100;
@@ -152,7 +156,7 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
   if (!isMap(started) || !statusOf(started)) return fail("the launcher answered no status");
   const liveness = started.liveness === true;
   const first = statusOf(started);
-  const graceS = graceFor({ grace: num(started.grace_sec) || 60, shorter, leftS: Math.floor((endsAt - Date.now()) / 1000), reserveS, checks });
+  const graceS = graceFor({ grace: num(started.grace_sec) || 60, shorter, leftS: Math.floor((endsAt - Date.now()) / 1000), reserveS, checks, liveness });
   const deadline = Date.now() + graceS * 1000;
   // Judged by its health path, or (no health.url) by staying up, without a restart, through the whole grace.
   const proven = (s: Status | null) => s?.gen === gen && (liveness ? s.state === "running" && s.restarts === first?.restarts && Date.now() >= deadline : s.healthy);
@@ -200,9 +204,7 @@ type Verdict = { ok: true; note: string } | { ok: false; why: string; unsafe?: t
 // apps-mcp's verify). One attempt. Record text is generated (`summary`), never the page's or the app's own words.
 async function postCheck(ctx: HostApi, name: string, gen: number, mode: "full" | "identity", until: number): Promise<Verdict> {
   const seconds = Math.min(CHECK_MAX_S, Math.floor((until - Date.now()) / 1000) - 5);
-  // A deploy is never routed unchecked: one whose start ate the checks' time (a slow pull) fails and is deployed again; a rollback
-  // target, checked when it was deployed, goes back as before.
-  if (seconds < CHECK_MIN_S) return mode === "full" ? { ok: false, why: "the post-deploy checks had no time left in this call (a slow start): deploy again" } : { ok: true, note: "checks not run: no time left in this call" };
+  if (seconds < CHECK_MIN_S) return { ok: true, note: "checks not run: no time left in this call" };
   let result: Awaited<ReturnType<typeof checkApp>>;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

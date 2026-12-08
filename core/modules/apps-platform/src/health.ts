@@ -55,6 +55,8 @@ const EffectRow = z.union([
   z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), prefer: z.literal("fleet_ops"), title: z.string(), body: z.string(), markers: z.array(z.string()) }),
 ]);
 
+const REDEPLOY_MS = 10 * 60_000;
+
 /** One pass over every app: the incidents it owes, as calls of the module's own (the event comes from a bound call). A deploy still going (a claim fresh enough to be a live one), or one inside its grace, is not judged; an app with no good generation behind a failed deploy has nothing running. */
 async function look(ctx: HostApi, position: string, now: number): Promise<{ calls: CallEffect[]; alerts: Alert[] }> {
   const out: CallEffect[] = [];
@@ -70,18 +72,19 @@ async function look(ctx: HostApi, position: string, now: number): Promise<{ call
     );
     const last = rows[0];
     if (!last || last.busy === true || (last.state === "failed" && last.good !== true) || now - Number(last.at) < l.grace_sec * 1000) continue;
+    // A platform fault: unknown, no incident, nothing closed.
+    if (l.fault !== undefined) continue;
     // A deploy no claim holds any more but still `starting`: a kernel restart cut it off after its start replaced the serving
-    // generation's route and before it routed its own. It is deployed again (once per generation: the key), unless a newer ask
-    // waits on its build; that deploy, under the claim, records the cut-off one failed.
+    // generation's route and before it routed its own. It is deployed again, unless a newer ask waits on its build; that deploy,
+    // under the claim, records the cut-off one failed. The key allows one filing per REDEPLOY_MS: one that started nothing (a
+    // host that failed for a while) is filed again.
     if (last.state === "starting") {
       if (last.asked !== true) {
         const args = typeof last.sha === "string" ? { name: l.name, sha: last.sha } : { name: l.name, image: String(last.image) };
-        await ctx.host("apps.file", { tool: "app_deploy", args, key: `interrupted:${l.name}:${Number(last.gen)}` }).catch((err: unknown) => console.error(`apps: filing ${l.name}'s deploy again failed`, err));
+        await ctx.host("apps.file", { tool: "app_deploy", args, key: `interrupted:${l.name}:${Number(last.gen)}:${Math.floor(now / REDEPLOY_MS)}` }).catch((err: unknown) => console.error(`apps: filing ${l.name}'s deploy again failed`, err));
       }
       continue;
     }
-    // A platform fault: unknown, no incident, nothing closed.
-    if (l.fault !== undefined) continue;
     // A container of another generation than the newest record or the one serving (a deploy landed between the launcher's answer and this read) says nothing about the app.
     // The one that stays in service after a refused deploy (the newest healthy record, below the failed one) is the generation to judge.
     if (l.status && l.status.gen !== Number(last.gen) && l.status.gen !== Number(last.served)) continue;
