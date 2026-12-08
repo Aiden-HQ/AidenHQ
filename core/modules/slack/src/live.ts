@@ -64,7 +64,7 @@ export const botCall = (ctx: Host, method: string, params: Record<string, string
 const identities = new Map<string, { team: string; domain: string; user: string }>();
 
 // The address Slack serves this sign-in's workspace under, as `auth.test` reports it: `acme.slack.com` for a workspace,
-// `acme.enterprise.slack.com` for an Enterprise Grid organization, or whatever host Slack gives (GovSlack, a custom domain).
+// `acme.enterprise.slack.com` for an Enterprise Grid organization, or whatever host Slack gives.
 function workspaceHost(url: string | undefined): string | undefined {
   try {
     const u = new URL(url ?? "");

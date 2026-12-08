@@ -110,8 +110,8 @@ test("an Enterprise Grid organization or any other workspace address is reported
   // A workspace of that organization keeps its own address and team id.
   const ws = await run("grid-ws", { url: "https://acme.slack.com/", team_id: "T0WS1", enterprise_id: "E0ORG1", is_enterprise_install: false });
   expect(ws.hosts).toEqual([["account.identify", { hosts: { "acme.slack.com": "T0WS1" } }]]);
-  // Not a slack.com subdomain: still the host Slack reported.
-  const gov = await run("gov", { url: "https://acme.slack-gov.com/", team_id: "T0GOV1" });
-  expect(gov.id.domain).toBe("acme.slack-gov.com");
+  // Not a slack.com subdomain: still the host Slack reported (the code never assumes one).
+  const custom = await run("custom", { url: "https://acme.chat.example.org/", team_id: "T0CUS1" });
+  expect(custom.id.domain).toBe("acme.chat.example.org");
   await expect(run("plain", { url: "http://acme.slack.com/", team_id: "T1" })).rejects.toThrow("no known address");
 });

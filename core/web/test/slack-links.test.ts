@@ -15,9 +15,9 @@ it("turns a message permalink into a slack:// link, keeping the thread", () => {
 });
 
 it("opens an Enterprise Grid organization address and any host Slack reported, by the id it gave", () => {
-  const grid = { "acme.enterprise.slack.com": "E0ORG123", "acme.slack-gov.com": "T0GOV123" };
+  const grid = { "acme.enterprise.slack.com": "E0ORG123", "acme.chat.example.org": "T0CUS123" };
   expect(slackAppLink("https://acme.enterprise.slack.com/archives/C0ABC123/p1733650000123456", grid)).toBe("slack://channel?team=E0ORG123&id=C0ABC123&message=1733650000.123456&host=slack.com");
-  expect(slackAppLink("https://acme.slack-gov.com/archives/C0ABC123", grid)).toBe("slack://channel?team=T0GOV123&id=C0ABC123&host=slack.com");
+  expect(slackAppLink("https://acme.chat.example.org/archives/C0ABC123", grid)).toBe("slack://channel?team=T0CUS123&id=C0ABC123&host=slack.com");
 });
 
 it("leaves other links alone: an unknown host, another path, plain http", () => {
