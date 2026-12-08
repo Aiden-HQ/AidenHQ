@@ -47,6 +47,16 @@ A successful answer a connection's sign-in served is marked `signedIn(result, ac
 clears a full need (`not_connected`, `expired`), and with `account` it clears that account alone. Mark only the account
 that actually served the call: an answer from one account proves nothing about another whose sign-in failed.
 
+## The tool list a caller sees
+
+`tools/list` is the connection's list, filtered to the caller's granted and manifest-tagged tools. A granted tool the
+manifest tags but the module's `tools/list` omits (its sign-in doesn't offer it: a write scope the owner didn't grant, say)
+is still listed, with the kernel's own description saying it is not available from this connection and that reconnecting
+on the board (Settings, Connections) with the access it needs brings it back; a call to it answers that same note as an
+error and never reaches the module. A tool the manifest doesn't tag is never listed or callable. A new sign-in, or a
+disconnect, drops the list kept for the old one (`kernel/src/proxy.ts` `signedIn`), so the next session sees the new
+sign-in's tools at once instead of after the cache's lifetime.
+
 ## `POST /v1/codehost/<op>` — a module's typed code host operations
 
 Grant: the module's `module.yaml` `codehost:` block, per op. The kernel checks the grant and every field's shape, then

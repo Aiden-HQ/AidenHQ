@@ -188,24 +188,27 @@ export async function kernel(t, { agents = {}, grants = {}, settings = {}, conne
   });
   /** The backplane's /v1/writes routes, with a bearer (the board's key by default). */
   const v1 = (method, path, body, token = "the-boards-key") => fetch(`${bp.url}${path}`, { method, headers: { authorization: `Bearer ${tokens[token] ?? token}`, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) }).then(async (r) => ({ status: r.status, json: await r.json() }));
-  return { appPrincipal, appsUrl: appsListener?.url, replay: proxy.replay, memory, connectionState, taskStates, wakes, token, dir, url: bp.url, call, control, agentPosts, log, asserter, asCaller, jwks: asserter.jwks, records, writes, notices, v1, boardCalls, reviewed, channels, grantsFile: join(dir, "grants.json") };
+  return { appPrincipal, appsUrl: appsListener?.url, replay: proxy.replay, signedIn: proxy.signedIn, memory, connectionState, taskStates, wakes, token, dir, url: bp.url, call, control, agentPosts, log, asserter, asCaller, jwks: asserter.jwks, records, writes, notices, v1, boardCalls, reviewed, channels, grantsFile: join(dir, "grants.json") };
 }
 
 /** A module's MCP server: answers tools/list with `tools` and tools/call with `answer(msg, req)`; records what it saw. A tool is a name, or `{ name, inputSchema }` for a schema the test needs (a tuple, say); a name alone is `{ type: "object" }`. */
 export async function moduleServer(t, { key, tools = [], answer, sse = false } = {}) {
   const seen = [];
+  let offering = tools;
   const m = await serve(async (req, res) => {
     const raw = await readBody(req);
     const msg = raw ? JSON.parse(raw) : {};
     seen.push({ auth: req.headers.authorization, caller: req.headers["x-aidenhq-caller"], agentKey: req.headers["x-agent-key"], method: msg.method, name: msg.params?.name, raw, headers: req.headers });
     if (req.headers.authorization !== `Bearer ${key}`) return res.writeHead(401).end();
-    const result = msg.method === "tools/list" ? { tools: tools.map((x) => (typeof x === "string" ? { name: x, inputSchema: { type: "object" } } : { name: x.name, inputSchema: x.inputSchema ?? { type: "object" } })) } : msg.method === "tools/call" ? await (answer?.(msg, req) ?? { content: [{ type: "text", text: "done" }] }) : {};
+    const offered = typeof offering === "function" ? offering() : offering;
+    const result = msg.method === "tools/list" ? { tools: offered.map((x) => (typeof x === "string" ? { name: x, inputSchema: { type: "object" } } : { name: x.name, inputSchema: x.inputSchema ?? { type: "object" } })) } : msg.method === "tools/call" ? await (answer?.(msg, req) ?? { content: [{ type: "text", text: "done" }] }) : {};
     const out = JSON.stringify({ jsonrpc: "2.0", id: msg.id, result });
     if (sse) { res.writeHead(200, { "content-type": "text/event-stream" }); return res.end(`event: message\ndata: ${out}\n\n`); }
     res.writeHead(200, { "content-type": "application/json" }).end(out);
   });
   t.after(() => { m.s.closeAllConnections?.(); m.s.close(); });
-  return { ...m, seen };
+  /** What this module offers now (a reconnect with wider scopes offers more): a list, or a function read per listing. */
+  return { ...m, seen, offer: (tools) => (offering = tools) };
 }
 
 /**

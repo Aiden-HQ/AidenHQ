@@ -314,3 +314,65 @@ test("tools/list: a tool left with a dangling $ref is still listed, and the owne
   assert.equal(told.length, 1);
   assert.match(told[0].text, /docs tool "dangling" .*"#\/properties\/a\/items\/0/);
 });
+
+test("a granted, tagged tool the module omits is still listed with the kernel's why, and its call is refused there", async (t) => {
+  // Jira's shape: `createJiraIssue` is tagged destructive (so it can be granted) but the sign-in's scopes don't offer it.
+  const jira = await moduleServer(t, { key: "jira-key", tools: ["searchJiraIssuesUsingJql", "getJiraIssue"] });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { jira: ["searchJiraIssuesUsingJql", "createJiraIssue"] } } },
+    secrets: { jira_service_key: "jira-key" },
+    connections: { jira: conn(jira.url, "jira", { read: ["searchJiraIssuesUsingJql", "getJiraIssue"], destructive: ["createJiraIssue"] }) },
+  });
+  const list = async () => (await (await k.call("jira", "ada", { method: "tools/list" })).json()).result.tools;
+  // The first listing is the module's: createJiraIssue is omitted by it, so the kernel adds it with the why.
+  const tools = await list();
+  const added = tools.find((x) => x.name === "createJiraIssue");
+  assert.ok(added, "the granted destructive tool is listed, not silently dropped");
+  assert.match(added.description, /is a real tool, but this connection's sign-in doesn't offer it/);
+  assert.match(added.description, /Reconnect on the board \(Settings, Connections\)/);
+  assert.equal(added.annotations.destructiveHint, true);
+  assert.deepEqual(tools.map((x) => x.name).sort(), ["createJiraIssue", "searchJiraIssuesUsingJql"], "only granted tools are listed; the omitted one is among them");
+  // It is listed, not offered: a call is the kernel's own clear error, and the module never sees it.
+  const seenBefore = jira.seen.length;
+  const r = await (await k.call("jira", "ada", { method: "tools/call", params: { name: "createJiraIssue", arguments: {} } })).json();
+  assert.equal(r.result.isError, true);
+  assert.match(r.result.content[0].text, /createJiraIssue is a real tool, but this connection's sign-in doesn't offer it/);
+  assert.equal(r.error, undefined, "not tool-unlisted and not upstream text");
+  assert.equal(jira.seen.length, seenBefore, "the module is never asked");
+  // A tool the module does offer is unchanged, and a granted tool the manifest never tags stays unlisted and uncallable.
+  const searched = (await list()).find((x) => x.name === "searchJiraIssuesUsingJql");
+  assert.equal(searched.description, undefined, "an offered tool keeps the module's own (absent) description");
+  const untagged = await (await k.call("jira", "ada", { method: "tools/call", params: { name: "getJiraIssue", arguments: {} } })).json();
+  assert.deepEqual(untagged.error, { code: -32602, message: "no-grant" }, "offered but not granted stays no-grant");
+});
+
+test("a new sign-in drops the kept tools/list, so the wider tool list is served next", async (t) => {
+  const docs = await moduleServer(t, { key: "docs-key", tools: ["doc_read"] });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { docs: ["doc_read", "doc_write"] } } },
+    secrets, connections: { docs: conn(docs.url, "docs", { read: ["doc_read"], write: ["doc_write"] }) },
+  });
+  const listed = async () => (await (await k.call("docs", "ada", { id: 9, method: "tools/list" })).json()).result.tools;
+  const why = /connection's sign-in doesn't offer it/;
+  // The old sign-in offers doc_read only: doc_write is granted but omitted, so it is listed with the kernel's why, not hidden.
+  const before = await listed();
+  assert.deepEqual(before.map((x) => x.name), ["doc_read", "doc_write"]);
+  assert.match(before.find((x) => x.name === "doc_write").description, why);
+  assert.equal(docs.seen.filter((s) => s.method === "tools/list").length, 1);
+  // The owner reconnects with write access: the module now offers doc_write too.
+  docs.offer(["doc_read", "doc_write"]);
+  k.signedIn("docs");
+  const after = await listed();
+  assert.deepEqual(after.map((x) => x.name), ["doc_read", "doc_write"]);
+  assert.equal(after.find((x) => x.name === "doc_write").description, undefined, "the module now offers it, so it is no longer a kernel-authored one");
+  assert.equal(docs.seen.filter((s) => s.method === "tools/list").length, 2, "the kept answer was dropped, so the module was asked again");
+  // A repeat is the kernel's kept answer again, with the new list: no third ask.
+  assert.deepEqual((await listed()).map((x) => x.name), ["doc_read", "doc_write"]);
+  assert.equal(docs.seen.filter((s) => s.method === "tools/list").length, 2, "the wider list is now what the cache serves");
+  // And the tool the wider sign-in offers is now callable, not the kernel's "doesn't offer it" answer.
+  const r = await (await k.call("docs", "ada", { method: "tools/call", params: { name: "doc_write", arguments: {} } })).json();
+  assert.equal(r.error, undefined);
+  assert.match(r.result.content[0].text, /done/);
+});

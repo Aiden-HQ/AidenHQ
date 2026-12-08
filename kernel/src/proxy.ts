@@ -71,7 +71,8 @@ export function mapMessages(body: string, sse: boolean, fn: (m: Record<string, a
 
 /**
  * The tools a caller may use on a connection, and the tools it lists. A tool tagged `named` is a read the `read` shorthand
- * never reaches: listed only to a caller whose grant names it.
+ * never reaches: listed only to a caller whose grant names it. A granted, tagged tool the module's tools/list omits is still
+ * listed and its call refused by the kernel (below the listing), never silently hidden.
  */
 export function toolsFor(who: Identity, connection: string, conn: Connection | undefined, now?: Set<string>): { listed: Set<string>; allowed: Set<string> } {
   // `now`: the live grant of a listed connection, so a grant the owner took away holds mid-job.
@@ -191,6 +192,33 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
     }
     return out;
   };
+  /** MCP annotations for a tool the manifest tags: a read is read-only, a destructive one destructive. */
+  const annotations = (conn: Connection, n: string) => (conn.tools.read.includes(n) ? { readOnlyHint: true, destructiveHint: false } : { readOnlyHint: false, destructiveHint: conn.tools.destructive.includes(n) });
+  /** Why a granted tool the connection's sign-in doesn't offer can't run: the kernel's own words, never the module's. */
+  const unoffered = (connection: string, tool: string) => `${connection}.${tool} is a real tool, but this connection's sign-in doesn't offer it, so it isn't callable. Reconnect on the board (Settings, Connections) and allow the access it needs; the tool is listed and callable again once the sign-in offers it.`;
+  /** The names a module's tools/list page holds. */
+  const pageNames = (result: Record<string, unknown>) => {
+    const tools: unknown[] = Array.isArray(result.tools) ? result.tools : [];
+    return tools.map((t) => (t && typeof t === "object" && "name" in t ? String(t.name) : "")).filter(Boolean);
+  };
+  /** Accumulates a page's tools (a listing starts at its first page); on the page that ends it (no nextCursor) commits the connection's offered set, unless a sign-in replaced `at`. */
+  const learnOffered = (connection: string, result: Record<string, unknown>, first: boolean, at: number) => {
+    const seen = first ? new Set<string>() : gathering.get(connection);
+    if (!seen) return false; // a page asked for by its cursor alone is no complete listing: nothing to compare against
+    for (const n of pageNames(result)) seen.add(n);
+    const more = typeof result.nextCursor === "string" && result.nextCursor;
+    if (more) { gathering.set(connection, seen); return false; }
+    gathering.delete(connection);
+    if (at !== (epoch.get(connection) ?? 0)) return false;
+    offered.set(connection, seen);
+    return true;
+  };
+  /** The granted, tagged tools a complete listing didn't offer: listed with the kernel's own description so one never vanishes silently. */
+  const unofferedTools = (connection: string, conn: Connection, allowed: Set<string>) => {
+    const have = offered.get(connection);
+    if (!have) return [];
+    return [...allowed].filter((n) => !have.has(n)).sort().map((n) => ({ name: n, description: unoffered(connection, n), inputSchema: { type: "object" }, annotations: annotations(conn, n) }));
+  };
   /** The same, for a dispatch: an unreadable address is "moved" (nothing to compare), never the value the record holds. */
   const upstreamOfSafely = (c: Connection): string | undefined => { try { return upstreamOf(c, secret); } catch { return undefined; } };
   // Session setup is the same for every caller of a deployment, so the module's initialize result and tools/list are cached and each hit is answered
@@ -200,10 +228,19 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
   const sessionful = new Set<string>();
   const notified = new Set<string>();
   const deployed = new Map<string, string>();
+  // What a connection's module last offered in its own tools/list (a complete listing, its last page): a granted, tagged tool it
+  // omits is still listed with the kernel's own description and its call refused here, never forwarded. Cleared with the setup
+  // cache, which a new sign-in drops; `gathering` holds the listing being read now, committed to `offered` at its last page.
+  const offered = new Map<string, Set<string>>();
+  const gathering = new Map<string, Set<string>>();
+  // A sign-in's generation: a listing read under an older one was read through the old session and is never committed.
+  const epoch = new Map<string, number>();
   const forgetSetup = (connection: string) => {
     for (const k of setup.keys()) if (k.startsWith(`${connection}\0`)) setup.delete(k);
     for (const k of sessionful) if (k.startsWith(`${connection}\0`)) sessionful.delete(k);
     for (const k of notified) if (k.startsWith(`${connection}\0`)) notified.delete(k);
+    offered.delete(connection);
+    gathering.delete(connection);
     deployed.delete(connection);
   };
   const deployment = (connection: string, conn: Connection, to: { host: string; port: number }, key: string) => {
@@ -300,6 +337,8 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
     // tools, which are no authority here. Only today's grants for the name count.
     const authority = shadows?.(connection) && who.agent ? new Set(grants()[who.agent]?.tools?.[connection] ?? []) : now;
     const { listed, allowed } = toolsFor(who, connection, conn, authority);
+    // The sign-in generation this request was read under: a listing whose sign-in changed before it answered is the old one's.
+    const listedAt = epoch.get(connection) ?? 0;
     let method = req.method, tool: string | undefined, body = Buffer.alloc(0), reqId: unknown = null, rec: Rec | undefined;
     // ms: the kernel's own time before the call goes on (identity, checks, signing); total: with the module's answer.
     let forwarded: number | undefined;
@@ -325,6 +364,13 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
         tool = typeof params?.name === "string" ? params.name : "";
         if (!listed.has(tool)) return refuse(-32602, "tool-unlisted");
         if (!allowed.has(tool)) return refuse(-32602, "no-grant");
+        // A granted, tagged tool a complete listing didn't offer: the sign-in lacks the access, so the module is never asked.
+        if (offered.has(connection) && !offered.get(connection)!.has(tool)) {
+          const said = unoffered(connection, tool);
+          outcome("tool-unoffered");
+          if (!("id" in msg)) { res.writeHead(422, { "content-type": "text/plain" }).end(said); return; }
+          return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: said }], isError: true } }));
+        }
         // Every write is a record: a tool mapped to a kind goes to its executor's lifecycle; any other write/destructive tool is conn.tool, forwarded below.
         const routed = writes ? writes.kindOf(connection, tool) : undefined;
         const key = (params?._meta as { idempotency_key?: unknown } | undefined)?.idempotency_key;
@@ -378,9 +424,8 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
       } else if (method === "tools/list") {
         const kept = served?.(connection);
         if (kept && "id" in msg) {
-          const tag = (n: string) => (conn.tools.read.includes(n) ? { readOnlyHint: true, destructiveHint: false } : { readOnlyHint: false, destructiveHint: conn.tools.destructive.includes(n) });
           const known = new Map(kept.tools.map((t) => [t.name, t]));
-          const tools = [...allowed].sort().map((n) => ({ name: n, description: known.get(n)?.description ?? `${connection}: its tool list isn't confirmed yet (the owner presses Refresh on Settings, Connections).`, inputSchema: schemaOf(connection, n, known.get(n)?.inputSchema) ?? { type: "object" }, annotations: tag(n) }));
+          const tools = [...allowed].sort().map((n) => ({ name: n, description: known.get(n)?.description ?? `${connection}: its tool list isn't confirmed yet (the owner presses Refresh on Settings, Connections).`, inputSchema: schemaOf(connection, n, known.get(n)?.inputSchema) ?? { type: "object" }, annotations: annotations(conn, n) }));
           const out = JSON.stringify({ jsonrpc: "2.0", id, result: { tools } });
           bytes = Buffer.byteLength(out);
           outcome("ok-local");
@@ -413,7 +458,9 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
         setupKey = `${deploy}\0${method}\0${method === "initialize" ? proto : String(req.headers["mcp-protocol-version"] ?? "")}\0${cursor}`;
         const hit = setup.get(setupKey);
         if (hit && Date.now() - hit.at < SETUP_TTL_MS) {
-          const result = method === "tools/list" && Array.isArray(hit.result.tools) ? { ...hit.result, tools: hit.result.tools.filter((t: { name?: unknown }) => allowed.has(String(t?.name))).map((t: Record<string, any>) => ({ ...t, inputSchema: schemaOf(connection, String(t.name), t.inputSchema) })) } : hit.result;
+          const result = method === "tools/list" && Array.isArray(hit.result.tools)
+            ? { ...hit.result, tools: [...hit.result.tools.filter((t: { name?: unknown }) => allowed.has(String(t?.name))).map((t: Record<string, unknown>) => ({ ...t, inputSchema: schemaOf(connection, String(t.name), t.inputSchema) })), ...(hit.result.nextCursor ? [] : unofferedTools(connection, conn, allowed))] }
+            : hit.result;
           const out = JSON.stringify({ jsonrpc: "2.0", id: reqId, result });
           bytes = Buffer.byteLength(out);
           res.writeHead(200, { "content-type": "application/json", "content-length": bytes }).end(out);
@@ -493,7 +540,11 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
               if (call && m.id === reqId && !("method" in m)) { need = readNeed(m.result); success = !need && !m.error && servedSignedIn(m.result); account = success ? servedAccount(m.result) : undefined; }
               if (call && m.id === reqId && Array.isArray(m.result?.content) && m.result.content.some((c: { type?: unknown }) => c?.type === "image")) image = true;
               if (setupKey && m.id === reqId && !("method" in m) && m.result && typeof m.result === "object" && (method === "initialize" || Array.isArray(m.result.tools))) { const c = structuredClone(m.result); if (Array.isArray(c.tools)) c.tools = (c.tools as Record<string, any>[]).map((t) => ({ ...t, inputSchema: normaliseToolSchema(t.inputSchema) })); captured = c; }
-              if (method === "tools/list" && Array.isArray(m.result?.tools)) m.result.tools = m.result.tools.filter((t: { name?: unknown }) => allowed.has(String(t?.name))).map((t: Record<string, any>) => ({ ...t, inputSchema: schemaOf(connection, String(t.name), t.inputSchema) }));
+              if (method === "tools/list" && Array.isArray(m.result?.tools)) {
+                // The page ends the listing when it names no nextCursor: the connection's offered set is then complete.
+                const complete = learnOffered(connection, m.result, cursor === "", listedAt);
+                m.result.tools = [...m.result.tools.filter((t: { name?: unknown }) => allowed.has(String(t?.name))).map((t: Record<string, unknown>) => ({ ...t, inputSchema: schemaOf(connection, String(t.name), t.inputSchema) })), ...(complete ? unofferedTools(connection, conn, allowed) : [])];
+              }
               if (rec && m.id === reqId && !("method" in m)) { answered ||= "result" in m || "error" in m; okAnswer = !m.error && m.result?.isError !== true; objects = m.result?.structuredContent?._aidenhq?.objects; }
               if (!fenced) return true;
               if (m.id !== reqId || "method" in m) return false; // notifications and server requests: only the answer passes
@@ -568,5 +619,7 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
       if (jti) asserter.end(jti);
     }
   };
-  return Object.assign(proxy, { replay, callAs });
+  /** A connection signed in again (the board finished a sign-in): the tools/list kept for the old sign-in is not this one's. */
+  const signedIn = (connection: string) => { epoch.set(connection, (epoch.get(connection) ?? 0) + 1); forgetSetup(connection); };
+  return Object.assign(proxy, { replay, callAs, signedIn });
 }

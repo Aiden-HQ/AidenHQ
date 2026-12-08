@@ -1029,7 +1029,11 @@ const signinApi: typeof signinVia = async (m, method, path, query, body) => {
   // A reconnect saves the new token and replaces the connector's session before it answers: bump first, so a write that was
   // waiting is refused rather than run against the new account under the old revision.
   // (Bumped even when the switch then fails: an approved write refused is the safe side.)
-  if (method === "POST" && (path === "/auth/finish" || path === "/auth/disconnect")) listed?.signedIn(m);
+  if (method === "POST" && (path === "/auth/finish" || path === "/auth/disconnect")) {
+    listed?.signedIn(m);
+    // The connector replaces its session before it answers: the kernel's kept tools/list is the old sign-in's, so it goes.
+    try { return await signinVia(m, method, path, query, body); } finally { proxy.signedIn(m); }
+  }
   return signinVia(m, method, path, query, body);
 };
 // The platform's kill switch and offboarding (ops.ts), behind `ops_key` on the admin listener; the runtime seam is compose's here.
