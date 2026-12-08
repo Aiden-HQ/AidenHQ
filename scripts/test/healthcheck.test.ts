@@ -239,6 +239,16 @@ test("a module service is proven at the hostname its connection caches", async (
   assert.match(readFileSync(join(dir, "hosts"), "utf8"), /^tasks\/tasks-mcp\|"tasks-mcp"$/m, "the probe names the connection's hostname, not the compose key");
 });
 
+test("a service already named for its module keeps the compiler's compose key", async () => {
+  const dir = checkout();
+  // composeKey(`primer`, `primer-server`) is `primer-server`, not `primer-primer-server`: the real container.
+  writeFileSync(join(dir, "modules.json"), moduleModel([["primer-server", "primer"]]));
+  writeFileSync(join(dir, "state"), "primer/primer-server=running healthy\n");
+  const r = await run(dir);
+  assert.match(r.out, /^  ok    module service primer\/primer-server$/m, r.out);
+  assert.match(readFileSync(join(dir, "hosts"), "utf8"), /^primer\/primer-server\|"primer-server"$/m, "the probe names the real compose key");
+});
+
 test("two modules that each declare a service named api are two checks, never one", async () => {
   // The check's name is <module>/<service>: a baseline line for one module's `api` must not excuse the other's 
   // review). One healthy and one unhealthy, in one model, prints one ok and one FAIL.

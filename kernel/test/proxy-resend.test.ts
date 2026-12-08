@@ -61,6 +61,18 @@ test("a lookup in flight when the containers change does not put the old address
   assert.equal((await resolver.resolve(url)).host, "127.0.0.2", "the stale answer is not cached: the next resolve asks again");
 });
 
+test("a resolve while the container event stream is down is not cached", async () => {
+  let address = "127.0.0.1";
+  let up: (connected: boolean) => void = () => {};
+  const resolver = createResolver({ inspect: async () => address, watch: (_reset, connected) => { up = connected ?? (() => {}); } });
+  const url = "http://apps:8090/mcp";
+  up(false);
+  assert.equal((await resolver.resolve(url)).host, "127.0.0.1");
+  address = "127.0.0.2";
+  up(true);
+  assert.equal((await resolver.resolve(url)).host, "127.0.0.2", "an address seen while the stream was down is not trusted across it");
+});
+
 test("a call at a stale address is re-sent once, at the address the resolver gives after the forget", async (t) => {
   // A port nothing listens on now, as the old container's address is once the new container holds a different one.
   const gone = http.createServer();

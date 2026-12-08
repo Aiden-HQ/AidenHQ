@@ -83,7 +83,7 @@ process.stdin.on("data", (c) => (d += c)).on("end", () => {
     const l = s.labels ?? {};
     if (!l["aidenhq.module"] || [s.profiles ?? []].flat().length) continue;
     const service = l["aidenhq.service"] ?? "?";
-    const key = `${l["aidenhq.module"]}-${service}`;
+    const key = service.startsWith(`${l["aidenhq.module"]}-`) ? service : `${l["aidenhq.module"]}-${service}`;
     const port = [s.expose ?? []].flat().map((p) => String(p).split("/")[0])[0] ?? [service, key].map((n) => ports[n]).find(Boolean) ?? "";
     // The hostnames a connection URL uses for this service are the resolver cache keys a call reads; fall back to the compose key.
     const hosts = [service, key].filter((n, i, a) => ports[n] && a.indexOf(n) === i).join(",") || key;
