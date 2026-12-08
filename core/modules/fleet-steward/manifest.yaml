@@ -38,7 +38,8 @@ agents:
       - tasks.delegate-work
       - tasks.owner-triage
     effort: high
-    # It reads every agent's evidence and untrusted text, so it holds no public write: product bugs go to the Maintainer.
+    # It reads every agent's evidence and untrusted text, so it holds no public write; its one write is person_identity_decide
+    # (an internal record of a proposed link). Product bugs go to the Maintainer.
     connections:
       # Pausing a looping routine narrows authority (change_settings); resuming it widens it, so the AI reviewer reads it.
       core?: [change_settings, change_authority, fleet_catalog]
