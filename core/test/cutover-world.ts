@@ -94,6 +94,8 @@ export async function importedWorld() {
     await tx.query("insert into cutover_pc.issue_comments (id, company_id, issue_id, author_user_id, body, created_at) values ($1, $2, $3, $4, 'please ship', now() - interval '1 day')", [pc.comment, pc.work, pc.issue, pc.user]);
   });
   mini.insert(KERNEL, "wakes", { key: "w1", task: pc.issue, agent: pc.eng, cause: "ping", at: Date.now() - 60_000, state: "open" });
+  // A claimed wake owed at the same minute on the same task: the core keeps one wake per task, agent and minute.
+  mini.insert(KERNEL, "wakes", { key: "w-same-minute", task: pc.issue, agent: pc.eng, cause: "comment", at: Date.now() - 30_000, state: "claimed" });
   for (let i = 0; i < 3; i++)
     mini.insert(EVENTS, "events", {
       seq: 10 + i, connection: CONN, resource: "D1", id: `m${i}`, object: `m${i}`, kind: "message", author: "U9", bot: 0, held: 0, release: "",

@@ -234,13 +234,17 @@ describe("cutover module imports", () => {
     const sched = z.string().parse((await s.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, paused) values ($1, $2, $3, null, null, $4, 'intake', 'intake.intake-work', false) returning id", [s.w.ws, s.agent, JSON.stringify({ title: "Intake" }), new Date(8.64e15)]))[0]?.id);
     await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "intake.intake-work", agent: s.agent, filter: Selector.parse({ connection: "intake", kind: ["work"] }), schedule: sched }));
     await importModuleStores(s.ctx);
-    const inputs = await s.w.q("select authority, body from core.inputs where key = 'import:judgment'");
+    const inputs = await s.w.q("select authority, body from core.inputs where key = 'import:module:intake:ada:import:judgment'");
     expect(inputs).toHaveLength(1);
     expect(inputs[0]).toMatchObject({ authority: "external", body: { kind: "subscriber", module: "intake", body: { kind: "intake.judgment" } } });
+    // Verify's history check owns the filed input and the routine task the filing made through this obligation.
+    const [owed] = await s.w.q("select o.store, o.task_id::text as task, i.task_id::text as input_task from cutover.obligations o join core.inputs i on i.key = o.key where o.key = 'import:module:intake:ada:import:judgment'");
+    expect(owed).toMatchObject({ store: "module:intake" });
+    expect(owed?.task).toBe(owed?.input_task);
     // A routine that does not exist is listed, never thrown on; a second import files nothing again.
     expect((await s.w.q("select ref, why from cutover.report where kind = 'module-work'")).map((r) => r.ref)).toEqual(["intake:import:x"]);
     await importModuleStores(s.ctx);
-    expect(await s.w.q("select 1 from core.inputs where key = 'import:judgment'")).toHaveLength(1);
+    expect(await s.w.q("select 1 from core.inputs where key = 'import:module:intake:ada:import:judgment'")).toHaveLength(1);
   });
 
   test("a module's import never files work on another module's routine", async () => {

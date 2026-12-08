@@ -43,6 +43,14 @@ setup() {
   # The agent whose runs file the writes: SCENARIO_AGENT=<key>, else the first one granted slack_live.slack_post (grants.json is keyed by Paperclip id).
   agent="$(jq -r --arg k "${SCENARIO_AGENT:-}" '[.agents | to_entries[] | select((.value.tools.slack_live // []) | index("slack_post")) | select($k == "" or .value.key == $k)][0].key // empty' "$GR")"
   [ -n "$agent" ] || die "no agent in grants.json holds slack_live.slack_post${SCENARIO_AGENT:+ (SCENARIO_AGENT=$SCENARIO_AGENT)}: its run could not file the writes"
+  # 0. Sign-ins this VM cannot use (SCENARIO_SIGNED_OUT="<legacy connection> ...": a vendor outside the LOCK's allow set, or a token
+  #    production rotated after the snapshot) are marked expired in legacy, as legacy marks a sign-in that stopped working. The
+  #    cutover then lists them to connect again, as it does for any sign-in legacy had signed out; the credentials check is unchanged.
+  for c in ${SCENARIO_SIGNED_OUT:-}; do
+    [[ "$c" =~ ^[a-z0-9_]+$ ]] || die "SCENARIO_SIGNED_OUT: '$c' is not a connection name"
+    runuser -u "$U" -- node -e 'const{DatabaseSync}=require("node:sqlite");const d=new DatabaseSync(process.argv[1]);d.prepare("insert into connection_state (key, module, cause, account, detail, url, since, told) values (?, ?, ?, ?, ?, null, ?, 1) on conflict(key) do nothing").run(process.argv[2]+":expired",process.argv[2],"expired","",process.argv[2]+": unusable on the rehearsal VM (egress LOCK or a rotated token)",Date.now())' "$KDB" "$c" || die "could not mark $c signed out"
+    echo "scenario: $c marked signed out in legacy"
+  done
   cid="$(pc "$PC/api/companies" | jq -r '[.[] | select(.status != "archived")][0].id')"
   # 1. A routine whose slot falls inside the freeze: SCENARIO_ROUTINE=<paperclip routine id> to choose, else the first */N (N <= 30).
   for rid in ${SCENARIO_ROUTINE:-$(pc "$PC/api/companies/$cid/routines" | jq -r '.[].id')}; do

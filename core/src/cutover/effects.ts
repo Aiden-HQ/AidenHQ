@@ -251,8 +251,12 @@ async function importOwed(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<voi
       const w: W = { ...needWork(ctx), tx, ws };
       // A timed wake keeps its time: it never fires early. Any other is owed now.
       // One delivery path whenever the tail runs: a wake with no time, or one already due, fires at once after reopen.
-      await wake(w, { agent, task, due: wk.until && wk.until.getTime() > now.getTime() ? wk.until : now, note: wk.cause, key, sender: SYSTEM, authority });
-      await obligation(tx, ws, { key, store: KERNEL, state: `wakes.${wk.state}`, disposition: "imported", task, payload: { due: wk.until?.toISOString() ?? null } });
+      // A wake an earlier run of this stage found covered stays covered: arming it in a later minute would deliver it twice.
+      const settled = await tx.query("select 1 from cutover.obligations where workspace_id = $1 and key = $2 and disposition = 'history'", [ws, key]);
+      const armed = settled.rowCount ? false : await wake(w, { agent, task, due: wk.until && wk.until.getTime() > now.getTime() ? wk.until : now, note: wk.cause, key, sender: SYSTEM, authority });
+      // The core keeps one wake per task, agent and minute: a second one is covered by the first, which runs the agent then.
+      if (armed) await obligation(tx, ws, { key, store: KERNEL, state: `wakes.${wk.state}`, disposition: "imported", task, payload: { due: wk.until?.toISOString() ?? null } });
+      else await obligation(tx, ws, { key, store: KERNEL, state: `wakes.${wk.state}`, disposition: "history", task, payload: { why: "covered by another wake on its task in the same minute" } });
       counts.imported++;
     });
   }

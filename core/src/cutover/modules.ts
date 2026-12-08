@@ -245,7 +245,19 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
       for (const wk of r.work) {
         if (!ctx.work) throw new Error(`module ${module}'s legacy import files work for ${wk.agent}, and no work engine was given to the import`);
         const work = ctx.work;
-        const why = await ctx.store.tx((tx) => enqueueRoutineWork({ ...work, tx, ws: ctx.ws }, { ...wk, module }));
+        // Filed once per module, agent and key: the input's key is its obligation's, so verify owns the input and the routine
+        // task the filing made (by the obligation's task).
+        const key = `import:module:${module}:${wk.agent}:${wk.key}`;
+        const why = await ctx.store.tx(async (tx) => {
+          const refused = await enqueueRoutineWork({ ...work, tx, ws: ctx.ws }, { ...wk, key, module });
+          if (refused) return refused;
+          const { rows } = await tx.query("select i.task_id from core.inputs i join core.agents a on a.workspace_id = i.workspace_id and a.id = i.agent_id where i.workspace_id = $1 and i.key = $2 and a.key = $3", [ctx.ws, key, wk.agent]);
+          await tx.query(
+            `insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, task_id) values ($1, $2, $3, 'work', 'module', $4) on conflict do nothing`,
+            [ctx.ws, key, `module:${module}`, rows[0]?.task_id ?? null],
+          );
+          return undefined;
+        });
         if (why) await ctx.store.tx((tx) => listed(tx, ctx.ws, "tail", { kind: "module-work", ref: `${module}:${wk.key}`, why: `not filed: ${why}` }));
       }
     } finally {
