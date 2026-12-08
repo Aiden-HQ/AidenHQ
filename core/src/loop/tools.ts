@@ -211,7 +211,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   task_assign: coreTool({
     access: "write", fenced: false,
-    text: "Reassign this task, or a task under it, to another agent by key (`to`; left out, the agent that holds it now), with your `comment` (what is decided and what to do next), which wakes that agent. The fleet's settler may put any stuck open agent task back in work this way (a closed one, done or cancelled, stays closed; the owner's tasks and standing chats stay put): to hand it to the agent that does the work, or to restart an agent's own task. `unblock: true` (the settler's) drops the task's blockers too (a cycle of tasks blocked on each other, broken at this one).",
+    text: "Reassign this task, or a task under it, to another agent by key (`to`; left out, the agent that holds it now, and then `comment` is needed), with your `comment` (what is decided and what to do next), which wakes that agent. The fleet's settler may put any stuck open agent task back in work this way (a closed one, done or cancelled, stays closed; the owner's tasks and standing chats stay put): to hand it to the agent that does the work, or to restart an agent's own task. `unblock: true` (the settler's) drops the task's blockers too (a cycle of tasks blocked on each other, broken at this one).",
     schema: z.object({ task: Num, to: z.string().min(1).optional(), comment: z.string().min(1).max(20_000).optional(), unblock: z.boolean().optional() }),
     run: async ({ a, store, ws, name }, p) => {
       const t = await store.tx((tx) => taskByNumber(tx, ws, p.task));
@@ -225,6 +225,14 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       if (await standingTask(store, ws, t.id)) return error("standing_task", "a chat or a feed stays with its agent; create a task for the other agent instead");
       const to = p.to === undefined ? undefined : await agentByKey(store, ws, p.to);
       if (p.to !== undefined && !to) return error("unknown_agent", `no enabled agent with key ${p.to.slice(0, 60)}`);
+      if (p.to === undefined && p.comment === undefined) return error("bad_args", "name the agent it goes to (`to`), or put it back in work with its agent with a `comment`");
+      // A plain move is the step it always was (`assign:<name>`), so a call journaled before this tool took a comment replays as itself.
+      if (to && p.comment === undefined && !p.unblock) {
+        // The settler moves open agent tasks only (the owner's own tasks stay put), as the step checks again under its lock.
+        if (!own && (t.status === "done" || t.status === "cancelled" || !(await agentTask(store, ws, t.id)))) return error("not_yours", "you can reassign only this task or a task under it; the owner's tasks stay with the owner");
+        await a.assign(name, t.id, to);
+        return ok(`task #${t.number} reassigned to ${p.to}`);
+      }
       // One keyed action: the move first (a refused move wakes nobody), then the blockers, then the comment that wakes the agent.
       const said = await a.act(name, async (w, by) => {
         const { rows } = await w.tx.query("select status, assignee_agent_id from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, t.id]);
@@ -232,16 +240,21 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         // The settler's role is read again under its row's lock, held to commit: a role lost meanwhile moves nothing.
         const settles = !own || p.unblock ? ((await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled for share", [ws, a.agent])).rowCount ?? 0) > 0 : false;
         if ((!own || p.unblock) && !settles) return { code: "not_the_settler", error: "only the fleet's settler moves another agent's task or drops its blockers" };
-        // The settler moves open agent tasks only: the owner's own tasks stay put. [core #3125]
+        // The settler moves open agent tasks only: the owner's own tasks stay put.
         if (!own && !now.assignee_agent_id) return { code: "not_yours", error: "you can reassign only this task or a task under it; the owner's tasks stay with the owner" };
         // A comment on a closed task would open it again: a closed one stays closed, whoever moves it.
         if ((!own || p.comment) && (now.status === "done" || now.status === "cancelled")) return { code: "closed_task", error: `task #${t.number} is ${now.status}: a closed task stays closed, and new work is a new task` };
         const agent = to ?? now.assignee_agent_id;
         if (!agent) return { code: "no_agent", error: `task #${t.number} is with the owner: name the agent it goes to (\`to\`)` };
-        // The comment is the agent's wake only where the caller's words start work there (its asker or an overseer); otherwise the move
-        // itself wakes the agent, and the comment is there to read.
-        const starts = p.comment !== undefined && (settles || (await startsWork(w, t.id, a.agent))) && now.assignee_agent_id !== a.agent;
-        await assign(w, t.id, { to: { agent }, by: by.actor, authority: by.authority, needsRequest: true, ...(starts ? { withNote: true } : {}) });
+        const enabled = await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [ws, agent]);
+        if (!enabled.rowCount) return { code: "agent_off", error: `task #${t.number}'s agent is off: name an enabled agent it goes to (\`to\`)` };
+        // Back in work with the agent that holds it: no move (its pending input stays owed); the comment is the new input.
+        if (agent !== now.assignee_agent_id) {
+          // The comment is the agent's wake only where the caller's words start work there (its asker or an overseer); otherwise the
+          // move itself wakes the agent, and the comment is there to read.
+          const starts = p.comment !== undefined && (settles || (await startsWork(w, t.id, a.agent))) && now.assignee_agent_id !== a.agent;
+          await assign(w, t.id, { to: { agent }, by: by.actor, authority: by.authority, needsRequest: true, ...(starts ? { withNote: true } : {}) });
+        }
         const freed = p.unblock ? ((await w.tx.query("delete from core.task_blockers where workspace_id = $1 and task_id = $2", [ws, t.id])).rowCount ?? 0) : 0;
         if (p.comment) await comment(w, t.id, { body: p.comment, by: by.actor, effect: by.effect });
         const key = z.string().parse((await w.tx.query("select key from core.agents where workspace_id = $1 and id = $2", [ws, agent])).rows[0]?.key);
@@ -719,6 +732,8 @@ function fitted(v: unknown, first: Record<string, unknown> = {}): string {
   return text;
 }
 
+const agentTask = async (store: Store, ws: string, task: TaskId) =>
+  ((await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id is not null", [ws, task]))).rowCount ?? 0) > 0;
 const isSettler = async (store: Store, ws: string, agent: AgentId) =>
   ((await store.tx((tx) => tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, agent]))).rowCount ?? 0) > 0;
 

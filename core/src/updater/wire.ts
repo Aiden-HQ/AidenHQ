@@ -269,9 +269,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     restart: async (service) => {
       // A monotonic clock: a host clock step never turns a cut-off recreate into a refusal.
       const at = performance.now();
-      const r = await exec([...compose, "up", "-d", "--force-recreate", "--no-deps", service], { timeoutMs: RESTART_MS });
-      if (r.code === 0) return;
-      if (performance.now() - at >= RESTART_MS) throw new RestartUnknown(`restarting ${service} took over ${RESTART_MS / 60_000} minutes and was cut off: it may have restarted`);
+      // Raced on its own timer too: a Compose plugin that outlives the killed CLI and holds its pipes never keeps the lock.
+      const r = await Promise.race([exec([...compose, "up", "-d", "--force-recreate", "--no-deps", service], { timeoutMs: RESTART_MS }), Bun.sleep(RESTART_MS + 5_000).then(() => null)]);
+      if (r?.code === 0) return;
+      if (!r || performance.now() - at >= RESTART_MS) throw new RestartUnknown(`restarting ${service} took over ${RESTART_MS / 60_000} minutes and was cut off: it may have restarted`);
       throw new Refused(`restarting ${service} failed: ${(r.err || r.out).trim().slice(0, 300)}`);
     },
   };
