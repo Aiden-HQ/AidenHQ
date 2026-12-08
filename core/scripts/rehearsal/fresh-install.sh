@@ -112,7 +112,7 @@ restore() {
   # must be loaded and dropping before anything restored can start. A vendor outside those sets has no credential on this host at all.
   for set in v_meta4 v_telegram4; do nft list set inet rehearsal "$set" 2>/dev/null | grep -q 'elements' || { bad "the $set range set is empty: not restoring a session-bearing backup"; done_; }; done
   # REHEARSAL_INSTALL_SH: an installer change to prove before it is cut (the release's own copy otherwise).
-  if [ -n "${REHEARSAL_INSTALL_SH:-}" ]; then cp "$REHEARSAL_INSTALL_SH" /root/install.sh && info "install.sh from $REHEARSAL_INSTALL_SH, not $rel's"
+  if [ -n "${REHEARSAL_INSTALL_SH:-}" ]; then { cp "$REHEARSAL_INSTALL_SH" /root/install.sh || { bad "could not copy $REHEARSAL_INSTALL_SH"; done_; }; info "install.sh from $REHEARSAL_INSTALL_SH, not $rel's"; }
   else curl -fsSL "https://github.com/$REPO/releases/download/$rel/install.sh" -o /root/install.sh || { bad "could not download $rel's install.sh"; done_; }; fi
   PAPERCLIP_PASSWORD="$pw" AIDENHQ_USER="$svc" sh /root/install.sh --restore "$bk" --exposure local --non-interactive 2>&1 | tail -25 | sed 's/^/     /'
   [ "${PIPESTATUS[0]}" = 0 ] && pass "install.sh --restore exited 0" || { bad "install.sh --restore exited ${PIPESTATUS[0]}"; done_; }
