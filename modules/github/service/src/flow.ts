@@ -9,7 +9,7 @@ import { churnFromGit, DEFAULT_CHURN_EXCLUDE } from "@aidenhq/sdk/churn";
 import { factEmitter, kernelClient, type FactIn, type KernelError } from "@aidenhq/sdk/kernel-client";
 import { hasFooter, hasTrailer } from "@aidenhq/sdk/attribution";
 import type { Hook } from "./feed.ts";
-import { latestChecks, namedChecks } from "./aidenhq-sdk/checks.ts";
+import { contextChecks, gateJudged, judgedChecks, latestChecks, namedChecks } from "./aidenhq-sdk/checks.ts";
 
 type Json = any;
 type Gh = (method: string, path: string, o?: { etag?: string }) => Promise<{ status: number; body: any; headers?: Headers }>;
@@ -29,7 +29,6 @@ export const utc = (at: string | number | Date): string => new Date(at).toISOStr
 /** A GitHub login as bots appear in REST (`slug[bot]`), GraphQL (`slug`) and gh (`app/slug`): one lower-case name. */
 const login = (l?: string | null) => String(l ?? "").toLowerCase().replace(/^app\//, "").replace(/\[bot\]$/, "");
 export type Kind = "agent" | "owner" | "outside";
-const FAILED = new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure"]);
 const prSubject = (repo: string, n: number | string) => `pr:${repo.toLowerCase()}#${n}`;
 const issueSubject = (repo: string, n: number) => `issue:${repo.toLowerCase()}#${n}`;
 const readJson = (f: string, empty: Json): Json => { try { return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : empty; } catch { return empty; } };
@@ -223,13 +222,13 @@ export function createFlow(d: FlowDeps) {
       if (items.length < 100) return;
     }
   }
-  type Head = { sha: string; at: string; forced: boolean; author: string; starts: number[]; ends: number[]; failed: string[] };
+  type Head = { sha: string; at: string; forced: boolean; author: string; starts: number[]; ends: number[]; failed: string[]; settled: boolean };
   /** A PR's heads, oldest first, from its timeline: each commit GitHub still holds check runs for, each force-push and the current head, each with its CI (check runs: started with the first, ended with the last). A commit pushed together with a later one has no runs and is no head. */
   async function headsOf(repo: string, n: number, current: string, currentAt: string): Promise<Head[]> {
     const events: Json[] = [];
     await pages(repo, `/repos/${repo}/issues/${n}/timeline`, (e) => { if (e.event === "committed" || e.event === "head_ref_force_pushed") events.push(e); });
     const by = new Map<string, Head>();
-    const add = (sha: string, at: string, forced: boolean, author: string) => { if (sha && !by.has(sha)) by.set(sha, { sha, at, forced, author, starts: [], ends: [], failed: [] }); };
+    const add = (sha: string, at: string, forced: boolean, author: string) => { if (sha && !by.has(sha)) by.set(sha, { sha, at, forced, author, starts: [], ends: [], failed: [], settled: false }); };
     for (const e of events.filter((x) => x.event === "committed").slice(0, MAX_COMMITS)) add(String(e.sha), String(e.committer?.date ?? e.author?.date ?? ""), false, String(e.author?.name ?? "ghost"));
     for (const e of events.filter((x) => x.event === "head_ref_force_pushed")) { const h = by.get(String(e.commit_id)); if (h) Object.assign(h, { at: e.created_at, forced: true, author: String(e.actor?.login ?? "ghost") }); else add(String(e.commit_id), e.created_at, true, String(e.actor?.login ?? "ghost")); }
     add(current, currentAt, false, "ghost");
@@ -238,7 +237,12 @@ export function createFlow(d: FlowDeps) {
       const runs = (await gh(repo, `/repos/${repo}/commits/${h.sha}/check-runs?per_page=100`)).body?.check_runs ?? [];
       h.starts = runs.map((r: Json) => Date.parse(r.started_at)).filter(Number.isFinite);
       h.ends = runs.map((r: Json) => Date.parse(r.completed_at));
-      h.failed = runs.filter((r: Json) => FAILED.has(String(r.conclusion))).map((r: Json) => String(r.name)).slice(0, 20);
+      // The backfill judges the head exactly as the live path (ciDone) does: each name by its newest run that judged it, never a
+      // superseded run's CANCELLED. A bare cancelled or skipped aggregate judged nothing, so the head is not finished as failed.
+      const all = contextChecks({ contexts: { nodes: runs.map((r: Json) => ({ __typename: "CheckRun", name: r.name, databaseId: r.id, status: String(r.status ?? "").toUpperCase(), conclusion: r.conclusion ? String(r.conclusion).toUpperCase() : null, startedAt: r.started_at, completedAt: r.completed_at })) } });
+      h.failed = latestChecks(judgedChecks(all)).filter((c) => !c.ok && !c.pending).map((c) => String(c.name)).slice(0, 20);
+      // The fact is written only for a settled head: the same gateJudged the live path waits on (a superseded aggregate is no verdict).
+      h.settled = latestChecks(judgedChecks(all)).every((c) => !c.pending) && gateJudged(all);
     }
     // Heads: a commit with CI, a force-push, the current head; a push's time is when its CI began (a commit's own date predates it).
     const heads = all.filter((h) => h.starts.length || h.forced || h.sha === current);
@@ -287,7 +291,8 @@ export function createFlow(d: FlowDeps) {
         if (i) f.pushed(repo, p.number, h.sha, heads[i - 1]!.sha, h.forced, h.author, h.at, task, "backfill");
         if (!h.starts.length) continue;
         f.checksStarted(repo, p.number, h.sha, utc(Math.min(...h.starts)), task, "backfill");
-        if (h.ends.every(Number.isFinite)) f.checksCompleted(repo, p.number, h.sha, h.failed, utc(Math.max(...h.ends)), task, "backfill");
+        // A head whose aggregate was never settled (a superseded run's cancellation, no replacement) gets no completed fact: it is not finished as failed.
+        if (h.ends.every(Number.isFinite) && h.settled) f.checksCompleted(repo, p.number, h.sha, h.failed, utc(Math.max(...h.ends)), task, "backfill");
       }
       if (p.merged_at) f.merged(repo, p.number, head, String(p.merge_commit_sha ?? ""), p.merged_at, String(p.title ?? ""), String(p.body ?? ""), task, "backfill");
       else if (p.state === "closed") f.closed(repo, p.number, head, p.closed_at ?? p.updated_at, task, "backfill");
@@ -327,8 +332,10 @@ export function createFlow(d: FlowDeps) {
   /** Once none of the head's named checks (check runs and statuses; design and code reviews left out) is pending, CI completed for each PR on it, at the later of the last run's completion and the last status's time. */
   const ciDone = (repo: string, head: string, prs: number[]) => {
     // Each name's newest judgement at the head: a cancelled run a retarget superseded is settled, not a check still running.
-    const named = latestChecks(namedChecks(feed.rollup(repo, head)));
-    if (!named.length || named.some((c) => c.pending)) return;
+    const all = namedChecks(feed.rollup(repo, head));
+    // A bare cancelled or skipped aggregate judged nothing and nothing finished it: CI is not over until its run reports.
+    const named = latestChecks(judgedChecks(all));
+    if (!named.length || named.some((c) => c.pending) || !gateJudged(all)) return;
     const statuses = ((feed.rollup(repo, head) as { contexts: { nodes: { __typename: string; context?: string; createdAt?: string }[] } }).contexts.nodes).filter((n) => n.__typename === "StatusContext" && named.some((c) => c.name === n.context));
     const ends = [...feed.runs(repo, head).map((r) => r.completed ?? ""), ...statuses.map((s) => s.createdAt ?? "")].map((v) => Date.parse(v)).filter(Number.isFinite);
     for (const pr of prs) f.checksCompleted(repo, pr, head, named.filter((c) => !c.ok).map((c) => String(c.name)).slice(0, 20), ends.length ? utc(Math.max(...ends)) : now().toISOString());
