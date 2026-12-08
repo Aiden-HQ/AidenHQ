@@ -14,6 +14,9 @@ export async function raise(ctx: HostApi, app: string, kind: string, detail: str
   const { rows } = await ctx.db.query(
     `insert into incidents (app, kind, detail)
      select $1, $2, $3 where ($4::int is null or ((select max(gen) from deploys where app = $1) = $4 and not exists (select 1 from ops where app = $1 and since > now() - make_interval(secs => $5))))
+       -- A stalled first deploy is raised only while there is still no deploy: a look queued before the first one landed must
+       -- not wake the incident routine for an app that has since deployed.
+       and ($2 <> 'first_deploy_stalled' or not exists (select 1 from deploys where app = $1))
      on conflict (app) where closed_at is null do nothing returning id`,
     [app, kind, detail.slice(0, 200), seen ?? null, CLAIM_STALE_S],
   );

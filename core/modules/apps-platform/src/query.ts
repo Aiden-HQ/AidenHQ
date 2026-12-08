@@ -1,19 +1,37 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
 import { AppName, fenced, parse } from "./util.ts";
+import { isFirstPending, notRunningDetail } from "./unready.ts";
 
 // `app_query` and `app_api`: reaching an app's own API. The kernel checks the caller and the paths against the app's declaration,
 // signs the identity token and sends the request (the worker never sees the token); this code only shapes the answer.
 
 const QUERY_PAGE = 8000;
+
 export const Refused = z.object({ refused: z.string() });
 const Query = z.strictObject({ name: AppName, path: z.string().max(2000), cursor: z.number().int().min(0).optional() });
 const Reply = z.object({ status: z.number(), headers: z.record(z.string(), z.union([z.string(), z.array(z.string())])), body: z.unknown(), cut: z.boolean().optional(), interrupted: z.string().optional() });
 
+/** A not-ready app named from its own history: awaiting its first deploy, or a first deploy that did not get running (the kernel's
+ * single "no deploy on this core yet" line cannot tell them apart, and core.apps.gen stays null until a generation routes). */
+async function whyNotServing(ctx: HostApi, name: string, why: string): Promise<string | undefined> {
+  return isFirstPending(why) ? notRunningDetail(ctx, name) : undefined;
+}
+
 /** GET under the app's `api.reads`, as a read-only identity, for any agent granted `app_query`; paged, and fenced as app data. */
 export async function appQuery(input: unknown, ctx: HostApi): Promise<string> {
   const a = parse(Query, input, "app_query");
-  const r = Reply.parse(await ctx.host("apps.query", { name: a.name, path: a.path }));
+  let raw: unknown;
+  try {
+    raw = await ctx.host("apps.query", { name: a.name, path: a.path });
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    // Only the kernel's "no generation on this core yet": a deployed app whose route went away keeps "isn't running".
+    const said = await whyNotServing(ctx, a.name, why);
+    if (!said) throw err;
+    throw new Error(said);
+  }
+  const r = Reply.parse(raw);
   const text = typeof r.body === "string" ? r.body : JSON.stringify(r.body);
   const from = a.cursor ?? 0;
   const next = from + QUERY_PAGE;
@@ -29,7 +47,17 @@ export async function appApi(input: unknown, ctx: HostApi): Promise<unknown> {
   const p = Api.safeParse(input);
   if (!p.success) return { ok: false, error: `app_api: ${p.error.issues.map((i) => `${i.path.join(".") || "args"}: ${i.message}`).join("; ")}` };
   const a = p.data;
-  const r = await ctx.host("apps.api", { name: a.name, method: a.method, path: a.path, ...(a.body !== undefined ? { body: a.body } : {}), ...(a.role ? { role: a.role } : {}) });
+  let r: unknown;
+  try {
+    r = await ctx.host("apps.api", { name: a.name, method: a.method, path: a.path, ...(a.body !== undefined ? { body: a.body } : {}), ...(a.role ? { role: a.role } : {}) });
+  } catch (err) {
+    // An app with no generation here yet is unconfirmed: say which it is (awaiting a first deploy, or one that did not get
+    // running). A deployed app with no route keeps the kernel's own "isn't running".
+    const why = err instanceof Error ? err.message : String(err);
+    const said = await whyNotServing(ctx, a.name, why);
+    if (!said) throw err;
+    return { ok: false, error: said };
+  }
   const no = Refused.safeParse(r);
   return no.success ? { ok: false, error: no.data.refused } : Reply.parse(r);
 }

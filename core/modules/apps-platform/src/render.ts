@@ -83,10 +83,11 @@ export async function appView(input: unknown, ctx: HostApi): Promise<unknown> {
   try {
     return { app: name, path, ...viewResult(await render(ctx, { target: { app: name, path }, script: VIEW_SCRIPT, input: { width, screenshot: a.screenshot === true }, timeout_s: VIEW_TIMEOUT_S })) };
   } catch (err) {
-    // An app awaiting its first deploy has no address to look at: answer unconfirmed, never the kernel's "isn't running" as a fault.
+    // An app awaiting its first deploy has no address to look at: answer unconfirmed, never the kernel's "isn't running" as a
+    // fault. An app that has deployed before is a real refusal (its route went away): keep it.
     const why = err instanceof Error ? err.message : String(err);
-    if (!isNotRunning(why)) throw err;
-    return { app: name, path, unconfirmed: true, error: (await deployed(ctx, name)) ? why : awaitingDetail(name) };
+    if (!isNotRunning(why) || (await deployed(ctx, name))) throw err;
+    return { app: name, path, unconfirmed: true, error: awaitingDetail(name) };
   }
 }
 

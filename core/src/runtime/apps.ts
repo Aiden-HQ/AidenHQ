@@ -194,11 +194,12 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     );
     const row = rows[0];
     if (!row) throw new HostRefused(`no enabled app ${name}`);
-    const unready = notReady(name, { module: String(row.module), enabled: row.loaded_enabled === true, state: String(row.module_state) });
-    if (unready) throw new HostRefused(unready);
+    // Who may act on it first: an app the caller may not see says nothing of its module's state, which names the module.
     const who = await callerOf(call);
     if (who.app !== undefined && who.app !== name) throw new HostRefused(`app ${who.app} acts only on itself, not on app ${name}`);
     if (!mayAct(call, who, { name, owner: String(row.owner) })) throw new HostRefused(`only app ${name}'s owner (${String(row.owner)}) or the apps platform's own agents act on it`);
+    const unready = notReady(name, { module: String(row.module), enabled: row.loaded_enabled === true, state: String(row.module_state) });
+    if (unready) throw new HostRefused(unready);
     return Decl.parse(row.decl);
   };
   const add = <S extends z.ZodType>(name: string, args: S, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>) => host.registerHostFn(name, args, (call, a) => run(call, args.parse(a)), declared);

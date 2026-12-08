@@ -23,5 +23,19 @@ export async function deployed(ctx: HostApi, name: string): Promise<boolean> {
 // whose module is not loaded this way, and a routed app with no address is "not running".
 const NOT_READY = / is not ready: /;
 const NOT_RUNNING = / isn't running/;
+const FIRST_PENDING = /has no deploy on this core yet/;
 export const isNotReady = (why: string) => NOT_READY.test(why);
 export const isNotRunning = (why: string) => NOT_RUNNING.test(why);
+export const isFirstPending = (why: string) => FIRST_PENDING.test(why);
+
+/**
+ * What the kernel's "no deploy on this core yet" refusal really is, from the app's own history: awaiting its first deploy, or a
+ * first deploy that started and did not get running (core.apps.gen stays null until a generation routes, so the kernel's line
+ * alone cannot tell them apart).
+ */
+export async function notRunningDetail(ctx: HostApi, name: string): Promise<string> {
+  const { rows } = await ctx.db.query("select gen, state from deploys where app = $1 order by gen desc limit 1", [name]);
+  const last = rows[0];
+  if (!last) return awaitingDetail(name);
+  return `app ${name}'s generation ${String(last.gen)} did not get running (${String(last.state)}): it serves no address, so it is not running`;
+}

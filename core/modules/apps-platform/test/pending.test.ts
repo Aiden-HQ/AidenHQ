@@ -74,3 +74,9 @@ test("once a deploy row exists the same reads judge the generation, not the pend
   expect(await show({ name: "pad" }, ctx)).toMatchObject({ status: null, deploys: [{ state: "failed" }] });
   expect(await restart({ name: "pad" }, ctx)).toMatchObject({ ok: false, detail: expect.stringContaining("no healthy generation") });
 });
+
+test("a deployed app whose route went away keeps app_view's refusal, not the pending answer", async () => {
+  // A deploy row exists, so the not-running refusal is a real failure of the app's route, not "awaiting its first deploy".
+  const { ctx } = host({ status: () => null, deploys: [{ gen: 1, image: "x", sha: null, kind: "deploy", state: "healthy", detail: null, at: "now" }] });
+  await expect(appView({ name: "pad" }, ctx)).rejects.toThrow("isn't running");
+});

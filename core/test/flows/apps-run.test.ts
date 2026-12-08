@@ -421,6 +421,18 @@ test("an agent acts only on the apps it owns, an app only on itself", async () =
   expect(a.fake.starts).toHaveLength(starts);
 }, 60_000);
 
+test("who may act on an app is decided before its module's readiness, so a stranger never learns why it is not ready", async () => {
+  const a = await runWorld();
+  h = a;
+  // pad's module (dash) is mid-rebuild: its not-ready reason names the module, and only pad's owner (or the platform's own
+  // agents) sees it.
+  await a.q("update core.modules set state = 'refused', why = 'rebuilding' where workspace_id = $1 and name = 'dash'", [a.ws]);
+  // dash-bot may hold app_status, but pad is pad-bot's: the ownership refusal comes first, never the module's reason.
+  await expect(a.read("app_status", { name: "pad" }, { module: "dash", agent: "dash-bot" })).rejects.toThrow("only app pad's owner (pad-bot)");
+  // The platform's own agent still reads the reason, never a bare "does not exist".
+  expect(await a.read("app_status", { name: "pad" })).toMatchObject({ name: "pad", status: { state: "unknown", detail: expect.stringContaining("its module dash is not loaded (refused)") } });
+}, 60_000);
+
 test("an install with no deploy port answers a deploy without starting anything", async () => {
   const a = await runWorld({ launcher: false });
   h = a;
@@ -1037,6 +1049,10 @@ test("a first deploy that never lands past the window raises an incident, and th
   expect(await incidents()).toEqual([{ kind: "first_deploy_stalled", closed: false }]);
   await look("h3");
   expect(await incidents()).toEqual([{ kind: "first_deploy_stalled", closed: false }]);
+  // A stale queued raise for a stalled first deploy opens nothing once one has landed (a look made before the deploy must not
+  // wake the incident routine for an app that has since deployed): the guard lives in the insert itself.
+  expect(await a.write("app_incident", { app: "pad", kind: "first_deploy_stalled", detail: "stale look: the first deploy landed since" })).toMatchObject({ opened: false });
+  expect(await mod(a, "select count(*)::int as n from <m>.incidents where kind = 'first_deploy_stalled'")).toEqual([{ n: 1 }]);
   // Its first deploy lands and proves healthy: the incident closes, and the pending marker is gone.
   await mod(a, "delete from <m>.pending_deploys where app = 'pad'");
   expect(await a.write("app_deploy", { name: "pad" })).toMatchObject({ ok: true, app: "pad", gen: 1 });

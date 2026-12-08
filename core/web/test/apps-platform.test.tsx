@@ -5,6 +5,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { appsApi } from "../src/modules/apps-platform/apps-api";
 import { readApps, readDeploys, readLogs, sharedUrl, whoOpens, writeBuilding, writeFailure } from "../src/modules/apps-platform/data";
+import { appStatus } from "../src/modules/apps-platform/apps-model";
 import { RunControls } from "../src/modules/apps-platform/RunControls";
 import { Sharing } from "../src/modules/apps-platform/Sharing";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
@@ -36,8 +37,22 @@ describe("reading the platform's answers", () => {
     expect(builds).toEqual([]);
     expect(apps.map((a) => [a.name, a.healthy, a.state])).toEqual([["alpha", true, "healthy"], ["beta", false, "failed"], ["gamma", false, "not deployed"]]);
     expect(apps[0]).toMatchObject({ title: "Alpha", does: "Tracks alphas", owner: "app-maintainer", sha: "a".repeat(40), deployed_at: Date.parse("2026-12-06T10:00:00Z") });
+    expect(appStatus(apps.find((a) => a.name === "beta")!)).toEqual({ tone: "failed", word: "Its last deploy failed" });
     // Not a list at all: an error the page shows, never an empty page.
     expect(() => readApps({ error: "x" })).toThrow(/no list of apps/);
+  });
+
+  it("reads an app with no deploy on this core yet as pending, and one whose module is not loaded as unknown, never as failures", () => {
+    const rows = [
+      { name: "delta", module: "apps-platform", owner: "app-maintainer", status: { state: "pending", detail: "app delta has no deploy on this core yet: awaiting its first deploy" }, last: null },
+      { name: "eps", module: "apps-platform", owner: "app-maintainer", state: "unknown", detail: "app eps is not ready: its module eps is not loaded (refused)", status: { state: "unknown", detail: "app eps is not ready: its module eps is not loaded (refused)" }, last: null },
+    ];
+    const { apps } = readApps(rows);
+    expect(apps.map((a) => [a.name, a.state])).toEqual([["delta", "pending"], ["eps", "unknown"]]);
+    // Neither is the failed/unhealthy word a bare status object used to give them.
+    const byName = (n: string) => appStatus(apps.find((a) => a.name === n)!);
+    expect(byName("delta")).toEqual({ tone: "idle", word: "Awaiting its first deploy" });
+    expect(byName("eps")).toEqual({ tone: "idle", word: "Not ready yet" });
   });
 
   it("takes the build records from the rows' `build` (a build-only row is no app), and drops a malformed one", () => {

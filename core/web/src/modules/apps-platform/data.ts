@@ -75,7 +75,10 @@ function appRow(v: unknown): AppRow | undefined {
   const last = isObj(v.last) ? v.last : undefined;
   const healthy = status?.healthy === true;
   const lastFailed = last?.state === "failed";
-  const state = healthy ? "healthy" : lastFailed ? "failed" : status || last ? "unhealthy" : "not deployed";
+  // A declared app with no deploy on this core yet is "pending" (the platform's own word), and one whose module is not loaded
+  // is "unknown". Neither is a failure, so neither may fall into the unchecked "status present, not healthy" branch below.
+  const word = str(status?.state);
+  const state = healthy ? "healthy" : lastFailed ? "failed" : word === "pending" ? "pending" : word === "unknown" ? "unknown" : status || last ? "unhealthy" : "not deployed";
   const calls = isObj(v.calls) ? Object.fromEntries(Object.entries(v.calls).flatMap(([k, t]) => (strings(t) ? [[k, strings(t)!]] : []))) : undefined;
   const actions = Array.isArray(v.actions) ? v.actions.flatMap((a) => (isObj(a) && str(a.name) && str(a.does) ? [{ name: str(a.name)!, does: str(a.does)!, ...(strings(a.inputs) ? { inputs: strings(a.inputs)! } : {}) }] : [])) : undefined;
   const incident = isObj(v.incident) && str(v.incident.opened_at) && str(v.incident.kind) && str(v.incident.detail) ? { opened_at: str(v.incident.opened_at)!, kind: str(v.incident.kind)!, detail: str(v.incident.detail)! } : undefined;
