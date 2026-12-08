@@ -107,10 +107,10 @@ export class NoRenderer extends Error {
   }
 }
 
-type Facts = { agent_declared: boolean; renders: boolean; running: boolean; healthy: boolean; state: string | null; health_path: string | null; expose: boolean; api_paths: string[]; render_paths: string[] | null };
+type Facts = { preview: boolean; agent_declared: boolean; renders: boolean; running: boolean; healthy: boolean; state: string | null; health_path: string | null; expose: boolean; api_paths: string[]; render_paths: string[] | null };
 function factsOf(v: unknown): Facts {
   if (!isMap(v)) throw new Error("apps.facts gave no answer");
-  return { agent_declared: v.agent_declared === true, renders: v.renders === true, running: v.running === true, healthy: v.healthy === true, state: typeof v.state === "string" ? v.state : null, health_path: typeof v.health_path === "string" ? v.health_path : null, expose: v.expose === true, api_paths: strs(v.api_paths, 10, 200), render_paths: Array.isArray(v.render_paths) ? strs(v.render_paths, 5, 2000) : null };
+  return { preview: v.preview === true, agent_declared: v.agent_declared === true, renders: v.renders === true, running: v.running === true, healthy: v.healthy === true, state: typeof v.state === "string" ? v.state : null, health_path: typeof v.health_path === "string" ? v.health_path : null, expose: v.expose === true, api_paths: strs(v.api_paths, 10, 200), render_paths: Array.isArray(v.render_paths) ? strs(v.render_paths, 5, 2000) : null };
 }
 type AgentProbe = { path: string; declared: boolean; status: number; json: boolean | null; error?: string };
 function agentProbesOf(v: unknown): AgentProbe[] {
@@ -158,8 +158,9 @@ export async function checkApp(ctx: HostApi, name: string, timeoutS = CHECK_TIME
     return { app: name, ok: false, unconfirmed: true, summary: why, checks: [{ probe: "health" as const, path: "containers", ok: false, findings: [{ hard: false, verdict: "unconfirmed" as const, what: why }] }], quality: { state: "unknown" as const, why }, note: NOTE, screenshot: NO_SCREENSHOT };
   }
   const f = factsOf(raw);
-  // A declared app with no deploy on this core yet is unconfirmed: nothing has failed, its first deploy is still due.
-  if (!f.running && !f.healthy && f.state === null && !(await deployed(ctx, name))) {
+  // A declared app with no deploy on this core yet is unconfirmed: nothing has failed, its first deploy is still due. A preview
+  // is never pending its first deploy: an addressless preview's build failed, and that is a real finding (below).
+  if (!f.preview && !f.running && !f.healthy && f.state === null && !(await deployed(ctx, name))) {
     const why = awaitingDetail(name);
     return { app: name, ok: false, unconfirmed: true, summary: why, checks: [{ probe: "health" as const, path: "containers", ok: false, findings: [{ hard: false, verdict: "unconfirmed" as const, what: why }] }], quality: { state: "unknown" as const, why }, note: NOTE, screenshot: NO_SCREENSHOT };
   }

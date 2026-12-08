@@ -503,17 +503,16 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       [d.ws, name],
     );
     if (!rows[0]) throw new HostRefused(`no enabled app ${name}: app_list names them`);
-    // A preview is not one of core.apps: it has no module of its own and its address is its parent's preview route. Only the
-    // declared app's own readiness is named here, never a preview answered as "awaiting its first deploy".
-    const preview = name !== String(rows[0].name);
-    if (!preview) {
-      const unready = notReady(name, { module: String(rows[0].module), enabled: rows[0].loaded_enabled === true, state: String(rows[0].module_state) });
-      if (unready) throw new HostRefused(unready);
-    }
+    // The parent's module must be loaded for either: a switched-off module stops routing its preview too. A preview is not one of
+    // core.apps and carries its own `preview` flag, so a later not-running read tells a failed preview from a pending first deploy.
+    const app = String(rows[0].name);
+    const preview = name !== app;
+    const unready = notReady(app, { module: String(rows[0].module), enabled: rows[0].loaded_enabled === true, state: String(rows[0].module_state) });
+    if (unready) throw new HostRefused(unready);
     const candidate = gen === undefined ? undefined : await d.port.status(name);
     const mine = candidate && candidate.gen === gen && candidate.state === "running" ? candidate : undefined;
     const address = gen === undefined ? z.string().nullable().parse(rows[0].address) : (mine?.address ?? null);
-    return { app: String(rows[0].name), preview, status: gen === undefined ? undefined : (mine ?? null), key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address };
+    return { app, preview, status: gen === undefined ? undefined : (mine ?? null), key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address };
   };
   // What a page check plans from: whether the app runs healthy, where its health answers, whether people open it, its agent API's paths.
   add("apps.facts", z.strictObject({ name: SEEN, gen: z.number().int().positive().optional() }), async (call, a) => {
@@ -522,7 +521,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     const s = v.status !== undefined ? v.status : await d.port.status(a.name);
     // An app the owner gave a shared hostname is opened by people as an exposed one is: the gate serves it from core.app_access.
     const shared = (await d.store.pool.query("select 1 from core.app_access where workspace_id = $1 and app = $2 and host is not null", [d.ws, v.app])).rows.length > 0;
-    return { name: a.name, agent_declared: v.decl.checks?.agent !== undefined, renders: d.jobs !== undefined && d.renderImage !== undefined, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true || shared, stateful: v.decl.stateful === true, api_paths: v.decl.api?.paths ?? [], render_paths: v.decl.checks?.render ?? null };
+    return { name: a.name, ...(v.preview ? { preview: true } : {}), agent_declared: v.decl.checks?.agent !== undefined, renders: d.jobs !== undefined && d.renderImage !== undefined, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true || shared, stateful: v.decl.stateful === true, api_paths: v.decl.api?.paths ?? [], render_paths: v.decl.checks?.render ?? null };
   });
   // One page render (or page probe) in the computer image: the module's script on the app's own network, signed in as a
   // member that may only read, or on the boxes network for a public web page. The kernel decides the network and the
