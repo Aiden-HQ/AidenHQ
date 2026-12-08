@@ -161,11 +161,14 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   const before = await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, ref.agent, ref.task]);
   await applyPending(w, { agent: ref.agent, task: ref.task }, { kind: "failed", run: ref.attempt, now: w.now() });
   await emit(w, `attempt.${state}`, { actor, task: ref.task, body: { why }, sourceId: `attempt.${state}:${ref.attempt}:${ref.fence}` });
-  // An attempt that lost its task (a reassign, a cutover, a newer run) failed nothing: whoever holds the task now reports on it.
-  if (before.rows[0]?.live_run === ref.attempt && why !== "stale_authority") {
+  // An attempt that lost its task (reassigned or closed) failed nothing: whoever holds it now reports on it. A disabled agent that still holds an open task
+  // is stranded, so its requester hears (the owner who disabled it needs no page).
+  const stale = why === "stale_authority";
+  const lost = stale && !(await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled')", [w.ws, ref.task, ref.agent])).rowCount;
+  if (before.rows[0]?.live_run === ref.attempt && !lost) {
     const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
     const body = { kind: "child.failed", child: ref.task, number: await numberOf(w, ref.task), why };
-    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text: `A task failed: ${String(why).slice(0, 1000)}` }, by: actor, authority: ref.authority, noticeDirectOwner: true });
+    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text: `A task failed: ${String(why).slice(0, 1000)}` }, by: actor, authority: ref.authority, noticeDirectOwner: !stale });
   }
   // A5/P4 runs only after the engine's last retry, so the failure reply is posted once per failed attempt.
   const reply = state === "failed" && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
