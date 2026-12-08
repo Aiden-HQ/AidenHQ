@@ -15,6 +15,21 @@ export type { Exposure } from "./compose.ts";
 
 export type HostFacts = { tailnet: { name: string; ip: string } | null; publicIPv4: string | null };
 
+/** The operator's SSH session (`SSH_CONNECTION`) from the nearest ancestor process that has one: `sudo` drops it from the updater's
+ *  own environment, and root reads any process's /proc. `read` returns a /proc file's text, or null. */
+export function ancestorSshSession(pid: number, read: (path: string) => string | null): string | undefined {
+  for (let i = 0; i < 16 && pid > 1; i++) {
+    const env = read(`/proc/${pid}/environ`)?.split("\0").find((v) => v.startsWith("SSH_CONNECTION="));
+    if (env) return env.slice("SSH_CONNECTION=".length);
+    // stat: "pid (comm) state ppid …"; comm may hold spaces and parentheses, so the fields after its last ')' are read.
+    const stat = read(`/proc/${pid}/stat`);
+    const ppid = Number(stat?.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+    if (!Number.isInteger(ppid)) return undefined;
+    pid = ppid;
+  }
+  return undefined;
+}
+
 /** The tunnel a laptop opens to reach a local-only board, as a command that works when pasted (legacy setup's `ssh_tunnel`): the
  *  public address the operator's own SSH session reached (`SSH_CONNECTION`), else the host's public IPv4, else the private address
  *  the session reached (an operator on the same LAN or VPN), else the hostname. A session's port goes only with its own address. */

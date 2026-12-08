@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { renderFrontCaddy, applyExposure, applyRoutes, checked, tunnelHosts, chooseDefault, exposureStore, sshTunnel, Paths, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, switchExposure, syncFirewall, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { renderFrontCaddy, applyExposure, applyRoutes, checked, tunnelHosts, chooseDefault, exposureStore, sshTunnel, ancestorSshSession, Paths, publicIPv4Problem, recoverExposure, renderCaddy, renderCloudflared, switchExposure, syncFirewall, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
 
 const modes: Record<string, Exposure> = {
   local: { mode: "local", lan: false },
@@ -334,4 +334,19 @@ test("the printed tunnel names an address a laptop can reach: the operator's pub
   expect(sshTunnel({ ...base, publicIPv4: null, sshConnection: "10.0.0.2 51000 10.0.0.9 2222" })).toBe("ssh -N -p 2222 -L 3121:localhost:3121 me@10.0.0.9");
   expect(sshTunnel({ ...base, publicIPv4: null, sshConnection: "::1 51000 ::1 22" })).toBe("ssh -N -L 3121:localhost:3121 me@box.example");
   expect(sshTunnel({ ...base, publicIPv4: null })).toBe("ssh -N -L 3121:localhost:3121 me@box.example");
+});
+
+test("a direct `sudo aidenhq-updater link` finds the operator's SSH session on its nearest ancestor that has one", () => {
+  const proc: Record<string, string> = {
+    "/proc/900/environ": "SUDO_USER=me\0PATH=/usr/bin\0",
+    "/proc/900/stat": "900 (sudo) S 850 900 850 0",
+    "/proc/850/environ": "HOME=/home/me\0",
+    "/proc/850/stat": "850 (my (odd) shell) S 800 850 800 0",
+    "/proc/800/environ": "SSH_CONNECTION=198.51.100.2 51000 203.0.113.9 2222\0USER=me\0",
+  };
+  const read = (p: string) => proc[p] ?? null;
+  expect(ancestorSshSession(900, read)).toBe("198.51.100.2 51000 203.0.113.9 2222");
+  // No session anywhere up the chain (a console login, a cron job): none, and the tunnel falls back to the host's own address.
+  expect(ancestorSshSession(850, (p) => (p.endsWith("environ") ? "" : (proc[p] ?? null)))).toBeUndefined();
+  expect(ancestorSshSession(1, read)).toBeUndefined();
 });

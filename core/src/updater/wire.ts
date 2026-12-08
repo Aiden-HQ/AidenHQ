@@ -10,7 +10,7 @@ import type { ModuleServiceSpec } from "../kinds/index.ts";
 import { type Exposure, type Front, PROJECT, Paths, RESERVED } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
-import { applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
+import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import { composeServices, createHealth, publicPing } from "./health.ts";
 import { textfileDir, writeAtomic, writeHostMetrics } from "./host-metrics.ts";
@@ -350,9 +350,12 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       if (r.code !== 0) throw new Error(`docker compose down failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
     },
     sshTunnel: async () => {
-      // The installer runs this under sudo, which drops SSH_CONNECTION: it passes the operator's own as AIDENHQ_SSH_CONNECTION.
+      // sudo drops SSH_CONNECTION: the bootstrap passes the operator's own as AIDENHQ_SSH_CONNECTION, and a direct `sudo aidenhq-updater
+      // link` finds it on the sudo's ancestor shell.
       const fqdn = (await exec(["hostname", "-f"])).out.trim();
-      return sshTunnel({ user: process.env.SUDO_USER ?? process.env.USER ?? "root", sshConnection: process.env.AIDENHQ_SSH_CONNECTION || process.env.SSH_CONNECTION, publicIPv4: (await facts()).publicIPv4, hostname: fqdn || hostname() });
+      const read = (path: string) => { try { return readFileSync(path, "latin1"); } catch { return null; } };
+      const session = process.env.AIDENHQ_SSH_CONNECTION || process.env.SSH_CONNECTION || ancestorSshSession(process.ppid, read);
+      return sshTunnel({ user: process.env.SUDO_USER ?? process.env.USER ?? "root", sshConnection: session, publicIPv4: (await facts()).publicIPv4, hostname: fqdn || hostname() });
     },
   });
 
