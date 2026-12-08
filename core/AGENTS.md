@@ -177,6 +177,9 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   `schema --packaged`, `prepared`, `open --release <r>`, `ready`, `sandbox-args`, `launcher`). `src/lifecycle/` is the reopen gate (a kernel
   starts held and opens only when `core_meta.reopened` has a row for its release), the SIGTERM drain and the update review.
   `release-pins.json` pins the upstream and official-module images a release names (`release-core.yml` adds the aidenhq image and the
-  ones it builds: the adapters, the gate, the computer, monitoring's Prometheus, Alertmanager and Grafana, the server manager's SSH service and the CI runner). `src/updater/` also renders the
+  ones it builds: the adapters, the gate, the computer, monitoring's Prometheus, Alertmanager and Grafana, the server manager's SSH service, Primer's server and the CI runner). `src/updater/` also renders the
   compose file (`compose.ts`) and runs the host (`host.ts`: dump, restore, pull, up, prune; the kernel's AppArmor and seccomp profiles are
   in `src/updater/profiles/`). `bun run test:image` builds the image and proves the worker boundary (Linux, AppArmor; CI job `core-image`).
+  The updater also writes monitoring's host metrics (`src/updater/host-metrics.ts`, legacy's `aidenhq-host-metrics` timer): `units.prom` and
+  `containers.prom` into the monitoring textfile volume every 30 s, the series `modules/monitoring/prometheus/rules.yml` and the Containers dashboard join on
+  (`test/updater/host-metrics.test.ts` reads the rules and the dashboard for what must be written).

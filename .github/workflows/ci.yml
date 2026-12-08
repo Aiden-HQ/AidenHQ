@@ -467,7 +467,7 @@ jobs:
       # image could point it at a promtool that exits 0 and skip the rules. Only the rules under test come from the head; a
       # change to the Dockerfile still runs on main's push with its own image. `test rules` also runs `check rules`
       # internally; both are run so a malformed rule file fails with promtool's own message before a test does. A pull request
-      # that leaves modules/monitoring/prometheus alone skips all three steps (a push to main or a merge train always checks them).
+      # that leaves modules/monitoring/prometheus and its core copy alone skips all three steps (a push to main or a merge train always checks them).
       # Folded into `policy` (no PR code runs here, the history is already checked out): one runner start fewer.
       - name: promtool image
         id: promtool
@@ -476,7 +476,7 @@ jobs:
           # a merge train is a push of main plus the PRs: its base is main, never an earlier train commit
           [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1)
           case "$GITHUB_REF" in refs/heads/merge-train/*) PR_BASE=$(git rev-parse origin/main) ;; refs/heads/main) PR_BASE= ;; esac
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet "$PR_BASE" HEAD -- modules/monitoring/prometheus; then
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet "$PR_BASE" HEAD -- modules/monitoring/prometheus core/modules/monitoring/prometheus; then
             echo "the monitoring rules are unchanged: promtool skipped"
             exit 0
           fi
@@ -497,12 +497,12 @@ jobs:
         if: ${{ !cancelled() && steps.promtool.outputs.image != '' }}
         env:
           IMAGE: ${{ steps.promtool.outputs.image }}
-        run: docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" check rules rules.yml
+        run: docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" check rules rules.yml && docker run --rm --entrypoint /bin/promtool -v "$PWD/core/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" check rules rules.yml
       - name: promtool test rules
         if: ${{ !cancelled() && steps.promtool.outputs.image != '' }}
         env:
           IMAGE: ${{ steps.promtool.outputs.image }}
-        run: docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" test rules rules.test.yml
+        run: docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" test rules rules.test.yml && docker run --rm --entrypoint /bin/promtool -v "$PWD/core/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" test rules rules.test.yml
       # The steps below run `.github/ci/base.sh` and the SDK check from the tested tree, so they come after the ones that need a clean
       # checkout (the secret scan and promtool).
       # Both checks have no dependencies: nothing is installed before the lockfiles are vetted.
