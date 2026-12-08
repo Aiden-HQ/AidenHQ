@@ -255,15 +255,20 @@ export function teammateOrder(reg: Registry | undefined): string[] | undefined {
 }
 
 /** The teammate Get started recommends: an enabled agent holding a tool on a connected source, the first in `order`
- * (teammates only, by rank), else the first by key when no registry gives an order. */
-export async function recommended(tx: Tx, ws: WorkspaceId, connected: string[], order?: string[]): Promise<{ key: string; name: string; ran: boolean } | undefined> {
+ * (teammates only, by rank), else the first by key when no registry gives an order. `ran` once it has run; `look` is the
+ * latest run of the trial its setup filed (marker `run:trial:<routine>`). */
+const Recommended = z.object({ key: z.string(), name: z.string(), ran: z.boolean(), look: z.enum(["none", "running", "done", "failed"]) });
+export async function recommended(tx: Tx, ws: WorkspaceId, connected: string[], order?: string[]): Promise<z.infer<typeof Recommended> | undefined> {
   const { rows } = await tx.query(
-    `select g.key, g.name, exists (select 1 from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id) as ran from core.agents g
+    `select g.key, g.name, exists (select 1 from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id) as ran,
+       coalesce((select case a.state when 'running' then 'running' when 'done' then 'done' else 'failed' end from core.attempts a
+         join core.task_markers m on m.workspace_id = a.workspace_id and m.task_id = a.task_id and m.marker like 'run:trial:%'
+         where a.workspace_id = g.workspace_id and a.agent_id = g.id order by a.started_at desc limit 1), 'none') as look from core.agents g
      where g.workspace_id = $1 and g.enabled and exists (select 1 from core.grants x where x.workspace_id = g.workspace_id and x.agent_id = g.id and x.connection = any($2))
        and ($3::text[] is null or g.key = any($3)) order by g.key`,
     [ws, connected, order ?? null],
   );
-  const eligible = rows.map((r) => z.object({ key: z.string(), name: z.string(), ran: z.boolean() }).parse(r));
+  const eligible = rows.map((r) => Recommended.parse(r));
   return order ? order.map((k) => eligible.find((e) => e.key === k)).find((e) => e !== undefined) : eligible[0];
 }
 

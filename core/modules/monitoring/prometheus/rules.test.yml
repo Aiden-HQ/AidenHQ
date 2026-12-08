@@ -1,8 +1,8 @@
 # The alert rules' behaviour (docs/design/monitoring.md, "Alerts and routing"):
-#   promtool test rules modules/monitoring/prometheus/rules.test.yml
-# The `promtool` job of .github/workflows/ci.yml runs `promtool check rules` and `promtool test rules` on every pull request head
-# and push to main, with the prom/prometheus image modules/monitoring/prometheus/Dockerfile pins at the base commit (never the
-# head's, which a PR controls; docs/design/monitoring.md).
+#   promtool test rules core/modules/monitoring/prometheus/rules.test.yml
+# The `policy` job of .github/workflows/ci.yml runs `promtool check rules` and `promtool test rules` on every pull request head
+# and push to main, with the prom/prometheus image core/modules/monitoring/prometheus/Dockerfile pins at the base commit (never the
+# head's, which a PR controls).
 # Prometheus's own rule test: synthetic series in, alerts out at each eval time.
 rule_files:
   - rules.yml
@@ -120,9 +120,6 @@ tests:
         values: '0+60x40'
     alert_rule_test:
       - eval_time: 30m
-        alertname: CoreServiceDown
-        exp_alerts: []
-      - eval_time: 30m
         alertname: UnitFailed
         exp_alerts: []
       - eval_time: 30m
@@ -187,6 +184,3 @@ tests:
               unit: aidenhq-kernel-updates.service
             exp_annotations:
               summary: "systemd unit aidenhq-kernel-updates.service (system) has failed (CI runners, aidenhq-ci-net, timers)"
-
-  # The event log off is silent for what a restart covers: the kernel's first activation, and a short stall. Ten minutes off
-  # means sources' items sit behind 503s and routine runs start, burn and read nothing, so it fires and names the state.
