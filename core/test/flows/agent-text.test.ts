@@ -19,8 +19,6 @@ const LEGACY = [
   "conversation_reply",
   "conversation_context",
   "chat_send",
-  "related_markers",
-  "dedupe_closed",
   "coach_record",
   "coach_due",
   "coach_evidence",

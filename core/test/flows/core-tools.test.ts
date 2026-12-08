@@ -674,4 +674,32 @@ test("task_get reads one comment in full by its id, and every comment since an i
   expect(more[1]).toContain("end-of-long");
   expect(more[1]).not.toContain("start ");
   expect(more[2]).toContain("unknown_comment");
+
+test("task_create is idempotent per marker: an open task carrying it (or a related marker) comes back, a closed one only with dedupe_closed", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("filer");
+  const other = await w.agent("other");
+  w.replyAs(other, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") });
+  const make = (extra: Record<string, unknown>) => ({ title: "Reply to Sam", body: "Sam asked.", assignee: { agent: "other" }, ...extra });
+  w.replyAs(
+    agent,
+    { events: calls(call("c1", "core__task_create", make({ markers: ["source:slack:C1:1.0"], labels: ["needs-response"] }))) },
+    { events: calls(call("c2", "core__task_create", make({ markers: ["source:slack:C1:1.0"] })), call("c3", "core__task_create", make({ markers: ["source:slack:C1:2.0"], related_markers: ["source:slack:C1:1.0"] }))) },
+    { events: answer("NO_REPLY") },
+  );
+  const t = await w.task(agent, { title: "scan" });
+  await w.settled(t);
+  const kids = await childrenOf(w, t);
+  expect(kids).toHaveLength(1);
+  const out = w.bodies(agent).flatMap((b) => outputs(b));
+  expect(out.filter((o) => o.startsWith("deduplicated: task #"))).toHaveLength(2);
+  // The related marker's match recorded this call's marker on the task the filer made.
+  expect((await w.q("select marker from core.task_markers where task_id = $1 order by marker", [kids[0]?.id])).map((r) => r.marker)).toEqual(["source:slack:C1:1.0", "source:slack:C1:2.0"]);
+  expect((await w.q("select labels from core.tasks where id = $1", [kids[0]?.id]))[0]?.labels).toEqual(["needs-response"]);
+  // Closed: a new task without dedupe_closed, the closed one back with it.
+  await w.q("update core.tasks set status = 'done' where id = $1", [kids[0]?.id]);
+  w.replyAs(agent, { events: calls(call("d1", "core__task_create", make({ markers: ["source:slack:C1:1.0"], dedupe_closed: true }))) }, { events: calls(call("d2", "core__task_create", make({ markers: ["source:slack:C1:1.0"] }))) }, { events: answer("NO_REPLY") });
+  const t2 = await w.task(agent, { title: "scan again" });
+  await w.settled(t2);
+  expect(await childrenOf(w, t2)).toHaveLength(1);
 });
