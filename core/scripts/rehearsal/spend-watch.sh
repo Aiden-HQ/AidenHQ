@@ -20,7 +20,9 @@ while :; do
     echo "$(date -u +%T) CAP HIT: stopping the fleet" >>"$LOG"
     runuser -u "$U" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$U")" systemctl --user stop aidenhq-kernel aidenhq-computers
     docker ps -q | xargs -r docker stop >/dev/null
-    touch /srv/rehearsal/SPEND-CAP-HIT; exit 0
+    # Done only when nothing runs: otherwise the next minute tries again.
+    if remaining="$(docker ps -q 2>&1)" && [ -z "$remaining" ]; then touch /srv/rehearsal/SPEND-CAP-HIT; echo "$(date -u +%T) fleet stopped" >>"$LOG"; exit 0; fi
+    echo "$(date -u +%T) the fleet is not stopped yet (${remaining:0:80}): retrying" >>"$LOG"
   fi
   sleep 60
 done

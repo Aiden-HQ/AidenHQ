@@ -17,7 +17,10 @@ echo "pin: $(cat data/applied-product)  instance: $(sed -n 's/^product: *//p' ~/
 df -h ~/aidenhq | tail -1
 # No production OpenRouter key may ride along in restored state (the VM allows openrouter.ai): names of files that hold one.
 echo "files holding an OpenRouter key outside the vault (must be none):"
-grep -rIl -m1 'sk-or-v1-' data ~/.local/state/aidenhq-runner --exclude-dir=node_modules --exclude-dir=.git 2>/dev/null | head -20 || true
+# A real key's shape (the prefix alone is in docs and tests): one match stops the backup, and so does a scan that cannot run.
+hits="$(grep -rIlE 'sk-or-v1-[0-9a-f]{32,}' data ~/.local/state/aidenhq-runner --exclude-dir=node_modules --exclude-dir=.git 2>/dev/null)" && rc=0 || rc=$?
+[ "$rc" -le 1 ] || { echo "the key scan could not run (grep exit $rc)" >&2; exit 1; }
+if [ -n "$hits" ]; then printf '%s\n' "$hits" | head -20; echo "stop: a file outside the vault holds an OpenRouter key; remove it (shred -u), then back up again" >&2; exit 1; fi
 start=$(date +%s)
 # backup.sh exits 1 for an INCOMPLETE backup (a live Postgres without a fresh dump): that stops here.
 bash scripts/backup.sh "$out" </dev/null | tee "$out/.last-run.log"

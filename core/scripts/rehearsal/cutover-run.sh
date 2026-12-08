@@ -39,8 +39,8 @@ if [ "$MODE" = drill ]; then
   [ "$(phase)" = rolled_back ] || { echo "FAIL phase is $(phase), not rolled_back"; bad=1; }
   # Legacy serves again: its kernel unit, the freeze lifted, the warehouse writable, the new core stopped.
   [ "$(runuser -u "$U" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$U")" systemctl --user is-active aidenhq-kernel)" = active ] || { echo "FAIL the legacy kernel is not active"; bad=1; }
-  fz="$("$ROOT/ops/aidenhq-freeze" status 2>&1)"; echo "freeze: $fz"
-  case "$fz" in *"not frozen"*|*off*|*unfrozen*) ;; *frozen*) echo "FAIL legacy is still frozen"; bad=1 ;; *) echo "FAIL cannot read the freeze status"; bad=1 ;; esac
+  fz="$("$ROOT/ops/aidenhq-freeze" status 2>&1)" || { echo "FAIL the freeze status could not be read: $fz"; bad=1; }; echo "freeze: $fz"
+  [ "$(jq -r '.frozen' <<<"$fz" 2>/dev/null)" = false ] || { echo "FAIL legacy is not unfrozen (.frozen is not false)"; bad=1; }
   ro="$(docker exec app-warehouse-postgres-1 sh -c 'psql -U warehouse -d warehouse -tAc "show default_transaction_read_only"' 2>&1)"
   [ "$ro" = off ] && echo "warehouse writable" || { echo "FAIL warehouse default_transaction_read_only is '$ro'"; bad=1; }
   if docker ps --filter label=com.docker.compose.project=aidenhq --format '{{.Names}}' | grep -qE '^aidenhq-(postgres|kernel)-1$'; then echo "FAIL: new core still running"; bad=1; else echo "new core stopped"; fi
@@ -51,7 +51,10 @@ echo "end: $(phase) after $(( end - t0 ))s; why: $(jq -r '.why // "none"' "$STAT
 for p in checked installed precopied frozen imported ingress_stopped verified reopening good; do
   [ -n "${at[$p]:-}" ] && echo "  $p started +$(( at[$p] - t0 ))s"
 done
-# Writers frozen: from entering `frozen` (aidenhq-freeze on) to the new core open (`good` recorded after /ready).
+# Writers frozen: from entering `frozen` (aidenhq-freeze on) to the new core open (`good` recorded after /ready). A final phase the
+# poll missed (the verb exited between two reads) counts from the end of the run.
+[ -n "${at[good]:-}" ] || { [ "$(phase)" = good ] && at[good]=$end; }
+if [ -z "${at[frozen]:-}" ] || [ -z "${at[good]:-}" ]; then echo "FAIL the freeze window could not be established from the polled phases (frozen: ${at[frozen]:-missed}, good: ${at[good]:-missed})"; exit 1; fi
 if [ -n "${at[frozen]:-}" ] && [ -n "${at[good]:-}" ]; then
   f=$(( at[good] - at[frozen] )); echo "writers frozen: ${f}s ($(( f / 60 )) min) — pass <= 600 s, fail > 1800 s"
   [ "$f" -le 1800 ] || { echo "FAIL writers were frozen over 1800 s"; exit 1; }
