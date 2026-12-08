@@ -994,6 +994,8 @@ test("the Codex runtime's shell: a recorded line or a skill read is answered, th
   // A recording holds no status: a read of one is a tape miss, while the body alone is served.
   expect((await sh.read(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "https://example.test/a"])).how).toBe("missed");
   expect(await sh.read(["curl", "-s", "-o", "/tmp/x", "https://example.test/a"])).toEqual({ how: "served", exit: 0, output: "", file: { path: "/tmp/x", text: "first\n" } });
+  expect((await sh.read(["curl", "-fsSLo", "/tmp/y", "https://example.test/a"])).file).toEqual({ path: "/tmp/y", text: "first\n" });
+  expect((await sh.read(["curl", "-sO", "https://example.test/a"])).file).toEqual({ path: "a", text: "first\n" });
   // The same pull request's metadata is no diff.
   expect((await sh.read(["gh", "pr", "diff", "7", "-R", "o/r"])).how).toBe("missed");
   // Two reads in one recorded line cannot be told apart: only the exact line replays.

@@ -195,13 +195,13 @@ export function lineKeys(cmd: string): string[] {
     if ((all[i + 1] ?? [])[0] === "|") return false;
     // wget writes its body to a file unless `-O -` (or `-qO-`) sends it to stdout.
     if (head === "wget") return wgetStdout(w);
-    return !(head === "curl" && w.some((a) => /^-(o|w|I|i|-output|-write-out|-head|-include)(=.*)?$/.test(a) || /^-[a-zA-Z]*[owIi]/.test(a)));
+    return !(head === "curl" && w.some((a) => /^-(o|w|I|i|O|-remote-name|-output|-write-out|-head|-include)(=.*)?$/.test(a) || /^-[a-zA-Z]*[owIiO]/.test(a)));
   };
   // Two outside reads in one line share one recorded stdout: it cannot say which output is whose, so only the exact line replays.
   const toStdout = all.filter((w, i) => {
     const [h = ""] = bare(w);
     if (w[0] === "|" || (all[i + 1] ?? [])[0] === "|") return false;
-    if (h === "curl") return !w.some((a) => /^-(o|-output)(=.*)?$/.test(a) || /^-[a-zA-Z]*o/.test(a));
+    if (h === "curl") return !w.some((a) => /^-(o|O|-output|-remote-name)(=.*)?$/.test(a) || /^-[a-zA-Z]*[oO]/.test(a));
     if (h === "wget") return wgetStdout(w);
     return h === "gh" || readKeys(w).keys.length > 0;
   });
@@ -244,6 +244,8 @@ const flagValue = (args: readonly string[], names: readonly string[]) => {
     const a = args[i] ?? "";
     for (const n of names) {
       if (a === n) return args[i + 1];
+      // A cluster of short flags ends in the one that takes the value (`-fsSLo path`).
+      if (n.length === 2 && !n.startsWith("--") && /^-[a-zA-Z]{2,}$/.test(a) && a.endsWith(n[1] ?? "")) return args[i + 1];
       if (n.startsWith("--") && a.startsWith(`${n}=`)) return a.slice(n.length + 1);
     }
   }
@@ -342,7 +344,7 @@ export function tapeShell(o: { tape(): readonly TapeCall[]; skills(): SkillIndex
       const r = RAW_FILE.test(args.find((x) => URL_RE.test(x)) ?? "") ? { ...found, output: contentsBody(found.output) } : found;
       const url = args.find((a) => URL_RE.test(a)) ?? "";
       // wget saves to the URL's last segment unless `-O` says where.
-      const out = head === "wget" ? (wgetStdout(args) ? "-" : flagValue(args, ["-O", "--output-document"]) ?? (new URL(url).pathname.split("/").at(-1) || "index.html")) : flagValue(args, ["-o", "--output"]);
+      const out = head === "wget" ? (wgetStdout(args) ? "-" : flagValue(args, ["-O", "--output-document"]) ?? (new URL(url).pathname.split("/").at(-1) || "index.html")) : (flagValue(args, ["-o", "--output"]) ?? (args.some((x) => /^-[a-zA-Z]*O[a-zA-Z]*$/.test(x) || x === "--remote-name") ? new URL(url).pathname.split("/").at(-1) || "index.html" : undefined));
       const fmt = head === "curl" ? flagValue(args, ["-w", "--write-out"]) : undefined;
       const written = fmt === undefined ? "" : fmt.replace(/%\{[^}]*\}/g, "").replaceAll("\\n", "\n");
       if (out === undefined || out === "-") return { how: "served", exit: r.exit, output: r.output + written };
