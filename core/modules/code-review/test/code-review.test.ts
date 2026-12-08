@@ -139,6 +139,26 @@ test("a run's detail carries its review, findings with outcomes and the open PR'
   expect(await tool(h, "code_review_report", { repo: REPO, commit: "d".repeat(40) })).toMatchObject({ error: expect.stringContaining("no repo review") });
 });
 
+test("a repo review's report keeps a failed run's lens and counts a retried target by its newest run; run detail takes a carried-over rerun id", async () => {
+  h = await reviewWorld({ code_review: WATCHED });
+  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: C, lenses: ["security"] })) as { ok: { runs: { run: string }[] } };
+  const first = out.ok.runs[0]?.run;
+  const sql = (q: string, p: unknown[]) => h?.db.owner.pool.query(q, p);
+  // The run withheld an important finding: it failed, and its reason replaced `why`, but the audit's target stays.
+  await sql(`update ${T}.runs set status = 'failed', why = 'the review withheld 1 important finding' where id = $1`, [first]);
+  await sql(`insert into ${T}.run_findings (run, id, severity, path, line, title) values ($1, 's1', 'important', 'src/db.ts', 9, 'sql built from input')`, [first]);
+  const report = async () => (await tool(h as ReviewWorld, "code_review_report", { repo: REPO, commit: C })) as { ok: { verdict: string; markdown: string } };
+  expect((await report()).ok.verdict).toBe("blocked");
+  // The audit asked again for the same target: the older failed attempt no longer counts, and its findings leave the report.
+  await sql(`insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why, audit, created_at) values ('cr-aaaaaaaaaaaaaaaa', $1, 0, $2, 'open', 'oneoff', 'codex', 'm', 'medium', false, 'done', 'audit:security', 'security', now() + interval '1 minute')`, [REPO, C]);
+  const clean = await report();
+  expect(clean.ok.verdict).toBe("clean");
+  expect(clean.ok.markdown).not.toContain("sql built from input");
+  // A rerun id the carried-over engine made ends in -again.
+  await sql(`insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ('cr-bbbbbbbbbbbbbbbb-again', $1, 7, $2, 'open', 'auto', 'codex', 'm', 'medium', true, 'queued')`, [REPO, A]);
+  expect(await tool(h, "code_review_run_detail", { id: "cr-bbbbbbbbbbbbbbbb-again" })).toMatchObject({ ok: { run: { id: "cr-bbbbbbbbbbbbbbbb-again", status: "queued" }, findings: [] } });
+});
+
 test("bulk off, review still fed", async () => {
   // Code review reads PRs live (the event and the GitHub module's reader), so it needs no bulk-ingested table: it declares no
   // source, and a review is queued with nothing but the delivered event.

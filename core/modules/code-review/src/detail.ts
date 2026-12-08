@@ -9,7 +9,8 @@ import { verdict } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { factsFor } from "./state.ts";
 
-const RUN_ID = /^cr-[0-9a-f]{12,64}$/;
+// 12 to 16 hex digits (an id the carried-over legacy engine made may end in `-again`).
+const RUN_ID = /^cr-[0-9a-f]{12,64}(-again)?$/;
 const SEVERITIES = ["important", "nit", "pre_existing"] as const;
 /** Primer's limit is 80,000 characters; the report keeps under it with room for its header. */
 export const REPORT_MAX = 78_000;
@@ -53,12 +54,16 @@ export async function report(input: unknown, ctx: HostApi): Promise<{ markdown: 
   const repo = isMap(input) ? text(input.repo).toLowerCase() : "";
   const commit = isMap(input) ? text(input.commit) : "";
   if (!SLUG.test(repo) || !/^[0-9a-f]{40}$/.test(commit)) throw new Error("give repo (owner/name) and commit (the full 40-character sha of the repo review)");
-  const runs = (await ctx.db.query("select id, engine, model, effort, status, why, partial, created_at from runs where repo = $1 and number = 0 and head = $2 and kind = 'oneoff' order by created_at, id", [repo, commit])).rows;
-  if (!runs.length) throw new Error(`no repo review of ${repo} at ${commit.slice(0, 7)}`);
-  if (runs.some((r) => r.status === "queued" || r.status === "running")) throw new Error(`the repo review of ${repo} at ${commit.slice(0, 7)} hasn't finished`);
-  const found = (await ctx.db.query("select rf.run, rf.id, rf.severity, rf.path, rf.line, rf.title, rf.why, rf.evidence from run_findings rf join runs r on r.id = rf.run where r.repo = $1 and r.number = 0 and r.head = $2 and r.kind = 'oneoff' order by rf.run, rf.id", [repo, commit])).rows;
-  // The audit's target (a lens, or a catalog option whose lens counts) is in `why` as `audit:<target>`.
-  const targetOf = (r: Record<string, unknown>) => (text(r.why).startsWith("audit:") ? text(r.why).slice("audit:".length) : "");
+  const all = (await ctx.db.query("select id, engine, model, effort, status, why, partial, audit, created_at from runs where repo = $1 and number = 0 and head = $2 and kind = 'oneoff' order by created_at, id", [repo, commit])).rows;
+  if (!all.length) throw new Error(`no repo review of ${repo} at ${commit.slice(0, 7)}`);
+  if (all.some((r) => r.status === "queued" || r.status === "running")) throw new Error(`the repo review of ${repo} at ${commit.slice(0, 7)} hasn't finished`);
+  // A target asked again (a retry of a failed audit) counts by its newest run: the older attempt is superseded.
+  const newest = new Map<string, Record<string, unknown>>();
+  for (const r of all) newest.set(text(r.audit) || text(r.id), r);
+  const runs = [...newest.values()];
+  const found = (await ctx.db.query("select rf.run, rf.id, rf.severity, rf.path, rf.line, rf.title, rf.why, rf.evidence from run_findings rf where rf.run = any($1::text[]) order by rf.run, rf.id", [runs.map((r) => text(r.id))])).rows;
+  // The audit's target (a lens, or a catalog option whose lens counts) is the run's own `audit`, whatever its failure later says in `why`.
+  const targetOf = (r: Record<string, unknown>) => text(r.audit);
   const lensOf = (r: Record<string, unknown>) => CATALOG.find((o) => o.id === targetOf(r))?.lens ?? targetOf(r);
   const gaps = runs.filter((r) => r.status !== "done" || r.partial).map((r) => `${targetOf(r) || text(r.engine)}: ${flat(r.partial ?? r.why ?? r.status)}`);
   const important = found.filter((f) => f.severity === "important");

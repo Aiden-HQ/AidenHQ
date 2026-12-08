@@ -88,7 +88,7 @@ const DECLARED = {
     },
     code_review_run_detail: {
       description: "One run with its review (status, whether and why it posted, any partial coverage), its findings and their outcomes and, on a gated repo's open PR, the PR's merge gate: { id: cr-... } (an id from code_review_runs).",
-      input_schema: objectSchema({ id: { type: "string", pattern: "^cr-[0-9a-f]{12,64}$", description: "a run id (code_review_runs)" } }, ["id"]),
+      input_schema: objectSchema({ id: { type: "string", pattern: "^cr-[0-9a-f]{12,64}(-again)?$", description: "a run id (code_review_runs)" } }, ["id"]),
     },
     code_review_report: {
       description: "A finished repo review's report (markdown, made by code from the stored findings): the verdict and each reviewer's findings, for the audit of { repo: owner/name, commit: the full sha code_review_audit was asked for }. Refused while any of its runs is still going.",

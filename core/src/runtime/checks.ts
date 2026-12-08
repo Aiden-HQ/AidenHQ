@@ -270,7 +270,13 @@ export function bindLocalRepoFns(host: ModuleHost, d: { store: Store; ws: Worksp
     CloseArgs,
     async (call, args) => {
       const a = CloseArgs.parse(args);
-      writing(call, a.repo, a.dry);
+      const scope = writing(call, a.repo, a.dry);
+      // As opening one: a scoped (security) task closes changes only where its publish scope allows.
+      const ref = call.ref;
+      if (!ref) throw new HostRefused("closing a change request is a task's work");
+      const task = TaskId.parse(ref.task);
+      const refused = await d.store.tx((tx) => publishScopeRefusal(tx, d.ws, task, a.repo, scope, undefined));
+      if (refused) throw new HostRefused(refused.why);
       return local(async () => {
         if (!a.dry) return d.changes.close(a.repo, a.number);
         const c = await d.changes.read(a.repo, a.number);
