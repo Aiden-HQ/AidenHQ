@@ -38,8 +38,8 @@ const ADVISOR_CALLS = 5;
 const ADVISOR_BRIEF_MIN = 40;
 const FANOUT_RESULT_MAX = 2_000;
 const LIST_MAX = 50;
-// A page of one comment `task_get` reads in full stays inside one fenced tool result.
-const READ_FULL = 12_000;
+// A page of one comment, or of comments read on from a point, that `task_get` returns: a small reply (R:design.small-replies).
+const READ_FULL = 8_000;
 // `task_attachment` reads a file as text only when its type says it is text, a page of this many characters at a time.
 const TEXT_MIME = /^(text\/|application\/(json|xml|yaml|x-yaml|toml|x-ndjson)\b|[^;]*\+(json|xml)\b)/i;
 const ATTACHMENT_PAGE = 8_000;
@@ -258,22 +258,26 @@ ${fence(r.reply, "answer")}`);
           }`,
           body: cap(stripHidden(String(rows[0].body)), 6_000),
           comments: c.rows.map((r) => ({ id: String(r.id), by: `[${String(r.id)}] by ${who(r)}:`, body: stripHidden(String(r.body)) })),
+          // An `after` that is no comment of this task would read as "caught up": it is refused instead.
+          cursor: p.after === undefined || (await tx.query("select 1 from core.comments where workspace_id = $1 and task_id = $2 and id = $3", [ws, rows[0].id, p.after])).rowCount === 1,
         };
       });
-      const t = z.object({ head: z.string(), body: z.string(), comments: z.array(z.object({ id: z.string(), by: z.string(), body: z.string() })) }).nullable().parse(out);
+      const t = z.object({ head: z.string(), body: z.string(), comments: z.array(z.object({ id: z.string(), by: z.string(), body: z.string() })), cursor: z.boolean() }).nullable().parse(out);
       if (!t) return error("unknown_task", `no task #${p.task}`);
+      if (!t.cursor) return error("unknown_comment", `that task has no comment ${p.after ?? ""}: read again from a \`since\` instant`);
       if (p.comment) {
         const one = t.comments[0];
         if (!one) return error("unknown_comment", `that task has no comment ${p.comment}`);
         const from = p.offset ?? 0;
-        const page = one.body.slice(from, from + READ_FULL);
+        if (/[\uDC00-\uDFFF]/.test(one.body.charAt(from))) return error("bad_offset", "offset falls inside a character: use the offset the last page named");
+        const page = head(one.body.slice(from), READ_FULL);
         const rest = from + page.length < one.body.length ? `\n\n(${one.body.length - from - page.length} more characters: read on with offset ${from + page.length})` : "";
         return ok(`${t.head}\n\n---\n${one.by}\n${page}${rest}`);
       }
       const shown = (c: { by: string; body: string }) => `${c.by}\n${cap(c.body, 1_000)}`;
       if (p.since !== undefined || p.after !== undefined) {
         // Oldest first: what fits the budget, then the comment to read on after, so none is missed.
-        let room = 14_000 - t.head.length;
+        let room = READ_FULL - t.head.length;
         const kept: { id: string; text: string }[] = [];
         for (const c of t.comments) {
           room -= shown(c).length + 6;

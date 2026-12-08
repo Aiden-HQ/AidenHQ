@@ -631,7 +631,7 @@ test("task_get reads one comment in full by its id, and every comment since an i
   // The since read ends with where a later check reads on from; reading on from there finds nothing new yet.
   const after = /with after ([0-9a-f-]{36})/.exec(out[1] ?? "")?.[1];
   expect(after).toBeDefined();
-  w.replyAs(agent, { events: calls(call("g4", "core__task_get", { task: n, after }), call("g5", "core__task_get", { task: n, comment: String(row?.["id"]), offset: 3_000 })) }, { events: answer("Read.") });
+  w.replyAs(agent, { events: calls(call("g4", "core__task_get", { task: n, after }), call("g5", "core__task_get", { task: n, comment: String(row?.["id"]), offset: 3_000 }), call("g6", "core__task_get", { task: n, after: "00000000-0000-4000-8000-000000000000" })) }, { events: answer("Read.") });
   const next = w.bodies(agent).length;
   await say(w, chat, "read on");
   await w.settled(chat, 3);
@@ -639,4 +639,5 @@ test("task_get reads one comment in full by its id, and every comment since an i
   expect(more[0]).not.toContain("after two");
   expect(more[1]).toContain("end-of-long");
   expect(more[1]).not.toContain("start ");
+  expect(more[2]).toContain("unknown_comment");
 });
