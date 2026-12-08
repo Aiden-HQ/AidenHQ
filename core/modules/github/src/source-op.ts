@@ -1,4 +1,4 @@
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { readOwn, z, type HostApi } from "@aidenhq/core-sdk";
 import type { Config } from "./api.ts";
 import { watched } from "./needs.ts";
 import { rates } from "./rate.ts";
@@ -23,7 +23,8 @@ export function configOf(ctx: HostApi): Config {
     const v = z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: ["github_fleet_org"] }))["github_fleet_org"]?.value;
     return typeof v === "string" ? v : "";
   };
-  return { fleetOrg, orgs: () => get("github_orgs"), coverage: () => get("github_warehouse_coverage"), repos: async () => [...new Set([...(await get("github_repos")), ...Object.keys(await enabled())])], queued: enabled, deployBranches };
+  const noEmail = async (after: string) => z.array(z.object({ user_id: z.string(), handle: z.string() })).parse(await readOwn(ctx, "no_email", [after]));
+  return { noEmail, fleetOrg, orgs: () => get("github_orgs"), coverage: () => get("github_warehouse_coverage"), repos: async () => [...new Set([...(await get("github_repos")), ...Object.keys(await enabled())])], queued: enabled, deployBranches };
 }
 
 const Scoped = z.object({ account: z.string().optional(), scope: z.string() });

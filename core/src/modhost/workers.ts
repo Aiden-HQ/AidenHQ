@@ -40,7 +40,7 @@ export type LiveCall = {
   // Set when the executor runs the module's own write tool.
   execute?: { effectKey: string };
   renewable: boolean;
-  // `hook:args`, `hook:result` and `plan:` run before review: they may not call tools.
+  // `hook:args`, `hook:result`, `hook:answer` and `plan:` run before review: they may not call tools.
   preReview: boolean;
   ended: boolean;
   // Undone when the call ends however it ends: open transactions roll back, streams close.
@@ -104,7 +104,7 @@ type Worker = {
 };
 
 const HUNG_WINDOW_MS = 5 * 60_000;
-const PRE_REVIEW = new Set(["hook:args", "hook:result"]);
+const PRE_REVIEW = new Set(["hook:args", "hook:result", "hook:answer"]);
 
 // The op namespaces every worker speaks, plus those later phases register; an op outside them is refused at parse.
 export function opNamespaces(): Map<string, z.ZodType> {

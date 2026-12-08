@@ -3,7 +3,7 @@ import type { AgentRuns } from "../src/sandbox/index.ts";
 import type { createLoop, HostPorts } from "../src/loop/index.ts";
 import { loadConfig } from "../src/config/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor, type Authority, type UserId } from "../src/kinds/index.ts";
-import { startCore, type Billing, type BoardOpts } from "../src/runtime/index.ts";
+import { startCore, type Billing, type BoardOpts, type FleetHost } from "../src/runtime/index.ts";
 import type { Store, Tx } from "../src/store/index.ts";
 import type { AttemptRef } from "../src/kinds/index.ts";
 import type { Limits } from "../src/policy/index.ts";
@@ -30,6 +30,7 @@ export type WorldOpts = {
   gate?: SendGate;
   settings?: SettingsPorts;
   updater?: UpdaterClient;
+  fleetHost?: FleetHost;
   hostStartup?: boolean;
   failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>;
   // The agent loop instead of scripted bodies.
@@ -82,6 +83,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.limits ? { limits: () => o.limits ?? { dayUsd: 100, monthUsd: 1000 } } : {}),
     ...(o.settings ? { settings: o.settings } : {}),
     ...(o.updater ? { updater: o.updater, hostStartup: o.hostStartup ?? false } : {}),
+    ...(o.fleetHost ? { fleetHost: o.fleetHost } : {}),
     ...(o.gate ? { gate: o.gate } : {}),
     ...(o.failedReply ? { failedReply: o.failedReply } : {}),
     ...(o.executor ? { executor: o.executor } : {}),

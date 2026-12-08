@@ -159,7 +159,7 @@ export function wholeLists(n: unknown): { comments: boolean; files: boolean } {
 }
 
 // ---- Velocity: default-branch commits, releases and deployments.
-const realEmail = (e: unknown): string | null => (typeof e === "string" && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) && !/no-?reply/i.test(e) ? e.toLowerCase() : null);
+export const realEmail = (e: unknown): string | null => (typeof e === "string" && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) && !/no-?reply/i.test(e) ? e.toLowerCase() : null);
 
 export function commitRow(repo: string, c: unknown): Row {
   if (!str(dig(c, "oid")) || !str(dig(c, "committedDate"))) throw new Error("malformed commit");

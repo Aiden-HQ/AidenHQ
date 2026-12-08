@@ -31,7 +31,7 @@ export const ITEM = t(
   },
   { tracked: ["title", "state", "assignees", "fields", "archived", "removed"], scope: "project", url: "url", search: ["title"] },
 );
-export const USERS = t("users", ["user_id"], { user_id: "text", handle: "text", display_name: "text", email: "text", is_bot: "boolean" });
+export const USERS = t("users", ["user_id"], { user_id: "text", handle: "text", display_name: "text", email: "text", is_bot: "boolean" }, { open: true });
 
 export const PR_STAT = t("pr_stat", ["repo", "pr_number"], {
   repo: "text", pr_number: "integer", url: "text", title: "text", labels: "text[]", author: "text", state: "text", draft: "boolean",
@@ -73,6 +73,9 @@ export const TABLES: Table[] = [ISSUE, PROJECT, ITEM, USERS, PR_STAT, PR_REVIEW,
 
 // Org syncs and velocity walks are time cursors that re-read two hours behind their newest item (search and list endpoints
 // show an item late); the feed's scopes carry token cursors of ETags.
+// The people the `emails` scope reads a pass (emails.ts).
+export const EMAILS_BATCH = 40;
+
 export const DECL: SourceDecl = {
   name: "github",
   tables: TABLES,
@@ -81,4 +84,8 @@ export const DECL: SourceDecl = {
   overlapMs: 2 * HOUR_MS,
   historyDays: 30,
   everyMs: 15 * 60_000,
+  reads: {
+    // The `emails` scope's next batch (emails.ts).
+    no_email: `SELECT user_id, handle FROM src_github.users WHERE workspace_id = $1 AND email IS NULL AND NOT coalesce(is_bot, false) AND handle IS NOT NULL AND user_id ~ '^[0-9]+$' AND user_id::bigint > $2::bigint ORDER BY user_id::bigint LIMIT ${EMAILS_BATCH}`,
+  },
 };

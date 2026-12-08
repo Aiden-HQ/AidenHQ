@@ -119,7 +119,7 @@ export const dataDeclared: Record<string, { description: string; input_schema: u
   },
   app_run_request: {
     description:
-      "Run a one-off command in an app you own (migration, seed, backfill): `npm run <script>` from the app's package.json in its running container, once, with a 150-second limit. The AI reviewer decides it first; the outcome and the output tail come back here. Only the app's owner may ask.",
+      "Run a one-off command in an app you own (migration, seed, backfill): `npm run <script>` from the app's package.json in its running container, once, with a 4-minute limit (a tool call lasts at most 5 minutes). The AI reviewer decides it first; the outcome and the output tail come back here. Only the app's owner may ask.",
     input_schema: objectSchema({ name, script: { type: "string", description: "a package.json script name, e.g. seed:backfill" }, reason: { type: "string", maxLength: 1000, description: "one line: why, and what it changes" }, task: { type: "string", maxLength: 64, description: "your current task (identifier)" } }, ["name", "script", "reason", "task"]),
   },
   app_requests: {
@@ -137,7 +137,7 @@ export const dataDeclared: Record<string, { description: string; input_schema: u
     input_schema: objectSchema({ comment: { type: "string", pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", description: "the id of the owner's own comment" }, app: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,39}$", description: "app name" } }, ["comment", "app"]),
   },
   app_roles: {
-    description: "A shared app you maintain: its default role, every assignment by email and the last 50 changes (who changed, who asked). Its owner agent and the app builder only.",
+    description: "A shared app you maintain: its people roles (core blocked/member/admin and the app's own, with meanings), its default (`default_role`), every assignment by email (`assignments`) and the last 50 changes (who changed, who asked). Its owner agent and the app builder only.",
     input_schema: objectSchema({ name }, ["name"]),
   },
   app_role_set: {

@@ -6,9 +6,11 @@ apps_host: true
 owner_words: true
 migrations: true
 worker: { entry: src/worker.ts }
-# The accounts database's app tables, the platform's own store and every SQLite file of an app's volume.
+# The accounts database's app tables, the platform's own store and every SQLite file of an app's volume; from the warehouse,
+# the people and their identity links (confirmed, rejected and still proposed).
 legacy_import:
   files: [data/kernel/auth/auth.db, data/apps-mcp/apps-mcp.sqlite]
+  warehouse: [src_meta.person, src_meta.person_identity]
 connections:
   apps:
     transport: { kind: worker }
@@ -51,6 +53,9 @@ ticks:
     schedule: "* * * * *"
   health:
     schedule: "* * * * *"
+  # People (src/people.ts): links each source's users to people where the sources give the same email, hourly as legacy.
+  people:
+    schedule: "7 * * * *"
 subscribes:
   github?:
     handler: on_github

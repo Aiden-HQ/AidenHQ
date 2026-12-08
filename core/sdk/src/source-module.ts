@@ -141,8 +141,9 @@ export async function readOwn(ctx: HostApi, name: string, params: unknown[] = []
   return z.object({ rows: z.array(z.record(z.string(), z.unknown())) }).parse(await ctx.host("sources.read", { name, params })).rows;
 }
 
-// People in a source, keyed by the source's own id: consumers resolve people by id, never by a model-read name.
-export const USERS: Table = { name: "users", key: ["user_id"], cols: { user_id: "text", handle: "text", display_name: "text", email: "text", is_bot: "boolean" }, tracked: [] };
+// People in a source, keyed by the source's own id: consumers resolve people by id, never by a model-read name. Readers see it
+// as they see a view, and the apps platform links its users to people by the email the source gives.
+export const USERS: Table = { name: "users", key: ["user_id"], cols: { user_id: "text", handle: "text", display_name: "text", email: "text", is_bot: "boolean" }, tracked: [], open: true };
 
 const TEXT_CAP = 4096;
 // Long text is cut to about 4 KB by default; a row keeps a `<field>_truncated` flag and its url for the rest.

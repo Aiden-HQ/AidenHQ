@@ -14,8 +14,17 @@ const DECLARED = {
       input_schema: objectSchema({ result: { type: "object", description: "the scan recipe's result" } }, ["result"]),
     },
     finding_verdict: {
-      description: "Record your verdict on one finding (from src_security.findings): not-affected (a false positive; drops out of source_new until the finding changes) or confirmed. `finding_id` names the row; one reason (the evidence, with links) is required. The verdict lapses when the finding changes. Only `security-watch` holds this.",
-      input_schema: objectSchema({ finding_id: { type: "string", maxLength: 64 }, verdict: { enum: ["not-affected", "confirmed"] }, reason: { type: "string", maxLength: 2000, description: "the evidence, with links" } }, ["finding_id", "verdict", "reason"]),
+      description: "Record your verdict on a finding (from src_security.findings) or a verified group: not-affected (a false positive; drops out of source_new until the finding changes or 30 days pass) or confirmed. Name the rows with finding_id, finding_ids, or the exact package + version + vuln_id scope, optionally narrowed by targets: exact strings, at most 200 rows, an empty match errors. Each row keeps its own verdict and at_* snapshot; one reason (the evidence, with links) covers the group. Only `security-watch` holds this.",
+      input_schema: objectSchema({
+        finding_id: { type: "string", maxLength: 64 },
+        finding_ids: { type: "array", minItems: 1, maxItems: 200, items: { type: "string", maxLength: 64 }, description: "explicit finding ids, at most 200 per call" },
+        package: { type: "string", maxLength: 300, description: "exact package name (with version and vuln_id)" },
+        version: { type: "string", maxLength: 300, description: "exact version (with package and vuln_id)" },
+        vuln_id: { type: "string", maxLength: 100, description: "exact vuln_id (with package and version)" },
+        targets: { type: "array", minItems: 1, maxItems: 200, items: { type: "string", maxLength: 300 }, description: "image:/repo:/app:/host targets to narrow an exact scope to" },
+        verdict: { enum: ["not-affected", "confirmed"] },
+        reason: { type: "string", maxLength: 2000, description: "the evidence, with links" },
+      }, ["verdict", "reason"]),
     },
     security_report: {
       description: "The Red Teamer's report of what it broke: the finding and its proof of concept. { target, severity (critical, high, medium or low), title, proof, impact, suggested_fix? }. It takes no patch and writes to no code. Returns the report's number.",

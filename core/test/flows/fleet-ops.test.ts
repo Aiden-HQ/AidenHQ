@@ -64,6 +64,38 @@ test("a stuck task gets settled: the settler reads it in fleet_status and moves 
   expect(outputs(l.bodies(b).at(-1))).toEqual([expect.stringContaining("unknown_tool"), expect.stringContaining("not_yours")]);
 }, 30_000);
 
+// Legacy task_route (tasks-mcp): the settler puts a stuck open task back in work with its comment, held by its agent when no `to`
+// is named, and `unblock` breaks a cycle of tasks blocked on each other at that one. Only the settler drops blockers.
+test("the settler restarts a stuck task with its comment, and unblock breaks a blocker cycle there", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const b = await l.agent("b");
+  l.replyAs(b, { events: answer("Started.") }, { events: answer("Started.") });
+  const x = await l.task(b, { title: "export the report" });
+  const y = await l.task(b, { title: "fetch the numbers" });
+  await l.settled(x);
+  await l.settled(y);
+  await l.q("insert into core.task_blockers (workspace_id, task_id, blocker_id, authority) values ($1, $2, $3, 'owner'), ($1, $3, $2, 'owner')", [l.ws, x, y]);
+  const nx = await numberOf(l, x);
+  l.replyAs(steward, { events: calls(call("s1", "core__task_assign", { task: nx, comment: "Decided: export without the numbers.", unblock: true })) }, { events: answer("Settled.") });
+  l.replyAs(b, { events: answer("Exporting.") });
+  const check = await l.task(steward, { title: "Fleet Ops: check" });
+  await l.settled(check);
+  expect(outputs(l.bodies(steward)[1]).at(-1)).toBe(`task #${nx} back in work with b, 1 blocker dropped`);
+  expect((await l.q("select blocker_id from core.task_blockers where task_id = $1", [x])).length).toBe(0);
+  expect((await l.q("select blocker_id from core.task_blockers where task_id = $1", [y])).length).toBe(1);
+  await l.settled(x, 2);
+  expect(JSON.stringify(inputOf(l.bodies(b).at(-1)))).toContain("Decided: export without the numbers.");
+
+  // Another agent drops no blockers, even on its own task.
+  const next = Number((await l.q("select max(number) as n from core.tasks"))[0].n) + 1;
+  l.replyAs(b, { events: calls(call("b1", "core__task_assign", { task: next, unblock: true })) }, { events: answer("Done.") });
+  const mine = await l.task(b, { title: "anything" });
+  expect(await numberOf(l, mine)).toBe(next);
+  await l.settled(mine);
+  expect(outputs(l.bodies(b).at(-1))).toEqual([expect.stringContaining("not_the_settler")]);
+}, 30_000);
+
 test("an agent's question on a routine's task is answered by the settler from the owner's recorded decision", async () => {
   l = await loopWorld();
   const steward = await l.agent("steward", true);
@@ -214,10 +246,10 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
   expect(s.paused_routines).toEqual({ items: [{ routine: "m.held", agent: "b", schedule: expect.any(String), paused_rev: 0 }], more: false });
   expect(s.failing_agents).toEqual({ items: [{ name: "b", last_why: expect.stringContaining("the vendor refused the key") }], more: false });
   // The review read of one agent: its definition, its runs and its memory.
-  const review = await w.tx((x) => agentReview(x.tx, x.ws, "b", async () => "- (2026-12-07, src: #1) a fact"));
+  const review = await w.tx((x) => agentReview(x.tx, x.ws, "b", { memory: async () => "- (2026-12-07, src: #1) a fact" }));
   expect(review).toMatchObject({ key: "b", enabled: true, memory: "- (2026-12-07, src: #1) a fact" });
   expect(review?.runs.map((r) => r.state)).toEqual(["failed", "failed", "failed"]);
-  expect(await w.tx((x) => agentReview(x.tx, x.ws, "nobody", async () => ""))).toBeUndefined();
+  expect(await w.tx((x) => agentReview(x.tx, x.ws, "nobody", { memory: async () => "" }))).toBeUndefined();
 }, 60_000);
 
 test("fleet_status names a scope whose last two finished passes read fewer records than the source held, with its latest pass and the writer's words", async () => {

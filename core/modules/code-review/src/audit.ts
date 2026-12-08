@@ -62,8 +62,8 @@ export async function audit(input: unknown, ctx: HostApi) {
         if (!id) continue;
       }
       await query(
-        `insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why) values ($1, $2, 0, $3, 'open', 'oneoff', $4, $5, $6, false, 'queued', $7) on conflict (id) do nothing`,
-        [id, repo, commit, t.combo.engine, t.combo.model, t.combo.effort, t.why],
+        `insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why, audit) values ($1, $2, 0, $3, 'open', 'oneoff', $4, $5, $6, false, 'queued', $7, $8) on conflict (id) do nothing`,
+        [id, repo, commit, t.combo.engine, t.combo.model, t.combo.effort, t.why, t.key],
       );
       runs.push({ run: id, target: t.key });
     }

@@ -56,6 +56,7 @@ agents:
         - repo_create
         - change_open
         - change_state
+        - change_close
         - change_merge
       # The fleet's own setup, the settings half of legacy's `aidenhq apply` (tiered the same: the AI reviewer decides it, the owner what widens authority); local-module files are `code.apply`.
       core?:

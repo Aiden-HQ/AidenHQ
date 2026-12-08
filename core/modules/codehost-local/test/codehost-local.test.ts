@@ -39,11 +39,15 @@ async function localWorld(instanceRepo?: string) {
   const agent = await x.agent("engineer");
   // The platform role publishes outside a task's branch namespace.
   const platform = await x.agent("platform");
-  const scope = { instanceRepo: () => instanceRepo, platform: (a: string) => a === platform, securityPrs: () => undefined, agentsOrgs: () => [], holderTools: () => [] };
+  // The holder tools a scoped (security) task is judged by; a test fills it once its change is open.
+  const holders: string[] = [];
+  // The Maintainer's answer for whether security fixes open PRs in the repo: none until a test sets it.
+  const maintained: { open: boolean | undefined } = { open: undefined };
+  const scope = { instanceRepo: () => instanceRepo, platform: (a: string) => a === platform, securityPrs: () => maintained.open, agentsOrgs: () => [], holderTools: () => holders };
   bindLocalRepoFns(x.host, { store, ws: x.ws, changes: localChanges(repos), checks, scope });
   for (const a of [agent, platform]) await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select workspace_id, $2, connection, tool from core.tools where workspace_id = $1 and connection = 'codehost_local'", [x.ws, a]);
   h = x;
-  return { x, repos, agent, platform };
+  return { x, repos, agent, platform, holders, maintained };
 }
 
 type Out = { ok?: Record<string, unknown>; error?: string };
@@ -142,6 +146,41 @@ test("a local change request merges after its check passes, and only at that hea
   expect(git(root, "--git-dir", bare, "for-each-ref", "refs/heads/agent")).toBe("");
   expect((await call(x, agent, "change_state", () => ({ repo: REPO, number: 1 }))).ok).toMatchObject({ state: "merged" });
   expect((await merge(h2)).error).toContain("is merged");
+}, 300_000);
+
+test("an open local change is closed without merging; a closed or merged one can't be closed again, and the branch opens a new change", async () => {
+  const { x, repos, agent, platform } = await localWorld();
+  expect((await call(x, agent, "repo_create", () => ({ repo: REPO }))).ok).toMatchObject({ created: true });
+  let branch = "";
+  const opened = await call(x, agent, "change_open", (n) => ({ repo: REPO, branch: `agent/${n}/abandon` }), (n) => void push(repos, (branch = `agent/${n}/abandon`), "a.txt", "one\n"));
+  expect(opened.ok).toMatchObject({ number: 1 });
+  const bare = join(repos, "app.git");
+  const main = git(root, "--git-dir", bare, "rev-parse", "refs/heads/main");
+  expect(await call(x, agent, "change_close", () => ({ repo: REPO, number: 1 }))).toEqual({ ok: { change: "codehost:local/app/change/1", state: "closed" } });
+  expect((await call(x, agent, "change_state", () => ({ repo: REPO, number: 1 }))).ok).toMatchObject({ state: "closed" });
+  // Nothing landed, and the branch is still there.
+  expect(git(root, "--git-dir", bare, "rev-parse", "refs/heads/main")).toBe(main);
+  expect(git(root, "--git-dir", bare, "for-each-ref", "--format=%(refname)", "refs/heads/agent")).toContain(branch);
+  expect((await call(x, agent, "change_close", () => ({ repo: REPO, number: 1 }), () => undefined)).error).toContain("is closed");
+  expect((await call(x, agent, "change_close", () => ({ repo: REPO, number: 7 }))).error).toContain("has no change 7");
+  // Publishing the branch again and opening it makes a new change.
+  // (the platform role may publish outside a task's own branch namespace)
+  const again = await call(x, platform, "change_open", () => ({ repo: REPO, branch }), (n) => void push(repos, branch, `b${n}.txt`, "two\n"));
+  expect(again.ok).toMatchObject({ number: 2 });
+}, 300_000);
+
+test("a scoped task can't close a change in a repo its publish scope doesn't open", async () => {
+  const { x, repos, agent, holders, maintained } = await localWorld();
+  await call(x, agent, "repo_create", () => ({ repo: REPO }));
+  const opened = await call(x, agent, "change_open", (n) => ({ repo: REPO, branch: `agent/${n}/fix` }), (n) => void push(repos, `agent/${n}/fix`, "a.txt", "one\n"));
+  expect(opened.ok).toMatchObject({ number: 1 });
+  // From now on the agent holds a tool that scopes its work to security fixes, which this repo doesn't open.
+  holders.push("codehost_local.change_close");
+  expect((await call(x, agent, "change_close", () => ({ repo: REPO, number: 1 }))).error).toContain("Security fix PRs are off");
+  expect((await call(x, agent, "change_state", () => ({ repo: REPO, number: 1 }))).ok).toMatchObject({ state: "open" });
+  // Where the owner lets security fixes open PRs (the Maintainer lists the repo), the same task closes it.
+  maintained.open = true;
+  expect(await call(x, agent, "change_close", () => ({ repo: REPO, number: 1 }))).toMatchObject({ ok: { state: "closed" } });
 }, 300_000);
 
 test("the instance repo is never created or changed here (legacy plan.ts rules)", async () => {
