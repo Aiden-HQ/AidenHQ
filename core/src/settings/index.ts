@@ -15,6 +15,7 @@ export { catalogOf, type Catalog, type ModuleFacts } from "./catalog.ts";
 export { CORE_SETTINGS } from "./core-settings.ts";
 export { classify, gateOf, numberProblem, SettingDecl, Subject, subjectKey, urlProblem, whenActive, type Autonomy, type Rating } from "./decide.ts";
 export { CORE_CONNECTION, installCoreTools } from "./executor.ts";
+export { LEGACY_WRITE_TOOLS, legacyWriteReplacements } from "./grants.ts";
 export { HostConfig, HostResult, startHostApply, type UpdaterClient } from "./host-apply.ts";
 export { scheduleProblem, type Organisation, type SettingsPorts } from "./kinds.ts";
 export { autonomyIn, moduleScope, phoneDecides, signatureOf, summonsOn, startSettingsView, type LoginPolicy, type SettingsView } from "./live.ts";

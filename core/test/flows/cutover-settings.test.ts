@@ -8,6 +8,7 @@ import { computersOpts, repoSettings } from "../../src/runtime/index.ts";
 import { importLegacy, type ImportReport } from "../../src/cutover/index.ts";
 import { AgentId, TaskId, type AgentId as AgentIdT } from "../../src/kinds/index.ts";
 import { reserveKeyed } from "../../src/policy/index.ts";
+import { seedDefault } from "../../src/settings/index.ts";
 import { pendingStep, startScheduler, type PendingState } from "../../src/work/index.ts";
 import { buildLegacyMini, paperclipSnapshot, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
 import { fakeVault, moduleFacts, orgPorts, OWN, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
@@ -181,6 +182,49 @@ test("imported grants never widen: a tool beyond the manifest is listed, not car
   const off = await x.run();
   expect(off.listed.find((l) => l.ref === "orphan")?.why).toContain("its module is not loaded");
   expect(await x.w.q("select 1 from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'orphan'")).toEqual([]);
+});
+
+test("a legacy github write kind keeps the manifest's replacement tools through the import", async () => {
+  const x = await open();
+  await x.w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'engineering', 'official', '', 'loaded')", [x.w.ws]);
+  const a = await x.w.agent("engineer", false, "engineering");
+  const manifest = ["github_pr_threads", "pr_open", "pr_update", "pr_state", "pr_merge", "pr_close", "pr_hold", "repo_create"];
+  for (const t of manifest) await x.w.tool("github", t, "write");
+  await x.w.grantTools(a, "github", manifest);
+  // Legacy named its PR writes by write kind, not by the new MCP tool names.
+  write(
+    join(x.root, "config/grants/grants.json"),
+    JSON.stringify({ agents: { [randomUUID()]: { key: "engineer", tools: { github: ["github_pr_threads", "pr", "create_repo"] } } } }),
+  );
+  const report = await x.run();
+  const granted = async () => (await x.w.q("select tool from core.grants where agent_id = $1 and connection = 'github' order by tool", [a])).map((r) => r.tool);
+  expect(await granted()).toEqual([...manifest].sort());
+  // The write kinds map now, so none is listed as a tool the new manifests lack.
+  expect(report.listed.filter((l) => l.kind === "grant").map((l) => l.ref)).toEqual([]);
+});
+
+test("a grant the cutover import narrowed gets back only the manifest's write-kind replacement tools", async () => {
+  const x = await open();
+  const a = await x.w.agent("engineer");
+  const subject = { kind: "grant" as const, agent: a, connection: "github" };
+  const manifest = ["github_issue_comment", "github_pr_threads", "pr_open", "pr_update", "pr_state", "pr_merge", "pr_close", "pr_hold", "repo_create"];
+  for (const t of manifest) await x.w.tool("github", t, "write");
+  await x.w.core.store.tx((tx) => seedDefault(tx, x.w.ws, subject, manifest));
+  // The old import saved the read tools it could map as the grant, with the PR tools narrowed away.
+  const saved = await x.w.s.save(x.w.ws, { changes: [{ subject, value: ["github_pr_threads"], base: 0 }], by: { kind: "system" }, authority: "owner", via: "import" });
+  expect(saved).not.toHaveProperty("kind");
+
+  // The PR tools and repo_create come back; the non-replacement github_issue_comment stays narrowed, so the repair never
+  // restores the whole manifest default.
+  expect(await x.w.core.store.tx((tx) => seedDefault(tx, x.w.ws, subject, manifest))).toBe("written");
+  const granted = async () => (await x.w.q("select tool from core.grants where agent_id = $1 and connection = 'github' order by tool", [a])).map((r) => r.tool);
+  expect(await granted()).toEqual(["github_pr_threads", "pr_close", "pr_hold", "pr_merge", "pr_open", "pr_state", "pr_update", "repo_create"]);
+
+  // A later owner save ends the repair: the loader keeps it as it is.
+  const owner = await x.w.s.ownerSave(x.w.ws, x.w.ownerId, [{ subject, value: ["github_pr_threads"], base: 1 }], "board");
+  expect(owner).not.toHaveProperty("kind");
+  expect(await x.w.core.store.tx((tx) => seedDefault(tx, x.w.ws, subject, manifest))).toBe("kept");
+  expect(await granted()).toEqual(["github_pr_threads"]);
 });
 
 test("slots across the freeze fire exactly once", async () => {

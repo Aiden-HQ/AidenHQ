@@ -5,7 +5,7 @@ import { nextSlot } from "../schedule/index.ts";
 import pg from "pg";
 import { z } from "zod";
 import { AgentId } from "../kinds/index.ts";
-import { HOST_KEYS, type Change, type Settings } from "../settings/index.ts";
+import { HOST_KEYS, LEGACY_WRITE_TOOLS, legacyWriteReplacements, type Change, type Settings } from "../settings/index.ts";
 import type { Subject } from "../settings/index.ts";
 import { listed } from "./idmap.ts";
 import { withSqlite } from "./legacy.ts";
@@ -342,18 +342,35 @@ export async function modelsTail(ctx: StepCtx): Promise<Counts> {
 const key = (connection: string, tool: string) => `${connection}.${tool}`;
 
 /**
- * A legacy tool as the new core names it: the rename table first, else the same name when the connection has it. A tool
- * neither finds is dropped (and listed by the caller).
+ * A legacy tool as the new core names it: a legacy write kind and the rename table may each name several tools, else the
+ * same name when the connection has it. A name none finds is dropped (and listed by the caller).
  */
-export function renamed(connection: string, tool: string, known: Map<string, Set<string>>): { connection: string; tool: string } | undefined {
-  const to = TOOL_RENAMES[key(connection, tool)];
-  if (to) {
-    const at = to.indexOf(".");
-    const c = to.slice(0, at);
-    const t = to.slice(at + 1);
-    return known.get(c)?.has(t) ? { connection: c, tool: t } : undefined;
+export function renamed(connection: string, tool: string, known: Map<string, Set<string>>): { connection: string; tool: string }[] {
+  const rename = TOOL_RENAMES[key(connection, tool)];
+  const names = LEGACY_WRITE_TOOLS[key(connection, tool)] ?? (rename ? [rename] : [key(connection, tool)]);
+  const out: { connection: string; tool: string }[] = [];
+  for (const name of names) {
+    const at = name.indexOf(".");
+    if (at < 1) continue;
+    const c = name.slice(0, at);
+    const t = name.slice(at + 1);
+    if (known.get(c)?.has(t)) out.push({ connection: c, tool: t });
   }
-  return known.get(connection)?.has(tool) ? { connection, tool } : undefined;
+  return out;
+}
+
+/**
+ * Every new tool a legacy agent's grant on one connection covers: its tool names mapped, plus the manifest's replacement
+ * tools for the write kinds legacy expressed without a tool name.
+ */
+export function legacyHeld(connection: string, tools: string[], known: Map<string, Set<string>>): { connection: string; tool: string }[] {
+  const out = tools.flatMap((tool) => renamed(connection, tool, known));
+  if (!tools.length) return out;
+  for (const name of legacyWriteReplacements(connection, known.get(connection) ?? [])) {
+    const at = name.indexOf(".");
+    if (at > 0) out.push({ connection: name.slice(0, at), tool: name.slice(at + 1) });
+  }
+  return out;
 }
 
 export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
@@ -401,15 +418,25 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
     const agent = found.id;
     const mine = new Map<string, Set<string>>();
     for (const [connection, tools] of Object.entries(g.tools)) {
+      const add = (t: { connection: string; tool: string }) => (mine.get(t.connection) ?? mine.set(t.connection, new Set()).get(t.connection))?.add(t.tool);
+      const have = (t: { connection: string; tool: string }) => held.get(`${agent}\0${t.connection}`)?.has(t.tool) ?? false;
       for (const tool of tools) {
         counts.legacy++;
         const to = renamed(connection, tool, known);
-        if (!to) {
+        if (!to.length) {
           dropped(counts, "unknown_tool");
           issues.push({ kind: "grant", ref: `${g.key}:${key(connection, tool)}`, why: "the new manifests have no such tool: the grant is dropped" });
           continue;
         }
-        (mine.get(to.connection) ?? mine.set(to.connection, new Set()).get(to.connection))?.add(to.tool);
+        for (const t of to) add(t);
+      }
+      // A connection legacy held carries its write kinds by profile or role, not as tool names: keep the manifest's
+      // replacement tools for them that this agent holds.
+      if (tools.length) for (const name of legacyWriteReplacements(connection, known.get(connection) ?? [])) {
+        const at = name.indexOf(".");
+        if (at < 1) continue;
+        const t = { connection: name.slice(0, at), tool: name.slice(at + 1) };
+        if (have(t)) add(t);
       }
     }
     for (const [k] of held) {

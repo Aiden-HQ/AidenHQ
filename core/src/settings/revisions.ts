@@ -7,6 +7,7 @@ import type { Tx } from "../store/index.ts";
 import { catalogOf, type Catalog } from "./catalog.ts";
 import { CORE_SETTINGS } from "./core-settings.ts";
 import { planUndo, Subject, subjectKey, ModuleValue, type JournalChange } from "./decide.ts";
+import { legacyWriteReplacements } from "./grants.ts";
 import { kindOf, type KindCtx, type SettingsPorts } from "./kinds.ts";
 
 export type Via = "board" | "mcp" | "page" | "agent" | "module" | "import" | "updater";
@@ -218,6 +219,29 @@ export async function undo(tx: Tx, ws: WorkspaceId, revision: string, b: { by: A
   return save(tx, ws, { changes: plan.changes, by: b.by, authority: b.authority, via: b.via }, ctx, { undoes: revision });
 }
 
+async function lastVia(tx: Tx, ws: WorkspaceId, key: string): Promise<string | undefined> {
+  const [row] = (await tx.query(
+    "select r.via from core.revision_changes c join core.revisions r on r.workspace_id = c.workspace_id and r.id = c.revision_id where c.workspace_id = $1 and c.subject_key = $2 order by c.rev desc limit 1",
+    [ws, key],
+  )).rows;
+  return row ? z.object({ via: z.string() }).parse(row).via : undefined;
+}
+
+/**
+ * Puts back the manifest tools that replace a legacy write kind on a grant the cutover import narrowed. The import could
+ * not see those kinds in a legacy tool list, so it dropped their new tools; only the grant it last wrote is repaired.
+ */
+async function restoreImportNarrowed(tx: Tx, ws: WorkspaceId, s: Extract<Subject, { kind: "grant" }>, seed: string[]): Promise<boolean> {
+  const replaced = new Set(legacyWriteReplacements(s.connection, seed));
+  if (!replaced.size) return false;
+  const { rows } = await tx.query("select tool from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3", [ws, s.agent, s.connection]);
+  const current = rows.map((r) => z.object({ tool: z.string() }).parse(r).tool);
+  const missing = seed.filter((tool) => replaced.has(tool) && !current.includes(tool));
+  if (!missing.length) return false;
+  await kindOf(s).write(tx, ws, s, [...current, ...missing].sort());
+  return true;
+}
+
 /**
  * The loader's one way to write a manifest value (Decision 3): it records the value as the subject's seeded default and
  * writes the home table only while nobody has saved the subject.
@@ -228,7 +252,15 @@ export async function seedDefault(tx: Tx, ws: WorkspaceId, s: Subject, value: un
   const key = subjectKey(s);
   const [locked] = [...(await lockAll(tx, ws, [key])).values()];
   await tx.query("update core.subject_revs set seeded = $3 where workspace_id = $1 and subject_key = $2", [ws, key, JSON.stringify(value ?? null)]);
-  if (locked?.overridden) return "kept";
+  if (locked?.overridden) {
+    // A grant the cutover import last wrote keeps the manifest's replacement tools for a legacy write kind; any later
+    // save, the owner's included, is kept as it is.
+    if (s.kind === "grant") {
+      const seed = z.array(z.string()).safeParse(value);
+      if (seed.success && (await lastVia(tx, ws, key)) === "import" && (await restoreImportNarrowed(tx, ws, s, seed.data))) return "written";
+    }
+    return "kept";
+  }
   await kindOf(s).write(tx, ws, s, s.kind === "module" ? ModuleValue.parse(value) : value);
   return "written";
 }
