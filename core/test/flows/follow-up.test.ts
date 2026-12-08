@@ -11,11 +11,12 @@ test("a final that promises a follow-up is caught, in each form the rule names",
     "If the error comes back, I'll read the logs again and open an issue.",
     "I'll let you know when the vendor answers.",
     "I'll lift the freeze when your change is out.",
-    "The scan will recheck the image tomorrow.",
+    "Will ping you tomorrow with the numbers.",
+    "- Will recheck the image after the next scan.",
     // A watch in progress.
     "Holding the release; nothing else changed.",
     // An outcome awaited.
-    "The note goes on the ticket once the change is merged.",
+    "The note goes on the ticket once it merges.",
     // A hold kept until an event.
     "**Release hold stands** until #12 merges — nothing else is open.",
     "Still held: the billing area, until your fix lands.",
@@ -32,7 +33,9 @@ test("a final that only reports where things stand is not a follow-up", () => {
     "**Release hold stands:** the billing area stays with its owners; no work there.",
     // Someone else's future action.
     "CI will post its results on the pull request.",
-    "The vendor will report the outage on their status page.",
+    "The vendor will report back tomorrow.",
+    "CI will post its results once the build is deployed.",
+    "The scan will verify the image tomorrow.",
     // An offer to flag something should it ever happen.
     "I'll flag only if a new request touches that area.",
     // Options put to the owner.

@@ -23,11 +23,11 @@ export async function failedReply(tx: Tx, ref: AttemptRef): Promise<string | und
 
 /**
  * A final that promises a follow-up, which only a wait armed keeps. The rule, as one list of forms:
- * - the agent commits to a later check or report: "I'll" or "I will" with a verb of checking (check, watch, monitor, verify, confirm,
- *   look or read again) or of telling (report, post, ping, tell, let you know, update you, follow up, lift a hold); "will" alone
- *   with the checking verbs;
+ * - the agent commits to a later check or report: "I'll", "I will", "we'll" or a sentence's bare "Will", with a verb of checking
+ *   (check, watch, monitor, verify, confirm, look or read again) or of telling (report, post, ping, tell, let you know, update you,
+ *   follow up, lift a hold);
  * - a watch in progress ("holding", "watching", "armed", a "follow-up", a "recheck");
- * - an outcome awaited ("once the PR merges", "once it is live");
+ * - an outcome awaited on the work itself ("once it merges", "once it is live");
  * - a hold kept until an event ("the hold stands until …", "still held until …"), since something has to see the event to lift it;
  * - a check, reminder or wait said to stand ("my wait on its merge stands").
  * A hold or state reported with no event to end it, someone else's future action ("CI will post its results") and an offer to flag
@@ -39,10 +39,11 @@ const EVENT = String.raw`merges|is merged|lands|deploys|is deployed|is live|is i
 export const FOLLOW_UP = new RegExp(
   String.raw`\b(?:` +
     [
-      String.raw`I(?:'ll| will) (?:${CHECKING}|${TELLING})`,
-      String.raw`will (?:${CHECKING}|follow up|report back)`,
+      String.raw`(?:I|we)(?:'ll| will) (?:${CHECKING}|${TELLING})`,
+      // "Will" with no subject starts its sentence or list item: the subject left out is the agent.
+      String.raw`(?<=^|[.!?:;]\s+|\n\s*(?:[-*]\s+)?)will (?:${CHECKING}|${TELLING})`,
       String.raw`holding|watching|armed|follow[- ]up|recheck|re-check`,
-      String.raw`once [^.\n]{0,30}? (?:${EVENT})`,
+      String.raw`once it (?:${EVENT})`,
       String.raw`(?:hold (?:still )?(?:stands|stays)|stays? held|still held|I'll (?:keep the )?hold)\b[^.\n]{0,80}?\buntil`,
       String.raw`(?:the|my|a|its|that) [^.\n]{0,30}?\b(?:check|reminder|wait)\b(?: on [^.\n]{0,30}?)? (?:still )?stands`,
     ]
