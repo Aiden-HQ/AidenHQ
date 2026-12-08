@@ -119,6 +119,22 @@ address as `AIDENHQ_APP_URL` (with `edge` and a host, `https://<host>` instead),
 links. One module door per install: a second module sharing with no host fails compile. With `edge` and `app_login`
 `access` or `header-jwt` and no host the service has no address and says so when it starts. A LAN VM's board in `local` exposure (not on loopback) gets no door.
 
+**In the core (`core/`).** A module service that declares `share: true` (official modules only; Primer's server) is the module door,
+one per install, served by the same gate as the app doors. The updater derives the door's origin from the exposure
+(`doorOriginOf`, `compose.ts`): `http://localhost:3130` (local; none on a LAN board), `https://<ip>:8447` (public),
+`https://<tailnet name>:8447` (tailscale), `https://door.<domain>` (cloudflare, already a tunnel route). It hands the origin to the
+kernel (`AIDENHQ_DOOR_ORIGIN`) and to the service (`${settings.door_url}`, Primer's `AIDENHQ_APP_URL`; on a LAN board, which has no door, the board's own origin: Primer starts and the agents'
+connector works, but its document links don't open there; legacy's Primer did not start at all on a LAN board). 8447 exists only while a door does: the kernel's host push carries `module_door` (the gate's own
+predicate, `doorService`, on the settings as of that revision), and only then does Caddy get the 8447 site, compose publish 8447 and ufw
+open it in public mode; the gate joins the module networks to reach the service by its derived name.
+At the board's own host name (public, tailscale, local) the gate adds the board's origin to the door's `frame-ancestors` and drops
+X-Frame-Options (`framedBy`), and the Board's page lets itself frame its own host name on any port (`frame-src`, `pageCsp`), so an
+app's Studio shows its plan inside the board; `door.<domain>` (cloudflare) is another host name and is not framed.
+The kernel's route table (`gateTable`) adds the door host (`door: true`, the owner only, its own gate session cookie) while the
+service's `when` holds; an agent app of the module's name is dropped from the table. Legacy's shared host for Primer
+(`primer_host`, with `edge`: people beyond the admins, signing in through the app's roles) is not ported: the setting is removed
+from the core manifest.
+
 **A shared host name.** The door is the board's and the admin listener's host name on another port, and cookies ignore
 ports, so:
 

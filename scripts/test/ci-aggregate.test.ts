@@ -2,7 +2,7 @@
 // failed), a failed or skipped suite is judged as the gate script says, and the PR title is the `title` workflow's alone.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -43,7 +43,8 @@ test("the PR title is judged by the title workflow alone, in this repo and in th
 test("core's PR fast tier reads its files from package.json's test script, minus the slow ones", () => {
   // The fast tier listed its directories by hand, so test/schedule.test.ts (named by the test script, outside them) ran only on
   // main. It now takes the roots from package.json: one list, so a root the test script adds shows up here too.
-  const step = workflow.jobs["core-pg"]!.steps!.find((s) => s.run?.includes("fast()"))!.run!;
+  // Only the fast() definition: the step's own case would run a real shard (bun test) for LEG=fast-1/4.
+  const step = workflow.jobs["core-pg"]!.steps!.find((s) => s.run?.includes("fast()"))!.run!.split('case "$LEG" in')[0]!;
   const out = execFileSync("bash", ["-c", `${step}\nfast`], {
     cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LEG: "none", RUNNER_TEMP: mkdtempSync(join(tmpdir(), "ci-fast-")) },
   });
@@ -54,4 +55,12 @@ test("core's PR fast tier reads its files from package.json's test script, minus
   const timings = JSON.parse(read("core/test/timings.json")).files as Record<string, number>;
   const slow = Object.entries(timings).filter(([, ms]) => ms > 3000).map(([f]) => f);
   for (const f of slow) assert.ok(!files.includes(`./${f}`), `${f} is over 3 s`);
+  // The slow files the diff can break join the same pool (one `bun test --shard=k/4` argument list), and a plain PR adds none.
+  const dir = mkdtempSync(join(tmpdir(), "ci-slow-"));
+  writeFileSync(join(dir, "slow-added"), "./test/flows/google.test.ts\n");
+  const withAdded = execFileSync("bash", ["-c", `${step}\nfast`], {
+    cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LEG: "fast-1/4", RUNNER_TEMP: dir },
+  }).split("\n").filter(Boolean);
+  assert.ok(withAdded.includes("./test/flows/google.test.ts"), "an added slow file is not in the fast pool");
+  assert.equal(withAdded.filter((f) => f === "./test/flows/google.test.ts").length, 1, "an added slow file is listed twice");
 });

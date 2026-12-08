@@ -94,7 +94,7 @@ export type DockerHostOpts = {
   /** The Postgres container's service and the database to dump (default: the container's own POSTGRES_DB). */
   pg?: { service?: string; db?: string };
   /** What `up` renders: the current exposure, whether the launcher runs, and the foreign-runtime modules the kernel enabled. */
-  state(): Promise<{ exposure: Exposure; launcher: boolean; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; moduleServices?: ModuleServiceSpec[]; front?: Front }>;
+  state(): Promise<{ exposure: Exposure; launcher: boolean; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; moduleServices?: ModuleServiceSpec[]; moduleDoor?: boolean; front?: Front }>;
   /** A module service that was not placed, with the fix (a third-party one on a host without runsc): told to the owner. */
   disabled?(module: string, service: string, reason: string): Promise<void>;
   /** Where the AppArmor profile lives (default /etc/apparmor.d, so Docker finds it after a reboot); `null` skips AppArmor. */
@@ -301,8 +301,10 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       for (let d = dirname(dir), i = 0; i < 2; d = dirname(d), i++) chmodSync(d, 0o700);
       chmodSync(dir, 0o777);
     }
-    const compose_ = renderCompose(release, exposure, { launcher, foreignEnabled: enabled, foreignEnv: env, moduleServices: modules, runsc, ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
-    const caddy = renderCaddy(exposure);
+    // The module door exists as the kernel last said (a settings push in flight is already the state's).
+    const door = (await o.state()).moduleDoor ?? false;
+    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, foreignEnabled: enabled, foreignEnv: env, moduleServices: modules, runsc, ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
+    const caddy = renderCaddy(exposure, door);
     const frontCaddy = front ? renderFrontCaddy(front) : undefined;
     const current = join(paths.opt, "manifest.json");
     if (existsSync(current) && JSON.parse(readFileSync(current, "utf8")).release !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), readFileSync(current, "utf8"));
