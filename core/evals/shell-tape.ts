@@ -166,6 +166,8 @@ export function readKeys(words: readonly string[], ghRepo?: string): { subjects:
 }
 /** Every outside read a recorded shell line names, by key: what a read of the same object in a replay is answered from. */
 export function lineKeys(cmd: string): string[] {
+  // A line that sends its output to a file (`> f`) recorded no body.
+  if (/(^|[^\d&>])>>?\s*(?!&)/.test(cmd.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''").replace(/\d>&\d|&>\/dev\/null|>\s*\/dev\/null/g, ""))) return [];
   const all = commands(cmd);
   // Only a read whose output reaches the recording as it came: not piped on, and no `curl -o`/`-w`/`-I` reshaping it. A `gh` read
   // keeps its keys whatever its flags, as a GitHub tool read is answered from any recording of the same object (github.ts).
@@ -173,7 +175,9 @@ export function lineKeys(cmd: string): string[] {
     const [head = ""] = bare(w);
     if (head === "gh") return true;
     if ((all[i + 1] ?? [])[0] === "|") return false;
-    return !(head === "curl" && w.some((a) => /^-(o|w|I|i|-output|-write-out|-head|-include)$/.test(a) || /^-[a-zA-Z]*[owIi]/.test(a)));
+    // wget writes its body to a file unless `-O -` (or `-qO-`) sends it to stdout.
+    if (head === "wget") return w.some((a, j) => (a === "-O" && w[j + 1] === "-") || /^-[a-zA-Z]*O-$/.test(a) || a === "--output-document=-");
+    return !(head === "curl" && w.some((a) => /^-(o|w|I|i|-output|-write-out|-head|-include)(=.*)?$/.test(a) || /^-[a-zA-Z]*[owIi]/.test(a)));
   };
   return [...new Set(all.flatMap((w, i) => (w[0] === "|" || !plain(w, i) ? [] : readKeys(w).keys)))];
 }
@@ -282,7 +286,7 @@ export function tapeShell(o: { tape(): readonly TapeCall[]; skills(): SkillIndex
       if (!r) return missed(argv);
       const url = args.find((a) => URL_RE.test(a)) ?? "";
       // wget saves to the URL's last segment unless `-O` says where.
-      const out = head === "wget" ? (flagValue(args, ["-O", "--output-document"]) ?? (url.replace(/[?#].*$/, "").split("/").filter(Boolean).at(-1) || "index.html")) : flagValue(args, ["-o", "--output"]);
+      const out = head === "wget" ? (flagValue(args, ["-O", "--output-document"]) ?? (new URL(url).pathname.split("/").at(-1) || "index.html")) : flagValue(args, ["-o", "--output"]);
       const fmt = head === "curl" ? flagValue(args, ["-w", "--write-out"]) : undefined;
       const written = fmt === undefined ? "" : fmt.replaceAll("%{http_code}", "200").replace(/%\{[^}]*\}/g, "").replaceAll("\\n", "\n");
       if (out === undefined || out === "-") return { how: "served", exit: r.exit, output: r.output + written };

@@ -51,7 +51,7 @@ bun run eval --workload aiden --from 2026-12-05 --to 2026-12-07 --runtime codex 
   the cases with a shell miss and with a non-shell miss, Codex's own time per tool call (from its session log), and the score on
   the cases the loop's run covers alone, to compare with a loop baseline.
 - `--judge <model>[:effort]` sets the pairwise judge (default: the checker role). `--rejudge a.json,b.json --judge … --dump
-  <out>` judges earlier `--dump` files again with that judge, on the cases judged in all of them, rebuilding what the judge
+  <out>` judges earlier single-model `--dump` files again with that judge, on the cases judged in all of them, rebuilding what the judge
   reads from each run with today's code: two arms (the loop and Codex) compare on the same cases with the same judge.
 
 ## Every agent's eval

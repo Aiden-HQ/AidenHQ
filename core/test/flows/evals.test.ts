@@ -1009,6 +1009,9 @@ test("the Codex runtime's shell: a recorded line or a skill read is answered, th
   // wget saves to the URL's last segment; a reshaped recording (piped on, or `curl -o`/`-w`) answers no single read.
   expect((await sh.read(["wget", "https://example.test/a"])).file).toEqual({ path: "a", text: "first\n" });
   expect(lineKeys("curl -s https://x.test/s | jq .state; curl -sSo /tmp/b https://x.test/b; gh pr view 3 -R o/r | head")).toEqual(["sub:num:o/r:3"]);
+  for (const cmd of ["curl --output=/tmp/b https://x.test/b", "wget https://x.test/b", "curl -s https://x.test/b > /tmp/b"]) expect(lineKeys(cmd)).toEqual([]);
+  expect(lineKeys("wget -qO- https://x.test/b 2>&1")).toEqual(["url:https://x.test/b"]);
+  expect((await sh.read(["wget", "https://example.test/a/"])).file?.path).toBe("index.html");
   expect(lineKeys("git ls-remote https://gitlab.test/A/b.git HEAD")).toEqual(["git:ls-remote:https://gitlab.test/A/b:HEAD"]);
   expect(missed).toHaveLength(4);
   // A new case's tape starts with every recording unused.
