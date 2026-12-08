@@ -274,29 +274,34 @@ export const TOOL_RENAMES: Record<string, string> = {
 
 /**
  * Legacy write kinds (`records.kind`, `<module>.<kind>`) as the core tool each stands for. A kind is a different namespace from a
- * grant's tool: it names a legacy executor op, and one kind may stand for several tools. A function picks by the record's own
- * arguments. A kind that routed tools in legacy (`writes.<kind>.tools`) stands for those; the kinds with no tool are named here
- * only where the core has one tool that does the same job with the same arguments. Anything else is `NOT_CARRIED`.
+ * grant's tool: it names a legacy executor op, and one kind may stand for several tools (a function picks by the record's own
+ * arguments). `omit`: the fields legacy's planner added to the agent's own tool arguments (who asked, the executor's action, a
+ * title for the card): the core tool does not take them. A kind that routed tools in legacy (`writes.<kind>.tools`) stands for
+ * those; the kinds with no tool are named here only where the core has one tool that does the same job. Anything else is `NOT_CARRIED`.
  */
+type Target = { tool: string; omit?: readonly string[] };
 const has = (args: unknown, key: string): boolean => z.object({ [key]: z.string().min(1) }).safeParse(args).success;
-export const KIND_TOOLS: Record<string, string | ((args: unknown) => string)> = {
-  "primer.publish": (a) => (has(a, "documentId") ? "primer.primer_add_version" : "primer.primer_create_document"),
+const chat = ["action", "agent", "chat_title"] as const;
+const primer = ["by", "own", "private", "repo_key", "path"] as const;
+export const KIND_TOOLS: Record<string, Target | ((args: unknown) => Target)> = {
+  // Legacy's executor sent upstream only the document's own fields; the rest is who published it and where it is filed.
+  "primer.publish": (a) => (has(a, "documentId") ? { tool: "primer.primer_add_version", omit: [...primer, "title", "description"] } : { tool: "primer.primer_create_document", omit: primer }),
   // A reply carries a body; resolving a thread has none (legacy's executor chose the upstream tool the same way).
-  "primer.reply": (a) => (has(a, "body") ? "primer.primer_reply_to_thread" : "primer.primer_resolve_thread"),
-  "apps-platform.deploy": "apps.app_deploy",
-  "apps-platform.run": "apps.app_run_request",
-  "apps-platform.restart": "apps.app_restart",
-  "apps-platform.rollback": "apps.app_rollback",
-  "apps-platform.api_write": "apps.app_api",
-  "hubspot.crm_write": "hubspot.manage_crm_objects",
-  "slack.post": "slack_bot.slack_post",
-  "slack.memory": "slack_live.channel_memory",
-  ...Object.fromEntries(Object.entries({ send: "send", reply: "reply", react: "react", forward: "forward", edit: "edit_own", delete: "delete_own", delete_incoming: "delete_incoming", block: "block_user" }).map(([k, t]) => [`telegram.${k}`, `telegram_account.telegram_${t}`])),
-  ...Object.fromEntries(Object.entries({ send: "send", reply: "reply", react: "react", forward: "forward", edit: "edit_own", delete: "delete_own" }).map(([k, t]) => [`whatsapp.${k}`, `whatsapp_account.whatsapp_${t}`])),
-  "github.create_repo": "github.repo_create",
-  "codehost-local.create_repo": "codehost_local.repo_create",
+  "primer.reply": (a) => ({ tool: has(a, "body") ? "primer.primer_reply_to_thread" : "primer.primer_resolve_thread", omit: ["document_id"] }),
+  // A stateful app is deployed by its own reviewed tool.
+  "apps-platform.deploy": (a) => ({ tool: z.object({ stateful: z.literal(true) }).safeParse(a).success ? "apps.app_deploy_stateful" : "apps.app_deploy", omit: ["stateful"] }),
+  "apps-platform.restart": { tool: "apps.app_restart" },
+  "apps-platform.rollback": { tool: "apps.app_rollback" },
+  "apps-platform.api_write": { tool: "apps.app_api", omit: ["caller"] },
+  "hubspot.crm_write": { tool: "hubspot.manage_crm_objects" },
+  "slack.post": { tool: "slack_bot.slack_post", omit: ["agent", "by_record"] },
+  "slack.memory": { tool: "slack_live.channel_memory", omit: ["agent", "provenance"] },
+  ...Object.fromEntries(Object.entries({ send: "send", reply: "reply", react: "react", forward: "forward", edit: "edit_own", delete: "delete_own", delete_incoming: "delete_incoming", block: "block_user" }).map(([k, t]): [string, Target] => [`telegram.${k}`, { tool: `telegram_account.telegram_${t}`, omit: chat }])),
+  ...Object.fromEntries(Object.entries({ send: "send", reply: "reply", react: "react", forward: "forward", edit: "edit_own", delete: "delete_own" }).map(([k, t]): [string, Target] => [`whatsapp.${k}`, { tool: `whatsapp_account.whatsapp_${t}`, omit: [...chat, "source_text"] }])),
+  "github.create_repo": { tool: "github.repo_create" },
+  "codehost-local.create_repo": { tool: "codehost_local.repo_create" },
   // The Steward's fleet operation (the ops the core keeps; any other op is refused at prepare and listed).
-  "kernel.fleet_op": "core.fleet_operate",
+  "kernel.fleet_op": { tool: "core.fleet_operate" },
 };
 
 /**
@@ -312,6 +317,7 @@ export const NOT_CARRIED: Record<string, string> = {
   "code-review.reply": "it is filed by the module's own code, which writes again from its own state",
   "code-review.notice": "it is filed by the module's own code, which writes again from its own state",
   "code-review.status": "it is filed by the module's own code, which writes again from its own state",
+  "apps-platform.run": "the new tool also needs the app's running generation, a reason and the task: the app's builder asks again",
   "intake.rule": "its arguments are the expanded rule, not the agent's tool arguments: Intake proposes the rule again while its decisions agree",
   "slack.bind": "a pairing is carried by the pairings step",
   "server-manager.patch": "a maintenance run's arguments differ in the new core: the due slot files it again",

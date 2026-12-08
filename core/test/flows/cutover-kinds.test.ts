@@ -1,9 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { approvalCarries, historyState, mappedKind } from "../../src/cutover/decide.ts";
-import { KIND_TOOLS, NOT_CARRIED, TOOL_RENAMES, WRITE_MAPS } from "../../src/cutover/map.ts";
-import { FLEET_OPERATE } from "../../src/runtime/fleet-ops.ts";
+import { approvalCarries, historyState, KIND_TOOLS, mappedKind, NOT_CARRIED, TOOL_RENAMES, toolArgs, WRITE_MAPS } from "../../src/cutover/index.ts";
 import { legacyKinds } from "../fixtures/legacy-official/kinds.ts";
 
 // The legacy write-record import names every legacy write kind: a core tool, or why it is left behind. A kind or tool a legacy
@@ -12,7 +10,7 @@ import { legacyKinds } from "../fixtures/legacy-official/kinds.ts";
 const CORE = join(import.meta.dirname, "../../modules");
 /** Every tool the core's manifests declare, plus the core's own fleet operation. */
 function coreTools(): Set<string> {
-  const out = new Set<string>([`core.${FLEET_OPERATE}`]);
+  const out = new Set<string>(["core.fleet_operate"]);
   for (const m of readdirSync(CORE)) {
     const file = join(CORE, m, "manifest.yaml");
     if (!existsSync(file)) continue;
@@ -79,20 +77,34 @@ describe("legacy write kinds in the core", async () => {
   });
 
   test("a kind that stands for several tools picks by its own arguments", () => {
-    expect(mappedKind("primer.publish", { content: "x", format: "markdown", title: "t" }, WRITE_MAPS)).toEqual({ connection: "primer", tool: "primer_create_document" });
-    expect(mappedKind("primer.publish", { content: "x", format: "markdown", documentId: "doc-12345678" }, WRITE_MAPS)).toEqual({ connection: "primer", tool: "primer_add_version" });
-    expect(mappedKind("primer.reply", { document_id: "d", thread_id: "t", body: "hi" }, WRITE_MAPS)).toEqual({ connection: "primer", tool: "primer_reply_to_thread" });
-    expect(mappedKind("primer.reply", { document_id: "d", thread_id: "t" }, WRITE_MAPS)).toEqual({ connection: "primer", tool: "primer_resolve_thread" });
+    expect(mappedKind("primer.publish", { content: "x", format: "markdown", title: "t" }, WRITE_MAPS)).toMatchObject({ connection: "primer", tool: "primer_create_document" });
+    expect(mappedKind("primer.publish", { content: "x", format: "markdown", documentId: "doc-12345678" }, WRITE_MAPS)).toMatchObject({ connection: "primer", tool: "primer_add_version" });
+    expect(mappedKind("primer.reply", { document_id: "d", thread_id: "t", body: "hi" }, WRITE_MAPS)).toMatchObject({ connection: "primer", tool: "primer_reply_to_thread" });
+    expect(mappedKind("primer.reply", { document_id: "d", thread_id: "t" }, WRITE_MAPS)).toMatchObject({ connection: "primer", tool: "primer_resolve_thread" });
+  });
+
+  test("a stateful deploy goes to the stateful tool, and the planner's own fields are not the tool's arguments", () => {
+    const stateful = mappedKind("apps-platform.deploy", { name: "a", sha: "x", stateful: true }, WRITE_MAPS);
+    expect(stateful).toMatchObject({ connection: "apps", tool: "app_deploy_stateful" });
+    expect(core.has("apps.app_deploy_stateful")).toBe(true);
+    expect(mappedKind("apps-platform.deploy", { name: "a", sha: "x", stateful: false }, WRITE_MAPS)).toMatchObject({ connection: "apps", tool: "app_deploy" });
+    const post = mappedKind("slack.post", {}, WRITE_MAPS);
+    if ("kind" in post) throw new Error("slack.post is mapped");
+    expect(toolArgs({ channel: "C0123456", text: "hi", agent: "ada", by_record: true }, post.omit)).toEqual({ channel: "C0123456", text: "hi" });
+  });
+
+  test("a kind a core tool cannot take is left behind rather than opened as a request that cannot run", () => {
+    expect(reason("apps-platform.run")?.why).toContain("generation");
   });
 
   test("a kind the maps do not name falls back to its own connection and tool", () => {
-    expect(mappedKind("chat.send", {}, WRITE_MAPS)).toEqual({ connection: "chat", tool: "send" });
+    expect(mappedKind("chat.send", {}, WRITE_MAPS)).toMatchObject({ connection: "chat", tool: "send" });
     expect(mappedKind("nodot", {}, WRITE_MAPS)).toMatchObject({ kind: "refused", code: "unmapped_kind" });
   });
 
   test("an approval carries only onto the tool its kind stands for, and never onto a kind left behind", () => {
     const now = new Date();
-    const legacyReq = { tool: "slack.post", args: { channel: "C1", text: "hi" }, expiresAt: new Date(now.getTime() + 1e6) };
+    const legacyReq = { tool: "slack.post", args: { channel: "C1", text: "hi", agent: "ada" }, expiresAt: new Date(now.getTime() + 1e6) };
     expect(approvalCarries(legacyReq, { tool: "slack_bot.slack_post", args: { channel: "C1", text: "hi" } }, now, WRITE_MAPS)).toBe(true);
     expect(approvalCarries(legacyReq, { tool: "slack.slack_post", args: { channel: "C1", text: "hi" } }, now, WRITE_MAPS)).toEqual({ why: "tool" });
     expect(approvalCarries(legacyReq, { tool: "slack_bot.slack_post", args: { channel: "C1", text: "hi!" } }, now, WRITE_MAPS)).toEqual({ why: "args" });
@@ -104,10 +116,14 @@ describe("a finished legacy record's state", () => {
   test("a send legacy settled as failed with an unknown outcome stays unknown", () => {
     expect(historyState("failed", "outcome unknown: telegram_account didn't answer in time (it may have run; it is not sent again)")).toBe("unknown");
     expect(historyState("failed", "outcome unknown: hubspot sent no answer to the call")).toBe("unknown");
+    // The Telegram, WhatsApp and Primer executors' own markers.
+    expect(historyState("failed", "Outcome unknown: Telegram didn't confirm the message in time. Check the chat in Telegram before asking again.")).toBe("unknown");
+    expect(historyState("failed", "outcome unknown (fetch failed): check the document's versions on Primer before publishing again")).toBe("unknown");
   });
   test("only the text's start says so, and other endings keep their meaning", () => {
     expect(historyState("failed", "the vendor said: outcome unknown: later")).toBe("failed");
     expect(historyState("failed", "rate limited")).toBe("failed");
+    expect(historyState("failed", "outcome unknowns are not a marker")).toBe("failed");
     expect(historyState("failed", undefined)).toBe("failed");
     expect(historyState("done", "outcome unknown: x")).toBe("delivered");
     for (const s of ["rejected", "stale", "cancelled"]) expect(historyState(s, undefined)).toBe("cancelled");

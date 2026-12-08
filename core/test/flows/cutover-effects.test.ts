@@ -189,13 +189,15 @@ describe("cutover effects", () => {
 
   test("a legacy write kind lands on the core tool it stands for, and an owner card stays asked", async () => {
     const s = await setup();
-    rec(s, { id: "k1", kind: "slack.post", state: "owner", args: { text: SIGNED } });
+    rec(s, { id: "k1", kind: "slack.post", state: "owner", args: { channel: "C0123456", text: SIGNED, agent: "ada" } });
     // The same call filed as an ordinary connection write names the legacy connection the core moved.
     rec(s, { id: "k2", kind: "conn.tool", state: "approved", decided_by: "account:owner", args: { connection: "slack_live", tool: "slack_post", arguments: { text: SIGNED } } });
     await importObligations(s.ctx);
     expect([(await writeOf(s, "k1")).connection, (await writeOf(s, "k1")).tool, (await writeOf(s, "k1")).state]).toEqual(["slack_bot", "slack_post", "awaiting_decision"]);
     expect([(await writeOf(s, "k2")).connection, (await writeOf(s, "k2")).tool, (await writeOf(s, "k2")).state]).toEqual(["slack_bot", "slack_post", "intent"]);
     expect((await writeOf(s, "k2")).origin.request.carried).toBe(true);
+    // The planner's own `agent` field is not the tool's argument.
+    expect((await writeOf(s, "k1")).args).toEqual({ channel: "C0123456", text: SIGNED });
   });
 
   test("a kind left behind is dropped with its reason told to the owner, and a finished one is still history", async () => {
