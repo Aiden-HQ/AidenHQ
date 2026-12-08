@@ -312,7 +312,7 @@ const credentials: Check = async (c) => {
   if (carried.length) {
     if (!c.deps.carried) problems.push("credentials: no kernel to check the carried sign-ins");
     else {
-      const named = new Set((await c.rows(Id, "select ref as id from cutover.report where workspace_id = $1 and kind = 'connection'", [c.ws])).map((r) => r.id));
+      const named = new Set((await c.rows(Id, "select ref as id from cutover.report where workspace_id = $1 and kind in ('connection', 'primer_carried')", [c.ws])).map((r) => r.id));
       const states = await c.deps.carried();
       for (const want of carried) if (!states.some((s) => `${s.connection}/${s.account}` === want.id)) problems.push(`${want.id}: carried, and the kernel does not hold it`);
       for (const s of states) {

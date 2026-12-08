@@ -368,6 +368,10 @@ describe("verifying the carried sign-ins", () => {
     expect(check?.detail).toContain("notion/default: whoami failed: 401 unauthorized");
     // Retried once before it counts.
     expect(port.probes).toEqual(["notion", "notion"]);
+    // A connection the import names as carried to its own service (its server starts once the core is open) is exempt like one named to connect again.
+    await i.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'primer_carried', 'notion/default', 'carried to its own server', 'tail')", [i.w.ws]);
+    const after = (await verifyImport(i.owner, i.src, { vault: i.vault, carried })).checks.find((c) => c.name === "credentials");
+    expect(after?.detail ?? "").not.toContain("notion/default: whoami failed");
   });
 
   test("without the kernel's check, carried sign-ins fail verification by name", async () => {
