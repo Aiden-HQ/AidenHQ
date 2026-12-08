@@ -16,8 +16,8 @@ least recently checked first, and marks them checked so the next run takes the n
    - `finishes: review` or `approve`: the owner's own review (`pr_reviews`, by the owner's GitHub login, `submitted_at` at or
      after `asked_at`) settles a review ask; an approve ask needs one with state `approved`. `pr_state`'s `approved` is any
      writer's, so it is not the owner's review. A comment or a request for changes settles neither; a merge ask only its merge.
-   - Closed without merging at or after `asked_at` (`pr_stats.closed_at`): the ask is gone, `task_close` it cancelled citing it
-     (unless the owner's review already settled it).
+   - Closed without merging, by `pr_state` now, at or after `asked_at` (`pr_stats.closed_at`): the ask is gone, `task_close` it
+     cancelled citing it (unless the owner's review already settled it).
    - `asked_at` null (older than the event history): no PR time is decisive; read the task's comments for a reopen first.
    Settled: `task_get` it; still open and not reopened since, `task_close` it done citing the PR. Evidence you can't read
    leaves the task open.

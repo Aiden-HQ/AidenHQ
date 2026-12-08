@@ -206,7 +206,8 @@ export async function detectorLists(tx: Tx, ws: string, now: Date): Promise<Dete
   const rejectLoops = (
     await tx.query(
       `select t.number as task, r.connection || '.' || r.tool as tool, r.n as rejections, r.last as since,
-         (select left(z.outcome #>> '{}', 300) from core.writes z where z.workspace_id = $1 and z.task_id = r.task_id and z.connection = r.connection and z.tool = r.tool and z.state = 'refused' order by z.updated_at desc limit 1) as last_reason
+         (select left(z.outcome #>> '{}', 300) from core.writes z where z.workspace_id = $1 and z.task_id = r.task_id and z.connection = r.connection and z.tool = r.tool and z.state = 'refused'
+           and not exists (select 1 from core.decisions d where d.workspace_id = z.workspace_id and d.write_id = z.id) order by z.updated_at desc limit 1) as last_reason
        from (
          select w.task_id, w.connection, w.tool, count(*) as n, max(w.updated_at) as last from core.writes w
          where w.workspace_id = $1 and w.state = 'refused' and w.task_id is not null and w.updated_at > $2
