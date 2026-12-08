@@ -4,7 +4,7 @@ import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { AgentId, TaskId, UserId, type Actor, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
-import { createAgent, importHistory, routeTo, type HistoricalAttachment, type HistoricalComment, type HistoricalTask } from "../work/index.ts";
+import { createAgent, filingKey, importHistory, routeTo, type HistoricalAttachment, type HistoricalComment, type HistoricalTask } from "../work/index.ts";
 import { agentKey, commentAuthor, IMPORTED_ATTEMPT, legacyAgentKey, openOwnerWait, parentsFirst, taskStatus, type LegacyFact } from "./decide.ts";
 import { KIND, listed, mapped, upsertMapped } from "./idmap.ts";
 import type { Counts, ImportStep, StepCtx } from "./step.ts";
@@ -127,6 +127,8 @@ const lastActivity = (issue: Issue, comments: { at: Date }[]) => new Date(Math.m
 const MEETING_ACTION = /<!-- (?:merged-)?source:meeting:(\S+?):action:([0-9a-f]+) -->/g;
 /** The task `ensureLogTasks` filed for an app: the apps platform's import finds it by the marker `app-task:<name>`. */
 const APP_TASK = /<!-- source:app-task:(\S+?) -->/g;
+/** Every legacy filing key (task_create's `marker`, stored `<!-- source:<key> -->`): core's task_create finds it by `source:<key>`. */
+const SOURCE = /<!-- (?:merged-)?source:(\S+?) -->/g;
 
 /** Paperclip issues with their threads and attachments → `core.tasks` through `work.importHistory`, numbers kept. */
 async function importTasks(ctx: StepCtx): Promise<Counts> {
@@ -290,6 +292,8 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
       await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, `meeting:${m[1]}:${m[2]}`, task]);
     for (const m of (issue.description ?? "").matchAll(APP_TASK))
       await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, `app-task:${m[1]}`, task]);
+    for (const m of (issue.description ?? "").matchAll(SOURCE))
+      await tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, filingKey(m[1] ?? ""), task]);
     // This runs once per task, inside the task's own idmap upsert, so its comments and attachments are new here too.
     await mapAll(tx, ws, KIND.comment, legacy, refs);
     await mapAll(tx, ws, KIND.attachment, files.map((a) => a.id), refs);

@@ -39,6 +39,8 @@ const ADVISOR_CALLS = 5;
 const ADVISOR_BRIEF_MIN = 40;
 const FANOUT_RESULT_MAX = 2_000;
 const LIST_MAX = 50;
+// A page of one comment, or of comments read on from a point, that `task_get` returns: a small reply (R:design.small-replies).
+const READ_FULL = 8_000;
 // A page of `memory_read` stays inside one fenced tool result.
 const MEMORY_PAGE = 12_000;
 // `task_attachment` reads a file as text only when its type says it is text, a page of this many characters at a time.
@@ -49,13 +51,17 @@ const ATTACHMENT_PAGE = 8_000;
 const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   task_create: coreTool({
     access: "write", fenced: false,
-    text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. First look for one already doing the work (task_search, with `closed: true` for finished ones): add to an open one with task_comment, and take up a closed one you asked for with task_comment and `reopen: true`. `markers` (such as source:<conversation>) let a later run find it with task_search. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none. The task is filed as a child of this one; `parent` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.",
+    text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. First look for one already doing the work (task_search, with `closed: true` for finished ones): add to an open one with task_comment, and take up a closed one you asked for with task_comment and `reopen: true`. `markers` (such as source:<conversation>) let a later run find it with task_search. `marker` makes the filing idempotent, a stable key for the item (source:slack:<channel>:<ts>, brief:<date>): when a task already carries it (else one of `related_markers`, the markers of other tasks for the same item), open or, with `dedupe_closed: true`, done or cancelled, that task comes back (`deduplicated`) instead of a new one, so nothing the owner closed is filed again. `labels` file it with those labels. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none. The task is filed as a child of this one; `parent` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.",
     schema: z.object({
       title: z.string().min(1).max(200),
       body: z.string().max(20_000).optional(),
       assignee: z.union([z.literal("owner"), z.object({ agent: z.string().min(1) })]),
       project: z.string().optional(),
       markers: z.array(z.string().min(1).max(300)).max(10).optional(),
+      marker: z.string().regex(/^[A-Za-z0-9:._/-]{3,200}$/, "a marker is 3 to 200 of A-Z a-z 0-9 : . _ / -").optional(),
+      related_markers: z.array(z.string().min(1).max(300)).max(10).optional(),
+      dedupe_closed: z.boolean().optional(),
+      labels: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
       priority: z.enum(PRIORITIES).optional(),
       parent: Num.optional(),
     }),
@@ -78,7 +84,17 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         if (!id) return error("unknown_agent", `no enabled agent with key ${p.assignee.agent.slice(0, 60)}; core__team lists them`);
         assignee = { agent: id };
       }
-      const id = await a.createTask(name, { title: p.title, needsRequest: true, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(parent ? { parent } : {}) });
+      const fields = { title: p.title, needsRequest: true as const, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}) };
+      // Idempotent per `marker`, as legacy: under the numbering lock, the task already carrying it comes back unchanged.
+      let id: TaskId;
+      if (p.marker) {
+        const f = await a.fileOnce(name, { ...fields, dedupe: { marker: p.marker, related: p.related_markers ?? [], closed: p.dedupe_closed === true } });
+        if (f.prior) {
+          const note = f.prior.recorded ? "" : ` Your marker is not on it (another agent filed it): comment there with this item's source, and find the task by the related marker next time.`;
+          return ok(`deduplicated: task #${f.prior.number} (${f.prior.status}) already carries this item; no new task. Comment on it with task_comment only for genuinely new information.${note}`);
+        }
+        id = f.id;
+      } else id = await a.createTask(name, fields);
       e.counters.created++;
       const n = await numberOf(store, ws, id);
       // Work filed from the chat gets a check of its own half an hour later; owner messages never run it early.
@@ -212,7 +228,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   ask: coreTool({
     access: "write", fenced: false,
-    text: "Ask whoever decides this task a question, and wait for the answer. Offer `questions` with options (recommended first) when the answer is a choice: the owner taps one.",
+    text: "A judgement you can't make yourself, even with your handbook, the brief, the owner's decisions and the advisor, goes to whoever makes it: ask them and wait for the answer. It goes to whoever asked for this task: the owner on their own task or your chat with them, the agent that delegated it, else the Fleet Steward, which settles it from the owner's decisions; with no Steward (and for the chief of staff), the owner. `question` is the decision you need, with the context, the options and your recommendation. Offer `questions` with options (recommended first) when the answer is a choice: the owner taps one. The answer comes back to this run.",
     // `questions`: choices the owner can answer with one tap (recommended option first); they may always answer in their own words.
     schema: z.object({ question: z.string().min(1).max(4_000), questions: Questions.optional() }),
     run: async ({ a, name }, p) => {
@@ -247,8 +263,16 @@ ${fence(r.reply, "answer")}`);
   }),
   task_get: coreTool({
     access: "read", fenced: true, status: true,
-    text: "A task by number (this task when omitted): its title, status, the task it is part of, its body and latest comments (the latest 10, or `limit` of them, at most 100; the oldest drop first when the reply would pass about 14,000 characters), each with its id and who wrote it.",
-    schema: z.object({ task: Num.optional(), limit: z.number().int().min(1).max(100).optional() }),
+    text: "A task by number (this task when omitted): its title, status, the task it is part of, its body and latest comments (the latest 10, or `limit` of them, at most 100; the oldest drop first when the reply would pass about 14,000 characters), each with its id and who wrote it, cut at 1,000 characters. `comment` (an id) reads that one comment in full (a long one in pages: pass the `offset` the reply names). `since` (a UTC instant) reads every comment after it instead, oldest first, so none is missed when many arrived; the reply ends with the `after` (a comment id) to read on from, now or on a later check.",
+    // `comment`: one comment in full, paged by `offset` (legacy task_comments `comment`); `since` or `after`: every comment after that instant or comment, oldest first.
+    schema: z.object({
+      task: Num.optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+      comment: z.uuid().optional(),
+      offset: z.number().int().min(0).optional(),
+      since: z.iso.datetime({ offset: true }).optional(),
+      after: z.uuid().optional(),
+    }),
     run: async ({ a, ws, read }, p) => {
       const out = await read(async (tx) => {
         const { rows } = await tx.query(
@@ -261,10 +285,16 @@ ${fence(r.reply, "answer")}`);
           [ws, p.task ?? null, a.task],
         );
         if (!rows[0]) return null;
+        // Newest first, as the reply budget keeps the newest; `since`/`after` read forward instead, in (at, id) order, so a page
+        // boundary between comments of one instant neither skips nor repeats one.
+        const forward = p.since !== undefined || p.after !== undefined;
         const c = await tx.query(
           `select c.id, c.author, c.authority, c.body, g.key as agent from core.comments c left join core.agents g on g.workspace_id = c.workspace_id and g.id::text = c.author->>'agent'
-           where c.workspace_id = $1 and c.task_id = $2 order by c.at desc, c.id desc limit $3`,
-          [ws, rows[0].id, p.limit ?? 10],
+           where c.workspace_id = $1 and c.task_id = $2 and ($4::uuid is null or c.id = $4)
+             and ($5::timestamptz is null or c.at > $5)
+             and ($6::uuid is null or (c.at, c.id) > (select a.at, a.id from core.comments a where a.workspace_id = $1 and a.task_id = $2 and a.id = $6))
+           order by ${forward ? "c.at, c.id" : "c.at desc, c.id desc"} limit $3`,
+          [ws, rows[0].id, forward ? 100 : (p.limit ?? 10), p.comment ?? null, p.since ?? null, p.after ?? null],
         );
         // Who wrote each comment, as the core knows it: the task's assignee, another agent by key, the owner, or the source it came from.
         const who = (r: Record<string, unknown>) => {
@@ -278,18 +308,45 @@ ${fence(r.reply, "answer")}`);
             rows[0].schedule ? `\nRepeats on schedule ${String(rows[0].schedule)}: cron ${String(rows[0].cron)}, tz ${String(rows[0].tz)}, paused ${String(rows[0].paused)}; revisions: ${String(rows[0].revs ?? "none changed yet")}` : ""
           }`,
           body: cap(stripHidden(String(rows[0].body)), 6_000),
-          comments: c.rows.map((r) => `[${String(r.id)}] by ${who(r)}:\n${cap(stripHidden(String(r.body)), 1_000)}`).reverse(),
+          comments: c.rows.map((r) => ({ id: String(r.id), by: `[${String(r.id)}] by ${who(r)}:`, body: stripHidden(String(r.body)) })),
+          // An `after` that is no comment of this task would read as "caught up": it is refused instead.
+          cursor: p.after === undefined || (await tx.query("select 1 from core.comments where workspace_id = $1 and task_id = $2 and id = $3", [ws, rows[0].id, p.after])).rowCount === 1,
         };
       });
-      const t = z.object({ head: z.string(), body: z.string(), comments: z.array(z.string()) }).nullable().parse(out);
+      const t = z.object({ head: z.string(), body: z.string(), comments: z.array(z.object({ id: z.string(), by: z.string(), body: z.string() })), cursor: z.boolean() }).nullable().parse(out);
       if (!t) return error("unknown_task", `no task #${p.task}`);
+      if (!t.cursor) return error("unknown_comment", `that task has no comment ${p.after ?? ""}: read again from a \`since\` instant`);
+      if (p.comment) {
+        const one = t.comments[0];
+        if (!one) return error("unknown_comment", `that task has no comment ${p.comment}`);
+        const from = p.offset ?? 0;
+        if (/[\uDC00-\uDFFF]/.test(one.body.charAt(from))) return error("bad_offset", "offset falls inside a character: use the offset the last page named");
+        const page = head(one.body.slice(from), READ_FULL);
+        const rest = from + page.length < one.body.length ? `\n\n(${one.body.length - from - page.length} more characters: read on with offset ${from + page.length})` : "";
+        return ok(`${t.head}\n\n---\n${one.by}\n${page}${rest}`);
+      }
+      const shown = (c: { by: string; body: string }) => `${c.by}\n${cap(c.body, 1_000)}`;
+      if (p.since !== undefined || p.after !== undefined) {
+        // Oldest first: what fits the budget, then the comment to read on after, so none is missed.
+        let room = READ_FULL - t.head.length;
+        const kept: { id: string; text: string }[] = [];
+        for (const c of t.comments) {
+          room -= shown(c).length + 6;
+          if (room < 0 && kept.length) break;
+          kept.push({ id: c.id, text: shown(c) });
+        }
+        const last = kept.at(-1)?.id ?? p.after;
+        const more = kept.length < t.comments.length || t.comments.length === 100;
+        const next = last ? `\n\n${more ? "More comments follow: read on" : "That is every comment so far: a later check reads on"} with after ${last}.` : "\n\nNo comments since then.";
+        return ok(`${[t.head, ...kept.map((c) => `---\n${c.text}`)].join("\n\n")}${next}`);
+      }
       // The newest comments win the reply budget: older ones drop first, never the latest.
       let room = 14_000 - t.head.length - t.body.length;
       const kept: string[] = [];
-      for (const c of [...t.comments].reverse()) {
-        room -= c.length + 6;
+      for (const c of t.comments) {
+        room -= shown(c).length + 6;
         if (room < 0 && kept.length) break;
-        kept.push(c);
+        kept.push(shown(c));
       }
       return ok([t.head, t.body, ...kept.reverse().map((c) => `---\n${c}`)].join("\n\n"));
     },
@@ -394,7 +451,7 @@ ${fence(r.reply, "answer")}`);
   }),
   remind_at: coreTool({
     access: "write", fenced: false,
-    text: "Set a reminder: at the given UTC instant you run again on this task, with the note as your input. The chat stays free meanwhile.",
+    text: "Record that this task waits until a time, so it isn't left idle: at `at` (a UTC instant) you run again on this task with `note` as your input, and the chat stays free meanwhile. Use it when no event can wake you (a card, a person outside the fleet, a time someone named): a pull request, issue or commit closing, merging or going live is `github_wait`, other tasks finishing is `task_block`, and a judgement you can't make yourself is `ask`. A comment or a notice on the task never substitutes for an armed wait: whatever you still watch when a run ends needs one. End your turn after it.",
     // A UTC instant with an offset, to the minute or finer, as the facts line shows them (2026-11-28T05:00Z).
     schema: z.object({ at: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/).refine((s) => !Number.isNaN(Date.parse(s)), "not a real instant"), note: z.string().min(1).max(1_000) }),
     run: async ({ a, name }, p) => {

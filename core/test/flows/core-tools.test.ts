@@ -683,3 +683,76 @@ test("an agent lists a task's attachments and reads a text one, and a binary one
   // Text with NUL bytes (a UTF-16 file) is refused, not journaled.
   expect(out[7]).toStartWith("error: not_text");
 });
+
+test("task_get reads one comment in full by its id, and every comment since an instant, oldest first", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w, "maintainer");
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'task_get')", [w.ws, agent]);
+  const t = await w.tx((x) => createTask(x, { title: "long thread", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
+  const long = `start ${"x".repeat(3_000)} end-of-long`;
+  for (const body of [long, "after one", "after two"]) await say(w, t, body);
+  const [row] = await w.q("select id, at from core.comments where workspace_id = $1 and body = $2", [w.ws, long]);
+  const at = row?.["at"];
+  if (!(at instanceof Date)) throw new Error("no comment");
+  const [num] = await w.q("select number from core.tasks where id = $1", [t]);
+  const n = Number(num?.["number"]);
+  w.replyAs(agent, { events: calls(call("g1", "core__task_get", { task: n, comment: String(row?.["id"]) }), call("g2", "core__task_get", { task: n, since: new Date(at.getTime() - 1).toISOString() }), call("g3", "core__task_get", { task: n })) }, { events: answer("Read.") });
+  const before = w.bodies(agent).length;
+  await say(w, chat, "read the long thread");
+  await w.settled(chat, 2);
+  const out = outputs(w.bodies(agent)[before + 1]);
+  expect(out[0]).toContain("end-of-long");
+  expect(out[1]).toContain("start ");
+  expect(out[1]).not.toContain("end-of-long");
+  expect(out[1]?.indexOf("start ")).toBeLessThan(out[1]?.indexOf("after two") ?? -1);
+  expect(out[2]).not.toContain("end-of-long");
+  // The since read ends with where a later check reads on from; reading on from there finds nothing new yet.
+  const after = /with after ([0-9a-f-]{36})/.exec(out[1] ?? "")?.[1];
+  expect(after).toBeDefined();
+  w.replyAs(agent, { events: calls(call("g4", "core__task_get", { task: n, after }), call("g5", "core__task_get", { task: n, comment: String(row?.["id"]), offset: 3_000 }), call("g6", "core__task_get", { task: n, after: "00000000-0000-4000-8000-000000000000" })) }, { events: answer("Read.") });
+  const next = w.bodies(agent).length;
+  await say(w, chat, "read on");
+  await w.settled(chat, 3);
+  const more = outputs(w.bodies(agent)[next + 1]);
+  expect(more[0]).not.toContain("after two");
+  expect(more[1]).toContain("end-of-long");
+  expect(more[1]).not.toContain("start ");
+  expect(more[2]).toContain("unknown_comment");
+});
+
+test("task_create is idempotent per marker: a task carrying it (or a related marker) comes back, a closed one only with dedupe_closed", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("filer");
+  const other = await w.agent("other");
+  w.replyAs(other, ...Array.from({ length: 4 }, () => ({ events: answer("NO_REPLY") })));
+  const make = (extra: Record<string, unknown>) => ({ title: "Reply to Sam", body: "Sam asked.", assignee: { agent: "other" }, ...extra });
+  w.replyAs(
+    agent,
+    { events: calls(call("c1", "core__task_create", make({ marker: "source:slack:C1:1.0", labels: ["needs-response"] }))) },
+    { events: calls(call("c2", "core__task_create", make({ marker: "source:slack:C1:1.0" })), call("c3", "core__task_create", make({ marker: "source:slack:C1:2.0", related_markers: ["source:slack:C1:1.0"] }))) },
+    // `markers` alone only tag a task: a recurring report's next period is a new task.
+    { events: calls(call("c4", "core__task_create", make({ markers: ["source:slack:C1:1.0"] }))) },
+    { events: answer("NO_REPLY") },
+  );
+  const t = await w.task(agent, { title: "scan" });
+  await w.settled(t);
+  const kids = await childrenOf(w, t);
+  expect(kids).toHaveLength(2);
+  const first = kids[0];
+  // The run's last model call carries every tool result of the run.
+  const out = outputs(w.bodies(agent).at(-1));
+  expect(out.filter((o) => o.startsWith(`deduplicated: task #${String(first?.number)} `))).toHaveLength(2);
+  // The related marker's match recorded this call's marker on the task the filer made; its labels came with it.
+  expect((await w.q("select marker from core.task_markers where task_id = $1 order by marker", [first?.id])).map((r) => r.marker)).toEqual(["source:slack:C1:1.0", "source:slack:C1:2.0"]);
+  expect((await w.q("select labels from core.tasks where id = $1", [first?.id]))[0]?.labels).toEqual(["needs-response"]);
+  // Closed: with dedupe_closed the closed task comes back; without it a new task is filed.
+  await w.q("update core.tasks set status = 'done' where id = any($1)", [kids.map((k) => k.id)]);
+  w.replyAs(agent, { events: calls(call("d1", "core__task_create", make({ marker: "source:slack:C1:1.0", dedupe_closed: true }))) }, { events: calls(call("d2", "core__task_create", make({ marker: "source:slack:C1:1.0" }))) }, { events: answer("NO_REPLY") });
+  const t2 = await w.task(agent, { title: "scan again" });
+  await w.settled(t2);
+  const later = outputs(w.bodies(agent).at(-1));
+  // The newest task carrying the marker comes back (the one `markers` filed).
+  expect(later[0]).toStartWith(`deduplicated: task #${String(kids[1]?.number)} (done)`);
+  expect(later[1]).toStartWith("created task #");
+  expect(await childrenOf(w, t2)).toHaveLength(1);
+});

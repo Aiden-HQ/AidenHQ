@@ -18,6 +18,8 @@ import {
   close,
   comment,
   createTask,
+  filingKey,
+  priorFiling,
   emit,
   enqueue,
   lockQuestions,
@@ -61,7 +63,9 @@ export type AttemptCtx = {
   close(name: string, task: TaskId, status: "done" | "cancelled"): Promise<void>;
   // `priority`: set in the same transaction through the Board's own `plan`, so the task never shows without it.
   // `parent`: the task it is filed under (default this task).
-  createTask(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; parent?: TaskId }): Promise<TaskId>;
+  createTask(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId }): Promise<TaskId>;
+  // Legacy task_create's `marker`: under the numbering lock, a task already carrying it (`prior`) comes back unchanged instead.
+  fileOnce(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe: { marker: string; related: string[]; closed: boolean } }): Promise<Filed>;
   // A self-task under `on` (default this task), due at `due`, that reports the note there and closes itself.
   remind(name: string, b: { due: Date; note: string; body: string; on?: TaskId; check: TaskId }): Promise<TaskId>;
   // A timed wake of this task: at `due` its agent runs again on it with the note as input. False when one is already armed for that minute.
@@ -100,6 +104,9 @@ class Stale extends Error {}
 const Snapshot = z.object({ inputs: z.array(Input), authority: Authority, item: z.string() });
 const Result = z.union([z.object({ body: z.string(), authority: Authority, operator: z.literal(true).optional() }), z.object({ expired: z.literal(true) })]);
 const Asked = z.object({ expiresAt: z.string().nullable() });
+/** A journaled filing: the new task, or `prior`, the task its marker already named (and whether the marker is now on it). */
+export const Filed = z.object({ id: TaskId, prior: z.object({ number: z.number(), status: z.string(), recorded: z.boolean() }).optional() });
+export type Filed = z.infer<typeof Filed>;
 const AskRecord = z.object({ requester: z.unknown(), expiresAt: z.string() });
 const EXPIRED = { expired: true };
 const Expired = z.object({ expired: z.literal(true) }).strict();
@@ -339,23 +346,8 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         await comment(w, target, { body: text, by: actor, effect: key(`comment:${name}`) });
         return startsWork(w, target, i.agent);
       }),
-    createTask: (name, { priority, parent, ...b }) =>
-      local(`createTask:${name}`, async (w) => {
-        // The tool checked the parent when it was named; held here, so the check governs the insert. Work filed under a
-        // task asked of its agent from outside stays external: a check-in lends it no more authority.
-        let authority = ref.authority;
-        if (parent && parent !== i.task) {
-          const own = await w.tx.query("select created_authority from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for share", [i.ws, parent, i.agent]);
-          if (!own.rowCount) throw new Error(`task ${parent} is no longer assigned to this agent`);
-          if (own.rows[0]?.created_authority === "external") authority = "external";
-        }
-        const id = await createTask(w, { ...b, parent: parent ?? i.task, by: actor, authority, effect: key(`createTask:${name}`), route: true });
-        if (priority) {
-          const r = await plan(w, id, { priority }, actor);
-          if ("code" in r) throw new Error(`task ${id}: ${r.why}`);
-        }
-        return id;
-      }),
+    createTask: (name, b) => file(name, b).then((f) => f.id),
+    fileOnce: (name, b) => file(name, b),
     remind: (name, b) =>
       local(`remind:${name}`, (w) =>
         remind(w, { agent: i.agent, parent: b.on ?? i.task, due: b.due, note: b.note, body: b.body, check: b.check, by: actor, authority: ref.authority, key: effectKey(i.item, `remind:${name}`), item: i.item }),
@@ -441,6 +433,34 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       });
     },
   };
+
+  // One filing, journaled: a new task, or (with `dedupe`) the task already carrying its marker.
+  const file = (name: string, { priority, labels, parent, dedupe, ...b }: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe?: { marker: string; related: string[]; closed: boolean } }): Promise<Filed> =>
+    local(`createTask:${name}`, async (w): Promise<Filed> => {
+      if (dedupe) {
+        const prior = await priorFiling(w, dedupe, actor);
+        if (prior) return { id: prior.id, prior: { number: prior.number, status: prior.status, recorded: prior.recorded } };
+      }
+      // The tool checked the parent when it was named; held here, so the check governs the insert. Work filed under a
+      // task asked of its agent from outside stays external: a check-in lends it no more authority.
+      let authority = ref.authority;
+      if (parent && parent !== i.task) {
+        const own = await w.tx.query("select created_authority from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for share", [i.ws, parent, i.agent]);
+        if (!own.rowCount) throw new Error(`task ${parent} is no longer assigned to this agent`);
+        if (own.rows[0]?.created_authority === "external") authority = "external";
+      }
+      const markers = dedupe ? [...new Set([...(b.markers ?? []), filingKey(dedupe.marker)])] : b.markers;
+      const effect = key(`createTask:${name}`);
+      // A filing whose effect already made the task (a retried step) returns it as it stands: someone may have changed it since.
+      const made = (await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [i.ws, effect.key])).rowCount === 1;
+      const id = await createTask(w, { ...b, ...(markers ? { markers } : {}), parent: parent ?? i.task, by: actor, authority, effect, route: true });
+      // Priority and labels commit with the task.
+      if (!made && (priority || labels?.length)) {
+        const r = await plan(w, id, { ...(priority ? { priority } : {}), ...(labels?.length ? { labels } : {}) }, actor);
+        if ("code" in r) throw new Error(`task ${id}: ${r.why}`);
+      }
+      return { id };
+    }).then((v) => Filed.parse(v));
 
   // A2 then the reply wait; the answer lives in core.wait_results, so a retry or successor of the item finds it.
   const ask = async (name: string, question: string): Promise<{ reply: string; operator?: true } | "expired"> => {

@@ -1081,6 +1081,35 @@ export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; b
   return id;
 }
 
+/** A filing key as legacy stored it (`<!-- source:<key> -->`): one `source:` prefix, however many the caller wrote. */
+export const filingKey = (marker: string) => `source:${marker.trim().replace(/^(source:)+/, "")}`;
+
+/**
+ * An agent's idempotent filing (legacy task_create's `marker`): under the task-numbering lock, the task already carrying
+ * `marker` (else one of `related`), open or, with `closed`, in any status. A match through a related marker records `marker`
+ * on it when the same agent filed it; otherwise `recorded` is false, so the caller can say the new marker is not on it.
+ */
+export async function priorFiling(w: W, d: { marker: string; related: string[]; closed: boolean }, by: Actor): Promise<{ id: TaskId; number: number; status: string; recorded: boolean } | undefined> {
+  await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
+  const marker = filingKey(d.marker);
+  const { rows } = await w.tx.query(
+    `select t.id, t.number, t.status, t.created_by, m.marker from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
+     where m.workspace_id = $1 and m.marker = any($2) and ($3::boolean or t.status not in ('done', 'cancelled'))
+     order by (m.marker = $4) desc, t.number desc limit 1`,
+    [w.ws, [marker, ...d.related.map(filingKey)], d.closed, marker],
+  );
+  const found = rows[0];
+  if (!found) return undefined;
+  const id = TaskId.parse(found.id);
+  const filer = ActorSchema.parse(found.created_by);
+  let recorded = found.marker === marker;
+  if (!recorded && by.kind === "agent" && filer.kind === "agent" && filer.agent === by.agent) {
+    await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, marker, id]);
+    recorded = true;
+  }
+  return { id, number: z.coerce.number().parse(found.number), status: z.string().parse(found.status), recorded };
+}
+
 // Tells the requester once per key: the requesting agent gets keyed input, the settler its own keyed task. The owner gets
 // a notice when it is the last resort, or when it asked directly and the caller says so (a failure, not a question); a
 // failure an agent requester handles never pages the owner.
