@@ -295,11 +295,19 @@ async function finish(d: CutoverDeps, s: CutoverState) {
   await d.core.exposure().catch((e: unknown) => d.alerts.alert(said(s, "exposure"), `AidenHQ runs on ${s.to.release}, but your board's address could not be carried over (${why(e)}): it is on local for now.`));
   const route = await d.core.verifyRoute().catch((e: unknown) => ({ ok: false as const, hop: why(e) }));
   if (!route.ok) await d.alerts.alert(said(s, "route"), `AidenHQ runs on ${s.to.release}, but its route failed (${route.hop}): run the installer again to repair access.`);
+  await d.core.kernel(["import", "--report", "--post"], s.to);
+}
+
+/**
+ * The best-effort checks that need the release's own services, run once the caller has released the updater lock: the kernel's host
+ * apply (which places module services such as monitoring and primer-server) waits on that lock, so a check run under it looks at
+ * services that are not there yet and holds the placement back for as long as it waits.
+ */
+export async function afterGood(d: Pick<CutoverDeps, "core" | "alerts" | "say">, s: CutoverState) {
   // Each connection's live sign-in check: a failure marks it needs_connect and is told once by the kernel.
   await d.core.kernel(["signin-check"], s.to).catch((e: unknown) => d.alerts.alert(said(s, "signin"), `A connection could not be checked after the cutover: ${why(e)}`));
   // Legacy's Grafana database is not carried: the Viewer token agents read metrics with is made again, so nothing is left for the owner.
   await d.core.mintGrafanaToken().then((line) => d.say?.(`cutover: ${line}`), (e: unknown) => d.alerts.alert(said(s, "grafana"), `Grafana's Viewer token could not be made after the cutover (${why(e)}): agents cannot read metrics until it is.`));
-  await d.core.kernel(["import", "--report", "--post"], s.to);
 }
 
 function tell(d: CutoverDeps, s: CutoverState) {
@@ -457,11 +465,13 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
     const store = cutoverStore(STATE_DIR);
     if (o.dryRun) return (await cutoverDryRun({ legacy, core, store, say }, root, (await verified()).manifest)).length ? 1 : 0;
     mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+    let post = false;
     const end = await withLock(STATE_DIR, async () => {
       // A resume or a rollback runs on the release it recorded, without GitHub: legacy may be frozen and the network away.
       const cur = await store.read();
       const fresh = !cur || cur.phase === "failed" || (cur.phase === "rolled_back" && cur.settled);
       const deps = { legacy, core, store, alerts: w.store, say };
+      post = !o.rollback && !(cur?.phase === "good" && cur.settled);
       if (!fresh || o.rollback) {
         if (!cur) throw new Refused("no cutover is recorded: there is nothing to roll back");
         return cutover(deps, root, { release: cur.to, manifestSha256: cur.manifestSha256, rollback: o.rollback });
@@ -471,6 +481,8 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
       const v = await verified();
       return cutover(deps, root, { release: v.manifest, manifestSha256: v.sha256, ...(o.owner ? { owner: o.owner } : {}), connections, rollback: false });
     });
+    // The lock is free now: the host apply places the release's module services, and only then are they checked.
+    if (post && end.phase === "good") await afterGood({ core, alerts: w.store, say }, end);
     say(`cutover: ${end.phase}${end.why ? ` (${end.why})` : ""}`);
     return end.phase === "good" || (end.phase === "rolled_back" && o.rollback) ? 0 : 1;
   } catch (e) {
