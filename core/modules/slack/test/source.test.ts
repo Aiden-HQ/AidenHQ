@@ -452,16 +452,15 @@ test("the weekly pass reads the threads of stored roots history no longer lists"
   const env = homeEnv(tapeEnv({ stored: (name) => (name === "roots" ? [{ ts: "1690000000.000100" }] : []) }));
   const api = env.api;
   const asked: string[] = [];
-  const first = await fetchScope({ ...env, async api(method, params = {}) {
+  const walked = await walk({ ...env, async api(method, params = {}) {
     if (method === "conversations.replies" && params.ts === "1690000000.000100") {
       asked.push(params.ts);
       return { ok: true, messages: [{ ts: "1690000000.000100" }, { ts: "1701000250.000100", thread_ts: "1690000000.000100", user: "UX", text: "late reply" }], response_metadata: { next_cursor: "" } };
     }
     return api(method, params);
-  } }, "week:D1", from("week:D1"), {});
-  if (!("page" in first)) throw new Error("no page");
-  expect(asked).toEqual(["1690000000.000100"]);
-  expect(rowsOf(first.page.items, "message").map((m) => m.ts)).toContain("1701000250.000100");
+  } }, "week:D1");
+  expect(asked).toContain("1690000000.000100");
+  expect(rowsOf(walked.items, "message").map((m) => m.ts)).toContain("1701000250.000100");
 });
 
 const MENTIONS = { type: "events_api", payload: { team_id: "T1", authorizations: [{ is_bot: false }], event: { type: "message", channel: "C1", channel_type: "channel", user: "UOTHER", text: "<@UBOT2> please file this", ts: "1701000900.000100" } } };
@@ -519,6 +518,36 @@ test("a rate limit mid-page commits the messages read so far and resumes with th
   expect(env.calls.filter((c) => c.startsWith("conversations.history"))).toHaveLength(1);
   expect(again.page.next?.page).toBe("D1p2");
   expect(again.page.state?.set).toMatchObject({ pending: [], after: [] });
+});
+
+test("a history page with several threads reads one reply page per fetch, so the shared budget paces them", async () => {
+  const base = homeEnv(tapeEnv());
+  let replies = 0;
+  const env: Env = {
+    ...base,
+    async api(method, params = {}) {
+      if (method === "conversations.history") {
+        return { ok: true, messages: [
+          { ts: "1701000300.000100", user: "U", text: "one", reply_count: 1, latest_reply: "1701000301.000100" },
+          { ts: "1701000302.000100", user: "U", text: "two", reply_count: 1, latest_reply: "1701000303.000100" },
+        ] };
+      }
+      if (method === "conversations.replies") {
+        replies++;
+        return { ok: true, messages: [{ ts: params.ts }], response_metadata: { next_cursor: "" } };
+      }
+      return base.api(method, params);
+    },
+  };
+  const first = await fetchScope(env, "D1", from("D1"), {});
+  if (!("page" in first)) throw new Error("the page was dropped");
+  expect(replies).toBe(1);
+  expect(first.page.done).toBe(false);
+  expect(first.page.next?.page).toBe("threads");
+  const second = await fetchScope(env, "D1", from("D1", "threads"), first.page.state?.set ?? {});
+  if (!("page" in second)) throw new Error("no page");
+  expect(replies).toBe(2);
+  expect(second.page.done).toBe(true);
 });
 
 test("conversations the live feed stored but the owner is not in are scopes too, so a disconnect purges them", async () => {

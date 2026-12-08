@@ -41,10 +41,10 @@ export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pag
       v.log.push("scopes");
       return v.scopes;
     },
-    async start(_src, _account, scope, since): Promise<StartResult> {
+    async start(_src, _account, scope, since, _deadlineMs, now): Promise<StartResult> {
       v.log.push(`start:${scope}:${since === "now" ? "now" : since.toISOString()}`);
       if (since !== "now" && since.getTime() < v.earliest) return { windowExpired: { earliest: iso(v.earliest) } };
-      if (o.cursor === "time") return { kind: "time", high: (since === "now" ? o.now() : since).toISOString() };
+      if (o.cursor === "time") return { kind: "time", high: (since === "now" ? now : since).toISOString() };
       return since === "now" ? { kind: "token", token: String(v.seq) } : { kind: "token", token: String(v.seq), repair: { since: since.toISOString() } };
     },
     async fetch(_src, _account, scope, from, mode): Promise<FetchResult> {

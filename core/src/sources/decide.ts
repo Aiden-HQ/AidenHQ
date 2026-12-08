@@ -146,8 +146,8 @@ export type ScopeEvent =
   | { kind: "resync"; live: Cursor | null; history: Cursor; from: string; to: string }
   // S8: no longer declared, or the account disconnected; `purge` only when the source asked for it.
   | { kind: "retired"; purge: boolean }
-  // S9: the pass ended; `unfinished` when a walk stopped before `done`, `error` a paced read's vendor rate limit (not a scope failure).
-  | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number; error?: string }
+  // S9: the pass ended; `unfinished` when a walk stopped before `done`, `error` a vendor rate limit, `detail` a deliberate pause.
+  | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number; error?: string; detail?: string }
   // S10: the run died without ending the pass.
   | { kind: "lost"; run: string };
 
@@ -162,7 +162,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     if (s && s.state !== "retired") return { state: { ...s, retire: e.retire, historyDays: e.historyDays, everyMs: e.everyMs }, effects: [] };
     return {
       state: {
-        state: "starting", retire: e.retire, liveSince: null, live: null, history: null, highCommitted: null, polledAt: null, repairedFrom: null,
+        state: "starting", retire: e.retire, liveSince: now, live: null, history: null, highCommitted: null, polledAt: null, repairedFrom: null,
         historyDays: e.historyDays, everyMs: e.everyMs, resync: null, nextAt: now, liveRun: null, fails: 0, lastError: null, auth: null, repairs: 0, retiredAt: null,
       },
       effects: [],
@@ -291,7 +291,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       const next = e.unfinished ? now : s.everyMs === 0 ? null : new Date(now.getTime() + s.everyMs);
       // A vendor that asked for a pause on a good page is not called again before it.
       const nextAt = e.delayMs && next ? new Date(Math.max(next.getTime(), now.getTime() + e.delayMs)) : next;
-      return { state: { ...s, liveRun: null, nextAt }, effects: [{ kind: "ingest_run", status: null, finished: !e.unfinished, ...(e.error === undefined ? {} : { error: e.error }) }] };
+      return { state: { ...s, liveRun: null, nextAt }, effects: [{ kind: "ingest_run", status: null, finished: !e.unfinished, ...(e.error === undefined ? {} : { error: e.error }), ...(e.detail === undefined ? {} : { detail: e.detail }) }] };
     }
     case "lost": {
       if (!mine) return { refused: "superseded" };

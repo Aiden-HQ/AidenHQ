@@ -179,6 +179,7 @@ export function sourceHandler(deps: SourcesDeps) {
         let rows = 0;
         let stopped = false;
         let delayMs: number | undefined;
+        let endDetail: string | undefined;
         let measured: StepOut["measured"];
         for (let k = 0; ; k++) {
           const out = StepOut.parse(await ctx.step(`page:${k}`, () => pageStep(deps, ctx, input.ws, src, key, liveDone, began)));
@@ -197,6 +198,7 @@ export function sourceHandler(deps: SourcesDeps) {
             const plan = await ctx.step(`delay:${k}`, async () => ({ sleep: deps.now().getTime() + pause - began.getTime() < PASS_MS, until: new Date(Date.now() + pause).toISOString() }));
             if (!plan.sleep) {
               delayMs = pause;
+              endDetail = "the vendor's retry delay ended the pass";
               break;
             }
             await ctx.sleepUntil(`delay:${k}`, new Date(plan.until));
@@ -211,7 +213,8 @@ export function sourceHandler(deps: SourcesDeps) {
               const s = await loadScope(tx, input.ws, key, { lock: true });
               const unfinished = !liveDone || s?.state === "history";
               const m = measured ? { ...(measured.total === undefined ? {} : { total: measured.total }), ...(measured.fetched === undefined ? {} : { fetched: measured.fetched }) } : undefined;
-              await transition(tx, input.ws, key, s, { kind: "ended", run: ctx.runId, unfinished, ...(delayMs === undefined ? {} : { delayMs }) }, { decl: src.decl, now: deps.now(), startedAt: began, rows, ...(m ? { measured: m } : {}) });
+              const detail = unfinished ? (endDetail ?? "the pass's time budget ended") : undefined;
+              await transition(tx, input.ws, key, s, { kind: "ended", run: ctx.runId, unfinished, ...(delayMs === undefined ? {} : { delayMs }), ...(detail === undefined ? {} : { detail }) }, { decl: src.decl, now: deps.now(), startedAt: began, rows, ...(m ? { measured: m } : {}) });
               return true;
             }),
           );
@@ -232,7 +235,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
   const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
   if (!s || s.liveRun !== ctx.runId) return stop;
   if (!(await deps.store.tx((tx) => eligible(tx, ws, src, key.account)))) {
-    await deps.store.tx(async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "ended", run: ctx.runId, unfinished: true }, { decl: src.decl, now: deps.now(), startedAt: began }));
+    await deps.store.tx(async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "ended", run: ctx.runId, unfinished: true, detail: "the account is not live" }, { decl: src.decl, now: deps.now(), startedAt: began }));
     return stop;
   }
   const deadline = () => Math.max(1000, Math.min(CALL_MS, PASS_MS - (deps.now().getTime() - began.getTime())));
@@ -256,7 +259,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
   try {
     if (s.state === "starting") {
       // S2: the live cursor is taken before any history page is read, so nothing between the two is missed.
-      const liveSince = deps.now();
+      const liveSince = s.liveSince ?? deps.now();
       const live = await leased(ctx, () => startCursor(deps, src, key, "now", deadline(), liveSince));
       if ("windowExpired" in live) return fail("the vendor refused a cursor from now");
       const history = s.historyDays > 0 ? await leased(ctx, () => startCursor(deps, src, key, new Date(liveSince.getTime() - s.historyDays * DAY), deadline(), liveSince)) : null;
@@ -275,7 +278,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     const readCursor = walk === "live" ? s.live : s.history;
     const budgetWait = await takeBudget(deps, ws, src, key.account, deps.now());
     if (budgetWait > 0) {
-      await apply({ kind: "ended", run: ctx.runId, unfinished: true, delayMs: budgetWait });
+      await apply({ kind: "ended", run: ctx.runId, unfinished: true, delayMs: budgetWait, detail: "the account read budget is spent" });
       return stop;
     }
     const fetchedAt = deps.now();

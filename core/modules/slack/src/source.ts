@@ -175,6 +175,15 @@ const GONE_THREAD = /thread_not_found/;
 
 type State = Record<string, unknown>;
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+type PendingThread = { ts: string; page?: string };
+const pendingThreads = (v: unknown): PendingThread[] =>
+  Array.isArray(v)
+    ? v.flatMap((x) => {
+        if (typeof x === "string") return [{ ts: x }];
+        return isObj(x) && typeof x.ts === "string" ? [{ ts: x.ts, ...(typeof x.page === "string" ? { page: x.page } : {}) }] : [];
+      })
+    : [];
+const pendingOf = (p: PendingThread): Json => (p.page === undefined ? { ts: p.ts } : { ts: p.ts, page: p.page });
 
 async function who(env: Env): Promise<{ team: Team; extra: Extra | undefined; owner: string | undefined; route: Route | undefined }> {
   const [me, home, paired] = await Promise.all([env.identity(), env.home(), env.owner()]);
@@ -215,19 +224,28 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     const e = keep ? messageEvent(m, channel, type, undefined, { ownerId: owner, route, extra }) : null;
     items.push({ at: tsDate(ts) ?? iso(now), table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}), ...(e ? { events: [e] } : {}) });
   };
-  const readThread = async (ts: string) => {
+  // One reply page per fetch: the runner's shared read budget is one fetch, so a history page naming hundreds of threads
+  // cannot burst them; the rest stay pending and resume on the next budgeted read.
+  const readThreadPage = async (ts: string, page?: string): Promise<{ done: true } | { done: false; next: string }> => {
     try {
-      for await (const m of pages(env, "conversations.replies", { channel, ts, ...(week ? {} : { oldest }), ...(latest ? { latest } : {}) }, "messages")) {
+      const r = await env.api("conversations.replies", { channel, ts, limit: "200", ...(page ? { cursor: page } : {}), ...(week ? {} : { oldest }), ...(latest ? { latest } : {}) });
+      for (const m of objs(r.messages)) {
         if (m.ts === ts) continue; // the parent comes back with every page
         add(m);
       }
+      const next = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
+      if (next) return { done: false, next };
       threads.add(ts);
+      return { done: true };
     } catch (err) {
       if (!(err instanceof SlackError && GONE_THREAD.test(err.code))) throw err;
+      threads.add(ts);
+      return { done: true };
     }
   };
 
-  const named = new Set<string>(resume ? strings(state.pending) : []);
+  const pending = resume ? pendingThreads(state.pending) : [];
+  const named = new Set<string>(pending.map((p) => p.ts));
   for (const m of objs(r.messages)) {
     add(m);
     if (Number(m.reply_count) > 0 && Number(m.latest_reply) > Number(oldest)) named.add(String(m.ts));
@@ -242,14 +260,20 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   const out: Record<string, Json> = { type: [type], newest: [String(newest)], readFrom: [readFrom], pending: [], after: [] };
   // What the page has seen so far, read after its threads (they add to it): the weekly pass tombstones the rest.
   const progress = (): Record<string, Json> => (week ? { seen: [...seen], threads: [...threads] } : {});
-  const todo = [...named];
-  for (let i = 0; i < todo.length; i++) {
+  const todo = resume ? pending : [...named].map((ts): PendingThread => ({ ts }));
+  if (todo.length > 0) {
+    const head = todo[0];
+    if (head === undefined) throw new Error("a pending thread page is empty");
     try {
-      await readThread(todo[i] ?? "");
+      const r = await readThreadPage(head.ts, head.page);
+      const rest = r.done ? todo.slice(1) : [{ ts: head.ts, page: r.next }, ...todo.slice(1)];
+      if (rest.length > 0) {
+        return { items, done: false as const, cursor: THREADS, state: { set: { ...out, ...progress(), pending: rest.map(pendingOf), after: [more ?? ""] } }, newest };
+      }
     } catch (err) {
       if (!(err instanceof RateLimited)) throw err;
       // What was read is committed; the rest of the threads wait for the retry.
-      return { items, done: false as const, cursor: THREADS, retryAfterMs: err.retryAfterMs, state: { set: { ...out, ...progress(), pending: todo.slice(i), after: [more ?? ""] } }, newest };
+      return { items, done: false as const, cursor: THREADS, retryAfterMs: err.retryAfterMs, state: { set: { ...out, ...progress(), pending: todo.map(pendingOf), after: [more ?? ""] } }, newest };
     }
   }
 

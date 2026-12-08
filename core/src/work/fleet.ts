@@ -53,8 +53,8 @@ const Source = z.object({
 
 // A scope whose passes finish but read fewer records than the source held (its last two finished passes, both measured, `fetched < total`):
 // records are being missed; or whose newest pass failed (a first pass that never succeeded is incomplete even at `fails = 1`), including
-// one that never recorded `finished = true`. A pass walking on after a successful pass is not incomplete here. `latest_*` say what its
-// newest pass was (`detail` is the writer's own words and `latest_error` the failure of one that failed: neither is the core's, so the tool fences them).
+// one that never recorded `finished = true`. A pass that says why it paused (`detail`) is a continuation, not an incident. `latest_*` say
+// what its newest pass was (`detail` is the writer's own words and `latest_error` the failure of one that failed: neither is the core's, so the tool fences them).
 const Incomplete = z.object({
   source: z.string(),
   scope: z.string(),
@@ -223,7 +223,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
        left join last n on n.source = l.source and n.scope = l.scope left join done d on d.source = l.source and d.scope = l.scope left join recent r on r.source = l.source and r.scope = l.scope
        where (r.shortfall is true and r.last_short_at > $2)
           or (l.latest_error is not null and l.latest_at > $2)
-          or (d.last_finished_at is null and coalesce(l.latest_finished, false) is not true and l.latest_at > $2)
+          or (d.last_finished_at is null and coalesce(l.latest_finished, false) is not true and l.detail is null and l.latest_at > $2)
        order by l.source, l.scope`,
       [ws, before(INCOMPLETE_MS)],
     ),

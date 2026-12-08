@@ -323,6 +323,8 @@ test("a paced backfill shares one account budget, resumes to completion, and fle
     async (s, v) => {
       v.script.push(() => ({ rateLimited: { retryAfterMs: 20 * MIN } }));
       await s.connect();
+      // A message that lands while a later scope waits its turn is still news, not history: the boundary is the declaration.
+      v.add("c2", "queued", s.now().getTime() + 1000);
       await until("the first paced rate limit is recorded", async () => (await s.w.q("select 1 from src_meta.ingest_run where source = 'test' and error = 'rate limited'")).length > 0);
       // One scope reached the vendor; the other three waited on the account's budget instead of stampeding it.
       expect(v.log.filter((l) => l.startsWith("fetch:")).length).toBe(1);
@@ -357,6 +359,7 @@ test("a paced backfill shares one account budget, resumes to completion, and fle
       expect(scopes.map((r) => r.state)).toEqual(names.map(() => "live"));
       expect(scopes.every((r) => Number(r.fails) === 0)).toBe(true);
       expect((await s.w.tx((x) => fleetStatus(x.tx, x.ws, s.now()))).incomplete_sources.items).toEqual([]);
+      expect(await s.events()).toContain("acct/message:c2/queued");
       // Every read followed the shared pace, rather than a burst of per-scope retries.
       const starts = (await s.w.q("select started_at from src_meta.ingest_run where source = 'test' order by started_at")).map((r) => new Date(r.started_at).getTime());
       for (let i = 1; i < starts.length; i++) {
