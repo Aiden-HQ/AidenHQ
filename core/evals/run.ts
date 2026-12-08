@@ -9,11 +9,11 @@ import { z } from "zod";
 import { fence, loadPrompts, loadSkills, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
 import { createModels, createOpenRouter, ROLES, type Models, type Provider } from "../src/models/index.ts";
 import { action, effectful, judgedArgs, writes } from "./tool-map.ts";
-import { agentOf, buildCases, coreUsed, readStore, vocabulary, type EvalCase, type Workload } from "./cases.ts";
+import { agentOf, buildCases, coreUsed, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
-import { MIN_DAYS, scoreAiden, type JudgeVerdict } from "./score.ts";
+import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
 import { agentGrants, checkIns, fleetShape, connectionTools, defaultGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
-import { evalDatabases, replayAiden, type AidenReplay, type Recorded, type CaseRun, type ShellCounts } from "./tape.ts";
+import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type Recorded, type CaseRun, type OpenTask, type ShellCounts } from "./tape.ts";
 import { codexEval } from "./codex.ts";
 
 // The recorded-task eval: `bun run eval --workload aiden|<agent key> --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
@@ -310,14 +310,22 @@ function defaultFiles(dir: string, from: string, to: string): { day: string; pat
     .sort((a, b) => (a.day < b.day ? -1 : 1));
 }
 
-/** How many eligible jobs of a window have a tape the new core can serve, and why the rest are not: no model call, no database. */
-// Intake's batch replay ran on the owned agent loop, which is gone: it has to be ported to box runs first.
-function noIntake(workload: string) {
-  if (workload === "intake") throw new Error("--workload intake: Intake's batch replay ran on the owned agent loop, which is gone; it needs porting to box runs");
+// The tasks open at the window's start, from Intake's markers (no text): each is a conversation's open owner task.
+function openAtStart(s: Store, from: string): OpenTask[] {
+  const open = new Map<string, OpenTask>();
+  for (const o of s.outcomes) {
+    if (o.day >= from || o.o.kind !== "marker") continue;
+    const conv = String(o.o["conv"] ?? "");
+    const task = String(o.o["task"] ?? "");
+    if (!conv || !task) continue;
+    if (o.o["open"] === 1 || o.o["open"] === true) open.set(task, { task, markers: [`source:${conv}`], assignee: "owner", status: "open" });
+    else open.delete(task);
+  }
+  return [...open.values()];
 }
 
+/** How many eligible jobs of a window have a tape the new core can serve, and why the rest are not: no model call, no database. */
 async function coverageOnly(o: Pick<EvalOptions, "workload" | "from" | "to" | "files" | "modulesDir" | "prompt">) {
-  noIntake(o.workload);
   const store = await readStore(o.files ?? defaultFiles(STORE_DIR, o.from, o.to));
   const modulesDir = o.modulesDir ?? MODULES_DIR;
   const shipped = o.prompt !== "legacy" && shippedAgent(modulesDir, agentOf(o.workload)) !== undefined;
@@ -335,7 +343,6 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const log = o.log ?? (() => undefined);
   const files = o.files ?? defaultFiles(STORE_DIR, o.from, o.to);
   const store = await readStore(files);
-  noIntake(o.workload);
   const runsShipped = o.prompt !== "legacy" && shippedAgent(o.modulesDir ?? MODULES_DIR, agentOf(o.workload), o.instanceDir) !== undefined;
   const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR), { shell: true, shipped: runsShipped });
   // Every recorded day is run; fewer than MIN_DAYS stop the run before any spend.
@@ -411,6 +418,36 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
           };
         };
         const base = { workload: o.workload, model: pick.model, effort: pick.effort, prompts, ...(o.judge ? { judge: o.judge } : {}), baseline: baselineOf(cases) };
+        if (o.workload === "intake") {
+          const seed = openAtStart(store, o.from);
+          const [r1, r2] = await Promise.all([replayIntake({ ...deps, models: m1, ...(model ? { model } : {}) }, cases, seed), replayIntake({ ...deps, models: m2, ...(model ? { model } : {}) }, cases, seed)]);
+          // A batch either replay could not finish has no comparable outcome; one with an unrecorded read is judged as any other.
+          const missed = new Set([...r1.runs, ...r2.runs].filter((r) => r.failed).map((r) => r.id));
+          const refs = intakeReferences(
+            cases.filter((c) => !missed.has(c.id)),
+            store.outcomes,
+          );
+          const got1 = outcomes(refs.items, r1, agent);
+          const got2 = outcomes(refs.items, r2, agent);
+          const refText = new Map(cases.flatMap((c) => (c.inputs[0]?.items ?? []).map((b) => [b.item, JSON.stringify(b.refs)] as const)));
+          const judged = new Map<string, boolean>();
+          const reasons = new Map<string, JudgeVerdict>();
+          let unscoredItems = 0;
+          await pool(toJudge(refs.items, got1), o.concurrency ?? 4, async (it: ItemRef) => {
+            const now = `Decision: ${got1.get(it.item) ?? "missing"}`;
+            const v = await judge(m1, { id: it.item, work: `One incoming item to triage:\n${refText.get(it.item) ?? ""}`, today: `Decision: ${it.reference}`, now }, o.judge);
+            // A verdict the judge never gave counts as a miss, and is reported as unscored.
+            if (!v) unscoredItems++;
+            else reasons.set(it.item, v);
+            judged.set(it.item, v !== undefined && v.winner !== "today");
+          });
+          const coverage = { ...coverageOf([...r1.runs, ...r2.runs]), unscored: unscoredItems };
+          o.onDetail?.({ model: pick.model, runs: r1.runs, extra: { decisions: Object.fromEntries(got1), judged: Object.fromEntries(judged), verdicts: Object.fromEntries(reasons), tasks: r1.tasks, alerts: r1.alerts } });
+          // Days that contribute scored items, not days merely read.
+          const days = new Set(refs.items.map((i) => i.day)).size;
+          const score = scoreIntake({ items: refs.items, run1: got1, run2: got2, judged, state: r1, closed: closedOnEvidence(store.outcomes, agent), coverage: coverage.rate, days });
+          return { ...base, window: { from: o.from, to: o.to, days }, coverage, cost: costOf(r1.runs), score, codex: codexReport(r1.runs) };
+        }
         const runs = await pool(cases, o.concurrency ?? 4, async (c: EvalCase) => {
           const done = o.replayed?.get(c.id);
           if (done) return done;

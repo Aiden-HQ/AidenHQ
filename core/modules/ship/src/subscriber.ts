@@ -5,7 +5,7 @@
 //              stops it; the fleet's own task PRs and Dependabot's (by the repo's setting) are adopted when opened. A fork's
 //              PR is adopted only where its author lets maintainers push.
 //   round      an adopted PR's facts decide (round.ts): code-made writes go as Ship's own calls, a fix is a keyed task for the
-//              Engineer (code_session work), a green PR is merged through the code host's gated `pr_merge`, a hold tells
+//              Engineer (box work), a green PR is merged through the code host's gated `pr_merge`, a hold tells
 //              a person. A member's PR gets a new status note each time its status changes; none is edited.
 //   re-round   a fix task that ended, a resync of the repo, or the code host's own PR change rounds the PR again.
 //   tick       the daily duties (quiet PRs, the branch sweep) and the PRs waiting on time (duties.ts).
@@ -110,7 +110,7 @@ function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fix
     title: `Ship: fix ${fixes.join(" and ")} on ${e.repo}#${n}`,
     // Everything blocking at this moment is one task, so one push carries it. After Ship's own repair, the words say what it
     // left (they name the generated files too).
-    body: `Ship works ${url(e.repo, n)} (head ${head.slice(0, 12)}): ${parts.join(" Also, ")}${fixes.includes("review") && f.threads.length ? ` Review threads still open (root comment ids): ${f.threads.map((t) => t.comment).join(", ")}. Reply on each; Ship resolves them after your push.` : ""} Check the branch out and publish to that same branch with code_session; do not open a new PR. Follow your ship skill.${guard}`,
+    body: `Ship works ${url(e.repo, n)} (head ${head.slice(0, 12)}): ${parts.join(" Also, ")}${fixes.includes("review") && f.threads.length ? ` Review threads still open (root comment ids): ${f.threads.map((t) => t.comment).join(", ")}. Reply on each; Ship resolves them after your push.` : ""} Check the branch out and publish to that same branch with \`aidenhq publish\`; do not open a new PR. Follow your ship skill.${guard}`,
     markers: [markerOf(e.repo, n, at, fixes)],
   };
 }
@@ -203,7 +203,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
           const marker = `ship:dependabot:${repo}#${n}`;
           const g = (await adoption(q, repo, n))?.generation ?? 1;
           if ((await q("insert into fixes (marker, repo, number, head, generation) values ($1, $2, $3, $4, $5) on conflict do nothing returning marker", [marker, repo, n, e.data.head ?? "", g])).rowCount)
-            out.push({ position: e.position, kind: "create_task", agent: ENGINEER, title: `Ship: take the Dependabot bump ${e.repo}#${n}`, body: `Dependabot opened ${url(e.repo, n)}. Follow your dependabot skill to get it green, publishing to its own branch with code_session.`, markers: [marker, `dependabot:${repo}/${n}`] });
+            out.push({ position: e.position, kind: "create_task", agent: ENGINEER, title: `Ship: take the Dependabot bump ${e.repo}#${n}`, body: `Dependabot opened ${url(e.repo, n)}. Follow your dependabot skill to get it green, publishing to its own branch with \`aidenhq publish\`.`, markers: [marker, `dependabot:${repo}/${n}`] });
         }
       } else if (s.handoff === "all" && !e.bot && e.data.fork !== true) await adopt(q, e, n, "label", e.author);
       break;

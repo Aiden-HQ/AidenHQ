@@ -6,7 +6,8 @@ import { buildCases, createdBy, parsePrompt, profileOf, readStore, sized, tapeTa
 import { answers, callSubjects, latestObject, latestSearch, recordedRead, shellSubjects } from "../../evals/github.ts";
 import { agentGrants, checkIns, defaultGrants, fleetShape, moduleTools } from "../../evals/schemas.ts";
 import { beyond, offered } from "../../evals/run.ts";
-import { byOperator, deployOf, latestWarehouse, seenState, tablesOf } from "../../evals/tape.ts";
+import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
+import { byOperator, deployOf, type IntakeReplay, latestWarehouse, seenState, tablesOf } from "../../evals/tape.ts";
 import { action, canonical, coverage, effectful, SAME_ANSWER, sideEffect, toolMap } from "../../evals/tool-map.ts";
 import type { TapeCall } from "../../evals/cases.ts";
 import { lineKeys, NOT_RECORDED, recordedRun, same, tapeShell } from "../../evals/shell-tape.ts";
@@ -106,6 +107,7 @@ beforeAll(() => {
   day("2030-01-03", [{ flow: "intake_outcome", input: { kind: "rule", id: 1, origin: "owner", action: "drop", key: "k3", source: "owner", hits: 0, at: T("2030-01-03") } }]);
   day("2030-01-04", [{ flow: "intake_outcome", input: { kind: "rule", id: 2, origin: "learned", action: "drop", key: "kx", source: "learned", hits: 3, at: T("2030-01-04") } }]);
 });
+const files = ["2030-01-01", "2030-01-02", "2030-01-03", "2030-01-04", "2030-01-05"].map((d) => ({ day: d, path: join(dir, `${d}.ndjson.gz`) }));
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
   rmSync(modulesDir, { recursive: true, force: true });
@@ -113,6 +115,49 @@ afterAll(() => {
 
 
 
+
+test("an owner decision is backed only by an owner task, and noise past the cap fails", () => {
+  const state: IntakeReplay = { runs: [], alerts: [], start: [], after: {}, tasks: [{ number: 2, status: "open", assignee: "researcher", markers: ["source:c1"], comments: 0, seeded: false, run: "r1" }] };
+  const on = { conv: "c1", run: "r1", intakeAgent: "inbox-agent" };
+  expect(effectHolds({ outcome: "owner" }, state, on)).toBe(false);
+  expect(effectHolds({ outcome: "agent", agent: "researcher" }, state, on)).toBe(true);
+  expect(effectHolds({ outcome: "nothing" }, state, on)).toBe(false);
+  // A longer id that starts with the conversation's is another conversation.
+  const prefixed: IntakeReplay = { ...state, tasks: [{ number: 3, status: "open", assignee: "owner", markers: ["source:c12"], comments: 0, seeded: false, run: "r1" }] };
+  expect(effectHolds({ outcome: "owner" }, prefixed, on)).toBe(false);
+  expect(effectHolds({ outcome: "nothing" }, prefixed, on)).toBe(true);
+  // A first run's note on a seeded task is measured against the state before the run.
+  const seededTask = { number: 4, status: "open", assignee: "owner", markers: ["source:c1"], comments: 0, seeded: true };
+  const noted: IntakeReplay = { runs: [], alerts: [], start: [seededTask], after: { r1: [{ ...seededTask, comments: 1 }] }, tasks: [] };
+  noted.runs.push({ id: "r1", writes: [], misses: [], attempts: [], ended: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, unanswered: [], marked: [], stubs: [] });
+  expect(effectHolds({ outcome: "note" }, noted, on)).toBe(true);
+
+  const items: ItemRef[] = Array.from({ length: 100 }, (_, i) => ({ item: `i${i}`, conv: `c${i}`, day: "2030-01-01", run: "r", today: "nothing", reference: "nothing", corrected: false }));
+  const run1 = new Map(items.map((i) => [i.item, "nothing"]));
+  const run2 = new Map(items.map((i, n) => [i.item, n < 6 ? "owner" : "nothing"]));
+  const s = scoreIntake({ items, run1, run2, judged: new Map(), state: { runs: [], tasks: [], start: [], after: {}, alerts: [] }, closed: new Set(), coverage: 1, days: 5 });
+  expect(s.noise).toBe(0.06);
+  expect(s.new_accuracy).toBe(s.today_accuracy);
+  expect(s.verdict).toBe("fail");
+  expect(s.failed).toContain("noise");
+});
+
+
+test("an owner correction overrides the recorded outcome, with no window", async () => {
+  const store = await readStore(files);
+  const { cases } = buildCases(store, "intake", "2030-01-01", "2030-01-05");
+  const refs = intakeReferences(cases, store.outcomes);
+  expect(refs.items.find((i) => i.item === "itm-three")).toMatchObject({ today: "owner", reference: "nothing", corrected: true });
+  // A task record with null fields in the window is skipped, never fatal.
+  const nulls = [...store.outcomes, { day: "2030-01-03", o: { kind: "marker", conv: "conv-alpha", task: "9" }, expected: {} }, { day: "2030-01-03", o: { kind: "task", task: "9" }, expected: { status: null, last_changed_by: null } }];
+  expect(intakeReferences(cases, nulls).items.length).toBe(refs.items.length);
+  // Without the outcome days, every item is scored against its recorded decision.
+  const bare = intakeReferences(cases, []).items;
+  expect(bare.length).toBeGreaterThan(0);
+  expect(bare.every((i) => i.reference === i.today && !i.corrected)).toBe(true);
+});
+
+// A synthetic Aiden case whose tape read legacy tasks (WOR-5, WOR-9) and a pull request through `gh`.
 
 test("the tool map and the prompt parser", () => {
   expect(toolMap("paperclip_tasks.routine_events", {})).toEqual({ kind: "input" });
