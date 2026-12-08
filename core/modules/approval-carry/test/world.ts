@@ -4,6 +4,7 @@
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import { bindCheckFns } from "../../../src/runtime/index.ts";
 import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../../src/sandbox/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
@@ -104,7 +105,7 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
   // The kernel re-syncs the module's rows in the background (the start-up retry of the stand-in github's undeclared source), a
   // transaction that locks them one by one in `subscribes:` order. One statement over all three took the locks in heap order and
   // deadlocked with it ("deadlock detected" on core.subscriptions, on main's CI): the park takes them in the same order.
-  const handlers = Object.values(h.host.registry.modules.get("approval-carry")?.later.subscribes ?? {}).map((s) => s.handler);
+  const handlers = Object.values(z.record(z.string(), z.object({ handler: z.string() })).parse(h.host.registry.modules.get("approval-carry")?.later.subscribes ?? {})).map((s) => s.handler);
   if (handlers.length !== 3) throw new Error(`approval-carry has ${handlers.length} subscriptions, not its three`);
   await h.core.store.tx(async (tx) => {
     for (const handler of handlers) {
