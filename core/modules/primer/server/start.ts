@@ -16,7 +16,7 @@ const need = (name: string) => process.env[name] || (() => { throw new Error(`${
 const keys = JSON.parse(readFileSync("/run/secrets/AIDENHQ_IDENTITY_KEYS", "utf8")).keys.filter((k: { iss: string }) => k.iss === "aidenhq-gate");
 if (keys.length !== 1) throw new Error(`expected the gate's one identity key, found ${keys.length}`);
 const { kty, crv, x } = keys[0];
-const password = readFileSync(need("PRIMER_DB_PASSWORD_FILE"), "utf8").trim();
+const dbPass = readFileSync(need("PRIMER_DB_PASSWORD_FILE"), "utf8").trim();
 const env = {
   ...process.env,
   AUTH_MODE: "proxy",
@@ -25,15 +25,15 @@ const env = {
   PROXY_AUTH_PUBLIC_KEY: createPublicKey({ key: { kty, crv, x }, format: "jwk" }).export({ type: "spki", format: "pem" }).toString(),
   PROXY_AUTH_ISSUER: "aidenhq-gate",
   PROXY_AUTH_AUDIENCE: process.env.AIDENHQ_APP,
-  DATABASE_URL: `postgres://primer:${encodeURIComponent(password)}@primer-db:5432/primer`,
+  DATABASE_URL: `postgres://primer:${encodeURIComponent(dbPass)}@primer-db:5432/primer`,
 };
 if (spawnSync("node", ["dist/db/migrate.js"], { env, stdio: "inherit" }).status !== 0) process.exit(1);
 
 const AGENT = "AidenHQ agents";
 const email = need("OWNER_EMAIL").trim().toLowerCase();
 const owner = `proxy:u_${createHash("sha256").update(`aidenhq-user:${email}`).digest("base64url").slice(0, 22)}`; // the gate's subOf
-const secret = readFileSync(need("PRIMER_CONNECTOR_TOKEN_FILE"), "utf8").trim();
-if (!/^[0-9a-f]{64}$/.test(secret)) throw new Error("primer_connector_token is not a generated token");
+const connectorKey = readFileSync(need("PRIMER_CONNECTOR_TOKEN_FILE"), "utf8").trim();
+if (!/^[0-9a-f]{64}$/.test(connectorKey)) throw new Error("primer_connector_token is not a generated token");
 const postgres = createRequire("/app/api/package.json")("postgres");
 const sql = postgres(env.DATABASE_URL, { max: 1 });
 await sql`INSERT INTO users (id, email, display_name) VALUES (${owner}, ${email}, ${process.env.OWNER_NAME || email}) ON CONFLICT (id) DO NOTHING`;
@@ -42,9 +42,9 @@ if (!agent) {
   const id = `agent_${randomUUID()}`;
   [agent] = await sql`INSERT INTO users (id, email, display_name, kind, via_user_id) VALUES (${id}, ${`${id}@agents.primer.invalid`}, ${AGENT}, 'agent', ${owner}) RETURNING id`;
 }
-const token = `primer_pat_${secret}`;
+const pat = `primer_pat_${connectorKey}`;
 await sql`INSERT INTO api_tokens (id, user_id, name, token_hash, token_prefix, scopes)
-  VALUES (${randomUUID()}, ${agent.id}, 'aidenhq-connector', ${createHash("sha256").update(token, "utf8").digest("hex")}, ${secret.slice(0, 8)}, NULL)
+  VALUES (${randomUUID()}, ${agent.id}, 'aidenhq-connector', ${createHash("sha256").update(pat, "utf8").digest("hex")}, ${connectorKey.slice(0, 8)}, NULL)
   ON CONFLICT (token_hash) DO NOTHING`;
 await sql.end();
 
