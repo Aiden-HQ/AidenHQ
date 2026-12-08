@@ -302,12 +302,23 @@ test("the box's input routes answer only an agent box of the live attempt, for t
   expect((await ask("good")).status).toBe(403);
 }, 30_000);
 
+// `n` earlier runs of the task that the watchdog stopped, as the box in `from` records them.
+async function stoppedBefore(l: LoopWorld, from: { id: string }, n: number) {
+  await l.q(
+    `insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, stop_reason, spec, ended_at, created_at)
+     select workspace_id, 'old' || g || '-' || id, kind, work_item, agent_id, task_id, 'exited', 'progress', spec, now() - make_interval(hours => g), now() - make_interval(hours => g) from core.sandboxes, generate_series(1, $2) g where id = $1`,
+    [from.id, n],
+  );
+}
+
 test("a box that shows no progress is stopped, its task told why; steps that move it, and the runner's own words, are not judged", async () => {
   const { l, launcher } = await codexWorld({ running: true, stallMs: 60_000 });
   const aiden = await l.agent("aiden");
   const task = await l.task(aiden, { title: "Go through the logs" });
   const b = await box(l, task);
   await until("the box runs", async () => (await l.q("select state from core.sandboxes where id = $1", [b.id]))[0]?.state === "running");
+  // The sixth run in a row the watchdog stops (legacy's MAX_RAN_TRIES): no retry is left, so its notice goes out.
+  await stoppedBefore(l, b, 5);
   // One millisecond apart, as a runner's lines are: the judge counts a step once per time and words.
   let ms = Date.now();
   const line = (text: string, step = true) => JSON.stringify({ at: new Date(ms++).toISOString(), line: text, ...(step ? { step: true } : {}) });
@@ -332,6 +343,33 @@ test("a box that shows no progress is stopped, its task told why; steps that mov
   expect(notice).toContain("**Stopped:** the same read repeated 20 times with no edit or run");
   expect(notice).toContain("Rethink the approach, or say **continue** to pick up where it stopped.");
 }, 40_000);
+
+test("a run the watchdog stopped comes back as a retry on legacy's backoff, saying nothing, until the sixth stop", async () => {
+  const { l, launcher } = await codexWorld({ running: true, stallMs: 60_000 });
+  const aiden = await l.agent("aiden");
+  const task = await l.task(aiden, { title: "Go through the logs" });
+  const b = await box(l, task);
+  await until("the box runs", async () => (await l.q("select state from core.sandboxes where id = $1", [b.id]))[0]?.state === "running");
+  // Two stops before this one: its retry is the third, due in 8 minutes (2, 4, 8, 16, then 30).
+  await stoppedBefore(l, b, 2);
+  const lines = Array.from({ length: 20 }, (_, i) => JSON.stringify({ at: new Date(Date.now() + i).toISOString(), line: "aidenhq · gh_read: abc12345", step: true }));
+  launcher.progress.set(b.id, lines);
+  await until("the box is stopped", async () => (await l.q("select stop_reason from core.sandboxes where id = $1", [b.id]))[0]?.stop_reason === "progress");
+  await l.settled(task);
+  const wakes = await l.q("select kind, extract(epoch from due_at - now()) as secs from core.wakes where task_id = $1", [task]);
+  expect(wakes).toHaveLength(1);
+  expect(wakes[0]?.kind).toBe("retry");
+  expect(Number(wakes[0]?.secs)).toBeGreaterThan(7 * 60);
+  expect(Number(wakes[0]?.secs)).toBeLessThanOrEqual(8 * 60);
+  // Nothing is said until the last try.
+  expect((await l.comments(task)).map((c) => c.body).join("\n")).not.toContain("**Stopped:**");
+  // Due, it runs again on the task as a retry, in legacy's words.
+  await l.q("update core.wakes set due_at = now() where task_id = $1", [task]);
+  const again = await until("the retry runs", async () => (await l.q("select id from core.sandboxes where task_id = $1 and spec->>'mode' = 'agent' and id <> $2 and id not like 'old%' limit 1", [task, b.id]))[0]);
+  expect(again).toBeTruthy();
+  const input = await l.q("select body from core.inputs where task_id = $1 and body->>'kind' = 'retry'", [task]);
+  expect(input).toHaveLength(1);
+}, 60_000);
 
 test("an owner's Stop that came first stands: the watchdog stops nothing already stopping", async () => {
   const { l, launcher } = await codexWorld({ running: true, stallMs: 60_000 });
