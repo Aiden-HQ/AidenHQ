@@ -201,6 +201,8 @@ RUN cd /opt/aidenhq && bun install --frozen-lockfile --ignore-scripts && bun pm 
 COPY core/image/ui-review /opt/aidenhq/ui-review
 COPY --chmod=755 core/image/bin/sleep core/image/bin/aidenhq-browse /opt/aidenhq/bin/
 COPY --chmod=755 core/image/bin/gh /usr/local/bin/gh
+# An agent run publishes a branch with it (bin/aidenhq: the bundle to the kernel, then its code.publish).
+COPY --chmod=755 core/image/bin/aidenhq /usr/local/bin/aidenhq
 # On the image's own PATH: a check's entrypoint resolves there, not through a login shell.
 COPY --chmod=755 core/image/bin/aidenhq-sbom /usr/local/bin/aidenhq-sbom
 # The product's supply-chain checks (the template's whole folder, as legacy mounted it into a check box), run by a local change's check (codehost-local `checks/tests.sh`) from copies the change can't edit. The rest of the template (the workflow) reaches an Engineer as files of the product repo it reads.

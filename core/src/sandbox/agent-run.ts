@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { AgentSessionSpec, SessionResult } from "../../launcher/protocol.ts";
+import { AGENT_REPO, AGENT_REPOS_MAX, AgentSessionSpec, SessionResult } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
-import { refuse, SandboxId, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { refuse, SandboxId, TaskId, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
+import { repoScope, type CodeHost } from "./codehost.ts";
+import { securityPrsNote, type PushScope } from "./push.ts";
 import { sandboxIdOf } from "./session.ts";
 
 // An agent's run as a Codex turn in its computer (ADR 0024): launch records the intent (the reconciler starts the box), the
@@ -28,6 +30,8 @@ export type AgentRunAsk = {
   effort: string;
   skills: string[];
   repos: string[];
+  // What the kernel says before the turn (legacy's "Before you build" push policy).
+  notes: string[];
   // Codex's own web search: the run is offered the `web` tools (its agent's `web_search`, its recipe's scope).
   web: boolean;
   agentName: string;
@@ -43,7 +47,30 @@ export type AgentRunEnd = {
   why: string | null;
   stopReason: string | null;
   runState: unknown;
+  // The work the turn did in its computer (commands, file changes, searches); its MCP calls are in `runState`.
+  steps: number;
 };
+
+/**
+ * Every owner/name a task's text names (a GitHub URL or bare org/repo token), first mention first (legacy kernel/src/boxes.ts).
+ * An all-digit name is an issue or board number, not a repo.
+ */
+export function mentionedRepos(text: string): string[] {
+  const found = new Map<string, string>();
+  const re = /(?:https?:\/\/github\.com\/|git@github\.com:|(?<![\w./@:-]))([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?(?=[\s/#?)\]>,;:'"`]|\.(?:[\s)\]>,;:'"`]|$)|$)/g;
+  for (const m of text.matchAll(re)) {
+    const [, owner = "", name = ""] = m;
+    if (/^\.+$/.test(owner) || /^\.+$/.test(name) || /^\d+$/.test(name)) continue;
+    const slug = `${owner}/${name}`;
+    if (!found.has(slug.toLowerCase())) found.set(slug.toLowerCase(), slug);
+  }
+  return [...found.values()];
+}
+
+/** What an Engineer's run brings to its computer: the repos its task names that are in scope (at most 5), and the push policy. */
+export type Named = { repos: string[]; notes: string[] };
+// The install's repo scope and push rules (the core's `sb.scope` and publish facts), for the repos an Engineer's task names.
+type NamedDeps = { codeHost: CodeHost; listed(repo: string): boolean } & Pick<PushScope, "agentsOrgs" | "holderTools" | "securityPrs">;
 
 /** The task's workspace volume: one per agent and task, kept across runs (its Codex thread and clones). */
 export const agentVolume = (ws: string, agent: string, task: string) => `ws-${createHash("sha256").update(`${ws}:${agent}:${task}`).digest("hex").slice(0, 12)}`;
@@ -75,6 +102,8 @@ async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, pr
 }
 
 export type AgentRuns = {
+  /** The repos an Engineer's task names (its title and description) that sessions may reach, and the push policy on them. */
+  named(a: Pick<AttemptCtx, "ws" | "task">): Promise<Named>;
   /** Records the launch intent in one transaction: a retry or successor of the item finds the box its predecessor launched. */
   launch(a: AttemptCtx, ask: AgentRunAsk, step: string): Promise<{ id: SandboxId; deadline: string } | Refusal>;
   /** Asks a box still running past its deadline to stop; whether there is anything left to wait for. */
@@ -89,7 +118,7 @@ export type AgentRuns = {
 const Row = z.object({ state: z.string(), result: z.unknown().nullable(), stop_reason: z.string().nullable(), run_state: z.unknown().nullable(), envelope: z.string().nullable() });
 const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
 
-export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; now(): Date; trueUp?: TrueUp }): AgentRuns {
+export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; now(): Date; trueUp?: TrueUp; named?: NamedDeps; log?(msg: string, f?: Record<string, unknown>): void }): AgentRuns {
   const { store } = d;
   const load = async (tx: Tx, ws: WorkspaceId, id: string, lock = false) => {
     const { rows } = await tx.query(`select state, result, stop_reason, run_state, envelope::text as envelope from core.sandboxes where workspace_id = $1 and id = $2${lock ? " for update" : ""}`, [ws, id]);
@@ -98,6 +127,26 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
   return {
     lateMs: LATE_MS,
     stopWaitMs: STOP_WAIT_MS,
+    // Legacy's `cloneNamed`: the repos named, filtered by scope (legacy: the dispatcher's clone grant), then the first five.
+    async named(a) {
+      const scope = d.named;
+      if (!scope) return { repos: [], notes: [] };
+      const { rows } = await store.pool.query("select title, body from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task]);
+      const text = `${String(rows[0]?.title ?? "")}\n${String(rows[0]?.body ?? "")}`;
+      const repos: string[] = [];
+      for (const repo of mentionedRepos(text)) {
+        if (repos.length >= AGENT_REPOS_MAX) break;
+        if (AGENT_REPO.test(repo) && (await repoScope(repo, scope))) repos.push(repo);
+      }
+      if (!repos.length) return { repos, notes: [] };
+      // The push policy is enforced at publish; said here too, so the run doesn't build what it can't push. A read that fails
+      // drops the note, never the run.
+      const note = await (async () => {
+        const listed = await Promise.all(repos.map(async (repo) => ({ repo, listed: await scope.securityPrs(repo) })));
+        return store.tx((tx) => securityPrsNote(tx, { ws: a.ws, task: TaskId.parse(a.task) }, listed, scope));
+      })().catch((e: unknown) => (d.log?.("codex: push policy not read", { task: a.task, error: String(e).slice(0, 200) }), undefined));
+      return { repos, notes: note ? [`Before you build: ${note}.`] : [] };
+    },
     async launch(a, ask, step) {
       const id = sandboxIdOf(a.item, step);
       return store.tx(async (tx) => {
@@ -118,7 +167,8 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
         // Built through the runner's own schema, so a spec the box would refuse fails here, loudly.
         const spec = AgentSessionSpec.parse({
           mode: "agent", sandbox: id, agent: ask.agentName, harness: "codex", model: ask.model, effort: ask.effort, models: [ask.model], skills: ask.skills,
-          repos: ask.repos, web: ask.web && !untrusted, handbook: thread.handbook, fresh: thread.fresh, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
+          // An untrusted task's box brings no repo its text names (ADR 0022: its code reaches nothing beyond what it holds).
+          repos: untrusted ? [] : ask.repos, notes: untrusted ? [] : ask.notes, web: ask.web && !untrusted, handbook: thread.handbook, fresh: thread.fresh, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
         });
         await tx.query(
           `insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, wait, spec, envelope, untrusted, deadline_at, provider, volume)
@@ -147,6 +197,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
         let exit: AgentRunEnd["exit"] = "lost";
         let final = "";
         let why: string | null = null;
+        let steps = 0;
         if (row.state === "exited" || row.state === "collected") {
           const r = SessionResult.partial().safeParse(row.result);
           const raw = z.looseObject({ exit: z.string(), why: z.string().optional() }).safeParse(row.result);
@@ -154,6 +205,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
           exit = e === "done" || e === "timeout" || e === "stopped" || e === "harness_failed" ? e : "lost";
           final = r.data?.final ?? "";
           why = raw.data?.why ?? null;
+          steps = r.data?.steps ?? 0;
         } else {
           // Unobserved past both waits: lost, and its spend settles here.
           await tx.query("update core.sandboxes set stop_reason = coalesce(stop_reason, 'deadline'), result = $3, ended_at = now() where workspace_id = $1 and id = $2", [a.ws, id, JSON.stringify({ exit: "lost", why: "unobserved", checkpoint: null })]);
@@ -162,7 +214,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
         }
         await tx.query("update core.sandboxes set state = 'collected', updated_at = now() where workspace_id = $1 and id = $2", [a.ws, id]);
         await tx.query("select pg_notify('sandbox', $1)", [id]);
-        return { exit, final, why, stopReason: row.stop_reason, runState: row.run_state };
+        return { exit, final, why, stopReason: row.stop_reason, runState: row.run_state, steps };
       });
     },
   };

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TreeEntry } from "../kinds/index.ts";
@@ -6,6 +7,11 @@ import { repairMerge, type RepairAsk, type RepairMerge } from "./repair.ts";
 
 // The kernel's bare cache of each repo a session uses (`<dir>/git/<owner>/<repo>.git`), fetched with a read token
 // handed to git through GIT_ASKPASS from the environment, never on argv or in a log. Boxes get bundles made from it.
+/** Where a branch an agent run uploaded waits for `code.publish`: one ref per run and branch (a digest, so no two names collide). */
+export const stagedRef = (sandbox: string, branch: string) => `refs/aidenhq/box/${sandbox}/${createHash("sha256").update(branch).digest("hex")}`;
+
+const STAGED = /^refs\/aidenhq\/box\/[a-z0-9_-]{1,64}\/[0-9a-f]{64}$/;
+
 export type GitCache = {
   // `want`: a commit the session is pinned to that no branch may hold (a PR's head), fetched by its sha if missing.
   // `anonymous`: read without the code host's credential (a public repository outside the install's orgs).
@@ -45,6 +51,12 @@ export type GitCache = {
   // the commit it holds, or undefined when the bundle does not apply. `dropRef` releases it once the push is decided.
   importBundle(repo: string, file: string, id: string): Promise<string | undefined>;
   dropRef(repo: string, id: string): Promise<void>;
+  // A branch an agent run's computer uploaded (`aidenhq publish`): a bundle of exactly one ref, `refs/aidenhq/publish/<sha>`,
+  // fetched into `ref` (a `stagedRef`) for `code.publish`. The commit it holds, or undefined when the bundle is not that or
+  // does not apply.
+  stage(repo: string, file: string, ref: string): Promise<string | undefined>;
+  // Drops a staged ref while it still holds `sha` (a later upload of the branch is kept).
+  unstage(repo: string, ref: string, sha: string): Promise<void>;
   // Whether `head` descends from `base` (both full shas).
   descends(repo: string, base: string, head: string): Promise<boolean>;
   // The merge base of `head` and the cached branch `onto`, or null when the branch does not exist or shares nothing.
@@ -364,6 +376,21 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         if (SHA.test(sha)) held.set(repo, (held.get(repo) ?? new Set()).add(id));
         return SHA.test(sha) ? sha : undefined;
       }),
+    stage: (repo, file, ref) =>
+      serial(repo, async () => {
+        if (!STAGED.test(ref)) return undefined;
+        const heads = await git(repo, ["bundle", "list-heads", file]);
+        const [only, ...more] = heads.out.toString("utf8").split("\n").filter(Boolean);
+        const [sha = "", name] = (only ?? "").split(" ");
+        if (heads.code !== 0 || more.length || !SHA.test(sha) || name !== `refs/aidenhq/publish/${sha}`) return undefined;
+        // The box's objects are checked as they come in: a malformed one refuses the whole upload.
+        if ((await git(repo, ["-c", "fetch.fsckObjects=true", "fetch", "-q", "--no-tags", file, `+${name}:${ref}`])).code !== 0) return undefined;
+        return (await git(repo, ["rev-parse", "--verify", "-q", `${ref}^{commit}`])).out.toString("utf8").trim() === sha ? sha : undefined;
+      }),
+    unstage: (repo, ref, sha) =>
+      serial(repo, async () => {
+        if (STAGED.test(ref) && SHA.test(sha)) await git(repo, ["update-ref", "-d", ref, sha]);
+      }),
     dropRef: (repo, id) =>
       serial(repo, async () => {
         if (/^[a-z0-9_-]{1,64}$/.test(id)) await git(repo, ["update-ref", "-d", `refs/aidenhq/push/${id}`]);
@@ -475,7 +502,7 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         if (stop) return { refused: stop };
         if (Date.now() > notAfter) return { rejected: "waited too long to start" };
         const ref = `refs/heads/${branch}`;
-        const r = await git(repo, ["push", "--porcelain", `--force-with-lease=${ref}:${expected ?? ""}`, "--", codeHost.remote(repo), `${sha}:${ref}`], token);
+        const r = await git(repo, ["push", "--porcelain", `--force-with-lease=${ref}:${expected ?? ""}`, "--", codeHost.remote(repo), `${sha}^{commit}:${ref}`], token);
         const said = (r.out.toString("utf8") + r.err).replaceAll(token || "\u0000", "***");
         if (r.code === 0) return "pushed";
         // Only the ref's porcelain line with an explicit refusal is definite; `[remote failure]` and the rest are not.

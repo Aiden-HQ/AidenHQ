@@ -97,6 +97,8 @@ connections:
         - github_repo_tree
         - github_repo_file
         - github_wait
+        # Flow's churn of one merged PR, called by the module's own tick (src/churn-pass.ts).
+        - flow_churn_merge
       write:
         - pr_open
         - pr_update
@@ -681,6 +683,22 @@ connections:
         - search_users
       write: []
       destructive: []
+# The module's tick works the queue of merged PRs waiting to be counted for Flow's churn (src/churn-pass.ts); its subscriber reads
+# GitHub through the `flow-churn` identity (no task is ever filed for it), only for that read.
+ticks:
+  churn:
+    schedule: "* * * * *"
+calls:
+  as: flow-churn
+  github: [flow_churn_merge]
+agents:
+  flow-churn:
+    name: Flow churn
+    title: Counts the code churn of merged pull requests for Flow; no task is ever filed for it.
+    description: The identity the github module's tick acts as to read a merged pull request's files for Flow's churn. It runs no loop and no model reads what it fetches.
+    connections:
+      github:
+        - flow_churn_merge
 prompts:
   - id: product-bugs
     file: prompts/product-bugs.md
@@ -694,7 +712,7 @@ subscribes:
   github:
     handler: on_wait
     filter:
-      kind: [pull_request.closed, issues.closed, codehost.pr_changed, push]
+      kind: [pull_request.closed, issues.closed, codehost.pr_changed, push, github.tick]
       resource: "*"
   core:
     handler: on_deploy
