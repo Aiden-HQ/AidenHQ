@@ -59,8 +59,14 @@ bun run eval --workload aiden --from 2026-12-05 --to 2026-12-07 --runtime codex 
 - `--judge <model>[:effort]` sets the pairwise judge (default: the checker role). `--rejudge a.json,b.json --judge … --dump
   <out>` judges earlier single-model `--dump` files again with that judge, on the cases judged in all of them, rebuilding what the judge
   reads from each run with today's code: two arms (the loop and Codex) compare on the same cases with the same judge.
-  With `--self`, each of those cases' legacy outcome is judged against itself: the replay ceiling, whose share shows the judge's
-  position bias (about 0.5 when it has none).
+  With `--self`, each of those cases' legacy outcome is judged against itself, whose share shows the judge's position bias
+  (about 0.5 when it has none).
+- The replay ceiling (the noise floor): run one arm twice on the same cases, the second with `--sample 2` (its model answers
+  are cached apart, so it is a fresh draw; a Codex run has no answer cache), then `--rejudge first.json,second.json --pair
+  --judge … --dump <out>` judges the two runs against each other, the first in today's place. Two runs of an equal agent share
+  about 0.5 by symmetry, so it prints how often the judge still picks a side (`decisive`) and on how many cases the two runs'
+  own verdicts against today differ (`flips`).
+- `--cases id,id` runs only those cases (a proof run); its report's name says `partial`, as one with `--limit` does.
 - `--prompt legacy` is the control arm: the agent runs on each day's recorded legacy handbook verbatim, with none of the core's
   rules, loop prompt or module prompts, so a harness effect is told apart from a prompt effect. Tool names stay the core's.
 - `AIDENHQ_PRODUCT_REPO` and `AIDENHQ_INSTANCE_REPO` (legacy's names) set the product and instance repositories the facts line
@@ -101,10 +107,18 @@ replay in parallel (`--concurrency`, default 4); Intake replays its window in or
 - A connection read is served the recorded result for the same tool and arguments, ignoring the ones that only size or
   format the answer (`limit`, `response_format`). A read the case's own tape lacks is served the same read as the store
   recorded it last at or before the case (another batch's read of that chat, Intake's rules); a read with no arguments
-  (a source's state) falls back to the first one after. Anything else answers `not_recorded` and marks the case
-  `tape_miss`; the case is still judged, and the judge is told such a read is the replay's limit, not the agent's fault.
+  (a source's state) falls back to the first one after. Arguments compare on their canonical keys: an empty value (`null`,
+  `{}`, `[]`) and the install's own zone (`timezone: Asia/Dubai`) say nothing, so `{"edits":{}}` is `{}`. Anything else answers
+  `not_recorded` and marks the case `tape_miss`; the case is still judged, and the judge is not told (only the replay can have
+  such a read, so naming it would tell the judge which side is the replay).
   Coverage is reported with tape-miss cases (`covered`, `rate`, which the gate reads) and without (`covered_strict`,
-  `rate_strict`). A write is recorded as an outcome and never sent. Core tools run for real.
+  `rate_strict`). A write is recorded as an outcome and never sent, and answers as its module would: `github_wait` as the
+  github module answers it (an object; `armed: true`, or ended already when the newest recording of that pull request or
+  issue shows it merged or closed; a deploy wait against the newest generation recorded at or before the case, however old,
+  as the module keeps the last settled deploy, and a merged pull request by its recorded merge commit), a write the tape
+  recorded with legacy's answer (JSON as the object), `source_ack` with its view and cursor, any other `{ delivered: true }`
+  (the vendor's answer, such as a filed issue's number, is not known). Core tools run for real, task search by words too
+  (as the kernel wires it, on the replay's tasks); a web page read is a miss.
 - The agent runs as its module ships it: the module's handbook (`agents/<key>/AGENTS.md`, plus the instance repo's
   `agents/<key>.md` with `--instance <checkout>`), its skills, every module's prompts, and the tools its manifest grants on
   each connection the install had connected (one any recorded run called, or one a module serves itself, whose grant
@@ -112,32 +126,43 @@ replay in parallel (`--concurrency`, default 4); Intake replays its window in or
   one exists, else one inferred from the shape most recorded calls used. With no module defining the agent (a local
   module's), the recorded handbook and the tools its tapes called run instead. A tool is a write when a module declares it
   write or destructive on that connection, when legacy recorded it as a write, or when its name has a write verb.
-- What started the legacy job reaches the agent as the core delivers it: a due wait is the agent's own reminder (its
-  note), a module's notice a comment from outside, a closed blocker `unblocked`, a scheduled run or a module's task the
-  one handing the task over. A legacy `heartbeat-<key>` job replays as the agent's own `<key>-check-in` routine run when its
+- What started the legacy job reaches the agent as the core delivers it, as the run's only wake: the task is the agent's
+  before it (its hand-over runs unarmed and ends at once), then the owner's newest words or another's are a comment, a module's
+  notice the system's comment, a due timed wait the agent's own reminder (its note), a closed blocker `unblocked`. A legacy
+  wait ending on GitHub is the github module's comment (a pull request merged or closed; a deploy settled, naming the live
+  release), and one ending on a task `unblocked`. A scheduled run or a module's task with no new input is woken by the one
+  handing the task over. A legacy `heartbeat-<key>` job replays as the agent's own `<key>-check-in` routine run when its
   module declares one: a fresh task with the routine's title and description, handed over by that schedule. Notes only the legacy kernel wrote (an armed wait ending at every job start, a parked task)
   are dropped and listed per case.
 - The legacy-to-core mapping is one table, `tool-map.ts`. `paperclip_tasks` calls map to the core task tools (`task_cancel`
   to `task_close`; `fleet_status`, `fleet_catalog`, `task_approvals`, `task_schedule`, `task_update`, `task_stale`,
   `self_change` and `change_settings` to the core tools of the same name; `memory_read` needs no call, the memory is in
-  the context). `owner_channel.notify_recent` is the core's. A `gh` read in a shell call (`gh pr view`, `gh run view
+  the context; `memory_rewrite` the core's). `owner_channel.notify_recent` is the core's. A `gh` read in a shell call (`gh pr view`, `gh run view
   --log-failed`, `gh api repos/…`) maps to the github module's read tool for the same question: the new agent's call to
   that tool gets the recorded output, whatever its arguments. Every GitHub read (a `gh` shell read, a `github` or
   `github_official` tool call) is also keyed by the object it is about (repo and PR/issue number, sha, run or job id, file
-  path, or a search's repo and words; repo case, `owner`+`repo`, URLs and a loop's listed values are normalised), and any
+  path, a commit's CI runs (`gh run list --commit`, `actions/runs?head_sha=`, `workflow_run`'s `head`), or a search's repo and
+  words; repo case, `owner`+`repo`, URLs and a loop's listed values are normalised), and any
   GitHub read tool on either connection is answered from a recording of the same object: the same call first, then the
   same object (the same tool, a shell read, any other tool), from the case's tape, then from the store within the hour. A
   search answers from a recorded search of the same repo whose words contain, or are contained in, its own. A shell read of the agent's own skill files (by path, through
   a redirect, or from inside the skill's folder) is `skill_read`, and the legacy CLI's task commands are the core task tools.
   Shell plumbing around them (`cd`, `which`, `date`, env assignments, `for` loops, pipes, redirects) is ignored.
-- A case whose tape needs a tool the new core lacks (`gh` writes, repository greps, `git` and `curl` in a checkout) is
-  `tape_incomplete` and counts as uncovered, with the legacy tool named in `unmapped`. So does a job with no tape or no
-  handbook record.
+- A case whose tape needs a tool the new core lacks (`gh` writes, repository greps, `git` and `curl` in a checkout; on the
+  Codex runtime only `gh` writes, since its box answers any other shell line) is `tape_incomplete` and counts as uncovered, with
+  the legacy tool named in `unmapped`. So does a job with no tape (`no_tape`: capture began on 2026-12-02, and some later jobs'
+  Codex sessions were never found, `tape_why: no_session_id_and_no_home`), and, for the control arm or an agent no module
+  defines, one with no recorded handbook for its day (a shipped agent runs its module's handbook, with the day's profile from
+  any agent's handbook record).
 - Every legacy task the case names (`WOR-n` in its prompt, its tape's arguments and answers) or its tape read is made in the
   replay world under its legacy number, as the store's runs last read it at or before the case (the case's own tape's
   answers first); a number no recording describes is a stub, listed per case. The case's own task takes its legacy number
   too. The owner's profile is the recorded handbook's "How the owner works" and "Owner decisions" of that day, as the
   `owner_profile` setting.
+- The judge reads each side's "Did" (what took effect: writes, and the core's own changes named by the core tool that made
+  them) and "Asked for" (the calls that did not take effect). A call and its effect are one when their tool and canonical
+  arguments match (key order, white space and an instant's form aside); a core call matches any effect of its tool left, since
+  the core states what took effect in its own terms.
 - `--dump <file>` keeps, per case, the judge's verdict and reason beside both final texts and what the judge read, the reads
   the replay could not answer, and each side effect (an external write, an ask of the owner) made after one: those are
   for review, since the agent may have made them only because the read failed.

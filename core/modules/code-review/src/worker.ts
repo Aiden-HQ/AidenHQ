@@ -87,12 +87,12 @@ const DECLARED = {
       input_schema: objectSchema({ pr_url: { type: "string" }, combos: { type: "array", maxItems: 4, items: COMBO }, focus: { type: "string", maxLength: 300 }, head: { type: "string", pattern: "^[0-9a-f]{40}$" } }, ["pr_url"]),
     },
     code_review_run_detail: {
-      description: "One run with its review (status, whether and why it posted, any partial coverage), its findings and their outcomes and, on a gated repo's open PR, the PR's merge gate: { id: cr-... } (an id from code_review_runs).",
-      input_schema: objectSchema({ id: { type: "string", pattern: "^cr-[0-9a-f]{12,64}(-again)?$", description: "a run id (code_review_runs)" } }, ["id"]),
+      description: "One run with its review summarised (cost, coverage gaps, what was withheld; status, whether and why it posted), its findings and their outcomes and, on a gated repo's open PR, the PR's merge gate: { id: cr-... } (an id from code_review_runs).",
+      input_schema: objectSchema({ id: { type: "string", pattern: "^cr-[0-9a-f]{12,64}(-again)?$", description: "a run id (code_review_runs)" }, review_from: { type: "integer", minimum: 0, description: "read the stored review itself, one 6,000-character page from this offset (0 first), instead of the run" } }, ["id"]),
     },
     code_review_report: {
       description: "A finished repo review's report (markdown, made by code from the stored findings): the verdict and each reviewer's findings, for the audit of { repo: owner/name, commit: the full sha code_review_audit was asked for }. Refused while any of its runs is still going.",
-      input_schema: objectSchema({ repo: REPO, commit: { type: "string", pattern: "^[0-9a-f]{40}$", description: "the full commit sha of the audit" } }, ["repo", "commit"]),
+      input_schema: objectSchema({ repo: REPO, commit: { type: "string", pattern: "^[0-9a-f]{40}$", description: "the full commit sha of the audit" }, from: { type: "integer", minimum: 0, description: "the offset to read from: the report comes in pages of 6,000 characters, `next_from` names the next" } }, ["repo", "commit"]),
     },
     code_review_runs: {
       description: "A repo's review runs, newest first ({ repo: owner/name, number? }): head, moment, kind (auto, command, oneoff, carried), combo, status, whether and why it posted, and its findings by severity.",

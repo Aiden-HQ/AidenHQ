@@ -1,7 +1,6 @@
 // Ship's per-repo settings (the one `ship` setting): presets, a repo's effective settings, validation, and what a change
 // loosens. Every knob is per repo with no floor in code; a `null` cap is unlimited. Ported from the legacy service's
-// settings.ts. Not carried over: the repo's own workflow `actions`, the App's `approve` per tier (the code host and code
-// review own those now) and the caps `same_check_heads`, `usd` and `requeue_on_timeout`; a saved value is read without them.
+// settings.ts. Not carried over: the repo's own workflow `actions` and the caps `same_check_heads`, `usd` and `requeue_on_timeout`; a saved value is read without them.
 import { z, isMap, REPO_NAME } from "@aidenhq/core-sdk";
 
 export const CAP_KEYS = ["wakes_per_head", "ci_rounds", "rounds"] as const;
@@ -11,13 +10,16 @@ export const FIX = ["conflicts", "ci", "review"] as const;
 const HANDOFF = ["none", "label", "all"] as const;
 const REBASE = ["conflict", "behind"] as const;
 const MERGE = ["off", "ready"] as const;
+export const APPROVE = ["off", "observe", "on"] as const;
 const DEPENDABOT = ["off", "failing", "all"] as const;
 const WORKFLOW = /^[\w.-]{1,100}\.ya?ml$/;
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(\[bot\])?$/;
 
 const count = z.union([z.null(), z.number().int().min(0)]);
 const Caps = z.strictObject(Object.fromEntries(CAP_KEYS.map((k) => [k, count.optional()])));
-const Tier = z.strictObject({ merge: z.enum(MERGE).optional() });
+const Tier = z.strictObject({ approve: z.enum(APPROVE).optional(), merge: z.enum(MERGE).optional() });
+// `skip` has no review to approve on, and a repo code review doesn't watch has no tier.
+const MergeOnly = z.strictObject({ merge: z.enum(MERGE).optional() });
 const Generated = z
   .strictObject({ globs: z.array(z.string().min(1).max(300)).optional(), command: z.string().max(500).optional(), ci: z.string().regex(WORKFLOW, "the file name in .github/workflows of the workflow that regenerates these paths").optional() })
   .refine((g) => !(g.ci && g.command), "a command or a ci workflow, not both");
@@ -31,8 +33,8 @@ const Entry = z.strictObject({
   fix: z.array(z.enum(FIX)).optional(),
   protected: z.array(z.string().min(1).max(300)).optional(),
   caps: Caps.optional(),
-  by_tier: z.strictObject({ skip: Tier.optional(), trivial: Tier.optional(), standard: Tier.optional(), sensitive: Tier.optional() }).optional(),
-  unwatched: Tier.optional(),
+  by_tier: z.strictObject({ skip: MergeOnly.optional(), trivial: Tier.optional(), standard: Tier.optional(), sensitive: Tier.optional() }).optional(),
+  unwatched: MergeOnly.optional(),
   stop_label: z.string().min(1).max(50).optional(),
   ignore_authors: z.array(z.string().regex(LOGIN)).max(50).optional(),
   dependabot: z.enum(DEPENDABOT).optional(),
@@ -56,7 +58,8 @@ export type Settings = {
   fix: (typeof FIX)[number][];
   protected: string[];
   caps: Record<(typeof CAP_KEYS)[number], number | null>;
-  by_tier: Record<Tier, { merge: (typeof MERGE)[number] }>;
+  /** Per risk tier: whether the GitHub App approves a PR the branch rules need a review on (`skip` has no review to approve on, so its approve is always off) and whether Ship merges. */
+  by_tier: Record<Tier, { approve: (typeof APPROVE)[number]; merge: (typeof MERGE)[number] }>;
   unwatched: { merge: (typeof MERGE)[number] };
   stop_label: string;
   ignore_authors: string[];
@@ -66,7 +69,8 @@ export type Settings = {
 
 // Protected paths bind the model's fixes only: the deterministic repair may regenerate lockfiles.
 const PROTECTED = ["**/package-lock.json", "**/bun.lock", "**/pnpm-lock.yaml", "**/yarn.lock", ".github/**", "**/.eslintrc*", "**/eslint.config.*", "**/.oxlintrc*", "**/oxlint.config.*", "**/oxlint-plugin.*", "**/oxlint-suppressions.json", "**/vitest.config.*", "**/jest.config.*", "**/tsconfig*.json", "**/CODEOWNERS"];
-const ready = { merge: "ready" } as const;
+// One object per tier (a preset never shares one between tiers or with `unwatched`).
+const ready = () => ({ approve: "off", merge: "ready" }) as const;
 const CAUTIOUS: Settings = {
   enabled: true,
   handoff: "label",
@@ -75,8 +79,8 @@ const CAUTIOUS: Settings = {
   fix: ["conflicts", "ci", "review"],
   protected: PROTECTED,
   caps: { wakes_per_head: 3, ci_rounds: 3, rounds: 30 },
-  by_tier: { skip: ready, trivial: ready, standard: ready, sensitive: ready },
-  unwatched: ready,
+  by_tier: { skip: ready(), trivial: { ...ready(), approve: "on" }, standard: { ...ready(), approve: "observe" }, sensitive: ready() },
+  unwatched: { merge: "ready" },
   stop_label: "ship:stop",
   ignore_authors: [],
   dependabot: "off",
@@ -84,7 +88,7 @@ const CAUTIOUS: Settings = {
 };
 // Unguarded at Ship's own policy layer once handed a PR (a person's PR still waits for `ship` or `/ship`); host rules,
 // code-owner reviews and kernel authority still apply.
-const FULL: Settings = { ...CAUTIOUS, protected: [], caps: { wakes_per_head: null, ci_rounds: null, rounds: null } };
+const FULL: Settings = { ...CAUTIOUS, protected: [], caps: { wakes_per_head: null, ci_rounds: null, rounds: null }, by_tier: { skip: ready(), trivial: { ...ready(), approve: "on" }, standard: { ...ready(), approve: "on" }, sensitive: { ...ready(), approve: "on" } }, unwatched: { merge: "ready" } };
 export const PRESETS = { cautious: CAUTIOUS, full: FULL };
 
 type Entry = z.infer<typeof Entry>;
@@ -96,7 +100,11 @@ function resolve(preset: "cautious" | "full", over: Entry): Settings {
   const s: Settings = structuredClone(PRESETS[preset]);
   const { preset: _p, caps, by_tier, unwatched, generated, ...plain } = over;
   for (const [k, v] of Object.entries(caps ?? {})) if (v !== undefined && z.enum(CAP_KEYS).safeParse(k).success) Object.assign(s.caps, { [k]: v });
-  for (const t of TIERS) if (by_tier?.[t]?.merge) s.by_tier[t] = { merge: by_tier[t].merge };
+  for (const t of TIERS) {
+    const own = by_tier?.[t];
+    // The tier's object is replaced, never changed in place.
+    s.by_tier[t] = { ...s.by_tier[t], ...(own?.merge ? { merge: own.merge } : {}), ...(own && "approve" in own && own.approve ? { approve: own.approve } : {}) };
+  }
   if (unwatched?.merge) s.unwatched = { merge: unwatched.merge };
   if (generated !== undefined) s.generated = generated === null ? null : { globs: generated.globs ?? [], command: generated.command ?? "", ...(generated.ci ? { ci: generated.ci } : {}) };
   Object.assign(s, Object.fromEntries(Object.entries(plain).filter(([, v]) => v !== undefined)));
@@ -130,7 +138,9 @@ export function effective(raw: unknown, repo: string, fleet: string[]): Settings
   const e = entryOf(r.repos?.[key]);
   // An entry that names no preset inherits the defaults' own fields; one that names a preset starts from it.
   if (e.preset) return resolve(e.preset, e);
-  return resolve(base, { ...d, ...e, caps: { ...d.caps, ...e.caps }, by_tier: { ...d.by_tier, ...e.by_tier }, unwatched: { ...d.unwatched, ...e.unwatched } });
+  // A tier's fields merge one by one: a repo's merge-only override keeps the defaults' approve for that tier.
+  const tiers = Object.fromEntries(TIERS.map((t) => [t, { ...d.by_tier?.[t], ...e.by_tier?.[t] }]));
+  return resolve(base, { ...d, ...e, caps: { ...d.caps, ...e.caps }, by_tier: tiers, unwatched: { ...d.unwatched, ...e.unwatched } });
 }
 
 /** One sentence per problem: the raw setting must be `{ defaults?, repos? }` of presets or maps of known fields. */
@@ -155,7 +165,10 @@ export function loosens(before: unknown, after: unknown, fleet: string[]): strin
     // `failing` merges green bumps unasked and `all` files a task for each; closing quiet human PRs too: the owner's.
     if (y.dependabot !== "off" && y.dependabot !== x.dependabot) add("dependabot");
     if (y.quiet_pr_days !== null && (x.quiet_pr_days === null || y.quiet_pr_days < x.quiet_pr_days)) add("quiet_pr_days");
-    for (const t of TIERS) if (y.by_tier[t].merge === "ready" && x.by_tier[t].merge !== "ready") add(`by_tier.${t}.merge`);
+    for (const t of TIERS) {
+      if (rank(APPROVE, y.by_tier[t].approve) > rank(APPROVE, x.by_tier[t].approve)) add(`by_tier.${t}.approve`);
+      if (y.by_tier[t].merge === "ready" && x.by_tier[t].merge !== "ready") add(`by_tier.${t}.merge`);
+    }
     if (y.unwatched.merge === "ready" && x.unwatched.merge !== "ready") add("unwatched.merge");
     if (y.fix.some((f) => !x.fix.includes(f))) add("fix");
     if (x.protected.some((p) => !y.protected.includes(p))) add("protected");

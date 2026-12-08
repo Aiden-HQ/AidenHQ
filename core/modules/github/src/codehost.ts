@@ -32,8 +32,28 @@ const Facts = { open_important: z.number().int().min(0).optional(), tier: z.stri
 const Verdict = z.union([z.object({ none: z.literal(true) }), z.object({ verdict: z.literal("pass"), ...Facts }), z.object({ verdict: z.literal("wait"), reasons: z.array(z.object({ text: z.string() })), ...Facts })]);
 type ReviewView = { review: Review; findings: number | null; tier: string | null };
 
+/** The App's own recorded approvals (`app_approvals`): one made on an earlier commit may still count for GitHub's rules, and one on this head is the App's. */
+async function appApprovals(ctx: HostApi, repo: string, number: number, head: string): Promise<{ stale: boolean; here: boolean }> {
+  const { rows } = await ctx.db.query("select bool_or(head <> $3) as stale, bool_or(head = $3) as here from app_approvals where repo = $1 and number = $2", [repo.toLowerCase(), number, head]);
+  return { stale: rows[0]?.stale === true, here: rows[0]?.here === true };
+}
+/** Whether one of the App's recorded approvals of this head is still an approval on GitHub; the records of those that are not are forgotten. */
+async function stillApproved(gh: GitHub, owner: string, name: string, number: number, head: string, ctx: HostApi): Promise<boolean> {
+  const { rows } = await ctx.db.query("select review_id::text as id from app_approvals where repo = $1 and number = $2 and head = $3", [`${owner}/${name}`.toLowerCase(), number, head]);
+  let held = false;
+  for (const r of rows) {
+    const got = await gh.raw(`/repos/${owner}/${name}/pulls/${number}/reviews/${r.id}`);
+    // A lookup that failed any other way is no answer: the state read fails rather than say the approval is gone.
+    if (got.status >= 300 && got.status !== 404) throw new HttpError(got.status, `GitHub ${got.status} for GET review ${r.id} of ${owner}/${name}#${number}: ${errorDetail(parse(got.body))}`);
+    if (got.status < 300 && z.looseObject({ state: z.string() }).safeParse(parse(got.body)).data?.state === "APPROVED") held = true;
+    else await ctx.db.query("delete from app_approvals where repo = $1 and number = $2 and review_id = $3", [`${owner}/${name}`.toLowerCase(), number, r.id]);
+  }
+  return held;
+}
+const STALE_APPROVAL = "the App's approval of an earlier commit may still count: Ship dismisses it first";
+
 /** Code review's verdict on the head, through the kernel; an answer out of shape refuses rather than passes. */
-async function reviewOf(ctx: HostApi, repo: string, number: number, head: string): Promise<ReviewView> {
+export async function reviewOf(ctx: HostApi, repo: string, number: number, head: string): Promise<ReviewView> {
   const v = Verdict.safeParse(await ctx.host("codehost.review_gate", { repo, number, head }));
   if (!v.success) throw new Refused(`code review's verdict on ${repo}#${number} could not be read: nothing was merged`);
   // No code review module answers (turned off, or failed to load): no verdict, so nothing merges.
@@ -334,7 +354,12 @@ export const codehostReads: Record<string, Read> = {
       const comments = a.comments ? await openMemberComments(gh, ctx, owner, name, a.number, a.comments) : undefined;
       // The review threads still open (a repo may require them resolved to merge): each with the comment github_pr_thread_resolve names.
       const open_threads = open ? await openThreads(gh, owner, name, a.number, pr) : [];
-      const decided = decide(state, pr.headRefOid, Date.now(), seen.review, path);
+      const app = await appApprovals(ctx, `${owner}/${name}`, a.number, pr.headRefOid);
+      const verdict = decide(state, pr.headRefOid, Date.now(), seen.review, path);
+      // An App approval left on an earlier commit may still count for GitHub's rules: nothing merges until it is dismissed.
+      // The App's approval on this head counts only while GitHub still holds that review as an approval (a maintainer may have dismissed it).
+      const appHere = app.here && verdict.do === "wait" && verdict.approval === true ? await stillApproved(gh, owner, name, a.number, pr.headRefOid, ctx) : app.here;
+      const decided = app.stale && verdict.do === "merge" ? ({ do: "wait", why: STALE_APPROVAL } as const) : verdict;
       // The task that opened it (the code host's own record, written only once GitHub confirmed the open): null for any other PR.
       const opened = (await ctx.db.query("select task_id::text as task from pr_tasks where repo = $1 and number = $2", [`${owner}/${name}`.toLowerCase(), a.number])).rows[0];
       // Opened by the kernel for the owner's app code: the PR GitHub confirmed (its number), or one from a branch recorded and not yet confirmed (a fork's PR of that name is another's).
@@ -358,6 +383,10 @@ export const codehostReads: Record<string, Read> = {
         review_requested: (pr.reviewRequests?.totalCount ?? 0) > 0,
         // A writer's latest opinionated review is an approval (the reviews GitHub counts, bots and readers apart).
         approved: (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "APPROVED"),
+        // The App's own approval (recorded when GitHub confirmed it) made on an earlier commit: GitHub may still count it, so Ship dismisses it first.
+        stale_app_approval: app.stale,
+        // The App's own approval stands on this head: a branch rule that still needs a review needs another reviewer's.
+        app_approved_here: appHere,
         open_threads,
         changes_requested: pr.reviewDecision === "CHANGES_REQUESTED" || (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "CHANGES_REQUESTED"),
         checks: checksOf(pr),
@@ -475,6 +504,7 @@ export const codehostWrites: Record<string, Write> = {
       const pre = decide(state, a.head, Date.now(), "unchecked", path);
       const d = pre.do === "wait" && pre.why === UNCHECKED ? decide(state, a.head, Date.now(), (await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)).review, path) : pre;
       if (d.do !== "merge") throw new Refused(`${d.do === "done" ? "done" : d.do}: ${owner}/${name}#${a.number} ${d.why}`);
+      if ((await appApprovals(ctx, `${owner}/${name}`, a.number, a.head)).stale) throw new Refused(`wait: ${owner}/${name}#${a.number} ${STALE_APPROVAL}`);
       const { mark: kept, pr_id: _id, ...rest } = a;
       // A stack ask is for entering the queue: a branch whose queue rule went away since is not a reason to merge directly.
       if (a.stack && d.via !== "queue") throw new Refused(`${owner}/${name}#${a.number} no longer goes through a merge queue: nothing was queued`);
@@ -708,11 +738,24 @@ const Created = z.looseObject({ number: z.number().int().positive() });
 export async function recordDelivered(tool: string, args: unknown, result: unknown, task: string | null, ctx: HostApi): Promise<void> {
   await announce(tool, args, result, ctx);
   if (tool === "pr_hold") return recordLift(args, ctx);
+  if (tool === "pr_approve") return recordApproval(args, result, ctx);
   if (tool !== "pr_open") return;
   const a = Opened.safeParse(args);
   const pr = Created.safeParse(result);
   if (!a.success || !pr.success || !task) return;
   await ctx.db.query("insert into pr_tasks (repo, number, branch, task_id) values ($1, $2, $3, $4) on conflict (repo, number) do nothing", [a.data.repo.toLowerCase(), pr.data.number, a.data.head, task]);
+}
+
+const Approved = z.object({ repo: z.string(), number: z.number().int(), head: z.string(), dismiss: z.array(z.number().int()).default([]), dismiss_only: z.boolean().optional() });
+/** An approval GitHub confirmed: the earlier ones it dismissed are forgotten, and its own review id is recorded with the head it stands on, so it is the App's. */
+async function recordApproval(args: unknown, result: unknown, ctx: HostApi): Promise<void> {
+  const a = Approved.safeParse(args);
+  if (!a.success) return;
+  const repo = a.data.repo.toLowerCase();
+  if (a.data.dismiss.length) await ctx.db.query("delete from app_approvals where repo = $1 and number = $2 and review_id = any($3::bigint[])", [repo, a.data.number, a.data.dismiss]);
+  const r = z.looseObject({ id: z.number().int().positive() }).safeParse(result);
+  if (a.data.dismiss_only || !r.success) return;
+  await ctx.db.query("insert into app_approvals (repo, number, review_id, head) values ($1, $2, $3, $4) on conflict do nothing", [repo, a.data.number, r.data.id, a.data.head]);
 }
 
 const Lifted = z.object({ repo: z.string(), number: z.number().int(), label: z.literal("remove") });

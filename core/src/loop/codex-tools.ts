@@ -4,7 +4,7 @@ import { errText, inputValidator, type AttemptRef } from "../kinds/index.ts";
 import type { AgentCalls, AgentTool } from "../sandbox/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import { readContext } from "./context.ts";
-import { runCall } from "./dispatch.ts";
+import { callKind, runCall } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import { suspends, type ToolView } from "./render.ts";
 import { coreToolOf } from "./tools.ts";
@@ -33,6 +33,9 @@ export const RunState = z.object({
   // A call armed a wake of this task (dispatch's `armed`).
   armed: z.literal(true).optional(),
   created: z.number().int().default(0),
+  // What the run read (labels for a scheduled run's close note), and whether a call changed anything but its own close.
+  reads: z.array(z.string()).optional(),
+  wrote: z.literal(true).optional(),
   // Advisor calls this run made: the cap holds across the run's calls, as the loop's per-run counter does.
   advice: z.number().int().default(0),
   // Why the box was stopped for making no progress (the reconciler's watchdog), the words its notice carries.
@@ -123,6 +126,11 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         }
         if (r.reply) s.reported = s.reported ? `${s.reported}\n\n${r.reply}` : r.reply;
         if (r.moved && !(tool.connection === "core" && coreToolOf(tool.tool)?.status)) s.worked = true;
+        if (r.moved) {
+          const did = callKind(tool, parsed.data, r.close !== undefined || r.reply !== undefined);
+          if (did.read) s.reads = [...new Set([...(s.reads ?? []), did.read])].slice(-50);
+          if (did.wrote) s.wrote = true;
+        }
         // A Codex turn's question ends the turn and its answer wakes the task: it is armed.
         if (r.armed || (isAsk(tool) && r.moved)) s.armed = true;
         s.created = env.counters.created;

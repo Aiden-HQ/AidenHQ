@@ -478,7 +478,10 @@ export function createExecutor(d: Deps): Executor {
     const wrote = requests.findLastIndex((q) => q.expect === undefined);
     const last = answers[wrote] ?? null;
     const answer = keep.success ? Object.fromEntries(keep.data.flatMap((k) => (isMap(last) && Object.hasOwn(last, k) ? [[k, last[k]]] : []))) : last;
-    return { outcome: "delivered", result: redactValue(capped(answer, r), secrets) };
+    // A plan's `report` joins the vendor's answer (an empty one, as Gmail's batchModify gives, is just the report).
+    const report = rendered.data.report;
+    const said = report ? { ...(isMap(answer) ? answer : answer === null || answer === "" ? {} : { answer }), ...report } : answer;
+    return { outcome: "delivered", result: redactValue(capped(said, r), secrets) };
   }
 
   // An http write whose answer was lost: the owning module's `hook:status` may read the vendor for this write's own mark
