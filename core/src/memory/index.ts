@@ -208,17 +208,17 @@ async function rewriteOnce(tx: Tx, ws: WorkspaceId, agent: AgentId, r: { facts: 
   const now = await live(tx, ws, agent);
   if (r.digest !== digestOf(now)) return refuse("memory_changed", "memory changed since you read it: memory_read again, then rewrite");
   const next: { id?: string; day: string; src: string; fact: string }[] = [];
-  for (const raw of r.facts) {
+  for (const [n, raw] of r.facts.entries()) {
     const kept = now.find((m) => m.day === raw.date && m.src === raw.src && m.fact === raw.fact);
     const l = kept ?? { day: raw.date, src: redactLine(raw.src), fact: redactLine(raw.fact) };
     if (!kept) {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(l.day) || Number.isNaN(Date.parse(l.day)) || new Date(`${l.day}T00:00:00Z`).toISOString().slice(0, 10) !== l.day) return refuse("bad_date", `"${l.fact.slice(0, 60)}" needs its date as YYYY-MM-DD`);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(l.day) || Number.isNaN(Date.parse(l.day)) || new Date(`${l.day}T00:00:00Z`).toISOString().slice(0, 10) !== l.day) return refuse("bad_date", `facts[${n}] needs its date as YYYY-MM-DD`);
       const bad = lineRefusal(l.fact, l.src);
       if (bad) return bad;
       const gone = await tx.query("select 1 from core.memory_tombstones where workspace_id = $1 and agent_id = $2 and mark = $3", [ws, agent, mark(l.fact)]);
-      if (gone.rowCount) return refuse("forgotten", `"${l.fact.slice(0, 60)}" was forgotten and stays forgotten`);
+      if (gone.rowCount) return refuse("forgotten", `facts[${n}] was forgotten and stays forgotten`);
     }
-    if (next.some((x) => norm(x.fact) === norm(l.fact))) return refuse("duplicate", `"${l.fact.slice(0, 60)}" is listed twice`);
+    if (next.some((x) => norm(x.fact) === norm(l.fact))) return refuse("duplicate", `facts[${n}] repeats an earlier line`);
     next.push(l);
   }
   if (sizeOf(next) > MEMORY_MAX) return refuse("memory_full", `the rewrite is ${sizeOf(next)} characters, over ${MEMORY_MAX}: merge or drop more lines`);
