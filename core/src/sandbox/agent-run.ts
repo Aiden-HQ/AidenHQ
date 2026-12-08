@@ -169,7 +169,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
         const deadline = new Date(d.now().getTime() + RUN_MIN * 60_000);
         // Built through the runner's own schema, so a spec the box would refuse fails here, loudly.
         const spec = AgentSessionSpec.parse({
-          mode: "agent", sandbox: id, agent: ask.agentName, harness: "codex", model: ask.model, effort: ask.effort, models: [...new Set([ask.model, ...review])], skills: ask.skills,
+          mode: "agent", sandbox: id, agent: ask.agentName, harness: "codex", model: ask.model, effort: ask.effort, models: [...new Set([ask.model, ...(untrusted ? [] : review)])], skills: ask.skills,
           // An untrusted task's box brings no repo its text names (ADR 0022: its code reaches nothing beyond what it holds).
           repos: untrusted ? [] : ask.repos, notes: untrusted ? [] : ask.notes, web: ask.web && !untrusted, handbook: thread.handbook, fresh: thread.fresh, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
         });
