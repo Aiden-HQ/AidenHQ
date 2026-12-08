@@ -103,9 +103,9 @@ test("an Enterprise Grid organization or any other workspace address is reported
     const id = await envFor(h.ctx, account).identity(true);
     return { id, hosts: h.hostCalls };
   };
-  // An organization-wide install: the organization's address and E-id, and the team id may be absent.
-  const org = await run("grid-org", { url: "https://acme.enterprise.slack.com/", enterprise_id: "E0ORG1", is_enterprise_install: true });
-  expect(org.id).toEqual({ team: "E0ORG1", domain: "acme.enterprise.slack.com", user: "UME" });
+  // An organization-wide install: the organization's address, and the board's link id is the organization's E-id.
+  const org = await run("grid-org", { url: "https://acme.enterprise.slack.com/", team_id: "T0HOME1", enterprise_id: "E0ORG1", is_enterprise_install: true });
+  expect(org.id).toEqual({ team: "T0HOME1", domain: "acme.enterprise.slack.com", user: "UME" });
   expect(org.hosts).toEqual([["account.identify", { hosts: { "acme.enterprise.slack.com": "E0ORG1" } }]]);
   // A workspace of that organization keeps its own address and team id.
   const ws = await run("grid-ws", { url: "https://acme.slack.com/", team_id: "T0WS1", enterprise_id: "E0ORG1", is_enterprise_install: false });

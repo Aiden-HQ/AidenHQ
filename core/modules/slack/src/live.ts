@@ -95,8 +95,7 @@ export function envFor(ctx: Host, account: string): Env {
       const me = await call(ctx, "auth.test", {}, { credential: true });
       const host = workspaceHost(str(me.url));
       if (!host) throw new Error(`slack: workspace ${account} has no known address yet`);
-      // An organization-wide install (Enterprise Grid) reports the organization's E-id and may carry no team id.
-      const team = str(me.team_id) ?? str(me.enterprise_id) ?? fail(`slack: workspace ${account} has no team id`);
+      const team = str(me.team_id) ?? fail(`slack: workspace ${account} has no team id`);
       const id = { team, domain: host, user: str(me.user_id) ?? "" };
       // The webhook maps a verified team back to the account that signed in to it. Every reconcile of a connected account
       // learns it again, so the newest mapping of a team belongs to an account that is still connected.

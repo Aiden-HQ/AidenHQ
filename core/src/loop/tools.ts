@@ -10,7 +10,7 @@ import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { agentReview, assign, comment, fleetStatus, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
-import { resolveHolder } from "./assignee.ts";
+import { ownerHolder, resolveHolder } from "./assignee.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
@@ -114,7 +114,8 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         parent = TaskId.parse(t.id);
       }
       // Left out, the task goes to the owner's board (as legacy's did); named, the one resolver reads the name.
-      const held = await resolveHolder(store, ws, p.assignee === undefined ? "owner" : typeof p.assignee === "string" ? p.assignee : p.assignee.agent, a.agent);
+      const named = p.assignee;
+      const held = named === undefined ? await ownerHolder(store, ws) : await resolveHolder(store, ws, named, a.agent);
       if (!("found" in held)) return error(held.code, held.error);
       const assignee = held.found;
       const fields = { title: p.title, needsRequest: true as const, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}) };
@@ -266,7 +267,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       if (p.unblock && !settler) return error("not_the_settler", "only the fleet's settler drops a task's blockers");
       // A chat or a feed belongs to its agent: hand the work over as a task under it instead.
       if (await standingTask(store, ws, t.id)) return error("standing_task", "a chat or a feed stays with its agent; create a task for the other agent instead");
-      const target = p.to === undefined ? undefined : await resolveHolder(store, ws, p.to, a.agent, { owner: false });
+      const target = p.to === undefined ? undefined : await resolveHolder(store, ws, { agent: p.to }, a.agent, { owner: false });
       if (target && !("found" in target)) return error(target.code, target.error);
       const to = target && "agent" in target.found ? target.found.agent : undefined;
       if (p.to === undefined && p.comment === undefined) return error("bad_args", "name the agent it goes to (`to`), or put it back in work with its agent with a `comment`");
