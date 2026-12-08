@@ -405,7 +405,7 @@ export function createAccess(o: {
     const gqlErrors = Array.isArray(body.errors) ? (body.errors as { type?: unknown; message?: unknown }[]) : []; // as: GitHub's GraphQL errors array, each read for two optional fields
     if (path === "/graphql" && res.status < 300 && gqlErrors.some((e) => e?.type === "RATE_LIMITED" || /rate limit/i.test(String(e?.message ?? "")))) {
       const retry = Number(res.headers.get("retry-after"));
-      if (gqlErrors.some((e) => SECONDARY.test(String(e?.message ?? "")))) return secondary(retry);
+      if (res.headers.get("x-ratelimit-remaining") !== "0" && gqlErrors.some((e) => SECONDARY.test(String(e?.message ?? "")))) return secondary(retry);
       const reset = Number(res.headers.get("x-ratelimit-reset")) * 1000;
       const until = Number.isFinite(retry) && retry > 0 ? now() + retry * 1000
         : res.headers.get("x-ratelimit-remaining") === "0" && Number.isFinite(reset) && reset > now() ? reset
