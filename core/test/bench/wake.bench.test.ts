@@ -12,7 +12,7 @@ const WAKES = 220;
 const WARM_UP = 20;
 const HANDBOOK = "Follow the owner's standing rules for triage and follow-ups. ".repeat(340).slice(0, 20_000);
 
-const Stamps = z.object({ claimed: z.number(), launched: z.number() });
+const Stamps = z.object({ claimed: z.number() });
 
 let w: LoopWorld | undefined;
 afterAll(async () => {
@@ -71,8 +71,12 @@ test(
     const skew = pct(offsets, 50);
     const local = (dbMs: number) => dbMs - performance.timeOrigin - skew;
 
+    // The launch request is visible to the launcher when its transaction commits: its `sandbox` notification is the end mark.
+    let notified: number | undefined;
+    const listening = await l.core.store.listen("sandbox", { notify: () => void (notified ??= performance.now()), reconnected: () => undefined });
     const rows: { total: number; claim: number; guard: number }[] = [];
     for (let i = 0; i < WAKES; i++) {
+      notified = undefined;
       const boxes = Number((await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n);
       const attempts = (await l.attempts(task)).length;
       await l.tx((x) => comment(x, task, { body: `Message ${i}: what changed since the last update?`, by: l.owner }));
@@ -85,15 +89,16 @@ test(
       const t = Stamps.parse(
         (
           await l.q(
-            `select (extract(epoch from a.started_at) * 1000)::float8 as claimed,
-                    (select extract(epoch from min(created_at)) * 1000 from core.sandboxes where task_id = a.task_id and created_at >= a.started_at)::float8 as launched
+            `select (extract(epoch from a.started_at) * 1000)::float8 as claimed
              from core.attempts a where a.task_id = $1 order by a.started_at desc limit 1`,
             [task],
           )
         )[0],
       );
-      rows.push({ total: local(t.launched) - committed, claim: local(t.claimed) - committed, guard: t.launched - t.claimed });
+      const launched = z.number().parse(notified);
+      rows.push({ total: launched - committed, claim: local(t.claimed) - committed, guard: launched - local(t.claimed) });
     }
+    await listening.close();
     const measured = rows.slice(WARM_UP);
     const col = (k: keyof (typeof rows)[number]) => measured.map((r) => r[k]);
     const p50 = pct(col("total"), 50);

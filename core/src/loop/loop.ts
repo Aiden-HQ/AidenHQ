@@ -72,12 +72,11 @@ export function createLoop(d: LoopDeps): {
       return {
         body:
           run ??
+          // The run fails, so the work stays owed and is retried on its backoff once the kernel runs computers.
           (async (a) => {
             d.log("loop: an agent's run can't start: this kernel runs no agent computers", { task: a.task });
-            const { rows } = await store.pool.query("select chat_agent is not null as chat from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task]);
-            if (rows[0]?.chat === true) return { reply: NO_COMPUTERS };
             await a.notice("no-computers", NO_COMPUTERS);
-            return {};
+            throw new Error(NO_COMPUTERS);
           }),
         // The reviewer of destructive writes, billed and replayed like every other model call of the run.
         review: createReviewer({ store, models: d.models, prompts: d.prompts, billedCall: billing.billedCall, dayStart: (now) => startOfDay(now, d.facts().timezone), now: d.now }),

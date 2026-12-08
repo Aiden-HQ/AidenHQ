@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
-import { refuse, SandboxId, WriteId } from "../kinds/index.ts";
+import { Authority, refuse, SandboxId, WriteId } from "../kinds/index.ts";
 import { AgentModels, type ProviderId } from "../models/index.ts";
-import { PolicyRefused } from "../policy/index.ts";
+import { lowest, PolicyRefused } from "../policy/index.ts";
 import { sandboxIdOf, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
@@ -89,6 +89,19 @@ export const PAUSE_MS = 5 * 60_000;
 const NO_WORK_RETRIES = 5;
 const NO_WORK_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, with no code change. Say continue to try again.";
 
+// A run woken (its reminder, its blocker or child settling, a note from outside the fleet, its own check-in) that ends with
+// nothing said, closed or armed on a task its agent still holds goes back once: the follow-up it was woken for would otherwise
+// be dropped without a word.
+const SILENT_END =
+  'You are ending this run after a wake with no reply, nothing closed and nothing armed to wake you, and this task is still yours. If you are still watching something here, arm its wake now (how you work, "Waiting"), or say in a short reply what happens next; if nothing is left open, end with exactly NO_REPLY.';
+const WAKES = new Set(["reminder", "retry", "unblocked", "child.done", "child.blocked", "child.failed", "import.wake"]);
+const InputKind = z.object({ kind: z.string() });
+function isWake(n: AttemptCtx["inputs"][number], self: AttemptCtx["agent"]): boolean {
+  const kind = InputKind.safeParse(n.body).data?.kind;
+  if (kind && WAKES.has(kind)) return true;
+  return kind === "comment" && (n.sender.kind === "system" || (n.sender.kind === "connector" && !n.sender.attestedOwner) || (n.sender.kind === "agent" && n.sender.agent === self));
+}
+
 // The run's agent still holds its open task and nothing is armed to wake it there: no reminder, blocker, open child task or
 // subscription (a feed), and no wait a module holds (`waits`, asked only when the core's own tables show none). A module that
 // can't answer is logged and counts as holding none. Journaled by the caller, so a rerun decides the same.
@@ -162,6 +175,24 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       ),
     );
     if (settled.rowCount) return { close: "done" };
+    // An attempt the owned loop left suspended on its own question resumes here: the stored reply lowers its authority, as the
+    // loop's ask did, before its box (whose calls act with the attempt row's authority) reads that reply on the thread.
+    a.authority = Authority.parse(
+      await a.step("codex:asked", () =>
+        store.tx(async (tx) => {
+          const { rows } = await tx.query(
+            `select t.authority, r.payload->>'authority' as replied from core.attempts t
+             left join core.wait_results r on r.workspace_id = t.workspace_id and r.wait = t.waiting->>'name'
+             where t.workspace_id = $1 and t.id = $2 and t.waiting->>'kind' = 'reply'`,
+            [a.ws, a.attempt],
+          );
+          if (!rows[0]) return a.authority;
+          const authority = lowest([Authority.parse(rows[0].authority), ...(rows[0].replied ? [Authority.parse(rows[0].replied)] : [])]);
+          await tx.query("update core.attempts set waiting = null, authority = $3 where workspace_id = $1 and id = $2", [a.ws, a.attempt, authority]);
+          return authority;
+        }),
+      ),
+    );
 
     // A self-task holding a write the owner approved sends that same write first; its result goes into the turn. A send whose
     // delivery is unknown stays held: the turn ends, and the owner's word on it is the next input.
@@ -218,6 +249,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       let markup = false;
       // Whether a final promising a follow-up was sent back once (the loop's rule), and whether an earlier turn armed a wake.
       let followUp = false;
+      let silentChecked = false;
       let armedBefore = false;
       let prompt = { prompt: p.prompt, fullPrompt: p.fullPrompt };
       // How often a summoned reply the conversation refused for its words went back (at most REPLY_TRIES).
@@ -308,6 +340,14 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           carry();
           turn++;
           prompt = { prompt: FOLLOW_UP_CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${FOLLOW_UP_CONTINUE}` };
+          continue;
+        }
+        const silentEnd = end.exit === "done" && (end.final.trim() === "" || end.final.trim() === NO_REPLY || SILENT.test(end.final));
+        if (!silentChecked && silentEnd && !armedBefore && !state.close && !state.reported && a.inputs.some((n) => isWake(n, a.agent)) && z.boolean().parse(await a.step(`codex:${turn}:silent`, () => heldUnarmed(store, a, d.waits)))) {
+          silentChecked = true;
+          carry();
+          turn++;
+          prompt = { prompt: SILENT_END, fullPrompt: `${p.fullPrompt}\n\n${SILENT_END}` };
           continue;
         }
         // An Engineer's run that only wrote a message goes back, a few times, then says it stopped (legacy MAX_RAN_TRIES).

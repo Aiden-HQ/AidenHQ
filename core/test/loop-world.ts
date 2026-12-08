@@ -65,6 +65,8 @@ export async function loopWorld(
     fetchPage?: PageFetch;
     searchTasks?: TaskSearch;
     codexPrompt?: CodexPrompt;
+    // A kernel wired with no launcher (no agent computers).
+    noComputers?: true;
     // Boxes the test ends itself (codex-body.test's `ends`), rather than as scripted runs.
     manualBoxes?: true;
     // The install's provider as the loop reads it (OpenRouter's models either way): a test switches it mid-run.
@@ -134,7 +136,7 @@ export async function loopWorld(
     ...(o.gate ? { gate: o.gate } : {}),
     ...(o.attempts ? { attempts: o.attempts } : {}),
     ...(o.leaseSeconds ? { leaseSeconds: o.leaseSeconds } : {}),
-    sandbox,
+    ...(o.noComputers ? {} : { sandbox }),
     ...(o.sources ? { sources: o.sources } : {}),
     ...(o.attests ? { attests: o.attests } : {}),
   });

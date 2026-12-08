@@ -543,6 +543,30 @@ test("a report on a task that is part of none is the run's reply there", async (
   expect((await w.comments(chat)).map((c) => c.body)).toContain("Generation 6 is live.\n\nNothing else moved.");
 });
 
+test("a run woken by its reminder that would end silent with nothing armed goes back once; the owner's word never does", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w, "aiden");
+  const at = new Date(Date.now() + 3_600_000);
+  w.replyAs(agent, { events: calls(call("c1", "core__remind_at", { at: at.toISOString(), note: "check the deploy" })) }, { events: answer("Reminder set.") });
+  await say(w, chat, "check the deploy in an hour");
+  await w.settled(chat, 2);
+  // The reminder comes due: the first silent end goes back with what is missing, the second ends the run.
+  w.replyAs(agent, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") });
+  const before = (await w.specs(agent)).length;
+  w.clock.offsetMs = 3_601_000;
+  await w.core.pass();
+  await w.settled(chat, 3);
+  const after = (await w.specs(agent)).slice(before);
+  expect(after).toHaveLength(2);
+  expect(after[1]?.prompt).toContain("nothing armed to wake you");
+  // The owner's "thanks" needs no answer: one silent end, no second turn.
+  w.replyAs(agent, { events: answer("NO_REPLY") });
+  const thanked = (await w.specs(agent)).length;
+  await say(w, chat, "thanks");
+  await w.settled(chat, 4);
+  expect((await w.specs(agent)).length - thanked).toBe(1);
+}, 20_000);
+
 test("a task filed with a priority has it from the start, and an unknown priority files nothing", async () => {
   w = await loopWorld();
   const agent = await w.agent("filer");

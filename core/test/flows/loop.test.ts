@@ -404,3 +404,14 @@ test("an engineer run that only posted status messages and ended on a plan line 
   expect((await w.comments(c)).map((x) => x.body).at(-1)).toBe("Nothing to build here.");
   expect(await w.specs(plain)).toHaveLength(1);
 });
+
+test("a kernel with no agent computers fails each run loudly and keeps the work owed", async () => {
+  w = await loopWorld({ noComputers: true });
+  const agent = await w.agent("worker");
+  const task = await w.task(agent, { title: "do it" });
+  await until("the run failed", async () => (await w?.attempts(task))?.some((x) => x.state === "failed"));
+  expect((await w.attempts(task))[0]?.why).toContain("runs no agent computers");
+  expect(JSON.stringify(await w.q("select body from events.log where kind = 'notice.owner' and task_id = $1", [task]))).toContain("runs no agent computers");
+  // The work is still owed: the failed item waits for its retry, not acked.
+  expect((await w.q("select fails, acked < revision as owed from core.pending where task_id = $1", [task]))[0]).toEqual({ fails: 1, owed: true });
+});
