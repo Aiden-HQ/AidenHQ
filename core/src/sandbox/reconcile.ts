@@ -10,7 +10,7 @@ import { SandboxId, TaskId, WorkspaceId, checkInputKey } from "../kinds/index.ts
 import { claudeErrorKind } from "../models/index.ts";
 import { closeEnvelope, interruptChildren, recordPlanCost, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { resumeWait, serialPass } from "../work/index.ts";
+import { RECORD_DAYS, resumeWait, serialPass } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { BUILDKIT_IMAGE } from "../../launcher/protocol.ts";
 import { CheckSpec } from "./check.ts";
@@ -57,7 +57,6 @@ const AgentBox = z.looseObject({ mode: z.literal("agent") });
 const SESSION_LIMITS: Limits = { memoryMb: 8192, cpus: 4, pids: 4096 };
 const LOCK = "select pg_try_advisory_lock(hashtext('sandbox-reconciler')) as ok";
 const UNLOCK = "select pg_advisory_unlock(hashtext('sandbox-reconciler'))";
-const RECORD_DAYS = 62;
 const RETAIN_BATCH = 25;
 const RUN_DAYS = 14;
 const DAY = 86_400_000;

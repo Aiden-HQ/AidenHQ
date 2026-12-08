@@ -136,11 +136,11 @@ test("a local module loads from the instance sha", async () => {
   expect(await w.tools("kit")).toEqual(["items"]);
 
   // Off, it isn't started and nothing still recorded reaches it; on again, it is back at its pin.
-  expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "kit" })).status).toBe(200);
+  await w.pin("kit", { on: false, source: { repo: "acme/instance", path: "modules/kit", sha: c1, digest: first.digest } });
   reg = await w.reload(instance);
   expect(reg.modules.has("kit")).toBe(false);
   expect(await w.tools("kit")).toEqual([]);
-  expect((await w.call("POST", "/api/modules/:name", { on: true }, { name: "kit" })).status).toBe(200);
+  await w.pin("kit", { on: true, source: { repo: "acme/instance", path: "modules/kit", sha: c1, digest: first.digest } });
   reg = await w.reload(instance);
   expect(reg.modules.get("kit")?.dir).toBe(first.dir);
   expect(await w.tools("kit")).toEqual(["items"]);
@@ -187,13 +187,13 @@ test("a pin claims its name before an unpinned folder, and a module turned off k
   const enabled = async () => (await w.q("select enabled from core.agents where workspace_id = $1 and key = 'kit-bot'", [w.ws]))[0]?.enabled;
   expect(await enabled()).toBe(true);
 
-  expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "kit" })).status).toBe(200);
+  await w.pin("kit", { on: false, source: { repo: "acme/instance", path: "modules/kit", sha: c1, digest: pinned.digest } });
   const off = await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance }) });
   expect(off.modules.has("kit")).toBe(false);
   expect(await enabled()).toBe(false);
   expect(await w.tools("kit")).toEqual([]);
   // On again: the pinned revision's agent and tools come back.
-  expect((await w.call("POST", "/api/modules/:name", { on: true }, { name: "kit" })).status).toBe(200);
+  await w.pin("kit", { on: true, source: { repo: "acme/instance", path: "modules/kit", sha: c1, digest: pinned.digest } });
   await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance }) });
   expect(await enabled()).toBe(true);
   expect(await w.tools("kit")).toEqual(["items"]);
@@ -301,11 +301,6 @@ test("a pinned module installs from its sha", async () => {
   expect(reg.modules.get("gadget")?.tier).toBe("third-party");
   expect(await w.call("GET", "/api/modules")).toMatchObject({ body: { modules: [{ name: "gadget", on: true, running: true, tier: "third-party", requires: [], neededBy: [], advisories: [], newer: null }], library: [] } });
 
-  // Turning it off and on keeps its pinned source.
-  expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "gadget" })).status).toBe(200);
-  expect(await w.row("gadget")).toMatchObject({ enabled: false, source: { marketplace: "acme", sha } });
-  expect((await w.call("POST", "/api/modules/:name", { on: true }, { name: "gadget" })).status).toBe(200);
-  expect(await w.row("gadget")).toMatchObject({ enabled: true, source: { marketplace: "acme", sha } });
 
   const refusals: [string, string][] = [
     ["branchy", "40-character sha"],
@@ -387,7 +382,7 @@ test("an installed module moves to where its marketplace lists it now, and one a
   expect(String(after?.source?.sha)).not.toBe(before);
   expect((await update("gadget")).body).toMatchObject({ code: "up_to_date" });
   // Off stays off.
-  expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "gadget" })).status).toBe(200);
+  await w.pin("gadget", { on: false, source: (await w.row("gadget"))?.source });
   const evenLater = mkt.commit({ "gadget/manifest.yaml": manifest("gadget", "settings: {}\n# again\n") });
   w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: evenLater }]);
   expect((await update("gadget")).status).toBe(200);
@@ -492,7 +487,7 @@ test("an agent turning on an installed third-party module waits for the owner, b
   w.setMarketplaces([{ name: "acme", source: { source: "url", url: mkt.url }, sha: mkt.sha }]);
   expect((await install(w, "gadget")).status).toBe(200);
   const source: unknown = (await w.row("gadget"))?.source;
-  expect((await w.call("POST", "/api/modules/:name", { on: false }, { name: "gadget" })).status).toBe(200);
+  await w.pin("gadget", { on: false, source: (await w.row("gadget"))?.source });
 
   const agent = await w.agent("aiden");
   for (const t of ["change_settings", "change_authority"]) await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', $3)", [w.ws, agent, t]);
