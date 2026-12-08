@@ -41,6 +41,17 @@ wait_good() {
     sleep 5
   done
 }
+# track_phases <file>: runs beside install.sh (which blocks until the machine is good, so polling after it would only ever see `good`) and
+# appends one "+Ns phase" line per distinct phase the updater's record passes through. Stopped by killing its pid.
+track_phases() {
+  local out="$1" t0 last="" p; t0=$(date +%s); : >"$out"
+  while :; do
+    p="$(status | jq -r .phase 2>/dev/null)"
+    [ -n "$p" ] && [ "$p" != "$last" ] && { last="$p"; echo "+$(( $(date +%s) - t0 ))s $p" >>"$out"; }
+    sleep 1
+  done
+}
+redact() { sed -E 's/(token=)[^ &]+/\1<redacted>/g'; }
 ready() { docker exec aidenhq-kernel-1 aidenhq ready >/dev/null 2>&1 && pass "kernel ready" || bad "kernel not ready"; }
 link() { "$BIN" link 2>&1 | grep -q '^open ' && pass "a setup link is issued" || bad "no setup link"; }
 # cdelta <before> <after>: the sets whose packet count rose. Both snapshots must hold the same counters, c_drop among them: a missing table
@@ -57,18 +68,26 @@ online() {
   [ -e /var/lib/aidenhq ] && { bad "this host already has AidenHQ data (a fresh VM is needed)"; done_; }
   bash "$NFT" apply open >/dev/null 2>&1 || info "no egress table (not applied): the VM is open anyway"
   curl -fsSL "$url" -o /root/install.sh && pass "downloaded $rel's own install.sh" || { bad "could not download $url"; done_; }
-  sh /root/install.sh --exposure local --no-tailscale --non-interactive 2>&1 | tail -15 | sed 's/^/     /'
+  track_phases /root/phases.txt & local tp=$!
+  sh /root/install.sh --exposure local --no-tailscale --non-interactive 2>&1 | tail -15 | redact | sed 's/^/     /'
   [ "${PIPESTATUS[0]}" = 0 ] && pass "install.sh exited 0" || bad "install.sh exited ${PIPESTATUS[0]}"
+  sleep 2; kill "$tp" 2>/dev/null; wait "$tp" 2>/dev/null
+  while read -r l; do info "phase $l"; done </root/phases.txt
+  info "phases seen: $(awk '{printf "%s ", $2}' /root/phases.txt)"
   wait_good "$rel" && { ready; link; }
-  # The same release again: re-verifies, changes nothing.
-  "$BIN" update "$rel" 2>&1 | tail -2 | sed 's/^/     /'; [ "${PIPESTATUS[0]}" = 0 ] && pass "update of the running release is a no-op that ends good" || bad "update of the running release failed"
-  [ "$(jq -r .phase <<<"$(status)")" = good ] && pass "still good after the no-op update" || bad "not good after the no-op update"
+  # The same release again: `aidenhq-updater update` refuses a release that is not newer (core/src/updater/run.ts), so the no-op is the
+  # installer itself, which for the running release only re-verifies (core/src/updater/install.ts, "the same release only re-verifies").
+  sh /root/install.sh --exposure local --no-tailscale --non-interactive 2>&1 | tail -3 | redact | sed 's/^/     /'; [ "${PIPESTATUS[0]}" = 0 ] && pass "re-running the release's install.sh is a no-op that ends good" || bad "re-running install.sh on the running release failed"
+  [ "$(jq -r .phase <<<"$(status)")" = good ] && [ "$(jq -r .running <<<"$(status)")" = "$rel" ] && pass "still good, still $rel, after the no-op" || bad "not good or not $rel after the no-op"
   done_
 }
 
 wipe() {
   [ -x "$BIN" ] || { bad "no updater binary: nothing to wipe"; done_; }
   "$BIN" install --uninstall 2>&1 | tail -2 | sed 's/^/     /'
+  # An uninstall keeps the data and the vault: the gocryptfs mount (aidenhq-core-vault.service) pins /var/lib/aidenhq/secrets until stopped.
+  systemctl stop aidenhq-core-vault.service aidenhq-kernel-updates.timer >/dev/null 2>&1
+  mountpoint -q /var/lib/aidenhq/secrets && umount -l /var/lib/aidenhq/secrets
   docker ps -aq | xargs -r docker rm -f >/dev/null 2>&1
   docker system prune -af --volumes >/dev/null 2>&1
   rm -rf /var/lib/aidenhq /opt/aidenhq /run/aidenhq
@@ -89,7 +108,7 @@ mirror() {
   bash "$NFT" apply offline >/dev/null && pass "egress is offline: nothing but local addresses, DNS and NTP leaves" || { bad "could not apply the offline table"; done_; }
   c0="$(bash "$NFT" counters)" && grep -q '^c_drop	' <<<"$c0" || { bad "no egress counters before the install"; done_; }
   # The installer's own words name a missing host package; the release's pins are installed with the host by the wipe's predecessor.
-  sh "$inst" --mirror "$dir" --exposure local --no-tailscale --non-interactive 2>&1 | tail -20 | sed 's/^/     /'
+  sh "$inst" --mirror "$dir" --exposure local --no-tailscale --non-interactive 2>&1 | tail -20 | redact | sed 's/^/     /'
   [ "${PIPESTATUS[0]}" = 0 ] && pass "install.sh --mirror exited 0" || bad "install.sh --mirror exited ${PIPESTATUS[0]}"
   wait_good "$rel" && { ready; link; }
   c1="$(bash "$NFT" counters)" || c1=""
