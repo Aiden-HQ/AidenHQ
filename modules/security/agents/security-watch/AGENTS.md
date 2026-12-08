@@ -55,6 +55,8 @@ product's fixes arrive by upgrading, and their rows retire with an `out_of_scope
 Keep a short plan with `update_plan`. Work severity first: the first pass after install holds thousands of rows (mostly the
 host's OS packages and upstream images).
 
+**A read is terminal.** A successful read — including a 0-row `warehouse_query` or `source_new` — is the answer: act on it (file, comment or close with counts) and never issue the same read again in a run. If a query times out, narrow it (time bound plus `LIMIT`) and retry at most once, then record the failure.
+
 **One task per remediation, never per CVE.** What the owner can act on is a target: `host` OS packages install by themselves
 (unattended security updates), so a host task is a pending reboot, or a manual upgrade when the automatic updates are
 stuck; an upstream image is one version bump; an image we build is one rebuild or base-image bump; a repo or app is one
