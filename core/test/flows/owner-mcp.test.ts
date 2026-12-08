@@ -438,23 +438,23 @@ test("change_settings through MCP is the owner's own save, and a stale base is r
   const x = await setup();
   const rowOf = async () => {
     const s = z.object({ rows: z.array(z.object({ key: z.string(), rev: z.number(), value: z.unknown() }).loose()) }).parse(await x.direct("GET", "/api/settings", { input: { scope: "core" } }));
-    const r = s.rows.find((v) => v.key === "setting:owner_name");
-    if (!r) throw new Error("no owner_name row");
+    const r = s.rows.find((v) => v.key === "setting:instance_name");
+    if (!r) throw new Error("no instance_name row");
     return r;
   };
   const base = (await rowOf()).rev;
-  const change = (value: string) => ({ changes: [{ subject: { kind: "setting", key: "owner_name" }, value, base }] });
+  const change = (value: string) => ({ changes: [{ subject: { kind: "setting", key: "instance_name" }, value, base }] });
   const saved = await x.data("change_settings", change("Lab"));
-  expect(saved).toMatchObject({ rev: { "setting:owner_name": expect.any(Number) } });
+  expect(saved).toMatchObject({ rev: { "setting:instance_name": expect.any(Number) } });
   expect(await rowOf()).toMatchObject({ value: "Lab" });
   // It applied at once as the owner's own save through the MCP: no write, no decision, a revision by the owner via mcp.
-  expect(await x.direct("GET", "/api/settings/revisions", { input: { subject: "setting:owner_name" } })).toMatchObject({ revisions: [{ by: { kind: "user", name: "You" }, via: "mcp" }] });
+  expect(await x.direct("GET", "/api/settings/revisions", { input: { subject: "setting:instance_name" } })).toMatchObject({ revisions: [{ by: { kind: "user", name: "You" }, via: "mcp" }] });
   expect(await x.w.q("select 1 from core.writes")).toEqual([]);
 
   const stale = await x.tool("change_settings", change("Other"));
   expect(stale.isError).toBe(true);
   const now = await rowOf();
-  expect(unfence(stale.structuredContent)).toMatchObject({ code: "stale_base", subject: "setting:owner_name", value: "Lab", rev: now.rev });
+  expect(unfence(stale.structuredContent)).toMatchObject({ code: "stale_base", subject: "setting:instance_name", value: "Lab", rev: now.rev });
   expect(now.value).toBe("Lab");
 });
 

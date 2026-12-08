@@ -476,7 +476,7 @@ Set under `settings:` in `instance.yaml`. The board's Settings (gear in the top 
 | `timezone` | kernel | yes | | IANA timezone for schedules and the owner's day, for example `Europe/London`: the spend limits, per-day caps, memory dates and daily fleet figures reset at midnight in it. |
 | `time_format` | kernel | no | `12h` | How times read to the owner, on the board and in what agents say: `12h` ("8:00 PM") or `24h` ("20:00"). Machine values (ISO timestamps, `wake_at`'s `YYYY-MM-DD HH:MM`, recurring tasks' `HH:MM` input, logs) stay 24-hour. |
 | `company_name` | kernel | no | `work` | Retired on the new core (no Paperclip company); ignored. |
-| `instance_name` | kernel | no | | Short name of this AidenHQ. Written at install; not on the board. Retired on the new core (nothing read it): the cutover drops a carried value. |
+| `instance_name` | kernel | no | | Short name of this AidenHQ. Written at install; not on the board. |
 | `computers_max` | kernel | no | host RAM in GB / 1.5, 4 to 64 | How many computers agent jobs run at once (1 to 64). Unset, compile works it out from the host: 8 GB gives 5, 16 GB 10, 32 GB 21, 64 GB 42. |
 | `github_fleet_org` | github | no | | The GitHub org the fleet's repositories live in: bare `create-repo` names and `@agents` grants resolve to it. Unset: they live on this server (`local`). A change is the owner's. |
 | `github_orgs` | github | no | `[]` | GitHub orgs or users, besides the fleet org, the owner allows: the apps platform builds trusted apps from their repos (private ones through the code host) and `create-repo` creates repositories there at Tier 0. |

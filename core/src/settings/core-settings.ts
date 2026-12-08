@@ -30,6 +30,11 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     default: "12h",
     values: ["12h", "24h"],
   },
+  instance_name: {
+    title: "Instance name",
+    doc: "Short name of this AidenHQ.",
+    install: true,
+  },
   instance_repo: {
     title: "Instance repository",
     doc: "The owner's private instance repository (owner/name): where local modules live and where the library and module proposals commit. It changes only through apply, never through an agent's push, and no session reaches it. A fresh install starts at `local/aidenhq-instance` (legacy setup's default); the cutover carries a legacy install's own. Empty: this install has no instance repository, and what needs one refuses.",
