@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { checkedProblems, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
+import { checkedProblems, CLAIMED_MS, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
 import { bundledManifests, connectionsPlan, modulesDir } from "../../src/cutover/index.ts";
 import { ciRunnerCounts, ciRunnersValue } from "../../src/updater/index.ts";
 import { TARGET, h, manifest, memFs } from "./world.ts";
@@ -661,6 +661,20 @@ describe("cutover", () => {
     const stop = callIndex(t.w.log, "legacy.stopWriters");
     expect(t.w.log.slice(callIndex(t.w.log, "legacy.freeze on"), stop).filter((l) => l === "legacy.status").length).toBeGreaterThan(1);
     expect(t.w.clock - started).toBeLessThan(DRAIN_MS);
+  });
+
+  test("a write still claimed once no job runs waits legacy's executor bound, not the drain's, and imports as unknown", async () => {
+    // An executor that died with the kernel, or a fleet op queued behind the apply lock the verb holds: it never settles.
+    const t = setup();
+    t.w.legacy.claimed = 1;
+    const said: string[] = [];
+    const started = t.w.clock;
+    const s = await cutover({ ...t.deps(), say: (l) => void said.push(l) }, ROOT, opts);
+    expect(s.phase).toBe("good");
+    expect(t.w.clock - started).toBeGreaterThanOrEqual(CLAIMED_MS);
+    expect(t.w.clock - started).toBeLessThan(CLAIMED_MS + 60_000);
+    expect(said.join("\n")).toContain("draining legacy: 0 job(s) running, 1 write(s) claimed");
+    expect(said.join("\n")).toContain("1 legacy write(s) still claimed 30 s after the last job ended");
   });
 
   test("a reboot before resuming at verified re-enters at ingress_stopped", async () => {

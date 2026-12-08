@@ -31,6 +31,10 @@ export type CutoverOpts = { release: CoreManifest; manifestSha256: string; owner
 const GATE_MS = 180_000;
 /** How long the drain waits for running legacy jobs before they are ended (plan: "wait for running jobs ≤ 20 min"). */
 export const DRAIN_MS = 20 * 60_000;
+// Once no job runs and no runner is busy, how long a claimed write may still settle: legacy's bound on an executor's answer
+// (kernel writes.ts, 30 s). One claimed past it waits on something that won't come while legacy is frozen (an executor that
+// died with the kernel, a fleet op queued behind the apply lock this verb holds).
+export const CLAIMED_MS = 30_000;
 const DRAIN_POLL_MS = 15_000;
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -126,10 +130,22 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         // Legacy's CI runners drain in the same bound (legacy fleet-pause): an idle runner's unit stops at once, one running a job
         // finishes it; any still running a job at the bound is stopped, and the owner told which.
         const until = now().getTime() + DRAIN_MS;
+        let idleAt: number | undefined;
+        let said = "";
         for (;;) {
           const st = await legacy.status();
           const { busy } = await legacy.drainRunners(false);
-          if ((st.running_jobs === 0 && st.claimed_records === 0 && busy.length === 0) || now().getTime() >= until) break;
+          const at = now().getTime();
+          const idle = st.running_jobs === 0 && busy.length === 0;
+          idleAt = idle ? (idleAt ?? at) : undefined;
+          if (idle && st.claimed_records === 0) break;
+          if (idleAt !== undefined && at - idleAt >= CLAIMED_MS) {
+            d.say?.(`cutover: ${st.claimed_records} legacy write(s) still claimed ${CLAIMED_MS / 1000} s after the last job ended: each imports as unknown and is never sent again`);
+            break;
+          }
+          if (at >= until) break;
+          const waiting = `cutover: draining legacy: ${st.running_jobs} job(s) running, ${st.claimed_records} write(s) claimed, ${busy.length} CI runner(s) busy`;
+          if (waiting !== said) d.say?.((said = waiting));
           await sleep(DRAIN_POLL_MS);
         }
         const cut = await legacy.drainRunners(true);
