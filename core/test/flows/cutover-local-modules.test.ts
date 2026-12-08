@@ -142,6 +142,8 @@ test("the import pins each clean module at the instance commit, keeps the rest o
   // The agents' instance rules came with the pin, and nothing of the module that needs an agent loaded.
   expect(Object.keys(registry?.modules.get("notes")?.manifest.agents ?? {})).toEqual(["note-taker"]);
   expect(registry?.modules.has("relay")).toBe(false);
+  // The agent of the module that stays off is kept under that module, off, for its legacy tasks and its later load.
+  expect(await w.q("select key, name, module, enabled from core.agents where workspace_id = $1 and key = 'relay-bot'", [w.ws])).toEqual([{ key: "relay-bot", name: "Rel", module: "relay", enabled: false }]);
 
   // Nothing is filed before the tasks step, which keeps legacy task numbers; the task step after it files the one task.
   expect(await w.q("select count(*)::int as n from core.tasks where workspace_id = $1", [w.ws])).toEqual([{ n: 0 }]);
