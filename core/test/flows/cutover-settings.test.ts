@@ -144,7 +144,9 @@ test("an app_login legacy set is carried as it is, with no edge", async () => {
 
 test("imported grants never widen", async () => {
   const x = await open();
-  const a: AgentIdT = await x.w.agent("scout");
+  // Its module is loaded: the manifest's grants are what the import may narrow, never widen.
+  await x.w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'scouting', 'official', '', 'loaded')", [x.w.ws]);
+  const a: AgentIdT = await x.w.agent("scout", false, "scouting");
   await x.w.tool("conn", "read1", "read");
   await x.w.tool("conn", "write1", "write");
   await x.w.grantTools(a, "conn", ["read1"]);
@@ -170,6 +172,14 @@ test("imported grants never widen", async () => {
   await x.run();
   expect(await granted()).toEqual(["read1"]);
   expect(await x.w.q("select via from core.revisions")).toEqual([{ via: "import" }]);
+
+  // An agent no loaded module declares (its module off or refused, or none) holds nothing: its legacy grants are listed, not
+  // carried, and the import goes on.
+  await x.w.agent("orphan");
+  put({ agents: { [randomUUID()]: { key: "scout", tools: { conn: ["read1"] } }, [randomUUID()]: { key: "orphan", tools: { conn: ["read1", "write1"] } } } });
+  const off = await x.run();
+  expect(off.listed.find((l) => l.ref === "orphan")?.why).toContain("its module is not loaded");
+  expect(await x.w.q("select 1 from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'orphan'")).toEqual([]);
 });
 
 test("slots across the freeze fire exactly once", async () => {
