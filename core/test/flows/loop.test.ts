@@ -526,7 +526,7 @@ test("a run that makes no progress is stopped with its reason, while a write or 
   await until("the attempt fails", async () => (await w?.attempts(c))?.[0]?.state === "failed" || undefined);
   expect((await w.attempts(c))[0]?.why).toStartWith("no progress for 35 min; last activity: slack.read");
   expect(clock).toBe(3);
-});
+}, 30_000); // as CI's --timeout 30000: a bare `bun test` stops it at 5 s under load
 
 test("a routine run that found nothing is left out of the agent's Activity; a run that did anything, or a plain task, shows", async () => {
   w = await loopWorld();

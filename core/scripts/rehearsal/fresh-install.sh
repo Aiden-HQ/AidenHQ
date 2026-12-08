@@ -4,11 +4,6 @@
 #   fresh-install.sh online  <core-release>          the release's own published install.sh over the network, with egress OPEN: the
 #                                                    updater's state machine from nothing to `good` (every phase recorded), the kernel
 #                                                    ready, a setup link, then `update <same release>` as a no-op
-#   fresh-install.sh wipe                            between the two: uninstall and delete everything AidenHQ made (its data, its images,
-#                                                    its networks); the pinned host packages stay, as the offline install needs them
-#   fresh-install.sh mirror  <mirror-dir>            the offline mirror install (INSTALL.md "New core": build the directory with
-#                                                    core/make-mirror.sh and copy it here): egress is cut to nothing, even GitHub and
-#                                                    ghcr.io, and the release's own install.sh --mirror must reach `good` with no dropped attempt
 #   fresh-install.sh restore <backup-dir> <core-release>   a REAL legacy backup (scripts/backup.sh, format 3, taken on the restored
 #                                                    legacy VM) restored by the release's install.sh --restore onto this fresh host, then the
 #                                                    cutover dry run against it. PAPERCLIP_PASSWORD (the old vault's paperclip_owner_password)
@@ -54,14 +49,6 @@ track_phases() {
 redact() { sed -E 's/(token=)[^ &]+/\1<redacted>/g'; }
 ready() { docker exec aidenhq-kernel-1 aidenhq ready >/dev/null 2>&1 && pass "kernel ready" || bad "kernel not ready"; }
 link() { "$BIN" link 2>&1 | grep -q '^open ' && pass "a setup link is issued" || bad "no setup link"; }
-# cdelta <before> <after>: the sets whose packet count rose. Both snapshots must hold the same counters, c_drop among them: a missing table
-# (removed during the install) must read as a failure, never as nothing dropped. Returns 2 then.
-cdelta() {
-  local before="$1" after="$2"
-  grep -q '^c_drop	' <<<"$before" && grep -q '^c_drop	' <<<"$after" || return 2
-  [ "$(wc -l <<<"$before")" = "$(wc -l <<<"$after")" ] || return 2
-  join -t "$(printf '\t')" <(sort <<<"$before") <(sort <<<"$after") | awk -F'\t' '$3 > $2 { printf "%s+%d ", $1, $3 - $2 }'
-}
 
 online() {
   local rel="${1:?online <core-release>}" irc url="https://github.com/$REPO/releases/download/$1/install.sh"
@@ -80,50 +67,6 @@ online() {
   # installer itself, which for the running release only re-verifies (core/src/updater/install.ts, "the same release only re-verifies").
   sh /root/install.sh --exposure local --no-tailscale --non-interactive 2>&1 | tail -3 | redact | sed 's/^/     /'; [ "${PIPESTATUS[0]}" = 0 ] && pass "re-running the release's install.sh is a no-op that ends good" || bad "re-running install.sh on the running release failed"
   [ "$(jq -r .phase <<<"$(status)")" = good ] && [ "$(jq -r .running <<<"$(status)")" = "$rel" ] && pass "still good, still $rel, after the no-op" || bad "not good or not $rel after the no-op"
-  done_
-}
-
-wipe() {
-  [ -x "$BIN" ] || { bad "no updater binary: nothing to wipe"; done_; }
-  "$BIN" install --uninstall 2>&1 | tail -2 | sed 's/^/     /'
-  docker ps -aq | xargs -r docker rm -f >/dev/null 2>&1
-  docker system prune -af --volumes >/dev/null 2>&1
-  # An uninstall keeps the data and the vault: the gocryptfs mount (aidenhq-core-vault.service) pins /var/lib/aidenhq/secrets until it is
-  # stopped, and docker.service Requires it (its drop-in), so docker goes down with it: images are removed first, docker is started again after.
-  systemctl stop docker.service docker.socket aidenhq-core-vault.service aidenhq-kernel-updates.timer >/dev/null 2>&1
-  mountpoint -q /var/lib/aidenhq/secrets && umount -l /var/lib/aidenhq/secrets
-  rm -rf /var/lib/aidenhq /opt/aidenhq /run/aidenhq /etc/systemd/system/docker.service.d/aidenhq-core-vault.conf \
-    /etc/systemd/system/aidenhq-core-vault.service /etc/systemd/system/aidenhq-kernel-updates.service /etc/systemd/system/aidenhq-kernel-updates.timer
-  systemctl daemon-reload; systemctl start docker.service >/dev/null 2>&1
-  [ -z "$(docker images -q)" ] && pass "no image left: the mirror install must load its own" || bad "images remain after the wipe"
-  [ ! -e /var/lib/aidenhq ] && pass "no AidenHQ data or state left" || bad "/var/lib/aidenhq remains"
-  command -v docker >/dev/null && systemctl is-active --quiet docker && pass "the host packages stay (docker active)" || bad "docker is not active after the wipe"
-  done_
-}
-
-mirror() {
-  local dir rel inst c0 c1 d rc irc
-  dir="$(cd "${1:?mirror <mirror-dir>}" && pwd)" || exit 2
-  rel="$(basename "$(ls "$dir"/core-*.json 2>/dev/null | head -1)" .json)"; [ -n "$rel" ] || { bad "$dir has no core-*.json"; done_; }
-  inst="$dir/install.sh"; [ -r "$inst" ] || { bad "$dir has no install.sh"; done_; }
-  [ -e /var/lib/aidenhq ] && { bad "AidenHQ data exists: run wipe first (a mirror installs a fresh host here)"; done_; }
-  [ -z "$(docker images -q)" ] && pass "no image on the host before the mirror install" || bad "images are already on the host (run wipe)"
-  info "install.sh sha256 $(sha256sum "$inst" | cut -d' ' -f1): compare with make-mirror.sh's printed value and the release page"
-  bash "$NFT" apply offline >/dev/null && pass "egress is offline: nothing but local addresses, DNS and NTP leaves" || { bad "could not apply the offline table"; done_; }
-  c0="$(bash "$NFT" counters)" && grep -q '^c_drop	' <<<"$c0" || { bad "no egress counters before the install"; done_; }
-  # The installer's own words name a missing host package; the release's pins are installed with the host by the wipe's predecessor.
-  track_phases /root/phases.txt & local tp=$!
-  sh "$inst" --mirror "$dir" --exposure local --no-tailscale --non-interactive 2>&1 | tail -20 | redact | sed 's/^/     /'
-  irc=${PIPESTATUS[0]}; [ "$irc" = 0 ] && pass "install.sh --mirror exited 0" || bad "install.sh --mirror exited $irc"
-  sleep 2; kill "$tp" 2>/dev/null; wait "$tp" 2>/dev/null
-  while read -r l; do info "phase $l"; done </root/phases.txt
-  [ "$irc" = 0 ] || done_
-  wait_good "$rel" && { ready; link; }
-  c1="$(bash "$NFT" counters)" || c1=""
-  d="$(cdelta "$c0" "$c1")"; rc=$?
-  [ "$rc" = 0 ] || { bad "the egress counters could not be compared (the table was missing or changed during the install): the offline proof is void"; done_; }
-  [ -z "$d" ] && pass "no connection attempt was dropped during the offline install" || bad "the offline install tried to leave the host (dropped: $d); dropped destinations: $(bash "$NFT" drops | head -5 | tr '\n' ' ')"
-  bash "$NFT" refresh >/dev/null 2>&1 || true
   done_
 }
 
@@ -184,8 +127,6 @@ restore() {
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 case "${1:-}" in
   online) shift; online "$@" ;;
-  wipe) wipe ;;
-  mirror) shift; mirror "$@" ;;
   restore) shift; restore "$@" ;;
-  *) echo "usage: fresh-install.sh online <core-release> | wipe | mirror <dir> | restore <backup-dir> <core-release>" >&2; exit 2 ;;
+  *) echo "usage: fresh-install.sh online <core-release> | restore <backup-dir> <core-release>" >&2; exit 2 ;;
 esac

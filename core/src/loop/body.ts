@@ -242,10 +242,10 @@ export function createBody(d: BodyDeps): AttemptBody {
       let bareBefore = new Set<string>();
       let label = `m${++m}`;
       // A summoned task's answer goes into its conversation before the run ends: what the conversation refuses goes back to the
-      // model to fix (the words to send back), and a vendor's failure is noted on the task. A chat answers through its notice.
+      // model to fix (the words to send back), and a vendor's failure is noted on the task. A chat answers through its notice,
+      // except the owner's own-account summons (conversationReply has a target only then).
       let replyTries = 0;
       const answer = async (text: string): Promise<string | undefined> => {
-        if (chat) return undefined;
         const r = await beating(a, d.heartbeatMs, d.log, () => progress.waiting(() => a.conversationReply(`reply:${label}`, text)));
         if (replyFixable(r) && replyTries < REPLY_TRIES) {
           replyTries++;

@@ -58,7 +58,7 @@ export { conversationKey } from "../conversation/index.ts";
 // Where a summoned task's answer goes: its agent's newest filed claim on the task, and the reply tool its source names for the
 // conversation's entry point. A chat answers through its own notice instead (work/attempt.ts `replyToChannel`), so a task that
 // is one has no reply here.
-const ClaimTo = z.object({ connection: z.string(), conversation: z.string(), message: z.string(), account: z.string() });
+const ClaimTo = z.object({ connection: z.string(), conversation: z.string(), message: z.string(), account: z.string(), chat: z.boolean() });
 // Whether a call is the summoned task's own reply: the claim's tool, into the claim's conversation and message only. The
 // account is the kernel's (bound on the call, checked by the adapter), so it is not the agent's to name here.
 const ReplyArgs = z.object({ conversation: z.string(), message: z.string() });
@@ -70,14 +70,18 @@ export function isSummonReply(to: ReplyTarget | undefined, c: { connection: stri
 
 export async function summonReplyTo(tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId, summonOf: RouterDeps["summonOf"]): Promise<ReplyTarget | undefined> {
   const { rows } = await tx.query(
-    `select c.connection, c.conversation, c.message, c.account from core.summon_claims c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id
-     where c.workspace_id = $1 and c.task_id = $2 and c.agent_id = $3 and c.state = 'filed' and t.chat_agent is null order by c.opened_at desc limit 1`,
+    `select c.connection, c.conversation, c.message, c.account, t.chat_agent is not null as chat from core.summon_claims c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id
+     where c.workspace_id = $1 and c.task_id = $2 and c.agent_id = $3 and c.state = 'filed' and (t.chat_agent is null or t.conversation = c.conversation) order by c.opened_at desc limit 1`,
     [ws, task, agent],
   );
   const c = rows[0] ? ClaimTo.parse(rows[0]) : undefined;
   const summon = c ? summonOf(c.connection)?.src.summon : undefined;
-  const to = c && summon ? replyFor(c.connection, summon, c.conversation.split("|")[4]) : undefined;
-  return c && to ? { ...to, account: c.account, conversation: c.conversation, message: c.message } : undefined;
+  const entry = c?.conversation.split("|")[4];
+  // A chat that came in through a bot or an app is answered by that entry's notice; only the owner's own account (no entry)
+  // answers its chat through the source's own `reply`, as a signed reply from the owner, and only a chat of its own conversation (a
+  // thread): chats shared by several conversations (top-level DMs on one timeline) never pick one of them to answer in.
+  const to = c && summon && !(c.chat && entry) ? replyFor(c.connection, summon, entry) : undefined;
+  return c && to ? { ...to, account: c.account, conversation: c.conversation, message: c.message, ...(c.chat ? { chat: c.connection } : {}) } : undefined;
 }
 
 // The settle run of a pending claim (phase 8's importer spawns it for imported claims too).
@@ -220,8 +224,27 @@ async function rosterOf(tx: Tx, ws: WorkspaceId): Promise<Teammate[]> {
 // agent's signature as the text's footer.
 async function echoed(d: RouterDeps, tx: Tx, ws: WorkspaceId, connection: string, f: Fields, owner: boolean, roster: Teammate[]): Promise<boolean> {
   if (owner && echoSigned(d.signature(ws), f.text ?? "", roster.map((t) => t.name))) return true;
+  // A delivered write's returned id, bare or namespaced by the channel or account the source puts in front, written through this
+  // source's connection or one of its reply tools' (the owner's account posts through a sibling connection of the module).
+  const summon = d.summonOf(connection)?.src.summon;
+  const connections = [connection, ...(summon ? [summon.reply, ...Object.values(summon.reply_by_entry ?? {})].flatMap((r) => (r === undefined ? [] : [reactTarget(connection, r).connection])) : [])];
+  // The owner-account copy of a long reply may arrive clipped of its signature before the write is recorded delivered: it is the start
+  // of a reply this install sent a moment ago (a summoned reply, still sending or delivered).
+  const text = f.text ?? "";
+  if (owner && text.length >= 100 && summon) {
+    const tools = [summon.reply, ...Object.values(summon.reply_by_entry ?? {})].flatMap((r) => (r === undefined ? [] : [reactTarget(connection, r).tool]));
+    const sent = await tx.query(
+      "select 1 from core.writes where workspace_id = $1 and connection = any($2) and tool = any($3) and state in ('sending', 'delivered') and created_at > now() - interval '10 minutes' and starts_with(args->>'text', $4) limit 1",
+      [ws, connections, tools, text],
+    );
+    if (sent.rowCount === 1) return true;
+  }
   if (!f.id) return false;
-  const { rowCount } = await tx.query("select 1 from core.writes where workspace_id = $1 and connection = $2 and state = 'delivered' and (outcome->>'ts' = $3 or outcome->>'id' = $3) limit 1", [ws, connection, f.id]);
+  const { rowCount } = await tx.query(
+    `select 1 from core.writes where workspace_id = $1 and connection = any($2) and state = 'delivered'
+       and (outcome->>'ts' = $3 or outcome->>'id' = $3 or (outcome->>'channel') || ':' || (outcome->>'ts') = $3 or right($3, length(outcome->>'id') + 1) = ':' || (outcome->>'id')) limit 1`,
+    [ws, connections, f.id],
+  );
   return rowCount === 1;
 }
 
