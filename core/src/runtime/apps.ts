@@ -256,6 +256,15 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     const decl = await live(call, a.name);
     return { sha: await images().commit(await sourceOf(a.name, decl), a.sha) };
   });
+  // What a stateful deploy of `sha` (default: the branch's head) changes against `from`, the commit running now: the card the AI reviewer
+  // reads (legacy's deploy plan). `stateful`: the app's declaration.
+  add("apps.change", z.strictObject({ name: NAME, sha: Sha.optional(), from: z.string().regex(/^[0-9a-f]{40}$/).optional() }), async (call, a) => {
+    const decl = await live(call, a.name);
+    const src = await sourceOf(a.name, decl);
+    const sha = await images().commit(src, a.sha);
+    const change = images().change;
+    return { sha, stateful: decl.stateful === true, ...(change ? await change(src, a.from, sha) : { diff: "", truncated: true, subject: "" }) };
+  });
   // Whether the commit opts out of the post-deploy watch's rollback (a `No-Auto-Rollback:` trailer in its message).
   add("apps.no_auto_rollback", z.strictObject({ name: NAME, sha: z.string().regex(/^[0-9a-f]{40}$/) }), async (call, a) => {
     const decl = await live(call, a.name);
@@ -455,7 +464,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     const s = v.status !== undefined ? v.status : await d.port.status(a.name);
     // An app the owner gave a shared hostname is opened by people as an exposed one is: the gate serves it from core.app_access.
     const shared = (await d.store.pool.query("select 1 from core.app_access where workspace_id = $1 and app = $2 and host is not null", [d.ws, v.app])).rows.length > 0;
-    return { name: a.name, agent_declared: v.decl.checks?.agent !== undefined, renders: d.jobs !== undefined && d.renderImage !== undefined, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true || shared, api_paths: v.decl.api?.paths ?? [], render_paths: v.decl.checks?.render ?? null };
+    return { name: a.name, agent_declared: v.decl.checks?.agent !== undefined, renders: d.jobs !== undefined && d.renderImage !== undefined, running: v.address !== null, healthy: s?.healthy === true, state: s?.state ?? null, health_path: v.decl.health?.url ? healthOf(v.decl).health : null, expose: v.decl.expose === true || shared, stateful: v.decl.stateful === true, api_paths: v.decl.api?.paths ?? [], render_paths: v.decl.checks?.render ?? null };
   });
   // One page render (or page probe) in the computer image: the module's script on the app's own network, signed in as a
   // member that may only read, or on the boxes network for a public web page. The kernel decides the network and the
