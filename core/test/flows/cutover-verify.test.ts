@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { connectionDir } from "../../src/modhost/index.ts";
-import { verifyImport, writeVerifyReport } from "../../src/cutover/index.ts";
-import { NO_CONSUMER } from "../../src/cutover/cursors.ts";
+import { NO_CONSUMER, verifyImport, writeVerifyReport } from "../../src/cutover/index.ts";
 import { append } from "../../src/events/index.ts";
 import { comment } from "../../src/work/index.ts";
 import { importedWorld, INTAKE, KERNEL, VAPID_PAIR, type Imported } from "../cutover-world.ts";
