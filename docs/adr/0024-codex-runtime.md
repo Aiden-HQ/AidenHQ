@@ -59,6 +59,13 @@ Engineers are plain Codex agents and publish from their run (`code.publish`, und
 run gets only the core's own tools (ADR 0022). Wake → first model call is measured against legacy's
 17.7 s, and Aiden's replay drives Codex's MCP calls through the tape.
 
+The computer's `aidenhq` (core/image/bin/aidenhq) is legacy's CLI cut to what needs the box: `publish` (refused for a head no
+`self-review.ts` ran on, as legacy's was), `clone` (a refresh from the kernel's bundle route) and `ship checkout` (a PR's head
+fetched with the box's repo-narrowed read token). What legacy filed as cards from the CLI is a tool of the run: `pr_merge`,
+`pr_close` and `pr_hold` (the github connection), `advisor_ask`, `task_get`, `task_search`, `change_settings`. Reviewing a change
+before publishing is `node /opt/aidenhq/code-review/self-review.ts`, which the image carries and which asks the review gate's
+combos over the box's MCP.
+
 ## Supersedes
 
 ADR 0004 (an owned loop for every agent) and ADR 0016's loop for agents and owner chat.

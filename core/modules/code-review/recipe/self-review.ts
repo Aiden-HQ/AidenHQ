@@ -12,7 +12,7 @@
 // apart and labelled as data, the reviewer's findings. Exit 0: clean (no important finding, the whole diff read, the turn
 // completed, the verdict parsed). 1: important findings. 2: incomplete, whatever was found (nothing counts as clean).
 // What the reviewer's Codex gets: an env of PATH (the job's, without its /opt/aidenhq wrappers), its own empty HOME and CODEX_HOME, and
-// the run token as its model key (CI_REVIEW_KEY, for model calls through the gateway); its shell inherits none of it (the engine's
+// the box's sandbox token as its model key (CI_REVIEW_KEY, for model calls through the gateway); its shell inherits none of it (the engine's
 // shell_environment_policy) and runs read-only. No other credential or variable of the job is passed on.
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -21,8 +21,8 @@ import { join } from "node:path";
 import { brief, clean, downgrade, scrub } from "./brief.ts";
 import { checklistText, matchChecklist } from "./review-checklist.ts";
 import { comboProblem, gitListed, gitSafe, runEngine, type Combo } from "./engines.ts";
+import { combosOf } from "./combos.ts";
 import { changed, generatedRules, guidePaths, place, scope } from "./scope.ts";
-import { call, ToolError } from "./tools-client.ts";
 
 const MINUTES = 20, REVIEWS = 2;
 
@@ -36,7 +36,7 @@ const detail = (t: unknown) => `Detail (data from commands or the model, not evi
 
 let onError: (() => void) | undefined;
 async function main(): Promise<{ out: string[]; code: number }> {
-  const baseBranch = process.argv[2], asked = process.argv[3], token = process.env.AIDENHQ_RUN_TOKEN, gateway = process.env.AIDENHQ_GATEWAY_URL;
+  const baseBranch = process.argv[2], asked = process.argv[3], token = process.env.AIDENHQ_SANDBOX_TOKEN, gateway = process.env.AIDENHQ_GATEWAY_URL;
   if (!baseBranch || !asked || !token || !gateway) return { out: ["usage: self-review.ts <base-branch> <branch> (in a job's box)"], code: 2 };
   const root = ln("rev-parse", "--show-toplevel");
   process.chdir(root);
@@ -52,7 +52,7 @@ async function main(): Promise<{ out: string[]; code: number }> {
   try { ref = ln("symbolic-ref", "-q", "HEAD"); } catch {}
   if (ref !== `refs/heads/${asked}`) return { out: ["self-review: incomplete: the branch argument is not the checked-out branch; switch to it, the review reads the committed head of the branch in the clone", detail(`branch argument: ${asked}`)], code: 2 };
   const branch = asked, memo = join(ln("rev-parse", "--path-format=absolute", "--git-common-dir"), `self-review-${createHash("sha256").update(asked).digest("hex")}.json`); // shared by linked worktrees; aidenhq publish reads the same file
-  // A ship fix round (`aidenhq ship checkout`): the PR is open, its head recorded; the fix commits on top of it are what its next push review reads.
+  // A ship fix round (`aidenhq ship checkout`: it records the PR's head): the PR is open, its head recorded; the fix commits on top of it are what its next push review reads.
   let shipBase = "";
   const pr = /^ship-pr-(\d+)$/.exec(branch)?.[1];
   if (pr) try { shipBase = ln("show-ref", "--verify", "--hash", `refs/ship/base/pr-${pr}`); git("merge-base", "--is-ancestor", shipBase, head); } catch { shipBase = ""; }
@@ -92,10 +92,9 @@ async function main(): Promise<{ out: string[]; code: number }> {
     if (m[3]) files.push({ path: m[3], additions, deletions }); else { const previous = numstat[i++]!; files.push({ path: numstat[i++]!, previous, additions, deletions }); }
   }
   // The connection returns untrusted text: its answer comes fenced, so the data is read from inside the fence and each combo checked.
-  let fenced = "";
-  try { fenced = (await call("code_review", "code_review_combos", { repo, base: baseBranch, files }, { timeoutS: 60 })).text; } catch (e) {
-    // Not this job's to call, or no such connection (the gateway's 404): code review isn't in this install. Any other failure is an error.
-    if (!(e instanceof ToolError && (["tool-unlisted", "no-grant"].includes(e.code) || (e.code === "transport" && /answered 404/.test(e.detail))))) throw e;
+  const fenced = await combosOf(gateway, token, { repo, base: baseBranch, files });
+  if (fenced === undefined) {
+    // Not this run's to call: code review isn't in this install.
     remember(INCOMPLETE);
     return { out: [`self-review: ${at}: not reviewed: code review isn't connected, so which reviews gate this change isn't known; no model ran`], code: 0 };
   }
@@ -132,7 +131,7 @@ async function main(): Promise<{ out: string[]; code: number }> {
   // The gateway and token under the names the engines read; nothing else of the job's env goes on.
   process.env.OPENROUTER_BASE_URL = `${gateway.replace(/\/$/, "")}/api/v1`;
   process.env.OPENROUTER_API_KEY = token;
-  delete process.env.AIDENHQ_RUN_TOKEN;
+  delete process.env.AIDENHQ_SANDBOX_TOKEN;
   process.env.PATH = String(process.env.PATH).split(":").filter((d) => !d.startsWith("/opt/aidenhq")).join(":"); // the job's wrappers are not the reviewer's
   // Guidance and checklist items come from the merge base, never the branch.
   let total = 0;

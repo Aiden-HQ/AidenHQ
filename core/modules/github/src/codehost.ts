@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, parse, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
-import { checksOf, decide, MergeState, UNCHECKED, type Path, type Review } from "./merge-rule.ts";
+import { checksOf, decide, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
 import { reviewCommentId, threads } from "./reads.ts";
 import { MUTATIONS } from "./writes.ts";
@@ -250,6 +250,13 @@ const closeInput = z.object({
     .optional()
     .describe("The reminder the close follows: this connection's own note opening with the marker, posted after `quiet_since` and at or before `by` (a module's own close names it)"),
 });
+const holdInput = z.object({
+  repo: repoArg,
+  number,
+  hold: z.boolean().optional().describe("true (the default) holds the PR; false lifts a hold this tool put on it"),
+  label: z.enum(["add", "keep", "remove"]).optional().describe("Set by the code host"),
+  pr_id: z.string().min(1).max(100).optional().describe("Set by the code host when the PR is in the merge queue and leaves it"),
+});
 const retargetInput = z.object({ repo: repoArg, number, base: branchArg.optional().describe("Set by the code host: the repository's default branch") });
 const commentsArg = z.object({
   since: z.string().datetime({ offset: true }).describe("Count conversation comments written after this time (when the PR was handed over)"),
@@ -269,6 +276,9 @@ const UPDATE_REFS = 'mutation($repo: ID!, $ref: GitRefname!, $before: GitObjectI
 
 // Entering the merge queue at one head: GitHub refuses it once the PR moved past `expectedHeadOid`.
 const ENQUEUE = "mutation($pr: ID!, $head: GitObjectID!) { enqueuePullRequest(input: { pullRequestId: $pr, expectedHeadOid: $head }) { mergeQueueEntry { id } } }";
+
+// Taking a pull request out of its merge queue: the label alone doesn't stop a queued merge.
+const DEQUEUE = "mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { mergeQueueEntry { state } } }";
 
 const SWEEP_BYTES = 8_000;
 
@@ -483,6 +493,61 @@ export const codehostWrites: Record<string, Write> = {
       return { ...rest, repo: `${owner}/${name}`, method: d.method, mark };
     },
   ),
+  pr_hold: write(
+    `Hold a pull request this task opened from every automatic merge (Ship's, the queue's): the \`${HOLD_LABEL}\` label goes on and a PR already in the merge queue leaves it, since the label alone doesn't stop a queued merge. Use it when the task says the PR must wait for something outside it (an owner decision, a host step). \`hold: false\` lifts the hold once the wait is over, but only a label this tool put on: one a person put on stays theirs. Reversible, no text.`,
+    holdInput,
+    async (a) => {
+      const { owner, name } = splitRepo(a.repo);
+      if (!a.label) throw new Refused("the hold was not checked: ask for it again");
+      const base = `/repos/${owner}/${name}/issues/${a.number}/labels`;
+      // The label first, so Ship cannot queue the PR again between the two; a dequeue that failed is asked again (the label is already on, and the record below says it is ours).
+      const requests = [
+        ...(a.label === "add" ? [request("POST", base, { labels: [HOLD_LABEL] })] : []),
+        ...(a.label === "remove" ? [request("DELETE", `${base}/${encodeURIComponent(HOLD_LABEL)}`)] : []),
+        ...(a.pr_id ? [request("POST", "/graphql", { query: DEQUEUE, variables: { id: a.pr_id } })] : []),
+      ];
+      if (!requests.length) throw new Refused("the hold was not checked: ask for it again");
+      return { requests };
+    },
+    async (a, { gh, ctx }, recheck) => {
+      const { owner, name } = splitRepo(a.repo);
+      const repo = `${owner}/${name}`;
+      const key = repo.toLowerCase();
+      await publishable(ctx, repo);
+      // A task holds only a PR it opened (recorded when GitHub confirmed it); the sender of a recheck may be a chat's self-task resuming it.
+      if (!recheck) {
+        const task = ctx.call.ref?.task;
+        if (!task) throw new Refused("a hold is a task's: only the task that opened a pull request holds it");
+        const { rows } = await ctx.db.query("select 1 from pr_tasks where repo = $1 and number = $2 and task_id::text = $3", [key, a.number, task]);
+        if (!rows.length) throw new Refused(`${repo}#${a.number} isn't a pull request this task opened: ask the task that did`);
+      }
+      const pr = (await mergeStateOf(gh, owner, name, a.number)).repository?.pullRequest;
+      if (!pr) throw new Refused(`${repo}#${a.number} not found`);
+      if (pr.state !== "OPEN") throw new Refused(`${repo}#${a.number} is ${pr.state.toLowerCase()}: nothing to hold`);
+      if (pr.labels?.pageInfo?.hasNextPage) throw new Refused(`${repo}#${a.number} has more than 100 labels, so its hold can't be read`);
+      const present = (pr.labels?.nodes ?? []).some((l) => isHold(l.name));
+      // The label is ours only while this tool's own record says so; one already on, with no record, is a person's.
+      const ours = (await ctx.db.query("select 1 from pr_holds where repo = $1 and number = $2", [key, a.number])).rows.length > 0;
+      const { label: _label, pr_id: _id, ...rest } = a;
+      if (a.hold === false) {
+        if (!ours) throw new Refused(`${repo}#${a.number} carries no hold of this tool's${present ? `: its \`${HOLD_LABEL}\` label is a person's, so it stays` : ""}`);
+        if (!present) {
+          await ctx.db.query("delete from pr_holds where repo = $1 and number = $2", [key, a.number]);
+          throw new Refused(`${repo}#${a.number}'s hold was already lifted`);
+        }
+        return { ...rest, repo, label: "remove" };
+      }
+      // A PR in the merge queue leaves it, whoever put the label on.
+      const queued = pr.isInMergeQueue === true;
+      if (queued && !pr.id) throw new Refused(`${repo}#${a.number}'s id could not be read: nothing was dequeued`);
+      if (present && !queued) throw new Refused(`${repo}#${a.number} is already held (\`${HOLD_LABEL}\`)`);
+      // The label this call puts on is ours from here: recorded before it is sent, so a dequeue that fails after it leaves the label lifted by `hold: false`
+      // (a label that never went on is cleared by the lift's own check).
+      const task = ctx.call.ref?.task;
+      if (!present && !recheck && task) await ctx.db.query("insert into pr_holds (repo, number, task_id) values ($1, $2, $3) on conflict (repo, number) do update set task_id = excluded.task_id, held_at = now()", [key, a.number, task]);
+      return { ...rest, repo, label: present ? "keep" : "add", ...(queued && pr.id ? { pr_id: pr.id } : {}) };
+    },
+  ),
   pr_retarget: write(
     "Move a stacked pull request onto the repository's default branch once the pull request it stood on merged there (pr_state's `merge.retarget`). Its head stays; bring the default branch into it before it merges.",
     retargetInput,
@@ -642,11 +707,19 @@ const Created = z.looseObject({ number: z.number().int().positive() });
  *  never the attempt that happened to send it, such as a chat's self-task resuming an owner's decision). */
 export async function recordDelivered(tool: string, args: unknown, result: unknown, task: string | null, ctx: HostApi): Promise<void> {
   await announce(tool, args, result, ctx);
+  if (tool === "pr_hold") return recordLift(args, ctx);
   if (tool !== "pr_open") return;
   const a = Opened.safeParse(args);
   const pr = Created.safeParse(result);
   if (!a.success || !pr.success || !task) return;
   await ctx.db.query("insert into pr_tasks (repo, number, branch, task_id) values ($1, $2, $3, $4) on conflict (repo, number) do nothing", [a.data.repo.toLowerCase(), pr.data.number, a.data.head, task]);
+}
+
+const Lifted = z.object({ repo: z.string(), number: z.number().int(), label: z.literal("remove") });
+/** A lift GitHub confirmed clears the record of the hold (the label's record is made before it is sent, in the args hook). */
+async function recordLift(args: unknown, ctx: HostApi): Promise<void> {
+  const a = Lifted.safeParse(args);
+  if (a.success) await ctx.db.query("delete from pr_holds where repo = $1 and number = $2", [a.data.repo.toLowerCase(), a.data.number]);
 }
 
 /**
