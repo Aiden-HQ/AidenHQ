@@ -289,7 +289,7 @@ export const KIND_TOOLS: Record<string, Target | ((args: unknown) => Target)> = 
   // A reply carries a body; resolving a thread has none (legacy's executor chose the upstream tool the same way).
   "primer.reply": (a) => ({ tool: has(a, "body") ? "primer.primer_reply_to_thread" : "primer.primer_resolve_thread", omit: ["document_id"] }),
   // A stateful app is deployed by its own reviewed tool, which no legacy agent was granted: that deploy is asked for again.
-  "apps-platform.deploy": (a) => (z.object({ stateful: z.literal(true) }).safeParse(a).success ? { left: "a stateful deploy needs the reviewed stateful tool, which the agent was not granted: the app's builder asks again" } : { tool: "apps.app_deploy", omit: ["stateful"] }),
+  "apps-platform.deploy": (a) => (z.object({ stateful: z.literal(true) }).safeParse(a).success ? { left: "a stateful deploy needs the reviewed tool apps.app_deploy_stateful, which was not granted: grant it and ask for the deploy again" } : { tool: "apps.app_deploy", omit: ["stateful"] }),
   "apps-platform.restart": { tool: "apps.app_restart" },
   "apps-platform.rollback": { tool: "apps.app_rollback" },
   "apps-platform.api_write": { tool: "apps.app_api", omit: ["caller"] },
@@ -317,7 +317,7 @@ export const NOT_CARRIED: Record<string, string> = {
   "code-review.reply": "it is filed by the module's own code, which writes again from its own state",
   "code-review.notice": "it is filed by the module's own code, which writes again from its own state",
   "code-review.status": "it is filed by the module's own code, which writes again from its own state",
-  "apps-platform.run": "the new tool also needs the app's running generation, a reason and the task: the app's builder asks again",
+  "apps-platform.run": "the new tool also needs the app's running generation, a reason and the task: ask for the run again",
   "intake.rule": "its arguments are the expanded rule, not the agent's tool arguments: Intake proposes the rule again while its decisions agree",
   "slack.bind": "a pairing is carried by the pairings step",
   "server-manager.patch": "a maintenance run's arguments differ in the new core: the due slot files it again",
