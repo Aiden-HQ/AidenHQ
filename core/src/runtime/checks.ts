@@ -249,13 +249,15 @@ export function bindLocalRepoFns(host: ModuleHost, d: { store: Store; ws: Worksp
       const ref = call.ref;
       if (!ref) throw new HostRefused("a change request is a task's work");
       const task = TaskId.parse(ref.task);
+      // The Maintainer's answer for the repo, asked before the transaction (it may be a call to a module's worker).
+      const listed = await scope.securityPrs(a.repo);
       const refused = await d.store.tx(async (tx) => {
         if (!scope.platform(ref.agent)) {
           const n = z.coerce.number().safeParse((await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [d.ws, task])).rows[0]?.number);
           if (!n.success) return "the call's task is gone";
           if (!a.branch.startsWith(`agent/${n.data}/`)) return `\`${a.branch}\` isn't this task's branch: name it \`agent/${n.data}/<topic>\` and publish again`;
         }
-        return (await publishScopeRefusal(tx, d.ws, task, a.repo, scope, undefined))?.why;
+        return (await publishScopeRefusal(tx, d.ws, task, a.repo, scope, listed))?.why;
       });
       if (refused) throw new HostRefused(refused);
       if (a.dry) return local(async () => ((await d.changes.tip(a.repo, a.branch)) ? { ok: true } : Promise.reject(new LocalRefused(`${a.repo} has no branch ${a.branch}: push it first`))));
@@ -275,7 +277,8 @@ export function bindLocalRepoFns(host: ModuleHost, d: { store: Store; ws: Worksp
       const ref = call.ref;
       if (!ref) throw new HostRefused("closing a change request is a task's work");
       const task = TaskId.parse(ref.task);
-      const refused = await d.store.tx((tx) => publishScopeRefusal(tx, d.ws, task, a.repo, scope, undefined));
+      const listed = await scope.securityPrs(a.repo);
+      const refused = await d.store.tx((tx) => publishScopeRefusal(tx, d.ws, task, a.repo, scope, listed));
       if (refused) throw new HostRefused(refused.why);
       return local(async () => {
         if (!a.dry) return d.changes.close(a.repo, a.number);

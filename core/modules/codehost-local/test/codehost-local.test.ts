@@ -41,11 +41,13 @@ async function localWorld(instanceRepo?: string) {
   const platform = await x.agent("platform");
   // The holder tools a scoped (security) task is judged by; a test fills it once its change is open.
   const holders: string[] = [];
-  const scope = { instanceRepo: () => instanceRepo, platform: (a: string) => a === platform, securityPrs: () => undefined, agentsOrgs: () => [], holderTools: () => holders };
+  // The Maintainer's answer for whether security fixes open PRs in the repo: none until a test sets it.
+  const maintained: { open: boolean | undefined } = { open: undefined };
+  const scope = { instanceRepo: () => instanceRepo, platform: (a: string) => a === platform, securityPrs: () => maintained.open, agentsOrgs: () => [], holderTools: () => holders };
   bindLocalRepoFns(x.host, { store, ws: x.ws, changes: localChanges(repos), checks, scope });
   for (const a of [agent, platform]) await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select workspace_id, $2, connection, tool from core.tools where workspace_id = $1 and connection = 'codehost_local'", [x.ws, a]);
   h = x;
-  return { x, repos, agent, platform, holders };
+  return { x, repos, agent, platform, holders, maintained };
 }
 
 type Out = { ok?: Record<string, unknown>; error?: string };
@@ -168,7 +170,7 @@ test("an open local change is closed without merging; a closed or merged one can
 }, 300_000);
 
 test("a scoped task can't close a change in a repo its publish scope doesn't open", async () => {
-  const { x, repos, agent, holders } = await localWorld();
+  const { x, repos, agent, holders, maintained } = await localWorld();
   await call(x, agent, "repo_create", () => ({ repo: REPO }));
   const opened = await call(x, agent, "change_open", (n) => ({ repo: REPO, branch: `agent/${n}/fix` }), (n) => void push(repos, `agent/${n}/fix`, "a.txt", "one\n"));
   expect(opened.ok).toMatchObject({ number: 1 });
@@ -176,6 +178,9 @@ test("a scoped task can't close a change in a repo its publish scope doesn't ope
   holders.push("codehost_local.change_close");
   expect((await call(x, agent, "change_close", () => ({ repo: REPO, number: 1 }))).error).toContain("Security fix PRs are off");
   expect((await call(x, agent, "change_state", () => ({ repo: REPO, number: 1 }))).ok).toMatchObject({ state: "open" });
+  // Where the owner lets security fixes open PRs (the Maintainer lists the repo), the same task closes it.
+  maintained.open = true;
+  expect(await call(x, agent, "change_close", () => ({ repo: REPO, number: 1 }))).toMatchObject({ ok: { state: "closed" } });
 }, 300_000);
 
 test("the instance repo is never created or changed here (legacy plan.ts rules)", async () => {
