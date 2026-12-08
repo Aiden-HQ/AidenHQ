@@ -1,6 +1,6 @@
 // Settings reads and saves on the kernel's revision API, shared by the pages that edit a setting where it lives: an agent's
 // fields, a module's settings tab, Agents › Modules' switch. The settings lane's cards use the same routes.
-import { kernel, path, type C, type In, type Of } from "./kernel";
+import { kernel, type C, type In, type Of } from "./kernel";
 
 export type SettingRow = Of<typeof C.SettingRow>;
 export type SettingSubject = SettingRow["subject"];
