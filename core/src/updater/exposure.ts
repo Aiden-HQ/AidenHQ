@@ -3,7 +3,7 @@
 // `public`, `tailscale` and `cloudflare` (`gateway` runs on the hosted platform, which has no updater); the tailnet is optional,
 // and no mode depends on a hosted service.
 import { chmodSync, chownSync, existsSync, readFileSync, rmSync } from "node:fs";
-import { isIPv4 } from "node:net";
+import { isIP, isIPv4 } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
 import { DOOR_PORT, Paths, type Exposure } from "./compose.ts";
@@ -35,11 +35,12 @@ export function ancestorSshSession(pid: number, read: (path: string) => string |
  *  the session reached (an operator on the same LAN or VPN), else the hostname. A session's port goes only with its own address. */
 export function sshTunnel(o: { user: string; sshConnection?: string | undefined; publicIPv4: string | null; hostname: string }): string {
   const [, , server = "", port = ""] = (o.sshConnection ?? "").trim().split(/\s+/);
-  const usable = (isIPv4(server) || server.includes(":")) && !/^(127\.|0\.|::1$|fe80:)/i.test(server);
+  // Inherited text, printed in a command to paste: only an IP address and a port number are ever used.
+  const usable = isIP(server) !== 0 && !/^(127\.|0\.|::1$|fe80:)/i.test(server);
   const isPublic = usable && (server.includes(":") ? !/^f[cd]/i.test(server) : publicIPv4Problem(server) === null);
   const session = usable && (isPublic || !o.publicIPv4);
   const dest = session ? server : o.publicIPv4 || o.hostname;
-  const p = session && port && port !== "22" ? ` -p ${port}` : "";
+  const p = session && /^\d{1,5}$/.test(port) && Number(port) <= 65535 && port !== "22" ? ` -p ${port}` : "";
   return `ssh -N${p} -L 3121:localhost:3121 ${o.user}@${dest}`;
 }
 /** tailscale on a tailnet, else public with a public IPv4, else local. */

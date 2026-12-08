@@ -334,6 +334,9 @@ test("the printed tunnel names an address a laptop can reach: the operator's pub
   expect(sshTunnel({ ...base, publicIPv4: null, sshConnection: "10.0.0.2 51000 10.0.0.9 2222" })).toBe("ssh -N -p 2222 -L 3121:localhost:3121 me@10.0.0.9");
   expect(sshTunnel({ ...base, publicIPv4: null, sshConnection: "::1 51000 ::1 22" })).toBe("ssh -N -L 3121:localhost:3121 me@box.example");
   expect(sshTunnel({ ...base, publicIPv4: null })).toBe("ssh -N -L 3121:localhost:3121 me@box.example");
+  // Anything but an IP address and a port number in the session is never printed into the command.
+  expect(sshTunnel({ ...base, publicIPv4: null, sshConnection: "1.2.3.4 1 a:$(touch x) 22" })).toBe("ssh -N -L 3121:localhost:3121 me@box.example");
+  expect(sshTunnel({ ...base, sshConnection: "1.2.3.4 1 198.51.100.9 22;id" })).toBe("ssh -N -L 3121:localhost:3121 me@198.51.100.9");
 });
 
 test("a direct `sudo aidenhq-updater link` finds the operator's SSH session on its nearest ancestor that has one", () => {
