@@ -275,6 +275,67 @@ it("a GraphQL rate limit at HTTP 200 is a typed need, and its Retry-After holds 
   expect(sent[1]!.at).toBeGreaterThanOrEqual(start + 10_000);
 });
 
+it("an exhausted GraphQL window holds GraphQL only: the identity's REST write still goes", async () => {
+  let clock = 1_000_000;
+  const reset = Math.floor(clock / 1000) + 3000;
+  const sent: string[] = [];
+  const access = createAccess({
+    auth: auth(), now: () => clock, sleep: async (ms) => void (clock += ms),
+    fetchImpl: async (u, init) => {
+      const path = new URL(String(u)).pathname;
+      sent.push(`${init?.method} ${path}`);
+      if (path === "/graphql") return answer(200, { errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] }, { "x-ratelimit-remaining": "0", "x-ratelimit-limit": "5000", "x-ratelimit-reset": String(reset), "x-ratelimit-resource": "graphql" });
+      return answer(201, { number: 1 });
+    },
+  });
+  const err = await access.graphql("query", {}, { background: true }).catch((e) => e);
+  expect(err.need).toMatchObject({ cause: "rate_limited", until: new Date(reset * 1000).toISOString() });
+  // The window blocks GraphQL itself ...
+  const again = await access.graphql("query", {}).catch((e) => e);
+  expect(again.need).toMatchObject({ cause: "rate_limited", until: new Date(reset * 1000).toISOString() });
+  // ... and nothing else.
+  await own(access).rest("POST", "/repos/acme/api/issues", { title: "t" });
+  await access.rest("GET", "/repos/acme/api");
+  expect(sent.filter((s) => s.startsWith("POST /repos"))).toHaveLength(1);
+});
+
+it("secondary-limit refusals of background searches never hold an interactive write, however many in a row", async () => {
+  let clock = 1_000_000;
+  const sent: string[] = [];
+  const access = createAccess({
+    auth: auth(), now: () => clock, sleep: async (ms) => void (clock += ms),
+    fetchImpl: async (u, init) => {
+      const path = new URL(String(u)).pathname;
+      sent.push(`${init?.method} ${path}`);
+      if (path.startsWith("/search/")) return answer(403, { message: "You have exceeded a secondary rate limit." });
+      return answer(201, { number: 1 });
+    },
+  });
+  for (let i = 0; i < 8; i++) {
+    const err = await access.rest("GET", "/search/issues?q=x", undefined, { background: true }).catch((e) => e);
+    expect(err.need).toMatchObject({ cause: "rate_limited" });
+    // Search holds only its own window: it expires, then the next background pass is refused afresh.
+    clock += 61_000;
+  }
+  // The escalated refusals left no write backoff: the write goes at once.
+  const before = clock;
+  await own(access).rest("POST", "/repos/acme/api/issues", { title: "t" });
+  expect(clock).toBe(before);
+  expect(sent.filter((s) => s.startsWith("POST"))).toHaveLength(1);
+});
+
+it("a search refusal still holds search itself until its window ends", async () => {
+  let clock = 1_000_000;
+  const access = createAccess({
+    auth: auth(), now: () => clock, sleep: async (ms) => void (clock += ms),
+    fetchImpl: async () => answer(403, { message: "You have exceeded a secondary rate limit." }, { "retry-after": "30" }),
+  });
+  const first = await access.rest("GET", "/search/issues?q=x").catch((e) => e);
+  expect(first.need).toMatchObject({ cause: "rate_limited", until: new Date(clock + 30_000).toISOString() });
+  const second = await access.rest("GET", "/search/issues?q=y").catch((e) => e);
+  expect(second.need).toMatchObject({ cause: "rate_limited", until: new Date(clock + 30_000).toISOString() });
+});
+
 it("a background write still sleeps out the reserve instead of failing", async () => {
   let clock = 1_000_000;
   const reset = Math.floor(clock / 1000) + 60;

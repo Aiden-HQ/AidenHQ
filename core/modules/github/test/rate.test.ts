@@ -94,3 +94,20 @@ test("a repository read is never refused from a budget it may not spend: the ker
   await toolClient(ctx, GITHUB, rates).get("/repos/acme/web/pulls/1/files");
   expect(sent).toHaveLength(1);
 });
+
+test("an exhausted GraphQL or search budget holds that resource only: the owner's REST read still goes, and an exhausted core budget still holds itself", async () => {
+  const rates = new Rates();
+  rates.note("/graphql", true, { headers: budget(0) });
+  rates.note("/search/issues", false, { headers: { ...budget(0), "x-ratelimit-resource": "search" } });
+  const { sent, ctx } = toolCtx(async () => ({ status: 200, headers: {}, body: "{}" }), Date.now() + 50_000);
+  await toolClient(ctx, GITHUB, rates).get("/user");
+  expect(sent).toHaveLength(1);
+  // The exhausted resources refuse themselves, unsent.
+  const gh = toolClient(ctx, GITHUB, rates);
+  expect(String(await gh.get("/search/issues", { q: "x" }).catch((e: unknown) => e))).toMatch(/rate_limited/);
+  expect(String(await gh.graphql("query { viewer { login } }", {}).catch((e: unknown) => e))).toMatch(/rate_limited/);
+  expect(sent).toHaveLength(1);
+  rates.note("/user", false, { headers: { ...budget(0), "x-ratelimit-resource": "core" } });
+  expect(String(await gh.get("/user").catch((e: unknown) => e))).toMatch(/rate_limited/);
+  expect(sent).toHaveLength(1);
+});

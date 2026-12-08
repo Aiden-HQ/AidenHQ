@@ -219,8 +219,9 @@ type Rate = { remaining: number; limit: number; reset: number };
 /** One identity's limits (the owner, or one App installation): GitHub counts each separately, so each has its own rate limits, serial write queue and secondary-limit backoff; a new installation token keeps its identity's. */
 type Pace = {
   rates: Map<string, Rate>;
-  blockedUntil: number;
-  /** After a secondary-limit refusal: no content-creating call goes before this (epoch ms); reads are unaffected. */
+  /** After a refusal on one rate-limit resource (core, graphql, search): calls to that resource wait until then (epoch ms); the identity's other resources have their own quota and go on. */
+  blocked: Map<string, number>;
+  /** After a secondary-limit refusal of a content-creating call: no content-creating call goes before this (epoch ms); reads are unaffected. */
   writeBlockedUntil: number;
   secondaryStreak: number;
   lastWriteEnd: number;
@@ -230,7 +231,7 @@ type Pace = {
   reading: number;
   readQueue: (() => void)[];
 };
-const newPace = (): Pace => ({ rates: new Map(), blockedUntil: 0, writeBlockedUntil: 0, secondaryStreak: 0, lastWriteEnd: 0, writeTail: Promise.resolve(), hour: { at: 0, writes: 0 }, reading: 0, readQueue: [] });
+const newPace = (): Pace => ({ rates: new Map(), blocked: new Map(), writeBlockedUntil: 0, secondaryStreak: 0, lastWriteEnd: 0, writeTail: Promise.resolve(), hour: { at: 0, writes: 0 }, reading: 0, readQueue: [] });
 /** Background reads in flight per identity: the warehouse sync reads repos side by side, and GitHub's secondary limit counts concurrent requests (its guidance: few). Interactive calls never wait for a slot. */
 const READ_SLOTS = 8;
 /** The slot passes straight to the next waiting read, so `reading` only drops when nobody waits. */
@@ -347,7 +348,8 @@ export function createAccess(o: {
     const r = p.rates.get(resource);
     const floor = r ? (tier === "feed" ? Math.min(FEED_FLOOR, r.limit * reserve) : r.limit * (tier === "bulk" ? Math.max(reserve, BULK_RESERVE) : reserve)) : 0;
     const low = r && r.limit > 0 && r.remaining < floor && r.reset > t ? r.reset : 0;
-    const until = Math.max(p.blockedUntil > t ? p.blockedUntil : 0, background ? low : 0);
+    const held = p.blocked.get(resource) ?? 0;
+    const until = Math.max(held > t ? held : 0, background ? low : 0);
     return until > t ? until : 0;
   };
 
@@ -381,7 +383,8 @@ export function createAccess(o: {
   }
 
   /** The need a refusal means, or undefined when it's just an answer. For another identity (`app`) only rate limits are needs: its 401/403s are its own errors, never the owner's sign-in to fix. */
-  function classify(p: Pace, path: string, res: Response, body: any, app: boolean): Need | undefined {
+  function classify(p: Pace, path: string, res: Response, body: any, app: boolean, resource: string, creates: boolean): Need | undefined {
+    const hold = (until: number) => p.blocked.set(resource, Math.max(p.blocked.get(resource) ?? 0, until));
     if (res.status === 401 && !app) return { cause: "expired" };
     // A GraphQL answer carries its refusal at HTTP 200 inside `errors`: a rate limit there is REST's 429, and its window
     // (Retry-After, the reset while the quota is out, else a minute) holds this identity's next calls, the reconciliation
@@ -392,7 +395,7 @@ export function createAccess(o: {
       const until = Number.isFinite(retry) && retry > 0 ? now() + retry * 1000
         : res.headers.get("x-ratelimit-remaining") === "0" && Number.isFinite(reset) && reset > now() ? reset
         : now() + SECONDARY_BASE_MS;
-      p.blockedUntil = Math.max(p.blockedUntil, until);
+      hold(until);
       return { cause: "rate_limited", until: new Date(until).toISOString() };
     }
     // One org's SAML SSO can block its search alone, while every other org answers: the org is the one GitHub's message names.
@@ -407,14 +410,20 @@ export function createAccess(o: {
     // A secondary limit: its words, or a 429 while the primary quota isn't used up (with or without Retry-After).
     const primaryOut = res.headers.get("x-ratelimit-remaining") === "0";
     if ((res.status === 403 || res.status === 429) && (SECONDARY.test(message) || (res.status === 429 && !primaryOut))) {
-      const until = now() + (Number.isFinite(retry) && retry > 0 ? retry * 1000 : SECONDARY_BASE_MS * 2 ** Math.min(p.secondaryStreak, 6));
-      p.secondaryStreak++;
-      p.writeBlockedUntil = Math.max(p.writeBlockedUntil, until);
+      // Only a refused content-creating call escalates the write backoff and holds the writes: a refused read (a search burst) holds just its own resource, for the window GitHub names, so background reads can never keep an interactive write refused.
+      if (creates) {
+        const until = now() + (Number.isFinite(retry) && retry > 0 ? retry * 1000 : SECONDARY_BASE_MS * 2 ** Math.min(p.secondaryStreak, 6));
+        p.secondaryStreak++;
+        p.writeBlockedUntil = Math.max(p.writeBlockedUntil, until);
+        return { cause: "rate_limited", until: new Date(until).toISOString() };
+      }
+      const until = now() + (Number.isFinite(retry) && retry > 0 ? retry * 1000 : SECONDARY_BASE_MS);
+      hold(until);
       return { cause: "rate_limited", until: new Date(until).toISOString() };
     }
     if (res.status === 429 || (res.status === 403 && (Number.isFinite(retry) && retry > 0 || res.headers.get("x-ratelimit-remaining") === "0"))) {
       const until = Number.isFinite(retry) && retry > 0 ? now() + retry * 1000 : Number(res.headers.get("x-ratelimit-reset")) * 1000 || now() + 60_000;
-      p.blockedUntil = Math.max(p.blockedUntil, until);
+      hold(until);
       return { cause: "rate_limited", until: new Date(until).toISOString() };
     }
     if (app) return undefined;
@@ -588,7 +597,7 @@ export function createAccess(o: {
       } catch (e) {
         if (!(e instanceof GitHubNeed) || e.need.cause !== "rate_limited") throw e;
         // Refused before it created anything: wait out the limit and send the same request again, inside the budget.
-        const retryAt = Math.max(Date.parse(e.need.until), p.blockedUntil, p.writeBlockedUntil);
+        const retryAt = Math.max(Date.parse(e.need.until), p.writeBlockedUntil);
         if (!fits(deadline, retryAt)) fail({ cause: "rate_limited", until: new Date(retryAt).toISOString() });
         await sleep(Math.max(retryAt - now(), 0));
       } finally {
@@ -761,7 +770,7 @@ export function createAccess(o: {
         }
       }
     }
-    const need = classify(p, path, res, parsed, Boolean(as) || stray);
+    const need = classify(p, path, res, parsed, Boolean(as) || stray, resource, !read);
     if (need?.cause === "rate_limited") need.by = "github";
     if (need?.cause === "expired") o.auth.mark("expired", "GitHub refused the token (401)");
     // A search-derived SSO warning expires like the GraphQL ones: a search answers even when the org is partly filtered
