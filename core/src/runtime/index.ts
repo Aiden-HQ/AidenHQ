@@ -12,6 +12,7 @@ import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
+import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fleet-ops.ts";
 import { validZone } from "../schedule/index.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replayEnvelopes, resync, settleSummon, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via } from "../sources/index.ts";
@@ -38,6 +39,7 @@ import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
 
 export { declsOf, seedProviders, type BoardOpts } from "./board.ts";
 export { todayPort } from "./today.ts";
+export type { FleetHost } from "./fleet-ops.ts";
 export { confinement, Decl as AppDecl, retireApps, runOf, type AppImages } from "./apps.ts";
 export { appImages, BuildFailed, launcherBuilds, type AppImage, type AppSource } from "./app-images.ts";
 export { CANARY_DISCOVERY, CANARY_SCRIPT } from "./canary.ts";
@@ -86,6 +88,8 @@ type CoreDeps = {
   settings?: SettingsPorts;
   // Phase 7's updater, to which host settings are pushed; absent, host revisions wait.
   updater?: UpdaterClient;
+  // The modules' own services the Fleet Steward's fleet_operate restarts, through the updater; absent, a restart is refused.
+  fleetHost?: FleetHost;
   // The update loop the owner's Update now and Retry ask (lifecycle `startUpdates`): absent, those tools refuse `not_wired`.
   updates?: OwnerUpdates;
   // Off in a test that counts the pushes: the one-time push of the current host state at start.
@@ -198,6 +202,7 @@ export async function startCore(
   const settings = createSettings(store, ports, deps.now ?? (() => new Date()));
   await store.tx(async (tx) => {
     await installCoreTools(tx);
+    await installFleetTools(tx);
     await installLocalTools(tx);
     await installWebTools(tx);
   });
@@ -336,9 +341,12 @@ export async function startCore(
       ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? moduleFacts(host, sb.codeHost) : openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, ...(publish ? { securityPrs: publish.securityPrs } : {}), holderTools }, ...(host && deps.modules ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(appCodeApi ? { app: { pulls: githubPulls({ codeHost: sb.codeHost }), starter: appCodeApi.starter, tickets: appTickets, published: host ? publicationRecorder(host) : async () => undefined } } : {}) })
       : undefined;
   const noCode = { kind: "refused" as const, code: "not_wired", why: "pushes need the computers launcher and the install's publish settings" };
+  // The settler's fleet operations ride the `core` connection beside the settings tools; they act once the engine is up.
+  let fleetWork: WorkDeps | undefined;
+  const fleet = fleetOps({ store, work: () => fleetWork, ...(deps.fleetHost ? { host: deps.fleetHost } : {}) });
   const tools: ToolPorts = {
     prepare: (ref, c) =>
-      c.connection === CORE_CONNECTION ? settings.tools.prepare(ref, c)
+      c.connection === CORE_CONNECTION ? (c.tool === FLEET_OPERATE ? fleet.ports.prepare(ref, c) : settings.tools.prepare(ref, c))
       : c.connection === CODE ? (push ? push.prepare(ref, c) : Promise.resolve(noCode))
       : hostTools ? hostTools.prepare(ref, c) : Promise.resolve({ args: c.args }),
     read: (ref, c) =>
@@ -350,11 +358,12 @@ export async function startCore(
   const vendor = deps.executor ?? host?.executor ?? unwired;
   const executor: Executor = {
     execute: (w) =>
-      w.connection === CORE_CONNECTION ? settings.executor.execute(w)
+      w.connection === CORE_CONNECTION ? (w.tool === FLEET_OPERATE ? fleet.executor.execute(w) : settings.executor.execute(w))
       : w.connection === CODE ? (push ? push.executor.execute(w) : Promise.resolve({ outcome: "failed" as const, error: noCode.why }))
       : vendor.execute(w),
     status: (w) =>
-      w.connection === CORE_CONNECTION ? (settings.executor.status?.(w) ?? Promise.resolve("unknown"))
+      // The status names no tool: a fleet operation's own proof first, then a settings revision's.
+      w.connection === CORE_CONNECTION ? fleet.executor.status!(w).then((f) => (f === "delivered" ? f : (settings.executor.status?.(w) ?? "unknown")))
       : w.connection === CODE ? (push?.executor.status?.(w) ?? Promise.resolve("unknown"))
       : (vendor.status?.(w) ?? Promise.resolve("unknown")),
   };
@@ -456,6 +465,7 @@ export async function startCore(
     store,
     (engine) => {
       const work: WorkDeps = { ...base, engine };
+      fleetWork = work;
       const w = createWrites({
         store,
         engine,

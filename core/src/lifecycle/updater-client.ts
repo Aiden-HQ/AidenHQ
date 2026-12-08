@@ -5,6 +5,7 @@ import { z } from "zod";
 import { NIGHT_RETRIES, compareCore, inNightWindow, retryDue } from "../updater/index.ts";
 import { HostResult, type HostConfig, type UpdaterClient } from "../settings/index.ts";
 import type { DeployPort } from "../loop/index.ts";
+import type { FleetHost } from "../runtime/index.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
@@ -35,7 +36,7 @@ export type FullClient = UpdaterClient & {
   check(): Promise<UpdaterStatus>;
   update(o: { release?: string; force?: boolean; nightly?: boolean; review: { manifest_sha256: string; verdict: "approved" } }): Promise<{ started: string } | { refused: string }>;
   ack(ids: string[]): Promise<void>;
-};
+} & FleetHost;
 
 /** The live deploy for the agents' fleet read (`fleet_status`'s `deploy`), from the updater's own status: healthy only once an
  * update settled `good` (its route checked); while one runs or after one failed, `phase` and `last_error` say which. */
@@ -84,6 +85,18 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
     },
     async ack(ids) {
       await must("POST", "/alerts/ack", { ids });
+    },
+    async services() {
+      const r = await must("GET", "/services");
+      return r.status === 404 ? null : z.object({ services: z.array(z.string()) }).parse(r.body).services;
+    },
+    async restart(service) {
+      const r = await must("POST", "/restart", { service });
+      if (r.status === 404) return { refused: "this host's updater has no restart yet: it comes with the next update" };
+      const ok = z.object({ restarted: z.string() }).safeParse(r.body);
+      if (ok.success) return ok.data;
+      const why = z.object({ why: z.string().optional(), error: z.string() }).safeParse(r.body);
+      return { refused: why.success ? (why.data.why ?? why.data.error) : `status ${r.status}` };
     },
   };
 }

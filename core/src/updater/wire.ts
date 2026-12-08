@@ -6,7 +6,7 @@ import { z } from "zod";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ModuleServiceSpec } from "../kinds/index.ts";
-import { type Exposure, type Front, PROJECT, Paths } from "./compose.ts";
+import { type Exposure, type Front, PROJECT, Paths, RESERVED } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
 import { applyExposure, applyRoutes, chooseDefault, exposureStore, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
@@ -253,6 +253,16 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     disk: async () => {
       const d = await host.disk();
       return { free: d.free, reserve: Math.max(15_000_000_000, Math.ceil(d.total / 10)) };
+    },
+    // A module's own services are every compose service the release does not reserve, as the health loop tells them apart.
+    moduleServices: async () => {
+      const r = await exec([...compose, "config", "--services"]);
+      if (r.code !== 0) throw new Error(`listing the compose services failed: ${(r.err || r.out).trim().slice(0, 300)}`);
+      return r.out.split("\n").map((l) => l.trim()).filter((n) => n && !RESERVED.has(n));
+    },
+    restart: async (service) => {
+      const r = await exec([...compose, "up", "-d", "--force-recreate", "--no-deps", service]);
+      if (r.code !== 0) throw new Refused(`restarting ${service} failed: ${(r.err || r.out).trim().slice(0, 300)}`);
     },
   };
 

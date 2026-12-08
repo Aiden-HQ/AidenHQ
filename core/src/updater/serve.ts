@@ -1,6 +1,6 @@
 // `aidenhq-updater serve`: the service systemd runs. At every start it brings the computers network and its firewall rule back (a
 // reboot or a Docker restart lost them), undoes an exposure switch it died in the middle of, carries an unfinished run on from its
-// recorded phase, and then answers the kernel's five verbs on the Unix socket while the health loop watches the host.
+// recorded phase, and then answers the kernel's seven verbs on the Unix socket while the health loop watches the host.
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { UID } from "./compose.ts";
