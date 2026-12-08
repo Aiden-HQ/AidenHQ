@@ -4,8 +4,8 @@ import { refuse, SandboxId, WriteId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
 import { sandboxIdOf, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
-import { NO_WORK_RETRIES, NO_WORK_STOPPED } from "./body.ts";
-import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE } from "./chat.ts";
+import { heldUnarmed, NO_WORK_RETRIES, NO_WORK_STOPPED } from "./body.ts";
+import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE } from "./chat.ts";
 import type { codexInbox } from "./codex-input.ts";
 import { RunState } from "./codex-tools.ts";
 import { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
@@ -148,6 +148,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       let nudged = 0;
       // What a turn sent back for its markup asked for (a close, its note, a report): the next turn's state carries it.
       let markup: Pick<RunState, "close" | "closeNote" | "reported"> | undefined;
+      // Whether a final promising a follow-up was sent back once (the loop's rule), and whether an earlier turn armed a wake.
+      let followUp = false;
+      let armedBefore = false;
       let prompt = { prompt: p.prompt, fullPrompt: p.fullPrompt };
       for (;;) {
         const end = await run(a, `codex:${turn}`, { ...ask, ...prompt });
@@ -179,6 +182,14 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             prompt = { prompt: CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${CONTINUE}` };
             continue;
           }
+        }
+        // A final that promises a follow-up with nothing armed to wake the task goes back once, on the same thread, to arm it.
+        armedBefore ||= state.armed === true;
+        if (!followUp && !chat && end.exit === "done" && !armedBefore && !state.close && FOLLOW_UP.test(end.final) && z.boolean().parse(await a.step(`codex:${turn}:followup`, () => heldUnarmed(store, a)))) {
+          followUp = true;
+          turn++;
+          prompt = { prompt: FOLLOW_UP_CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${FOLLOW_UP_CONTINUE}` };
+          continue;
         }
         // An Engineer's run that only wrote a message goes back, a few times, then says it stopped (legacy MAX_RAN_TRIES).
         if (engineer && !chat && madeNoChange(end, state)) {
