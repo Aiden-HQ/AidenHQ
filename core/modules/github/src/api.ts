@@ -1,5 +1,5 @@
 import type { AuthNeed, FetchFrom, HttpRequest, HttpResponse, Json } from "@aidenhq/core-sdk";
-import { dig, isRec, str } from "./json.ts";
+import { dig, isRec, list, str } from "./json.ts";
 import { Rates, type Tier } from "./rate.ts";
 
 // What the module reaches GitHub through: the host's `http.fetch` (credential injected by the kernel for the bound account),
@@ -44,13 +44,19 @@ export class NeedsAuthorization extends Error {
 // pass reads it). Every other read is credential-level (a user/org/account, a search, a listing): a 403 there is the sign-in's.
 const REPO_PATH = /^\/repos\/[^/]+\/[^/]+(?:[/?#]|$)/;
 
+// GitHub's own words for a refusal: a 422 says only "Validation Failed" at the top, the cause is in errors[].
+function refusalText(body: unknown): string {
+  const errors = list(dig(body, "errors")).map((e) => (typeof e === "string" ? e : str(dig(e, "message")))).filter(Boolean);
+  return (errors.length ? errors : [str(dig(body, "message"))]).filter(Boolean).join("; ").slice(0, 1000);
+}
+
 // The need a REST refusal means, or undefined when it is an ordinary error. A 401 is a sign-in the owner reconnects; an org's
 // SAML SSO (the 422 search refusal, or the `x-github-sso: required` header on a 403) and an OAuth app it restricts are their
 // own pages; a GitHub App not installed is a 404 on an org read. A generic 403 only counts on a credential-level read (any
 // path that is not one repository's): on one repository it is that repo's grant, which a backoff would not fix. GitHub's own
 // words travel in `message`.
 export function authNeed(status: number, headers: Record<string, string>, body: unknown, path: string): AuthNeed | undefined {
-  const message = str(dig(body, "message"));
+  const message = refusalText(body);
   const sso = headers["x-github-sso"] ?? "";
   const ssoUrl = /\burl=(\S+)/.exec(sso)?.[1];
   const org = /\/orgs\/([^/]+)\/sso/.exec(ssoUrl ?? "")?.[1];

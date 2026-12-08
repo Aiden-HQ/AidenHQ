@@ -5,6 +5,7 @@ import { world } from "../../../test/fixture.ts";
 import { memVault } from "../../../test/sources-fixture.ts";
 import { until } from "../../../test/until.ts";
 import { authNeed, forbiddenNeed, orgLevelForbidden } from "../src/api.ts";
+import { needOf } from "../src/needs.ts";
 import { githubSource } from "../src/source.ts";
 import { config, fakeGithub } from "./fake-github.ts";
 
@@ -455,9 +456,11 @@ test("an org's SAML SSO refusal is a typed need the scheduler backs off into one
     serveOrg(s, tape("org.input.json"));
     await s.connect();
     await s.idle("org:o");
-    // GitHub blocks the org's search behind SAML SSO: a 422 whose body names the org. Every read from now refuses that way.
-    const sso = { cause: "sso", message: "Access to the requested organization (o) is blocked by SAML SSO.", url: "https://github.com/orgs/o/sso" };
-    s.gh.failures.push((req) => (req.url.includes("/search/issues") ? { status: 422, headers: {}, body: JSON.stringify({ message: sso.message }) } : undefined));
+    // GitHub blocks the org's search behind SAML SSO: a 422 whose top-level message is only "Validation Failed" and whose
+    // errors[] names the org. Every read from now refuses that way.
+    const message = "Access to the requested organization (o) is blocked by SAML single sign-on.";
+    const sso = { cause: "sso", message, url: "https://github.com/orgs/o/sso" };
+    s.gh.failures.push((req) => (req.url.includes("/search/issues") ? { status: 422, headers: {}, body: JSON.stringify({ message: "Validation Failed", errors: [{ message }] }) } : undefined));
     // Three refusals in a row (no good pass between) stop the normal cadence and expose the waiting state.
     for (let i = 0; i < 3; i++) {
       s.ref.offsetMs += 20 * MIN;
@@ -468,7 +471,31 @@ test("an org's SAML SSO refusal is a typed need the scheduler backs off into one
     expect(waiting.state).toBe("needs_authorization");
     expect(waiting.auth).toMatchObject(sso);
     expect(waiting.last_error).toBe(sso.message);
+    expect(waiting.last_error).not.toContain("Validation Failed");
   }));
+
+test("a 422 that does not name SAML stays an ordinary failed pass", () =>
+  run({ orgs: ["o"] }, async (s) => {
+    serveOrg(s, tape("org.input.json"));
+    await s.connect();
+    await s.idle("org:o");
+    s.gh.failures.push((req) => (req.url.includes("/search/issues") ? { status: 422, headers: {}, body: JSON.stringify({ message: "Validation Failed", errors: [{ message: "No search type for 'foo'." }] }) } : undefined));
+    for (let i = 0; i < 3; i++) {
+      s.ref.offsetMs += 20 * MIN;
+      s.w.clock.offsetMs = s.ref.offsetMs;
+      await s.nextPass("org:o").catch(() => undefined);
+    }
+    const scope = await s.scope("org:o");
+    expect(scope.auth).toBeNull();
+    expect(scope.state).not.toBe("needs_authorization");
+    expect(scope.last_error).toContain("422 Validation Failed");
+  }));
+
+test("the connection's need reads an org blocked by SAML out of GitHub's real 422 body", () => {
+  const body = JSON.stringify({ message: "Validation Failed", errors: [{ message: "Access to the requested organization (o) is blocked by SAML single sign-on." }] });
+  expect(needOf("/search/issues", { status: 422, headers: {}, body })).toMatchObject({ key: "sso:o", label: "o", hint: "https://github.com/orgs/o/sso" });
+  expect(needOf("/search/issues", { status: 422, headers: {}, body: JSON.stringify({ message: "Validation Failed", errors: [{ message: "No search type for 'foo'." }] }) })).toBeUndefined();
+});
 
 test("a GraphQL SSO refusal names the org the query asked for, never a word from its message", () =>
   run({ orgs: ["o"] }, async (s) => {
