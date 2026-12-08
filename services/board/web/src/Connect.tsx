@@ -111,6 +111,15 @@ function fits(pattern: string, value: string): boolean {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * The picker's start: what the grant holds, else (a first connect, or a new workspace's own app) the recommended set, else (a
+ * saved sign-in whose token records no scope) the read-only scopes, so Continue stays usable without asking a write.
+ */
+const seedPicks = (offer: NonNullable<SignInView["scopes"]>, first: boolean) => {
+  const held = offer.granted ?? (first ? offer.recommended : groupScopes(offer.supported).flatMap((g) => g.items).filter((i) => i.access === "read" || i.access === "search" || (!i.access && offer.recommended.includes(i.scope))).map((i) => i.scope));
+  return new Set(held.filter((s) => offer.supported.includes(s)));
+};
+
 export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; error: string | null; started?: Started; onClose: () => void }) {
   const [view, setView] = useState<SignInView | null>(null);
   // "paste": the sign-in is open; waiting for the address it ended on. `link`: where it is, when the browser refused a tab.
@@ -132,10 +141,10 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
         setValues(Object.fromEntries(v.fields.map((f) => [f.secret, f.value ?? ""])));
         setView(v);
         // The picker starts from what the grant holds, else the recommended set. A saved Reconnect whose token records no scope
-        // holds nothing known, so it starts empty (never the newly recommended writes); a first connect or a new workspace's
-        // own app has no grant either, and starts from the recommended set so its picks can be adjusted before Continue.
+        // holds nothing known, so it starts on the read-only scopes only (never the newly recommended writes) so Continue is
+        // usable; a first connect or a new workspace's own app has no grant either, and starts from the recommended set.
         const first = v.state === "missing" || Boolean(c.params?.client_id);
-        setOn(v.scopes ? new Set((v.scopes.granted ?? (first ? v.scopes.recommended : [])).filter((s) => v.scopes!.supported.includes(s))) : null);
+        setOn(v.scopes ? seedPicks(v.scopes, first) : null);
       },
       (e) => setProblem(e instanceof SignInRequired ? "Your session ended. Sign in again, then press Connect." : `Couldn't load this connection: ${(e as Error).message}`),
     );
@@ -226,7 +235,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
         if (fresh.scopes && !on && (fresh.state !== "missing" || fresh.firstPick)) {
           w?.close();
           setView(fresh);
-          setOn(new Set((fresh.scopes.granted ?? (fresh.state === "missing" || c.params?.client_id ? fresh.scopes.recommended : [])).filter((s) => fresh.scopes!.supported.includes(s))));
+          setOn(seedPicks(fresh.scopes, fresh.state === "missing" || Boolean(c.params?.client_id)));
           setBusy("");
           return;
         }
