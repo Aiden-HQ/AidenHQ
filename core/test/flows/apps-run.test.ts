@@ -542,21 +542,23 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
   await pushed(a, 2002, "b".repeat(40));
   expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
   expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("b".repeat(40));
-  // A commit that never builds: filed again once its call's time is past, three times in all, then one incident.
+  // A commit that never builds: filed again at every tick (legacy's retry, no limit), one incident once three tries failed.
   failing.add("c".repeat(40));
   await pushed(a, 2003, "c".repeat(40));
+  const deploy = { tool: "app_deploy", args: { name: "dash", auto: "token" } };
   for (let i = 1; i <= 3; i++) {
-    expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
+    expect(await tick()).toEqual([deploy]);
     // Each failed build counts against the ask, raising nothing itself.
     expect(await mod(a, "select tries from <m>.auto_deploys")).toEqual([{ tries: i }]);
     expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([]);
-    if (i < 3) expect(await tick()).toEqual([]);
-    await mod(a, "update <m>.auto_deploys set filed_at = now() - interval '7 minutes'");
   }
-  // The third: raised once by the pass.
-  expect((await tick()).map((c) => c.tool)).toEqual(["app_incident"]);
+  // After the third failure the pass raises it once, and still files the retry; every later tick files the retry alone.
+  expect((await tick()).map((c) => c.tool)).toEqual(["app_incident", "app_deploy"]);
   expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([{ kind: "build_failed" }]);
-  expect(await tick()).toEqual([]);
+  for (let i = 5; i <= 7; i++) {
+    expect(await tick()).toEqual([deploy]);
+    expect(await mod(a, "select tries from <m>.auto_deploys")).toEqual([{ tries: i }]);
+  }
   // An older move delivered late never replaces a newer one.
   await pushed(a, 2004, "d".repeat(40));
   await pushed(a, 1999, "e".repeat(40));
@@ -565,10 +567,18 @@ test("an app deploys itself once declared and whenever its branch moves; a commi
   // The deploy takes the branch's head as it is then.
   expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
   expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("d".repeat(40));
-  // A branch reset to a commit deployed before deploys it again.
-  await pushed(a, 2005, "b".repeat(40));
-  expect(await tick()).toEqual([{ tool: "app_deploy", args: { name: "dash", auto: "token" } }]);
-  expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("b".repeat(40));
+  // A branch reset to a commit that ran before deploys nothing (legacy: that commit's deploys settle it), and ends the ask a newer
+  // head made; one reset to a commit that never ran is deployed.
+  await pushed(a, 2005, "e".repeat(40));
+  expect(await mod(a, "select sha from <m>.auto_deploys")).toEqual([{ sha: "e".repeat(40) }]);
+  await pushed(a, 2006, "b".repeat(40));
+  expect(await mod(a, "select sha from <m>.auto_deploys")).toEqual([]);
+  branch.head = "b".repeat(40);
+  expect(await tick()).toEqual([]);
+  await pushed(a, 2007, "f".repeat(40));
+  branch.head = "f".repeat(40);
+  expect(await tick()).toEqual([deploy]);
+  expect((await mod(a, "select sha from <m>.deploys order by gen desc limit 1"))[0]?.sha).toBe("f".repeat(40));
 }, 120_000);
 
 test("an auto-deploy whose build a newer push overtook never goes live, and its waiting ask holds nothing up", async () => {
@@ -808,3 +818,51 @@ test("after a refused deploy the generation still in service is the one judged",
   const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: "5", kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
   expect("ok" in r && Array.isArray(r.value) ? r.value.length : -1).toBe(1);
 }, 60_000);
+
+test("a stateful app's deploy by an agent is the reviewed one: the hook pins the commit and the change, a migration is labelled; its rollback is the owner's", async () => {
+  const change = { diff: "diff --git a/src/app.ts b/src/app.ts\n+x\n", truncated: false, subject: "Add the\u0007 ledger\nsecond line" };
+  const images: AppImages = {
+    state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? branch.head,
+    change: async () => change,
+    async image(_app, sha) {
+      return { image: digest(1), sha: sha ?? branch.head };
+    },
+  };
+  const a = await runWorld({ images });
+  h = a;
+  const as = { module: "apps-platform", agent: "app-maintainer" };
+  // A task held by a live attempt of the app builder, as the loop runs one.
+  const agent = String((await a.q("select id from core.agents where workspace_id = $1 and key = 'app-maintainer'", [a.ws]))[0]?.id);
+  const task = String((await a.q("insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), 'deploy', $2, '{\"kind\":\"system\"}', 'owner') returning id", [a.ws, agent]))[0]?.id);
+  await a.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, 'w-1', $2, $3, 0, 1, 'w-1')", [a.ws, agent, task]);
+  await a.q("insert into core.pending (workspace_id, agent_id, task_id, revision, item, live_run) values ($1, $2, $3, 1, 'w-1', 'run-1')", [a.ws, agent, task]);
+  await a.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, 'run-1', $2, $3, 'run-1', 'w-1', 'owner', 1)", [a.ws, agent, task]);
+  const ref = { ws: a.ws, agent, task, attempt: "run-1", fence: 1, authority: "owner" };
+  const hook = async (tool: string, args: Record<string, unknown>) => {
+    const r = await a.host.workers.invoke("apps-platform", "hook:args", { connection: "apps", tool, args }, 30_000, { by: as });
+    if (!("ok" in r)) throw new Error(JSON.stringify(r));
+    return r.value as { args?: Record<string, unknown>; refuse?: string } | undefined;
+  };
+  // Other tools are left alone.
+  expect(await hook("app_deploy", { name: "dash" })).toBeNull();
+  // The pinned commit, what the reviewer reads, and the commit's subject as one clean line.
+  const pinned = await hook("app_deploy_stateful", { name: "dash" });
+  expect(pinned?.args).toMatchObject({ name: "dash", sha: "a".repeat(40), migration: false, changes_since: null, diff: change.diff, commit_subject_written_by_the_app_author: "Add the ledger second line" });
+  // A migration, schema or .sql file in the diff says so; a diff too large to review is refused.
+  change.diff = "diff --git a/migrations/002.sql b/migrations/002.sql\n+create table t (id int);\n";
+  expect((await hook("app_deploy_stateful", { name: "dash", sha: "b".repeat(40) }))?.args).toMatchObject({ sha: "b".repeat(40), migration: true });
+  change.truncated = true;
+  expect((await hook("app_deploy_stateful", { name: "dash" }))?.refuse).toContain("too large");
+  change.truncated = false;
+  // An agent's app_deploy of a stateful app is told to use the reviewed tool, and its rollback is the owner's; no attempt (the Board's
+  // owner, the pass's own filings) deploys as before.
+  const call = (tool: string, args: Record<string, unknown>, o: { ref?: unknown } = {}) =>
+    a.host.workers.invoke("apps-platform", `tool:apps.${tool}`, args, 300_000, { by: as, bound: { connection: "apps", account: "default" }, ...(o.ref ? { ref: o.ref as never } : {}) });
+  expect(await call("app_deploy", { name: "dash" }, { ref })).toMatchObject({ ok: true, value: { ok: false, detail: expect.stringContaining("use app_deploy_stateful") } });
+  expect(a.fake.starts).toHaveLength(0);
+  expect(await call("app_rollback", { name: "dash" }, { ref })).toMatchObject({ ok: true, value: { ok: false, detail: expect.stringContaining("rollback needs the owner's approval") } });
+  expect(await call("app_deploy_stateful", { name: "dash", sha: "a".repeat(40) }, { ref })).toMatchObject({ ok: true, value: { ok: true, app: "dash", gen: 1 } });
+  // Already running and healthy: nothing to deploy.
+  expect((await hook("app_deploy_stateful", { name: "dash", sha: "a".repeat(40) }))?.refuse).toContain("already runs");
+  expect(await call("app_deploy", { name: "dash", sha: "a".repeat(40) })).toMatchObject({ ok: true, value: { ok: true } });
+}, 120_000);

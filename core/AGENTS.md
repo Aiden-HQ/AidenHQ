@@ -59,8 +59,12 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
     github module, which reads every auto-deploying app's branch on a scope of its own (`codehost.deploy_branches`, no setting needed) besides the
     change feed's default branches. A stateless app never deployed asks for its first deploy (whatever its `auto_deploy`, as legacy). The tick files each ask as the module's own `app_deploy`
     through `apps.file` (the kernel files it in the background, once per key, so no subscriber pass waits on a build); the deploy takes the branch's
-    head as it is then. A started deploy of the ask settles it; each that failed before getting running counts against the ask, and after 3 the ask
-    is raised once as `build_failed`. An auto ask a newer push replaced, or whose app stopped auto-deploying, never goes live.
+    head as it is then. A started deploy of the ask settles it; each that failed before getting running counts against the ask and is filed again at the next tick (no limit, as legacy's
+    retry), and after 3 the ask is raised once as `build_failed`. A branch reset to a commit that ever got running deploys nothing and ends the ask a
+    newer head made (legacy: that commit's deploys settle it). An auto ask a newer push replaced, or whose app stopped auto-deploying, never goes live.
+  - A stateful app's deploy by an agent is `app_deploy_stateful` (destructive: the AI reviewer reads the change since the running commit, a migration
+    labelled; `hook:args` in `stateful.ts` pins the commit and the diff through `apps.change`); `app_deploy` and `app_rollback` refuse a stateful app for an
+    agent's attempt (the Board's owner and the module's own filings are not attempts).
   - The post-deploy watch (`health.ts` `watch`). A healthy auto-deploy that fails 3 looks over 5 minutes, within 30 minutes of deploying, gets the
     module's own `app_rollback` (through `apps.file`, filed again while that generation still serves, 3 times at most), which marks it `rolled_back`
     (never a target again) and opens a `rolled_back` incident. It is skipped for a stateful

@@ -5,11 +5,12 @@ import { CLAIM_STALE_S } from "./incidents.ts";
 // The reconcile pass (ported from apps-mcp loops.ts reconcileTick): an app deploys itself when its branch moves, and once it is
 // first declared. The code hosts announce a branch move (`push`, the change feed's and the local code host's), which leaves the
 // app's ask here; the minute tick files each ask as the module's own `app_deploy`, the one deploy path. A deploy that ran,
-// healthy or not, settles its commit; one that never got running (a build or host error) is filed again, BUILD_ATTEMPTS in all,
-// then raised once. Stateful apps deploy only when asked (their `auto_deploy` turns it on).
+// healthy or not, settles its commit; one that never got running (a build or host error) is filed again at the next tick, with
+// no limit (legacy retried each tick), and raised once after BUILD_ATTEMPTS failures. A branch reset to a commit that ever ran
+// deploys nothing (legacy: that commit's deploys settle it). Stateful apps deploy only when asked (their `auto_deploy` turns it on).
 
 type Query = HostApi["db"]["query"];
-/** The most deploys filed for one commit while none of them gets running. */
+/** The failed deploys of one commit (none of them got running) after which the app's incident is raised, once; retries go on. */
 export const BUILD_ATTEMPTS = 3;
 // A filed deploy's call lasts at most five minutes (the tool cap); it is filed again only after that.
 const REFILE_MIN = 6;
@@ -32,9 +33,13 @@ export async function onPush(events: unknown[], ctx: HostApi): Promise<void> {
     for (const p of pushes) {
       const repo = p.body.resource.toLowerCase();
       for (const a of apps.filter((x) => x.auto && x.repo === repo && `refs/heads/${x.branch}` === p.body.data.ref)) {
-        // The commit the app's newest deploy runs already (the same move announced twice): nothing to ask.
-        const newest = (await q("select sha from deploys where app = $1 and kind = 'deploy' and started order by gen desc limit 1", [a.app])).rows[0];
-        if (newest?.sha === p.body.data.after) continue;
+        // A commit that got running before (healthy or not, rolled back or not) settles itself, as legacy's `deploysOf` did: the same
+        // move announced twice, a reset to an older commit, and a rolled-back commit are nothing to deploy. The reset also ends the
+        // ask a newer head had made, which the deploy would otherwise read the branch's (now older) head for.
+        if ((await q("select 1 from deploys where app = $1 and sha = $2 and started limit 1", [a.app, p.body.data.after])).rows.length) {
+          await q("delete from auto_deploys where app = $1 and sha is not null", [a.app]);
+          continue;
+        }
         await q(
           `insert into auto_deploys (app, sha, position, token) values ($1, $2, $3, gen_random_uuid()::text)
            on conflict (app) do update set sha = excluded.sha, position = excluded.position, token = excluded.token, tries = 0, filings = 0, filed_at = null
@@ -75,11 +80,8 @@ export async function reconcileTick(ctx: HostApi): Promise<void> {
         continue;
       }
       const tries = Number(r.tries);
-      if (tries >= BUILD_ATTEMPTS) {
-        // Once per ask: the kernel files each key once.
-        out.push({ tool: "app_incident", args: { app, kind: "build_failed", detail: `the deploy of ${sha ? sha.slice(0, 12) : "its branch head"} never got running after ${tries} tries (a build or host error): run app_deploy to see why` }, key: `auto-deploy-failed:${app}:${token}` });
-        continue;
-      }
+      // Raised once per ask (the kernel files each key once); the retries go on every tick, as legacy's did.
+      if (tries >= BUILD_ATTEMPTS) out.push({ tool: "app_incident", args: { app, kind: "build_failed", detail: `the deploy of ${sha ? sha.slice(0, 12) : "its branch head"} never got running after ${tries} tries (a build or host error): it is tried again every minute; run app_deploy to see why` }, key: `auto-deploy-failed:${app}:${token}` });
       // Under way: a deploy asked and building (an older auto ask's is replaced by this one), a claim fresh enough to be a live
       // operation, or a filing still in its time.
       const busy = await q(
@@ -110,7 +112,8 @@ export async function stillAuto(ctx: HostApi, app: string, token: string): Promi
 /** A failed auto-deploy that never got running (a build or host error), counted against its ask; true when the ask was the pass's. */
 export async function failedTry(q: Query, app: string, token: unknown): Promise<boolean> {
   if (typeof token !== "string" || !token) return false;
-  return (await q("update auto_deploys set tries = tries + 1 where app = $1 and token = $2 returning app", [app, token])).rows.length > 0;
+  // The filing is over: the next tick files it again (a filing that never reports back is filed again after REFILE_MIN).
+  return (await q("update auto_deploys set tries = tries + 1, filed_at = null where app = $1 and token = $2 returning app", [app, token])).rows.length > 0;
 }
 
 /** Whether a deploy of this ask got running (healthy or not): it pinned the branch's head after the ask was made, so a move
