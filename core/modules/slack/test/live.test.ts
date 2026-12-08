@@ -96,3 +96,22 @@ test("a reconcile asks Slack again, so a sign-in moved to another workspace chan
   // Each learned workspace reports its web address and id, for the board to open its links in the Slack app.
   expect(h.hostCalls).toEqual([["account.identify", { hosts: { "acme.slack.com": "T1" } }], ["account.identify", { hosts: { "acme.slack.com": "T2" } }]]);
 });
+
+test("an Enterprise Grid organization or any other workspace address is reported as Slack gives it", async () => {
+  const run = async (account: string, me: Record<string, unknown>) => {
+    const h = host({ fetch: async () => reply({ ok: true, user_id: "UME", ...me }) });
+    const id = await envFor(h.ctx, account).identity(true);
+    return { id, hosts: h.hostCalls };
+  };
+  // An organization-wide install: the organization's address, and the board's link id is the organization's E-id.
+  const org = await run("grid-org", { url: "https://acme.enterprise.slack.com/", team_id: "T0HOME1", enterprise_id: "E0ORG1", is_enterprise_install: true });
+  expect(org.id).toEqual({ team: "T0HOME1", domain: "acme.enterprise.slack.com", user: "UME" });
+  expect(org.hosts).toEqual([["account.identify", { hosts: { "acme.enterprise.slack.com": "E0ORG1" } }]]);
+  // A workspace of that organization keeps its own address and team id.
+  const ws = await run("grid-ws", { url: "https://acme.slack.com/", team_id: "T0WS1", enterprise_id: "E0ORG1", is_enterprise_install: false });
+  expect(ws.hosts).toEqual([["account.identify", { hosts: { "acme.slack.com": "T0WS1" } }]]);
+  // Not a slack.com subdomain: still the host Slack reported (the code never assumes one).
+  const custom = await run("custom", { url: "https://acme.chat.example.org/", team_id: "T0CUS1" });
+  expect(custom.id.domain).toBe("acme.chat.example.org");
+  await expect(run("plain", { url: "http://acme.slack.com/", team_id: "T1" })).rejects.toThrow("no known address");
+});

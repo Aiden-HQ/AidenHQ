@@ -78,11 +78,20 @@ function skillsOf(all: ReadonlyMap<string, LoadedModule>, own: LoadedModule): Sk
 }
 
 const SkillFront = z.looseObject({ tools: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/)).optional() });
+/** The tools a skill's steps call (its frontmatter `tools:`, `<connection>.<tool>`), or why they can't be read. */
+export function readSkillTools(file: string): { tools: string[] } | { error: string } {
+  let parsed;
+  try {
+    const front = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(readFileSync(file, "utf8"));
+    parsed = SkillFront.safeParse(front ? Bun.YAML.parse(front[1] ?? "") : {});
+  } catch (err) {
+    return { error: `its file can't be read (${errText(err)})` };
+  }
+  return parsed.success ? { tools: parsed.data.tools ?? [] } : { error: "its frontmatter tools is a list of <connection>.<tool>" };
+}
 function skillTools(id: string, file: string): string[] {
-  const front = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(readFileSync(file, "utf8"));
-  const parsed = SkillFront.safeParse(front ? Bun.YAML.parse(front[1] ?? "") : {});
-  if (!parsed.success) return refuse(`skill ${id}: its frontmatter tools is a list of <connection>.<tool> (${file})`);
-  return parsed.data.tools ?? [];
+  const r = readSkillTools(file);
+  return "error" in r ? refuse(`skill ${id}: ${r.error} (${file})`) : r.tools;
 }
 
 const Owned = z.object({ key: z.string(), module: z.string().nullable() });

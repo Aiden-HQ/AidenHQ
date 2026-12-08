@@ -10,6 +10,7 @@ import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { agentReview, assign, comment, fleetStatus, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
+import { ownerHolder, resolveHolder } from "./assignee.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
@@ -89,11 +90,11 @@ function noticeOf(p: z.infer<typeof NotifyArgs>, kind: z.infer<typeof AgentNotic
 const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   task_create: coreTool({
     access: "write", fenced: false,
-    text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. First look for one already doing the work (task_search, with `closed: true` for finished ones): add to an open one with task_comment, and take up a closed one you asked for with task_comment and `reopen: true`. `markers` (such as source:<conversation>) let a later run find it with task_search. `marker` makes the filing idempotent, a stable key for the item (source:slack:<channel>:<ts>, brief:<date>): when a task already carries it (else one of `related_markers`, the markers of other tasks for the same item), open or, with `dedupe_closed: true`, done or cancelled, that task comes back (`deduplicated`) instead of a new one, so nothing the owner closed is filed again. `labels` file it with those labels. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none. The task is filed as a child of this one; `parent` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.",
+    text: "Create a task for an agent (`assignee`: its key or name; `me` is yourself) or the owner (`assignee: \"owner\"`; left out, the task goes to the owner's board, for what the owner must read), with a clear title and what done looks like. First look for one already doing the work (task_search, with `closed: true` for finished ones): add to an open one with task_comment, and take up a closed one you asked for with task_comment and `reopen: true`. `markers` (such as source:<conversation>) let a later run find it with task_search. `marker` makes the filing idempotent, a stable key for the item (source:slack:<channel>:<ts>, brief:<date>): when a task already carries it (else one of `related_markers`, the markers of other tasks for the same item), open or, with `dedupe_closed: true`, done or cancelled, that task comes back (`deduplicated`) instead of a new one, so nothing the owner closed is filed again. `labels` file it with those labels. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none. The task is filed as a child of this one; `parent` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.",
     schema: z.object({
       title: z.string().min(1).max(200),
       body: z.string().max(20_000).optional(),
-      assignee: z.union([z.literal("owner"), z.object({ agent: z.string().min(1) })]),
+      assignee: z.union([z.string().min(1), z.object({ agent: z.string().min(1) })]).optional(),
       project: z.string().optional(),
       markers: z.array(z.string().min(1).max(300)).max(10).optional(),
       marker: z.string().regex(/^[A-Za-z0-9:._/-]{3,200}$/, "a marker is 3 to 200 of A-Z a-z 0-9 : . _ / -").optional(),
@@ -112,16 +113,11 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         if (t.id !== a.task && t.assignee_agent_id !== a.agent) return error("parent_not_yours", "parent must be this task or a task assigned to you");
         parent = TaskId.parse(t.id);
       }
-      let assignee: { agent: AgentId } | { user: UserId };
-      if (p.assignee === "owner") {
-        const { rows } = await store.tx((tx) => tx.query("select id from core.users where workspace_id = $1 and role = 'owner' and disabled_at is null order by id limit 1", [ws]));
-        if (!rows[0]) return error("no_owner", "this install has no owner to assign to");
-        assignee = { user: UserId.parse(rows[0].id) };
-      } else {
-        const id = await agentByKey(store, ws, p.assignee.agent);
-        if (!id) return error("unknown_agent", `no enabled agent with key ${p.assignee.agent.slice(0, 60)}; core__team lists them`);
-        assignee = { agent: id };
-      }
+      // Left out, the task goes to the owner's board (as legacy's did); named, the one resolver reads the name.
+      const named = p.assignee;
+      const held = named === undefined ? await ownerHolder(store, ws) : await resolveHolder(store, ws, named, a.agent);
+      if (!("found" in held)) return error(held.code, held.error);
+      const assignee = held.found;
       const fields = { title: p.title, needsRequest: true as const, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}) };
       // Idempotent per `marker`, as legacy: under the numbering lock, the task already carrying it comes back unchanged.
       let id: TaskId;
@@ -271,8 +267,9 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       if (p.unblock && !settler) return error("not_the_settler", "only the fleet's settler drops a task's blockers");
       // A chat or a feed belongs to its agent: hand the work over as a task under it instead.
       if (await standingTask(store, ws, t.id)) return error("standing_task", "a chat or a feed stays with its agent; create a task for the other agent instead");
-      const to = p.to === undefined ? undefined : await agentByKey(store, ws, p.to);
-      if (p.to !== undefined && !to) return error("unknown_agent", `no enabled agent with key ${p.to.slice(0, 60)}`);
+      const target = p.to === undefined ? undefined : await resolveHolder(store, ws, p.to, a.agent, { owner: false });
+      if (target && !("found" in target)) return error(target.code, target.error);
+      const to = target && "agent" in target.found ? target.found.agent : undefined;
       if (p.to === undefined && p.comment === undefined) return error("bad_args", "name the agent it goes to (`to`), or put it back in work with its agent with a `comment`");
       // A plain move is the step it always was (`assign:<name>`), so a call journaled before this tool took a comment replays as itself.
       if (to && p.comment === undefined && !p.unblock) {
@@ -786,11 +783,6 @@ const agentHeld = async (store: Store, ws: string, task: TaskId) =>
   ((await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id is not null", [ws, task]))).rowCount ?? 0) > 0;
 const isSettler = async (store: Store, ws: string, agent: AgentId) =>
   ((await store.tx((tx) => tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, agent]))).rowCount ?? 0) > 0;
-
-async function agentByKey(store: Store, ws: string, key: string) {
-  const { rows } = await store.tx((tx) => tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ws, key]));
-  return rows[0] ? AgentId.parse(rows[0].id) : undefined;
-}
 
 export async function runCore(e: ToolEnv, name: string, tool: string, raw: unknown): Promise<CoreResult> {
   const t = CORE_TOOLS.get(tool);

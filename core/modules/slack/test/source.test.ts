@@ -59,7 +59,7 @@ function tapeEnv(o: { stored?: (name: string, params: unknown[]) => Obj[]; fail?
       return o.stored?.(name, params) ?? [];
     },
     async identity() {
-      return { team: "T1", domain: "acme", user: "UOWNER" };
+      return { team: "T1", domain: "acme.slack.com", user: "UOWNER" };
     },
     // The paired owner is the tape's signed-in user, with no command DM.
     async owner() {
