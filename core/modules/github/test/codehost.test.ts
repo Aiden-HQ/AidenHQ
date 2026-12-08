@@ -784,6 +784,21 @@ test("an App approval left on an earlier commit holds the merge verdict and pr_m
   expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { stale_app_approval: false, app_approved_here: true, merge: { do: "merge" } } });
 }, 60_000);
 
+test("the App's approval on this head counts only while GitHub still holds it as an approval", async () => {
+  g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW } });
+  const w = g;
+  const needs = mergeState({ merge: "BLOCKED" });
+  Object.assign(needs.data.repository.pullRequest, { reviewDecision: "REVIEW_REQUIRED" });
+  let review = "APPROVED";
+  w.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: needs } : { status: 200, body: { id: 55, state: review } });
+  await w.h.db.owner.pool.query("insert into mod_github.app_approvals (repo, number, review_id, head) values ('acme/api', 7, 55, $1)", [HEAD]);
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { app_approved_here: true } });
+  // A maintainer dismissed it: it no longer stands, its record goes, and the App may approve this head again.
+  review = "DISMISSED";
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { app_approved_here: false } });
+  expect((await w.h.db.owner.pool.query("select count(*)::int as n from mod_github.app_approvals")).rows[0]?.n).toBe(0);
+}, 60_000);
+
 test("on a merge-queue branch a ready PR enters the queue at its head, then waits while queued; a direct merge is said at once", async () => {
   g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW } });
   const w = g;

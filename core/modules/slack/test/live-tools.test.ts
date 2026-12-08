@@ -47,6 +47,9 @@ test("slack_owner lists each connected workspace with the owner's user there and
   // With the bot in T1, that workspace's ids carry no prefix.
   h.vault.put("secrets/slack/slack_live_bot_token", "xoxb-bot-token");
   expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: "UOWNER", workspaces: [{ team_id: "T1", user_id: "UOWNER", prefix: "" }, { team_id: "T2", user_id: "UOTHER", prefix: "T2:" }] } });
+  // Signed in only to another workspace: the bot's own workspace has no owner id there, never that other workspace's.
+  await sql("delete from mod_slack.teams where account = 'a-home'");
+  expect(await tool(h, "slack_owner", {})).toEqual({ ok: true, value: { user_id: "UOTHER", workspaces: [{ team_id: "T1", user_id: null, prefix: "" }, { team_id: "T2", user_id: "UOTHER", prefix: "T2:" }] } });
 });
 
 test("channel_memory is written only from a task that is a thread of that channel, by the channel's bound agent", async () => {

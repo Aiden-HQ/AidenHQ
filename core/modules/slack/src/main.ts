@@ -257,9 +257,11 @@ async function slackOwner(_input: unknown, ctx: HostApi) {
   const live = new Set(z.object({ accounts: z.array(z.string()) }).parse(await ctx.host("sources.accounts", {})).accounts);
   const { rows } = await ctx.db.query("select distinct on (team) team, user_id from teams where account = any($1) order by team, learned_at desc", [[...live]]);
   const signedIn = new Map(rows.map((r) => [String(r.team), r.user_id ? String(r.user_id) : null] as const));
-  const user = (await ownerOf(ctx)).user ?? (home ? signedIn.get(home) : undefined) ?? [...signedIn.values()].find((u) => u !== null) ?? null;
+  // The bot's workspace's owner is the paired one, else the account signed in there; the top-level id may fall back to any signed-in account, never a workspace's own.
+  const homeUser = (await ownerOf(ctx)).user ?? (home ? signedIn.get(home) : undefined) ?? null;
+  const user = homeUser ?? [...signedIn.values()].find((u) => u !== null) ?? null;
   if (home && !signedIn.has(home)) signedIn.set(home, null);
-  const workspaces = [...signedIn].map(([team, id]) => ({ team_id: team, user_id: (team === home ? user : null) ?? id, prefix: team === home ? "" : `${team}:` }));
+  const workspaces = [...signedIn].sort(([a], [b]) => a.localeCompare(b)).map(([team, id]) => ({ team_id: team, user_id: team === home ? homeUser : id, prefix: team === home ? "" : `${team}:` }));
   return { user_id: user, workspaces };
 }
 

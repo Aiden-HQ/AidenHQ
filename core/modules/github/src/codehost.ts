@@ -37,6 +37,17 @@ async function appApprovals(ctx: HostApi, repo: string, number: number, head: st
   const { rows } = await ctx.db.query("select bool_or(head <> $3) as stale, bool_or(head = $3) as here from app_approvals where repo = $1 and number = $2", [repo.toLowerCase(), number, head]);
   return { stale: rows[0]?.stale === true, here: rows[0]?.here === true };
 }
+/** Whether one of the App's recorded approvals of this head is still an approval on GitHub; the records of those that are not are forgotten. */
+async function stillApproved(gh: GitHub, owner: string, name: string, number: number, head: string, ctx: HostApi): Promise<boolean> {
+  const { rows } = await ctx.db.query("select review_id::text as id from app_approvals where repo = $1 and number = $2 and head = $3", [`${owner}/${name}`.toLowerCase(), number, head]);
+  let held = false;
+  for (const r of rows) {
+    const got = await gh.raw(`/repos/${owner}/${name}/pulls/${number}/reviews/${r.id}`);
+    if (got.status < 300 && z.looseObject({ state: z.string() }).safeParse(parse(got.body)).data?.state === "APPROVED") held = true;
+    else if (got.status === 404 || got.status < 300) await ctx.db.query("delete from app_approvals where repo = $1 and number = $2 and review_id = $3", [`${owner}/${name}`.toLowerCase(), number, r.id]);
+  }
+  return held;
+}
 const STALE_APPROVAL = "the App's approval of an earlier commit may still count: Ship dismisses it first";
 
 /** Code review's verdict on the head, through the kernel; an answer out of shape refuses rather than passes. */
@@ -344,6 +355,8 @@ export const codehostReads: Record<string, Read> = {
       const app = await appApprovals(ctx, `${owner}/${name}`, a.number, pr.headRefOid);
       const verdict = decide(state, pr.headRefOid, Date.now(), seen.review, path);
       // An App approval left on an earlier commit may still count for GitHub's rules: nothing merges until it is dismissed.
+      // The App's approval on this head counts only while GitHub still holds that review as an approval (a maintainer may have dismissed it).
+      const appHere = app.here && verdict.do === "wait" && verdict.approval === true ? await stillApproved(gh, owner, name, a.number, pr.headRefOid, ctx) : app.here;
       const decided = app.stale && verdict.do === "merge" ? ({ do: "wait", why: STALE_APPROVAL } as const) : verdict;
       // The task that opened it (the code host's own record, written only once GitHub confirmed the open): null for any other PR.
       const opened = (await ctx.db.query("select task_id::text as task from pr_tasks where repo = $1 and number = $2", [`${owner}/${name}`.toLowerCase(), a.number])).rows[0];
@@ -371,7 +384,7 @@ export const codehostReads: Record<string, Read> = {
         // The App's own approval (recorded when GitHub confirmed it) made on an earlier commit: GitHub may still count it, so Ship dismisses it first.
         stale_app_approval: app.stale,
         // The App's own approval stands on this head: a branch rule that still needs a review needs another reviewer's.
-        app_approved_here: app.here,
+        app_approved_here: appHere,
         open_threads,
         changes_requested: pr.reviewDecision === "CHANGES_REQUESTED" || (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "CHANGES_REQUESTED"),
         checks: checksOf(pr),
