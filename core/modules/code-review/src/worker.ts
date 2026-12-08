@@ -2,6 +2,7 @@ import { defineModule, objectSchema } from "@aidenhq/core-sdk";
 import { audit } from "./audit.ts";
 import { oneoff, runsOf } from "./oneoff.ts";
 import { configure } from "./configure.ts";
+import { report, runDetail } from "./detail.ts";
 import legacyImport from "./legacy-import.ts";
 import { overview } from "./overview.ts";
 import page from "./page.html" with { type: "text" };
@@ -85,6 +86,14 @@ const DECLARED = {
       description: "Review one pull request now: { pr_url, combos? (each { engine, model, effort } is its own review; default the repo's opening reviewers for the head's tier where the repo is watched, else one cheap review), focus? (what to look at, a short text), head? (the commit the review is for: refused when the PR is at another) }. Any open or merged PR the sign-in can read (a merged one is a backtest: its change is read against the base it merged onto). Each review posts to the PR like a watched repo's review and never gates its merge. Returns each run's id and status; one summary comes back to your task once every run has settled. Each combo's model is one the presets offer (any effort), or exactly a combo a watched repo runs: any other is the owner's to choose.",
       input_schema: objectSchema({ pr_url: { type: "string" }, combos: { type: "array", maxItems: 4, items: COMBO }, focus: { type: "string", maxLength: 300 }, head: { type: "string", pattern: "^[0-9a-f]{40}$" } }, ["pr_url"]),
     },
+    code_review_run_detail: {
+      description: "One run with its review (status, whether and why it posted, any partial coverage), its findings and their outcomes and, on a gated repo's open PR, the PR's merge gate: { id: cr-... } (an id from code_review_runs).",
+      input_schema: objectSchema({ id: { type: "string", pattern: "^cr-[0-9a-f]{12,64}(-again)?$", description: "a run id (code_review_runs)" } }, ["id"]),
+    },
+    code_review_report: {
+      description: "A finished repo review's report (markdown, made by code from the stored findings): the verdict and each reviewer's findings, for the audit of { repo: owner/name, commit: the full sha code_review_audit was asked for }. Refused while any of its runs is still going.",
+      input_schema: objectSchema({ repo: REPO, commit: { type: "string", pattern: "^[0-9a-f]{40}$", description: "the full commit sha of the audit" } }, ["repo", "commit"]),
+    },
     code_review_runs: {
       description: "A repo's review runs, newest first ({ repo: owner/name, number? }): head, moment, kind (auto, command, oneoff, carried), combo, status, whether and why it posted, and its findings by severity.",
       input_schema: objectSchema({ repo: { type: "string" }, number: { type: "integer" } }, ["repo"]),
@@ -108,6 +117,8 @@ export default defineModule({
       code_review_audit: audit,
       code_review_run: oneoff,
       code_review_runs: runsOf,
+      code_review_run_detail: runDetail,
+      code_review_report: report,
     },
   },
   hooks: { tools: () => DECLARED },

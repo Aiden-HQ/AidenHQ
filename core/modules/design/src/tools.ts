@@ -28,8 +28,8 @@ export const DESCRIPTIONS: Record<keyof typeof Inputs, string> = {
   design_runs: "Recent design runs, newest first, optionally of one app.",
   design_run: "One run: its row, its report, the names of its evidence files and its app's known GitHub issues (marker, repo, number).",
   design_issue_note: "Remember the GitHub issue you filed or adopted for a marker (ui-review issue-body prints each marker, without its <!-- -->): later passes update that number and never search for it again. Call it at once after the issue is created or found.",
-  design_apps: "The apps set up for UI testing (settings.ui_testing): name, url, repo, whether it is an AidenHQ app and its live-app mode (the most a pass may do; AidenHQ apps are read-only).",
-  design_overview: "Every app set up for UI testing: its settings (url, repo, schedule, spend mode, live-app mode, daily cap, models, recording), its running pass and its last run (status and cost).",
+  design_apps: "The apps set up for UI testing (settings.ui_testing): name, url, repo, whether it is an AidenHQ app, its live-app mode (the most a pass may do; AidenHQ apps are read-only) and whether a supplied login is set.",
+  design_overview: "Every app set up for UI testing: its settings (url, repo, schedule, spend mode, live-app mode, daily cap, models, recording), today's spend, whether a login is set, its running pass and its last run (status and cost).",
   design_configure: "Propose the apps tested by the UI Reviewer (settings.ui_testing), the whole list: { apps: [{ name, url, repo?, aidenhq_app?, live_mode?, schedule?, day_cap_usd?, spend?, models?, recording? }] }. Checked whole; on the owner's UI testing page it only proposes: the owner's Save applies it.",
   design_pass_start: "Start a UI review pass of a configured app: one task for the UI Reviewer against the app's url (or its repo's default branch, never a PR head). depth (default from the app's spend mode): scan (signed out), signed-in or tester (clicking pass). mode may only narrow the app's live_mode. One pass runs per app; a request while one runs is refused, and none starts once the app's passes billed its day cap in the last 24 hours.",
   design_pass_stop: "Stop an app's running pass: it frees the app for a new pass.",
@@ -40,6 +40,9 @@ export const DESCRIPTIONS: Record<keyof typeof Inputs, string> = {
 const rank = (m: Mode) => MODES.indexOf(m);
 const agentOf = (ctx: HostApi): string => ctx.call.ref?.agent ?? "";
 const needAgent = (ctx: HostApi): string => agentOf(ctx) || (() => { throw new Error("this runs only as an agent's call"); })();
+
+/** Whether the app has a supplied login in the secret `ui_logins` (the kernel says only whether an entry is there, never what it holds). */
+const loginSet = async (ctx: HostApi, app: string): Promise<boolean> => z.object({ fingerprint: z.string().nullable() }).parse(await ctx.host("secret.fingerprint", { name: "ui_logins", key: app })).fingerprint !== null;
 
 export const designTools: Record<string, (input: unknown, ctx: HostApi) => Promise<unknown>> = {
   design_run_start: async (i, ctx) => {
@@ -71,14 +74,15 @@ export const designTools: Record<string, (input: unknown, ctx: HostApi) => Promi
     Inputs.design_evidence_attach.parse(i);
     throw new Error("Refused: attach from your session's box: ui-review attach --run <run> <name>... (the kernel puts the files on your task; no image passes through you)");
   },
-  design_apps: async (_i, ctx) => ({ apps: (await appsOf(ctx)).map((a) => ({ name: a.name, url: a.url, ...(a.repo ? { repo: a.repo } : {}), aidenhq_app: a.aidenhq_app === true, live_mode: ceiling(a) })) }),
+  design_apps: async (_i, ctx) => ({ apps: await Promise.all((await appsOf(ctx)).map(async (a) => ({ name: a.name, url: a.url, ...(a.repo ? { repo: a.repo } : {}), aidenhq_app: a.aidenhq_app === true, live_mode: ceiling(a), login: await loginSet(ctx, a.name) }))) }),
   design_overview: async (_i, ctx) => {
     const apps = await appsOf(ctx);
     const out = [];
     for (const a of apps) {
       const active = (await ctx.db.query("select id, started from runs where kind = 'pass' and slot = 1 and app = $1", [a.name])).rows[0];
       const last = (await ctx.db.query("select id, ended, status, cost_usd from runs where app = $1 and status <> 'running' order by started desc limit 1", [a.name])).rows[0];
-      out.push({ ...a, ...(active ? { active: { run: String(active.id), started: new Date(String(active.started)).toISOString() } } : {}), ...(last ? { last: { run: String(last.id), status: String(last.status), cost_usd: last.cost_usd ?? 0 } } : {}) });
+      const today = Number((await ctx.db.query("select coalesce(sum(cost_usd), 0) as usd from runs where kind = 'pass' and app = $1 and started > now() - interval '1 day'", [a.name])).rows[0]?.usd ?? 0);
+      out.push({ ...a, today_usd: Math.round(today * 100) / 100, login: await loginSet(ctx, a.name), ...(active ? { active: { run: String(active.id), started: new Date(String(active.started)).toISOString() } } : {}), ...(last ? { last: { run: String(last.id), status: String(last.status), cost_usd: last.cost_usd ?? 0 } } : {}) });
     }
     return { apps: out };
   },
