@@ -237,6 +237,10 @@ describe("cutover module imports", () => {
     const inputs = await s.w.q("select authority, body from core.inputs where key = 'import:judgment'");
     expect(inputs).toHaveLength(1);
     expect(inputs[0]).toMatchObject({ authority: "external", body: { kind: "subscriber", module: "intake", body: { kind: "intake.judgment" } } });
+    // Verify's history check owns the filed input and the routine task the filing made through this obligation.
+    const [owed] = await s.w.q("select o.store, o.task_id::text as task, i.task_id::text as input_task from cutover.obligations o join core.inputs i on i.key = o.key where o.key = 'import:judgment'");
+    expect(owed).toMatchObject({ store: "module:intake" });
+    expect(owed?.task).toBe(owed?.input_task);
     // A routine that does not exist is listed, never thrown on; a second import files nothing again.
     expect((await s.w.q("select ref, why from cutover.report where kind = 'module-work'")).map((r) => r.ref)).toEqual(["intake:import:x"]);
     await importModuleStores(s.ctx);
