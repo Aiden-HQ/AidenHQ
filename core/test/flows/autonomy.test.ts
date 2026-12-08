@@ -157,3 +157,40 @@ test("max_parallel holds admission and a raised cap starts the held row", async 
   gate.resolve();
   for (const t of tasks) await x.settled(t);
 });
+
+// An attempt the owned loop left suspended on its own write's decision is resumed by the box body through the write record:
+// a delivered send is its result, and an unknown one goes to a self-task, as a detached call's does.
+for (const lost of [false, true]) {
+  test(`an attempt's own approved write resumes through the write record${lost ? ", its unknown delivery held by a self-task" : ""}`, async () => {
+    const calls: unknown[] = [];
+    const executor: Executor = { execute: async (c) => (calls.push(c.args), lost ? { outcome: "unknown", why: "socket hang up" } : { outcome: "delivered", result: { ok: true } }) };
+    const x = (w = await settingsWorld({ executor, review: async () => ({ decision: "approve", reason: "looks fine" }) }));
+    const agent = await x.agent("mailer");
+    await x.tool("chat", "send", "write");
+    await x.grantTools(agent, "chat", ["send"]);
+    await autonomy(x, "off");
+    const results: ToolResult[] = [];
+    let id: string | undefined;
+    x.bodies.set(agent, async (ctx) => {
+      if (!id) return (await ctx.tool("w", { connection: "chat", tool: "send", args: { text: "hi" } }), { reply: "done" });
+      results.push(await ctx.tool("resume", { resume: id }));
+      return { reply: "done" };
+    });
+    const task = await x.task(agent);
+    const dec = await pending(x, task);
+    const [held] = await x.q("select id, wait_task from core.writes where task_id = $1", [task]);
+    expect(held?.wait_task).toBeNull();
+    id = String(held?.id);
+    await x.tx((t) => x.core.writes.decide(t.tx, t.ws, dec.id, { digest: dec.digest, decision: "approve", by: { user: x.ownerId }, via: "board" }));
+    await x.settled(task);
+    expect(calls).toHaveLength(1);
+    const [after] = await x.q("select state, wait_task from core.writes where id = $1", [id]);
+    if (lost) {
+      expect(results[0]).toMatchObject({ kind: "refused", code: "delivery_unknown" });
+      expect(after?.wait_task).not.toBeNull();
+    } else {
+      expect(results[0]).toMatchObject({ kind: "ok" });
+      expect(after?.state).toBe("delivered");
+    }
+  });
+}

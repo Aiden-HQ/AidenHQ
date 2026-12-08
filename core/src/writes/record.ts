@@ -704,6 +704,9 @@ export function createWrites(d: WriteDeps) {
         if (out.kind === "decision") throw new Error(`write ${id} was escalated again after the owner approved it`);
       }
       if (out.kind !== "unknown") return out;
+      // An attempt's own write (no self-task holds it) hands its unknown delivery to a self-task, as a detached call does.
+      const own = z.boolean().parse(await a.step(`${name}:own`, async () => (await store.tx((tx) => loadWrite(tx, a.ws, id))).wait_task === null));
+      if (own) return detached(`${name}:own`, id);
       // Its delivery is unknown: this self-task now holds that, and the owner's word reopens it. A resolution that won the
       // race is the result instead.
       const held = Held.parse(
