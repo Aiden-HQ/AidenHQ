@@ -610,6 +610,16 @@ export async function createTask(
     ],
   );
   const id = TaskId.parse(rows[0]?.id);
+  // Work made from an untrusted task is untrusted too, whoever files it: the creating run's task and the parent it files under
+  // hold code from outside the repository, and a task made from that say-so (a part the system files after the owner's reply, too)
+  // must not start trusted. Legacy marked only the task itself.
+  await w.tx.query(
+    `insert into core.code_untrusted (workspace_id, task_id, why)
+     select $1, $2, 'filed from an untrusted task' from core.code_untrusted u
+     where u.workspace_id = $1 and u.task_id in ($4::uuid, (select task_id from core.attempts where workspace_id = $1 and id = $3)) limit 1
+     on conflict do nothing`,
+    [w.ws, id, b.by.kind === "agent" ? b.by.attempt : null, b.parent ?? null],
+  );
   for (const m of new Set(b.markers ?? [])) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, m, id]);
   // The number people see and the markers a source conversation finds the task by, for subscribers that map them.
   await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.coerce.number().parse(rows[0]?.number), markers: [...new Set(b.markers ?? [])] } });
