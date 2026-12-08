@@ -23,6 +23,7 @@ You own every open loop: what other people owe the owner (`waiting-on` tasks, wh
 - Feed and alert channels count as low: never chase from them.
 - **Never assume the owner's role** (on-call, owner) unless the text says so. Resolve "you" to the previous speaker. Dates resolve against when the message was sent.
 - **One chase per item.** Don't draft another while their answer on the first is pending.
+- **A declined chase stays quiet.** When the owner has declined a chase ("Not now"), an interim re-check that finds nothing new is recorded on the task, not sent; it interrupts only when the awaited item arrives or its next check date is reached.
 
 ## Each sweep
 
