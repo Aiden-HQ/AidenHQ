@@ -377,10 +377,8 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
     return { known: tools, agents: ids, held: current };
   });
 
-  // Plan first, write after: a widening anywhere fails the import before the first save.
   const plan: { agent: AgentId; connection: string; tools: string[]; key: string }[] = [];
   const issues: { kind: string; ref: string; why: string }[] = [];
-  const widened: string[] = [];
   // A connection some legacy agent held tools on: an agent with none of them there had none, so its new grants narrow to
   // nothing. A connection legacy never had stays as the new manifests give it.
   // Legacy's installed connections (compiled `mcp_servers`): the compiler drops an agent's empty tool list, so the grants
@@ -418,14 +416,19 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
       const [a, connection = ""] = k.split("\0");
       if (a === agent && legacyConns.has(connection) && !mine.has(connection)) mine.set(connection, new Set());
     }
-    for (const [connection, tools] of mine) {
+    for (const [connection, all] of mine) {
       const has = held.get(`${agent}\0${connection}`) ?? new Set<string>();
-      for (const t of tools) if (!has.has(t)) widened.push(`${g.key} ${key(connection, t)}`);
+      // Never wider than the new manifests give: a legacy tool beyond them is listed and not carried.
+      const tools = new Set([...all].filter((t) => has.has(t)));
+      for (const t of all) {
+        if (has.has(t)) continue;
+        dropped(counts, "beyond_manifest");
+        issues.push({ kind: "grant", ref: `${g.key}:${key(connection, t)}`, why: "the new manifests don't give this agent the tool: the grant is not carried (grant it in Settings if the agent still needs it)" });
+      }
       // Only a narrower set differs from the default; an equal one is left to the loader's seed.
-      if (!widened.length && tools.size !== has.size) plan.push({ agent, connection, tools: [...tools].sort(), key: g.key });
+      if (tools.size !== has.size) plan.push({ agent, connection, tools: [...tools].sort(), key: g.key });
     }
   }
-  if (widened.length) throw new Error(`the imported grants would widen what the new manifests give: ${widened.join("; ")}`);
 
   for (const p of plan) {
     const r = await saveIfDiffers(ctx, { kind: "grant", agent: p.agent, connection: p.connection }, p.tools);
