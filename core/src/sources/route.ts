@@ -224,11 +224,22 @@ async function rosterOf(tx: Tx, ws: WorkspaceId): Promise<Teammate[]> {
 // agent's signature as the text's footer.
 async function echoed(d: RouterDeps, tx: Tx, ws: WorkspaceId, connection: string, f: Fields, owner: boolean, roster: Teammate[]): Promise<boolean> {
   if (owner && echoSigned(d.signature(ws), f.text ?? "", roster.map((t) => t.name))) return true;
-  if (!f.id) return false;
   // A delivered write's returned id, bare or namespaced by the channel or account the source puts in front, written through this
   // source's connection or one of its reply tools' (the owner's account posts through a sibling connection of the module).
   const summon = d.summonOf(connection)?.src.summon;
   const connections = [connection, ...(summon ? [summon.reply, ...Object.values(summon.reply_by_entry ?? {})].flatMap((r) => (r === undefined ? [] : [reactTarget(connection, r).connection])) : [])];
+  // The owner-account copy of a long reply may arrive clipped of its signature before the write is recorded delivered: it is the start
+  // of a reply this install sent a moment ago (a summoned reply, still sending or delivered).
+  const text = f.text ?? "";
+  if (owner && text.length >= 100 && summon) {
+    const tools = [summon.reply, ...Object.values(summon.reply_by_entry ?? {})].flatMap((r) => (r === undefined ? [] : [reactTarget(connection, r).tool]));
+    const sent = await tx.query(
+      "select 1 from core.writes where workspace_id = $1 and connection = any($2) and tool = any($3) and state in ('sending', 'delivered') and created_at > now() - interval '10 minutes' and starts_with(args->>'text', $4) limit 1",
+      [ws, connections, tools, text],
+    );
+    if (sent.rowCount === 1) return true;
+  }
+  if (!f.id) return false;
   const { rowCount } = await tx.query(
     `select 1 from core.writes where workspace_id = $1 and connection = any($2) and state = 'delivered'
        and (outcome->>'ts' = $3 or outcome->>'id' = $3 or (outcome->>'channel') || ':' || (outcome->>'ts') = $3 or right($3, length(outcome->>'id') + 1) = ':' || (outcome->>'id')) limit 1`,

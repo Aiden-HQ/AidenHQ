@@ -260,6 +260,17 @@ test("Slack: the owner's own `cc Ada` chat is answered in that thread from their
     return (await s.lw.q("select 1 from core.dispositions where outcome = 'echo'")).length === 2 || undefined;
   });
   expect((await s.lw.comments(task)).filter((c) => c.body.includes("clipped"))).toHaveLength(0);
+  // A long copy clipped of its footer, under an id the write never returned, is the start of what was sent.
+  const long = "A long answer that goes on. ".repeat(10);
+  expect(long.length).toBeGreaterThan(100);
+  s.lw.replyAs(s.ada, { events: answer(long.trim()) });
+  await s.post({ connection: "slack", id: "C0TEAM:201.1", resource: "C0TEAM", thread: "200.1", text: "and more", owner: true });
+  await s.lw.settled(task, 2);
+  await s.post({ connection: "slack", id: "C0TEAM:999.9", resource: "C0TEAM", thread: "200.1", text: long.trim().slice(0, 150), owner: true });
+  await until("the clipped long copy is held as an echo", async () => {
+    await s.lw.core.pass();
+    return (await s.lw.q("select 1 from core.dispositions where outcome = 'echo'")).length === 3 || undefined;
+  });
 });
 
 test("Slack: a chat the owner continues on the Board is answered on the Board, not posted from their account", async () => {

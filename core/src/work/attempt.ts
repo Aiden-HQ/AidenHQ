@@ -288,7 +288,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               // A chat the owner summoned in their own account was answered there as the owner (the run's reply write): no notice too.
               const asked = await askedBy(w, { task: i.task, origKey: ctx.origKey }, seen);
               const posted = deps.replyTo ? await deps.replyTo(w.tx, w.ws, i.task, i.agent) : undefined;
-              if (!(posted?.chat && asked?.kind === "connector" && asked.connection === posted.chat)) await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt, origKey: ctx.origKey }, seen, out.reply, actor, asked);
+              if (!(answeredInConversation.has(a) && posted?.chat && asked?.kind === "connector" && asked.connection === posted.chat)) await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt, origKey: ctx.origKey }, seen, out.reply, actor, asked);
             }
             if (out.note) await notice(w, i.task, { body: out.note, by: actor, effectKey: effectKey(i.item, "finish:note"), item: i.item });
             const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
@@ -322,6 +322,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
 
 /** The calls one step context lends an attempt: the engine's, or, for a call from a box while the attempt waits on it, a shim. */
 type CtxStep = Pick<StepCtx, "runId" | "origKey" | "step" | "heartbeat" | "waitFor" | "sleepUntil">;
+
+// The attempts that put their answer into an owner chat's own conversation (the reply write was made).
+const answeredInConversation = new WeakSet<object>();
 
 // What the body gets: every effect it makes is the attempt's own, keyed under its work item and checked against its fence.
 function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: WorkspaceId; agent: AgentId; task: TaskId; item: string }; ref: AttemptRef; agentName: string; inputs: Input[]; ctx: CtxStep }): AttemptCtx {
@@ -374,7 +377,10 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       if (!to.account) return { kind: "refused", code: "no_account", why: "the conversation's claim names no account to answer as" };
       // The kernel names the conversation and the message answered; the agent gives only the words.
       // A chat never suspends on the write's approval or delivery: a self-task holds the wait.
-      return tool(name, { connection: to.connection, tool: to.tool, args: { conversation: to.conversation, message: to.message, text }, account: to.account, ...(to.chat ? { detachDelivery: true } : {}) });
+      const sent = await tool(name, { connection: to.connection, tool: to.tool, args: { conversation: to.conversation, message: to.message, text }, account: to.account, ...(to.chat ? { detachDelivery: true } : {}) });
+      // The run handed its answer to the conversation: the finish step then sends no notice of the same words.
+      if (to.chat) answeredInConversation.add(a);
+      return sent;
     },
     comment: (name, text, on) =>
       local(`comment:${name}`, async (w) => {
