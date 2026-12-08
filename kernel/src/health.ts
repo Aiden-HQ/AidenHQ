@@ -74,7 +74,9 @@ export function createHealthReach({ resolver, timeoutMs = 4000 }: { resolver: Re
     const port = Number(b.port);
     if (!/^[a-z0-9][a-z0-9-]*$/.test(service)) throw fail(400, "bad_request", "service must be a compose service name");
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw fail(400, "bad_request", "port must be 1-65535");
-    const { status } = await readHealth({ resolver, url: `http://${service}:${port}`, timeoutMs });
+    // Two modules may declare the same service name: the compose key is module-qualified, which the resolver finds by container name.
+    const host = !moduleName ? service : service.startsWith(`${moduleName}-`) ? service : `${moduleName}-${service}`;
+    const { status } = await readHealth({ resolver, url: `http://${host}:${port}`, timeoutMs });
     return status === 0 ? { ok: false, error: `${moduleName || service}/${service} isn't addressable through the kernel` } : { ok: true, status };
   };
 }

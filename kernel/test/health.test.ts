@@ -60,8 +60,17 @@ test("the health reach check asks the resolver: a blackholed service is forgotte
   const resolver = { resolve: async () => ({ host: "127.0.0.1", port: forgot.length ? live : dead, path: "/healthz" }), forget: (u) => void forgot.push(new URL(u).hostname) };
   const reach = createHealthReach({ resolver, timeoutMs: 300 });
   assert.deepEqual(await reach({ module: "apps", service: "apps-api", port: 8090 }), { ok: false, error: "apps/apps-api isn't addressable through the kernel" });
-  assert.deepEqual(forgot, ["apps-api"], "the address that did not answer is forgotten");
+  assert.deepEqual(forgot, ["apps-api"], "the compose-key address that did not answer is forgotten");
   assert.deepEqual(await reach({ module: "apps", service: "apps-api", port: 8090 }), { ok: true, status: 200 }, "the next check resolves the replacement");
+});
+
+test("the reach check qualifies a service two modules can share with its module", async () => {
+  const { createHealthReach } = await import("../src/health.ts");
+  const hosts = [];
+  const resolver = { resolve: async (url) => { hosts.push(new URL(url).hostname); return { host: "127.0.0.1", port: 1, path: "/healthz" }; }, forget() {} };
+  const reach = createHealthReach({ resolver, timeoutMs: 50 });
+  assert.equal((await reach({ module: "beta", service: "api", port: 8090 })).ok, false);
+  assert.deepEqual(hosts, ["beta-api"]);
 });
 
 test("the reach route is on the health key alone and answers whether the service is addressable", async (t) => {

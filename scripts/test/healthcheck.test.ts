@@ -63,9 +63,10 @@ case "$url" in
     verdict=""; [ -f "$REACH" ] && verdict="$(sed -n "s|^$mod/$service=||p" "$REACH" | head -1)"
     case "$verdict" in
       fail*) body="{\"ok\":false,\"error\":\"\${verdict#fail:}\"}";;
+      old*) body='{"error":"no such route"}'; code=404 ;;
       *) body='{"ok":true,"status":200}';;
     esac
-    code=200 ;;
+    : "\${code:=200}" ;;
   */healthz) port="\${url#http://*:}"; port="\${port%%/*}"; [ -f "$HEALTHZ/$port" ] || exit 7; body="$(cat "$HEALTHZ/$port")"; code=200; loc="" ;;
   */auth/sign-in)
     [ -f "$SIGNIN" ] || exit 7
@@ -269,6 +270,16 @@ test("a running service that the resolver cannot reach fails, naming its module 
   const r = await run(dir);
   assert.match(r.out, /^  FAIL  module service alpha\/api  running healthy: not addressable through the kernel$/m, r.out);
   assert.match(r.out, /check\(s\) failed\.$/m, r.out);
+});
+
+test("the baseline against a kernel without the reach route falls back to Docker's verdict", async () => {
+  const dir = checkout();
+  writeFileSync(join(dir, "modules.json"), moduleModel([["api", "alpha"]]));
+  writeFileSync(join(dir, "state"), "api=running healthy\n");
+  writeFileSync(join(dir, "reach"), "alpha/api=old\n");
+  const r = await run(dir);
+  assert.match(r.out, /^  ok    module service alpha\/api$/m, r.out);
+  assert.doesNotMatch(r.out, /^  FAIL  module service/m, r.out);
 });
 
 test("a service with neither a port nor a health check is listed, never failed", async () => {

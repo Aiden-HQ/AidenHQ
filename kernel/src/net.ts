@@ -16,6 +16,9 @@ function dockerEvents(project: string): Watch {
     const events = ["create", "start", "die", "destroy", "rename", "restart"].flatMap((event) => ["--filter", `event=${event}`]);
     const child = spawn("docker", ["events", "--filter", "type=container", ...events, "--filter", `label=com.docker.compose.project=${project}`, "--format", "{{.Action}}"], { stdio: ["ignore", "pipe", "ignore"] });
     child.stdout?.setEncoding("utf8").on("data", reset);
+    // unref() drops the child's handle but not its stdout pipe; a short-lived caller (reconcile, a script) must still exit.
+    const unref = child.stdout && Reflect.get(child.stdout, "unref");
+    if (typeof unref === "function") unref.call(child.stdout);
     child.on("error", () => {});
     child.unref();
   };

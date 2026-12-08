@@ -107,11 +107,14 @@ reach() { # module, service, port
     | curl -sS -m 10 -w '\n%{http_code}' -X POST -H @- -H 'content-type: application/json' \
       -d "{\"module\":\"$1\",\"service\":\"$2\",\"port\":$3}" http://10.231.0.1:3130/v1/health/reach 2>&1)" || { printf '%s\n' "$out" | tail -1; return 1; }
   code="${out##*$'\n'}"; out="${out%$'\n'*}"
+  # The kernel before this check existed answers 404: an apply's baseline runs this script against it, so fall back to
+  # Docker's verdict rather than recording every service as already failing and losing the post-switch regression check.
+  if [ "$code" = 404 ] && printf '%s' "$out" | grep -q 'no such route'; then return 3; fi
   [ "$code" = 200 ] || { printf '%s\n' "$out" | tail -1; return 1; }
   printf '%s' "$out" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const r=JSON.parse(d);if(!r.ok)console.log(r.error||"not addressable through the kernel");process.exit(r.ok?0:1)})'
 }
 module_services_check() {
-  local model mod svc port state why
+  local model mod svc port state why rc
   model="$(module_services)"
   if [ -z "$model" ] || [ "$model" = "__unreadable__" ]; then
     skip "module services (the compiled compose could not be read)"
@@ -125,7 +128,13 @@ module_services_check() {
       "running healthy"|"running none")
         if [ -n "$port" ]; then
           if why="$(reach "$mod" "$svc" "$port")"; then printf '  ok    module service %s/%s\n' "$mod" "$svc"
-          else printf '  FAIL  module service %s/%s  %s: %s\n' "$mod" "$svc" "$state" "${why:-not addressable through the kernel}"; fails=$((fails + 1)); fi
+          else
+            rc=$?
+            if [ "$rc" = 3 ]; then
+              if [ "$state" = "running none" ]; then skip "module service $mod/$svc (its image declares no health check and the kernel has no reach check)"
+              else printf '  ok    module service %s/%s\n' "$mod" "$svc"; fi
+            else printf '  FAIL  module service %s/%s  %s: %s\n' "$mod" "$svc" "$state" "${why:-not addressable through the kernel}"; fails=$((fails + 1)); fi
+          fi
         elif [ "$state" = "running none" ]; then skip "module service $mod/$svc (its image declares no health check and no port)"
         else printf '  ok    module service %s/%s\n' "$mod" "$svc"; fi ;;
       "absent none") printf '  FAIL  module service %s/%s  no container\n' "$mod" "$svc"; fails=$((fails + 1)) ;;
