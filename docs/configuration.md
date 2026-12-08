@@ -112,9 +112,12 @@ definition names is mounted into the connector as a file. An `oauth` upstream is
 `connections_auth_token` the kernel sends), and the module requires `connections`. A jobcap on the connection has no
 `read_url`. One upstream connection per module. A hand-written `url`, `auth`, `remote` or jobcap `read_url` is a compile error.
 
-The pass-through is tools only (`tools/list`, `tools/call`); prompts and resources aren't proxied. The scopes are the ones the
-owner picks at Connect, never fixed by the module. A saved OAuth token is bound to the whole address it was issued for
-(query included) and to any tenant header: a changed address reads as "Connect again" and the token is never sent elsewhere
+The pass-through is tools only (`tools/list`, `tools/call`); prompts and resources aren't proxied. A tool a grant names
+and the manifest tags but the upstream's `tools/list` omits is still listed, with the kernel's own note on why it can't
+run, and its call is refused by the kernel; a new sign-in drops the cached list, so wider access applies to the next
+session. The scopes are the ones the owner picks at Connect, never fixed by the module. A saved OAuth token is bound to
+the whole address it was issued for (query included) and to any tenant header: a changed address reads as "Connect
+again" and the token is never sent elsewhere
 (a token saved before binding is kept while its resource matches and no tenant header applies; a cleared address, or one
 that isn't https, is "not set up"). A refresh never rewrites what the token is bound to or where it refreshes. Discovery
 accepts only https endpoints on public addresses, metadata that names its issuer and a protected resource on the server's

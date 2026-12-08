@@ -458,8 +458,9 @@ describe("the one key map", () => {
     clearCache();
     const all = await mount("all");
     await key("j");
+    // The board runs on UTC here and the page reads today from the clock.
     await key("3");
-    expect(posts(all.sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "tomorrow", planOn: plus(1) } });
+    expect(posts(all.sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "tomorrow", planOn: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10) } });
     // Delegated's columns are the kernel's lanes: nothing to move to.
     act(() => root?.unmount());
     clearCache();

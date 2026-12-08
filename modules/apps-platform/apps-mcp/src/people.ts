@@ -113,29 +113,65 @@ export async function decideIdentity(d: WarehouseDeps, by: string, a: { source: 
       throw new Error(`${a.source}/${a.source_user_id}: this person already has ${a.source}/${other.rows[0].source_user_id} approved, so a second ${a.source} account can't be confirmed (leave it proposed with the reason)`);
   }
   const next = a.decision === "confirm" ? "approved" : "rejected";
-  const update = `UPDATE src_meta.person_identity SET status = :'status', decided_at = now(), decided_by = :'by', decision_reason = :'reason'
+  // The UPDATE answers for itself: the data-modifying CTE's RETURNING row count says whether it wrote, and its status is
+  // what the row holds afterwards. A later read on another connection is not consulted: it can disagree with a committed
+  // write while still looking exactly like a refused one.
+  const decided = `UPDATE src_meta.person_identity SET status = :'status', decided_at = now(), decided_by = :'by', decision_reason = :'reason'
      WHERE source = :'source' AND source_user_id = :'uid' AND status = 'proposed'`;
+  const completed = `SELECT 'AHQ_IDENTITY=' || json_build_object(
+     'applied', (SELECT count(*) FROM decided),
+     'status', coalesce((SELECT min(status) FROM decided), ''))::text;`;
+  // A following statement, so its snapshot is fresh after any wait for a competing update (READ COMMITTED): the row's real
+  // status now, and (for a confirm the NOT EXISTS blocked) the approved sibling that blocked it.
+  const inspect = `SELECT 'AHQ_IDENTITY_NOW=' || json_build_object(
+     'status', coalesce((SELECT status FROM src_meta.person_identity WHERE source = :'source' AND source_user_id = :'uid'), 'absent'),
+     'sibling', coalesce((SELECT o.source_user_id FROM src_meta.person_identity o WHERE o.person_id = :'pid' AND o.source = :'source' AND o.status = 'approved' AND o.source_user_id <> :'uid' LIMIT 1), ''))::text;`;
   const vars = { status: next, by, reason: a.reason, source: a.source, uid: a.source_user_id, pid: String(row.person_id) };
+  let stdout: string;
   if (a.decision === "reject") {
-    await d.sql(`${update};`, vars);
+    stdout = await d.sql(`WITH decided AS (${decided} RETURNING status)\n${completed}\n${inspect}`, vars);
   } else {
     // The read checks above can race: two confirms of two accounts on one person and source each lock their own row, see no
     // approved sibling, and both write. So a confirm locks the person's row first, in the same psql session and transaction:
     // a second confirm waits there, then its UPDATE runs as a new statement with a fresh snapshot (READ COMMITTED) that sees
     // the first one's approved row, and its own NOT EXISTS keeps the link proposed.
-    await d.sql(
+    stdout = await d.sql(
       `BEGIN;
   UPDATE src_meta.person SET updated_at = updated_at WHERE person_id = :'pid';
-  ${update}
-   AND NOT EXISTS (SELECT 1 FROM src_meta.person_identity o WHERE o.person_id = :'pid' AND o.source = :'source' AND o.status = 'approved' AND o.source_user_id <> :'uid');
+  WITH decided AS (${decided}
+   AND NOT EXISTS (SELECT 1 FROM src_meta.person_identity o WHERE o.person_id = :'pid' AND o.source = :'source' AND o.status = 'approved' AND o.source_user_id <> :'uid')
+   RETURNING status)
+  ${completed}
+  ${inspect}
   COMMIT;`,
       vars,
     );
   }
-  const after = await d.pool.query("SELECT status FROM src_meta.person_identity WHERE source = $1 AND source_user_id = $2", [a.source, a.source_user_id]);
-  if (after.rows[0]?.status !== next)
-    throw new Error(`${a.source}/${a.source_user_id}: another ${a.source} account on this person was approved at the same time, so this link can't be confirmed and stays proposed (reject it, or leave it with the reason)`);
-  return { source: a.source, source_user_id: a.source_user_id, status: next, decided_by: by };
+  const { applied, status: wrote, current, sibling } = writeAnswer(stdout, a);
+  if (applied === 1) {
+    if (wrote !== next) throw new Error(`${a.source}/${a.source_user_id}: the decision wrote ${wrote || "no status"}; expected ${next}`);
+    return { source: a.source, source_user_id: a.source_user_id, status: wrote, decided_by: by };
+  }
+  if (current === "absent") throw new Error(`${a.source}/${a.source_user_id}: no identity link exists any more, so nothing was written`);
+  if (a.decision === "confirm" && current === "proposed" && sibling)
+    throw new Error(`${a.source}/${a.source_user_id}: this person already has ${a.source}/${sibling} approved, so a second ${a.source} account can't be confirmed; the link is ${current} (leave it with the reason)`);
+  throw new Error(`${a.source}/${a.source_user_id}: nothing was written; the link is ${current === "proposed" ? "still proposed" : `now ${current}`} (it was decided at the same time)`);
+}
+
+/** The write's own answer, from the psql session that ran it: what its UPDATE did, then the row a following statement sees. */
+function writeAnswer(stdout: string, a: { source: string; source_user_id: string }): { applied: number; status: string; current: string; sibling: string } {
+  const field = (tag: string): Record<string, unknown> => {
+    const line = new RegExp(`^\\s*${tag}=(\\{[^\\n]*\\})\\s*$`, "m").exec(stdout)?.[1];
+    if (!line) throw new Error(`${a.source}/${a.source_user_id}: the identity write reported no ${tag}; what it wrote is unknown`);
+    const v: unknown = JSON.parse(line);
+    if (typeof v !== "object" || v === null || Array.isArray(v)) throw new Error(`${a.source}/${a.source_user_id}: the identity write's ${tag} isn't an object`);
+    // as: the psql line is parsed JSON, checked above to be a plain object
+    return v as Record<string, unknown>;
+  };
+  const did = field("AHQ_IDENTITY"), now = field("AHQ_IDENTITY_NOW");
+  const applied = Number(Reflect.get(did, "applied"));
+  if (!Number.isInteger(applied) || applied < 0) throw new Error(`${a.source}/${a.source_user_id}: the identity write reported no affected row count`);
+  return { applied, status: String(Reflect.get(did, "status") ?? ""), current: String(Reflect.get(now, "status") ?? "absent"), sibling: String(Reflect.get(now, "sibling") ?? "") };
 }
 
 /** Hourly, from start; a pass that fails (warehouse not up yet) is retried on the next. */
