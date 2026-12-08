@@ -1,5 +1,6 @@
 import { copyFileSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { HostWorld } from "./modhost-world.ts";
 
 /**
@@ -16,7 +17,17 @@ export async function legacyInvoke(h: Pick<HostWorld, "host">, module: string, r
       copyFileSync(join(root, rel), join(dir, rel));
       return { rel, path: `${slot.at}/${module}/${rel}` };
     });
-    return await h.host.workers.invoke(module, `legacy_import:${module}`, { files, idmap: { tasks: {}, numbers: {}, agents: {}, markers: {}, keys: {}, identifiers: {}, ...idmap }, warehouse }, 20_000);
+    // Each warehouse table staged as the cutover stages it: a SQLite file of JSON rows in the slot.
+    const staged: Record<string, string> = {};
+    for (const [table, rows] of Object.entries(warehouse)) {
+      mkdirSync(join(dir, "warehouse"), { recursive: true });
+      const db = new DatabaseSync(join(dir, "warehouse", table));
+      db.exec("create table rows (row text not null)");
+      for (const r of rows) db.prepare("insert into rows (row) values (?)").run(JSON.stringify(r));
+      db.close();
+      staged[table] = `${slot.at}/${module}/warehouse/${table}`;
+    }
+    return await h.host.workers.invoke(module, `legacy_import:${module}`, { files, idmap: { tasks: {}, numbers: {}, agents: {}, markers: {}, keys: {}, identifiers: {}, ...idmap }, warehouse: staged }, 20_000);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

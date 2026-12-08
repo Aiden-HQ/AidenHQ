@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -98,12 +99,24 @@ describe("warehouse", () => {
           values ('slack', 'U1', 7, 1, 'approved', 'exact email match: ada@x.test', 'ada@x.test', '2026-12-01T10:00:00Z', '2026-12-02T10:00:00Z', 'fleet-steward', 'same email'),
                  ('github', 'g1', 7, 1, 'proposed', 'exact email match: ada@x.test', 'ada@x.test', '2026-12-01T10:00:00Z', null, null, null)`),
     );
-    const handed: unknown[] = [];
+    const handed: { files: unknown[]; warehouse: Record<string, string> }[] = [];
+    const seen: Record<string, Record<string, unknown>[]> = {};
+    const dir = mkdtempSync(join(tmpdir(), "legacy-stage-"));
     const modules: ModuleImports = {
       files: () => undefined,
       warehouse: () => ({ "apps-platform": ["src_meta.person", "src_meta.person_identity", "src_meta.absent"] }),
-      stage: () => ({ dir: mkdtempSync(join(tmpdir(), "legacy-stage-")), at: "/legacy" }),
-      invoke: async (_m, input) => (handed.push(input), { ok: true, value: { counts: { person: 1, person_identity: 2 } } }),
+      stage: () => ({ dir, at: "/legacy" }),
+      invoke: async (_m, input) => {
+        const i = input as (typeof handed)[number];
+        handed.push(i);
+        // What the worker reads: each table's file in its slot, the rows as JSON.
+        for (const [t, path] of Object.entries(i.warehouse)) {
+          const db = new DatabaseSync(join(dir, path.replace(/^\/legacy\//, "")), { readOnly: true });
+          seen[t] = db.prepare("select row from rows").all().map((r) => JSON.parse(String(r.row)));
+          db.close();
+        }
+        return { ok: true, value: { counts: { person: 1, person_identity: 2 } } };
+      },
     };
     const report = await importLegacy(next.store, next.owner, src, "tail", { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, modules, only: ["warehouse", "modules"] });
     // The warehouse copy leaves the tables to the module, and counts none as dropped.
@@ -114,11 +127,10 @@ describe("warehouse", () => {
     ]);
     expect(report.counts.modules).toEqual({ legacy: 3, imported: 3, dropped: {} });
     // The module is handed each table's rows as JSON (times in UTC ISO); a table legacy never had is absent.
-    const input = handed[0] as { files: unknown[]; warehouse: Record<string, Record<string, unknown>[]> };
-    expect(input.files).toEqual([]);
-    expect(Object.keys(input.warehouse).sort()).toEqual(["src_meta.person", "src_meta.person_identity"]);
-    expect(input.warehouse["src_meta.person"]).toEqual([{ person_id: 7, display_name: null, email: "ada@x.test", created_at: "2026-12-01T10:00:00+00:00", updated_at: "2026-12-01T10:00:00+00:00" }]);
-    expect(input.warehouse["src_meta.person_identity"]?.map((r) => `${String(r.source)}/${String(r.source_user_id)} ${String(r.status)} ${String(r.decided_by)}`).sort()).toEqual(["github/g1 proposed null", "slack/U1 approved fleet-steward"]);
+    expect(handed[0]?.files).toEqual([]);
+    expect(handed[0]?.warehouse).toEqual({ "src_meta.person": "/legacy/apps-platform/warehouse/src_meta.person", "src_meta.person_identity": "/legacy/apps-platform/warehouse/src_meta.person_identity" });
+    expect(seen["src_meta.person"]).toEqual([{ person_id: 7, display_name: null, email: "ada@x.test", created_at: "2026-12-01T10:00:00+00:00", updated_at: "2026-12-01T10:00:00+00:00" }]);
+    expect(seen["src_meta.person_identity"]?.map((r) => `${String(r.source)}/${String(r.source_user_id)} ${String(r.status)} ${String(r.decided_by)}`).sort()).toEqual(["github/g1 proposed null", "slack/U1 approved fleet-steward"]);
     // Verification does not count them as lost.
     expect((await warehouseDiff(next.owner, ws, src.warehouseUrl)).map((d) => d.table)).not.toContain("src_meta.person");
   });

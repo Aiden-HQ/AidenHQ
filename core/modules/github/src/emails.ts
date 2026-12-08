@@ -1,0 +1,56 @@
+import type { FetchResult } from "@aidenhq/core-sdk";
+import type { Read } from "./api.ts";
+import { dig, list, str } from "./json.ts";
+import { EMAILS_BATCH } from "./decl.ts";
+import { realEmail } from "./rows.ts";
+
+// A real email for each GitHub person still without one (ported from legacy sources.ts syncEmails): the public profile email,
+// else the author address of their latest commits in the org (GitHub gives a non-owner no other address). People are matched
+// across sources by the email the source gives (the apps platform's people pass), so this is what lets a GitHub account be linked.
+// Scope `emails:<org>`, a token cursor: `after:<user_id>` mid-round, `done:<time>` once a round ended; the next round starts a
+// week later. At most BATCH people a pass, within BUDGET_MS; a person with neither address stays null until the next round.
+const EVERY_MS = 7 * 24 * 3_600_000;
+const BUDGET_MS = 2 * 60_000;
+// Commit search rejects a query of qualifiers alone (422), so the message text is an OR of common words.
+const COMMIT_TEXT = "(fix OR add OR update OR merge OR docs OR feat)";
+// A person GitHub no longer shows or can't search (renamed, deleted, blocked, unsearchable login): skipped.
+const GONE = new Set([404, 410, 422, 451]);
+
+/** The people of the source still without an email, after `after` (a numeric user id), oldest id first. */
+export type NoEmail = (after: string) => Promise<{ user_id: string; handle: string }[]>;
+
+export async function emailsFetch(org: string, r: Read, people: NoEmail, deadline = Date.now() + BUDGET_MS): Promise<FetchResult> {
+  const cur = "token" in r.from ? r.from.token : "";
+  const same = { page: { items: [], next: { kind: "token" as const, token: cur }, done: true } };
+  if (r.mode === "history") return same;
+  if (cur.startsWith("done:") && r.now - Date.parse(cur.slice(5)) < EVERY_MS) return same;
+  const after = cur.startsWith("after:") ? cur.slice(6) : "0";
+  const rows = await people(after);
+  const at = new Date(r.now).toISOString();
+  const items: { at: string; table: string; row: { user_id: string; email: string } }[] = [];
+  let done = after;
+  for (const { user_id, handle } of rows) {
+    // Out of time: the people left stay due for the next pass, from this round's place.
+    if (Date.now() >= deadline) break;
+    const u = await r.gh.read(`/users/${encodeURIComponent(handle)}`);
+    if (GONE.has(u.status) || String(dig(u.body, "id")) !== user_id) {
+      // Gone, or the login now belongs to someone else.
+      done = user_id;
+      continue;
+    }
+    if (u.status >= 300) throw new Error(`GitHub GET /users/${handle}: ${u.status}`);
+    let email = realEmail(dig(u.body, "email"));
+    if (!email) {
+      const s = await r.gh.read(`/search/commits?q=${encodeURIComponent(`${COMMIT_TEXT} author:${handle} user:${org}`)}&sort=author-date&order=desc&per_page=10`);
+      if (s.status >= 300 && !GONE.has(s.status)) throw new Error(`GitHub commit search for ${handle}: ${s.status}`);
+      // GitHub drops an author: it can't resolve and lists everyone's commits, so only this person's own count.
+      for (const c of s.status < 300 ? list(dig(s.body, "items")) : [])
+        if (str(dig(c, "author", "login")).toLowerCase() === handle.toLowerCase() && (email = realEmail(dig(c, "commit", "author", "email")))) break;
+    }
+    if (email) items.push({ at, table: "users", row: { user_id, email } });
+    done = user_id;
+  }
+  // A round that ran out of time or filled a batch resumes at its place; only an exhausted list ends it.
+  const token = Date.now() >= deadline || rows.length === EMAILS_BATCH ? `after:${done}` : `done:${at}`;
+  return { page: { items, next: { kind: "token", token }, done: true } };
+}

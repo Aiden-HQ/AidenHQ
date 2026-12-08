@@ -8,8 +8,9 @@ import { Cursor } from "./source.ts";
 
 const Input = z.object({
   files: z.array(z.object({ rel: z.string(), path: z.string() })),
-  // Each declared legacy warehouse table's rows (as JSON objects), by `src_<schema>.<table>`; a table the install never had is absent.
-  warehouse: z.record(z.string(), z.array(z.record(z.string(), z.unknown()))).default({}),
+  // Each declared legacy warehouse table's staged file (SQLite, a table `rows` of JSON texts), by `src_<schema>.<table>`; a table
+  // the install never had is absent.
+  warehouse: z.record(z.string(), z.string()).default({}),
   idmap: z.object({ tasks: z.record(z.string(), z.string()), numbers: z.record(z.string(), z.string()), agents: z.record(z.string(), z.string()), markers: z.record(z.string(), z.string()).default({}), keys: z.record(z.string(), z.string()).default({}), identifiers: z.record(z.string(), z.string()).default({}) }),
 });
 
@@ -57,7 +58,16 @@ export function legacyImport(module: string, run: (r: LegacyRun) => Promise<Lega
         db: ctx.db,
         call: ctx.call,
         idmap,
-        warehouse: (table) => warehouse[table],
+        warehouse(table) {
+          const path = warehouse[table];
+          if (!path) return undefined;
+          const db = new DatabaseSync(path, { readOnly: true });
+          try {
+            return db.prepare("select row from rows").all().map((r) => z.record(z.string(), z.unknown()).parse(JSON.parse(String(r.row))));
+          } finally {
+            db.close();
+          }
+        },
         file: (rel) => {
           const f = files.find((x) => x.rel === rel);
           return f ? readFileSync(f.path, "utf8") : undefined;
