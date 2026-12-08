@@ -836,6 +836,26 @@ export const LibraryInstall = z.strictObject({
   name: ModuleName,
   pin: ListedPin,
 });
+// A local module's Share (docs/design/sharing.md): the owner previews what would leave and where it lands, then saves exactly that.
+const ShareRepo = z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/);
+const ShareRef = z.string().regex(/^(?!-)(?!.*\.\.)[\w./-]{1,200}$/);
+export const SharePreviewInput = z.strictObject({ module: ModuleName, repo: ShareRepo, ref: ShareRef });
+/** What a share would send and where it lands. `files` hold their text only while nothing blocks the share; `findings` (the scan's, naming a file and a kind, never a value) or a `conflict` (why the destination refuses) block it. `source` is the instance commit read, `base` the branch tip it lands on, `digest` the files'. */
+export const SharePreview = z.object({
+  module: ModuleName,
+  repo: z.string(),
+  ref: z.string(),
+  source: z.string(),
+  base: z.string(),
+  digest: z.string(),
+  files: z.array(z.object({ path: z.string(), bytes: z.number(), text: z.string().optional() })),
+  removes: z.array(z.string()),
+  findings: z.array(z.object({ file: z.string(), rule: z.string(), detail: z.string() })),
+  conflict: z.string().nullable(),
+});
+/** Save of a preview: only what the preview showed. The files are read again at `source`, never taken from the page. */
+export const ShareSave = z.strictObject({ module: ModuleName, repo: ShareRepo, ref: ShareRef, source: z.string().regex(/^[0-9a-f]{40}$/), base: z.string().regex(/^[0-9a-f]{40}$/), digest: z.string().regex(/^sha256:[0-9a-f]{64}$/) });
+export const ShareSaved = z.object({ ok: z.literal(true), commit: z.string().nullable() });
 /** The module's page showed an update to this pin; one that moved since is refused (`moved`). */
 export const ModuleUpdate = z.strictObject({ pin: ListedPin });
 

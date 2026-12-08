@@ -928,4 +928,5 @@ function computersMaxOf(v: unknown): number {
   return Math.max(4, Math.min(64, Math.floor(totalmem() / 1024 ** 3 / 1.5)));
 }
 export { publishAppCode, type OwnerWrite } from "./app-publish.ts";
+export { sharePort } from "./share-port.ts";
 export { computersOpts, installApps, provisionInstanceRepo, repoSettings, type SandboxOpts } from "./computers.ts";

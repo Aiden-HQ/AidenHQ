@@ -87,6 +87,8 @@ connections:
         - pr_repair_plan
         # A module's open setup PR and the allowed setup files it holds (code review's deepsec scans with them until it merges).
         - setup_pending
+        # A share preview's destination (the Board's Share on a local module's page): the branch tip and what the share would remove, or why it can't go there.
+        - publish_tip
         - branch_sweep
         - github_pr_threads
         - github_product_issue_status

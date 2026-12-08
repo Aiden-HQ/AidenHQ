@@ -18,6 +18,6 @@ export { OWNER_TOOLS, ownerMcp, ownerTool, type AppSessionsPort, type McpPagesPo
 export { bannerRows, connectionRoutes, connectionStatusPort, connectionView, listed, markSignedOut, PROVIDER_CONNECTIONS, providerReadiness, setupGuide, type ConnectionDecl, type ProviderInfo, type ProviderSignin, type SetupPort } from "./connections.ts";
 export { keyCheck, providerSignin } from "./provider-signin.ts";
 export { AddedTried, Connections, SigninRoutes } from "./contract.ts";
-export { moduleRoutes, type LibraryPort } from "./modules.ts";
+export { moduleRoutes, type LibraryPort, type SharePort } from "./modules.ts";
 export { firstRunRoutes, hashToken, issueSetupLink, type FirstRunDeps } from "./firstrun.ts";
 export { taskIdentifier } from "./search.ts";

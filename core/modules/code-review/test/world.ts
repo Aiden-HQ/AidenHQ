@@ -84,10 +84,12 @@ export async function reviewWorld(settings: Record<string, unknown>, files: File
   // The kernel's real check host functions and check rows, with no launcher: a test ends a check as the reconciler would (finishCheck).
   const store = h.core.store, limits = h.core.settings.limits;
   const reach: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, openPulls: async () => [] };
-  bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: () => true, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: async () => undefined } });
+  bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: () => true, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: async (id) => (keptFiles.has(id) ? Buffer.from(keptFiles.get(id)!, "utf8") : undefined) } });
   return h;
 }
 
+/** The file a check left at /aidenhq-out/keep, by check id: a test sets it before the check ends. */
+export const keptFiles = new Map<string, string>();
 const SIGNER = "receipt-signer-for-tests";
 const seen = new WeakMap<HostWorld, Set<string>>();
 
