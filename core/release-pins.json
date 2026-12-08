@@ -161,7 +161,7 @@
             "OWNER_EMAIL": "${settings.owner_email}",
             "OWNER_NAME": "${settings.owner_name}",
             "AIDENHQ_APP": "primer",
-            "AIDENHQ_APP_URL": "https://${settings.primer_host}",
+            "AIDENHQ_APP_URL": "${settings.door_url}",
             "PRIMER_CONNECTOR_TOKEN_FILE": "/run/secrets/primer_connector_token",
             "PRIMER_DB_PASSWORD_FILE": "/run/secrets/primer_db_password"
           },

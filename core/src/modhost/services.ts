@@ -7,7 +7,7 @@ import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 // A module's own foreign-runtime containers (phase 3b Task 10; decisions.md 2026-12-06). The kernel only derives what
 // to place and forwards a module's calls to its own service; the updater places them (phase 7).
 
-const Declared = z.record(z.string(), z.object({ image: z.string(), port: z.number(), command: z.array(z.string()).optional(), env: z.record(z.string(), z.string()).optional(), when: z.record(z.string(), z.string()).optional(), volume: z.boolean().optional(), limits: z.object({ memory: z.string(), cpus: z.number(), pids: z.number().optional() }) }));
+const Declared = z.record(z.string(), z.object({ image: z.string(), port: z.number(), command: z.array(z.string()).optional(), env: z.record(z.string(), z.string()).optional(), when: z.record(z.string(), z.string()).optional(), volume: z.boolean().optional(), share: z.boolean().optional(), limits: z.object({ memory: z.string(), cpus: z.number(), pids: z.number().optional() }) }));
 const Row = z.object({ name: z.string(), tier: z.enum(["local", "third-party"]), services: Declared });
 const DEFAULT_PIDS = 512;
 

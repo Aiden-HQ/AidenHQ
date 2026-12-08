@@ -9,7 +9,7 @@ import type { ModuleServiceSpec } from "../kinds/index.ts";
 import { type Exposure, type Front, PROJECT, Paths } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
-import { applyExposure, applyRoutes, chooseDefault, exposureStore, publicIPv4Problem, switchExposure, type ExposureOps, type HostFacts } from "./exposure.ts";
+import { applyExposure, applyRoutes, chooseDefault, exposureStore, publicIPv4Problem, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { composeServices, createHealth, publicPing } from "./health.ts";
 import { CommandFailed, dockerHost, exec } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
@@ -55,7 +55,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const verifyExposure = (e: Exposure) => verifyRoute(e, probe(), { gate: shipsGate() });
 
   // The foreign set and the front door a settings push is applying: an exposure switch in the same push renders them too, never the old ones.
-  let staged: { enabled: string[]; env: Record<string, Record<string, string>>; services: ModuleServiceSpec[] } | undefined;
+  let staged: { enabled: string[]; env: Record<string, Record<string, string>>; services: ModuleServiceSpec[]; door: boolean } | undefined;
   let stagedFront: { front: Front | null } | undefined;
   const host = dockerHost({
     paths,
@@ -64,7 +64,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     ...(o.mirror ? { mirror: o.mirror.dir } : {}),
     state: async () => {
       const front = stagedFront ? stagedFront.front : cfg.read().front;
-      return { exposure: expo.read(), launcher: true, foreignEnabled: staged?.enabled ?? cfg.read().foreign_enabled, foreignEnv: staged?.env ?? cfg.read().foreign_env, moduleServices: staged?.services ?? cfg.read().module_services, ...(front ? { front } : {}) };
+      return { exposure: expo.read(), launcher: true, foreignEnabled: staged?.enabled ?? cfg.read().foreign_enabled, foreignEnv: staged?.env ?? cfg.read().foreign_env, moduleServices: staged?.services ?? cfg.read().module_services, moduleDoor: staged?.door ?? cfg.read().module_door, ...(front ? { front } : {}) };
     },
     verifyRoute: async () => {
       const r = await verifyExposure(expo.read());
@@ -88,6 +88,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     run: exec,
     compose,
     rerender: (e) => host.rerender(e),
+    door: () => staged?.door ?? cfg.read().module_door,
     vault: (name) => (existsSync(join(paths.secrets, name)) ? readFileSync(join(paths.secrets, name), "utf8").trim() : undefined),
   };
 
@@ -218,11 +219,14 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       verify: verifyExposure,
       resolve,
       routes: (e) => applyRoutes(ops, e),
-      foreign: async (enabled, env, services) => {
-        staged = { enabled, env, services };
+      foreign: async (enabled, env, services, door) => {
+        const was = staged?.door ?? cfg.read().module_door;
+        staged = { enabled, env, services, door };
         await host.rerender(expo.read(), enabled, env, services);
         const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
         if (r.code !== 0) throw new Error(`starting the foreign modules failed: ${(r.err || r.out).trim().slice(0, 300)}`);
+        // 8447 opens and closes with the door: compose republished Caddy's ports above, and the host firewall follows.
+        if (door !== was) await syncFirewall(ops, expo.read());
       },
       front: async (front) => {
         stagedFront = { front };
