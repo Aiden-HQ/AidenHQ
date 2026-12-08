@@ -128,6 +128,7 @@ agents:
       - tasks.delegate-work
       - tasks.owner-triage
     connections:
+      core?: [fleet_catalog]
       apps?:
         - app_list
         - app_status
@@ -169,6 +170,7 @@ agents:
     skills:
       - tasks.delegate-work
     connections:
+      core?: [fleet_catalog]
       apps?:
         - app_list
         - app_status

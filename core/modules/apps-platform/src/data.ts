@@ -112,7 +112,7 @@ export const dataDeclared: Record<string, { description: string; input_schema: u
   },
   person_identity_decide: {
     description:
-      "Librarian only: confirm or reject one proposed identity link in people_identities (the same person on two sources). Confirm when the same email is on every linked source user (display names may differ across tools); never merge two people on a guess. A reason is required; who and when are recorded. Only a proposed link can be decided.",
+      "Librarian only: confirm or reject one proposed identity link in people_identities (the same person on two sources). Confirm only when the same email is on every linked source user and every source vouches for that address; an address a user sets on themselves, such as a GitHub profile or commit email, is not proof, and no other match makes it one. Display names may differ across tools, and a name alone never links people. A reason is required; who and when are recorded. Only a proposed link can be decided.",
     input_schema: objectSchema({ source: { type: "string", description: "the source as the view names it, e.g. slack, github, hubspot" }, source_user_id: { type: "string" }, decision: { enum: ["confirm", "reject"] }, reason: { type: "string", minLength: 5, maxLength: 500, description: "the evidence, one line" } }, ["source", "source_user_id", "decision", "reason"]),
   },
   warehouse_query: {

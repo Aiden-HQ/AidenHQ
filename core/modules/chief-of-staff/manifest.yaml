@@ -258,6 +258,7 @@ agents:
         - task_recurring
         - task_merge
         - task_pass_on
+        - fleet_catalog
     max_parallel: 3
     teammate:
       job: Researcher

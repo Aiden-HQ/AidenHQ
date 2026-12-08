@@ -144,6 +144,7 @@ agents:
       - engineering.write-code
       - tasks.delegate-work
     connections:
+      core?: [fleet_catalog]
       apps?:
         - app_list
         - app_status
