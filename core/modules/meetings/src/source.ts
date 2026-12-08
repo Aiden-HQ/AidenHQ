@@ -2,8 +2,9 @@
 // module's own store, so its cursor is the meetings revision it last committed: a publish, a correction, a rename or a
 // tombstone bumps `rev`, and the next pass carries the row. Each published note revision announces `meeting_published`,
 // which wakes Nora's meeting-actions routine.
+import { isMap } from "@aidenhq/core-sdk";
 import type { HostApi, SourceDecl } from "@aidenhq/core-sdk";
-import { isMap, meetingOf } from "./store.ts";
+import { meetingOf } from "./store.ts";
 
 const PAGE = 200;
 // Well under the worker protocol's 16 MiB frame: a page stops once its rows reach this many serialized characters.

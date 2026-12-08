@@ -3,12 +3,12 @@
 // on the meeting, and the owner's action items are filed once each. Code makes every matching and dedupe decision; Nora
 // supplies the calendar events and the extraction.
 import { createHash } from "node:crypto";
-import { canonicalJson, str, type HostApi } from "@aidenhq/core-sdk";
+import { canonicalJson, str, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { type Action, type Extraction, hasUsableText, inline, keyedActions, stubExtraction, withoutKeys } from "./extraction.ts";
 import { renderNote } from "./note.ts";
 import { parseMeetDocTitle } from "./parse.ts";
 import { dateRulesOut, decide, fitsWindow, MATCHING, type MatchConfig, scoreCandidates } from "./score.ts";
-import { decision, isMap, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
+import { decision, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
 import { normalizeTokens, titleSimilarity } from "./text.ts";
 import { localParts, MINUTE, toIso } from "./time.ts";
 import type { CalendarEvent, MatchHints, ScoredCandidate, SourceEvidence } from "./types.ts";

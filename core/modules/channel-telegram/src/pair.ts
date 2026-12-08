@@ -1,6 +1,6 @@
+import { isMap } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 
-const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // The bot's address in Telegram, less the pairing code: `/start <code>` pairs the chat (updates.ts redeems it). The kernel fills
 // the saved bot token into the path of this declared read.

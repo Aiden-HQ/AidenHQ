@@ -1,13 +1,13 @@
 // Server manager's own rows (its module schema): the last readout per machine, the schedule's durable slot records, a pending
 // reboot and every maintenance run. Every statement is plain SQL on the module's own tables; nothing here is a key, an address or a
 // package list.
+import { isMap } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 import type { Slots } from "./schedule.ts";
 import type { PendingReboot } from "./reboots.ts";
 
 type Query = HostApi["db"]["query"];
 export type Row = Record<string, unknown>;
-export const isMap = (v: unknown): v is Row => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** A slot offered and never finished (its run was never asked for, or its answer was lost) is released after this long, so it is due again. */
 const SLOT_STALE_HOURS = 12;

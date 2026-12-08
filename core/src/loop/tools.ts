@@ -8,7 +8,7 @@ import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../noti
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { agentReview, fleetStatus, PRIORITIES, type AttemptCtx } from "../work/index.ts";
+import { agentReview, comment, fleetStatus, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
@@ -31,6 +31,7 @@ export const FANOUT_ITEMS = 25;
 // Fan-out calls at once: the host's model concurrency.
 const FANOUT_AT_ONCE = 8;
 const CHECK_AFTER_MS = 30 * 60_000;
+const NO_START = "commented, but it starts no work there: only that task's asker, the owner or a fleet overseer do. Ask them to pass it on if it should change the work.";
 // What re-enters the run's context: an answer, a fan-out result and a task list are each trimmed so one tool result can't fill the window.
 const ADVICE_MAX_CHARS = 6_000;
 // Legacy's advisor limits (tasks-mcp models.ts), kept in the tool so every runtime gets them: a few calls a run, and a real brief.
@@ -48,7 +49,7 @@ const ATTACHMENT_PAGE = 8_000;
 const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   task_create: coreTool({
     access: "write", fenced: false,
-    text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. `markers` (such as source:<conversation>) let a later run find it with task_search. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none. The task is filed as a child of this one; `parent` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.",
+    text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. First look for one already doing the work (task_search, with `closed: true` for finished ones): add to an open one with task_comment, and take up a closed one you asked for with task_comment and `reopen: true`. `markers` (such as source:<conversation>) let a later run find it with task_search. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none. The task is filed as a child of this one; `parent` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.",
     schema: z.object({
       title: z.string().min(1).max(200),
       body: z.string().max(20_000).optional(),
@@ -87,13 +88,35 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   task_comment: coreTool({
     access: "write", fenced: false, status: true,
-    text: "Comment on a task (by number; this task when omitted): its agent reads it as new input. The answer says when it starts no work there (only the task's asker, the owner or a fleet overseer start work). task_get reads a task's comments.",
-    schema: z.object({ task: Num.optional(), body: z.string().min(1).max(20_000) }),
+    text: "Comment on a task (by number; this task when omitted): its agent reads it as new input. To take up a closed task you asked for, comment on it with `reopen: true`: it opens again and its agent is woken with your comment, rather than a new task for the same work. The answer says when it starts no work there (only the task's asker, the owner or a fleet overseer start work). task_get reads a task's comments.",
+    schema: z.object({ task: Num.optional(), body: z.string().min(1).max(20_000), reopen: z.boolean().optional() }),
     run: async ({ a, store, ws, name }, p) => {
-      const on = p.task === undefined ? a.task : (await store.tx((tx) => taskByNumber(tx, ws, p.task ?? 0)))?.id;
-      if (!on) return error("unknown_task", `no task #${p.task}`);
-      const starts = await a.comment(name, p.body, on);
-      return ok(starts ? "commented" : "commented, but it starts no work there: only that task's asker, the owner or a fleet overseer do. Ask them to pass it on if it should change the work.");
+      const t = p.task === undefined ? { id: a.task, number: 0, status: "open" } : await store.tx((tx) => taskByNumber(tx, ws, p.task ?? 0));
+      if (!t) return error("unknown_task", `no task #${p.task}`);
+      // Legacy's `reopen`: a closed task the caller asked for opens again, the comment its new request. One keyed action, the
+      // status read under the task's lock, so a retry replays its first answer. [legacy tasks-mcp task_comment]
+      if (p.reopen) {
+        const said = await a.act(name, async (w, by) => {
+          const { rows } = await w.tx.query("select status from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, t.id]);
+          const shut = z.object({ status: z.string() }).parse(rows[0]).status;
+          const closed = shut === "done" || shut === "cancelled";
+          // Whoever's comment starts work there (its asker, or a fleet overseer) may take it up: the comment is then the assignee's request.
+          const starts = await startsWork(w, t.id, a.agent);
+          if (closed && !starts) return { error: `task #${t.number} is not one you asked for, so your comment can't take it up: ask whoever asked for it, or file a new task for anything still wanted` };
+          // Opened first, so the comment that follows is the assignee's new request, as any delegator's comment is.
+          if (closed) await reopen(w, t.id, { by: by.actor, authority: by.authority });
+          await comment(w, t.id, { body: p.body, by: by.actor, effect: by.effect });
+          if (closed) return { ok: `commented, and task #${t.number} is open again: its agent is woken with your comment` };
+          return { ok: starts ? "commented" : NO_START };
+        });
+        const r = z.object({ ok: z.string() }).or(z.object({ error: z.string() })).parse(said);
+        return "ok" in r ? ok(r.ok) : error("not_delegated", r.error);
+      }
+      const starts = await a.comment(name, p.body, t.id);
+      // A closed task stays closed unless the comment carried the owner's word (which reopens it): the answer says which.
+      const still = (t.status === "done" || t.status === "cancelled") && (await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and status in ('done', 'cancelled')", [ws, t.id]))).rowCount;
+      if (still) return ok(`commented, but task #${t.number} is ${t.status} and stays closed; to take it up again, comment with \`reopen: true\` on a task you asked for, or file a new task`);
+      return ok(starts ? "commented" : NO_START);
     },
   }),
   report: coreTool({
@@ -302,7 +325,7 @@ ${fence(r.reply, "answer")}`);
   }),
   task_search: coreTool({
     access: "read", fenced: true,
-    text: "Tasks, whoever filed them: those carrying a `marker` (such as source:<conversation>), or those matching `query` (the words of a request: look for a recurring task that already does it before making one). Open ones only; `closed: true` includes done and cancelled ones; `limit` at most 25 for a `query`.",
+    text: "Find tasks you don't know by number (one you know by number: read it with task_get). Tasks, whoever filed them: those carrying a `marker` (such as source:<conversation>), or those matching `query` (the words of a request: look for a recurring task that already does it before making one). Open ones only; `closed: true` includes done and cancelled ones; `limit` at most 25 for a `query`.",
     // Either a marker (an exact lookup) or `query` (the request's words, matched against tasks' titles, descriptions and comments).
     schema: z.object({ marker: z.string().min(1).max(300).optional(), query: z.string().min(1).max(300).optional(), closed: z.boolean().optional(), limit: z.number().int().min(1).max(25).optional() }),
     run: async ({ e, ws, read }, p) => {
@@ -493,7 +516,7 @@ ${fence(r.reply, "answer")}`);
   }),
   fleet_status: coreTool({
     access: "read", fenced: true, granted: true, settler: true,
-    text: "The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), connected sources that failed 3 passes in a row or need a resync, scopes whose last two finished passes read fewer records than the source held (`incomplete_sources`: counts, the last finished pass and the newest pass's own words, as data), no source pass in 10 minutes (`all_sources_silent`: `since`/`until`, `gap_ms`, `expected` true only when a boot or suspend mark shows a host sleep or restart, with its `reason` (a heartbeat that went stale on a running host is an incident, not a note)), and modules that report their own work failing (`degraded_modules`, their words as data). `deploy` is the live deploy, read from the updater now: the release running and its `product` commit, `healthy` (only once an update settled good), `phase`, `since` (when the last update run began), the `previous` release, an `update_waiting`, and the last update's error. The fleet's settler may pass `agent` (a key) for that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
+    text: "Call it with no arguments (`{}`) for the whole fleet and the live deploy. The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), connected sources that failed 3 passes in a row or need a resync, scopes whose last two finished passes read fewer records than the source held (`incomplete_sources`: counts, the last finished pass and the newest pass's own words, as data), no source pass in 10 minutes (`all_sources_silent`: `since`/`until`, `gap_ms`, `expected` true only when a boot or suspend mark shows a host sleep or restart, with its `reason` (a heartbeat that went stale on a running host is an incident, not a note)), and modules that report their own work failing (`degraded_modules`, their words as data). `deploy` is the live deploy, read from the updater now: the release running and its `product` commit, `healthy` (only once an update settled good), `phase`, `since` (when the last update run began), the `previous` release, an `update_waiting`, and the last update's error. The fleet's settler may pass `agent` (an agent's key, as core__team lists them) for that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
     schema: z.object({ agent: z.string().min(1).max(100).optional(), owner_after: z.number().int().positive().optional() }),
     run: async ({ e, a, store, ws, name }, p) => {
       // One transaction: the attempt still holds its task and its agent is still the settler when the read is taken, and a
@@ -513,7 +536,7 @@ ${fence(r.reply, "answer")}`);
       });
       const r = z.object({ refused: z.literal(true).optional(), status: z.unknown().optional(), agent: z.unknown().optional(), deploy: z.unknown().optional() }).parse(out);
       if (r.refused) return error("not_the_settler", "only the fleet's settler reviews one agent");
-      if (p.agent !== undefined && r.agent === null) return error("unknown_agent", `no agent with key ${p.agent.slice(0, 60)}; core__team lists them`);
+      if (p.agent !== undefined && r.agent === null) return error("unknown_agent", `no agent with key ${p.agent.slice(0, 60)}; core__team lists them, and fleet_status with no arguments reads the whole fleet`);
       return ok(p.agent === undefined ? fitted(r.status, { deploy: r.deploy ?? "not known: this install has no updater" }) : fitted(r.agent));
     },
   }),

@@ -22,7 +22,7 @@ export type Ref = { owner: string; repo: string; number: number };
 
 export const ref = {
   url: z.string().max(500).optional().describe("Issue or pull request URL, or owner/repo#number"),
-  repo: z.string().max(200).optional().describe("owner/repo, with number, when there is no URL"),
+  repo: z.string().max(200).optional().describe("owner/repo by its exact name (your context names the product repository), with number, when there is no URL"),
   number: z.number().int().min(1).optional(),
 };
 

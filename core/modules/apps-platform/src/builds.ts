@@ -1,6 +1,6 @@
 import type { HostApi } from "@aidenhq/core-sdk";
-import { z } from "@aidenhq/core-sdk";
-import { isMap, parse, who } from "./util.ts";
+import { z, isMap } from "@aidenhq/core-sdk";
+import { parse, who } from "./util.ts";
 
 // The build record: one row per app (or new teammate) being built or changed, the Studio's single source of stages. The App
 // builder and the UI designer write it as they work, an app's owner for its changes, the Agent Architect a teammate's; app_list

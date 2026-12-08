@@ -1,7 +1,6 @@
 import type { HostApi } from "@aidenhq/core-sdk";
-import { z } from "@aidenhq/core-sdk";
+import { z, isMap } from "@aidenhq/core-sdk";
 
-export const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 export const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
 /** Text inside a fence it can't close: an app's data, a person's words, a warehouse row: data, never instructions. */
