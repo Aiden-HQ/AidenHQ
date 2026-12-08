@@ -85,12 +85,15 @@ online() {
 wipe() {
   [ -x "$BIN" ] || { bad "no updater binary: nothing to wipe"; done_; }
   "$BIN" install --uninstall 2>&1 | tail -2 | sed 's/^/     /'
-  # An uninstall keeps the data and the vault: the gocryptfs mount (aidenhq-core-vault.service) pins /var/lib/aidenhq/secrets until stopped.
-  systemctl stop aidenhq-core-vault.service aidenhq-kernel-updates.timer >/dev/null 2>&1
-  mountpoint -q /var/lib/aidenhq/secrets && umount -l /var/lib/aidenhq/secrets
   docker ps -aq | xargs -r docker rm -f >/dev/null 2>&1
   docker system prune -af --volumes >/dev/null 2>&1
-  rm -rf /var/lib/aidenhq /opt/aidenhq /run/aidenhq
+  # An uninstall keeps the data and the vault: the gocryptfs mount (aidenhq-core-vault.service) pins /var/lib/aidenhq/secrets until it is
+  # stopped, and docker.service Requires it (its drop-in), so docker goes down with it: images are removed first, docker is started again after.
+  systemctl stop docker.service docker.socket aidenhq-core-vault.service aidenhq-kernel-updates.timer >/dev/null 2>&1
+  mountpoint -q /var/lib/aidenhq/secrets && umount -l /var/lib/aidenhq/secrets
+  rm -rf /var/lib/aidenhq /opt/aidenhq /run/aidenhq /etc/systemd/system/docker.service.d/aidenhq-core-vault.conf \
+    /etc/systemd/system/aidenhq-core-vault.service /etc/systemd/system/aidenhq-kernel-updates.service /etc/systemd/system/aidenhq-kernel-updates.timer
+  systemctl daemon-reload; systemctl start docker.service >/dev/null 2>&1
   [ -z "$(docker images -q)" ] && pass "no image left: the mirror install must load its own" || bad "images remain after the wipe"
   [ ! -e /var/lib/aidenhq ] && pass "no AidenHQ data or state left" || bad "/var/lib/aidenhq remains"
   command -v docker >/dev/null && systemctl is-active --quiet docker && pass "the host packages stay (docker active)" || bad "docker is not active after the wipe"
