@@ -213,13 +213,26 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
     offered.set(connection, seen);
     return true;
   };
+  /** What a connection's sign-in last offered: a served connection's confirmed schemas, else the last listing the module answered. */
+  const offeredNow = (connection: string) => {
+    const kept = served?.(connection);
+    if (kept) return new Set(kept.tools.map((t) => t.name));
+    return offered.get(connection);
+  };
   /** The granted, tagged tools a complete listing didn't offer: listed with the kernel's own description so one never vanishes silently. */
   const unofferedTools = (connection: string, conn: Connection, allowed: Set<string>) => {
-    const have = offered.get(connection);
-    // An empty listing is a vendor that isn't connected (the connector's own answer before its sign-in): its call must reach the
+    const have = offeredNow(connection);
+    // An empty set is a vendor that isn't connected (the connector's own answer before its sign-in): its call must reach the
     // module, whose need says so, never be refused here as a sign-in that lacks a scope.
     if (!have?.size) return [];
     return [...allowed].filter((n) => !have.has(n)).sort().map((n) => ({ name: n, description: unoffered(connection, n), inputSchema: { type: "object" }, annotations: annotations(conn, n) }));
+  };
+  /** Whether a granted, tagged tool is one this connection's sign-in doesn't offer (so its call is refused here, never forwarded). */
+  const lacks = (connection: string, tool: string) => {
+    // A full need is the connection not signed in, whatever its stand-in list says: the module answers that need.
+    if (needs()?.down(connection)) return false;
+    const have = offeredNow(connection);
+    return Boolean(have?.size) && !have.has(tool);
   };
   /** The same, for a dispatch: an unreadable address is "moved" (nothing to compare), never the value the record holds. */
   const upstreamOfSafely = (c: Connection): string | undefined => { try { return upstreamOf(c, secret); } catch { return undefined; } };
@@ -366,9 +379,8 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
         tool = typeof params?.name === "string" ? params.name : "";
         if (!listed.has(tool)) return refuse(-32602, "tool-unlisted");
         if (!allowed.has(tool)) return refuse(-32602, "no-grant");
-        // A granted, tagged tool a complete, non-empty listing didn't offer: the sign-in lacks the access, so the module is never
-        // asked. An empty listing is a vendor not connected: the call goes on to answer its need.
-        if (offered.get(connection)?.size && !offered.get(connection)!.has(tool)) {
+        // A granted, tagged tool the sign-in doesn't offer: the module is never asked, it answers with the kernel's why.
+        if (lacks(connection, tool)) {
           const said = unoffered(connection, tool);
           outcome("tool-unoffered");
           if (!("id" in msg)) { res.writeHead(422, { "content-type": "text/plain" }).end(said); return; }
@@ -428,7 +440,8 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
         const kept = served?.(connection);
         if (kept && "id" in msg) {
           const known = new Map(kept.tools.map((t) => [t.name, t]));
-          const tools = [...allowed].sort().map((n) => ({ name: n, description: known.get(n)?.description ?? `${connection}: its tool list isn't confirmed yet (the owner presses Refresh on Settings, Connections).`, inputSchema: schemaOf(connection, n, known.get(n)?.inputSchema) ?? { type: "object" }, annotations: annotations(conn, n) }));
+          const have = new Set(known.keys());
+          const tools = [...allowed].sort().map((n) => ({ name: n, description: known.get(n)?.description ?? (have.size && !have.has(n) ? unoffered(connection, n) : `${connection}: its tool list isn't confirmed yet (the owner presses Refresh on Settings, Connections).`), inputSchema: schemaOf(connection, n, known.get(n)?.inputSchema) ?? { type: "object" }, annotations: annotations(conn, n) }));
           const out = JSON.stringify({ jsonrpc: "2.0", id, result: { tools } });
           bytes = Buffer.byteLength(out);
           outcome("ok-local");
@@ -623,7 +636,14 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
       if (jti) asserter.end(jti);
     }
   };
-  /** A connection signed in again (the board finished a sign-in): the tools/list kept for the old sign-in is not this one's. */
-  const signedIn = (connection: string) => { epoch.set(connection, (epoch.get(connection) ?? 0) + 1); forgetSetup(connection); };
+  /** The module a sign-in finished for (the board names a board.signins id, not a connection): every connection it holds is the
+   * old sign-in's, and so is a connection of that name. */
+  const signedIn = (module: string) => {
+    for (const [name, c] of Object.entries(connections())) {
+      if (c.module !== module && name !== module) continue;
+      epoch.set(name, (epoch.get(name) ?? 0) + 1);
+      forgetSetup(name);
+    }
+  };
   return Object.assign(proxy, { replay, callAs, signedIn });
 }

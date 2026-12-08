@@ -437,3 +437,39 @@ test("a listing in flight when a sign-in lands is never kept: the next session a
   assert.equal(lists, 3, "A's in-flight listing was not kept, and the new one now serves the cache");
 });
 
+
+test("a served connection lists and refuses a granted tool its confirmed schemas lack, without asking the module", async (t) => {
+  const acme = await moduleServer(t, { key: "conn-key", tools: [] });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { acme: ["search", "create"] } } },
+    secrets: { connections_service_key: "conn-key" },
+    connections: { acme: { url: `${acme.url}/mcp`, auth_secret: "connections_service_key", module: "connections", returns: "untrusted", tools: { read: ["search"], write: ["create"], destructive: [] }, revision: 1 } },
+    served: (c) => (c === "acme" ? { tools: [{ name: "search", description: "Find things.", inputSchema: { type: "object" } }] } : undefined),
+  });
+  const tools = await (await k.call("acme", "ada", { method: "tools/list" })).json();
+  assert.deepEqual(tools.result.tools.map((x) => x.name), ["create", "search"], "the write the confirmed list lacks is still listed");
+  assert.match(tools.result.tools.find((x) => x.name === "create").description, /connection's sign-in doesn't offer it/);
+  const r = await (await k.call("acme", "ada", { method: "tools/call", params: { name: "create", arguments: {} } })).json();
+  assert.match(r.result.content[0].text, /doesn't offer it/);
+  assert.equal(acme.seen.length, 0, "the vendor is never asked");
+});
+
+test("a sign-in for a module drops every connection of it, whose name differs from the module", async (t) => {
+  const docs = await moduleServer(t, { key: "docs-key", tools: ["doc_read"] });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { docs_workspace: ["doc_read", "doc_write"] } } },
+    secrets, connections: { docs_workspace: conn(docs.url, "docs", { read: ["doc_read"], write: ["doc_write"] }) },
+  });
+  const listed = async () => (await (await k.call("docs_workspace", "ada", { id: 9, method: "tools/list" })).json()).result.tools;
+  assert.match((await listed()).find((x) => x.name === "doc_write").description, /doesn't offer it/);
+  docs.offer(["doc_read", "doc_write"]);
+  // The board's sign-in names its board.signins id, the module `docs`, never the connection `docs_workspace`.
+  k.signedIn("docs");
+  assert.equal((await listed()).find((x) => x.name === "doc_write").description, undefined);
+  assert.equal(docs.seen.filter((s) => s.method === "tools/list").length, 2, "the kept list was dropped, so the module was asked again");
+});
+
+
+
