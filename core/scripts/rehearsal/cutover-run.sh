@@ -56,6 +56,7 @@ if [ "$MODE" = drill ]; then
   if pcok; then
     r0="$(pcr)"; steady=1; t=$(( $(date +%s) + 30 ))
     while [ "$(date +%s)" -lt "$t" ]; do pcok && [ "$(pcr)" = "$r0" ] || { steady=0; break; }; sleep 2; done
+    [ "$steady" = 1 ] && { pcok && [ "$(pcr)" = "$r0" ] || steady=0; }
     [ "$steady" = 1 ] && echo "legacy Paperclip answers, steady for 30 s (restarts $r0)" || { echo "FAIL legacy Paperclip stopped answering or restarted within 30 s (restarts $r0 -> $(pcr))"; bad=1; }
   else echo "FAIL legacy Paperclip does not answer within 60 s (status $(docker inspect -f '{{.State.Status}}' aidenhq-paperclip-1 2>&1), restarts $(pcr))"; bad=1; fi
   exit "$bad"
