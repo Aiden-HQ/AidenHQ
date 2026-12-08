@@ -204,7 +204,10 @@ type Verdict = { ok: true; note: string } | { ok: false; why: string; unsafe?: t
 // apps-mcp's verify). One attempt. Record text is generated (`summary`), never the page's or the app's own words.
 async function postCheck(ctx: HostApi, name: string, gen: number, mode: "full" | "identity", until: number): Promise<Verdict> {
   const seconds = Math.min(CHECK_MAX_S, Math.floor((until - Date.now()) / 1000) - 5);
-  if (seconds < CHECK_MIN_S) return { ok: true, note: "checks not run: no time left in this call" };
+  // A deploy is never routed unchecked: one whose start or health wait left the checks no time fails and rolls back; a rollback
+  // target, checked when it was deployed, goes back as before.
+  if (seconds < CHECK_MIN_S)
+    return mode === "full" ? { ok: false, why: "the post-deploy checks had no time left in this call (a slow start, or health late in its grace): deploy again, or shorten its start" } : { ok: true, note: "checks not run: no time left in this call" };
   let result: Awaited<ReturnType<typeof checkApp>>;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
