@@ -64,7 +64,7 @@ test("a notice goes to the owner's DM, and a threaded reply to that thread's cha
         return { status: res.status, headers: {}, body: Buffer.from(await res.text()) };
       },
     },
-    credentials: { "slack_bot/default": { authorization: "Bearer xoxb-test" }, "slack_app/ada": { authorization: "Bearer xoxb-ada" } },
+    credentials: { "slack_user/default": { authorization: "Bearer xoxp-test" }, "slack_bot/default": { authorization: "Bearer xoxb-test" }, "slack_app/ada": { authorization: "Bearer xoxb-ada" } },
     // An agent's post is reviewed: the verdict is the test's.
     review: async () => ({ decision: "approve" as const, reason: "test" }),
   });
@@ -113,4 +113,33 @@ test("a notice goes to the owner's DM, and a threaded reply to that thread's cha
   expect(posts.at(-1)?.body).toMatchObject({ channel: "C0TEAM123", thread_ts: "1712345678.123456", username: "Ada" });
   expect(body().text).toStartWith("The build is green.\n\n");
   expect(posts.at(-1)?.authorization).toBe("Bearer xoxb-test");
+
+  // The owner's own summons answered from their account: their sign-in posts, in the thread, signed, and only into the conversation
+  // the run's own chat is for, whatever the caller names.
+  await x.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'slack_user'", [x.ws]);
+  await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack_user', 'summon_reply')", [x.ws, ada]);
+  const mine = { conversation: "slack|default|C0TEAM123|1712345678.123456", message: "C0TEAM123:1712345678.123456", text: "On it, as me." };
+  const asOwner = async (args: unknown, chat?: { channel: string; thread: string }) => {
+    let r: unknown;
+    x.bodies.set(ada, async (a) => {
+      if (chat) await x.db.owner.pool.query("update core.tasks set conversation_channel = $2, conversation_thread = $3 where id = $1", [a.task, chat.channel, chat.thread]);
+      r = await a.tool("owner-reply", { connection: "slack_user", tool: "summon_reply", args });
+      return {};
+    });
+    await x.task(ada);
+    return until("the owner-account reply", async () => r, 20_000);
+  };
+  const sent = posts.length;
+  // A task that is no chat of that conversation, and another conversation than the chat's, send nothing.
+  expect(await asOwner(mine)).toMatchObject({ kind: "refused" });
+  expect(await asOwner({ ...mine, conversation: "slack|default|C0OTHER99|1712345678.123456", message: "C0OTHER99:1712345678.123456" }, { channel: "C0TEAM123", thread: "1712345678.123456" })).toMatchObject({ kind: "refused" });
+  expect(posts).toHaveLength(sent);
+  // A bot's or an app's conversation is never answered from the owner's account.
+  expect(await asOwner({ ...mine, conversation: `${mine.conversation}|slack:bot` }, { channel: "C0TEAM123", thread: "1712345678.123456" })).toMatchObject({ kind: "refused" });
+  expect(await asOwner(mine, { channel: "C0TEAM123", thread: "1712345678.123456" })).toMatchObject({ kind: "ok" });
+  expect(posts).toHaveLength(sent + 1);
+  expect(posts.at(-1)?.authorization).toBe("Bearer xoxp-test");
+  expect(posts.at(-1)?.body).toMatchObject({ channel: "C0TEAM123", thread_ts: "1712345678.123456" });
+  expect(posts.at(-1)?.body).not.toHaveProperty("username");
+  expect(body().text).toStartWith("On it, as me.\n\n");
 }, 60_000);

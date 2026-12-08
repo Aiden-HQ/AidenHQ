@@ -97,8 +97,20 @@ async function botSummonReply(input: unknown, ctx: HostApi): Promise<PlanResult>
 // the agent's entry of the secret `slack_agent_apps` (its bot token, sent by the kernel); this hook pins it from who is asking.
 // The kernel runs it when the write is decided and again right before it is sent.
 const entryOf = (conversation: string) => conversation.split("|")[4] ?? "";
+// The owner's own summons are answered from their account: a conversation that came in through a bot or an app is its bot's.
+function ownerSummonReply(input: unknown): PlanResult {
+  if (entryOf(str(argsOf(input), "conversation") ?? "")) throw new Refused("a conversation that came in through a bot or an app is answered by that bot, not from the owner's account");
+  return summonReply(input);
+}
 async function appArgs(input: unknown, ctx: HostApi) {
   const i = isMap(input) ? input : {};
+  // The owner's account answers only the conversation the run's own chat is for (never one the caller names), whatever grant it holds.
+  if (i.connection === "slack_user" && i.tool === "summon_reply") {
+    const named = (str(isMap(i.args) ? i.args : {}, "conversation") ?? "").split("|");
+    const here = z.object({ channel: z.string().nullable(), thread: z.string().nullable() }).safeParse(await ctx.host("task.conversation", {}).catch(() => undefined));
+    if (!here.success || !here.data.channel || here.data.channel !== (named[2] ?? "").split(":").at(-1) || (here.data.thread ?? "") !== (named[3] ?? "")) return { refuse: "that is not the conversation this chat is for" };
+    return undefined;
+  }
   if (i.connection !== "slack_app") return undefined;
   const refuse = (why: string) => ({ refuse: why });
   const given: Record<string, unknown> = isMap(i.args) ? i.args : {};
@@ -358,6 +370,10 @@ const TOOLS = {
       description: "React on a Slack message as the owner's own sign-in (the kernel's acknowledgement 👀 of a summons in the owner's own chat). `message` is the message id, <channel>:<ts>.",
       input_schema: REACTION_INPUT,
     },
+    summon_reply: {
+      description: "The kernel's own: a summoned agent's answer in the Slack conversation the owner summoned it in, posted from the owner's own sign-in (needs the user scope chat:write) and signed, threaded under the summoning message. Agents never call it; their final message in that chat is the reply.",
+      input_schema: SUMMON_REPLY_INPUT,
+    },
   },
   slack_app: {
     summon_reply: {
@@ -431,7 +447,7 @@ export default defineModule({
   },
   plans: {
     slack_bot: { slack_post: botPost, send_notice: sendNotice, add_reaction: addReaction, summon_reply: botSummonReply },
-    slack_user: { add_reaction: addReaction },
+    slack_user: { add_reaction: addReaction, summon_reply: ownerSummonReply },
     slack_app: { post: (i: unknown) => slackPost(i), send_notice: sendNotice, add_reaction: addReaction, summon_reply: (i: unknown) => summonReply(i) },
     slack_config: { create_app: createApp, update_app: updateApp },
   },

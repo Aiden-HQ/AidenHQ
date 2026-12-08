@@ -15,7 +15,6 @@ import { seedSecrets } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
-import { classicTags, imageArchives, mirrorTags } from "./mirror.ts";
 import type { Host } from "./run.ts";
 
 export type Result = { code: number; out: string; err: string };
@@ -40,6 +39,14 @@ export const outputTail = (r: Pick<Result, "out" | "err">, limit = 400): string 
   const whole = (r.err.trim() ? r.err : r.out).trim();
   const text = withoutStack(whole.split("\n")).replace(/\s+/g, " ").trim() || whole.replace(/\s+/g, " ").trim();
   return text.length > limit ? `…${text.slice(-limit)}` : text;
+};
+
+/** A failed step's reason with Docker's own `level=warning` lines gone (compose prints those first; a project shared with legacy lists
+ *  every legacy container as an orphan): whole up to 400 characters, else its start and its end, since pg_restore puts its cause
+ *  before the SQL and compose its error after the progress. */
+export const reason = (r: Pick<Result, "out" | "err">): string => {
+  const text = (r.err || r.out).split("\n").filter((l) => !/\blevel=warning\b/.test(l)).join("\n").trim();
+  return text.length <= 400 ? text : `${text.slice(0, 200)} … ${text.slice(-200)}`;
 };
 
 /** A failed command. The message is one line (the output's end); `detail()` keeps both streams whole for the install log. */
@@ -103,10 +110,6 @@ export type DockerHostOpts = {
   computerNet?: string;
   /** Docker's daemon.json (default /etc/docker/daemon.json). */
   daemonFile?: string;
-  /** An offline install's mirror directory: its `images/*.tar` are loaded and nothing is pulled (mirror.ts). */
-  mirror?: string;
-  /** Bytes of free disk a mirror load must leave (default the health loop's reserve); tests set 0. */
-  mirrorReserve?: number;
   /** The wait after a failed pull attempt (default 1 s then 2 s, each with up to 50% jitter); tests replace the sleep. */
   pullBackoff?: (attempt: number) => Promise<void>;
   now?(): number;
@@ -189,42 +192,6 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
   // The image's own defaults: the user is POSTGRES_USER (postgres), the database POSTGRES_DB (the user's name).
   const DB = dbName ? `"${dbName}"` : '"${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"';
   const USER = '"${POSTGRES_USER:-postgres}"';
-  // An offline install: the images come from the mirror's archives, and one still missing afterwards is named, never pulled.
-  const fromMirror = async (images: string[]) => {
-    const missing = async () => {
-      const gone: string[] = [];
-      for (const ref of images) if ((await run(["docker", "image", "inspect", ref])).code !== 0) gone.push(ref);
-      return gone;
-    };
-    let gone = await missing();
-    if (gone.length && o.mirror) {
-      const archives = imageArchives(o.mirror);
-      // Room first (a load must not eat the reserve the database needs), and only archives that name nothing but `:mirror` tags: a
-      // load would otherwise move any tag on this host to the archive's image.
-      const need = archives.reduce((n, f) => n + statSync(f).size, 0);
-      // Where image data lands: Docker's root and, with the containerd image store, containerd's own root; the tightest one counts, and a
-      // load needs the archive's bytes again unpacked.
-      const root = (await run(["docker", "info", "-f", "{{.DockerRootDir}}"], { timeoutMs: 15_000 })).out.trim();
-      mkdirSync(paths.data, { recursive: true });
-      const where = [root, "/var/lib/containerd"].filter((d) => d && existsSync(d));
-      for (const dir of where.length ? where : [paths.data]) {
-        const fs = statfsSync(dir);
-        const free = fs.bavail * fs.bsize;
-        const reserve = o.mirrorReserve ?? Math.max(15_000_000_000, Math.ceil((fs.blocks * fs.bsize) / 10));
-        if (free < 2 * need + reserve) throw new Error(`not enough disk under ${dir} to load the mirror's images: ${free} bytes free, ${2 * need} needed (archives, unpacked) plus the ${reserve} reserve`);
-      }
-      for (const archive of archives) {
-        // Both tag lists a loader may read (the containerd store's index.json, the classic loader's manifest.json) must name only mirror tags.
-        const listed = await ok(["tar", "-xOf", archive, "index.json"], `reading ${archive}`);
-        const classic = await run(["tar", "-xOf", archive, "manifest.json"]);
-        const names = [...mirrorTags(listed.out), ...(classic.code === 0 ? classicTags(classic.out) : [])];
-        if (!names.length || names.some((n) => !n.endsWith(":mirror"))) throw new Error(`${archive} names ${names.join(", ") || "no image"}: a mirror archive may carry only <repository>:mirror tags`);
-        await ok(["docker", "load", "-i", archive], `loading ${archive}`);
-      }
-      gone = await missing();
-    }
-    if (gone.length) throw new Error(`the mirror ${o.mirror ?? ""} lacks ${gone.length} image${gone.length === 1 ? "" : "s"}, or this Docker does not keep digest references after a load (it needs the containerd image store, Docker 29's default on a new install): ${gone.join(", ")}`);
-  };
   const inPg = (script: string, what: string, x: Parameters<Exec>[1] = {}) => ok([...compose, "exec", "-T", pgService, "sh", "-c", script], what, x);
 
   // The kernel's profiles are loaded before any `up`: the AppArmor profile (and again by apparmor.service at boot, from
@@ -454,7 +421,6 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     // One image at a time, each attempt a whole pull: containerd keeps the layers it already has, so a retry resumes rather
     // than restarts. The last attempt's stderr is what the refusal carries, so a reset is named as the reason.
     async pull(images) {
-      if (o.mirror) return fromMirror(images);
       for (const image of images) {
         // A digest names its content: one the host already holds needs no registry, so a registry outage cannot stop an update.
         if (image.includes("@sha256:") && (await run(["docker", "image", "inspect", "--format", "{{.Id}}", image])).code === 0) {
@@ -537,7 +503,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
       await loadProfiles();
       if (s.launcher) await networkUp();
-      await ok([...compose, "up", "-d", ...(o.mirror ? ["--pull", "never"] : []), "--remove-orphans"], `starting ${release.release}`);
+      await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${release.release}`);
       // The health tick joins again within a minute, so an upgrade is not held on it.
       await joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
     },
@@ -545,12 +511,11 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     /** A clean host (or one whose containers are gone): the compose file written and Postgres running, so the upgrade's preflight can
      * read the schema and size before anything else starts. */
     async bootstrap(release: CoreManifest) {
-      if (o.mirror) await fromMirror(Object.values(release.images));
       const s = await o.state();
       // A host that already has its compose file keeps the running release's definition: only Postgres is brought up from it. The
       // target's topology is published by the upgrade itself, at its start phase.
       if (!existsSync(composeFile)) await render(release, s.exposure, [], s.launcher, s.front);
-      await ok([...compose, "up", "-d", ...(o.mirror ? ["--pull", "never"] : []), pgService], "starting postgres");
+      await ok([...compose, "up", "-d", pgService], "starting postgres");
       await poll("postgres to accept connections", 120_000, async (left) => (await run([...compose, "exec", "-T", pgService, "pg_isready", "-h", "127.0.0.1"], { timeoutMs: left })).code === 0);
     },
 
