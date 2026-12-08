@@ -43,7 +43,8 @@ The coordinator's rulings on the Codex review (2026-11-30) are fixed too, and ar
   "Gmail". Variation lives in modules.
 - **Fixed values from the spec:**
   - retention is 3 days;
-  - a range is tried 3 times, then skipped, recorded and reported;
+  - a range is tried 3 times, then skipped, recorded and reported; a skipped range is replayed once on a later sweep, and
+    re-skips at once if it fails again;
   - at most one run is in flight per routine;
   - a new reader starts at the live tail;
   - Gmail's scopes stay as they are;
@@ -369,7 +370,15 @@ A page runs in five steps:
     - **Terminal with `acked == to_seq`:** the range is done.
     - **Terminal with `acked < to_seq`:** the remainder `[acked+1, to_seq]` becomes the reader's next range, with the same
       fixed tail. If the run acknowledged nothing at all, `tries++`. At `RANGE_TRIES` the range is skipped: the cursor moves
-      to `to_seq`, `readers.skipped++`, `why` is recorded, and `events: range skipped` is logged.
+      to `to_seq`, `readers.skipped++`, `why` is recorded, and `events: range skipped` is logged. A later sweep with no fired
+      range reopens the reader's oldest skipped range once, keeping its try count, so its events are replayed and a second
+      failure re-skips it rather than looping.
+    - A fired range's run is ended once its job is gone and settled (or, with no job row, once `JOB_GRACE_MS` has passed and
+      the task is not open), never while a wake for its task is queued. An ended job the dispatcher never acknowledged (its
+      outcome post keeps failing, so no ack follows) is released past `JOB_GRACE_MS`, with the job stopped and settled first
+      (stop reaches only a live job, so the ended row is acknowledged too, leaving a dispatcher still retrying its post nothing
+      to follow). A reader's skip reopens in the same store transaction that checks it has no live range, so a wake cutting a
+      new range meanwhile cannot leave two.
   - `release(task)` returns a range whose task dispatch cancelled (as coalesced or stale) to `open`, with no try counted.
   - `bound(task): boolean`.
   - The `routine_events({ after?: number, ack?: number })` tool. Its description: "Read the events since this routine last

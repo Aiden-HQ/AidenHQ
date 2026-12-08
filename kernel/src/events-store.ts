@@ -248,6 +248,18 @@ const ops: Record<string, (a: any) => unknown> = {
     if (state.state === "dispatching" && f.length) db.prepare(`UPDATE ranges SET ${f.map(([k]) => `${k} = ?`).join(", ")} WHERE id = ? AND state = 'dispatching'`).run(...f.map(([, v]) => v as never), a.id);
     return range(a.id);
   }),
+  /**
+   * A skipped range's replay, made atomically: it reopens only while the reader has no live range, so a wake cutting a new range
+   * meanwhile cannot leave two (the unique live index refuses a second one, and a second INSERT OR a reopen would race). The row
+   * comes back as it is when the reader is busy, and null when the row is gone or no longer skipped.
+   */
+  "range.reopen": (a: { id: string; tries: number }) => tx(() => {
+    const r = range(a.id);
+    if (!r || r.state !== "skipped") return null;
+    if (db.prepare("SELECT 1 FROM ranges WHERE reader = ? AND state IN ('open', 'dispatching', 'fired')").get(r.reader)) return r;
+    db.prepare("UPDATE ranges SET state = 'open', task = NULL, tries = ?, at = ? WHERE id = ? AND state = 'skipped'").run(a.tries, now(), a.id);
+    return range(a.id);
+  }),
   "range.byTask": (a: { task: string }) => db.prepare("SELECT * FROM ranges WHERE task = ? ORDER BY at DESC LIMIT 1").get(a.task),
   "range.list": (a: { state: string }) => db.prepare("SELECT * FROM ranges WHERE state = ?").all(a.state),
   "range.set": (a: { id: string; set: Partial<RangeRow> }) => {

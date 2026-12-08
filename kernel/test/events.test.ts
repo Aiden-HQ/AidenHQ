@@ -37,10 +37,19 @@ async function rig(o: { pending?: () => { events: number; bytes: number } } = {}
   const job = (task: string, state: string, identifier = task, acked: number | null = ["admitted", "running"].includes(state) ? null : 1) =>
     void kdb.prepare("INSERT INTO jobs (id, task, identifier, state, acked) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET state = excluded.state, acked = excluded.acked").run(`j-${task}`, task, identifier, state, acked);
   const wake = (task: string, state = "open", job: string | null = null) => void kdb.prepare("INSERT OR REPLACE INTO wakes (key, task, agent, state, job) VALUES (?, ?, 'a1', ?, ?)").run(`w-${task}`, task, state, job);
+  const stopped: string[] = [];
   const events = createEvents({
     store, db: kdb, grants: () => grants, subscriptions: () => subs,
     connections: () => ({ slack: { module: "slack", events: { reads: ["slack_read_channel"] } } as never, github: { module: "github", events: { reads: ["github_read"] } } as never }),
     run: async (routineId, key) => { runs.push({ routine: routineId, key }); return answer(key); },
+    // Production `stopRunning` only ends an admitted or followed running job; an ended job is settled by `settle` instead, as the
+    // dispatcher's ack would. The two are kept apart here as `jobs.ts` has them.
+    stop: (id) => {
+      stopped.push(id);
+      const r = kdb.prepare("SELECT state FROM jobs WHERE id = ?").get(id) as { state: string } | undefined;
+      if (r && ["admitted", "running"].includes(r.state)) kdb.prepare("UPDATE jobs SET state = 'cancelled' WHERE id = ?").run(id);
+    },
+    settle: (id) => void kdb.prepare("UPDATE jobs SET acked = ? WHERE id = ? AND acked IS NULL").run(1, id),
     routine: (id) => routineLookup(id),
     issue: async (id) => (issues.has(id) ? { status: issues.get(id)! } : undefined),
     summon: { attests: () => true, claim: () => false, claimed: () => {} },
@@ -49,7 +58,7 @@ async function rig(o: { pending?: () => { events: number; bytes: number } } = {}
   await events.activate();
   const done = async () => { events.close(); await store.close(); rmSync(dir, { recursive: true, force: true }); };
   const post = (module: string, ...list: unknown[]) => events.ingest(module, { events: list });
-  return { events, store, kdb, grants, subs, issues, runs, job, wake, post, done, tick: (ms: number) => void (t += ms), answer: (f: typeof answer) => void (answer = f), routine: (f: typeof routineLookup) => void (routineLookup = f) };
+  return { events, store, kdb, grants, subs, issues, runs, stopped, job, wake, post, done, tick: (ms: number) => void (t += ms), answer: (f: typeof answer) => void (answer = f), routine: (f: typeof routineLookup) => void (routineLookup = f) };
 }
 const status = async (f: () => unknown) => { try { await f(); } catch (e) { assert.ok(e instanceof EventsError, String(e)); return e.status; } return 200; };
 
@@ -372,6 +381,111 @@ test("an ended, settled job whose retry wake is still armed keeps its range", as
     r.kdb.prepare("UPDATE wakes SET state = 'done'").run();
     await r.events.sweep();
     assert.equal(r.runs.length, 2, "with the retry settled and no job, the range is released");
+  } finally { await r.done(); }
+});
+
+test("an ended job the dispatcher never acknowledged is released after the grace, its run stopped first", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ...Array.from({ length: 3 }, (_, i) => ev(`u${i}`)));
+    await r.events.wake();
+    const task = `task-${r.runs[0]!.key}`;
+    // The run's job has ended but the dispatcher never settles it: every outcome post failed, so no ack is ever written. Inside the
+    // grace the range is held; past it the range is released and the job stopped (its watcher may still be retrying the post).
+    r.job(task, "failed", task, null);
+    r.tick(JOB_GRACE_MS - 60_000);
+    await r.events.sweep();
+    assert.equal(r.runs.length, 1, "inside the grace an unacknowledged job holds the range");
+    assert.deepEqual(r.stopped, [], "nothing inside the grace is stopped");
+    // Past the grace it is stopped, then released: a new run takes the range and its cursor moves on.
+    r.tick(2 * 60_000);
+    await r.events.sweep();
+    assert.deepEqual(r.stopped, [`j-${task}`], "the stuck run is stopped before its range is released");
+    // `stopRunning` never reaches an ended job, so the kernel settles it too: a dispatcher still retrying the outcome post finds it
+    // acknowledged and posts nothing into the range a new run now holds.
+    const settled = r.kdb.prepare("SELECT state, acked FROM jobs WHERE id = ?").get(`j-${task}`) as { state: string; acked: number | null };
+    assert.deepEqual([settled.state, settled.acked != null], ["failed", true], "the ended job is settled, not cancelled");
+    assert.equal(r.runs.length, 2, "the released range is dispatched to a new run");
+    assert.match(r.runs[1]!.key, /:1$/, "the reopen counted a try");
+    const live = await r.store.call<{ state: string; task: string | null }>("range.live", { reader: "routine:slack-triage" });
+    assert.deepEqual([live.state, live.task], ["fired", `task-${r.runs[1]!.key}`]);
+  } finally { await r.done(); }
+});
+
+test("a skip reopens only while the reader has no live range: a wake's new range keeps it skipped", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ...Array.from({ length: 4 }, (_, i) => ev(`y${i}`)));
+    for (let i = 0; i < 3; i++) {
+      await r.events.wake();
+      r.issues.set(`task-${r.runs.at(-1)!.key}`, "cancelled");
+      await r.events.sweep();
+    }
+    const skipped = (await r.store.call<{ id: string; reader: string }[]>("range.list", { state: "skipped" }))[0]!;
+    // A wake cut the reader a fresh range in the same window a reopen would use: the reopen is one store transaction that checks the
+    // live range, so it leaves the skip alone and no second live row can appear (the unique live index would refuse one).
+    const g = await r.store.call<{ state: string }>("range.cut", { id: "cut-live", reader: skipped.reader, from: 5, to: 5 });
+    assert.equal(g.state, "open");
+    const busy = await r.store.call<{ state: string }>("range.reopen", { id: skipped.id, tries: 4 });
+    assert.equal(busy.state, "skipped", "with a live range the skip is not reopened");
+    assert.equal((await r.store.call<{ id: string } | undefined>("range.live", { reader: skipped.reader }))!.id, "cut-live", "the skip stays skipped under the live range");
+    await r.store.call("range.set", { id: "cut-live", set: { state: "done" } });
+    const free = await r.store.call<{ state: string }>("range.reopen", { id: skipped.id, tries: 4 });
+    assert.equal(free.state, "open", "with the reader free the skip reopens");
+  } finally { await r.done(); }
+});
+
+test("a skipped range is replayed once on a later sweep; a second failure re-skips it instead of looping", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ...Array.from({ length: 4 }, (_, i) => ev(`v${i}`)));
+    for (let i = 0; i < 3; i++) {
+      await r.events.wake();
+      r.issues.set(`task-${r.runs.at(-1)!.key}`, "cancelled");
+      await r.events.sweep();
+    }
+    const skipped = (await r.store.call<{ id: string; state: string; to_seq: number; tries: number }[]>("range.list", { state: "skipped" }))[0]!;
+    assert.equal(skipped.state, "skipped", "three runs with no acknowledged progress skip the range");
+    // The next sweep, with no fired range, reopens it and the wake dispatches it to a new run: the skip count stays as the audit
+    // trail, and the kept try count comes with it (now RANGE_TRIES, so one more failed run re-skips it).
+    await r.events.sweep();
+    const replayed = await r.store.call<{ state: string; tries: number }>("range.get", { id: skipped.id });
+    assert.equal(replayed.state, "fired", "the oldest skip is replayed once");
+    assert.ok(replayed.tries > skipped.tries, "the replay keeps the skip's tries and marks itself on top of them");
+    const row = await r.store.call<{ skipped: number }>("reader.get", { reader: "routine:slack-triage" });
+    assert.equal(row.skipped, 1, "the skip it already counted stays in the audit trail");
+    // Cancel that run: it is past RANGE_TRIES, so it re-skips at once, not in a loop.
+    assert.equal(r.runs.length, 4, "the replayed range is dispatched");
+    r.issues.set(`task-${r.runs[3]!.key}`, "cancelled");
+    await r.events.sweep();
+    const again = await r.store.call<{ state: string }[]>("range.list", { state: "skipped" });
+    assert.deepEqual(again.map((x) => x.state), ["skipped"], "a second failure re-skips it, its try count not reset");
+    assert.equal((await r.store.call<{ skipped: number }>("reader.get", { reader: "routine:slack-triage" })).skipped, 2, "the second skip is counted too");
+    // That re-skip has had its one replay: a later sweep does not reopen it again.
+    await r.events.sweep();
+    assert.deepEqual((await r.store.call<{ state: string }[]>("range.list", { state: "skipped" })).map((x) => x.state), ["skipped"], "the replayed skip is not replayed twice");
+  } finally { await r.done(); }
+});
+
+test("a skip is not replayed after the reader's selector or grants changed", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ...Array.from({ length: 4 }, (_, i) => ev(`w${i}`)));
+    for (let i = 0; i < 3; i++) {
+      await r.events.wake();
+      r.issues.set(`task-${r.runs.at(-1)!.key}`, "cancelled");
+      await r.events.sweep();
+    }
+    assert.equal((await r.store.call<unknown[]>("range.list", { state: "skipped" })).length, 1, "the range is skipped under the old scope");
+    // The routine is re-scoped: its reader re-anchors at the tail, and the skip under the old scope is not served to it.
+    r.grants.routine_events![R1]!.selector = { connection: "slack", resource: "C2", kind: ["message"] };
+    await r.events.sweep();
+    assert.deepEqual(await r.store.call<unknown[]>("range.list", { state: "skipped" }), [], "the old scope's skip is closed, not replayed");
+    assert.equal(r.runs.length, 3, "no run is started for it");
   } finally { await r.done(); }
 });
 
