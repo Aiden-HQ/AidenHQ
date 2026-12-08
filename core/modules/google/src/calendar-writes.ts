@@ -17,6 +17,10 @@ export function write<S extends z.ZodType>(description: string, input: S, plan: 
   };
 }
 
+const PrimaryCalendar = z.object({ id: z.string() }).loose();
+/** The calendar account's email: the mailbox profile, else the primary calendar's own id (an account without Gmail access still books), else unknown: the event is then made without it. */
+const calendarOwner = (c: Ctx): Promise<string | undefined> => c.owner().catch(() => c.g.get(PrimaryCalendar, `${c.g.api.www}/calendar/v3/calendars/primary`, { fields: "id" }).then((x) => x.id, () => undefined));
+
 const emails = z.array(z.email().max(320)).max(100);
 const guests = z.array(z.union([z.email().max(320), z.object({ email: z.email().max(320), optional: z.boolean().optional() })])).max(100).describe("Emails, or {email, optional: true} for a guest Google marks optional");
 type Guest = z.infer<typeof guests>[number];
@@ -24,7 +28,7 @@ const guest = (a: Guest) => (typeof a === "string" ? { email: a } : { email: a.e
 const emailOf = (a: Guest) => (typeof a === "string" ? a : a.email);
 /** The calendar's own account leads the guest list, accepted, so guests see who hosts (Google marks `organizer` read-only: it is not sent). Already listed (any case): left as given. */
 type Invitee = { email: string; optional?: boolean; responseStatus?: string };
-const withOwner = (list: Invitee[], owner: string): Invitee[] => (list.some((x) => x.email.toLowerCase() === owner.toLowerCase()) ? list : [{ email: owner, responseStatus: "accepted" }, ...list]);
+const withOwner = (list: Invitee[], owner: string | undefined): Invitee[] => (!owner || list.some((x) => x.email.toLowerCase() === owner.toLowerCase()) ? list : [{ email: owner, responseStatus: "accepted" }, ...list]);
 
 // Required, so every record the reviewer reads says who Google emails.
 const sendUpdates = z.enum(["all", "externalOnly", "none"]).describe("Who Google emails about the change: all (the guests, as when you do it by hand), externalOnly, or none");
@@ -134,7 +138,7 @@ export const calendarWrites: Record<string, Write> = {
       const body = {
         id,
         ...eventFields(a),
-        ...(a.attendees?.length ? { attendees: withOwner(a.attendees.map(guest), await c.owner()) } : {}),
+        ...(a.attendees?.length ? { attendees: withOwner(a.attendees.map(guest), await calendarOwner(c)) } : {}),
         ...(a.meet ? { conferenceData: { createRequest: { requestId: id, conferenceSolutionKey: { type: "hangoutsMeet" } } } } : {}),
       };
       return { requests: [request("POST", eventsUrl(c.g), { query: { sendUpdates: a.send_updates, ...(a.meet ? { conferenceDataVersion: 1 } : {}) }, body })] };
@@ -176,7 +180,7 @@ export const calendarWrites: Record<string, Write> = {
         const have = new Set(kept.map((x) => String(x.email).toLowerCase()));
         const added = (a.add_attendees ?? []).filter((x) => !have.has(emailOf(x).toLowerCase())).map(guest);
         // An event with no guests that gets some: the owner joins the list too.
-        body.attendees = [...kept, ...(held.attendees?.length || !added.length ? added : withOwner(added, await c.owner()))];
+        body.attendees = [...kept, ...(held.attendees?.length || !added.length ? added : withOwner(added, await calendarOwner(c)))];
       }
       // The change applies only to the version it was checked against: Google answers 412 when the event moved on before the send.
       return { requests: [request("PATCH", eventsUrl(c.g, a.id), { query: { sendUpdates: a.send_updates }, body, ...(held.etag ? { headers: { "if-match": held.etag } } : {}) })] };

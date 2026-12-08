@@ -9,6 +9,7 @@ const g: Google = {
   api: { ...GOOGLE },
   get: async (schema, url) => {
     const u = String(url);
+    if (u.endsWith("/calendars/primary")) return schema.parse({ id: "cal@work.com" });
     if (u.includes("/events/ev")) return schema.parse(held);
     if (u.includes("/events/")) throw new GoogleApiError("not found", 404);
     return schema.parse({ items: [] });
@@ -40,4 +41,10 @@ test("update adds the account when an event with no guests gets some, never when
   held.attendees = [{ email: "lee@example.com" }];
   const more = await calendarWrites.calendar_update_event!.plan({ id: "ev1", add_attendees: ["dana@example.com"], description: "x", send_updates: "none" }, ctx);
   expect(bodyOf(more).attendees).toEqual([{ email: "lee@example.com" }, { email: "dana@example.com" }]);
+});
+
+test("an account Gmail won't name still books: the primary calendar's id is the owner", async () => {
+  const noGmail = { ...ctx, owner: async () => Promise.reject(new Error("403 gmail")) };
+  const plan = await calendarWrites.calendar_create_event!.plan({ title: "Plan", ...when, attendees: ["dana@example.com"], request_key: "k4" }, noGmail);
+  expect(bodyOf(plan).attendees).toEqual([{ email: "cal@work.com", responseStatus: "accepted" }, { email: "dana@example.com" }]);
 });

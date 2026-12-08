@@ -106,6 +106,12 @@ describe("calendar writes", () => {
     expect(g.calls.find((c) => c.method === "PATCH")!.body!.attendees).toEqual([{ email: "me@work.com", responseStatus: "accepted" }, { email: "dana@example.com" }]);
   });
 
+  it("a delegated calendar gets no automatic guest", async () => {
+    const g = google({ [`GET /calendar/v3/calendars/team%40work.com/events`]: { items: [] }, [`POST /calendar/v3/calendars/team%40work.com/events`]: { id: "new" } });
+    await new MultiWorkspace(creds(), "team@work.com", g.impl).createEvent({ title: "Plan", start: "2026-11-25T15:00:00+04:00", end: "2026-11-25T15:30:00+04:00", attendees: ["dana@example.com"], request_key: "d1" }, "all");
+    expect(g.calls.find((c) => c.method === "POST")!.body!.attendees).toEqual([{ email: "dana@example.com" }]);
+  });
+
   it("an account signed in before Google writes answers needs_owner scope, without calling Google", async () => {
     const g = google({});
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
