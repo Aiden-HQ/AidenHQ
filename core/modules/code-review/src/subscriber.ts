@@ -324,7 +324,8 @@ async function onResync(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deliv
     if (typeof p.number !== "number" || typeof p.head !== "string") continue;
     const row = rows.get(p.number);
     if (!row && rows.size === 0 && p.number !== newest) {
-      await tx.query("insert into prs (repo, number, head, base_ref, draft, fork, author) values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing", [repo, p.number, p.head, text(p.base_ref), p.draft === true, p.fork === true, text(p.author)]);
+      // The author's facts as an event carries them (prOf), so `aiden review` classifies the PR as its opening would have.
+      await tx.query("insert into prs (repo, number, head, base_ref, draft, fork, author, association, own) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict do nothing", [repo, p.number, p.head, text(p.base_ref), p.draft === true, p.fork === true, text(p.author), p.author_kind === "owner" ? "MEMBER" : "", p.author_kind === "agent" && p.fork !== true]);
       continue;
     }
     const kind = !row ? "pull_request.opened"

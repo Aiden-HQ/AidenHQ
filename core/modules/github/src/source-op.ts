@@ -13,22 +13,30 @@ const Row = z.object({ value: z.unknown() });
 // settings.read answers { key: { value, rev } } for the module's own keys (an unset one reads as its declared default).
 export function configOf(ctx: HostApi): Config {
   const get = async (key: string) => list(z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: [key] }))[key]?.value);
+  // A feature's setting (read_by: [github]) whose module is not installed is refused, and reads as unset; any other failure throws,
+  // so the pass keeps the scopes it has rather than retire a feed on a passing error.
+  const one = async (key: string): Promise<unknown> => {
+    try {
+      return z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: [key] }))[key]?.value;
+    } catch (err) {
+      if (err instanceof Error && /reads only its own settings/.test(err.message)) return undefined;
+      throw err;
+    }
+  };
   // The repos approval-carry turned on are read by the feed too: the module takes its events from it.
   const enabled = async (): Promise<Record<string, string>> => {
-    const row = z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: ["approval_carry"] }).catch(() => ({})))["approval_carry"]?.value;
+    const row = await one("approval_carry");
     const repos = z.object({ repos: z.record(z.string(), z.object({ enabled: z.boolean().optional(), mode: z.string().optional(), model: z.string().optional() }).loose()) }).safeParse(row);
     return repos.success ? Object.fromEntries(Object.entries(repos.data.repos).filter(([, v]) => v.enabled === true).map(([k, v]) => [k.toLowerCase(), `${v.mode ?? ""}:${v.model ?? ""}`])) : {};
   };
   // The repos the install's features name (legacy watched them as the code host's managed repos and the subscribers' resources):
-  // the product repo, the Maintainer's, and those code review and Ship list. A feature's setting is read only while its module
-  // declares it `read_by: [github]`; one not installed reads as nothing.
-  const one = async (key: string): Promise<unknown> => z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: [key] }).catch(() => ({})))[key]?.value;
+  // the product repo, the Maintainer's, and those code review and Ship list.
   const named = async (): Promise<string[]> => {
     const [product, maintained, review, ship] = await Promise.all(["github_product_repo", "maintainer_repos", "code_review", "ship"].map(one));
     const reviewed = z.object({ repos: z.array(z.object({ repo: z.string() }).loose().catch({ repo: "" })) }).loose().safeParse(review).data?.repos.map((r) => r.repo) ?? [];
     const shipped = Object.keys(z.object({ repos: z.record(z.string(), z.unknown()) }).loose().safeParse(ship).data?.repos ?? {});
     const listed = entriesOf(maintained).map((e) => (typeof e === "string" ? e : z.object({ repo: z.string() }).loose().catch({ repo: "" }).parse(e).repo));
-    return [...(typeof product === "string" ? [product.trim()] : []), ...listed, ...reviewed, ...shipped].filter(Boolean);
+    return [...(typeof product === "string" ? [product] : []), ...listed, ...reviewed, ...shipped].map((r) => r.trim()).filter(Boolean);
   };
   const deployBranches = async () => z.array(z.object({ repo: z.string(), branch: z.string() })).parse(await ctx.host("codehost.deploy_branches", {}));
   const fleetOrg = async () => {
