@@ -800,5 +800,5 @@ test("task_create takes an assignee by key or display name, goes to the owner wi
   await w.settled(t);
   const kids = await childrenOf(w, t);
   expect(kids.map((k) => [k.assignee_agent_id, k.assignee_user_id])).toEqual([[other, null], [null, w.ownerId]]);
-  expect(w.bodies().flatMap((b) => outputs(b)).some((o) => o.startsWith('error: unknown_agent: "nobody" is not an agent here'))).toBe(true);
+  expect(w.calls(agent).some((c) => c.text.startsWith('error: unknown_agent: "nobody" is not an agent here'))).toBe(true);
 });
