@@ -82,6 +82,8 @@ const SKILL_ID = /^[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]*$/;
 const KEY = /^[a-z][a-z0-9_]{0,60}$/;
 const AGENT = /^[a-z0-9][a-z0-9-]{0,60}$/;
 const NAME = /^[a-z0-9][a-z0-9-]{0,60}$/;
+// A routine_def key joins onto the agent's key (`<agent>-<key>`): the seed compile allows `_` in a routine key, so this does too.
+const ROUTINE_KEY = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const NAME_Q = /^[a-z0-9][a-z0-9-]{0,62}(@[a-z0-9][a-z0-9-]{0,62})?$/;
 const SHA = /^[0-9a-f]{40}$/;
 const MODEL = /^[A-Za-z0-9~][\w./~:@-]{0,119}$/;
@@ -268,7 +270,7 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, 
       // A rules change replaces the whole file, so a payload that is a fragment would silently drop the rest of it (the
       // untrusted-content and privacy safeguards included). The same path the plan writes names the file this text replaces.
       // A module agent's blank payload is the explicit clear of its instance rules (planFiles writes null), not a partial paste.
-      const [rulesPath] = PATHS.rules!(c, localOfIn(compiled));
+      const [rulesPath] = PATHS.rules!(c, localOfIn(compiled), () => undefined);
       const was = current?.(rulesPath!);
       if (was !== undefined && !(a.tier !== "local" && !c.text.trim()) && c.text.length * 2 < was.length)
         refuse(`rules: the text is under half your current handbook's ${was.length.toLocaleString("en-US")} characters: a rules change sends the whole file with the one line changed, never only the new section`);
@@ -309,11 +311,26 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, 
     case "routine_def": {
       agentsOwn();
       only(c, ["kind", "key", "routine", "delete"]);
-      if (!NAME.test(String(c.key)) || String(c.key).length > 40) refuse(`${c.key} isn't a routine key (a-z, 0-9 and -)`);
+      if (!ROUTINE_KEY.test(String(c.key))) refuse(`${c.key} isn't a routine key (a-z, 0-9, _ and -, at most 40 characters)`);
       if ((c.delete === true) === isMap(c.routine) || (c.delete != null && c.delete !== true)) refuse("routine_def: a routine, or delete: true");
       const full = `${self!.key}-${c.key}`, had = has(compiled?.routines, full) ? compiled.routines[full] : undefined;
       if (had && had.tier !== "local") refuse(`routine key ${full} is a product routine`);
-      if (had && had.agent !== self!.key) refuse(`routine ${full} belongs to ${had.agent}`);
+      // The declaration the write lands on, even a dormant one (`when: { module }` off) the compiled set leaves out: its
+      // `agent` says whose it is, and an official module's is a product routine whatever its `when`.
+      const declared = catalog.find((x) => !x.browse && Array.isArray(x.routines) && x.routines.includes(full));
+      if (declared?.tier === "official") refuse(`routine key ${full} is a product routine`);
+      const entry = ((): Dict | undefined => {
+        if (!declared) return undefined;
+        const text = current?.(`modules/${String(declared.name)}/module.yaml`);
+        if (text === undefined) return undefined;
+        try {
+          const doc: unknown = YAML.parse(text);
+          const r = isMap(doc) && isMap(doc.routines) ? doc.routines[full] : undefined;
+          return isMap(r) ? r : undefined;
+        } catch { return undefined; }
+      })();
+      const owner = (isMap(had) && had.agent) || entry?.agent;
+      if (owner && owner !== self!.key) refuse(`routine ${full} belongs to ${owner}`);
       return;
     }
     case "profile": {
@@ -391,8 +408,11 @@ export function yamlText(doc: YAML.Document, docText: string): string {
 }
 
 type LocalOf = (key: string) => string | undefined;
+/** The module whose module.yaml declares a routine (its joined `<agent>-<key>`), else undefined (a new library routine). */
+type RoutineOf = (full: string) => string | undefined;
 type TeamOf = (key: string) => { team: string; record: boolean } | undefined;
-const PATHS: Record<string, (ch: Change, localOf: LocalOf) => string[]> = {
+const routinePath = (full: string, routineOf: RoutineOf) => `modules/${routineOf(full) ?? "library"}/module.yaml`;
+const PATHS: Record<string, (ch: Change, localOf: LocalOf, routineOf: RoutineOf) => string[]> = {
   setting: () => ["instance.yaml"],
   agent: () => ["instance.yaml"],
   module: () => ["instance.yaml"],
@@ -405,7 +425,8 @@ const PATHS: Record<string, (ch: Change, localOf: LocalOf) => string[]> = {
   skill: (ch) => [`modules/library/skills/${ch.name}/SKILL.md`, LIBRARY],
   skills: () => ["instance.yaml"],
   all_skills: () => ["instance.yaml"],
-  routine_def: () => [LIBRARY],
+  // A routine already declared (a seeded "Improve <name>" in the agent's own module) is edited where it lives; a new one goes to the library.
+  routine_def: (ch, _localOf, routineOf) => [routinePath(`${ch.agent}-${ch.key}`, routineOf)],
   profile: () => ["owner/profile.md"],
   handbook: (ch) => [`agents/${ch.agent}/AGENTS.md`, "instance.yaml"],
   unfork: (ch) => [`agents/${ch.agent}/AGENTS.md`, "instance.yaml"],
@@ -414,7 +435,14 @@ const PATHS: Record<string, (ch: Change, localOf: LocalOf) => string[]> = {
 };
 /** The local module an agent's key belongs to (its handbook is its module's file), else undefined (a module agent's instance rules). */
 const localOfIn = (compiled: Dict) => (key: string) => (has(compiled.agents, key) && compiled.agents[key].tier === "local" ? String(compiled.agents[key].module) : undefined);
-const allowedPaths = (changes: Change[], localOf: LocalOf) => [...new Set(changes.flatMap((ch) => ((Object.hasOwn(PATHS, ch.kind) && PATHS[ch.kind]) || refuse(`${ch.kind} writes nothing`))(ch, localOf)))].sort();
+/** The local module whose module.yaml declares a joined routine key, else undefined (a routine no local module declares: a new
+ * library routine). The catalog lists every declared key, a dormant one included (`when: { module }` off): routing by it
+ * keeps an inactive declaration reachable, so its ownership is checked against the declaration itself, not the compiled set. */
+const routineOfIn = (catalog: Dict[]) => (full: string) => {
+  const m = catalog.find((x) => !x.browse && Array.isArray(x.routines) && x.routines.includes(full));
+  return m && m.tier === "local" ? String(m.name) : undefined;
+};
+const allowedPaths = (changes: Change[], localOf: LocalOf, routineOf: RoutineOf = () => undefined) => [...new Set(changes.flatMap((ch) => ((Object.hasOwn(PATHS, ch.kind) && PATHS[ch.kind]) || refuse(`${ch.kind} writes nothing`))(ch, localOf, routineOf)))].sort();
 
 const entryId = (item: unknown) => String(YAML.isMap(item) ? item.get("id") : YAML.isScalar(item) ? item.value : isMap(item) ? item.id : item);
 const entryName = (item: unknown) => entryId(item).split("@")[0];
@@ -434,10 +462,10 @@ export const listsModule = (text: string | undefined, bare: string, mkt?: string
 
 /** The files these changes write, from the files as they are (`read(path)`): path → new text, or null to delete. instance.yaml is edited through the yaml Document API, so its comments stay; emptied maps and lists are dropped, so a change and its undo leave it as it was.
  * `bundle`: the default module set, whose members a turn-off also lists in `modules_removed` so an upgrade never adds them back. */
-export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHandbook, bundle }: { read: (p: string) => string | undefined; localOf: LocalOf; teamOf: TeamOf; moduleHandbook: (key: string) => string | undefined; bundle: string[] }): Map<string, string | null> {
+export function planFiles(changes: Change[], { read, localOf, routineOf = () => undefined, teamOf, moduleHandbook, bundle }: { read: (p: string) => string | undefined; localOf: LocalOf; routineOf?: RoutineOf; teamOf: TeamOf; moduleHandbook: (key: string) => string | undefined; bundle: string[] }): Map<string, string | null> {
   const out = new Map<string, string | null>();
   const current = (p: string) => (out.has(p) ? (out.get(p) ?? undefined) : read(p));
-  const docText = changes.some((ch) => PATHS[ch.kind]?.(ch, localOf).includes("instance.yaml")) ? (current("instance.yaml") ?? refuse("the instance repo has no instance.yaml")) : "{}\n";
+  const docText = changes.some((ch) => PATHS[ch.kind]?.(ch, localOf, routineOf).includes("instance.yaml")) ? (current("instance.yaml") ?? refuse("the instance repo has no instance.yaml")) : "{}\n";
   const doc = YAML.parseDocument(docText);
   if (doc.errors.length) refuse(`instance.yaml doesn't parse (${doc.errors[0]!.message.split("\n")[0]})`);
   let yamlTouched = false;
@@ -531,7 +559,7 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         break;
       }
       case "rules": {
-        const [p] = PATHS.rules!(ch, localOf);
+        const [p] = PATHS.rules!(ch, localOf, () => undefined);
         out.set(p!, !localOf(ch.agent) && !ch.text.trim() ? null : ch.text.endsWith("\n") ? ch.text : `${ch.text}\n`);
         break;
       }
@@ -571,17 +599,19 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         break;
       }
       case "routine_def": {
-        const libText = current(LIBRARY) ?? LIBRARY_TEXT;
-        const lib = YAML.parseDocument(libText);
-        if (lib.errors.length) refuse(`${LIBRARY} doesn't parse`);
         const full = `${ch.agent}-${ch.key}`;
+        // The module that already declares it (a seeded "Improve <name>" lives in the agent's own module); else the library.
+        const path = routinePath(full, routineOf);
+        const text = current(path) ?? (path === LIBRARY ? LIBRARY_TEXT : refuse(`modules/${routineOf(full)}/module.yaml is missing`));
+        const lib = YAML.parseDocument(text);
+        if (lib.errors.length) refuse(`${path} doesn't parse`);
         if (ch.delete) {
           if (!lib.hasIn(["routines", full])) refuse(`there is no routine ${full}`);
           lib.deleteIn(["routines", full]);
           const rs = lib.get("routines", true);
           if (YAML.isMap(rs) && !rs.items.length) lib.delete("routines");
         } else lib.setIn(["routines", full], lib.createNode({ ...ch.routine, agent: ch.agent }));
-        out.set(LIBRARY, lib.toString({ lineWidth: 0 }));
+        out.set(path, lib.toString({ lineWidth: 0 }));
         break;
       }
       case "profile":
@@ -812,9 +842,10 @@ export function createSettingsChanges(d: SettingsDeps) {
       const src: Sources = { compiled: compiled.paperclip, catalog: compiled.catalog, self: { key, roles: requester.roles }, skillModule, current: read };
       const typed = (changes as Change[]).map((ch) => (ch.kind === "routine_def" ? { ...ch, agent: key } : ch));
       const localOf = localOfIn(src.compiled);
-      const allowed = allowedPaths(typed, localOf);
+      const routineOf = routineOfIn(src.catalog);
+      const allowed = allowedPaths(typed, localOf, routineOf);
       for (const ch of changes) checkTyped(ch, src);
-      const files = planFiles(typed, { read, localOf, teamOf: teamOfIn(src.compiled), moduleHandbook: () => undefined, bundle: bundle() });
+      const files = planFiles(typed, { read, localOf, routineOf, teamOf: teamOfIn(src.compiled), moduleHandbook: () => undefined, bundle: bundle() });
       const stray = [...files.keys()].filter((f) => !allowed.includes(f));
       if (stray.length) refuse(`it would change ${stray.join(", ")}, which these changes may not touch`);
       if (!files.size) refuse("it changes nothing: the instance is already like this");
@@ -852,7 +883,8 @@ export function createSettingsChanges(d: SettingsDeps) {
     const repo = d.instanceRepo() ?? refuse("this kernel has no instance repo (AIDENHQ_INSTANCE_REPO)");
     const typed = changes as Change[];
     const localOf = localOfIn(src.compiled);
-    const allowed = allowedPaths(typed, localOf);
+    const routineOf = routineOfIn(src.catalog);
+    const allowed = allowedPaths(typed, localOf, routineOf);
     const { base, texts } = await d.main(allowed);
     // A module change is judged against instance.yaml at main, not only the compiled catalog (which the last apply can lag): the
     // same source the Library's install reads, so the two routes can't answer differently for one state. The texts main was read
@@ -875,7 +907,7 @@ export function createSettingsChanges(d: SettingsDeps) {
       const a = has(src.compiled.agents, key) ? src.compiled.agents[key] : undefined;
       try { return readFileSync(a?.handbook_fork ? join(d.product, "modules", a.module, "agents", key, "AGENTS.md") : String(a?.instructions), "utf8"); } catch { return undefined; }
     };
-    const files = planFiles(typed, { read: (p) => texts.get(p), localOf, teamOf: teamOfIn(src.compiled), moduleHandbook, bundle: bundle() });
+    const files = planFiles(typed, { read: (p) => texts.get(p), localOf, routineOf, teamOf: teamOfIn(src.compiled), moduleHandbook, bundle: bundle() });
     const stray = [...files.keys()].filter((f) => !allowed.includes(f));
     if (stray.length) refuse(`it would change ${stray.join(", ")}, which these changes may not touch`);
     if (!files.size) refuse("it changes nothing: the instance is already like this");
