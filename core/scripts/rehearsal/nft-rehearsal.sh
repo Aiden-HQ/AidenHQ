@@ -24,7 +24,9 @@ set -euo pipefail
 T=rehearsal
 ALLOW_NAMES=(openrouter.ai github.com api.github.com codeload.github.com objects.githubusercontent.com release-assets.githubusercontent.com
   ghcr.io pkg-containers.githubusercontent.com
-  pipelines.actions.githubusercontent.com broker.actions.githubusercontent.com results-receiver.actions.githubusercontent.com vstoken.actions.githubusercontent.com)
+  pipelines.actions.githubusercontent.com broker.actions.githubusercontent.com results-receiver.actions.githubusercontent.com vstoken.actions.githubusercontent.com
+  # A runner talks to its org's own Actions shard (`pipelinesghubeus<N>`, from the registration answer), one address per shard.
+  pipelinesghubeus{1..60}.actions.githubusercontent.com)
 # Vendor names: counted, then dropped. Telegram and Meta are matched by their published ranges below as well.
 declare -A VENDOR_NAMES=(
   [slack]="slack.com api.slack.com wss-primary.slack.com wss-backup.slack.com files.slack.com edgeapi.slack.com"
