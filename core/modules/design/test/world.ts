@@ -28,7 +28,7 @@ worker: { entry: src/main.ts }`,
     manifest: `connections:
   github:
     transport: { kind: worker }
-    tools: { read: [github_whoami, github_issue_read, github_search_issues], write: [github_issue_comment, github_issue_create, github_issue_update] }
+    tools: { read: [github_whoami, github_issue_read, github_search_issues, github_wait], write: [github_issue_comment, github_issue_create, github_issue_update] }
     sends: { github_issue_comment: { none: "a stand-in that sends nothing" }, github_issue_create: { none: "a stand-in that sends nothing" }, github_issue_update: { none: "a stand-in that sends nothing" } }
 worker: { entry: src/main.ts }`,
   },
