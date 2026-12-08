@@ -51,9 +51,8 @@ agents:
       mcp_grafana?: read
       # Reads, plus one write: person_identity_decide confirms or rejects a proposed identity link (the grant is the librarian role).
       apps?: [app_list, app_status, app_logs, app_view, warehouse_query, person_identity_decide]
-      # Where the product-bug issues the Maintainer filed stand, and a PR's state for the owner-task recheck (pr_state, a read);
-      # the prefilled link when no Maintainer can file one.
-      github?: [github_product_issue_status, github_issue_list, github_issue_read, github_wait, pr_state]
+      # Where the product-bug issues the Maintainer filed stand; the prefilled link when no Maintainer can file one.
+      github?: [github_product_issue_status, github_issue_list, github_issue_read, github_wait]
       github_report_link?: [github_issue_link]
       ship?: [ship_status]
       security?: [scan_status]

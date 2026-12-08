@@ -88,14 +88,16 @@ const Webpush = z.strictObject({
   ttl_s: z.number().int().min(0).max(2_419_200).optional(),
 });
 // A batch restore reads one thread back per entry: one write, then up to 50 GETs (Gmail's batch cap), so the plan holds at most 51 requests.
-export const Plan = z.union([z.strictObject({ requests: z.array(PlanRequest).min(1).max(51) }), z.strictObject({ webpush: Webpush })]);
+// `report`: facts the module wants in the write's result beside the vendor's own answer (a batch that left some entries out says which).
+const Report = z.record(z.string(), z.unknown());
+export const Plan = z.union([z.strictObject({ requests: z.array(PlanRequest).min(1).max(51), report: Report.optional() }), z.strictObject({ webpush: Webpush })]);
 export type Plan = z.infer<typeof Plan>;
 
 /** What is stored as a write's `rendered` and what the executor sends: a plan's requests as the worker wrote them,
  *  bound to their destination (their `$ref`s resolve only at send time), or a push for a stored subscription (encrypted
  *  at send time, so a retried intent hashes the same). */
 const StoredRequest = z.union([PlanRequest, z.strictObject({ webpush: Webpush })]);
-export const Rendered = z.strictObject({ requests: z.array(StoredRequest).min(1) });
+export const Rendered = z.strictObject({ requests: z.array(StoredRequest).min(1), report: Report.optional() });
 export type Rendered = z.infer<typeof Rendered>;
 
 const scalar = (v: unknown): v is string | number | boolean => typeof v === "string" || typeof v === "number" || typeof v === "boolean";

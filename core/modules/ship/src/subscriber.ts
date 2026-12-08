@@ -13,7 +13,7 @@ import type { HostApi } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
 import { deliverOnce, z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
-import { ASSIGN, carryVerify, carryWhy, DISMISS, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
+import { APPROVE, ASSIGN, carryVerify, carryWhy, DISMISS, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
 import { decide, HELD, PAUSED, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix } from "./round.ts";
 import { effective, type Settings } from "./settings.ts";
@@ -379,7 +379,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   }
   // A retarget or title edit asked again (the first did not land), or a refused re-run of stuck jobs, refreshes its ask; the
   // others are asked once per head.
-  if (d.kind === "ask" && (await q("insert into asks (repo, number, head, kind) values ($1, $2, $3, $4) on conflict (repo, number, head, kind) do update set at = now(), tries = asks.tries + 1, landed = false where asks.kind in ('retarget', 'title', 'unwedge', 'fork_review') returning kind", [repo, n, f.head, d.ask])).rowCount) out.push(askEffect(e, n, f, d));
+  if (d.kind === "ask" && (await q("insert into asks (repo, number, head, kind) values ($1, $2, $3, $4) on conflict (repo, number, head, kind) do update set at = now(), tries = asks.tries + 1, landed = false where asks.kind in ('retarget', 'title', 'unwedge', 'fork_review', 'approve', 'unapprove') returning kind", [repo, n, f.head, d.ask])).rowCount) out.push(askEffect(e, n, f, d));
   if (d.kind === "ask" && d.ask === "retarget") await q("update adoptions set retargeted = true where repo = $1 and number = $2", [repo, n]);
   if (d.kind === "fix") {
     const task = fixTask(e, n, at, d.fixes, s, f, d.fixes.includes("conflicts") ? leftover : undefined);
@@ -414,6 +414,12 @@ function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask
     case "fork_review":
       return call(e.position, FORK_REVIEW, { pr_url: url(e.repo, n), head }, askRef("fork_review", e.repo, n, head));
     // Bound to the title it was made from: one a person changed since is left alone.
+    // The App's approving review at this head, named so a refusal ("needs a person") comes back (`onOutcome`).
+    case "approve":
+      return call(e.position, APPROVE, { ...pr, head, ask: `ship:${e.position}` }, askRef("approve", e.repo, n, head));
+    // Only the dismissal of the App's earlier approvals: the next round approves afresh, or leaves it to a person.
+    case "unapprove":
+      return call(e.position, APPROVE, { ...pr, head, dismiss_only: true, ask: `ship:${e.position}` }, askRef("unapprove", e.repo, n, head));
     case "title":
       return call(e.position, RETITLE, { ...pr, title: d.title ?? "", if_title: f.title });
     default: {
@@ -486,11 +492,11 @@ export async function again(q: Query, ctx: HostApi, position: string, pr: { repo
 }
 
 const mergeRef = (repo: string, n: number, head: string, stack = false) => `merge${stack ? "-stack" : ""}:${repo.toLowerCase()}#${n}@${head}`;
-const askRef = (kind: "update" | "unwedge" | "fork_review", repo: string, n: number, head: string) => `${kind}:${repo.toLowerCase()}#${n}@${head}`;
+const askRef = (kind: "update" | "unwedge" | "fork_review" | "approve" | "unapprove", repo: string, n: number, head: string) => `${kind}:${repo.toLowerCase()}#${n}@${head}`;
 // One ref per send, so a receipt settles only the send it is for, whenever it arrives.
 const noteRef = (repo: string, n: number) => `note:${repo.toLowerCase()}#${n}@${randomUUID().replaceAll("-", "").slice(0, 16)}`;
 const NoteRef = /^note:([\w.-]+\/[\w.-]+)#(\d+)@[0-9a-f]{16}$/;
-const AskRef = /^(update|unwedge|fork_review):([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
+const AskRef = /^(update|unwedge|fork_review|approve|unapprove):([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
 const MergeRef = /^merge(-stack)?:([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
 /** Ship's repair commit at a head, so its outcome finds its repair row. */
 const repairRef = (repo: string, n: number, head: string) => `repair:${repo.toLowerCase()}#${n}@${head}`;
@@ -531,6 +537,13 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
       return again(q, ctx, o.data.position, { repo, number: n }, cfg);
     }
     const row = await adoption(q, repo, n);
+    // The App can't approve (not installed with pull requests write, or it opened the PR itself): said once, and a person approves.
+    if (kind === "approve") {
+      const needs = /(?:the (?:install|checker) App is not installed on [^,]+|is its App's alone[^,]*|needs a person \(([^)]*)\))/.exec(o.data.body.why);
+      if (!needs || row?.state !== "active" || row.head !== head) return [];
+      const e: Ev = { position: o.data.position, kind: "call.outcome", repo, author: "", text: "", bot: false, data: {} };
+      return hold(q, e, n, row, { kind: "hold", hold: "stall", why: `the GitHub App can't approve it (${needs[1] ?? "it isn't installed on this repo with pull requests write"}): a person approves it`, quiet: true }, []);
+    }
     if (o.data.body.outcome !== "failed" || !refused.test(o.data.body.why) || !row?.retargeted || row.state !== "active" || row.head !== head) return [];
     const why = o.data.body.why.replace(refused, "");
     // A head that moved since brings its own round; nothing new to bring in, or a conflict, is the normal path's.

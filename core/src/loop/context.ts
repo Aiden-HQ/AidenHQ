@@ -10,12 +10,12 @@ import type { Prompts } from "./prompts.ts";
 import type { CoreToolView } from "./core-kit.ts";
 import { PromptApplies, render, suspends, ToolView, type Context, type Down, type Envelope, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
 import type { SkillIndex } from "./skills.ts";
+import { THREAD_BUDGET, THREAD_EACH } from "./fence.ts";
 
 // The context shell: one read transaction loads what a work item's first attempt renders, and the rendered text is
 // persisted once per work item, so every attempt of the item (engine retries, P5, a contract successor) sends the same
 // bytes. [R:core.context-per-item]
 
-const THREAD_MAX = 40;
 const CHAT_HISTORY = 20;
 const CHAT_WINDOW_MS = 86_400_000;
 
@@ -190,18 +190,26 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   // The thread by revision: a comment that is input to this agent past the item's start is never thread. The item's own
   // ones render once, last, as its inputs; later ones are the next item's. A reply committed before this item spawned
   // is in it, however late it committed.
-  const thread = (
+  // A task's thread is the newest comments within the shared character budget (fence.ts), each counted as cut; a chat's
+  // is its last day, at most CHAT_HISTORY. `shown` is how many comments there are in all, so those left out are counted.
+  const rows = (
     await tx.query(
-      `select c.author, c.body, c.kind, c.operator, a.task_id as from_task from core.comments c
-       left join core.attempts a on a.workspace_id = c.workspace_id and a.id = c.author->>'attempt'
-       where c.workspace_id = $1 and c.task_id = $2
-         and not exists (select 1 from core.inputs n where n.workspace_id = c.workspace_id and n.agent_id = $3 and n.task_id = c.task_id
-                         and n.comment_id = c.id and n.revision > $4)
-         and ($5::timestamptz is null or c.at >= $5)
-       order by c.at desc, c.id desc limit $6`,
-      [ref.ws, ref.task, ref.agent, item.from_rev.toString(), chat ? new Date(at.getTime() - CHAT_WINDOW_MS) : null, chat ? CHAT_HISTORY : THREAD_MAX],
+      `select * from (
+         select c.author, c.body, c.kind, c.operator, a.task_id as from_task, c.at, c.id, count(*) over () as shown,
+                sum(least(length(btrim(regexp_replace(c.body, '<!--.*?-->', '', 'g'))), $7)) over (order by c.at desc, c.id desc rows unbounded preceding) as used
+         from core.comments c
+         left join core.attempts a on a.workspace_id = c.workspace_id and a.id = c.author->>'attempt'
+         where c.workspace_id = $1 and c.task_id = $2
+           and not exists (select 1 from core.inputs n where n.workspace_id = c.workspace_id and n.agent_id = $3 and n.task_id = c.task_id
+                           and n.comment_id = c.id and n.revision > $4)
+           and ($5::timestamptz is null or c.at >= $5)
+       ) t where ($8::int is null or t.used <= $8)
+       order by t.at desc, t.id desc limit $6`,
+      [ref.ws, ref.task, ref.agent, item.from_rev.toString(), chat ? new Date(at.getTime() - CHAT_WINDOW_MS) : null, chat ? CHAT_HISTORY : null, THREAD_EACH, chat ? null : THREAD_BUDGET],
     )
-  ).rows
+  ).rows;
+  const threadLeftOut = chat ? 0 : Math.max(0, Number(rows[0]?.shown ?? 0) - rows.length);
+  const thread = rows
     .map((r): Line => {
       const c = CommentRow.parse(r);
       // Its own reply on this task is the agent's history; its words from another task, or from an attempt retention
@@ -258,6 +266,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
       sources: await sourcesOf(tools, d.guides()),
       down: await downOf(tx, ref.ws, tools),
       thread,
+      ...(threadLeftOut ? { threadLeftOut } : {}),
       inputs,
     },
   };

@@ -25,7 +25,7 @@ settings:
   # { preset?, enabled, handoff: none|label|all, rebase: conflict|behind, generated: { globs, command } or { globs, ci: <workflow
   # file> }, fix: [conflicts, ci, review], protected: [globs], ignore_authors: [logins], stop_label, dependabot: off|failing|all,
   # quiet_pr_days: null | days, caps: { wakes_per_head, ci_rounds, rounds }, by_tier:
-  # { skip|trivial|standard|sensitive: { merge: off|ready } }, unwatched: { merge: off|ready } } } }. `repos` is Ship's own list
+  # { skip|trivial|standard|sensitive: { approve: off|observe|on (not skip), merge: off|ready } }, unwatched: { merge: off|ready } } } }. `repos` is Ship's own list
   # (adding one is the owner's); the fleet's own repos (ship_fleet) are Ship's without an entry. Agents change it with
   # ship_configure, and only tighten: a change that loosens anything is the owner's own save.
   ship:
@@ -72,6 +72,8 @@ calls:
   as: ship
   paused_by: ship_paused
   github: [pr_state, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_close, branch_sweep, branch_delete, pr_resolve_thread]
+  # The GitHub App's own approving review (the App-only connection: never the owner's sign-in).
+  github_approve: [pr_approve]
   # The approval check's own tools. Ship never requires the module: with it off or absent, Ship works unchanged.
   approval_carry: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
   # A fork's pull request is reviewed once by code review before Ship does anything else with it (a one-off review, never gating).

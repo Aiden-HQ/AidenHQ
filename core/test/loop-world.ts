@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { AgentId, type TaskId } from "../src/kinds/index.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR, type CodexPrompt, type DeployPort, type FlowRead, type PageFetch, type SetupGuidePort, type SkillIndex, type TaskSearch, type StreamBus } from "../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type CodexPrompt, type DeployPort, type PageFetch, type SetupGuidePort, type SkillIndex, type TaskSearch, type TaskWaits, type StreamBus } from "../src/loop/index.ts";
 import { isolatedRunner } from "../src/modhost/index.ts";
-import { createModels, createOpenRouter, OPENROUTER_PICKS } from "../src/models/index.ts";
+import { createModels, createOpenRouter, OPENROUTER_PICKS, type ProviderId } from "../src/models/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "./fake-openrouter.ts";
 import { world, type World, type WorldOpts } from "./fixture.ts";
@@ -40,14 +40,19 @@ export async function loopWorld(
     logs?: string[];
     skills?: SkillIndex;
     setupGuide?: SetupGuidePort;
+    // What the loaded modules say about a task's waits (the runtime asks each module's `hook:waits`).
+    waits?: TaskWaits;
     deploy?: DeployPort;
-    flowReport?: FlowRead;
     fetchPage?: PageFetch;
     searchTasks?: TaskSearch;
     // ADR 0024: agents run as Codex turns in boxes; `sandbox` wires the launcher (a stub in flow tests).
     runtime?: "loop" | "codex";
     codexPrompt?: CodexPrompt;
+    // The install's provider as the loop reads it (OpenRouter's models either way): a test switches it mid-run.
+    provider?: () => ProviderId;
     sandbox?: WorldOpts["sandbox"];
+    sources?: WorldOpts["sources"];
+    attests?: (connection: string) => boolean;
   } = {},
 ): Promise<LoopWorld> {
   const scripts = new Map<string, Reply[]>();
@@ -61,13 +66,13 @@ export async function loopWorld(
   const now = () => new Date(Date.now() + (held.w?.clock.offsetMs ?? 0));
   const isolated = o.isolated ?? isolatedRunner();
   const loop = createLoop({
-    models,
+    models: o.provider ? { ...models, provider: o.provider } : models,
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => o.skills ?? new Map(),
     guides: () => new Map(),
     facts: () => ({ ownerName: "Owner", timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [] }),
     modules: () => [],
-    attests: (c) => c === "attesting",
+    attests: o.attests ?? ((c) => c === "attesting"),
     now,
     log: (m, f) => void o.logs?.push(`${m} ${JSON.stringify(f ?? {})}`),
     heartbeatMs: o.heartbeatMs ?? 5_000,
@@ -84,7 +89,7 @@ export async function loopWorld(
     read: async (_ref, c) => (o.reads ? o.reads(c) : { kind: "ok", result: `read ${c.connection}.${c.tool}` }),
   };
   const w = await world({
-    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide || o.flowReport ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}), ...(o.flowReport ? { flowReport: o.flowReport } : {}) } } : {}) }),
+    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide || o.waits ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}), ...(o.waits ? { waits: o.waits } : {}) } } : {}) }),
     tools,
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
@@ -92,6 +97,8 @@ export async function loopWorld(
     ...(o.attempts ? { attempts: o.attempts } : {}),
     ...(o.leaseSeconds ? { leaseSeconds: o.leaseSeconds } : {}),
     ...(o.sandbox ? { sandbox: o.sandbox } : {}),
+    ...(o.sources ? { sources: o.sources } : {}),
+    ...(o.attests ? { attests: o.attests } : {}),
   });
   held.w = w;
   const close = w.close;

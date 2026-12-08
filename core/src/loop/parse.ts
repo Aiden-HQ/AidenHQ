@@ -52,6 +52,19 @@ export function leaksMarkup(text: string): boolean {
 const isEmptyObject = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v) && Object.keys(v).length === 0;
 const requiredOf = (schema: unknown): string[] => z.object({ required: z.array(z.string()) }).catch({ required: [] }).parse(schema).required.slice(0, 10);
 
+/** A call with no arguments to a tool that takes some: its model name, which a bare call repeated back to back is checked by. */
+export function bareCall(tool: ToolView, args: unknown): string | undefined {
+  const declared = z.object({ properties: z.record(z.string(), z.unknown()) }).catch({ properties: {} }).parse(tool.parameters).properties;
+  return isEmptyObject(args) && Object.keys(declared).length ? tool.name : undefined;
+}
+
+/**
+ * The answer to a bare read (`bareCall`) that repeats one in the same or the previous batch: asking it again can only return
+ * what was just answered, so its arguments were lost on the way (an upstream that drops them). It is answered as a call that
+ * arrived empty for a tool that needs arguments is, and the loop routes afresh.
+ */
+export const lostRepeat = (name: string) => `the call arrived with no arguments, the same as the one just answered: call ${name} again with the arguments you meant, or use that answer`;
+
 function plan(call: { id: string; name: string; arguments: string }, tools: ReadonlyMap<string, ToolView>): Planned {
   const tool = tools.get(call.name);
   if (!tool) return { kind: "reject", id: call.id, call: { name: call.name, arguments: call.arguments }, why: "unknown_tool", detail: `no tool named ${call.name.slice(0, 80)} is offered here` };

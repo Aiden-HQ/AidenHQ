@@ -236,7 +236,9 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       const u = await tx.query(
         `update core.sandboxes set state = $4, gen = $5, relaunches = $6, stop_reason = $7, updated_at = now(),
            started_at = case when $4 = 'running' then coalesce(started_at, now()) else started_at end,
-           queued_at = case when $8 then now() else queued_at end, spec = coalesce($9::jsonb, spec)
+           queued_at = case when $8 then now() else queued_at end, spec = coalesce($9::jsonb, spec),
+           -- A provider pause the replaced generation met is its own: the replacement's end says whether it met one too.
+           run_state = case when $8 then run_state - 'paused' else run_state end
          where workspace_id = $1 and id = $2 and gen = $3 and state = $10 and stop_reason is not distinct from $11`,
         [r.workspace_id, r.id, r.gen, s.state, s.gen, s.relaunches, s.stopReason, Boolean(relaunch), spec ? JSON.stringify(spec) : null, r.state, r.stop_reason],
       );

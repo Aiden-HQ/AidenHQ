@@ -3,7 +3,7 @@ import { buildUpdate } from "./builds.ts";
 import { decideIdentity } from "./people.ts";
 import { appApi, appQuery } from "./query.ts";
 import { appRequests, appRoles, appRoleSet, requestDrop, requestMine, requestNew, requestFromOwner, requestOne, requestReply } from "./requests.ts";
-import { runRequest } from "./run.ts";
+import { runRequest, runResult } from "./run.ts";
 import { sourceAck, sourceNew, sourceSample, warehouseQuery } from "./warehouse.ts";
 
 // The apps connection's data tools (E2c): an app's own API, the warehouse, in-app requests and people roles, one-off scripts and
@@ -23,6 +23,7 @@ export const dataTools: Record<string, Handler> = {
   app_query: appQuery,
   app_api: appApi,
   app_run_request: runRequest,
+  app_run_result: runResult,
   app_requests: appRequests,
   app_request_reply: answering(requestReply),
   app_request_from_owner: requestFromOwner,
@@ -119,8 +120,12 @@ export const dataDeclared: Record<string, { description: string; input_schema: u
   },
   app_run_request: {
     description:
-      "Run a one-off command in an app you own (migration, seed, backfill): `npm run <script>` from the app's package.json in its running container, once, with a 4-minute limit (a tool call lasts at most 5 minutes). The AI reviewer decides it first; the outcome and the output tail come back here. Only the app's owner may ask.",
-    input_schema: objectSchema({ name, script: { type: "string", description: "a package.json script name, e.g. seed:backfill" }, reason: { type: "string", maxLength: 1000, description: "one line: why, and what it changes" }, task: { type: "string", maxLength: 64, description: "your current task (identifier)" } }, ["name", "script", "reason", "task"]),
+      "Run a one-off command in an app you own (migration, seed, backfill): `npm run <script>` from the app's package.json in its running container, once, for up to 10 minutes (a tool call lasts at most 5: a command still running then answers `status: running` with a `handle`, and `app_run_result` with it waits for the result). The AI reviewer decides it first; the outcome and the output tail come back here. Only the app's owner may ask.",
+    input_schema: objectSchema({ name, script: { type: "string", description: "a package.json script name, e.g. seed:backfill" }, gen: { type: "integer", description: "the generation running now (app_status): the command is refused if the app has been redeployed since" }, reason: { type: "string", maxLength: 1000, description: "one line: why, and what it changes" }, task: { type: "string", maxLength: 64, description: "your current task (identifier)" } }, ["name", "script", "gen", "reason", "task"]),
+  },
+  app_run_result: {
+    description: "The result of a command `app_run_request` left running: `{ name, handle }` with the `handle` it returned. Waits up to about 4 minutes for it; answers `status: \"finished\"` with `exitCode`, `timedOut` and the output tail, or `status: \"running\"` (call it again). Only the app's owner may ask.",
+    input_schema: objectSchema({ name, handle: { type: "string", description: "the run handle from app_run_request (run_…)" } }, ["name", "handle"]),
   },
   app_requests: {
     description:

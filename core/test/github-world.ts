@@ -5,6 +5,7 @@ import { netPolicy, type AppMint } from "../src/modhost/index.ts";
 import { localCodeHost } from "../src/sandbox/index.ts";
 import type { ToolResult } from "../src/writes/index.ts";
 import { fakeHttp } from "./fakes/http-vendor.ts";
+import type { WorldOpts } from "./fixture.ts";
 import { hostWorld } from "./modhost-world.ts";
 import { until } from "./until.ts";
 
@@ -22,7 +23,7 @@ export const CONN = "github";
 // `review`: the AI reviewer, run between a destructive write's intent and its send (default: approve).
 // `modules`: other real official modules loaded beside it unchanged (their tests left out), such as ship and code-review.
 // `app`, `checker`: the install's GitHub App and the checker App, minted against the fake's address.
-export async function githubWorld(o: { modules?: string[]; stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; localStubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint; checker?: (api: string) => AppMint } = {}) {
+export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]; stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; localStubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint; checker?: (api: string) => AppMint; loop?: WorldOpts["loop"] } = {}) {
   const vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-github-"));
@@ -50,8 +51,10 @@ export async function githubWorld(o: { modules?: string[]; stubs?: Record<string
   }
   writeFileSync(join(dir, "src", "test-main.ts"), `import { github } from "./main.ts";\nexport default github({ rest: ${JSON.stringify(vendor.url)} });\n`);
   const h = await hostWorld({
+    ...(o.moduleTicks ? { moduleTicks: true } : {}),
     dirs: { official: root, ...(o.localStubs ? { local } : {}) },
     livenessMs: 10_000,
+    ...(o.loop ? { loop: o.loop } : {}),
     // The AI reviewer approves every destructive write here: what reaches GitHub is under test, not the review.
     review: async () => (await o.review?.(), { decision: "approve", reason: "test" }),
     net: netPolicy({ allow: [host], allowHttp: true }),

@@ -12,7 +12,9 @@ export type WriteRecord = {
   effectKey: string;
   authority: Authority;
 };
-export type ToolCall = { connection: string; tool: string; args: unknown };
+// `account`: the account the kernel binds a call it composes to (a summoned reply goes as the account the summons came in on); a
+// model's call never names one here.
+export type ToolCall = { connection: string; tool: string; args: unknown; account?: string };
 export type ToolResult = { kind: "ok"; result: unknown } | { kind: "refused"; code: string; why: string } | { kind: "failed"; error: string } | { kind: "unknown" };
 // `detachDelivery` (owner chat): a delivery that lands `unknown`, or a send the gate escalates, is held by a self-task
 // and the call returns at once, so the calling task never waits on the owner.

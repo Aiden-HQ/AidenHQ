@@ -10,7 +10,8 @@
 //                  images a pass's comment shows); no image passes through the model.
 // A pass is matched on the kernel's record of the asking attempt: the task this module's subscriber filed for the pass (its
 // marker) whose agent started the pass's run, while it holds the app's slot, at a depth that signs in, from a session on the
-// app's repo that started at its default branch's head (a supplied login needs the app to name its repo).
+// app's repo that started at its default branch's head (a coding session on it, or an agent run's computer that brought it; a
+// supplied login needs the app to name its repo).
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import type { App } from "./apps.ts";
 import { image, PASS_MS, putEvidence } from "./store.ts";
@@ -26,7 +27,7 @@ type Answer =
   | { signin: { secret: "ui_logins"; key: string } }
   | { attach: { name: string; mime: string; data: string }[]; grant: { connection: "design"; tool: string } }
   | { app_session: { app: string } };
-const Input = z.object({ body: z.unknown(), task: z.object({ markers: z.array(z.string()) }), session: z.object({ repo: z.string(), default_base: z.boolean() }), granted: z.array(z.string()) });
+const Input = z.object({ body: z.unknown(), task: z.object({ markers: z.array(z.string()) }), session: z.object({ repos: z.array(z.string()), default_base: z.boolean() }), granted: z.array(z.string()) });
 type Given = z.infer<typeof Input>;
 
 /** The app this session's pass reviews, or why the session gets no sign-in for it. */
@@ -43,7 +44,8 @@ async function passOf(ctx: HostApi, given: Given, name: string): Promise<{ app: 
   if (!run || !given.task.markers.includes(`design:pass:${app.name}:${String(run.id)}`)) return { refused: `this session isn't ${app.name}'s running pass` };
   if (run.depth === "scan") return { refused: `pass ${String(run.id)} is a scan: it doesn't sign in` };
   // A pass reviews the app's own url or its repo's default branch, never a PR head: its session is on that repo, from that head.
-  if (app.repo && given.session.repo.toLowerCase() !== app.repo.toLowerCase()) return { refused: `this session is on ${given.session.repo.slice(0, 100)}, not ${app.name}'s repo ${app.repo}` };
+  const repo = app.repo?.toLowerCase();
+  if (repo && !given.session.repos.some((r) => r.toLowerCase() === repo)) return { refused: `this computer doesn't hold ${app.name}'s repo ${app.repo}` };
   if (!given.session.default_base) return { refused: "this session didn't start at its repo's default branch: a pass signs in only from there" };
   return { app };
 }

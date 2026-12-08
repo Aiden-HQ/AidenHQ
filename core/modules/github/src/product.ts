@@ -164,7 +164,7 @@ const COMPOSED = z.object({ ...REPORT, body: z.string().min(1).max(60_000) });
 
 export const productWrites: Record<string, Write> = {
   github_product_issue: write(
-    "Report a product bug on the product repo (the github_product_repo setting), signed by you. Deduped by `fingerprint`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment; only a new fingerprint opens an issue with `title` (no label: the Maintainer triages it like any issue). Dedupe is the only limiter: every new defect is filed. `comments_on` (`#600`, or `owner/name#600` naming the product repo) targets an existing open issue: the report is posted there whatever its fingerprint, and the fingerprint recorded so a later report with it dedupes to the same issue; a closed, missing or other-repo target is refused. The result is GitHub's answer for what was filed: a new issue's `number` and `html_url`, a comment's `id` and `html_url`. The report is `body` plus `evidence` (module, product version, reproduction, log lines), then opaque instance and agent ids and the fingerprint. The fingerprint is normalised before it is filed (lowercased, each run outside \`[a-z0-9-]\` one hyphen, cut past the schema's length with a hash so two long slugs stay distinct). Public to the product repo's readers and can't be edited or deleted from here, so this instance's own names and hosts, and emails, IPs, account and chat ids, uuids and credentials, are rewritten out of the title, body and evidence before it is sent; anything the rewrite cannot reach (a credential) is still refused: redact and file again.",
+    "Report a product bug on the product repo (the github_product_repo setting), signed by you. Deduped by `fingerprint`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment (deduplicated: true, with its state); only a new fingerprint opens an issue with `title` (no label: the Maintainer triages it like any issue). Dedupe is the only limiter: every new defect is filed. `comments_on` (`#600`, or `owner/name#600` naming the product repo) targets an existing open issue: the report is posted there whatever its fingerprint, and the fingerprint recorded so a later report with it dedupes to the same issue; a closed, missing or other-repo target is refused. The result says where it went: `deduplicated` (true, with the issue's `state`, when the report went to an existing issue as a comment), the issue's `number` (and its `url` when it was an existing one), and for `comments_on`, `via: \"comments_on\"`; beside them GitHub's own answer for what was filed: a new issue's `html_url`, a comment's `id` and `html_url`. The report is `body` plus `evidence` (module, product version, reproduction, log lines), then opaque instance and agent ids and the fingerprint. The fingerprint is normalised before it is filed (lowercased, each run outside \`[a-z0-9-]\` one hyphen, cut past the schema's length with a hash so two long slugs stay distinct). Public to the product repo's readers and can't be edited or deleted from here, so this instance's own names and hosts, and emails, IPs, account and chat ids, uuids and credentials, are rewritten out of the title, body and evidence before it is sent; anything the rewrite cannot reach (a credential) is still refused: redact and file again.",
     COMPOSED,
     async (a, { gh, ctx }) => {
       const { repo, terms } = await product(ctx);
@@ -177,14 +177,18 @@ export const productWrites: Record<string, Write> = {
       noSecrets(`${a.title}\n${a.body}`, "issue");
       if (a.comments_on !== undefined) {
         const number = commentsOnTarget(owner, name, a.comments_on);
-        const t = await gh.get<{ state?: string; pull_request?: unknown }>(`/repos/${owner}/${name}/issues/${number}`);
+        const t = await gh.get<{ state?: string; pull_request?: unknown; html_url?: string }>(`/repos/${owner}/${name}/issues/${number}`);
         if (t.pull_request) throw new Refused(`comments_on #${number} is a pull request, not an issue`);
         if (t.state !== "open") throw new Refused(`comments_on #${number} is ${t.state ?? "not open"}: a report goes to an open issue`);
-        return { requests: [request("POST", `/repos/${owner}/${name}/issues/${number}/comments`, { body: a.body })] };
+        return { requests: [request("POST", `/repos/${owner}/${name}/issues/${number}/comments`, { body: a.body })], report: { deduplicated: false, via: "comments_on", number, state: "open", ...(t.html_url ? { url: t.html_url } : {}) } };
       }
       const all = await byFingerprint(gh, owner, name, a.fingerprint);
       const hit = all.find((i) => i.state === "open") ?? [...all].sort((x, y) => y.number - x.number)[0];
-      return { requests: [hit ? request("POST", `/repos/${owner}/${name}/issues/${hit.number}/comments`, { body: a.body }) : request("POST", `/repos/${owner}/${name}/issues`, { title: a.title, body: a.body })] };
+      return {
+        requests: [hit ? request("POST", `/repos/${owner}/${name}/issues/${hit.number}/comments`, { body: a.body }) : request("POST", `/repos/${owner}/${name}/issues`, { title: a.title, body: a.body })],
+        // Where it went: a hit's issue and state (the answer is its new comment), or a new issue (the answer's own number).
+        report: hit ? { deduplicated: true, number: hit.number, state: hit.state, url: hit.html_url } : { deduplicated: false },
+      };
     },
     // What the reviewer approves and the kernel signs is the report as it will be posted: the fingerprint normalised, the
     // title and text with this instance's names and hosts rewritten out, and the privacy check on the scrubbed result (an

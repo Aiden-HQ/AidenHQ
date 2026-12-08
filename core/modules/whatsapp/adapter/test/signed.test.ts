@@ -107,7 +107,7 @@ test("every write tool the server registers is in the guarded table, and none ru
   const { tools } = await c.listTools();
   const others = ["whatsapp_owner", "whatsapp_list_chats", "whatsapp_read_chat", "whatsapp_search", "whatsapp_get_message", "whatsapp_chat_info", "whatsapp_notices", STATUS_TOOL, "aidenhq_account"];
   const writes = tools.map((t) => t.name).filter((n) => !others.includes(n) && !n.startsWith("aidenhq_pair_") && n !== "aidenhq_unpair");
-  expect(writes.sort()).toEqual(["send_notice", "whatsapp_delete_own", "whatsapp_edit_own", "whatsapp_forward", "whatsapp_react", "whatsapp_reply", "whatsapp_send"]);
+  expect(writes.sort()).toEqual(["send_notice", "whatsapp_delete_own", "whatsapp_edit_own", "whatsapp_forward", "whatsapp_react", "whatsapp_reply", "whatsapp_send", "whatsapp_summon_reply"]);
   const args: Record<string, Record<string, unknown>> = {
     send_notice: { text: "x" },
     whatsapp_delete_own: { chat_id: CHAT, message_id: "MINE" },
@@ -116,6 +116,7 @@ test("every write tool the server registers is in the guarded table, and none ru
     whatsapp_react: { chat_id: CHAT, message_id: "MINE", emoji: "👍" },
     whatsapp_reply: { chat_id: CHAT, reply_to_message_id: "MINE", text: "x" },
     whatsapp_send: { chat_id: CHAT, text: "x" },
+    whatsapp_summon_reply: { conversation: `whatsapp_account|a|${CHAT}|`, message: `${CHAT}:MINE`, text: "x" },
   };
   for (const name of writes) expect(await call(c, name, args[name]!), name).toMatchObject({ outcome: "refused" });
   expect(w.sent()).toBe(0);
@@ -137,6 +138,15 @@ test("each signed text tool needs the signature, the others only the authorizati
     const args = { chat_id: CHAT, text: "x", ...(name === "whatsapp_reply" ? { reply_to_message_id: "MINE" } : { message_id: "MINE" }) };
     expect((await call(c, name, args, w.sign(name, args, { effectKey: `k${n++}` }))).outcome, name).toBe("refused");
   }
+});
+
+test("the kernel's summoned reply quotes the message it names, in its chat, signed", async () => {
+  const w = world();
+  const args = { conversation: `whatsapp_account|a|${CHAT}|`, message: `${CHAT}:MINE`, text: `booked\n\n${SIG}` };
+  expect((await call(await w.client(), "whatsapp_summon_reply", args, w.sign("whatsapp_summon_reply", args))).outcome).toBe("delivered");
+  expect(w.wa.calls.find((c) => c.call === "send")).toMatchObject({ args: { chat: CHAT, quoted: "MINE" } });
+  const bare = { ...args, text: "booked" };
+  expect((await call(await w.client(), "whatsapp_summon_reply", bare, w.sign("whatsapp_summon_reply", bare, { effectKey: "k2" }))).outcome).toBe("refused");
 });
 
 test("aidenhq_status answers from the ledger", async () => {

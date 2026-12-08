@@ -40,7 +40,55 @@ export type AgentRunOpts = {
   bundle(repo: string, to: string, have?: string): Promise<void>;
   // The comments that arrive while the run runs (the kernel's `/input`), steered into the turn.
   inbox?: Inbox;
+  // The turn's streamed text, on to the kernel's live preview (`kernelStream`).
+  delta?(text: string): void;
 };
+
+/** How long streamed text gathers before it goes to the kernel in one post, and the most one post carries. */
+const STREAM_MS = 250;
+const STREAM_CHARS = 16_000;
+/**
+ * The kernel's live preview of this run (`POST /stream`): text gathers for a moment and goes in order, one post at a time. A post
+ * that fails is dropped: the preview is never the record (the run's final words are).
+ */
+export function kernelStream(url: string, token: string): { delta(text: string): void; end(): Promise<void> } {
+  let held = "";
+  let sending: Promise<void> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const send = async () => {
+    timer = undefined;
+    if (sending || !held) return;
+    let done!: () => void;
+    sending = new Promise((ok) => (done = ok));
+    const text = held.slice(0, STREAM_CHARS);
+    held = held.slice(text.length);
+    try {
+      const res = await fetch(`${url}/stream`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(5_000) });
+      await res.body?.cancel();
+    } catch {
+      // ignore: a lost preview post is only a gap in the preview
+    } finally {
+      sending = undefined;
+      done();
+      if (held) timer ??= setTimeout(() => void send(), STREAM_MS);
+    }
+  };
+  return {
+    delta(text) {
+      held += text;
+      timer ??= setTimeout(() => void send(), STREAM_MS);
+    },
+    // What is still held goes now, before the run's result is written (the runner exits right after); a few seconds at most.
+    async end() {
+      const until = Date.now() + 3_000;
+      while ((held || sending) && Date.now() < until) {
+        clearTimeout(timer);
+        timer = undefined;
+        await (sending ?? send());
+      }
+    },
+  };
+}
 
 const Comments = z.object({ comments: z.array(z.object({ id: z.string(), text: z.string() })) });
 /** The kernel's inbox for this box (`GET /input`, held open; `POST /input/ack`), as the box's one credential reaches it. */
@@ -220,7 +268,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
       tail = "";
       return runHarness(o.harness, spec, {
         workdir: o.ws, stateDir: home, resume: from, prompt, deadline: o.deadline, token: o.token, abort: o.abort, progress: o.progress,
-        ...(o.step ? { step: o.step } : {}), ...(inbox ? { inbox } : {}),
+        ...(o.step ? { step: o.step } : {}), ...(inbox ? { inbox } : {}), ...(o.delta ? { delta: o.delta } : {}),
         log: (chunk) => {
           o.log(chunk);
           tail = (tail + chunk).slice(-LOG_TAIL);

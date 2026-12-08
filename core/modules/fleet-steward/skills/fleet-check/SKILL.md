@@ -64,10 +64,10 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   Route the fix like a failing agent; once fixed, resume it with `change_authority` (`value: false`, the revision
   `paused_routines` shows now) and close the hold.
 - `missed_routines` (a schedule overdue 15 minutes): one is a product bug (slug `schedule-missed`); never pause it for that.
-- `paused_routines`: a pause is yours only when an open task carries `fleet-steward:paused:<key>` (`task_search`); a pause the owner or the chief of staff made stays theirs.
-  One with `paused_rev` 0 and no hold was paused before this install moved to the new core, so nobody here owns it: take it
-  on once (file your hold naming "paused before the move" and the check that releases it: its cause fixed, or the chief of
-  staff saying it stays paused), so no routine stays paused forgotten.
+- `paused_routines`: a pause is yours only when an open task carries `fleet-steward:paused:<key>` (`task_search`) and the
+  core records you as the one who paused it; a pause the owner or the chief of staff made stays theirs, and the core refuses
+  your resume of it. One with `paused_rev` 0 and no hold was paused before this install moved to the new core, so nobody
+  here made it: tell the chief of staff once, naming the routine and what would release it, so no routine stays paused forgotten.
 - `failing_sources` (a connected source whose last 3 passes failed, that lost its place: `needs_resync`, or that waits on
   the owner: `needs_authorization`): the runner already repairs a bad cursor, so what is left is a judgement. A row with
   `auth` set (the `needs_authorization` state, or a history walk backed off while its live read still succeeds) carries

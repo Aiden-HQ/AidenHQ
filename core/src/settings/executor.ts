@@ -268,8 +268,51 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     const r = await rate(tx, ws, changes, ctx, agent);
     if ("kind" in r) return r;
     if (tool === "self_change" && r.rating !== "plain") return refuse("not_plain", "self_change takes only a change to your own rules");
+    const unpausable = await pausesUnpausable(tx, ws, r.effective);
+    if (unpausable) return unpausable;
+    const foreign = await foreignResume(tx, ws, agent, r.effective);
+    if (foreign) return foreign;
     if (tool === "change_settings" && r.rating !== "plain") return refuse("needs_change_authority", `this change rates ${r.rating}: use core.change_authority, which the AI reviewer reads${r.rating === "owner_only" ? " and the owner decides" : ""}`);
     return r;
+  }
+
+  // An agent's settings change never pauses the chief of staff (the agent holding core.fleet_control, legacy's kernel.fleet-admin role) or
+  // the fleet's settler, however it is filed: the owner's own save is not this path. Read under the same locks at prepare and execute.
+  // [legacy fleet-ops UNPAUSABLE]
+  async function pausesUnpausable(tx: Tx, ws: WorkspaceId, effective: { key: string; before: unknown; after: unknown }[]): Promise<Refusal | undefined> {
+    for (const e of effective) {
+      // The chief's role is its grant, so an agent never drops it (legacy roles were not an agent's to change).
+      const g = new RegExp(`^grant:[^:]+:${CORE_CONNECTION}$`).test(e.key);
+      if (g && Array.isArray(e.before) && e.before.includes("fleet_control") && !(Array.isArray(e.after) && e.after.includes("fleet_control")))
+        return refuse("never_paused", "the chief of staff keeps core.fleet_control: only the owner changes it");
+      const m = /^agent:([^:]+):enabled$/.exec(e.key);
+      if (!m || e.after !== false) continue;
+      const { rows } = await tx.query(
+        "select 1 from core.agents a where a.workspace_id = $1 and a.id::text = $2 and (a.settler or exists (select 1 from core.grants g where g.workspace_id = a.workspace_id and g.agent_id = a.id and g.connection = $3 and g.tool = 'fleet_control'))",
+        [ws, m[1], CORE_CONNECTION],
+      );
+      if (rows.length) return refuse("never_paused", "the chief of staff and the fleet's settler are never paused by an agent: only the owner pauses them");
+    }
+    return undefined;
+  }
+
+  // The fleet's settler resumes only a pause it made itself: a schedule or an agent it finds paused by anyone else (the owner, another agent,
+  // a seed) stays paused. Read under the subject locks the rating took, so the same check holds at prepare and again at execute. [legacy fleet_pauses]
+  async function foreignResume(tx: Tx, ws: WorkspaceId, agent: AgentId, effective: { key: string; before: unknown; after: unknown }[]): Promise<Refusal | undefined> {
+    const settles = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, agent]);
+    if (!settles.rowCount) return undefined;
+    for (const e of effective) {
+      const paused = /^schedule:[^:]+:paused$/.test(e.key) ? e.before === true && e.after === false : /^agent:[^:]+:enabled$/.test(e.key) ? e.before === false && e.after === true : false;
+      if (!paused) continue;
+      const { rows } = await tx.query(
+        "select r.by, c.after from core.revision_changes c join core.revisions r on r.workspace_id = c.workspace_id and r.id = c.revision_id where c.workspace_id = $1 and c.subject_key = $2 order by c.rev desc limit 1",
+        [ws, e.key],
+      );
+      const last = z.object({ by: Actor, after: z.unknown() }).safeParse(rows[0]);
+      if (!last.success || last.data.by.kind !== "agent" || last.data.by.agent !== agent || last.data.after !== e.before)
+        return refuse("not_your_pause", `${e.key} was not paused by you: you resume only your own pauses; resuming another's is the owner's`);
+    }
+    return undefined;
   }
 
   async function claimantRefusal(tx: Tx, ws: WorkspaceId, attempt: string, tool: string): Promise<string | undefined> {

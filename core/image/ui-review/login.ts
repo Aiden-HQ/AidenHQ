@@ -10,7 +10,7 @@
 // Each box rung writes Playwright storage state (0600) and state.meta.json (SessionMeta, no secret) and prints only `signed in (<rung>) at <login path>`. Login material is read only by this process and never printed, logged or written beyond the state and password file; a failed login says a fixed reason, never a browser error (its call log may quote what was typed).
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { Locator, Page as PwPage } from "playwright-core";
@@ -292,8 +292,10 @@ export async function loginCommand(argv: string[]): Promise<number> {
   const { values: v } = parseArgs({ args: rest, options: { app: { type: "string" }, out: { type: "string" }, url: { type: "string" }, user: { type: "string" }, "password-file": { type: "string" }, "totp-file": { type: "string" }, in: { type: "string" }, result: { type: "string" } } });
   if (rung === "job") return jobLogin({ input: v.in ?? "/aidenhq-in/input.json", result: v.result ?? "/aidenhq-out/result.json" });
   const out = v.out ? resolve(v.out) : "";
-  if (!out || !existsSync(dirname(out))) { console.error(USAGE); return 2; }
+  if (!out) { console.error(USAGE); return 2; }
   try {
+    // The sign-in's folder is made, private: the skill keeps sign-ins in /tmp/signin, off the workspace volume.
+    mkdirSync(dirname(out), { recursive: true, mode: 0o700 });
     let meta: SessionMeta;
     if (rung === "supplied" && v.app) meta = await suppliedLogin({ app: v.app, out });
     else if (rung === "form" && v.url && v.user && v["password-file"]) meta = await formLogin({ url: v.url, user: v.user, passwordFile: v["password-file"], totpFile: v["totp-file"], out });

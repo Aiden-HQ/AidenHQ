@@ -1,21 +1,28 @@
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import { GENERATION, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../models/index.ts";
+import { GENERATION, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
 import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { isMap } from "../kinds/index.ts";
 
-// A box's harness calls, passed through to OpenRouter with ZDR forced and billed as children of the session's spend
-// envelope. Only `model` and the output bound are read; the rest of the body goes on as the harness wrote it, minus
-// what could change who serves the call or what it costs outside the reservation.
+// A box's harness calls, passed through to the provider the session launched on and billed as children of its spend
+// envelope: OpenRouter with ZDR forced, or the ChatGPT plan's Codex backend (an agent run's Responses calls, as legacy's
+// gateway sent them to the active provider's adapter). Only `model` and the output bound are read; the rest of the body goes
+// on as the harness wrote it, minus what could change who serves the call or what it costs outside the reservation.
 
 export type ModelRoute = "responses" | "chat/completions" | "messages";
+/** The providers a box's calls go to through this gateway. */
+export type BoxProvider = "openrouter" | "chatgpt";
 export type GatewayDeps = {
   store: Store;
   limits: LimitsOf;
-  // OpenRouter's list price for a model: `cold` before the list loads (the dear default is reserved), `unlisted` for
-  // one the loaded list lacks.
-  price(model: string): CatalogModel | "cold" | "unlisted";
+  // The provider's list price for a model (OpenRouter's unless named): `cold` before the list loads, `unlisted` for one
+  // the loaded list lacks.
+  price(model: string, provider?: BoxProvider): CatalogModel | "cold" | "unlisted";
+  // The ChatGPT plan's provider, whose `send` takes a Responses body; absent, a session on it gets no model calls.
+  chatgpt?: Pick<Provider, "send">;
+  // How the provider reads a refusal (its plan limit, a lost sign-in): a caller that may pause learns of one.
+  classify?(provider: BoxProvider, status: number, text: string): Classified;
   // A `role:<name>` the box names (a review combo may) as the model id the role is on this install; any other id as it is.
   resolve?(model: string): string;
   openrouterKey(): string | undefined;
@@ -47,7 +54,8 @@ const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >=
 // What one answer billed, read as it passes: the generation id from its envelope, the usage from its final event (or
 // the whole JSON body), across the Responses, Chat and Messages shapes.
 type Usage = { input: number; cached: number; output: number; cost?: number };
-function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>) {
+// `onFailed`: a stream's failure event (`error`, `response.failed`), which a 200 may carry for a plan limit.
+function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onFailed?: (data: string) => Promise<void>) {
   let gen: string | undefined;
   let usage: Usage | undefined;
   let anthropic: Record<string, unknown> | undefined;
@@ -69,6 +77,7 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>) {
   };
   // `whole`: the answer's whole JSON body (a call without `stream`), whose usage is top-level whatever its shape.
   const take = async (data: string, whole = false) => {
+    if (onFailed && !whole && (data.includes('"response.failed"') || data.includes('"type":"error"') || data.includes('"type": "error"'))) await onFailed(data);
     if (!data.includes('"id"') && !data.includes('"usage"')) return;
     let j: unknown;
     try {
@@ -121,7 +130,7 @@ const positive = (v: unknown) => (typeof v === "number" && Number.isInteger(v) &
 // never generates more than was reserved. ZDR is written last, so nothing in the body can unset it.
 // `web`: the box may search the web as legacy's Codex did (its agent's `web_search`): the Responses `web_search` tool goes up
 // unchanged, as legacy's gateway sent it, and an estimate of its searches is reserved with the call (the true-up settles it).
-function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>, p: CatalogModel, web: boolean): { body: Record<string, unknown>; usd: number } | Response {
+function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>, p: CatalogModel, web: boolean, provider: BoxProvider): { body: Record<string, unknown>; usd: number } | Response {
   const body: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(parsed)) {
     if (ROUTING_FIELDS.includes(k) || k === "web_search_options") continue;
@@ -142,17 +151,26 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
   // A bound the harness set must be one the upstream accepts; absent, the model's listed ceiling is written.
   if (given !== undefined && positive(given) === undefined) return error(400, "bad_request", `${field} must be a positive whole number`);
   delete body["max_completion_tokens"];
-  const out = Math.min(positive(given) ?? p.output, p.output);
+  // The ChatGPT backend takes no output bound (its provider strips it), so its whole ceiling is reserved.
+  const out = provider === "chatgpt" ? p.output : Math.min(positive(given) ?? p.output, p.output);
   body[field] = out;
   if (route === "responses") body["store"] = false;
-  body["provider"] = ZDR_ROUTING;
-  return { body, usd: (Math.ceil(Buffer.byteLength(raw) / 3) * p.in + out * p.out) / 1e6 + (searches ? OPENROUTER_WEB_SEARCH_USD + (OPENROUTER_WEB_SEARCH_TOKENS * p.in) / 1e6 : 0) };
+  // The plan's own search is the plan's; OpenRouter's is billed per search beside the tokens.
+  const searchUsd = searches && provider === "openrouter" ? OPENROUTER_WEB_SEARCH_USD + (OPENROUTER_WEB_SEARCH_TOKENS * p.in) / 1e6 : 0;
+  if (provider === "openrouter") body["provider"] = ZDR_ROUTING;
+  return { body, usd: (Math.ceil(Buffer.byteLength(raw) / 3) * p.in + out * p.out) / 1e6 + searchUsd };
 }
 
 // `env` is the session's envelope and `models` its allowed list, both from the sandbox's own record; null (a model check):
 // any model the install's list prices.
-export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; web?: boolean }, d: GatewayDeps): Promise<Response> {
+// `provider`: the one the session launched on (OpenRouter unless named); the ChatGPT plan serves the Responses route only.
+// `paused`: told when the provider refuses for its limit or a lost sign-in; the box then gets a refusal it doesn't retry, and
+// its run waits out the pause as the owned loop's does (legacy's gateway parked the work).
+export type Pause = { kind: "quota" | "auth"; resetAt?: string; message: string };
+export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; web?: boolean; provider?: BoxProvider; paused?(p: Pause): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
+  const provider = call.provider ?? "openrouter";
+  if (provider !== "openrouter" && route !== "responses") return error(400, "unsupported", `the ${provider} provider serves the Responses API only`);
   const raw = await req.text();
   let parsed: unknown;
   try {
@@ -164,11 +182,11 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   if (!head.success || !isMap(parsed)) return error(400, "bad_request", "the body names no model");
   const model = d.resolve?.(head.data.model) ?? head.data.model;
   if (models && !models.includes(model)) return error(400, "model_not_allowed", `this session may not call ${model}`);
-  const listed = d.price(model);
-  if (listed === "unlisted") return error(400, "model_not_allowed", `OpenRouter lists no model ${model}`);
+  const listed = d.price(model, provider);
+  if (listed === "unlisted") return error(400, "model_not_allowed", `${provider === "openrouter" ? "OpenRouter" : "ChatGPT"} lists no model ${model}`);
   // Before the list loads there is no known output ceiling to send: the harness retries shortly.
   if (listed === "cold") return error(503, "prices_loading", "the model list is still loading; retry shortly");
-  const prepared = prepare(route, raw, parsed, listed, call.web === true);
+  const prepared = prepare(route, raw, parsed, listed, call.web === true, provider);
   if (prepared instanceof Response) return prepared;
   const { body, usd } = prepared;
   body["model"] = model;
@@ -177,13 +195,22 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const child = await chargeChild(d.store, env, usd, model, d.limits);
   if ("kind" in child) return error(child.code === "envelope_closed" ? 409 : 402, child.code, child.why);
   const c: SpendRef = { ws: env.ws, id: child.id };
-  const key = d.openrouterKey();
-  if (!key) {
+  const key = provider === "openrouter" ? d.openrouterKey() : undefined;
+  const plan = provider === "chatgpt" ? d.chatgpt : undefined;
+  if (provider === "openrouter" ? !key : !plan) {
     await releaseChild(d.store, c);
-    return error(503, "no_upstream_key", "no OpenRouter key is set for this install");
+    return provider === "openrouter" ? error(503, "no_upstream_key", "no OpenRouter key is set for this install") : error(503, "no_provider", `this kernel serves no ${provider} calls`);
   }
 
-  const headers: Record<string, string> = { "content-type": "application/json", accept: sse ? "text/event-stream" : "application/json", authorization: `Bearer ${key}` };
+  // A refusal for the provider's plan limit or a lost sign-in, recorded for the run (its kind, words and reset).
+  const pausedBy = async (status: number, text: string): Promise<Pause | undefined> => {
+    const c = call.paused && d.classify ? d.classify(provider, status, text) : undefined;
+    if (!call.paused || !c || (c.kind !== "quota" && c.kind !== "auth")) return undefined;
+    const p: Pause = { kind: c.kind, message: c.message.slice(0, 300), ...(c.resetAt ? { resetAt: c.resetAt } : {}) };
+    await call.paused(p);
+    return p;
+  };
+  const headers: Record<string, string> = { "content-type": "application/json", accept: sse ? "text/event-stream" : "application/json", authorization: `Bearer ${key ?? ""}` };
   if (route === "messages") {
     const version = req.headers.get("anthropic-version");
     if (version) headers["anthropic-version"] = version;
@@ -208,12 +235,13 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   poke();
   let res: Response;
   try {
-    res = await fetch(`${d.upstream ?? OPENROUTER}/${route}`, { method: "POST", headers, body: JSON.stringify(body), signal: cut.signal });
+    // The plan's provider signs the call with its own login and shapes the body for its backend (always streamed).
+    res = plan ? await plan.send(body, { signal: cut.signal, affinity: env.id }) : await fetch(`${d.upstream ?? OPENROUTER}/${route}`, { method: "POST", headers, body: JSON.stringify(body), signal: cut.signal });
   } catch (e) {
     clearTimeout(idle);
     // Only a refused connection proves nothing reached the vendor; any other failure keeps the hold for the reconciler.
     if (e instanceof Error && "code" in e && typeof e.code === "string" && UNCONNECTED.has(e.code)) await releaseChild(d.store, c);
-    return error(502, "upstream_unreachable", "OpenRouter could not be reached");
+    return error(502, "upstream_unreachable", `${provider === "openrouter" ? "OpenRouter" : "ChatGPT"} could not be reached`);
   }
   const header = res.headers.get("x-generation-id") ?? "";
   if (GENERATION.test(header)) await stamp(header);
@@ -227,14 +255,19 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
     await tap.end();
     // Only a whole refusal naming no generation proves nothing ran; a body cut off keeps the hold for the reconciler.
     if (!generation && whole && res.status >= 400) await releaseChild(d.store, c);
+    const why = res.ok ? undefined : await pausedBy(res.status, text);
+    if (why) return error(400, why.kind === "quota" ? "provider_paused" : "provider_signed_out", `model calls are paused: ${why.message}`);
     return new Response(text, { status: res.ok ? 502 : res.status, headers: { "content-type": res.headers.get("content-type") ?? "application/json" } });
   }
 
-  const tap = usageTap(sse, stamp);
+  // The plan always streams, whatever the harness asked.
+  const streamed = sse || (plan !== undefined && (res.headers.get("content-type") ?? "").includes("text/event-stream"));
+  // A failure inside the stream (a 200) pauses the run as a refusal does; the event itself goes on, ending the turn.
+  const tap = usageTap(streamed, stamp, async (data) => void (await pausedBy(200, data)));
   const finish = async () => {
     const { usage } = await tap.end();
     if (usage) {
-      const p = d.price(model);
+      const p = d.price(model, provider);
       const cost = usage.cost ?? (typeof p === "string" ? undefined : (usage.input * p.in + usage.cached * p.cachedIn + usage.output * p.out) / 1e6);
       await settleChild(d.store, c, { ...(cost === undefined ? {} : { costUsd: cost }), ...(generation ? { generationId: generation } : {}), tokens: { input: usage.input, cached: usage.cached, output: usage.output } });
       return;
@@ -265,7 +298,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
       }
       await tap.feed(value);
       // The chunk that carries final usage goes on only once it is settled.
-      if (sse && tap.reported()) await settle();
+      if (streamed && tap.reported()) await settle();
       return value;
     } catch (e) {
       void settle();
@@ -298,15 +331,15 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
       })();
     },
   });
-  return new Response(stream, { status: res.status, headers: { "content-type": res.headers.get("content-type") ?? (sse ? "text/event-stream" : "application/json"), "cache-control": "no-cache" } });
+  return new Response(stream, { status: res.status, headers: { "content-type": res.headers.get("content-type") ?? (streamed ? "text/event-stream" : "application/json"), "cache-control": "no-cache" } });
 }
 
 // `GET /api/v1/models` for a harness sizing its context: the session's own models, as the loaded list prices them.
-export function modelList(models: readonly string[], price: GatewayDeps["price"]): Response {
+export function modelList(models: readonly string[], price: GatewayDeps["price"], provider: BoxProvider = "openrouter"): Response {
   return Response.json({
     object: "list",
     data: models.map((id) => {
-      const p = price(id);
+      const p = price(id, provider);
       return { id, object: "model", ...(typeof p === "string" ? {} : { max_completion_tokens: p.output }) };
     }),
   });

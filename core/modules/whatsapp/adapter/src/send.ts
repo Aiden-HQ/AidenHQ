@@ -11,7 +11,7 @@ import type { Store } from "./store.js";
 import { WaError, type WaClient } from "./wa.js";
 
 /** Each write tool's action. `whatsapp_forward` has none: an agent's forward is refused before dispatch (the manifest declares `refuse`). */
-export const ACTIONS = { whatsapp_send: "send", whatsapp_reply: "reply", whatsapp_react: "react", whatsapp_edit_own: "edit", whatsapp_delete_own: "delete", send_notice: "notice" } as const;
+export const ACTIONS = { whatsapp_send: "send", whatsapp_reply: "reply", whatsapp_summon_reply: "reply", whatsapp_react: "react", whatsapp_edit_own: "edit", whatsapp_delete_own: "delete", send_notice: "notice" } as const;
 export type Action = (typeof ACTIONS)[keyof typeof ACTIONS];
 export type WriteArgs = { chat_id?: string; text?: string; questions?: string[]; decision?: unknown; reply_to_message_id?: string; message_id?: string; emoji?: string };
 

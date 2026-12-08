@@ -18,15 +18,21 @@ export function reactTarget(connection: string, react: string): { connection: st
   const dot = react.indexOf(".");
   return dot < 0 ? { connection, tool: react } : { connection: react.slice(0, dot), tool: react.slice(dot + 1) };
 }
-export type Summon = { react?: string | undefined; by_entry?: Record<string, string> | undefined };
-// The reaction a conversation takes: its entry point's own (named exactly, or by a prefix ending in `*`: `slack:app:*` is every
-// agent app's entry), else the source's.
-export const reactFor = (summon: Summon, entry: string | undefined): string | undefined => {
-  const by = summon.by_entry;
-  if (entry === undefined || by === undefined) return summon.react;
+export type Summon = { react?: string | undefined; by_entry?: Record<string, string> | undefined; reply?: string | undefined; reply_by_entry?: Record<string, string> | undefined };
+// A tool named for a conversation's entry point (exactly, or by a prefix ending in `*`: `slack:app:*` is every agent app's
+// entry), else the source's own.
+const byEntry = (by: Record<string, string> | undefined, own: string | undefined, entry: string | undefined): string | undefined => {
+  if (entry === undefined || by === undefined) return own;
   if (Object.hasOwn(by, entry)) return by[entry];
   const prefix = Object.keys(by).find((k) => k.endsWith("*") && entry.startsWith(k.slice(0, -1)));
-  return (prefix === undefined ? undefined : by[prefix]) ?? summon.react;
+  return (prefix === undefined ? undefined : by[prefix]) ?? own;
+};
+// The reaction a conversation takes.
+export const reactFor = (summon: Summon, entry: string | undefined): string | undefined => byEntry(summon.by_entry, summon.react, entry);
+// The signed write that answers in a conversation, as `<connection>.<tool>` resolved against the source's connection.
+export const replyFor = (connection: string, summon: Summon, entry: string | undefined): { connection: string; tool: string } | undefined => {
+  const reply = byEntry(summon.reply_by_entry, summon.reply, entry);
+  return reply === undefined ? undefined : reactTarget(connection, reply);
 };
 // Every reaction a source may send: the receipts the kernel allows it.
 export const reactions = (summon: Summon): string[] => [...(summon.react === undefined ? [] : [summon.react]), ...Object.values(summon.by_entry ?? {})];

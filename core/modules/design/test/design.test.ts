@@ -179,8 +179,9 @@ function fakeJobs(reply: (input: Record<string, string>) => { output: unknown; l
   };
   return { jobs, ran };
 }
-// The box asking: its session on the app's repo, from its default branch's head unless said otherwise.
-const box = (o: { repo?: string; defaultBase?: boolean } = {}) => ({ sandbox: "sbx_0123456789abcdef01234567" as never, gen: 1, repo: o.repo ?? "acme/web", defaultBase: o.defaultBase ?? true });
+// The box asking: a session on the app's repo (or an agent run's computer holding its repos), from the default branch's head
+// unless said otherwise.
+const box = (o: { repo?: string; repos?: string[]; defaultBase?: boolean } = {}) => ({ sandbox: "sbx_0123456789abcdef01234567" as never, gen: 1, repos: o.repos ?? [o.repo ?? "acme/web"], defaultBase: o.defaultBase ?? true });
 // A password a JSON or URL encoder changes, so every form of it is looked for.
 const PASSWORD = 'p7 "q" \\ w9';
 const SEED = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
@@ -242,7 +243,9 @@ test("a pass's session signs in through the kernel, which hands its box only the
     }
     await x.db.owner.pool.query("update mod_design.runs set task = $1 where id = 'r-pass'", [pass.task]);
     // A session on another repo, or one that didn't start at its default branch's head (a PR head), gets nothing.
-    expect(await ask(pass, "acme", "login", box({ repo: "evil/fork" }))).toEqual({ status: 403, body: { error: expect.stringContaining("not acme's repo") } });
+    expect(await ask(pass, "acme", "login", box({ repo: "evil/fork" }))).toEqual({ status: 403, body: { error: expect.stringContaining("doesn't hold acme's repo") } });
+    // An agent run's own computer that brought the app's repo among others signs in as a coding session on it does.
+    expect(await ask(pass, "acme", "login", box({ repos: ["acme/docs", "Acme/Web"] }))).toMatchObject({ status: 200 });
     expect(await ask(pass, "acme", "login", box({ defaultBase: false }))).toEqual({ status: 403, body: { error: expect.stringContaining("default branch") } });
     // A revoked code_session grant stops it: the box acts under the grant that opened it.
     await x.db.owner.pool.query("delete from core.grants where agent_id = $1 and connection = 'code' and tool = 'code_session'", [reviewer]);
@@ -255,7 +258,7 @@ test("a pass's session signs in through the kernel, which hands its box only the
     // An AidenHQ app is read-only: it is never signed in with a supplied login, even with an entry set and a pass running.
     await insert("r-board", "board-app", "tester");
     expect(await ask(pass, "board-app")).toEqual({ status: 403, body: { error: expect.stringContaining("AidenHQ app") } });
-    expect(fake.ran).toHaveLength(1);
+    expect(fake.ran).toHaveLength(2);
 
     // An app that keeps the login itself in its session (a password in localStorage, a TOTP seed in a cookie), in any
     // encoding: the whole session is refused, and the refusal names no part of the login.

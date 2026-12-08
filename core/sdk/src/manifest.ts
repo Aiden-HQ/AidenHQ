@@ -194,6 +194,9 @@ const Tools = z.strictObject({
   // Destructive tools gated in code by their own deterministic check, made again right before sending (product-only;
   // `sends.<tool>.recheck: true`): a module that lists one under its own `calls` may make it with no agent and no review.
   gated: z.array(ToolName).optional(),
+  // Tools an agent holding the key tool also holds (the tool is useless without them, such as the read of a result the key tool may
+  // leave running): the grant seed adds them beside it, so an existing grant of the key tool needs no edit.
+  companions: z.record(ToolName, z.array(ToolName).min(1)).optional(),
 });
 
 const Connection = z
@@ -440,7 +443,10 @@ const SourceEntry = z.strictObject({
   // (mail) declares `summon: {}`: its summonses are filed without a reaction.
   // `by_entry`: the reaction for conversations that came in through a named entry point (Slack's `slack:bot`: the instance's bot
   // received it, so only the bot can react), in place of `react`.
-  summon: z.strictObject({ react: text.optional(), by_entry: z.record(text, text).optional() }).optional(),
+  // `reply`: the signed write tool that posts a summoned agent's answer into the conversation it was summoned in (the kernel
+  // composes its arguments: `account`, `conversation`, `message` and `text`); `reply_by_entry` names it per entry point, as
+  // `by_entry` does the reaction. A conversation with no reply tool is answered only on its task.
+  summon: z.strictObject({ react: text.optional(), by_entry: z.record(text, text).optional(), reply: text.optional(), reply_by_entry: z.record(text, text).optional() }).optional(),
   // `chats`: a conversation's messages are one chat with the agent, so each source thread (a Slack thread) opens its own chat
   // and the answer goes back there. A source without it (mail) files an ordinary task, whatever thread its `resource` names.
   chats: z.boolean().optional(),
@@ -623,6 +629,17 @@ const App = z
         reads: z.array(Prefix).optional(),
       })
       .optional(),
+    // The app's own people roles beside the core blocked, member and admin: each a name and one line of plain text that says what it
+    // lets a person do. Assignable on the app's Access page and by its maintainer; `app_roles` and the page show the meanings.
+    roles: z
+      .array(
+        z.strictObject({
+          name: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/, "a role name is lowercase letters, digits and -").refine((n) => !["blocked", "member", "admin"].includes(n), "blocked, member and admin are core roles"),
+          meaning: z.string().min(1).max(120).refine((m) => !/[\p{Cc}<>]/u.test(m), "a meaning is one line of plain text"),
+        }),
+      )
+      .max(10)
+      .optional(),
     // app_check's pages to render and agent-API paths to read, instead of the inferred `/` and `<first api path>/schema`; []
     // turns a kind off. Declared paths are judged strictly.
     checks: z.strictObject({ render: z.array(Prefix).max(5).optional(), agent: z.array(Prefix).max(5).optional() }).optional(),
@@ -640,6 +657,8 @@ const App = z
     for (const p of a.checks?.agent ?? []) if (a.api && !a.api.paths.some((r) => p === r || p.startsWith(r.endsWith("/") ? r : `${r}/`))) fail("checks", `checks.agent ${p} isn't under api.paths`);
     const actions = (a.actions ?? []).map((x) => x.name);
     if (new Set(actions).size !== actions.length) fail("actions", "action names are unique");
+    const roles = (a.roles ?? []).map((x) => x.name);
+    if (new Set(roles).size !== roles.length) fail("roles", "role names are unique");
   });
 
 /** One field of a secret-map entry the owner types on a module page. */
@@ -668,8 +687,9 @@ const laterShape = { teammate: Later, subscribes: Later, summon: Later };
 // the fleet's settler (the questions and failures nobody nearer answers, and the monitoring alerts); `ci_runners` is the op
 // `runners:plan`, the self-hosted CI runners each org asks for, which the kernel's runner reconciler reads; `pr_origin` is the op
 // `codehost:published` (the call speaks for the module's first connection), told the branch of each pull request the kernel opens for the owner's own app code, so the code host records
-// that a PR from it is the install's own (what Ship adopts).
-const Provides = z.array(z.enum(["publish_facts", "review_gate", "security_prs", "fleet_ops", "ci_runners", "pr_origin"])).min(1);
+// that a PR from it is the install's own (what Ship adopts); `linked_state` is the op `linked:state`, the state of the items a task
+// links to (a pull request's merge or close, the account's own reviews), asked with the module's first connection's credential.
+const Provides = z.array(z.enum(["publish_facts", "review_gate", "security_prs", "fleet_ops", "ci_runners", "pr_origin", "linked_state"])).min(1);
 // Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an
 // agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
 const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });
@@ -886,6 +906,16 @@ export const Manifest = z.strictObject({
       if (react === undefined || dot <= 0) continue;
       const other = m.connections?.[react.slice(0, dot)];
       if (!other?.tools.write.includes(react.slice(dot + 1))) fail(["sources", s, "summon", "react"], `${react} is not a write tool of a connection of this module`);
+    }
+    // A reply is a send to people: a write or destructive tool of a connection of this module (the source's own when bare).
+    for (const reply of [def.summon.reply, ...Object.values(def.summon.reply_by_entry ?? {})]) {
+      if (reply === undefined) continue;
+      const dot = reply.indexOf(".");
+      const c = dot > 0 ? m.connections?.[reply.slice(0, dot)] : m.connections?.[def.connection];
+      const tool = dot > 0 ? reply.slice(dot + 1) : reply;
+      if (!c?.tools.write.includes(tool) && !c?.tools.destructive.includes(tool)) fail(["sources", s, "summon", "reply"], `${reply} is not a write tool of a connection of this module`);
+      // An agent's words to people always carry its signature: the kernel supplies `text`, and the tool must sign it.
+      else if (c.sends?.[tool]?.signs !== "text") fail(["sources", s, "summon", "reply"], `${reply} must declare sends.${tool}.signs: text`);
     }
   }
 

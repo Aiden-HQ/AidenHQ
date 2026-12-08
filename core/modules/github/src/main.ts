@@ -1,5 +1,6 @@
 import { defineModule, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
 import { churnTick, flowReads, queueMerges } from "./churn-pass.ts";
+import { approveWrites } from "./approve.ts";
 import { checkerReads, checkerWrites } from "./checker.ts";
 import { client, GITHUB, Refused, type Api } from "./client.ts";
 import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered, recordPublication } from "./codehost.ts";
@@ -18,7 +19,8 @@ import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
 import { upkeepReads, upkeepWrites } from "./upkeep.ts";
 import { onDeploy } from "./deploys.ts";
-import { onWait, waitReads } from "./waits.ts";
+import { armedFor, onWait, waitReads } from "./waits.ts";
+import { linkedState } from "./linked.ts";
 import { writes as coreWrites } from "./writes.ts";
 
 // The github module's code: every tool of the `github` connection. A read runs here with the connection's credential; a
@@ -27,6 +29,7 @@ import { writes as coreWrites } from "./writes.ts";
 
 export const CONNECTION = "github";
 const CHECKER = "github_checker";
+const APPROVE = "github_approve";
 const LINK = "github_report_link";
 
 // `rates`: the worker's one record of GitHub's budgets, shared with the source (a test passes its own).
@@ -64,11 +67,14 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
     plans: {
       [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])),
       [CHECKER]: Object.fromEntries(Object.entries(checkerWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])),
+      [APPROVE]: Object.fromEntries(Object.entries(approveWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(input, ctxOf(ctx)))])),
     },
     ops: {
       legacy_import: legacyImport,
       // The security-PRs push gate's reader: the repos whose Maintainer entry sets `security_prs` (a malformed list throws, so the gate fails closed).
       maintained: async (rest, _input, ctx) => (rest === "security_prs" ? securityPrRepos(ctx) : Promise.reject(new Error(`github has no op maintained:${rest}`))),
+      // `linked:state`: the pull requests a task links to, as the owner's account sees them (linked.ts).
+      linked: async (rest, input, ctx) => (rest === "state" ? linkedState(input, ctxOf(ctx).gh, ctx) : Promise.reject(new Error(`github has no op linked:${rest}`))),
       // The github source (source-op.ts): decl, scopes, start, fetch.
       source: sourceOp,
       // `subscriber:github.on_wait`: the feed's closes and default-branch pushes end the waits `github_wait` armed (waits.ts); `on_deploy`: a settled deploy wakes the deployed waits (deploys.ts).
@@ -91,10 +97,13 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
     },
     hooks: {
       validate: async (input) => validateRepos(input),
+      // Whether a task holds a wait `github_wait` armed (waits.ts, deploys.ts): the kernel's follow-up check asks.
+      waits: async (input, ctx) => ({ armed: await armedFor(z.object({ task: z.string() }).parse(input).task, ctx) }),
       tools: () => ({
         [CONNECTION]: Object.fromEntries([...Object.entries(reads), ...Object.entries(writes)].map(([name, t]) => [name, describe(t)])),
         [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, describe(t)])),
         [CHECKER]: Object.fromEntries([...Object.entries(checkerReads), ...Object.entries(checkerWrites)].map(([name, t]) => [name, describe(t)])),
+        [APPROVE]: Object.fromEntries(Object.entries(approveWrites).map(([name, t]) => [name, describe(t)])),
       }),
       // A write whose answer was lost: only a merge can be proved, by its own mark in the merge commit.
       status: async (input, ctx) => {
@@ -105,7 +114,7 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       // A write GitHub confirmed: a PR it opened is recorded with its number.
       delivered: async (input, ctx) => {
         const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), result: z.unknown(), task: z.string().nullable() }).safeParse(input);
-        if (c.success && c.data.connection === CONNECTION) await recordDelivered(c.data.tool, c.data.args, c.data.result, c.data.task, ctx);
+        if (c.success && (c.data.connection === CONNECTION || c.data.connection === APPROVE)) await recordDelivered(c.data.tool, c.data.args, c.data.result, c.data.task, ctx);
         return {};
       },
       // GitHub's answer to a write sent with the sign-in: an organization's single sign-on or app restriction is a need the
@@ -117,7 +126,7 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       },
       args: async (input, ctx) => {
         const c = z.object({ connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), recheck: z.boolean().optional() }).safeParse(input);
-        const fill = !c.success ? undefined : c.data.connection === CONNECTION ? writes[c.data.tool]?.args : c.data.connection === CHECKER ? checkerWrites[c.data.tool]?.args : undefined;
+        const fill = !c.success ? undefined : c.data.connection === CONNECTION ? writes[c.data.tool]?.args : c.data.connection === CHECKER ? checkerWrites[c.data.tool]?.args : c.data.connection === APPROVE ? approveWrites[c.data.tool]?.args : undefined;
         if (!c.success || !fill) return {};
         try {
           return { args: await fill(c.data.args, ctxOf(ctx), c.data.recheck === true) };

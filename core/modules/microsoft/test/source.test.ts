@@ -1,6 +1,7 @@
 import { type SourceImpl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { prune } from "../../../src/events/index.ts";
 import { readGolden } from "../../../test/fixtures/compare-mappers.ts";
 import { diffLegacy, EMPTY } from "../../../test/fixtures/golden.ts";
 import { sourceWorld, tapedHttp, type SourceWorld } from "../../../test/fixtures/source-world.ts";
@@ -53,6 +54,9 @@ test("microsoft: same input, same events as legacy, except an agent's own send",
   graph("graph-live", undefined, async (s) => {
     await s.connect();
     await s.settle();
+    // The kernel's retention may run at any moment of a pass (its first tick comes with the connect): the log's events carry the
+    // kernel's clock, so the pruning of a clock that stands in 2030 leaves what this pass just stored.
+    await prune(s.w.core.store, s.w.ws, new Date(s.now().getTime() - 14 * 86_400_000));
     const legacy = readGolden(join(import.meta.dir, "tapes", "graph-live.legacy.json"));
     // Legacy skipped an agent's send only when its own ledger knew the token; the port skips any Sent Items message that carries
     // the send header, as Gmail's source does (the router's echo rule covers the rest). S2 carries the header and no ledger.

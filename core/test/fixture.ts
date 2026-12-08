@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AgentRuns } from "../src/sandbox/index.ts";
-import type { createLoop } from "../src/loop/index.ts";
+import type { createLoop, HostPorts } from "../src/loop/index.ts";
 import { loadConfig } from "../src/config/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor, type Authority, type UserId } from "../src/kinds/index.ts";
 import { startCore, type Billing, type BoardOpts, type FleetHost } from "../src/runtime/index.ts";
@@ -32,9 +32,11 @@ export type WorldOpts = {
   updater?: UpdaterClient;
   fleetHost?: FleetHost;
   hostStartup?: boolean;
+  // The scheduler posts the modules' cron ticks (default off: a test sends the ticks it means, so a minute boundary never adds one).
+  moduleTicks?: boolean;
   failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>;
   // The agent loop instead of scripted bodies.
-  loop?: (x: { store: Store; billing: Billing; runs?: AgentRuns }) => { body: AttemptBody; failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>; review?: ReviewHook; agentCalls?: ReturnType<ReturnType<typeof createLoop>["build"]>["agentCalls"] };
+  loop?: (x: { store: Store; billing: Billing; runs?: AgentRuns; host?: HostPorts }) => { body: AttemptBody; failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>; review?: ReviewHook; agentCalls?: ReturnType<ReturnType<typeof createLoop>["build"]>["agentCalls"] };
   leaseSeconds?: number;
   modules?: Omit<ModuleHostOpts, "ws">;
   sources?: Omit<NonNullable<Parameters<typeof startCore>[1]["sources"]>, "ws">;
@@ -82,6 +84,7 @@ export async function world(o: WorldOpts = {}) {
     // Absent, the settings rows decide (their declared defaults until a save).
     ...(o.limits ? { limits: () => o.limits ?? { dayUsd: 100, monthUsd: 1000 } } : {}),
     ...(o.settings ? { settings: o.settings } : {}),
+    moduleTicks: o.moduleTicks ?? false,
     ...(o.updater ? { updater: o.updater, hostStartup: o.hostStartup ?? false } : {}),
     ...(o.fleetHost ? { fleetHost: o.fleetHost } : {}),
     ...(o.gate ? { gate: o.gate } : {}),

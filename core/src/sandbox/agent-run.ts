@@ -35,8 +35,8 @@ export type AgentRunAsk = {
   // Codex's own web search: the run is offered the `web` tools (its agent's `web_search`, its recipe's scope).
   web: boolean;
   agentName: string;
-  // `openrouter` through the box gateway (the only provider of agent runs for now).
-  provider: "openrouter";
+  // The provider the box gateway calls for it: OpenRouter, or the ChatGPT plan through the Codex backend (codex-body's CODEX_PROVIDERS).
+  provider: "openrouter" | "chatgpt";
   // A standing task's (owner chat, subscription) spend window: the owner-day start. The run's envelope and its model calls
   // count toward the task's cap from then, as the loop's own calls do; absent, the cap is the task's whole life.
   since?: Date;
