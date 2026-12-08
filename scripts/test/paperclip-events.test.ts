@@ -112,6 +112,20 @@ test("ensureEventsPlugin installs the plugin when Paperclip has no record of it"
   assert.equal(steps.length, 1);
 });
 
+test("a pass skips when an apply takes the lock while the plugin list is being read", async () => {
+  const f = fixture("export const SCOPES = ['own'];\n", [{ id: "p1", pluginKey: "aidenhq.events", version: "0.4.0", status: "error" }]);
+  let held = false;
+  const api = async (method: string, path: string) => {
+    const page = await f.api(method, path);
+    if (method === "GET") held = true;
+    return page;
+  };
+  const steps: string[] = [];
+  await ensureEventsPlugin({ api: api as any, step: (m) => steps.push(m), pluginDir: f.pluginDir, stateFile: f.stateFile, skipIfLocked: () => held });
+  assert.deepEqual(f.calls.map((c) => `${c.method} ${c.path}`), ["GET /api/plugins"]);
+  assert.match(steps[0]!, /apply holds the host lock/);
+});
+
 test("ensureEventsPlugin reinstalls a plugin at another version", async () => {
   const f = fixture("export const SCOPES = ['own'];\n", [{ id: "p1", pluginKey: "aidenhq.events", version: "0.3.9", status: "active" }]);
   mkdirSync(join(f.root, "state"), { recursive: true });

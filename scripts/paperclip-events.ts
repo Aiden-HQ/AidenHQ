@@ -29,6 +29,11 @@ export async function ensureEventsPlugin({ api, step, pluginDir, stateFile, skip
   const plugins = (await api("GET", "/api/plugins")).json;
   const mine = (Array.isArray(plugins) ? plugins : plugins.plugins ?? []).find((p: { pluginKey: string }) => p.pluginKey === PLUGIN_KEY);
   if (mine && mine.version === version && mine.status !== "error" && installed === hash) return;
+  // A caller racing an apply (the kernel's periodic pass) probes again here: an apply that started during the read holds setup's own install.
+  if (skipIfLocked?.()) {
+    step("Skipped reinstalling the kernel's Paperclip plugin: an apply holds the host lock");
+    return;
+  }
   // Dropped before Paperclip is touched: a reinstall that dies midway leaves no stamp to trust, so the next setup installs.
   rmSync(stateFile, { force: true });
   if (mine) await api("DELETE", `/api/plugins/${mine.id}`);
