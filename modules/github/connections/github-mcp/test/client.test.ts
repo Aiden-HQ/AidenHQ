@@ -326,14 +326,54 @@ it("secondary-limit refusals of background searches never hold an interactive wr
 
 it("a search refusal still holds search itself until its window ends", async () => {
   let clock = 1_000_000;
+  let calls = 0;
   const access = createAccess({
     auth: auth(), now: () => clock, sleep: async (ms) => void (clock += ms),
-    fetchImpl: async () => answer(403, { message: "You have exceeded a secondary rate limit." }, { "retry-after": "30" }),
+    fetchImpl: async () => (calls++, answer(403, { message: "You have exceeded a secondary rate limit." }, { "retry-after": "30" })),
   });
   const first = await access.rest("GET", "/search/issues?q=x").catch((e) => e);
   expect(first.need).toMatchObject({ cause: "rate_limited", until: new Date(clock + 30_000).toISOString() });
   const second = await access.rest("GET", "/search/issues?q=y").catch((e) => e);
   expect(second.need).toMatchObject({ cause: "rate_limited", until: new Date(clock + 30_000).toISOString() });
+  expect(calls).toBe(1);
+});
+
+it("a secondary refusal of a background REST read holds reads of its resource, never a write", async () => {
+  let clock = 1_000_000;
+  const sent: string[] = [];
+  const access = createAccess({
+    auth: auth(), now: () => clock, sleep: async (ms) => void (clock += ms),
+    fetchImpl: async (u, init) => {
+      sent.push(`${init?.method} ${new URL(String(u)).pathname}`);
+      return init?.method === "GET" ? answer(403, { message: "You have exceeded a secondary rate limit." }, { "retry-after": "3000" }) : answer(201, { number: 1 });
+    },
+  });
+  const err = await access.rest("GET", "/repos/acme/api/pulls", undefined, { background: true }).catch((e) => e);
+  expect(err.need).toMatchObject({ cause: "rate_limited" });
+  expect(sent).toHaveLength(1);
+  await own(access).rest("POST", "/repos/acme/api/issues", { title: "t" });
+  expect(sent.at(-1)).toBe("POST /repos/acme/api/issues");
+  const again = await access.rest("GET", "/repos/acme/api/pulls").catch((e) => e);
+  expect(again.need).toMatchObject({ cause: "rate_limited" });
+  expect(sent).toHaveLength(2);
+});
+
+it("a GraphQL mutation's secondary refusal holds the identity's REST writes too", async () => {
+  let clock = 1_000_000;
+  const sent: string[] = [];
+  const access = createAccess({
+    auth: auth(), now: () => clock, sleep: async (ms) => void (clock += ms),
+    fetchImpl: async (u) => {
+      const path = new URL(String(u)).pathname;
+      sent.push(path);
+      return path === "/graphql" ? answer(200, { errors: [{ message: "You have exceeded a secondary rate limit." }] }, { "retry-after": "3000" }) : answer(201, { number: 1 });
+    },
+  });
+  const err = await own(access).rest("POST", "/graphql", { query: MUTATIONS.DEQUEUE, variables: { id: "x" } }).catch((e) => e);
+  expect(err.need).toMatchObject({ cause: "rate_limited", until: new Date(clock + 3_000_000).toISOString() });
+  const write = await own(access).rest("POST", "/repos/acme/api/issues", { title: "t" }).catch((e) => e);
+  expect(write.need).toMatchObject({ cause: "rate_limited" });
+  expect(sent).toEqual(["/graphql"]);
 });
 
 it("a background write still sleeps out the reserve instead of failing", async () => {
