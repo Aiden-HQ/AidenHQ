@@ -351,7 +351,9 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     async conversationReply(name, text) {
       const replyTo = deps.replyTo;
       if (!replyTo) return undefined;
-      const to = ReplyTarget.nullable().parse(await ctx.step(`${name}:to`, () => tx(async (w) => (await replyTo(w.tx, w.ws, i.task, i.agent)) ?? null)));
+      // A plain read, not a journal step (every run's final would carry one): a replay that finds another target records a
+      // different write under the same step, which the write record refuses as a conflict.
+      const to = await tx((w) => replyTo(w.tx, w.ws, i.task, i.agent));
       if (!to) return undefined;
       // A claim with no account names no sign-in to answer as: nothing goes out as whichever is linked now.
       if (!to.account) return { kind: "refused", code: "no_account", why: "the conversation's claim names no account to answer as" };
