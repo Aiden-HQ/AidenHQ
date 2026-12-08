@@ -200,6 +200,15 @@ describe("cutover effects", () => {
     expect((await writeOf(s, "k1")).args).toEqual({ channel: "C0123456", text: SIGNED });
   });
 
+  test("a send that may have gone out keeps its legacy arguments for the owner to read", async () => {
+    const s = await setup();
+    const args = { action: "send", chat_id: "-100123", text: SIGNED, agent: "ada", chat_title: "Ops" };
+    rec(s, { id: "d1", kind: "telegram.send", state: "claimed", args });
+    await importObligations(s.ctx);
+    const w = await writeOf(s, "d1");
+    expect([w.connection, w.tool, w.state, w.args]).toEqual(["telegram_account", "telegram_send", "unknown", args]);
+  });
+
   test("a kind left behind is dropped with its reason told to the owner, and a finished one is still history", async () => {
     const s = await setup();
     rec(s, { id: "g1", kind: "github.push", state: "owner" });

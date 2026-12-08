@@ -83,10 +83,8 @@ describe("legacy write kinds in the core", async () => {
     expect(mappedKind("primer.reply", { document_id: "d", thread_id: "t" }, WRITE_MAPS)).toMatchObject({ connection: "primer", tool: "primer_resolve_thread" });
   });
 
-  test("a stateful deploy goes to the stateful tool, and the planner's own fields are not the tool's arguments", () => {
-    const stateful = mappedKind("apps-platform.deploy", { name: "a", sha: "x", stateful: true }, WRITE_MAPS);
-    expect(stateful).toMatchObject({ connection: "apps", tool: "app_deploy_stateful" });
-    expect(core.has("apps.app_deploy_stateful")).toBe(true);
+  test("a stateful deploy is asked for again, and the planner's own fields are not the tool's arguments", () => {
+    expect(mappedKind("apps-platform.deploy", { name: "a", sha: "x", stateful: true }, WRITE_MAPS)).toMatchObject({ kind: "refused", code: "not_carried" });
     expect(mappedKind("apps-platform.deploy", { name: "a", sha: "x", stateful: false }, WRITE_MAPS)).toMatchObject({ connection: "apps", tool: "app_deploy" });
     const post = mappedKind("slack.post", {}, WRITE_MAPS);
     if ("kind" in post) throw new Error("slack.post is mapped");

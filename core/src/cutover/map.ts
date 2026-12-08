@@ -279,7 +279,7 @@ export const TOOL_RENAMES: Record<string, string> = {
  * title for the card): the core tool does not take them. A kind that routed tools in legacy (`writes.<kind>.tools`) stands for
  * those; the kinds with no tool are named here only where the core has one tool that does the same job. Anything else is `NOT_CARRIED`.
  */
-type Target = { tool: string; omit?: readonly string[] };
+type Target = { tool: string; omit?: readonly string[] } | { left: string };
 const has = (args: unknown, key: string): boolean => z.object({ [key]: z.string().min(1) }).safeParse(args).success;
 const chat = ["action", "agent", "chat_title"] as const;
 const primer = ["by", "own", "private", "repo_key", "path"] as const;
@@ -288,8 +288,8 @@ export const KIND_TOOLS: Record<string, Target | ((args: unknown) => Target)> = 
   "primer.publish": (a) => (has(a, "documentId") ? { tool: "primer.primer_add_version", omit: [...primer, "title", "description"] } : { tool: "primer.primer_create_document", omit: primer }),
   // A reply carries a body; resolving a thread has none (legacy's executor chose the upstream tool the same way).
   "primer.reply": (a) => ({ tool: has(a, "body") ? "primer.primer_reply_to_thread" : "primer.primer_resolve_thread", omit: ["document_id"] }),
-  // A stateful app is deployed by its own reviewed tool.
-  "apps-platform.deploy": (a) => ({ tool: z.object({ stateful: z.literal(true) }).safeParse(a).success ? "apps.app_deploy_stateful" : "apps.app_deploy", omit: ["stateful"] }),
+  // A stateful app is deployed by its own reviewed tool, which no legacy agent was granted: that deploy is asked for again.
+  "apps-platform.deploy": (a) => (z.object({ stateful: z.literal(true) }).safeParse(a).success ? { left: "a stateful deploy needs the reviewed stateful tool, which the agent was not granted: the app's builder asks again" } : { tool: "apps.app_deploy", omit: ["stateful"] }),
   "apps-platform.restart": { tool: "apps.app_restart" },
   "apps-platform.rollback": { tool: "apps.app_rollback" },
   "apps-platform.api_write": { tool: "apps.app_api", omit: ["caller"] },
