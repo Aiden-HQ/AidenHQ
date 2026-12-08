@@ -200,6 +200,18 @@ test("a tool the agent's module calls as it stays granted beyond the legacy gran
   expect(report.listed.find((l) => l.kind === "grant_kept")?.ref).toBe("scout:conn.write1");
 });
 
+test("a migrated install is onboarded: Home shows it no Get started and no first teammate", async () => {
+  const x = await open();
+  const imp = () => importLegacy(x.w.core.store, x.w.db.owner, { root: x.root, pcSchema: "cutover_pc", warehouseUrl: x.w.db.url }, "final", { now: () => new Date(), settings: x.w.s, only: ["onboarded"] });
+  expect((await x.w.q("select onboarded_at from core.workspaces"))[0].onboarded_at).toBeNull();
+  await imp();
+  const [first] = await x.w.q("select onboarded_at from core.workspaces");
+  expect(first.onboarded_at).toBeInstanceOf(Date);
+  // Running again keeps the first mark.
+  await imp();
+  expect((await x.w.q("select onboarded_at from core.workspaces"))[0].onboarded_at).toEqual(first.onboarded_at);
+});
+
 test("slots across the freeze fire exactly once", async () => {
   const x = await open();
   const a = await x.w.agent("cron");

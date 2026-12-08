@@ -29,12 +29,23 @@ import { archiveTail } from "./archive.ts";
 // the obligations that act on it.
 export const identityStep: ImportStep = { name: "identity", stage: "final", run: importIdentity };
 export const pairingsStep: ImportStep = { name: "pairings", stage: "final", run: importPairings };
+// A migrated install is an existing setup: Home never shows it Get started (or its recommended first teammate), and the
+// routines a new install runs once after setup are not owed (legacy ran its own).
+export const onboardedStep: ImportStep = {
+  name: "onboarded",
+  stage: "final",
+  run: async (ctx) => {
+    await ctx.store.pool.query("update core.workspaces set onboarded_at = coalesce(onboarded_at, $2) where id = $1", [ctx.ws, ctx.now()]);
+    return { legacy: 1, imported: 1, dropped: {} };
+  },
+};
 // In order within each stage: the owner and projects before the agents and tasks that name them; settings, grants and
 // spend after them (they read agents and tasks through the idmap); markers, memory and Board state on imported tasks.
 export const STEPS: ImportStep[] = [
   { name: "warehouse", stage: "pre", run: (ctx) => warehousePre(ctx, ctx.dumpSchema) },
   identityStep,
   pairingsStep,
+  onboardedStep,
   { name: "projects", stage: "final", run: importProjects },
   // The instance's local modules load before anything maps legacy agents and tasks onto theirs.
   { name: "local_modules", stage: "final", run: localModulesFinal },
