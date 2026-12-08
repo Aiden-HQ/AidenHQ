@@ -1,4 +1,4 @@
-import { defineModule, text, z, type HostApi } from "@aidenhq/core-sdk";
+import { defineModule, objectSchema, text, z, type HostApi } from "@aidenhq/core-sdk";
 import { plan } from "./plan.ts";
 
 // The ci module's worker: the runner plan the kernel's runner reconciler asks for (`runners:plan`), and the same plan as
@@ -13,7 +13,17 @@ async function planOf(ctx: HostApi) {
   return plan({ runners: v("ci_runners"), repos: v("ci_runner_repos"), group: v("ci_org_runner_group") });
 }
 
+const DECLARED = {
+  ci: {
+    ci_runners: {
+      description: "The CI runners the settings ask for: the runners to keep ready per org (one job each, in a fresh container), the runner group other orgs' runners join, and the repos whose jobs they take, with a note on which orgs wait for a group.",
+      input_schema: objectSchema({}),
+    },
+  },
+};
+
 export default defineModule({
+  hooks: { tools: () => DECLARED },
   tools: {
     ci: {
       ci_runners: async (_input, ctx) => {

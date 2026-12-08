@@ -1,9 +1,19 @@
-import { defineModule } from "@aidenhq/core-sdk";
+import { defineModule, objectSchema } from "@aidenhq/core-sdk";
 
 // voice.transcribe: a voice note's audio becomes its text on this server, through the module's own Whisper service.
 const field = (o: unknown, k: string): unknown => (typeof o === "object" && o !== null ? Reflect.get(o, k) : undefined);
 
+const DECLARED = {
+  voice: {
+    transcribe: {
+      description: "Turn a voice note's audio into text on this server, through its own Whisper service (the audio never leaves it): { audio_base64: the audio, base64-encoded, filename? a plain file name, default voice.ogg }. Returns { text }. Only the Telegram bot's source calls it.",
+      input_schema: objectSchema({ audio_base64: { type: "string", minLength: 1, description: "the voice note's audio, base64-encoded" }, filename: { type: "string", pattern: "^[\\w.-]{1,100}$", description: "a plain file name, default voice.ogg" } }, ["audio_base64"]),
+    },
+  },
+};
+
 export default defineModule({
+  hooks: { tools: () => DECLARED },
   tools: {
     voice: {
       transcribe: async (input, ctx) => {

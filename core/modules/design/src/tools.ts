@@ -23,15 +23,15 @@ export const Inputs = {
 };
 export const DESCRIPTIONS: Record<keyof typeof Inputs, string> = {
   design_run_start: "Start a design run of a target (a URL or repo@commit) for the calling task and agent; returns its run id. For a pass, give its app and the run id the task names (kind pass): that run is yours. Put its evidence with design_evidence_put, then finish it.",
-  design_evidence_put: "Store files for your run: { name, data (base64) }, at most 8 MB per call; names are letters, digits, . _ - ending .png .jpg .webp .json .md .diff or .webm.",
+  design_evidence_put: "Store files for your run: { name, data (base64) }, at most 8 MB per call; names are letters, digits, . _ - ending .png .jpg .webp .json .md .diff or .webm (a recording goes in a call of its own). In a box, `ui-review put` sends files for you.",
   design_run_finish: "Finish your run with its report (the ui-review report.json object); returns the run's board url.",
   design_runs: "Recent design runs, newest first, optionally of one app.",
   design_run: "One run: its row, its report, the names of its evidence files and its app's known GitHub issues (marker, repo, number).",
   design_issue_note: "Remember the GitHub issue you filed or adopted for a marker (ui-review issue-body prints each marker, without its <!-- -->): later passes update that number and never search for it again. Call it at once after the issue is created or found.",
   design_apps: "The apps set up for UI testing (settings.ui_testing): name, url, repo, whether it is an AidenHQ app and its live-app mode (the most a pass may do; AidenHQ apps are read-only).",
-  design_overview: "Every app set up for UI testing: its settings, its running pass and its last run.",
+  design_overview: "Every app set up for UI testing: its settings (url, repo, schedule, spend mode, live-app mode, daily cap, models, recording), its running pass and its last run (status and cost).",
   design_configure: "Propose the apps tested by the UI Reviewer (settings.ui_testing), the whole list: { apps: [{ name, url, repo?, aidenhq_app?, live_mode?, schedule?, day_cap_usd?, spend?, models?, recording? }] }. Checked whole; on the owner's UI testing page it only proposes: the owner's Save applies it.",
-  design_pass_start: "Start a UI review pass of a configured app: one task for the UI Reviewer against the app's url (or its repo's default branch, never a PR head). depth (default from the app's spend mode): scan (signed out), signed-in or tester (clicking pass). mode may only narrow the app's live_mode. One pass runs per app; a request while one runs is refused.",
+  design_pass_start: "Start a UI review pass of a configured app: one task for the UI Reviewer against the app's url (or its repo's default branch, never a PR head). depth (default from the app's spend mode): scan (signed out), signed-in or tester (clicking pass). mode may only narrow the app's live_mode. One pass runs per app; a request while one runs is refused, and none starts once the app's passes billed its day cap in the last 24 hours.",
   design_pass_stop: "Stop an app's running pass: it frees the app for a new pass.",
   design_evidence_attach: "Attach files of your run to your own task (the before|after images your comment shows). It runs in your session's box, `ui-review attach --run <run> <name>...`, so no image passes through you; called here it refuses and says so.",
   design_image: "One evidence file of a run with its media type and size in bytes: a picture or recording as base64 `data`, a .json, .md or .diff file as `text`; with offset and length, only those bytes of it (read a long text file in parts of 10,000 bytes, each from the `next` the last part returned).",
