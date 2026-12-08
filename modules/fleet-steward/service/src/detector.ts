@@ -307,19 +307,33 @@ export const QUIET_MS = 30 * MIN;
  * freeze the next pass (`main.ts` keeps one running) or keep the pass from writing state. */
 export const CHECK_DEADLINE_MS = 4 * MIN;
 
-/** The task an open `stuck:`/`judgement:` key names. Today's key is the task id (`i.task`, with an `:unpolled`/`:idle-capped`
- * suffix on `stuck`); an older build keyed a task by an 8-hex hash that names nothing. Other groups' keys name no task. */
+/** The id the open `stuck:`/`judgement:` key begins with. Today's key is the task id (`i.task`, with an `:unpolled`/`:idle-capped`
+ * suffix on `stuck`); an older build keyed a task by an 8-hex hash that names nothing. */
+const keyId = (group: string, key: string): string => key.slice(group.length + 1).split(":")[0]!;
+
+/** The task an open `stuck:`/`judgement:` key names. Today's key is the task id; an older build keyed a task by an 8-hex hash that
+ * names nothing. Other groups' keys name no task. */
 const taskKeyed = (group: string, key: string, open?: Open): string | undefined => {
   if (group !== "stuck" && group !== "judgement") return undefined;
   if (open?.task) return open.task;
-  const id = key.slice(group.length + 1).split(":")[0]!;
+  const id = keyId(group, key);
   return id && !/^[0-9a-f]{8}$/i.test(id) ? id : undefined;
+};
+
+/** The id the not-completed path probes for an open `stuck:`/`judgement:` key: `taskKeyed`'s task id, or the 8-hex id an older
+ * build keyed the incident with. That hash names no live task today, but only the control plane's own 404 confirms it is gone, so
+ * a live 8-hex task, a 5xx and a timeout all keep the key. Other groups' keys name no task. */
+const probeKeyed = (group: string, key: string, open?: Open): string | undefined => {
+  if (group !== "stuck" && group !== "judgement") return undefined;
+  if (open?.task) return open.task;
+  return keyId(group, key) || undefined;
 };
 
 /** One tick: run the checks, open what tripped, close what recovered, file once for whatever is new. Marked filed only when the kernel took it. Within `quietMs` of the last filing only a new critical incident files. `jam`: a task for the Steward naming the jammed gates' keys, never the owner.
  * Each check is bounded: one that throws or does not settle before its deadline is "not completed", so its group keeps its
  * incidents open, the other groups still run, and `log` names what did not finish. An open `stuck:`/`judgement:` key whose own
- * task the control plane answers 404 for retires even then, so a group that cannot be evaluated cannot hold a gone task's key. */
+ * task the control plane answers 404 for retires even then, so a group that cannot be evaluated cannot hold a gone task's key: a
+ * current key by its task id, a legacy 8-hex key by the hash itself (404 retires it, a live row or an unknown read does not). */
 export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: { incidents: { key: string }[]; recovered: { key: string }[] }) => Promise<boolean>, notify: (text: string) => Promise<void>, now = new Date(), quietMs = 0, acting?: (task: string) => Promise<string | undefined>, jam?: (keys: string[]) => Promise<void>, opts: { log?: (msg: string, f?: Record<string, unknown>) => void; deadlineMs?: number; gone?: GoneTasks } = {}): Promise<void> {
   const s = detectorState(kv);
   const at = now.toISOString();
@@ -347,12 +361,12 @@ export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: {
       // A group that couldn't be evaluated to completion still retires an open key whose own task is definitely gone. Other keys
       // stay open, and a failed or live read changes nothing.
       if (!opts.gone) continue;
-      const ids = Object.entries(s.open).filter(([key]) => key.startsWith(`${group}:`)).map(([key, o]) => taskKeyed(group, key, o)).filter((id): id is string => Boolean(id));
+      const ids = Object.entries(s.open).filter(([key]) => key.startsWith(`${group}:`)).map(([key, o]) => probeKeyed(group, key, o)).filter((id): id is string => Boolean(id));
       const goneIds = await within(() => opts.gone!.read(group, ids));
       if (!goneIds) continue;
       for (const [key, o] of Object.entries(s.open)) {
         if (!key.startsWith(`${group}:`)) continue;
-        const id = taskKeyed(group, key, o);
+        const id = probeKeyed(group, key, o);
         if (!id || !goneIds.has(id)) continue;
         delete s.open[key];
         // Never told anyone it was down: nothing to say about it coming back.
