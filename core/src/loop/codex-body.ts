@@ -147,8 +147,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       let turn = 1;
       let nudged = 0;
       // What a turn sent back for its markup asked for (a close, its note, a report): the next turn's state carries it.
-      // What the turns sent back (for markup or an unarmed follow-up) asked for: a close, its note, a report. The next turn's state carries it.
-      let carried: Pick<RunState, "close" | "closeNote" | "reported"> | undefined;
+      // What the turns sent back (for markup or an unarmed follow-up) did: a close, its note, a report, work and steps. The next turn's state carries it.
+      let carried: (Pick<RunState, "close" | "closeNote" | "reported" | "worked"> & { steps: number }) | undefined;
       let markup = false;
       // Whether a final promising a follow-up was sent back once (the loop's rule), and whether an earlier turn armed a wake.
       let followUp = false;
@@ -158,13 +158,19 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         const end = await run(a, `codex:${turn}`, { ...ask, ...prompt });
         if ("kind" in end) {
           const said = `**Couldn't start:** ${end.why}. ${AGAIN}`;
-          if (chat) return { reply: said };
+          // What an earlier turn did still stands: its close, and its report or close note. A close answers the comments those turns read;
+          // with none, they stay owed.
+          const close = carried?.close ? { close: carried.close } : {};
+          if (carried?.close) for (let t = 1; t < turn; t++) await a.step(`codex:${t}:read`, () => d.inbox.settle({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, item: a.item, authority: a.authority }, sandboxIdOf(a.item, `codex:${t}`)));
+          if (chat) return { reply: said, ...close };
           await a.notice(`refused:${turn}`, said);
-          return {};
+          const record = carried?.reported ?? carried?.closeNote;
+          return { ...(record ? { reply: record } : {}), ...close };
         }
         const own = RunState.parse(end.runState ?? {});
-        const state = carried ? { ...own, ...(own.close ? {} : { close: carried.close, closeNote: carried.closeNote }), reported: [carried.reported, own.reported].filter(Boolean).join("\n\n") || undefined } : own;
-        const carry = () => (carried = { close: state.close, closeNote: state.closeNote, reported: state.reported });
+        const state = carried ? { ...own, ...(own.close ? {} : { close: carried.close, closeNote: carried.closeNote }), reported: [carried.reported, own.reported].filter(Boolean).join("\n\n") || undefined, worked: own.worked || carried.worked } : own;
+        const steps = end.steps + (carried?.steps ?? 0);
+        const carry = () => (carried = { close: state.close, closeNote: state.closeNote, reported: state.reported, worked: state.worked, steps });
         if (end.exit === "done" && leaksMarkup(end.final)) {
           if (!markup) {
             markup = true;
@@ -199,7 +205,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           continue;
         }
         // An Engineer's run that only wrote a message goes back, a few times, then says it stopped (legacy MAX_RAN_TRIES).
-        if (engineer && !chat && madeNoChange(end, state)) {
+        if (engineer && !chat && madeNoChange({ ...end, steps }, state)) {
           if (nudged++ < NO_WORK_RETRIES) {
             turn++;
             prompt = { prompt: NO_WORK_CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${NO_WORK_CONTINUE}` };
@@ -216,8 +222,10 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         if (end.exit === "done" && !out.failed) for (let t = 1; t <= turn; t++) await a.step(`codex:${t}:read`, () => d.inbox.settle({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, item: a.item, authority: a.authority }, sandboxIdOf(a.item, `codex:${t}`)));
         // A chat is told how its run failed where it asked (legacy's failure reply); a task gets the notice.
         if (chat && out.failed && out.notice) return { reply: out.notice, ...(out.close ? { close: out.close } : {}) };
-        if (out.notice) await a.notice(`outcome:${turn}`, out.notice);
-        return { ...(out.reply ? { reply: out.reply } : {}), ...(out.close ? { close: out.close } : {}) };
+        // A finished run's note goes with its outcome (finish posts it and tells a requesting agent); a failure notice goes now.
+        const note = out.notice && !out.failed ? out.notice : undefined;
+        if (out.notice && !note) await a.notice(`outcome:${turn}`, out.notice);
+        return { ...(out.reply ? { reply: out.reply } : {}), ...(note ? { note } : {}), ...(out.close ? { close: out.close } : {}) };
       }
     } catch (e) {
       // Waiting on the box unwinds the body; the acknowledgement stays armed across that wait.

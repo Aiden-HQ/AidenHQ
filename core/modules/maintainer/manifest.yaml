@@ -50,6 +50,7 @@ agents:
       - maintainer.resolved-check
       - tasks.delegate-work
     connections:
+      core?: [fleet_catalog, fleet_status]
       github?:
         - github_issue_read
         - github_search_issues

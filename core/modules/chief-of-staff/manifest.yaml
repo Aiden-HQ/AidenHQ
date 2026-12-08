@@ -91,6 +91,7 @@ agents:
         - task_stale
         - task_snooze
         - task_pass_on
+        - notify_recent
     max_parallel: 2
     teammate:
       job: Chief of staff
@@ -257,6 +258,7 @@ agents:
         - task_recurring
         - task_merge
         - task_pass_on
+        - fleet_catalog
     max_parallel: 3
     teammate:
       job: Researcher
@@ -324,6 +326,11 @@ prompts:
     when:
       tools:
         - core.notify
+  - id: owner-messages
+    file: prompts/owner-messages.md
+    when:
+      tools:
+        - core.notify_recent
   - id: deciding
     file: prompts/deciding.md
     when:

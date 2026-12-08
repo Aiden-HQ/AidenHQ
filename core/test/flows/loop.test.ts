@@ -143,6 +143,29 @@ test("NO_REPLY posts nothing", async () => {
   expect((await w.attempts(task))[0]?.state).toBe("done");
 });
 
+test("words ending in a NO_REPLY line are the run's note: posted on the task in place of the close note, relayed to no one", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'task_close')", [w.ws, agent]);
+  w.or.reply({ events: calls(fnCall("x1", "core__task_close", '{"status":"done","note":"Closed."}')) }, { events: answer("Checked the PR: merged.\nNO_REPLY") });
+  const t = await w.task(agent, { title: "check" });
+  await w.settled(t);
+  expect((await w.comments(t)).filter((c) => c.author.kind === "agent").map((c) => [c.kind, c.body])).toEqual([["notice", "Checked the PR: merged."]]);
+});
+
+test("refused calls are answered and never fail the run as malformed output", async () => {
+  let ran = 0;
+  w = await loopWorld({ reads: () => (ran++, { kind: "ok", result: "x" }) });
+  const agent = await w.agent("a");
+  await w.tool(agent, "slack", "read");
+  const bad = (id: string) => ({ events: calls(fnCall(id, "slack__read", '{"q":')) });
+  w.or.reply(bad("r1"), bad("r2"), bad("r3"), bad("r4"), { events: calls(fnCall("r5", "slack__read", '{"q":"x"}')) }, { events: answer("ok") });
+  const t = await w.task(agent, { title: "refused" });
+  await w.settled(t);
+  expect(ran).toBe(1);
+  expect((await w.attempts(t))[0]?.state).toBe("done");
+});
+
 test("malformed output is corrected or fails visibly with a settled receipt", async () => {
   let ran = 0;
   w = await loopWorld({ reads: () => (ran++, { kind: "ok", result: "x" }) });

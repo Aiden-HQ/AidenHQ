@@ -85,6 +85,8 @@ agents:
       microsoft_365?: [calendar_list_events, calendar_get_event, outlook_search, outlook_read_thread]
       slack?: read
       glean?: read
+      # The warehouse and pages she reads to answer quick questions (the apps platform, when installed).
+      apps?: [app_view, web_view, warehouse_query]
       aria: [aria_config, aria_configure, aria_suggest]
 routines:
   # Run once when the owner sets Aria up (the Board's setup runs it; no schedule, no event): she reads the last four weeks

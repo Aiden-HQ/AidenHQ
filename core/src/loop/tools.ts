@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { AgentNotice, recordNotice } from "../events/index.ts";
 import { Actor, AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
-import { forget, note, view as memoryView } from "../memory/index.ts";
+import { forget, note, read as memoryRead, rewrite, view as memoryView } from "../memory/index.ts";
 import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../notify/index.ts";
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
@@ -41,6 +41,8 @@ const FANOUT_RESULT_MAX = 2_000;
 const LIST_MAX = 50;
 // A page of one comment, or of comments read on from a point, that `task_get` returns: a small reply (R:design.small-replies).
 const READ_FULL = 8_000;
+// A page of `memory_read` stays inside one fenced tool result.
+const MEMORY_PAGE = 12_000;
 // `task_attachment` reads a file as text only when its type says it is text, a page of this many characters at a time.
 const TEXT_MIME = /^(text\/|application\/(json|xml|yaml|x-yaml|toml|x-ndjson)\b|[^;]*\+(json|xml)\b)/i;
 const ATTACHMENT_PAGE = 8_000;
@@ -114,9 +116,15 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
           const { rows } = await w.tx.query("select status from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, t.id]);
           const shut = z.object({ status: z.string() }).parse(rows[0]).status;
           const closed = shut === "done" || shut === "cancelled";
-          // Whoever's comment starts work there (its asker, or a fleet overseer) may take it up: the comment is then the assignee's request.
+          // Whoever's comment starts work there may take it up, the comment then the assignee's request; its own assignee asks nothing of itself.
           const starts = await startsWork(w, t.id, a.agent);
-          if (closed && !starts) return { error: `task #${t.number} is not one you asked for, so your comment can't take it up: ask whoever asked for it, or file a new task for anything still wanted` };
+          // A check-in (a scheduled task's run) comments on its agent's other tasks as new input, as the comment itself does.
+          const own = await w.tx.query(
+            `select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_agent_id = $3 and not (t.created_by->>'kind' = 'agent' and t.created_by->>'agent' = $3::text)
+               and not exists (select 1 from core.tasks r where r.workspace_id = t.workspace_id and r.id = $4 and r.id <> t.id and r.created_by->>'kind' = 'schedule')`,
+            [ws, t.id, a.agent, a.task],
+          );
+          if (closed && (!starts || own.rowCount)) return { error: `task #${t.number} is not one you asked for, so your comment can't take it up: ask whoever asked for it, or file a new task for anything still wanted` };
           // Opened first, so the comment that follows is the assignee's new request, as any delegator's comment is.
           if (closed) await reopen(w, t.id, { by: by.actor, authority: by.authority });
           await comment(w, t.id, { body: p.body, by: by.actor, effect: by.effect });
@@ -126,11 +134,16 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         const r = z.object({ ok: z.string() }).or(z.object({ error: z.string() })).parse(said);
         return "ok" in r ? ok(r.ok) : error("not_delegated", r.error);
       }
-      const starts = await a.comment(name, p.body, t.id);
-      // A closed task stays closed unless the comment carried the owner's word (which reopens it): the answer says which.
-      const still = (t.status === "done" || t.status === "cancelled") && (await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and status in ('done', 'cancelled')", [ws, t.id]))).rowCount;
-      if (still) return ok(`commented, but task #${t.number} is ${t.status} and stays closed; to take it up again, comment with \`reopen: true\` on a task you asked for, or file a new task`);
-      return ok(starts ? "commented" : NO_START);
+      // One keyed action: the comment, and its answer from the task as it stands in the same transaction (only the owner's word
+      // reopens a closed task), so a replay says what the first run did.
+      const said = await a.act(name, async (w, by) => {
+        await comment(w, t.id, { body: p.body, by: by.actor, effect: by.effect });
+        const { rows } = await w.tx.query("select status from core.tasks where workspace_id = $1 and id = $2", [ws, t.id]);
+        const now = z.string().parse(rows[0]?.status);
+        if (now === "done" || now === "cancelled") return `commented, but task #${t.number} is ${now} and stays closed; to take it up again, comment with \`reopen: true\` on a task you asked for, or file a new task`;
+        return (await startsWork(w, t.id, a.agent)) ? "commented" : NO_START;
+      });
+      return ok(z.string().parse(said));
     },
   }),
   report: coreTool({
@@ -173,8 +186,9 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       return ok(p.kind === "done" || p.kind === "info" ? "queued for the owner's next digest" : "queued for the owner's channels");
     },
   }),
+  // Legacy's grant: the chief of staff's and the settler's, the agents that speak to the owner for the fleet.
   notify_recent: coreTool({
-    access: "read", fenced: true,
+    access: "read", fenced: true, granted: true, settler: true,
     text: "What the owner was told in the last 14 days, from any agent or task, and what waits in their next digest: each notice's time, kind, text, task and state, newest first. A long history comes in pages: pass `more_before` back as `before`.",
     // `before`: the `more_before` of the previous page.
     schema: z.object({ before: z.string().regex(NOTICE_CURSOR, "before is the more_before of an earlier page").optional() }),
@@ -447,7 +461,7 @@ ${fence(r.reply, "answer")}`);
   }),
   memory_note: coreTool({
     access: "write", fenced: false,
-    text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link). A note about how a tool or person behaves has as its source the run or tool result that showed it.",
+    text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link). A note about how a tool or person behaves has as its source the run or tool result that showed it. It is in your context from your next run. Memory holds facts; a standing rule goes in your handbook. When memory is full, compact it with memory_rewrite.",
     schema: z.object({ fact: z.string().min(1), src: z.string().min(1) }),
     run: async ({ e, a, ws, name, read }, p) => {
       const day = new Intl.DateTimeFormat("en-CA", { timeZone: e.facts().timezone }).format(e.now());
@@ -468,6 +482,30 @@ ${fence(r.reply, "answer")}`);
         return forget(tx, ws, a.agent, p.fact, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item });
       });
       return "ok" in r ? ok(`forgot ${r.forgotten} fact(s)`) : error(r.code, r.why);
+    },
+  }),
+  memory_read: coreTool({
+    access: "read", fenced: true,
+    text: "Read your memory: its lines (date, src, fact), oldest first, its size against the limit, and its digest (memory_rewrite needs it). A long memory comes in pages: when the reply has `next`, call again with `from` set to it and `digest` set to the first page's digest.",
+    schema: z.object({ from: z.number().int().min(0).optional(), digest: z.string().optional() }),
+    run: async ({ a, ws, read }, p) => {
+      const m = await read(async (tx) => {
+        if (!(await holds(tx, refOf(a)))) throw stale();
+        return memoryRead(tx, ws, a.agent, { from: p.from ?? 0, ...(p.digest ? { digest: p.digest } : {}), page: MEMORY_PAGE });
+      });
+      return "kind" in m ? error(m.code, m.why) : ok(JSON.stringify(m));
+    },
+  }),
+  memory_rewrite: coreTool({
+    access: "write", fenced: false,
+    text: "Replace your memory with `facts` (each {date, src, fact}) to compact it: merge, fix or drop lines, given the `digest` from memory_read (a refusal that it changed means read again). A line you keep unchanged stays as it is; a new or changed one passes a note's checks and counts as your newest. Lines you drop are forgotten, and a fact no line carries any more isn't learned again.",
+    schema: z.object({ facts: z.array(z.object({ date: z.string(), src: z.string(), fact: z.string() })).max(200), digest: z.string().min(1) }),
+    run: async ({ a, ws, name, read }, p) => {
+      const r = await read(async (tx) => {
+        if (!(await holds(tx, refOf(a)))) throw stale();
+        return rewrite(tx, ws, a.agent, p, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item });
+      });
+      return "ok" in r ? ok(`memory rewritten: ${r.size} characters, ${r.forgotten} line(s) dropped`) : error(r.code, r.why);
     },
   }),
   skill_read: coreTool({
