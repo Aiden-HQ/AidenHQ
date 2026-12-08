@@ -44,6 +44,14 @@ The preview shows every file whole for that reason, and the owner reads it befor
 
 ## The flow
 
+In the new core the same flow runs from the Contents tab of a local module's page (`core/web/src/ModuleShare.tsx`). The preview is the library hub's
+`share_preview` (`whole: true`: the kernel's scan, then every file's text) joined with the github module's `publish_tip` read (the tip the share lands on,
+the files it drops from the module's folder, or the refusal as a `conflict`); the browser's Save sends only `{module, repo, ref, source, base, digest}`, from the
+Board session only (`POST /api/library/share`, `src/runtime/share-port.ts`). The kernel reads the module again, refuses a changed digest and files the owner's
+own `github.publish_module` with those files; the write's own check re-reads the tip and refuses a moved branch. The steps below are the legacy ones, kept
+for what each part guards.
+
+
 1. **Preview.** The Share section of a local module's page calls `POST /api/modules/share/preview {module, repo, ref}`,
    which goes to the kernel's `POST /v1/modules/share/preview`.
    - The kernel exports the module at the instance's main.
