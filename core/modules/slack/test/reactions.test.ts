@@ -193,8 +193,10 @@ describe("scanMyReactions", () => {
     expect(third).toEqual({ ok: true, messages: [expect.objectContaining({ channel: "C5" })], nextCursor: null });
     // A continuation re-walks from the start and skips by identity, so the feed is read more than once by design.
     expect(calls.filter((c) => c.includes("reactions.list")).length).toBeGreaterThan(3);
-    // Another account's continuation is refused, never answered short.
-    expect(await scanMyReactions({ emoji: "pushpin", limit: 2, cursor: (first as { nextCursor: string }).nextCursor }, { slack, userId: "U0ELSE" })).toMatchObject({ ok: false });
+    // Another account's or another workspace's continuation is refused, never answered short.
+    const cursor = (first as { nextCursor: string }).nextCursor;
+    expect(await scanMyReactions({ emoji: "pushpin", limit: 2, cursor }, { slack, userId: "U0ELSE" })).toMatchObject({ ok: false });
+    expect(await scanMyReactions({ emoji: "pushpin", limit: 2, cursor }, { slack, userId: ME, teamId: "T-OTHER" })).toMatchObject({ ok: false });
   });
 
   it("stops within the answer's budget and continues from there, so a large set is never cut off mid-answer", async () => {
@@ -207,7 +209,32 @@ describe("scanMyReactions", () => {
     const rest = await scanMyReactions({ emoji: "pushpin", cursor: first.nextCursor }, { slack, userId: ME }, { budget: 100_000 });
     if (!rest.ok) throw new Error(rest.detail);
     expect(rest.nextCursor).toBeNull();
+    // A long walk: every reply, its continuation included, stays inside the budget.
+    const many = fakeSlackByCursor({ start: page(Array.from({ length: 300 }, (_, i) => item(`C${i}`, `${i}.1`))) });
+    let at: string | undefined;
+    let total = 0;
+    for (let n = 0; n < 100; n++) {
+      const r = await scanMyReactions({ emoji: "pushpin", ...(at ? { cursor: at } : {}) }, { slack: many.slack, userId: ME }, { budget: 8_000 });
+      if (!r.ok) throw new Error(r.detail);
+      expect(JSON.stringify({ messages: r.messages, next_cursor: r.nextCursor }).length).toBeLessThan(8_100);
+      total += r.messages.length;
+      if (r.nextCursor === null) break;
+      at = r.nextCursor;
+    }
+    expect(total).toBe(300);
     expect((rest as { messages: unknown[] }).messages).toHaveLength(8 - got);
+  });
+});
+
+describe("include_bots", () => {
+  it("leaves out bot messages only when the search says include_bots: false", async () => {
+    expect(planReactionSearch("slack_search_public", { filters: "hasmy::pushpin:", include_bots: false })).toMatchObject({ kind: "mine", noBots: true });
+    expect(planReactionSearch("slack_search_public", { filters: "hasmy::pushpin:" })).not.toHaveProperty("noBots");
+    const items = [item("C1", "1.1"), item("C1", "1.2", "pushpin", [ME], { bot_id: "B1" }), item("C1", "1.3", "pushpin", [ME], { subtype: "bot_message" })];
+    const { slack } = fakeSlack([page(items), page(items)]);
+    const ts = (r: Awaited<ReturnType<typeof scanMyReactions>>) => (r.ok ? r.messages.map((m) => m.ts) : r.detail);
+    expect(ts(await scanMyReactions({ emoji: "pushpin", noBots: true }, { slack, userId: ME }))).toEqual(["1.1"]);
+    expect(ts(await scanMyReactions({ emoji: "pushpin" }, { slack, userId: ME }))).toEqual(["1.1", "1.2", "1.3"]);
   });
 });
 

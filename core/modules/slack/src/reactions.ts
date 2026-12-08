@@ -5,6 +5,7 @@
 // `hasmy::<emoji>:` names: this plans that call, scans every page and answers in the search tool's result shape. Anything
 // it can't answer is a refusal that says the set is unknown, never an empty successful page. Ported from legacy
 // slack-mcp's reactions.ts; the kernel's sweep runs it once per connected workspace.
+import { createHash } from "node:crypto";
 import { isMap, type HostApi } from "@aidenhq/core-sdk";
 
 type Obj = Record<string, unknown>;
@@ -32,7 +33,7 @@ const NEGATED_REACTION = /^-has(my)?::/;
 const MODIFIER = /^-?(?:in|from|to|with|creator|is|has|hasmy|before|after|on|during|type|content_type):/;
 
 // The search tool's own options: each is reproduced by this path, harmless to it (a boost, a context length, a bot
-// switch, a direction with no `sort`), or refused with a reason; an unknown option is refused too, so a narrowing or
+// switch, honoured, a direction with no `sort`), or refused with a reason; an unknown option is refused too, so a narrowing or
 // ordering the scan can't repeat is never silently dropped.
 const KNOWN_OPTIONS = new Set([
   "query", "keywords", "natural_language_query", "filters", "limit", "cursor", "channel_types", "content_types", "after", "before", "sort", "sort_dir",
@@ -51,7 +52,7 @@ export interface ReactionMessage {
 /** What to do with a search call: `pass` sends it to Slack; `mine` answers it from `reactions.list`; `unsupported` is a filters-only reaction search this path can't compute (refused). */
 export type ReactionPlan =
   | { kind: "pass" }
-  | { kind: "mine"; emoji: string; filter: string; publicOnly: boolean; limit?: number; cursor?: string }
+  | { kind: "mine"; emoji: string; filter: string; publicOnly: boolean; noBots?: true; limit?: number; cursor?: string }
   | { kind: "unsupported"; filter: string; reason: string };
 
 type ChannelKind = "public" | "private" | "im" | "mpim";
@@ -118,7 +119,9 @@ export function planReactionSearch(name: string, args: Record<string, unknown>):
   const n = Number(args.limit);
   const limit = Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), MAX_LIMIT) : undefined;
   const cursor = text(args.cursor) || undefined;
-  return { kind: "mine", emoji: match[2]!, filter: only, publicOnly, ...(limit ? { limit } : {}), ...(cursor ? { cursor } : {}) };
+  // Slack's own switch, said outright: a message a bot posted is left out.
+  const noBots = args.include_bots === false || text(args.include_bots) === "false";
+  return { kind: "mine", emoji: match[2]!, filter: only, publicOnly, ...(noBots ? { noBots: true as const } : {}), ...(limit ? { limit } : {}), ...(cursor ? { cursor } : {}) };
 }
 
 function channelKind(c: Obj): ChannelKind | undefined {
@@ -158,8 +161,10 @@ export type ScanResult =
   | { ok: false; detail: string; error?: string; needed?: unknown; method?: string; messages?: ReactionMessage[] };
 
 // A continuation: the caller's `limit` was reached, so the token carries the messages already returned and the upstream page size. A resume walks the feed from the start and skips those by identity: Slack's cursors and numbered pages are positional, so a reaction removed between calls shifts every later page; identity is the only stable key. A walk that began at a caller-supplied Slack cursor keeps it (`from`).
-type Position = { n: number; seen: string[]; from?: string; e: string; pub: boolean; u: string; s: string };
+// `seen` is the returned messages' keys, back to back (each KEY_LEN characters).
+type Position = { n: number; seen: string; from?: string; e: string; pub: boolean; b: boolean; u: string; t: string; s: string };
 const POSITION = "aidenhq:pos:";
+const KEY_LEN = 11;
 const encodePosition = (pos: Position): string => `${POSITION}${Buffer.from(JSON.stringify(pos)).toString("base64url")}`;
 function decodePosition(value: string): Position | undefined {
   if (!value.startsWith(POSITION)) return undefined;
@@ -168,22 +173,25 @@ function decodePosition(value: string): Position | undefined {
     if (!isMap(v)) return undefined;
     const n = Number(v.n);
     if (!Number.isInteger(n) || n <= 0) return undefined;
-    const seen = Array.isArray(v.seen) ? v.seen.filter((k): k is string => typeof k === "string" && k.length > 0 && k.length < 300) : [];
+    const seen = typeof v.seen === "string" && v.seen.length % KEY_LEN === 0 ? v.seen : "";
     const from = typeof v.from === "string" && v.from ? v.from : undefined;
     const e = typeof v.e === "string" ? v.e : undefined;
     const pub = v.pub === true;
+    const b = v.b === true;
     const u = typeof v.u === "string" ? v.u : undefined;
+    const t = typeof v.t === "string" ? v.t : undefined;
     const s = typeof v.s === "string" ? v.s : undefined;
-    if (e === undefined || u === undefined || s === undefined) return undefined;
-    return { n, seen, ...(from ? { from } : {}), e, pub, u, s };
+    if (e === undefined || u === undefined || t === undefined || s === undefined) return undefined;
+    return { n, seen, ...(from ? { from } : {}), e, pub, b, u, t, s };
   } catch {
     return undefined;
   }
 }
 
-const messageOf = (item: Obj, emoji: string, userId: string): ReactionMessage | undefined => {
+const messageOf = (item: Obj, emoji: string, userId: string, noBots: boolean): ReactionMessage | undefined => {
   if (item.type !== "message" || !isMap(item.message)) return undefined;
   const m = item.message;
+  if (noBots && (m.bot_id !== undefined || m.subtype === "bot_message")) return undefined;
   const channel = strOf(item.channel) ?? "";
   const ts = strOf(m.ts) ?? "";
   if (!channel || !ts) return undefined;
@@ -193,6 +201,9 @@ const messageOf = (item: Obj, emoji: string, userId: string): ReactionMessage | 
   const thread_ts = strOf(m.thread_ts), text = strOf(m.text), user = strOf(m.user), permalink = strOf(m.permalink);
   return { channel, ts, ...(thread_ts !== undefined ? { thread_ts } : {}), ...(text !== undefined ? { text } : {}), ...(user !== undefined ? { user } : {}), ...(permalink !== undefined ? { permalink } : {}) };
 };
+
+// A message's identity in a continuation: a short hash of channel and ts, so a long walk's cursor stays small.
+const keyOf = (m: ReactionMessage): string => createHash("sha256").update(`${m.channel}\u0000${m.ts}`).digest("base64url").slice(0, KEY_LEN);
 
 type Got = { ok: true; json: Obj; headers: Record<string, string> } | { ok: false; detail: string; error?: string; needed?: unknown; method: string };
 
@@ -224,7 +235,7 @@ async function getJson(slack: SlackGet, method: string, params: Record<string, s
 }
 
 /** Every page of the signed-in user's reactions, filtered to one emoji and deduplicated by channel + ts (Slack lists a message once per reaction). A failed or refused page is not a partial set: `ok: false`, so the caller says the set is unknown. `publicOnly` drops what a public-only search may not show (private channel, DM, group DM), classified via `conversations.info`; a channel it can't classify fails the scan rather than being guessed. */
-export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolean; scopes?: Set<string>; limit?: number; cursor?: string }, signIn: { slack: SlackGet; userId: string }, o: ScanOptions = {}): Promise<ScanResult> {
+export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolean; noBots?: boolean; scopes?: Set<string>; limit?: number; cursor?: string }, signIn: { slack: SlackGet; userId: string; teamId?: string }, o: ScanOptions = {}): Promise<ScanResult> {
   const sleep = o.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const now = o.now ?? Date.now;
   const deadline = now() + (o.deadlineMs ?? DEFAULT_DEADLINE_MS);
@@ -238,11 +249,11 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
   const visibility = new Map<string, boolean>();
   const start = plan.cursor ?? "";
   const position = decodePosition(start);
-  // A continuation names the search that issued it (emoji, channel scope, Slack account, granted search scopes): `seen` keys identify messages, not one account's or scope set's view, so reuse after any of those changes is refused rather than answered short. The scope set is sorted so its order can't change the identity.
+  // A continuation names the search that issued it (emoji, channel scope, bots, Slack user and workspace, granted search scopes): `seen` keys identify messages, not one account's or scope set's view, so reuse after any of those changes is refused rather than answered short. The scope set is sorted so its order can't change the identity.
   const granted = [...(plan.scopes ?? [])].sort().join(",");
-  const scopeKey = { e: plan.emoji, pub: Boolean(plan.publicOnly), u: signIn.userId, s: granted };
-  if (position && (position.e !== scopeKey.e || position.pub !== scopeKey.pub || position.u !== scopeKey.u || position.s !== scopeKey.s)) {
-    return { ok: false, detail: "the cursor belongs to a different reaction search (another emoji, channel scope, Slack account or set of granted scopes); start it without a cursor" };
+  const scopeKey = { e: plan.emoji, pub: Boolean(plan.publicOnly), b: Boolean(plan.noBots), u: signIn.userId, t: signIn.teamId ?? "", s: granted };
+  if (position && (position.e !== scopeKey.e || position.pub !== scopeKey.pub || position.b !== scopeKey.b || position.u !== scopeKey.u || position.t !== scopeKey.t || position.s !== scopeKey.s)) {
+    return { ok: false, detail: "the cursor belongs to a different reaction search (another emoji, channel scope, bot setting, Slack account or workspace, or set of granted scopes); start it without a cursor" };
   }
   let cursor = position ? position.from ?? "" : start;
 
@@ -273,12 +284,12 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
   let numberedSize = 0;
   // Upstream page size: the caller's `limit` when larger than the default, never smaller: a small limit mustn't turn one scan into hundreds of requests.
   const pageSize = position?.n ?? Math.min(MAX_LIMIT, Math.max(plan.limit ?? DEFAULT_LIMIT, DEFAULT_LIMIT));
-  for (const k of position?.seen ?? []) seen.add(k);
+  for (let i = 0; i < (position?.seen.length ?? 0); i += KEY_LEN) seen.add(position?.seen.slice(i, i + KEY_LEN) ?? "");
   // The caller's `limit` bounds one answer; when reached the scan stops and returns a continuation resuming exactly where it stopped (mid-page included); `null` means exhausted.
   const reachedLimit = () => plan.limit !== undefined && messages.length >= plan.limit;
   // Past the limit the rest of the feed is walked only to learn whether one more match exists, so a continuation is never an empty page (which callers read as unknown).
   let full = false;
-  const continuation = () => encodePosition({ n: pageSize, seen: [...seen], ...scopeKey, ...(position?.from ?? (!position && start) ? { from: position?.from ?? start } : {}) });
+  const continuation = () => encodePosition({ n: pageSize, seen: [...seen].join(""), ...scopeKey, ...(position?.from ?? (!position && start) ? { from: position?.from ?? start } : {}) });
   for (let page = 0; page < maxPages; page++) {
     if (cursor) cursors.add(cursor);
     // The page-size parameter follows the shape: `limit` with a cursor, `count` with a numbered page; `count` rides along on the first request so a numbered answer keeps one page boundary.
@@ -299,9 +310,9 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
     for (let i = 0; i < items.length; i++) {
       const item: unknown = items[i];
       if (!isMap(item)) continue;
-      const message = messageOf(item, plan.emoji, signIn.userId);
+      const message = messageOf(item, plan.emoji, signIn.userId, plan.noBots === true);
       if (!message) continue;
-      const key = `${message.channel}\u0000${message.ts}`;
+      const key = keyOf(message);
       if (seen.has(key)) continue;
       if (plan.publicOnly || plan.scopes) {
         const show = await visible(message.channel);
@@ -316,10 +327,17 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
         if (!show) continue;
       }
       if (full) return { ok: true, messages, nextCursor: continuation() };
-      // One message always goes in so an oversized message can't loop forever; the rest becomes a continuation rather than an answer past the budget.
+      // The whole reply fits the budget, its continuation included (which carries every message returned so far). One message
+      // always goes in so an oversized message can't loop forever; the rest becomes a continuation.
       const size = Buffer.byteLength(JSON.stringify(message), "utf8") + 1;
-      if (messages.length && bytes + size > budget) return { ok: true, messages, nextCursor: continuation() };
       seen.add(key);
+      const after = continuation().length;
+      if (messages.length && bytes + size + after > budget) {
+        seen.delete(key);
+        return { ok: true, messages, nextCursor: continuation() };
+      }
+      // Rare: a walk so long that its continuation alone no longer fits one answer fails loudly rather than losing its place.
+      if (after > budget) return { ok: false, detail: `the continuation of a walk that has returned ${seen.size - 1} messages no longer fits one answer; start without a cursor and a larger limit` };
       messages.push(message);
       bytes += size;
       if (reachedLimit()) full = true;
@@ -346,11 +364,11 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
     return { ok: true, messages, nextCursor: null };
   }
   // The cap: what was verified is real; hand it back with a continuation resuming past this page rather than discarding it for an error a retry would repeat.
-  if (full && cursor) return { ok: true, messages, nextCursor: encodePosition({ n: pageSize, seen: [...seen], ...scopeKey, from: cursor }) };
+  if (full && cursor) return { ok: true, messages, nextCursor: encodePosition({ n: pageSize, seen: [...seen].join(""), ...scopeKey, from: cursor }) };
   // Numbered pages have no cursor to resume from: a capped walk fails with the verified matches riding along, saying the set is unknown.
   const capped = `reactions.list's pages ran past the scan's ${maxPages}-page limit before the set ended`;
   if (full || numbered !== undefined) return { ok: false, detail: capped, ...(messages.length ? { messages } : {}) };
-  return { ok: true, messages, nextCursor: cursor ? encodePosition({ n: pageSize, seen: [...seen], ...scopeKey, from: cursor }) : null };
+  return { ok: true, messages, nextCursor: cursor ? encodePosition({ n: pageSize, seen: [...seen].join(""), ...scopeKey, from: cursor }) : null };
 }
 
 /** The search tool's result shape: `next_cursor: null` only when the set is complete. */
@@ -365,7 +383,9 @@ const unknownSet = (detail: string, messages?: ReactionMessage[]): ReactionAnswe
 export async function serveReactionSearch(plan: Exclude<ReactionPlan, { kind: "pass" }>, slack: SlackGet, o: ScanOptions = {}): Promise<ReactionAnswer> {
   if (plan.kind === "unsupported") return unknownSet(plan.reason);
   const now = o.now ?? Date.now;
-  const me = await getJson(slack, "auth.test", {}, { deadline: now() + (o.deadlineMs ?? DEFAULT_DEADLINE_MS), now, sleep: o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))) });
+  // One deadline for the sign-in's check and the scan after it.
+  const deadline = now() + (o.deadlineMs ?? DEFAULT_DEADLINE_MS);
+  const me = await getJson(slack, "auth.test", {}, { deadline, now, sleep: o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))) });
   if (!me.ok) return unknownSet(AUTH_ERROR.test(me.detail) ? `Slack refused the sign-in (${me.detail}); reconnect Slack in Settings → Connections` : me.detail);
   const userId = typeof me.json.user_id === "string" && me.json.user_id ? me.json.user_id : undefined;
   if (!userId) return unknownSet("Slack's sign-in names no user, so reactions.list can't be read");
@@ -376,7 +396,8 @@ export async function serveReactionSearch(plan: Exclude<ReactionPlan, { kind: "p
   if (plan.publicOnly && !scopes.has(SEARCH_SCOPE.public)) return unknownSet("the sign-in has no search:read.public scope, so public search isn't granted (reconnect Slack in Settings → Connections and allow it)");
   // With none of those scopes granted every match would be dropped: a missing permission, not a completed search with no matches.
   if (!plan.publicOnly && !Object.values(SEARCH_SCOPE).some((s) => scopes.has(s))) return unknownSet("the sign-in has no search scope for any conversation kind (public, private, im, mpim), so the all-channels search isn't granted (reconnect Slack in Settings → Connections and allow one)");
-  const scan = await scanMyReactions({ ...plan, scopes }, { slack, userId }, o);
+  const teamId = typeof me.json.team_id === "string" ? me.json.team_id : "";
+  const scan = await scanMyReactions({ ...plan, scopes }, { slack, userId, teamId }, { ...o, now, deadlineMs: Math.max(0, deadline - now()) });
   if (scan.ok) return { result: { messages: scan.messages, next_cursor: scan.nextCursor } };
   if (scan.error === "missing_scope") {
     const scope = (Array.isArray(scan.needed) ? scan.needed.filter((s) => typeof s === "string").join(",") : text(scan.needed)) || "reactions:read";
