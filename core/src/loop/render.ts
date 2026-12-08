@@ -52,7 +52,8 @@ const holds = (t: z.infer<typeof Test>, a: AgentView): boolean[] => [
 ];
 export const applies = (p: PromptApplies, a: AgentView) => holds(p.when ?? {}, a).every(Boolean) && !holds(p.unless ?? {}, a).some(Boolean);
 
-export type Facts = { ownerName: string; timezone: string; timeFormat: "12h" | "24h"; agentsOrgs: string[] };
+// `productRepo`, `instanceRepo`: the install's settings (github_product_repo, instance_repo), named so a run never guesses them.
+export type Facts = { ownerName: string; timezone: string; timeFormat: "12h" | "24h"; agentsOrgs: string[]; productRepo?: string; instanceRepo?: string };
 // A thread line or input, classified by the shell from its verified author: only the owner principal is a user turn.
 // `operator`: the owner's operator (their own Claude) posted it for them, as code recorded from how it came in.
 // `kind`: the body kind of an input that is no comment (a reminder, a wake), which `contextBlocks` frames in one fixed line.
@@ -190,5 +191,7 @@ function factsLine(f: Facts, now: Date): string {
   const orgs = f.agentsOrgs.map((o) => (o === "local" ? "`local` on this server (its repositories are `local/<name>`)" : `\`${o}\` on GitHub`));
   if (orgs.length === 1) out.push(`This AidenHQ's agents org is ${orgs[0]}.`);
   if (orgs.length > 1) out.push(`This AidenHQ's agents orgs are ${orgs.join(" and ")}; a new repository goes in \`${f.agentsOrgs[0]}\`, and each existing one stays where it is.`);
+  const repos = [f.productRepo ? `the AidenHQ product's code is \`${f.productRepo}\`` : "", f.instanceRepo ? `this install's instance repository is \`${f.instanceRepo}\`` : ""].filter(Boolean);
+  if (repos.length) out.push(`Repositories by their exact names: ${repos.join("; ")}.`);
   return out.join("\n\n");
 }

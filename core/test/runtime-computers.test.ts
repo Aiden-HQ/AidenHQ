@@ -66,7 +66,7 @@ test("listed repos: strings, { repo } entries and an object's keys at the declar
   expect(listedRepos(host, (k) => values[k]).sort()).toEqual(["acme/api", "acme/web", "ship-only/app"]);
 });
 
-test("an agent's prompt facts carry the fleet org the settings hold, live", async () => {
+test("an agent's prompt facts carry the fleet org and the product and instance repos the settings hold, live", async () => {
   const { kernelFacts } = await import("../src/lifecycle/index.ts");
   const { repoSettings } = await import("../src/runtime/index.ts");
   const held: Record<string, string> = {};
@@ -74,6 +74,10 @@ test("an agent's prompt facts carry the fleet org the settings hold, live", asyn
   expect(facts().agentsOrgs).toEqual(["local"]);
   held.github_fleet_org = "acme-agents";
   expect(facts().agentsOrgs).toEqual(["acme-agents", "local"]);
+  expect(facts().productRepo).toBeUndefined();
+  held.github_product_repo = "Acme-HQ/Product";
+  held.instance_repo = "acme-agents/instance";
+  expect([facts().productRepo, facts().instanceRepo]).toEqual(["Acme-HQ/Product", "acme-agents/instance"]);
 });
 
 test("a fresh install's local instance repository is created once, with a commit on main the code host can read", async () => {

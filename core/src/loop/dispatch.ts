@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { AttemptCtx } from "../work/index.ts";
 import type { CodeSession } from "../sandbox/index.ts";
 import type { ToolResult } from "../writes/index.ts";
@@ -20,7 +21,14 @@ export type CallOutcome = {
   closeNote?: string;
   reply?: string;
   images?: string[];
+  // The call armed a wake of this task: a reminder, a blocker, a Codex turn's question, or a tool whose answer says `armed: true` (a module's wait).
+  armed?: true;
 };
+
+// The core tools that arm a wake of the run's task when they go through (the loop's `ask` returns its answer: nothing is left armed).
+const ARMS = new Set(["remind_at", "task_block"]);
+const Armed = z.looseObject({ armed: z.literal(true) });
+const armedBy = (result: unknown) => Armed.safeParse(result).success;
 
 export type DispatchDeps = {
   // Keeps the run's lease while a long call runs.
@@ -67,6 +75,7 @@ export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; 
       ...(r.close ? { close: r.close, ...(r.note !== undefined ? { closeNote: r.note } : {}) } : {}),
       ...(r.reply ? { reply: r.reply } : {}),
       ...(r.images ? { images: r.images } : {}),
+      ...(!r.error && ARMS.has(tool.tool) ? { armed: true as const } : {}),
     };
   }
   if (tool.connection === WEB) {
@@ -85,5 +94,5 @@ export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; 
   const use = () => d.beating(() => a.tool(name, { connection: tool.connection, tool: tool.tool, args, ...(c.detach ? { detachDelivery: true } : {}) }));
   // A write may wait on the owner's decision or its delivery; that wait is not idle time.
   const r = await (tool.access === "read" ? use() : d.waiting(use));
-  return { output: resultText(r, tool), moved: r.kind === "ok" || r.kind === "unknown" };
+  return { output: resultText(r, tool), moved: r.kind === "ok" || r.kind === "unknown", ...(r.kind === "ok" && armedBy(r.result) ? { armed: true as const } : {}) };
 }

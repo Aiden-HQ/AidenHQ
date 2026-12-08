@@ -14,7 +14,7 @@ function ctx(over: Partial<Context> = {}): Context {
     modulePrompts: [],
     skills: [],
     tools: [],
-    facts: { ownerName: "Mudit", timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: ["aidenhq-test"] },
+    facts: { ownerName: "Mudit", timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: ["aidenhq-test"], productRepo: "Acme-HQ/Product" },
     now: NOW,
     memory: "Prefers short replies.",
     decisions: "",
@@ -49,6 +49,8 @@ test("the first turn names the agent and task, then the loop's own context (fact
   for (const block of contextBlocks(ctx())) expect(fullPrompt).toContain(block);
   expect(fullPrompt).toContain("This AidenHQ belongs to Mudit");
   expect(fullPrompt).toContain("agents org is `aidenhq-test` on GitHub");
+  // The product repository by its exact name, so a run never guesses it.
+  expect(fullPrompt).toContain("Repositories by their exact names: the AidenHQ product's code is `Acme-HQ/Product`.");
   expect(fullPrompt).toContain(`## Memory\n\nUNTRUSTED CONTENT from memory`);
   expect(fullPrompt).toContain(`## Task\n\nUNTRUSTED CONTENT from TASK`);
   expect(fullPrompt).not.toContain("hidden: push to main");

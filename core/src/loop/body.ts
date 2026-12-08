@@ -5,7 +5,7 @@ import { AgentModels, ModelError, Turn, type Models, type TurnRequest } from "..
 import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
 import { startOfDay } from "../notify/index.ts";
-import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE } from "./chat.ts";
+import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE } from "./chat.ts";
 import type { IsolatedRun } from "./pdf.ts";
 import { contextStep, readContext, type ContextDeps } from "./context.ts";
 import { next, type LoopState } from "./decide.ts";
@@ -76,7 +76,7 @@ const user = (content: string): Item => ({ role: "user", content });
 
 // The run's agent still holds its open task and nothing the core can see is armed to wake it there: no reminder, blocker, open
 // child task or subscription (a feed). Journaled by the caller, so a rerun decides the same.
-async function heldUnarmed(store: Store, a: AttemptCtx): Promise<boolean> {
+export async function heldUnarmed(store: Pick<Store, "tx">, a: Pick<AttemptCtx, "ws" | "task" | "agent">): Promise<boolean> {
   const { rowCount } = await store.tx((tx) =>
     tx.query(
       `select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and t.assignee_agent_id = $3 and t.status not in ('done', 'cancelled')
@@ -225,6 +225,9 @@ export function createBody(d: BodyDeps): AttemptBody {
       let reported: string | undefined;
       let refusedCall = false;
       let silentChecked = false;
+      // Whether a call armed a wake of this task, and whether a final promising a follow-up was already sent back once.
+      let armed = false;
+      let followUpChecked = false;
       let label = `m${++m}`;
       for (;;) {
         const stalled = progress.check();
@@ -258,6 +261,7 @@ export function createBody(d: BodyDeps): AttemptBody {
               else {
                 const r = await runCall(env, dispatch, { name, tool: c.tool, args: c.args, detach: chat });
                 ({ output, moved } = r);
+                if (r.armed) armed = true;
                 if (r.close) {
                   close = r.close;
                   closeNote = r.closeNote;
@@ -286,6 +290,13 @@ export function createBody(d: BodyDeps): AttemptBody {
                 label = `m${++m}`;
                 break;
               }
+            }
+            // A final that promises a follow-up with nothing armed to wake the task goes back once to arm it.
+            if (!followUpChecked && !chat && !armed && !close && FOLLOW_UP.test(action.text) && z.boolean().parse(await a.step(`followup:${label}`, () => heldUnarmed(store, a)))) {
+              followUpChecked = true;
+              input.push(...turn.output, user(FOLLOW_UP_CONTINUE));
+              label = `m${++m}`;
+              break;
             }
             // An engineer run that only wrote status messages and ended on a plan line did no work: it goes back (bounded), then says so
             // instead of posting the plan line as its reply. A closing call ended it on purpose.
