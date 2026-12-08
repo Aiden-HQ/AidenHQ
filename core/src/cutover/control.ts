@@ -78,6 +78,8 @@ export type ControlDeps = {
   /** A loaded module's connection's live check; `serves` tells it apart from the kernel's own rows (the model providers). */
   /** `ownService`: the connection's address is its module's own service (self-hosted Primer), which starts once the new core is open. */
   signin: { check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>; serves(connection: string): boolean; ownService(connection: string): boolean };
+  /** The model providers' own check (the Connections door's Test): it records the provider's status, as a key saved on that door does. */
+  providers?: { ids: readonly string[]; test(id: string): Promise<{ ok: true } | { ok: false; problem: string }> };
   now(): Date;
 };
 
@@ -135,7 +137,7 @@ export async function credentialsCheck(d: Pick<ControlDeps, "ws" | "store" | "va
 
 const OWN_WAIT_MS = 5 * 60_000;
 /** Every connection's live sign-in check; each failure is marked by the check itself and named to the owner in one notice. */
-export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin">, o: { ownWaitMs?: number; pollMs?: number } = {}): Promise<{ connection: string; problem: string }[]> {
+export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin" | "providers" | "settings">, o: { ownWaitMs?: number; pollMs?: number } = {}): Promise<{ connection: string; problem: string }[]> {
   const { rows } = await d.store.pool.query("select name from core.connections where workspace_id = $1 order by name", [d.ws]);
   const failed: { connection: string; problem: string }[] = [];
   // A connection whose main account legacy itself had signed out is not asked again: it needs connecting, as the report says.
@@ -156,6 +158,15 @@ export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin"
       r = await d.signin.check(name);
     }
     if (!r.ok) failed.push({ connection: name, problem: r.problem });
+  }
+  // The model providers are the kernel's own rows: a carried key or sign-in is connected only once its check passes, as a key
+  // pasted on the Connections door is. Only the provider that runs the agents is named when it fails.
+  if (d.providers) {
+    const active = z.string().catch("openrouter").parse((await d.settings.read(d.ws, [{ kind: "setting", key: "model_provider" }]))[0]?.value);
+    for (const id of d.providers.ids) {
+      const r = await d.providers.test(id);
+      if (!r.ok && id === active) failed.push({ connection: id, problem: r.problem });
+    }
   }
   if (failed.length)
     await d.store.tx((tx) =>

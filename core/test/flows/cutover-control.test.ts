@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { accountsLive, askKernel, LEGACY_VAPID, postReport, runStage, serveCutover, signinCheck, stageCopy, type ControlDeps } from "../../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
+import { connectionStatusPort, PROVIDER_CONNECTIONS, providerSignin } from "../../src/board/index.ts";
+import { seedProviders } from "../../src/runtime/index.ts";
 import { AUTH, CONN, importedWorld, KERNEL, LEGACY_SHA, type Imported } from "../cutover-world.ts";
 
 setDefaultTimeout(60_000);
@@ -109,6 +111,31 @@ describe("the cutover's kernel verbs", () => {
     expect((await signinCheck(deps)).map((f) => f.connection)).toEqual([main.connection]);
     expect(asked).not.toContain(main.connection);
     expect((await open.q("select status from core.connections where name = $1", [main.connection]))[0].status).toBe("needs_connect");
+  });
+
+  test("a model provider whose key the cutover carried reads connected once its own check passes, so the model is ready", async () => {
+    open = await importedWorld();
+    const i = open;
+    // The provider row as a held install has it: the key carried into the vault, the connection never checked.
+    await seedProviders(i.w.core.store, i.w.ws);
+    i.vault.put("openrouter_key", "sk-or-carried");
+    const settings = createSettings(i.w.core.store, NO_MODULES);
+    const signin = providerSignin({ store: i.w.core.store, credentials: { secret: (n) => i.vault.get(n), saveSecret: (n, v) => i.vault.put(n, v) }, now: () => Date.now(), log: () => undefined, keys: { openrouter: { secret: "openrouter_key", check: async (k) => (k === "sk-or-carried" ? true : { kind: "auth" as const, message: "no" }) } } });
+    const providers = {
+      ids: PROVIDER_CONNECTIONS.filter((p) => p === "openrouter"),
+      test: async (id: string) => {
+        const r = await signin.test(i.w.ws, "openrouter");
+        return "kind" in r ? { ok: false as const, problem: r.why } : { ok: true as const };
+      },
+    };
+    const port = connectionStatusPort(i.w.core.store, settings);
+    expect((await port.facts(i.w.ws)).model.ready).toBe(false);
+    expect(await signinCheck({ ...control(i), providers })).toEqual([]);
+    expect((await port.facts(i.w.ws)).model.ready).toBe(true);
+    // A key the provider refuses is named, and the connection stays signed out.
+    i.vault.put("openrouter_key", "sk-or-revoked");
+    expect((await signinCheck({ ...control(i), providers })).map((f) => f.connection)).toEqual(["openrouter"]);
+    expect((await port.facts(i.w.ws)).model.ready).toBe(false);
   });
 
   test("a connection to its module's own service is asked again until that service has started, and named only if it never answers", async () => {
