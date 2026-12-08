@@ -66,6 +66,19 @@ test("a docs-only or contributor-markdown change selects the lint suite, which r
   assert.ok(suitesFor(map, ["scripts/prompts/untrusted.md"]).names.includes("lint"));
 });
 
+test("a module's runtime Markdown selects the core suites that run it, so core-pg is not skipped", () => {
+  // A handbook or skill under core/modules/ is product behaviour (CLAUDE.md "Runtime content": the module loader reads it, the
+  // suites assert it), not docs. Filtered as plain Markdown it selected no suite, so a PR renaming design's reviewer handbook
+  // skipped design.test.ts that the slow selection had found.
+  for (const f of ["core/modules/design/agents/ui-reviewer/AGENTS.md", "core/modules/design/skills/ui-review/SKILL.md"]) {
+    const sel = suitesFor(map, [f]);
+    assert.equal(sel.all, false, f);
+    assert.ok(sel.names.includes("core"), `${f} does not select core (core-pg): ${sel.names.join(", ")}`);
+  }
+  // Contributor docs stay docs: they select lint alone, as before.
+  assert.deepEqual(suitesFor(map, ["docs/design/access.md"]), { all: false, names: ["lint"] });
+});
+
 test("a PR that touches a slow test file adds it to the fast pool", () => {
   // google.test.ts (113 s) is over 3 s, so the fast tier leaves it out; a PR that edits it must still run it. Fixed timings around
   // the cutoff pin the rule, not how fast a particular suite happens to run: only the touched slow file comes back.
@@ -90,6 +103,11 @@ test("a PR that touches a module anywhere adds that module's slow test files", (
   // A changed file of an untouched module adds nothing, and neither does the root modules/ tree (not core's modules).
   assert.deepEqual(slowFor(timings, ["core/modules/design/manifest.yaml"], roots).filter((f) => f.startsWith("modules/google/")), []);
   assert.deepEqual(slowFor(timings, ["modules/design/manifest.yaml"], roots), []);
+  // apps-platform's flow tests are named apps-*.test.ts, not apps-platform-*.test.ts: a change under the module still adds them,
+  // or app_view's page-tool assertions (apps-render.test.ts) never run before merge.
+  assert.ok(slowFor(timings, ["core/modules/apps-platform/src/render.ts"], roots).includes("test/flows/apps-render.test.ts"));
+  // Only that module's flows: an unrelated module's change adds no apps-* file.
+  assert.deepEqual(slowFor(timings, ["core/modules/design/manifest.yaml"], roots).filter((f) => f.startsWith("test/flows/apps")), []);
 });
 
 test("a PR that touches no slow file and no module directory adds nothing, so its fast list is today's", () => {

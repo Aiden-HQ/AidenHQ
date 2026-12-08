@@ -1,9 +1,11 @@
 // Which test suites a change needs (ci.yml's checks job), from the map in areas.json, both read from the tested tree.
 // No dependencies: it runs before anything is installed.
 //
-// A file counts when it is under an entry of the map's `markdown` list (Markdown and docs the checks read), or is neither under
-// docs/ nor Markdown. A counted file under `everything` (CI's own definition, shared code) or under no suite's paths selects every suite. A suite's
-// `ignore` lists files and folders under its paths that it does not need (another suite's tests, say).
+// A file counts when it is under an entry of the map's `markdown` list (Markdown and docs the checks read), when it is a module's
+// runtime content (a handbook, skill or prompt under modules/<name>/ or core/modules/<name>/, which the loader reads and the suites
+// assert: CLAUDE.md "Runtime content"), or is neither under docs/ nor Markdown. A counted file under `everything` (CI's own
+// definition, shared code) or under no suite's paths selects every suite. A suite's `ignore` lists files and folders under its paths
+// that it does not need (another suite's tests, say).
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 
@@ -16,7 +18,8 @@ const under = (f: string, p: string) => f === p || f.startsWith(`${p}/`);
 // names test files does not need another suite's, whatever directory of its own paths they sit in.
 const testFiles = (s: Suite) => [...(s.run ?? "").matchAll(/(?:^|\s)\.\/(test\/\S+\.ts)(?=\s|$)/g)].map((m) => `${s.dir ?? s.name}/${m[1]}`);
 const paths = (s: Suite) => [...s.paths, ...testFiles(s)];
-const counted = (map: AreaMap, f: string) => map.markdown.some((p) => under(f, p)) || (!under(f, "docs") && !f.endsWith(".md"));
+const runtimeMarkdown = (f: string) => /^(?:core\/)?modules\/[^/]+\/(?:agents|skills|prompts|kits)\//.test(f) || /^(?:core\/)?modules\/[^/]+\/(?:AGENTS|README|REVIEW)\.md$/.test(f);
+const counted = (map: AreaMap, f: string) => map.markdown.some((p) => under(f, p)) || runtimeMarkdown(f) || (!under(f, "docs") && !f.endsWith(".md"));
 
 /** { all, why, names }: the suites these changed files need. */
 export function suitesFor(map: AreaMap, files: string[]): Selection {
@@ -82,7 +85,8 @@ export function plan(tests: (Test & { job?: string })[]) {
  * tier's test roots from core/package.json), that the diff touches, and every such file of a module the diff touches anywhere
  * under core/modules/<name>/ (a manifest or a source file breaks the module's suite as surely as its test dir does: a manifest once
  * added a tool with no stand-in in the world its suite builds). A flow test named for a module (test/flows/<name>.test.ts, or
- * <name>-<topic>.test.ts) loads that module end to end, so a change to the module's source adds it too. The roots keep the restart
+ * <name>-<topic>.test.ts) loads that module end to end, so a change to the module's source adds it too; FLOW_ALIASES names the
+ * modules whose flow files do not start with their directory name (apps-platform's are apps-*.test.ts). The roots keep the restart
  * and bench tiers (which run only on main) out of a PR leg. `null` files are a diff that can't be computed: every slow file, so a
  * change fails closed instead of skipping what it can't see. `files` are repo-relative, as `git diff --name-only` from the root
  * prints them.
@@ -91,6 +95,9 @@ const SLOW_MS = 3000;
 // A change is repo-relative (`core/modules/<name>/…`); a slow module file is core-relative (`modules/<name>/…`).
 const changedModule = (f: string) => /^core\/modules\/([^/]+)\//.exec(f)?.[1];
 const slowModule = (f: string) => /^modules\/([^/]+)\//.exec(f)?.[1];
+// A module whose flow tests are not named for it: apps-platform's are test/flows/apps*.test.ts, so a change under
+// core/modules/apps-platform/ must add those or the module's page tools (app_view, app_check) never run before merge.
+const FLOW_ALIASES: Record<string, string[]> = { "apps-platform": ["apps"] };
 export function slowFor(timings: Record<string, number>, files: string[] | null, roots: string[]): string[] {
   const slow = Object.entries(timings).filter(([f, ms]) => ms > SLOW_MS && roots.some((r) => under(f, r))).map(([f]) => f);
   if (files === null) return slow.sort();
@@ -98,7 +105,7 @@ export function slowFor(timings: Record<string, number>, files: string[] | null,
   const flowOf = (f: string) => /^test\/flows\/(.+)\.test\.ts$/.exec(f)?.[1];
   const flowOfTouchedModule = (f: string) => {
     const flow = flowOf(f);
-    return flow !== undefined && [...touched].some((m) => flow === m || flow.startsWith(`${m}-`));
+    return flow !== undefined && [...touched].some((m) => [m, ...(FLOW_ALIASES[m] ?? [])].some((n) => flow === n || flow.startsWith(`${n}-`)));
   };
   return slow.filter((f) => files.includes(`core/${f}`) || touched.has(slowModule(f) ?? "") || flowOfTouchedModule(f)).sort();
 }
