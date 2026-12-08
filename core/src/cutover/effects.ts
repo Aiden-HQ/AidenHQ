@@ -199,12 +199,13 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
 async function kernelRecord(ctx: StepCtx, r: LegacyRecord): Promise<void> {
   const { store, ws } = ctx;
   const key = `import:kernel:${r.id}`;
-  if (r.state === "claimed") throw new Error(`kernel record ${r.id} (${r.kind}) is claimed: the freeze should have stopped it, retry the cutover later`);
   await store.tx(async (tx) => {
     if (r.state === "review" || r.state === "owner" || r.state === "approved") {
       await listed(tx, ws, "tail", { kind: "kernel-write", ref: r.id, why: `${r.kind}: cancelled: cutover` });
       await obligation(tx, ws, { key, store: KERNEL, state: `records.${r.state}`, disposition: "history" });
-    } else if (r.state === "unknown") {
+    } else if (r.state === "unknown" || r.state === "claimed") {
+      // Claimed at the drain's end (its executor died with the kernel, or it queued behind the apply lock the cutover holds): it
+      // may or may not have been applied, so it is the owner's to check, as an unknown one is.
       await listed(tx, ws, "tail", { kind: "kernel-write", ref: r.id, why: `${r.kind}: reconcile: its outcome is unknown` });
       await recordNotice(tx, ws, { source: "import", key: `kernel:${r.id}`, actor: SYSTEM, notice: { kind: "alert", text: `A change the system made before the cutover (${r.kind}) may or may not have been applied. Please check its outcome once.` } });
       await obligation(tx, ws, { key, store: KERNEL, state: "records.unknown", disposition: "reconcile" });

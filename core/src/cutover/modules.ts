@@ -188,6 +188,16 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
       }
     }
     // A store a module owns and has no importer for would be carried by nobody: stop, naming both.
+    // A module the new core has but is not running (switched off, or refused at load) imports nothing now: its stores stay in
+    // legacy's data and are listed. One the new core has no row for at all is a stop, as below.
+    const off = !stage && (await ctx.store.pool.query("select 1 from core.modules where workspace_id = $1 and name = $2 and not (enabled and state = 'loaded')", [ctx.ws, module])).rowCount;
+    if (off) {
+      await ctx.store.tx(async (tx) => {
+        for (const s of stores) await listed(tx, ctx.ws, "tail", { kind: "module-store", ref: s.rel, why: `module ${module} is not loaded: not imported (the store stays in legacy's data)` });
+      });
+      counts.dropped.module_off = (counts.dropped.module_off ?? 0) + stores.length;
+      continue;
+    }
     for (const s of stores) if (!declares(declared, s.rel)) throw new Error(`module ${module} owns legacy store ${s.rel} but declares no legacy_import for it`);
     if (!stage) throw new Error(`module ${module} is not loaded: its legacy stores cannot be imported`);
     const dir = join(stage.dir, module);

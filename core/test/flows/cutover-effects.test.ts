@@ -208,8 +208,10 @@ describe("cutover effects", () => {
     expect(await s.w.q("select 1 from core.writes where origin->>'legacy' in ('k1', 'k2')")).toEqual([]);
     expect((await s.w.q("select disposition from cutover.obligations where key like 'import:kernel:%' order by key")).map((r) => r.disposition)).toEqual(["history", "reconcile"]);
     expect((await s.w.q("select 1 from events.log where kind = 'notice.owner'")).length).toBe(1);
+    // Claimed at the drain's end (an executor that died with the kernel, a fleet op queued behind the apply lock): reconciled as unknown.
     rec(s, { id: "k3", state: "claimed", requester: kernel });
-    await expect(importObligations(s.ctx)).rejects.toThrow("claimed");
+    await importObligations(s.ctx);
+    expect((await s.w.q("select disposition from cutover.obligations where key = 'import:kernel:k3'")).map((r) => r.disposition)).toEqual(["reconcile"]);
   });
 
   test("stale authority still refused", async () => {

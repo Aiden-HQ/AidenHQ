@@ -362,6 +362,16 @@ test("a skill naming an unreachable tool refuses its agent", async () => {
   expect(await grantsOf(h, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points"]);
 }, 60_000);
 
+test("a routine's event block may name one resource bare, as legacy manifests did", async () => {
+  const dir = root({ kit });
+  const file = join(dir, "kit", "manifest.yaml");
+  const events = `  kit-events:\n    title: Kit notes arrived\n    agent: kit-bot\n    description: Read the new notes.\n    event: { connection: kit, resource: r1, kind: note }\nprompts:\n`;
+  writeFileSync(file, readFileSync(file, "utf8").replace("prompts:\n", events));
+  h = await world({ local: dir });
+  const [sub] = await h.q("select filter from core.subscriptions where routine = 'kit.kit-events'");
+  expect(sub?.filter).toEqual({ connection: "kit", resource: ["r1"], kind: ["note"] });
+}, 60_000);
+
 test("a routine's event block is its agent's subscription, bound to its schedule and retracted with the routine", async () => {
   const dir = root({ kit });
   const file = join(dir, "kit", "manifest.yaml");

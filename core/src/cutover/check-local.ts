@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest, type Manifest } from "@aidenhq/core-sdk";
-import { readSkillTools } from "../modhost/index.ts";
+import { readRoutineEvent, readSkillTools } from "../modhost/index.ts";
 
 // Checks an instance's local modules (`<instance>/modules/<name>/manifest.yaml`) against the product's official ones
 // (`core/modules/`), as product CI checks the synthetic look-alikes in core/test/fixtures/modules/local: each manifest
@@ -96,6 +96,12 @@ export function checkLocalModules(localDir: string, officialDir: string): { modu
           if (g === undefined || !(listed(tool) || [...(companions.get(t) ?? [])].some(listed))) problems.push(`${m.name}: agent ${key} lists skill ${s}, which calls ${t}: grant ${key} that tool under connections, or drop the skill`);
         }
       }
+    }
+    // Each routine's event block, read as the loader reads it.
+    for (const [rkey, r] of Object.entries(m.manifest.routines ?? {})) {
+      if (!r.event) continue;
+      const read = readRoutineEvent(r.event);
+      if ("problem" in read) problems.push(`${m.name}: routine ${rkey}: ${read.problem}`);
     }
     for (const app of m.manifest.apps ?? []) {
       if (!agents.has(app.owner)) problems.push(`${m.name}: app ${app.name}'s owner ${app.owner} is no module's agent`);

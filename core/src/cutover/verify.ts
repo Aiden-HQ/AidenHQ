@@ -7,7 +7,7 @@ import { WorkspaceId } from "../kinds/index.ts";
 import { canRefresh, connectionDir, StoredToken } from "../modhost/index.ts";
 import type { Store } from "../store/index.ts";
 import { census } from "./census.ts";
-import { legacyReaders, translatedPosition } from "./cursors.ts";
+import { legacyReaders, NO_CONSUMER, translatedPosition } from "./cursors.ts";
 import { withSqlite, type LegacySources } from "./legacy.ts";
 import type { CarriedState } from "./credentials.ts";
 import { KIND } from "./idmap.ts";
@@ -251,7 +251,10 @@ const offsets: Check = async (c) => {
   const [head] = await c.rows(Num, "select coalesce((select position from events.heads where workspace_id = $1), 0) as n", [c.ws]);
   problems.push(...(await c.rows(Id, "select id::text as id from core.subscriptions where workspace_id = $1 and position > $2", [c.ws, head?.n ?? 0])).map((s) => `subscription ${s.id}: position is past the head ${head?.n ?? 0}`));
   const readers = legacyReaders(c.src.root);
+  // A reader the import listed as having no consumer in the new core carries no position.
+  const unread = new Set((await c.rows(z.object({ ref: z.string() }), "select ref from cutover.report where workspace_id = $1 and kind = 'reader' and why = $2", [c.ws, NO_CONSUMER])).map((r) => r.ref));
   for (const r of readers?.readers ?? []) {
+    if (unread.has(r.reader)) continue;
     const [sub] = await c.rows(Pair, "select m.new_id as a, s.position::text as b from cutover.idmap m join core.subscriptions s on s.workspace_id = m.workspace_id and s.id::text = m.new_id where m.workspace_id = $1 and m.kind = 'reader' and m.legacy_id = $2", [c.ws, r.reader]);
     const want = await c.store.tx((tx) => translatedPosition(tx, c.ws, r.acked, readers ?? { pruned: 0, tailSeq: 0 }));
     if (!sub) problems.push(`reader ${r.reader}: no subscription carries it`);
