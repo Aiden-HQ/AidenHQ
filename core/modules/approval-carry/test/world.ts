@@ -118,6 +118,9 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
     sent.push(...out);
     return out;
   };
+  // The kernel's own consumer runs the module's subscriptions; the world parks them so it never delivers (`state = 'behind'`).
+  // A pass is still drained before each hand delivery: if the park were lost the kernel's copy would land first and the hand
+  // delivery below would find nothing to do, so a regression fails the same way every run rather than once under load.
   return Object.assign(h, {
     pr: (f: Parameters<ApprovalCarryWorld["pr"]>[0], n = 7) => answer(`pr:${n}`, { state: "OPEN", base_ref: "main", title: "Add the export", body: "", ...f }).then(() => undefined),
     reviews: (list: Review[], n = 7) => answer(`reviews:${n}`, list.map((r) => ({ reviewer: "maya", state: "APPROVED", at: `2026-12-07T10:00:${String(r.id).padStart(2, "0")}Z`, writer: true, ...r }))).then(() => undefined),
@@ -131,7 +134,10 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
       if ("kind" in r && r.kind === "refused") throw new Error(`setting ${key}: ${JSON.stringify(r)}`);
     },
     github: (kind, data, extra = {}) => invoke("subscriber:approval-carry.on_github", [{ position: extra.position ?? String(pos++), source: "github", kind, actor: { kind: "connector", connection: "github" }, body: { resource: REPO, ...(extra.author ? { author: extra.author } : {}), data } }]),
-    deliver: (handler, kind, body, position) => invoke(`subscriber:approval-carry.${handler}`, [{ position: position ?? String(pos++), source: "core", kind, actor: { kind: "system" }, body }]),
+    deliver: async (handler, kind, body, position) => {
+      await h.core.pass();
+      return invoke(`subscriber:approval-carry.${handler}`, [{ position: position ?? String(pos++), source: "core", kind, actor: { kind: "system" }, body }]);
+    },
     posts: () => sent.filter((e) => e.kind === "call"),
     runs: async () => (await h.core.store.pool.query("select state, spec->'spec' as spec from core.sandboxes where kind = 'check' order by deadline_at, id")).rows.map((r) => ({ state: String(r.state), spec: r.spec })),
     async tool(name, args) {
