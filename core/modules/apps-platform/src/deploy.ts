@@ -340,8 +340,6 @@ export async function deploy(input: unknown, ctx: HostApi, o: { reviewed?: boole
   } catch (err) {
     // A waited ask goes on: the next minute's tick files it again (a new attempt), until it runs or is given up.
     if (waited) await ctx.db.query("update pending_deploys set tries = tries + 1 where app = $1 and req = $2", [name, req]);
-    // The pass's own ask counts this as a failed try (the next tick files it again; its incident comes after 3).
-    else if (isMap(input) && typeof input.auto === "string") await failedTry(ctx.db.query, name, input.auto);
     return { ok: false, app: name, detail: message(err) };
   }
   // A stateful app's deploy by an agent is the reviewed one (`app_deploy_stateful`: the AI reviewer reads the change first, as legacy's

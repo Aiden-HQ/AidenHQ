@@ -32,6 +32,10 @@ export async function onPush(events: unknown[], ctx: HostApi): Promise<void> {
     await q("select pg_advisory_xact_lock(hashtext('apps-platform:reconcile'))");
     for (const p of pushes) {
       const repo = p.body.resource.toLowerCase();
+      // A first deploy's ask (no sha) that used up its tries starts over when its branch moves: the new head is a new commit.
+      for (const a of apps.filter((x) => !x.auto && x.first && x.repo === repo && `refs/heads/${x.branch}` === p.body.data.ref)) {
+        await q("update auto_deploys set token = gen_random_uuid()::text, tries = 0, filings = 0, filed_at = null where app = $1 and sha is null and tries >= $2", [a.app, BUILD_ATTEMPTS]);
+      }
       for (const a of apps.filter((x) => x.auto && x.repo === repo && `refs/heads/${x.branch}` === p.body.data.ref)) {
         // A commit that got running before (healthy or not, rolled back or not) settles itself, as legacy's `deploysOf` did: the same
         // move announced twice, a reset to an older commit, and a rolled-back commit are nothing to deploy. The reset also ends the
