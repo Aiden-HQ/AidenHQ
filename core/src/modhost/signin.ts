@@ -417,6 +417,15 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         if ("state" in r && r.state === "linked" && r.account) {
           const account = r.account;
           await d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "connected", account }));
+          // Attested: the connection's own health read is no longer refused, and still has to pass.
+          if (c.health) {
+            const h = await d.probe(connection, c.health.tool, c.health.args ?? {});
+            if (h.kind === "failed" || h.kind === "refused") {
+              const problem = `${c.health.tool} failed: ${(h.kind === "failed" ? h.error : h.why).slice(0, 300)}`;
+              await setProblem(connection, problem);
+              return { ok: false, problem, fix: "pair it from its setup page" };
+            }
+          }
           return { ok: true };
         }
         const problem = "state" in r && r.state === "failed" && r.why ? `${connection}'s adapter is not signed in: ${r.why}` : `${connection}'s pairing can't be verified until its adapter attests it`;
