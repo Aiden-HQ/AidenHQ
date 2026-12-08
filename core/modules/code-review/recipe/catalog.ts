@@ -74,9 +74,3 @@ export function detect(paths: string[], catalog: Option[], mode: Mode): { availa
 
 /** What a tools check carries per selected tool option (the check's `options` spec field, by id): the catalog file isn't in the box. */
 export type ToolSpec = Record<string, { lens: Lens; cmd: string; output: Exclude<Option["output"], "findings">; severity?: "nit" | undefined; exits?: number[] | undefined; runs_code?: true | undefined }>;
-export function toolSpec(options: Option[]): ToolSpec {
-  return Object.fromEntries(options.filter((o) => o.kind === "tool").map((o) => [o.id, {
-    lens: o.lens, cmd: o.run.cmd!, output: o.output as ToolSpec[string]["output"],
-    ...(o.severity ? { severity: o.severity } : {}), ...(o.run.exits ? { exits: o.run.exits } : {}), ...(o.runs_code ? { runs_code: true as const } : {}),
-  }]));
-}

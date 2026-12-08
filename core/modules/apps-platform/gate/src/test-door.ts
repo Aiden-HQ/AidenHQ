@@ -17,8 +17,6 @@ import { hostOf, inCanary, sameOrigin, target, upstreamHeaders } from "./gate.ts
 import { cookieName, cookies, proxyHttp, proxyUpgrade, refuseSocket } from "./proxy.ts";
 
 export const TEST_DOOR_PORT = 3132;
-/** The test door's host suffix: an origin Chrome treats as secure over plain http, and one no front door names. */
-export const CANARY_BASE = "canary.localhost";
 /** The door's one cookie: host-only, and never accepted (or passed on) by the gate's other doors. */
 export const CANARY_COOKIE = "__Host-aidenhq-canary.session";
 const APP = /^([a-z][a-z0-9-]{1,30})\.canary\.localhost$/;

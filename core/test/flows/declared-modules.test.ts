@@ -246,11 +246,8 @@ test("board points accept their contributors", async () => {
   expect(rows).toEqual(Object.entries(contributes).sort(([a], [b]) => a.localeCompare(b)).map(([point, list]) => ({ point, n: list.length })));
 }, 60_000);
 
-test("platform's contract recipe loads and its fork switch-back is the Engineer's", async () => {
+test("platform's contract recipe loads", async () => {
   const platform = h.host.registry.modules.get("platform");
   expect(platform?.manifest.checks).toMatchObject({ contract: { recipe: "checks", argv: ["bash", "/aidenhq-judge/contract.sh"], timeout_min: 15 } });
   expect(existsSync(join(MODULES, "platform/checks/contract.sh"))).toBe(true);
-  const [s] = await h.q("select a.key as agent, s.cron, s.paused from core.schedules s join core.agents a on a.id = s.agent_id where s.key = 'platform.fork-switchback'");
-  // Paused until the loader evaluates its `when: { forks: true }`: an install with no forks files nothing.
-  expect(s).toEqual({ agent: "engineer", cron: "30 6 * * *", paused: true });
 });

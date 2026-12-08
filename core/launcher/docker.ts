@@ -21,6 +21,13 @@ export function exec(cmd: string, args: string[], o: { timeoutMs?: number; max?:
 
 export const docker = (args: string[], o: { timeoutMs?: number; max?: number; stdin?: number } = {}) => exec("docker", args, o);
 
+/** An image Docker has, pulled first when it doesn't; a failed pull is `onFail`'s error, given Docker's stderr. */
+export async function ensureImage(image: string, timeoutMs: number, onFail: (stderr: string) => Error): Promise<void> {
+  if ((await docker(["image", "inspect", image])).exitCode === 0) return;
+  const p = await docker(["pull", image], { timeoutMs });
+  if (p.exitCode !== 0) throw onFail(p.stderr.trim());
+}
+
 /** Docker's CLI could not reach the daemon over the launcher's socket. The socket is a file bind, which pins the file the
  *  container saw at start: a daemon that recreated its socket (an upgrade, a restart of docker.socket) is never reached
  *  through it again, so the launcher exits once that lasts and its restart policy binds the socket that exists now. Docker 29's

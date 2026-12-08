@@ -5,7 +5,7 @@ import pg from "pg";
 import { z } from "zod";
 import { loadConfig } from "../src/config/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WorkspaceId, type Actor } from "../src/kinds/index.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR, type Deploy, type SkillIndex } from "../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type Deploy, type Prompts, type SkillIndex } from "../src/loop/index.ts";
 import { Turn, type Models } from "../src/models/index.ts";
 import { startCore } from "../src/runtime/index.ts";
 import { migrate, openStore } from "../src/store/index.ts";
@@ -158,6 +158,10 @@ type ReplayDeps = {
   // The agent as its module ships it (handbook, instance rules, skills) and every module's prompts: what the replay runs.
   // Unset (an agent no module defines), the recorded handbook and skills run.
   shipped?: ShippedAgent;
+  // The control arm: the recorded handbook verbatim, with no core rules or loop prompt before it.
+  legacyPrompt?: boolean;
+  // The install's product and instance repositories, named in the facts line.
+  repos?: { product?: string; instance?: string };
   prompts?: readonly { module: string; id: string; text: string; applies: Record<string, unknown>; first: boolean }[];
   modules?: readonly string[];
   // Every legacy task the store's runs read: the world as of each case.
@@ -166,6 +170,9 @@ type ReplayDeps = {
   codex?: CodexEval;
   log(msg: string, fields?: Record<string, unknown>): void;
 };
+
+// The control arm's prompts: the core's rules and loop prompt are empty (render leaves an empty one out), the rest as shipped.
+const withoutCorePrompts = (p: Prompts): Prompts => ({ ...p, rules: { text: "", rev: "legacy" }, loop: { text: "", rev: "legacy" } });
 
 // A failed call's row may carry no token counts.
 const SpendRow = z.object({ step: z.string(), cost: z.number().nullable(), tokens: z.looseObject({ input: z.number().optional(), cached: z.number().optional() }).nullable() });
@@ -493,10 +500,10 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   });
   const loop = createLoop({
     models: d.models,
-    prompts: loadPrompts(PROMPTS_DIR),
+    prompts: d.legacyPrompt ? withoutCorePrompts(loadPrompts(PROMPTS_DIR)) : loadPrompts(PROMPTS_DIR),
     skills: () => d.skills,
     guides: () => new Map(),
-    facts: () => ({ ownerName: o.ownerName, timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [] }),
+    facts: () => ({ ownerName: o.ownerName, timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [], ...(d.repos?.product ? { productRepo: d.repos.product } : {}), ...(d.repos?.instance ? { instanceRepo: d.repos.instance } : {}) }),
     modules: () => [...(d.modules ?? [])],
     attests: () => false,
     // The render's clock is the recorded run's, so "now" in the context is the moment the case happened.

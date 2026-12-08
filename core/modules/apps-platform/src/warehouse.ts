@@ -1,7 +1,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
-import { z } from "@aidenhq/core-sdk";
+import { z, isMap } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
-import { isMap, pageRows, parse, who } from "./util.ts";
+import { pageRows, parse, who } from "./util.ts";
 
 // The warehouse tools (ported from apps-mcp sources.ts): every source view is readable by every agent granted them, as the
 // agents' reader login (the kernel's `warehouse.read`), whose grants are the real control. `source_new` and `source_ack` keep

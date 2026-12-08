@@ -1,15 +1,14 @@
 // Ship's tools on its worker connection `ship`. The owner's Fleet page reads (`ship_config`, `ship_status`) and proposes
 // (`ship_configure` with no attempt: a typed change the Board shows in its Save bar); an agent's `ship_configure` saves
 // through the kernel's `settings.save` and may only tighten (what loosens is the owner's).
-import { z, type HostApi, isMap } from "@aidenhq/core-sdk";
+import { z, type HostApi, isMap, REPO_NAME } from "@aidenhq/core-sdk";
 import { readConfig } from "./subscriber.ts";
 import { effective, loosens, PRESETS, validate } from "./settings.ts";
 
 type Dict = Record<string, unknown>;
-const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 
 const Input = z.strictObject({
-  repo: z.string().regex(REPO).or(z.literal("defaults")).optional(),
+  repo: z.string().regex(REPO_NAME).or(z.literal("defaults")).optional(),
   change: z.unknown().optional(),
   paused: z.boolean().optional(),
   // Set by `hook:args`: the whole values the change computes to, and the revisions they were computed from.

@@ -2,7 +2,7 @@
 // loosens. Every knob is per repo with no floor in code; a `null` cap is unlimited. Ported from the legacy service's
 // settings.ts. Not carried over: the repo's own workflow `actions`, the App's `approve` per tier (the code host and code
 // review own those now) and the caps `same_check_heads`, `usd` and `requeue_on_timeout`; a saved value is read without them.
-import { z, isMap } from "@aidenhq/core-sdk";
+import { z, isMap, REPO_NAME } from "@aidenhq/core-sdk";
 
 export const CAP_KEYS = ["wakes_per_head", "ci_rounds", "rounds"] as const;
 const RETIRED_CAPS = ["same_check_heads", "usd", "requeue_on_timeout"];
@@ -14,7 +14,6 @@ const MERGE = ["off", "ready"] as const;
 const DEPENDABOT = ["off", "failing", "all"] as const;
 const WORKFLOW = /^[\w.-]{1,100}\.ya?ml$/;
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(\[bot\])?$/;
-const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 
 const count = z.union([z.null(), z.number().int().min(0)]);
 const Caps = z.strictObject(Object.fromEntries(CAP_KEYS.map((k) => [k, count.optional()])));
@@ -116,7 +115,6 @@ const covers = (fleet: string[], repo: string) =>
     const [r, n] = lower(repo).split("/");
     return (a === "*" || a === r) && (b === "*" || b === n);
   });
-export const inFleet = covers;
 
 /** A repo's effective settings, or null when it is not Ship's (no entry of its own and outside the fleet). */
 export function effective(raw: unknown, repo: string, fleet: string[]): Settings | null {
@@ -135,7 +133,7 @@ export function effective(raw: unknown, repo: string, fleet: string[]): Settings
 /** One sentence per problem: the raw setting must be `{ defaults?, repos? }` of presets or maps of known fields. */
 export function validate(raw: unknown): string[] {
   const r = Raw.safeParse(raw ?? {});
-  const bad = Object.keys(isMap(raw) && isMap(raw.repos) ? raw.repos : {}).filter((k) => !REPO.test(k)).map((k) => `${k.slice(0, 100)} isn't owner/name`);
+  const bad = Object.keys(isMap(raw) && isMap(raw.repos) ? raw.repos : {}).filter((k) => !REPO_NAME.test(k)).map((k) => `${k.slice(0, 100)} isn't owner/name`);
   return [...(r.success ? [] : r.error.issues.map((i) => `${i.path.join(".") || "ship"}: ${i.message}`)), ...bad];
 }
 

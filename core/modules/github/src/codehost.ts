@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { z, type HostApi } from "@aidenhq/core-sdk";
+import { z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, parse, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
 import { checksOf, decide, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
@@ -21,7 +21,7 @@ const SHA = /^[0-9a-f]{40}$/;
 const MARK = /^AidenHQ-Merge: [0-9a-f-]{36}$/;
 const repoArg = z.string().min(3).max(201).describe("owner/repo");
 // A repository exactly as GitHub names it (no trailing slash or extra segment): what a creation or setting change is checked and sent for.
-const plainRepo = z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/).describe("owner/repo");
+const plainRepo = z.string().regex(REPO_NAME).describe("owner/repo");
 const number = z.number().int().min(1).max(9_999_999_999);
 // A branch name GitHub takes: no spaces, no `..`, no leading `-` or `/`.
 const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^\s~^:?*[\\]+$/, "a branch name");
@@ -321,7 +321,7 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_state: read(
-    "A pull request as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), whether the kernel opened it for the owner's own app code (`published`), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
+    "A pull request you know by number, read first (before any search): as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), whether the kernel opened it for the owner's own app code (`published`), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
     z.object({ repo: repoArg, number, comments: commentsArg.optional() }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
@@ -729,7 +729,7 @@ async function recordLift(args: unknown, ctx: HostApi): Promise<void> {
  * takes it up whether or not the feed ever announces its opening (a repository first read after the PR opened only baselines it). Asked again, it records again.
  */
 export async function recordPublication(input: unknown, ctx: HostApi): Promise<Record<string, never>> {
-  const a = z.object({ repo: z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/), branch: z.string().min(1).max(255), number: z.number().int().positive().optional(), head: z.string().regex(/^[0-9a-f]{40}$/).optional() }).parse(input);
+  const a = z.object({ repo: z.string().regex(REPO_NAME), branch: z.string().min(1).max(255), number: z.number().int().positive().optional(), head: z.string().regex(/^[0-9a-f]{40}$/).optional() }).parse(input);
   const repo = a.repo.toLowerCase();
   if (a.number === undefined) {
     await ctx.db.query("insert into pr_publications (repo, branch) values ($1, $2) on conflict (repo, branch) do update set number = null, at = now()", [repo, a.branch]);

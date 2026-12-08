@@ -434,6 +434,40 @@ test("task_search finds a task by the words of a request, open ones unless asked
   expect(out[3]).toContain("not both");
 });
 
+test("a comment with reopen takes up a closed task the agent asked for, refuses one it didn't, and a plain one says the task stays closed", async () => {
+  w = await loopWorld();
+  const lead = await w.agent("lead");
+  const worker = await w.agent("worker");
+  const boss = await w.agent("boss");
+  const byAgent = (agent: AgentId) => ({ kind: "agent" as const, agent, attempt: AttemptId.parse("earlier") });
+  w.replyAs(worker, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") });
+  const child = await w.task(worker, { title: "child", by: byAgent(lead) });
+  const theirs = await w.task(worker, { title: "theirs", by: byAgent(boss) });
+  await w.settled(child);
+  await w.settled(theirs);
+  for (const t of [child, theirs]) await w.tx((x) => close(x, t, "done", w!.owner));
+  const num = async (t: TaskId) => Number((await w!.q("select number from core.tasks where id = $1", [t]))[0]?.number);
+  w.replyAs(
+    lead,
+    { events: calls(call("c1", "core__task_comment", { task: await num(child), body: "One more pass, please.", reopen: true }), call("c2", "core__task_comment", { task: await num(theirs), body: "x", reopen: true })) },
+    { events: calls(call("c3", "core__task_comment", { task: await num(theirs), body: "y" })) },
+    { events: answer("Asked.") },
+  );
+  w.replyAs(worker, { events: answer("Done again.") });
+  const task = await w.task(lead, { title: "follow up", by: byAgent(boss) });
+  await w.settled(task);
+  const out = outputs(w.bodies(lead).at(-1));
+  expect(out[0]).toContain("is open again");
+  expect(out[1]).toContain("not one you asked for");
+  expect(out[2]).toContain("stays closed");
+  // The reopened task woke its agent with the comment; the other stays done.
+  await w.settled(child, 2);
+  expect((await w.q("select status from core.tasks where id = $1", [theirs]))[0]?.status).toBe("done");
+  // The comment is the woken run's own input (its request), not only history.
+  const woke = await w.q("select c.body from core.inputs i join core.comments c on c.id = i.comment_id where i.task_id = $1", [child]);
+  expect(woke.map((r) => r.body)).toContain("One more pass, please.");
+});
+
 test("a standing task only ends the turn", async () => {
   w = await loopWorld();
   const { agent, chat } = await chatAgent(w, "aiden");
