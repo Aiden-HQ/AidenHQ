@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
 import { fileDeploySettled } from "../../../src/events/index.ts";
 import { TaskId } from "../../../src/kinds/index.ts";
-import { moduleWaits } from "../../../src/runtime/task-waits.ts";
+import type { HostPorts } from "../../../src/loop/index.ts";
 import { Selector, syncModuleSubscriptions } from "../../../src/work/index.ts";
 import { until } from "../../../test/until.ts";
 import { githubWorld, type GithubWorld } from "../../../test/github-world.ts";
@@ -26,7 +26,9 @@ async function deliver(w: GithubWorld, events: { position: string; kind: string;
 const closed = (position: string, kind: string, data: Record<string, unknown>, resource = "Acme/Api") => ({ position, kind, body: { resource, data } });
 
 test("an open PR arms the wait, its merge comments on the waiting task once, and a closed one answers at once", async () => {
-  g = await githubWorld();
+  // The runtime's ports for the loop, kept while the loop stays the world's scripted bodies.
+  const ports: { host?: HostPorts | undefined } = {};
+  g = await githubWorld({ loop: (x) => ((ports.host = x.host), { body: (a) => (g?.h.bodies.get(a.agent) ?? (async () => ({})))(a) }) });
   const w = g;
   await w.setting("github_repos", ["acme/api"]);
   let state = "open";
@@ -47,12 +49,11 @@ test("an open PR arms the wait, its merge comments on the waiting task once, and
   };
   expect(await holds(task)).toEqual({ armed: true });
   expect(await holds("00000000-0000-0000-0000-000000000000")).toEqual({ armed: false });
-  // The kernel's port asks every loaded module with code; those without the hook hold none.
-  const logs: string[] = [];
-  const port = moduleWaits(w.h.host, (m) => void logs.push(m));
+  // The loop's port, as the runtime wires it, asks every loaded module with code; those without the hook hold none.
+  const port = ports.host?.waits;
+  if (!port) throw new Error("the runtime gave the loop no waits port");
   expect(await port(TaskId.parse(task))).toBe(true);
   expect(await port(TaskId.parse("00000000-0000-0000-0000-000000000000"))).toBe(false);
-  expect(logs).toEqual([]);
 
   // Another PR, a comment, or a non-close changes nothing.
   expect(await deliver(w, [closed("1", "pull_request.closed", { number: 8, merged: true }), closed("2", "pull_request.synchronize", { number: 7 })])).toEqual([]);

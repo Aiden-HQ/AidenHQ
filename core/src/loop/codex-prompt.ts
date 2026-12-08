@@ -1,6 +1,5 @@
-import { cap, fence, stripHidden } from "./fence.ts";
+import { cap, cutComment, fence, leftOut, stripHidden, THREAD_BUDGET } from "./fence.ts";
 import { contextBlocks, label, type Context, type Line } from "./render.ts";
-import { cutComment, leftOut, THREAD_BUDGET } from "./thread.ts";
 
 // A Codex run's turn prompt (ADR 0024: "Prompt as legacy"), ported from legacy dispatch's `buildPrompt` and `threadSection`.
 // The rules and the loop prompt are the agent's AGENTS.md (core's rules.md and loop.md, the ports of legacy's SECURITY and

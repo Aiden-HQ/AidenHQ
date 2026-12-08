@@ -22,7 +22,7 @@ export async function failedReply(tx: Tx, ref: AttemptRef): Promise<string | und
 }
 
 /** A final that says the run will follow something up (a hold, a watch, a check again), which only a wait armed keeps. */
-export const FOLLOW_UP = /\b(?:(?:I'll|I will|will) (?:check|recheck|re-check|watch|follow up|confirm|report back|look again|keep an eye)|watching|armed|follow[- ]up|recheck|re-check|once it (?:merges|lands|deploys|is live))\b/i;
+export const FOLLOW_UP = /\b(?:(?:I'll|I will|will) (?:check|recheck|re-check|watch|follow up|confirm|report back|look again|keep an eye)|holding (?:it |them |this |off )?(?:until|till|for)|watching|armed|follow[- ]up|recheck|re-check|once it (?:merges|lands|deploys|is live))\b/i;
 /** The turn a run gets back when its final promises a follow-up and nothing is armed to wake it (once a run). */
 export const FOLLOW_UP_CONTINUE =
   "Your answer says you will follow something up, but nothing is armed to wake you on this task. Arm it now (github_wait for a pull request, commit or deploy, core__task_block on the task doing the work, core__remind_at for a time), then give your answer again. If a wait an earlier run armed still stands, or nothing is left to follow up, give your answer again as it should read.";

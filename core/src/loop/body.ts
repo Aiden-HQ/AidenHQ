@@ -290,7 +290,12 @@ export function createBody(d: BodyDeps): AttemptBody {
               if (bare && (moved || lost)) bareNow.add(bare);
               // Work is a call that went through, never a refused one, and never the run's own status calls.
               if (moved && c.kind === "run" && !(c.tool.connection === "core" && coreToolOf(c.tool.tool)?.status)) worked = true;
-              if (moved && c.kind === "run" && (c.tool.access !== "read" || suspends(c.tool))) progress.wrote(`${c.tool.connection}.${c.tool.tool}`);
+              if (moved && c.kind === "run" && (c.tool.access !== "read" || suspends(c.tool))) {
+                progress.wrote(`${c.tool.connection}.${c.tool.tool}`);
+                // A write may change what a bare read answers: reading it again is no repeat.
+                bareBefore.clear();
+                bareNow.clear();
+              }
               input.push({ type: "function_call_output", call_id: c.id, output });
             }
             if (reroute) route++;

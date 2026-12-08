@@ -133,6 +133,17 @@ test("a bare read repeated back to back is answered as lost arguments and routed
   expect(sent[3]?.headers.get("x-session-id")).toStartWith(`aidenhq:${agent}:`);
 });
 
+test("a bare read after a write runs again: the write may have changed its answer", async () => {
+  let ran = 0;
+  w = await loopWorld({ reads: () => (ran++, { kind: "ok", result: "this task" }) });
+  const agent = await w.agent("a");
+  await w.tool(agent, "slack", "read");
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'task_comment')", [w.ws, agent]);
+  w.or.reply({ events: calls(fnCall("r1", "slack__read", "{}"), fnCall("p1", "core__task_comment", '{"body":"noted"}')) }, { events: calls(fnCall("r2", "slack__read", "{}")) }, { events: answer("done") });
+  await w.settled(await w.task(agent));
+  expect(ran).toBe(2);
+});
+
 test("a final promising a follow-up is not sent back when a module holds a wait for the task", async () => {
   const asked: string[] = [];
   w = await loopWorld({ waits: async (task) => (asked.push(task), true) });
