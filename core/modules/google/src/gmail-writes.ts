@@ -104,6 +104,7 @@ const SummonReply = z.object({
   to: emails.min(1).optional().describe("Set by the code host from the message answered: never given"),
   cc: emails.optional().describe("Set by the code host from the message answered: never given"),
   from: z.email().max(320).optional().describe("Set by the code host for a conversation at an agent's address: never given"),
+  reply_to: z.string().min(1).max(200).optional().describe("Set by the code host: the message the reply answers; never given"),
   account,
 });
 const SendAsList = z.object({ sendAs: z.array(z.object({ sendAsEmail: z.string(), isPrimary: z.boolean().optional(), verificationStatus: z.string().optional() }).loose()).optional() }).loose();
@@ -133,15 +134,23 @@ function replyAll(m: GmailMessage, mine: Set<string>): { to: string[]; cc: strin
   return { to, cc };
 }
 
-/** The message a reply answers: the thread's newest one anyone received (as a person's reply-all would be), so a later message that
- *  narrowed the recipients narrows the reply. The summoning message must be in the thread. */
-async function anchorOf(c: Ctx, at: { thread: string; anchor: string }): Promise<GmailMessage> {
+/** The summoning message and the newest message anyone received in its thread (what a person's reply-all would answer): a later message
+ *  narrows the audience, never widens it past the summoning message's. The summoning message must be in the thread. */
+async function messagesOf(c: Ctx, at: { thread: string; anchor: string }): Promise<{ summoned: GmailMessage; last: GmailMessage }> {
   const t = await c.g.get(Thread, `${gmail(c.g)}/threads/${encodeURIComponent(at.thread)}`, { format: "metadata" }).catch((err) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
   const all = t?.messages ?? [];
-  if (!all.some((m) => m.id === at.anchor)) throw new Refused(all.length ? "that message is not in the conversation's thread" : "the message being answered is gone");
+  const summoned = all.find((m) => m.id === at.anchor);
+  if (!summoned) throw new Refused(all.length ? "that message is not in the conversation's thread" : "the message being answered is gone");
   const last = all.filter((m) => !(m.labelIds ?? []).includes("DRAFT")).at(-1);
   if (!last) throw new Refused("the message being answered is gone");
-  return last;
+  return { summoned, last };
+}
+/** One message, refused unless it is in the thread (the plan's own read of the message the hook froze). */
+async function messageIn(c: Ctx, thread: string, id: string): Promise<GmailMessage> {
+  const m = await c.g.get(GmailMessage, `${gmail(c.g)}/messages/${encodeURIComponent(id)}`, { format: "metadata" }).catch((err) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
+  if (!m) throw new Refused("the message being answered is gone");
+  if (m.threadId !== thread) throw new Refused("that message is not in the conversation's thread");
+  return m;
 }
 
 /** The address a conversation at an agent's address is answered from: the calling agent's own, and one the mailbox may still send as. */
@@ -321,7 +330,8 @@ export const gmailWrites: Record<string, Write> = {
     async (a, c) => {
       const at = summonedAt(a);
       if (!a.to?.length) throw new Refused("the reply's recipients are filled in by the code host from the message answered");
-      const m = await anchorOf(c, at);
+      if (!a.reply_to) throw new Refused("the message answered is filled in by the code host");
+      const m = await messageIn(c, at.thread, a.reply_to);
       const msgId = header(m, "Message-ID");
       const subject = header(m, "Subject") ?? "";
       const name = at.address ? z.object({ name: z.string() }).safeParse(await c.ctx.host("agent.key", {}).catch(() => undefined)) : undefined;
@@ -345,16 +355,23 @@ export const gmailWrites: Record<string, Write> = {
       const marked = Marked.safeParse(await c.ctx.host("task.conversation", {}).catch(() => undefined));
       if (!marked.success || !marked.data.conversations.includes(a.conversation)) throw new Refused("that is not a conversation this task was summoned from");
       if ((await c.owner()).toLowerCase() !== at.email) throw new Refused("the conversation is another Google account's");
-      const m = await anchorOf(c, at);
+      const { summoned, last } = await messagesOf(c, at);
       if (at.address) await sendingAs(c, at.address);
       const from = at.address ?? at.email;
-      const { to, cc } = replyAll(m, new Set([at.email, from]));
+      const mine = new Set([at.email, from]);
+      // The newest message's reply-all, kept to the summoning message's audience: a later message may drop people, never add them.
+      const first = replyAll(summoned, mine);
+      const audience = new Set([...first.to, ...first.cc]);
+      const newest = replyAll(last, mine);
+      let to = newest.to.filter((x) => audience.has(x));
+      const cc = newest.cc.filter((x) => audience.has(x));
+      if (!to.length && cc.length) to = cc.splice(0, cc.length);
       // The owner writing only to themselves gets the answer back.
-      if (!to.length && fromOwner(m)) to.push(at.email);
+      if (!to.length && fromOwner(summoned) && !audience.size) to.push(at.email);
       if (!to.length) throw new Refused("nobody to reply to");
       if (to.length + cc.length > MAX_RECIPIENTS) throw new Refused(`more than ${MAX_RECIPIENTS} recipients`);
-      const { to: _to, cc: _cc, from: _from, ...rest } = a;
-      return { ...rest, to, ...(cc.length ? { cc } : {}), ...(at.address ? { from } : {}) };
+      const { to: _to, cc: _cc, from: _from, reply_to: _r, ...rest } = a;
+      return { ...rest, to, ...(cc.length ? { cc } : {}), ...(at.address ? { from } : {}), reply_to: last.id };
     },
   ),
 
