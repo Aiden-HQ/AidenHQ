@@ -44,7 +44,7 @@ const SILENT_END = (why: string) =>
   `You are ending this run ${why} with no reply, nothing closed and nothing armed to wake you, and this task is still yours. If you are still watching something here, arm its wake now (how you work, "Waiting"), or say in a short reply what happens next; if nothing is left open, end with exactly NO_REPLY.`;
 // What wakes a run rather than asks it for work: its reminder, its blocker or child settling, a note from outside the fleet (a
 // module's or a connector's comment, such as a wait's answer), or its own check-in's comment (the only own comment that wakes).
-const WAKES = new Set(["reminder", "unblocked", "child.done", "child.blocked", "child.failed", "import.wake"]);
+const WAKES = new Set(["reminder", "retry", "unblocked", "child.done", "child.blocked", "child.failed", "import.wake"]);
 const InputKind = z.object({ kind: z.string() });
 function isWake(n: AttemptCtx["inputs"][number], self: AgentId): boolean {
   const kind = InputKind.safeParse(n.body).data?.kind;

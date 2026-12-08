@@ -26,7 +26,7 @@ connections:
   github:
     transport: { kind: worker }
     tools:
-      read: [github_pr_files, github_pr_threads, github_issue_read, setup_pending]
+      read: [github_pr_files, github_pr_threads, repo_permission, github_issue_read, setup_pending]
       write: [github_pr_review, github_pr_line_comment, github_issue_comment, github_commit_status, pr_setup]
     sends:
       github_pr_review: { none: "a stand-in with no effect" }
@@ -37,10 +37,12 @@ connections:
 worker: { entry: src/main.ts }`,
     main: `import { readFileSync } from "node:fs";
 const FILES = __FILES__;
+const THREADS = __THREADS__;
 export default { tools: { github: {
   // A list answers for every PR; a path is read at each call, as \`{ "<repo>#<number>": [file, …] }\` (the evals' replay rewrites it per event).
   github_pr_files: (a) => ({ files: Array.isArray(FILES) ? FILES : JSON.parse(readFileSync(FILES, "utf8"))[String(a.repo).toLowerCase() + "#" + a.number] ?? [] }),
-  github_pr_threads: () => ({}), github_issue_read: () => (__PR__), github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}), pr_setup: () => ({}),
+  repo_permission: (a) => ({ member: a.login === "maya" }),
+  github_pr_threads: () => (THREADS), github_issue_read: () => (__PR__), github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}), pr_setup: () => ({}),
   // The open setup PR the test names (or none): { pr: { number, files } }.
   setup_pending: () => (__PENDING__)
 } } };`,
@@ -49,16 +51,16 @@ export default { tools: { github: {
 
 export type ReviewWorld = HostWorld;
 
-type FileStat = { filename: string; additions: number; deletions: number; patch?: string };
+type FileStat = { filename: string; previous_filename?: string; additions: number; deletions: number; patch?: string };
 
 /** `files`: what the github stand-in answers for every PR (the module reads them to classify the head), or a JSON file's path read at each call, keyed `<repo>#<number>`; `pr`: its github_issue_read answer. */
-export async function reviewWorld(settings: Record<string, unknown>, files: FileStat[] | string = [], pr: unknown = {}, pending: unknown = { pr: null }): Promise<ReviewWorld> {
+export async function reviewWorld(settings: Record<string, unknown>, files: FileStat[] | string = [], pr: unknown = {}, pending: unknown = { pr: null }, threads: unknown = {}): Promise<ReviewWorld> {
   const dir = mkdtempSync(join(tmpdir(), "ahq-code-review-"));
   cpSync(here, join(dir, "code-review"), { recursive: true, filter: (p) => !p.includes("/test") });
   for (const [name, s] of Object.entries(STUBS)) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
     writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
-    writeFileSync(join(dir, name, "src", "main.ts"), (s.main ?? "export default { tools: {} };\n").replace("__FILES__", JSON.stringify(files)).replace("__PR__", JSON.stringify(pr)).replace("__PENDING__", JSON.stringify(pending)));
+    writeFileSync(join(dir, name, "src", "main.ts"), (s.main ?? "export default { tools: {} };\n").replace("__FILES__", JSON.stringify(files)).replace("__PR__", JSON.stringify(pr)).replace("__PENDING__", JSON.stringify(pending)).replace("__THREADS__", JSON.stringify(threads)));
     if (s.agent) {
       mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
       writeFileSync(join(dir, name, "agents", s.agent, "AGENTS.md"), "A stand-in agent.\n");
@@ -84,10 +86,12 @@ export async function reviewWorld(settings: Record<string, unknown>, files: File
   // The kernel's real check host functions and check rows, with no launcher: a test ends a check as the reconciler would (finishCheck).
   const store = h.core.store, limits = h.core.settings.limits;
   const reach: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, openPulls: async () => [] };
-  bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: () => true, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: async () => undefined } });
+  bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: () => true, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: async (id) => (keptFiles.has(id) ? Buffer.from(keptFiles.get(id)!, "utf8") : undefined) } });
   return h;
 }
 
+/** The file a check left at /aidenhq-out/keep, by check id: a test sets it before the check ends. */
+export const keptFiles = new Map<string, string>();
 const SIGNER = "receipt-signer-for-tests";
 const seen = new WeakMap<HostWorld, Set<string>>();
 

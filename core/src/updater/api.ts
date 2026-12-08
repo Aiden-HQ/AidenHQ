@@ -25,6 +25,7 @@ export const Config = z.strictObject({
   deadman_url: z.unknown().optional(),
   foreign_enabled: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,40}$/)),
   foreign_env: z.record(z.string(), z.record(z.string(), z.string())).optional(),
+  module_door: z.boolean().optional(),
   // The local and third-party modules' own containers, each the kernel's closed `ModuleServiceSpec`: no mount, socket, secret or network
   // is named, the updater derives them and checks the spec again.
   module_services: z.array(ModuleServiceSpec).optional(),

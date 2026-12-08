@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
-import { agentVolume, codeHostFor, launcherClient, localCodeHost, reclaimVolumes, sandboxRetention } from "../../src/sandbox/index.ts";
+import { agentVolume, codeHostFor, gitCache, launcherClient, localCodeHost, reclaimVolumes, sandboxRetention, stagedRef, sweepStaged } from "../../src/sandbox/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -105,6 +106,47 @@ test("an agent volume is reclaimed on legacy's schedule and never while a box us
   for (const [id, v] of [["sbx-just-closed-0", justClosed], ["sbx-recent-0", recent], ["sbx-resumed-1", resumed], ["sbx-stopping-1", stopping], ["sbx-busy-0", busy]] as const) expect(volumes[id]).toBe(v);
   expect(removed).not.toContain(stopping);
   expect(removed).not.toContain(resumed);
+});
+
+test("the branches a run uploaded and never published go when its volume is reclaimed, and not before", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const dir = mkdtempSync(join(tmpdir(), "hk-git-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const host = codeHostFor({ local: localCodeHost(join(dir, "local")) });
+  const cache = gitCache(dir, host);
+  // A cached repository with a commit, and branches staged under two runs' boxes (`stagedRef`).
+  const bare = join(dir, "git", "local", "demo.git");
+  const git = (...args: string[]) => execFileSync("git", ["--git-dir", bare, ...args], { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
+  execFileSync("git", ["init", "--bare", "-q", bare]);
+  const commit = git("commit-tree", "-m", "x", git("mktree"));
+  const a: AgentId = await x.agent("eng");
+  const mk = async (name: string, endedDays: number) => {
+    const task: TaskId = await x.task(a, { title: name });
+    await x.settled(task);
+    const volume = agentVolume(x.ws, a, task);
+    await x.db.owner.tx(async (t) => {
+      await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [x.ws, `wi-${name}`, a, task]);
+      await t.query(
+        "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen) values ($1, $2, 'session', $3, $4, $5, 'collected', '{\"mode\":\"agent\"}', $6, $6, $6, $7, 1)",
+        [x.ws, `sbx-${name}`, `wi-${name}`, a, task, new Date(Date.now() - endedDays * DAY), volume],
+      );
+    });
+    git("update-ref", stagedRef(`sbx-${name}`, "agent/t/topic"), commit);
+    git("update-ref", stagedRef(`sbx-${name}`, "agent/t/other"), commit);
+  };
+  await mk("stale", 4);
+  await mk("fresh", 1);
+  const staged = () => git("for-each-ref", "--format=%(refname)", "refs/aidenhq/box/").split("\n").filter(Boolean);
+  expect(staged()).toHaveLength(4);
+  const client = launcherClient({ url: launcher.url, key: () => "k" });
+  // While both volumes stand nothing goes; once the idle run's is reclaimed its branches go, the recent run's stay, and a sweep after a lost one makes it up.
+  await sweepStaged(x.core.store, cache);
+  expect(staged()).toHaveLength(4);
+  await reclaimVolumes(x.core.store, client, new Date());
+  await sweepStaged(x.core.store, cache);
+  expect(staged().every((r) => r.includes("/sbx-fresh/"))).toBe(true);
+  expect(staged()).toHaveLength(2);
 });
 
 const tracked = async (x: World, n: number) => {

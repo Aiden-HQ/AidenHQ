@@ -51,7 +51,11 @@ export const inCanary = (ip: string, p: Pool) => {
   return isIPv4(v) && v.startsWith(`${p.a}.${p.b}.`) && Number(v.split(".")[2]) >= 240;
 };
 /** An app's address (`ip:port`) only when it lies inside the pool: the gate is never pointed at the host or a core service. */
-export function target(address: string | null, p: Pool): { host: string; port: number } | undefined {
+// The module door's service: its derived name on a module's network (`aidenhq-<module>-<service>-<hash>`), which the gate joins.
+const SERVICE_ADDRESS = /^(aidenhq-[a-z0-9_-]{1,60}):(\d{1,5})$/;
+export function target(address: string | null, p: Pool, o: { service?: boolean } = {}): { host: string; port: number } | undefined {
+  const svc = o.service && address ? SERVICE_ADDRESS.exec(address) : null;
+  if (svc?.[1]) return Number(svc[2]) >= 1 && Number(svc[2]) <= 65535 ? { host: svc[1], port: Number(svc[2]) } : undefined;
   const m = address ? /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(address) : null;
   if (!m?.[1] || !inPool(m[1], p)) return undefined;
   const port = Number(m[2]);
@@ -108,6 +112,18 @@ export function upstreamHeaders(req: IncomingMessage, token: string, o: { upgrad
   return { ...h, host: o.host, [IDENTITY_HEADER]: token, "x-forwarded-proto": o.proto, "x-forwarded-host": o.host };
 }
 
+/**
+ * A response's framing opened to `origins` as well as itself: its frame-ancestors gains them (one that says 'none' stays shut),
+ * or the page gets `frame-ancestors 'self' <origins>` when it set none. X-Frame-Options goes: it can't name another origin.
+ */
+export function framedBy(h: IncomingHttpHeaders, origins: string[]) {
+  const csp = [h["content-security-policy"] ?? []].flat().join(", ");
+  if (/(^|[;,])\s*frame-ancestors[^;,]*'none'/i.test(csp)) return;
+  const own = /((?:^|[;,])\s*frame-ancestors\b[^;,]*)/i;
+  h["content-security-policy"] = own.test(csp) ? csp.replace(own, `$1 ${origins.join(" ")}`) : `${csp ? `${csp}; ` : ""}frame-ancestors 'self' ${origins.join(" ")}`;
+  delete h["x-frame-options"];
+}
+
 /** The kernel's app caller namespace, as any server behind the gate would normalise the path (or a path that won't parse). */
 const callerPath = (url: string) => {
   try {
@@ -119,7 +135,7 @@ const callerPath = (url: string) => {
 };
 
 type Refusal = { status: number; msg: string; location?: string; cookies?: string[] };
-type Pass = { app: string; at: { host: string; port: number }; token: string; host: string; proto: string; strip?: string };
+type Pass = { app: string; role: string; at: { host: string; port: number }; token: string; host: string; proto: string; strip?: string; frame?: string[] };
 type Intake = { op: "new" | "one" | "mine"; id?: string; who: { host: string; session: string } | { host: string; email: string } };
 type Access = { who: { host: string; session: string } | { host: string; email: string }; write: boolean };
 type Decision = { refuse: Refusal } | { mine: Mine } | { access: Access } | { handoff: URLSearchParams } | { signOut: string } | { intake: Intake } | { pass: Pass };
@@ -191,7 +207,7 @@ const no = (status: number, msg: string, extra: Omit<Refusal, "status" | "msg"> 
 export type Log = (o: Record<string, unknown>) => void;
 
 // `secret`: the gate secret, which the kernel's box relay sends with a box's session (`ahqb_`); absent, no box session passes.
-export type GateDeps = { kernel: Kernel; signer: () => Signer; pool: Pool; secret?: () => string; log?: Log; front?: (token: string, aud: string, f: FrontDoor) => Promise<string> };
+export type GateDeps = { recheckMs?: number; kernel: Kernel; signer: () => Signer; pool: Pool; secret?: () => string; log?: Log; front?: (token: string, aud: string, f: FrontDoor) => Promise<string> };
 
 /** The visitor door (:3130). */
 export function createGate(d: GateDeps): Server {
@@ -297,15 +313,15 @@ export function createGate(d: GateDeps): Server {
     if (under(norm, raw, "aidenhq")) {
       // The gate's own paths on an app host: only the visitor's intake, and the kernel names the visitor, never the request's body.
       // The intake is the live app's, never a preview's (unreviewed code).
-      const i = ENCODED.test(raw) || site.parent ? undefined : intakeOf(req.method ?? "", norm.pathname);
+      const i = ENCODED.test(raw) || site.parent || site.module ? undefined : intakeOf(req.method ?? "", norm.pathname);
       if (!i || upgrade) return no(404, "not found");
       if (i.op === "new" && !sameOrigin(req, origin)) return no(403, "forbidden: cross-origin");
       return { intake: { ...i, who: sessions ? { host, session } : { host, email: fe?.email ?? "" } } };
     }
     if ((upgrade || !read) && !sameOrigin(req, origin)) return no(403, "forbidden: cross-origin");
-    const at = Object.hasOwn(t.apps, site.app) ? target(t.apps[site.app]?.address ?? null, d.pool) : undefined;
+    const at = Object.hasOwn(t.apps, site.app) ? target(t.apps[site.app]?.address ?? null, d.pool, { service: site.module === true }) : undefined;
     if (!at) return no(503, "unavailable: this app isn't running");
-    return { pass: { app: site.app, at, token: await signFor(site.app, who, idp), host, proto: new URL(origin).protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}) } };
+    return { pass: { app: site.app, role: who.role, at, token: await signFor(site.app, who, idp), host: new URL(origin).host, proto: new URL(origin).protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}), ...(site.frame?.length ? { frame: site.frame } : {}) } };
   }
 
   // <app>.app-session.internal: the owner's own Claude, relayed by the kernel; the session token names the person and role.
@@ -324,7 +340,7 @@ export function createGate(d: GateDeps): Server {
     if (!at) return no(404, "not found: the app isn't running");
     const origin = new URL(s.origin);
     const token = "read_only" in s ? s.identity : await signFor(app, s, "app-session");
-    return { pass: { app, at, token, host: origin.host, proto: origin.protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}) } };
+    return { pass: { app, role: "read_only" in s ? "" : s.role, at, token, host: origin.host, proto: origin.protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}) } };
   }
 
   const plain = (res: ServerResponse, status: number, msg: string, headers: OutgoingHttpHeaders = {}) =>
@@ -424,10 +440,35 @@ export function createGate(d: GateDeps): Server {
       delete h["cloudflare-cdn-cache-control"];
       // It would clear the cookies and storage of every host on the same site: the Board's and the sibling apps'.
       delete h["clear-site-data"];
+      if (p.frame) framedBy(h, p.frame);
+      // An event stream stays open past the request: it is re-checked like an upgraded socket.
+      if (String(h["content-type"] ?? "").toLowerCase().startsWith("text/event-stream")) track(req, p, res.destroy.bind(res), (fn) => res.on("close", fn));
       const kept = appCookies(h["set-cookie"]);
       if (kept.length) h["set-cookie"] = kept;
       else delete h["set-cookie"];
     });
+  }
+
+  // Long-lived connections (an event stream, a WebSocket) are asked again each minute whether their request would still be let in,
+  // and end when it would not (a session that expired, a role taken away), so none rides on after its access did. A gate that
+  // cannot reach the kernel keeps them: nothing says the access ended.
+  const open = new Set<{ again(): Promise<boolean>; end(): void }>();
+  const track = (req: IncomingMessage, p: Pass, end: () => void, onClose: (fn: () => void) => void, upgrade = false) => {
+    const t = {
+      again: async () => {
+        const a = await authorize(req, upgrade);
+        // Still the same app's and role's: another app's host, or a role taken away, is no longer this connection's access (the app
+        // was handed the old role). Anything but the kernel being out of reach (a refusal, a redirect to sign in) ends it too.
+        if ("pass" in a) return a.pass.app === p.app && a.pass.role === p.role;
+        return "refuse" in a && a.refuse.status >= 500;
+      },
+      end,
+    };
+    open.add(t);
+    onClose(() => open.delete(t));
+  };
+  async function recheck() {
+    for (const t of [...open]) if (!(await t.again().catch(() => true))) t.end();
   }
 
   async function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
@@ -437,6 +478,7 @@ export function createGate(d: GateDeps): Server {
     const a = await authorize(req, true);
     if (!("pass" in a)) return refuseSocket(socket, "refuse" in a ? a.refuse.status : 404, "refuse" in a ? a.refuse.msg : "not found");
     const p = a.pass;
+    track(req, p, () => socket.destroy(), (fn) => socket.on("close", fn), true);
     proxyUpgrade(socket, head, { host: p.at.host, port: p.at.port, method: req.method, path: req.url, headers: upstreamHeaders(req, p.token, { upgrade: true, proto: p.proto, host: p.host, ...(p.strip ? { strip: p.strip } : {}) }) }, (r) => {
       let s = `HTTP/1.1 ${r.statusCode ?? 101} ${r.statusMessage ?? "Switching Protocols"}\r\n`;
       for (let i = 0; i < r.rawHeaders.length; i += 2) {
@@ -459,6 +501,9 @@ export function createGate(d: GateDeps): Server {
       else plain(res, 503, unavailable(e));
     });
   });
+  const ticker = setInterval(() => void recheck().catch(() => undefined), d.recheckMs ?? 60_000);
+  ticker.unref();
+  server.on("close", () => clearInterval(ticker));
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     upgrade(req, socket, head).catch((e: unknown) => {
       log({ msg: "upgrade failed", err: String(e) });

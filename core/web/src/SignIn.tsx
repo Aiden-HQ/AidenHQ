@@ -77,7 +77,7 @@ export function SignIn({ invited }: { invited?: { email: string; password: strin
     accountApi.options().then(setOptions, (e: Error) => setError(e.message));
   }, []);
   // A Board page shown signed out (an expired session on a task link) is where a company sign-in comes back to.
-  const next = nextOf(location.hash) ?? (location.hash.startsWith("#/") && !location.hash.startsWith("#/sign-in") ? `/${location.hash}` : null);
+  const next = nextOf(location.hash) ?? (location.hash.startsWith("#/") && !/^#\/(sign-in|invite|reset)/.test(location.hash) ? `/${location.hash}` : null);
 
   const enrol = async (em = email, pw = password) => {
     if (busy) return;
@@ -115,7 +115,7 @@ export function SignIn({ invited }: { invited?: { email: string; password: strin
       if (next?.startsWith("/#/")) (history.replaceState(null, "", next.slice(1)), location.reload());
       else if (next) location.assign(next);
       else {
-        if (location.hash.startsWith("#/sign-in") || location.hash.startsWith("#/invite")) history.replaceState(null, "", "#/");
+        if (/^#\/(sign-in|invite|reset)/.test(location.hash)) history.replaceState(null, "", "#/");
         location.reload();
       }
     } catch (err) {

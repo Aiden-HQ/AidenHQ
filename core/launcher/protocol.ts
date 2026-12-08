@@ -446,12 +446,6 @@ export const SYFT_IMAGE = "anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66a
 // What the host scan leaves out, relative to /: other projects' trees (homes), runtime and scratch trees, Docker's own storage,
 // and cached .deb archives (installed once, not now: syft would catalogue them as packages).
 export const HOST_SKIP = ["home", "root", "proc", "sys", "dev", "run", "tmp", "var/lib/docker", "var/lib/containerd", "var/cache/apt/archives"];
-// The host target is what an apt upgrade or a pin clears: the OS package set and the binaries in it. `-file` drops the file
-// catalogers default selection tags in (file-metadata/digest/content/executable, which hash every file); the language and
-// lockfile sets are left out because on a host whose /usr and /opt hold tool caches they inventory other projects' dependency
-// trees, which no upgrade here clears (legacy's host-target note), and parsing every one took the sandbox job past its
-// 12-minute timeout with no output (2026-12-08). `ops/security-sbom.sh` passes the same selection.
-export const HOST_CATALOGERS = ["--select-catalogers", "os,binary,-file"];
 
 // Why a product target is not scanned (the fifth column of the SBOM batch's targets.tsv): only the product source's owner can fix
 // it, and every other install gets those fixes by upgrading.

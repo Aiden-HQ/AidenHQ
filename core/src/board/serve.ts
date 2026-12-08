@@ -46,9 +46,25 @@ const SLOW = [
   { path: /^\/api\/settings\/updates\/(?:retry|now)$/, seconds: 255 },
 ];
 
+/**
+ * The page may frame its own host name on any port: the module door (Primer's server) is at the board's host on its own port,
+ * and the Studio's Plan pane shows a plan's document there. Only a plain DNS name or IPv4 address is put in the policy.
+ */
+export function pageCsp(req: Request): string {
+  const host = (() => {
+    try {
+      return new URL(req.url).hostname;
+    } catch {
+      return "";
+    }
+  })();
+  const csp = SECURITY_HEADERS["content-security-policy"] ?? "";
+  return /^[a-z0-9.-]+$/i.test(host) ? csp.replace("frame-src 'self'", `frame-src 'self' ${host}:*`) : csp;
+}
+
 /** The listener options the Board needs: its upload bound, its slow paths and its headers on static files. */
 export function boardListen(o: HttpOptions): HttpOptions {
-  return { ...o, largeBodies: [UPLOADS, FOLDERS, ...(o.largeBodies ?? [])], slowPaths: [...SLOW, ...(o.slowPaths ?? [])], headers: { ...SECURITY_HEADERS, ...o.headers } };
+  return { ...o, largeBodies: [UPLOADS, FOLDERS, ...(o.largeBodies ?? [])], slowPaths: [...SLOW, ...(o.slowPaths ?? [])], headers: { ...SECURITY_HEADERS, ...o.headers }, pageHeaders: (req) => ({ ...(o.pageHeaders?.(req) ?? {}), "content-security-policy": pageCsp(req) }) };
 }
 
 /** The Board on the kernel's one listener: the API, the owner MCP's OAuth server and OIDC answer what no route took. */

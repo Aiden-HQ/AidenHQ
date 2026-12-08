@@ -131,7 +131,7 @@ export function FirstRun({ token }: { token: string }) {
     setStep(2);
   });
   const finish = run(async () => {
-    const f = await post("/v1/firstrun/finish", { token, password, totp_code: code, openrouter_key: key });
+    const f = await post("/v1/firstrun/finish", { token, password, totp_code: code, ...(key ? { openrouter_key: key } : {}) });
     if (!f.ok) {
       // A wrong code or password sends the owner back to the step that asked for it; the link stays valid.
       if (f.status === 401) {
@@ -193,8 +193,8 @@ export function FirstRun({ token }: { token: string }) {
       {at === 2 && (
         <form className="firstrun-form" onSubmit={finish}>
           <p className="muted">Aiden thinks with an OpenRouter model. Paste your OpenRouter key; it is stored on this server only, never shown again.</p>
-          <Field label="OpenRouter key" help="Make one at openrouter.ai/keys.">
-            {(id, d) => <Input id={id} aria-describedby={d} type="password" autoComplete="off" required minLength={8} value={key} onChange={(e) => setKey(e.target.value)} />}
+          <Field label="OpenRouter key" help="Make one at openrouter.ai/keys. Leave it empty to keep the key already stored on this server.">
+            {(id, d) => <Input id={id} aria-describedby={d} type="password" autoComplete="off" minLength={8} value={key} onChange={(e) => setKey(e.target.value)} />}
           </Field>
           {!havePassword && (
             <Field label="Password">{(id) => <Input id={id} type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />}</Field>

@@ -1,7 +1,7 @@
 // The Caddyfile and cloudflared config for each exposure mode (plan p7 Task 4), and the checks nothing a name or an address carries
 // passes without. A leaf both the host's render and the exposure switch use.
 import { isIPv4 } from "node:net";
-import type { Exposure, Front } from "./compose.ts";
+import { DOOR_PORT, type Exposure, type Front } from "./compose.ts";
 
 const dashes = (ip: string) => ip.replaceAll(".", "-");
 /** The name a vendor that refuses an IP as its redirect host returns to: `0-signin.<ip-dashes>.sslip.io`. */
@@ -35,7 +35,7 @@ export function parseFront(v: string): Front | { problem: string } {
   // A tailnet address only (100.64.0.0/10): the front door reaches it over the tailnet, and nothing listens on a public interface.
   if (!m || !isIPv4(m[1] ?? "") || o[0] !== 100 || (o[1] ?? 0) < 64 || (o[1] ?? 0) > 127) return { problem: `app_front ${JSON.stringify(v)} must be a tailnet IPv4 address (100.64.0.0/10) and a port, such as 100.64.0.1:8445` };
   const port = Number(m[2]);
-  if (port < 1024 || port > 65535 || port === 3121 || port === 3130) return { problem: `app_front's port must be 1024-65535 and not 3121 or 3130 (the board's and the gate's own), not ${port}` };
+  if (port < 1024 || port > 65535 || port === 3121 || port === 3130 || port === DOOR_PORT) return { problem: `app_front's port must be 1024-65535 and not 3121, 3130 or ${DOOR_PORT} (the board's, the gate's and the module door's own), not ${port}` };
   return { address: m[1] ?? "", port };
 }
 
@@ -134,7 +134,7 @@ const HEAD = "# written by aidenhq-updater; edits are replaced\n";
 const off = (global: string) => global.replace("auto_https disable_redirects", "auto_https off");
 
 /** The Caddyfile for one mode. Every site forwards to the one kernel listener with the Host header kept. */
-export function renderCaddy(e: Exposure): string {
+export function renderCaddy(e: Exposure, door = false): string {
   checked(e);
   switch (e.mode) {
     case "local":
@@ -159,7 +159,12 @@ ${tls(" force_automate")}	import outside
 	import response
 	header Cache-Control no-store
 }
-https://*.${dashes(e.ip)}.sslip.io {
+${door ? `# The module door: a module's own web app for AidenHQ admins, on the board's own address (the gate sets nothing a board cookie answers to).
+https://${e.ip}:${DOOR_PORT} {
+${tls()}	import gate_outside
+	import response
+}
+` : ""}https://*.${dashes(e.ip)}.sslip.io {
 	tls {
 		on_demand
 		issuer acme {
@@ -177,7 +182,12 @@ https://*.${dashes(e.ip)}.sslip.io {
 	import outside
 	import response
 }
-`;
+${door ? `# The module door: a module's own web app for AidenHQ admins, on the board's own name.
+https://${e.name}:${DOOR_PORT} {
+	import gate_outside
+	import response
+}
+` : ""}`;
     case "cloudflare":
       // The tunnel reaches Caddy over the compose network: no inbound port, and the Host the visitor used is what the upstream sees.
       // The board and sign-in names go to the kernel; apps, doors and every other name under the domain go to the gate.

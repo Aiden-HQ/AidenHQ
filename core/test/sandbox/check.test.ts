@@ -39,10 +39,9 @@ const git = (cwd: string, ...args: string[]) => sh("git", ["-c", "user.name=T", 
 
 const state = mkdtempSync(join(tmpdir(), "ahq-ck-"));
 const data = mkdtempSync(join(tmpdir(), "ahq-ck-data-"));
-// The SBOM tests run inside CI's 20-minute `core-sandbox` job. The launcher's host scan gives up after 8 minutes and keeps its
-// inventory for 15, so the suite scans the host once; each test is capped at 10, so a stalled scan fails the test that ran it
-// (bun names it) with the launcher's own timed-out line, under the job's 20.
-const SBOM_TEST_MS = 10 * 60_000;
+// Inside CI's 15-minute `core-sandbox` job: each SBOM test is capped at 12, so a stalled call (the launcher logs the host scan's
+// start and duration) fails the test that ran it, named by bun, rather than the job being cancelled with no output.
+const SBOM_TEST_MS = 12 * 60_000;
 const judge = join(data, "judge");
 let kernelPort = 0, controlPort = 0, boxPort = 0, hostIp = "", proc: ReturnType<typeof Bun.spawn> | undefined;
 let head = "";
@@ -289,8 +288,7 @@ test("the check box writes the SBOM batch the security scan reads", async () => 
     expect((host[0]?.[2] ?? "").length).toBeGreaterThan(0);
     expect(linux).toBe(false);
   } else {
-    const hostRaw = await text(id, `sbom/${file}`, 512 << 20);
-    const hostDoc = z.object({ source: z.object({ name: z.string() }), artifacts: z.array(z.object({ name: z.string() })) }).parse(JSON.parse(hostRaw));
+    const hostDoc = z.object({ source: z.object({ name: z.string() }), artifacts: z.array(z.object({ name: z.string() })) }).parse(JSON.parse(await text(id, `sbom/${file}`, 512 << 20)));
     expect(hostDoc.source.name).toBe("host");
     if (linux) expect(hostDoc.artifacts.map((a) => a.name)).toContain("dpkg");
   }

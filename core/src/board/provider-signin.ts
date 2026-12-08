@@ -183,7 +183,8 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
       return { state: "pending" };
     }
     if (!r.ok) {
-      pending.delete(ws);
+      // Only this attempt's own: a newer start's pending entry is not ended by an old poll's answer.
+      if (pending.get(ws) === p) pending.delete(ws);
       return refuse("signin_failed", `OpenAI refused the sign-in (${r.status}). Device code sign-in may be off for your account. ${DEVICE_HELP}`);
     }
     const c = Approved.safeParse(await r.json().catch(() => ({})));

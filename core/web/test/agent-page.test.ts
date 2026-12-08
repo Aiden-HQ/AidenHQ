@@ -127,7 +127,7 @@ describe("agent page", () => {
     expect(el.textContent).toContain("Code churn");
     expect(el.textContent).toContain("1,200");
     expect(el.textContent).toContain("15%");
-    expect(el.textContent).toContain("Lines rewritten by 3 or more PRs");
+    expect(el.textContent).toContain("Lines rewritten from PRs touched by 3+ later PRs");
   });
 
   it("Flow's churn says too early while no pull request is 30 days old", async () => {
@@ -414,10 +414,12 @@ describe("Costs", () => {
 describe("Flow", () => {
   const journeys = [{ task: { id: "t1", identifier: "WOR-1", title: "Reply to Sam" }, status: "done", agent: { key: "iris", name: "Iris" }, startedAt: "2026-12-06T08:00:00Z", lastAt: "2026-12-06T09:00:00Z", events: [{ at: "2026-12-06T08:00:00Z", kind: "task.created" }], attempts: 2, failed: 1 }];
   it("counts the period's work and lists the slowest", async () => {
-    kernel((p) => (p.startsWith("/api/flow") ? { journeys, lifecycles: [] } : undefined));
+    kernel((p) => (p.startsWith("/api/flow") ? { journeys, lifecycles: [], totals: { started: 73, finished: 41, open: 20, failed: 5 } } : undefined));
     location.hash = "#/agents/flow";
     const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
     expect(el.textContent).toContain("Started");
+    // The counts are the period's own, past the list's cut.
+    expect(el.textContent).toContain("73");
     expect(el.textContent).toContain("Reply to Sam");
     expect(el.textContent).toContain("1h");
     for (const cut of ["Stages", "Rework", "Queue"]) expect(el.textContent).not.toContain(cut);

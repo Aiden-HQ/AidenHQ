@@ -32,7 +32,8 @@ const OUTCOME: Record<DecisionRow["state"], string> = {
 };
 const REJECTED = "Rejected: nothing ran.";
 const EXPIRED = "Expired: nothing ran.";
-const outcomeOf = (d: DecisionRow) => (d.decision?.state === "rejected" ? REJECTED : d.decision?.state === "expired" ? EXPIRED : (d.outcome ?? OUTCOME[d.state]));
+const CLEARED = "Cleared as a stale or duplicate card: nothing ran.";
+const outcomeOf = (d: DecisionRow) => (d.decision?.stale ? CLEARED : d.decision?.state === "rejected" ? REJECTED : d.decision?.state === "expired" ? EXPIRED : (d.outcome ?? OUTCOME[d.state]));
 const bad = (d: DecisionRow) => d.state === "failed" || d.state === "unknown" || d.state === "refused";
 
 /**
@@ -83,7 +84,7 @@ export function Decide({ d, shown, hold, size, onDecided, onBusy, onSignIn }: { 
 }
 
 /** Who decides, why, and the exact request: read on demand. Another party's words (the request, the reviewer's note) are plain text. */
-export function ExplainPanel({ write, onSignIn, onShown }: { write: string; onSignIn?: () => void; /** Called with the digest once the whole request shows. */ onShown?: (digest: string) => void }) {
+export function ExplainPanel({ write, onSignIn, onShown, onRow }: { write: string; onSignIn?: () => void; /** Called with the digest once the whole request shows. */ onShown?: (digest: string) => void; /** Called with the write's own decision row (read by any id the write opens by). */ onRow?: (row: DecisionRow) => void }) {
   const [x, setX] = useState<Explanation | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -92,12 +93,13 @@ export function ExplainPanel({ write, onSignIn, onShown }: { write: string; onSi
       (r) => {
         if (!live) return;
         setX(r);
+        onRow?.(r.row);
         if (!r.request.partial) onShown?.(r.digest);
       },
       (e) => (e instanceof SignInRequired ? onSignIn?.() : live && setError((e as Error).message)),
     );
     return () => void (live = false);
-  }, [write, onSignIn, onShown]);
+  }, [write, onSignIn, onShown, onRow]);
   if (error) return <p className="home-muted">Couldn't explain this: {error}</p>;
   if (!x) return <Bone h={96} />;
   const req = x.request;

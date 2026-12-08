@@ -1,49 +1,37 @@
 ---
 name: fleet-change
-description: "Changes the fleet's setup or the AidenHQ product through git: the instance repo (modules, settings, overrides, apps and their owner settings, local modules, handbook rules, the product pin), product PRs, access proposals, and applying a change. Use for any task that touches the instance repo or the product repo."
+description: "Changes the fleet's own setup (settings, agent rules, grants, schedules, modules) with change_settings and change_authority, and the AidenHQ product through git: product PRs and access proposals. Use for any task that changes the fleet's configuration or the product repo."
 ---
 
 # Changing the fleet and the product
 
-Work on a branch `fleet/<short-description>` from current `main` in the repos your task names (cloned in your workspace).
-Commits and a product PR's title are conventional (`fix(kernel): …`, checked by `pr-title`); the description says why.
-A clean-up you spot goes in your report.
+A product change goes on a branch `fleet/<short-description>` from current `main` in the repo your task names (cloned in
+your workspace); commits and a product PR's title are conventional (`fix(kernel): …`, checked by `pr-title`); the
+description says why. A clean-up you spot goes in your report.
 
-## The instance repo (`<agents org>/aidenhq-instance`)
+## The fleet's own setup
 
-Only these files; a branch touching anything else can't be applied.
+Settings are live rows, not files: there is no instance-repo branch to apply. `change_settings` files a typed change that
+widens no authority (a setting, an agent's model, effort, name, rules or handbook, a routine's schedule or pause), and
+`change_authority` one that does (a module on, an agent's grants, the timezone, an owner setting); each tool's description
+names its subjects and the revision a change is made at. One subject per change, `why` naming the task and its evidence.
+The AI reviewer decides it, and what only the owner grants (autonomy, spend limits, sign-in and exposure) goes to the
+owner's card after it. Check with `task_approvals` that its record applied, then reply on the task in one line: what changed
+and what it affects. Rollback is the previous value, changed the same way.
 
-- `instance.yaml`: `modules:` ("install X" adds it), `settings:`, `product:` (full sha of a newer product `main` commit),
-  `overrides:` (only `agents.<key>.{model, reasoning_effort, timeout_sec, image, caps}` and
-  `routines.<key>.{schedules, model}`; a routine's pause and resume are its live controls, never a file; models default to the
-  provider's default; `role:default`, `role:checker` or `role:advisor` name its picks), and forks (skill `forks`).
-- Apps: an app is a module's `apps:` entry (fields: `modules/apps-platform/apps-mcp/src/registry.ts` in the product; a new app
-  is a local module from the `app` kit, `core/modules/library-hub/kits/app/`); the owner's `share` and `panel` for it
-  go in `instance.yaml` `apps.<name>`, never in the module.
-- `agents/<key>.md`: rules added to a module agent's handbook ("Instance rules"); the owner's own instructions for a module agent go here; any other fix to its official text is a product issue.
-- `agents/<key>/AGENTS.md`: a module agent's handbook fork, with `overrides.agents.<key>.handbook_fork` in `instance.yaml`.
-- `modules/<name>/`: a local module, the instance's own agents, skills, routines and code, with an official module's
-  schema (modules/AGENTS.md): `manifest.yaml` (protocol 2: each agent's identity on its entry; an instance not yet cut over to the core still has `module.yaml`), `agents/<key>/AGENTS.md` (plain Markdown, no
-  frontmatter), `skills/<name>/SKILL.md`, and its services', apps' and connections' code, written exactly as designed (the
-  Agent Architect's for an agent; kit: `core/modules/library-hub/kits/pr-review-chaser/`); add no grants. Each
-  routine names the `agent` it runs as. Code lands the same way: no hidden file but `.dockerignore`, no `node_modules` or
-  `dist`, and it builds in a build box from the commit. The card shows a lockfile as one line; a change over the card's
-  60,000-character diff or 200 files lands in several applies: code first, with `services:` and the connection added in the
-  last, so nothing half-built compiles.
-- `owner/profile.md` (how the owner works, at most 4 KB) changes only through the chief of staff.
-
-Commit, run `aidenhq apply <instance repo> <branch>` (the diff becomes a tiered apply card), and reply on the task in one
-line: what changes and what it affects. Nothing is live until the card is approved; asked for changes, edit, commit and
-apply again (the new diff replaces the card). On approval the kernel lands that commit on `origin/main` and posts the
-setup output on the task: report it in a line, quoting any failing line. On a conflict, `aidenhq clone <instance repo>`,
-merge `origin/main` in, apply again. Rollback is a revert commit applied the same way.
+- A rule you add to an agent's handbook is general guidance about the agent's job, never a special case; the owner's own
+  instructions for a module agent go in its instance rules. `owner/profile.md` changes only through the chief of staff.
+- The instance repository itself (a local module's files, an app's module) has no Engineer write: the owner's Claude lands
+  a module with `propose_module`, and an agent changes its own skills and routines with `library_change`. When a task needs
+  a local module's code changed, say so on the task in one line (what file, what change) and hand it back to whoever asked.
+- The product pin (`product:`) and forks (skill `forks`) are the updater's and the owner's: say what is ready and leave them.
 
 ## The product repo
 
 Read `modules/*/module.yaml` for a module's agents, routines and settings. A product change (bug,
 handbook fix, dependency or image bump) goes on its own branch, then publish once as skill `publish` says
-(`aidenhq publish <product repo> <branch>`): the card publishes the branch and opens or updates the PR at once (Tier 0). Green checks file the merge; its Done notice names the commit, and an instance runs it
-after a later `product:` bump.
+(`aidenhq publish <product repo> <branch>`, then `pr_open` or `pr_update`). Ship merges it once checks are green; its Done
+notice names the commit, and an instance runs it after its next update.
 
 - A rejection returns with its reason: fix what it names and publish again (`write-code` holds the second-rejection stop).
 - Woken on a conflict or a red check behind `main`: `aidenhq clone <product repo>`, merge `origin/main` in, rerun tests,
@@ -63,18 +51,14 @@ product text (a module handbook, skill or shared section); new agents go to the 
    task ids, run links or warehouse rows with a verification condition). Decline an incident-specific case, an unsupported
    claim, a conflict with a shared section or the owner, or a grant without a stated need. Write a rule
    as the action to take.
-2. Place it: a grant or schedule in `instance.yaml` or the local module's `module.yaml`. An official module's handbook, skill
+2. Place it: a grant or schedule with `change_authority` or `change_settings`. An official module's handbook, skill
    or shared section flaw is a product issue (the chief of staff files it), never an instance edit. A recurring correction is fixed in code first, plus a fast lint rule where it can be caught statically (its
    message says how to fix the cause); handbook text is for judgment calls. One change per proposal.
-3. Report one line: taken (with the apply card), changed, or rejected with the reason (files nothing).
+3. Report one line: taken (with its settings record), changed, or rejected with the reason (files nothing).
 
 ## Apps
 
 - A one-off command in a running app (migration, seed, backfill) goes to the app builder (`app-maintainer`).
-- `database: warehouse` entries go under `apps:` as given (they imply `DATABASE_URL` and `connects: [warehouse]`; the
-  platform creates the role and schema on first deploy). Check `name` and `port` are free; any other secret must already
-  be in the vault, so say in your reply that the deploy fails until the owner adds it.
-- An agent that writes to its app: the entry gets `api: { callers: [<agent keys>], paths: [<prefixes>] }` (and a
-  `health.url` naming its compose service) and the agent gets `apps: [app_api]`, in one change (docs/design/app-identity.md).
-- `share:` changes only when the owner asked for that exact change.
-- Every codex agent's definition keeps `apps: [web_view, app_view]`. Every agent searches and reads the web (`web.search`, `web.fetch`) unless its definition says `web_search: disabled`, which an agent reading untrusted outside text keeps.
+- An app's entry (its sources, its connection calls and actions, its owner settings) is a local module's file: the
+  instance-repository gap above applies. An app's owner settings change only when the owner asked for that exact change.
+- Every agent searches and reads the web (`web.search`, `web.fetch`) unless its definition says `web_search: disabled`, which an agent reading untrusted outside text keeps.

@@ -3,7 +3,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createLocalJWKSet, exportJWK, jwtVerify, SignJWT } from "jose";
-import { createAppDoor, createGate, parsePool, SESSION_COOKIE, type Table } from "../src/gate.ts";
+import { createAppDoor, createGate, framedBy, parsePool, SESSION_COOKIE, target, type Table } from "../src/gate.ts";
 import { signer, subOf } from "../src/identity.ts";
 import { kernelClient } from "../src/kernel.ts";
 
@@ -361,6 +361,50 @@ test("a WebSocket upgrade passes with a session and the app's origin, its auth c
   expect(await verifyIdentity(String(seen.find((s) => s.method === "UPGRADE")?.headers["x-aidenhq-identity"]), "alpha")).toMatchObject({ email: "o@x.test" });
 });
 
+test("an upgraded socket ends when its session's access does, and an event stream with it", async () => {
+  const k = kernelClient({ url: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, now: () => clock });
+  const quick = createGate({ kernel: k, signer: () => sign, pool, secret: () => SECRET, log: () => undefined, recheckMs: 50 });
+  const port = await listen(quick, "::");
+  try {
+    const closed = new Promise<string>((resolve) => {
+      const r = request({ host: "::1", port, headers: { host: "alpha.example.com", connection: "Upgrade", upgrade: "websocket", origin: "https://alpha.example.com", ...session } });
+      r.on("upgrade", (_res, sock) => {
+        sock.on("close", () => resolve("closed"));
+        sock.on("error", () => undefined);
+        // The role is taken away; the client's caches move past it.
+        whoAnswer = { status: 403, body: { why: "forbidden: revoked" } };
+        clock += 10_000;
+      });
+      r.end();
+    });
+    expect(await Promise.race([closed, new Promise<string>((r) => setTimeout(() => r("still open"), 4000))])).toBe("closed");
+  } finally {
+    quick.close();
+  }
+});
+
+test("an upgraded socket ends when its role changes, while the app's access stays", async () => {
+  const k = kernelClient({ url: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, now: () => clock });
+  const quick = createGate({ kernel: k, signer: () => sign, pool, secret: () => SECRET, log: () => undefined, recheckMs: 50 });
+  const port = await listen(quick, "::");
+  try {
+    const closed = new Promise<string>((resolve) => {
+      const r = request({ host: "::1", port, headers: { host: "alpha.example.com", connection: "Upgrade", upgrade: "websocket", origin: "https://alpha.example.com", ...session } });
+      r.on("upgrade", (_res, sock) => {
+        sock.on("close", () => resolve("closed"));
+        sock.on("error", () => undefined);
+        // Demoted from admin to member on the same app: the recheck still passes, so only the role binding ends it.
+        whoAnswer = { status: 200, body: { email: "o@x.test", name: "Owner", role: "member", app: "alpha" } };
+        clock += 10_000;
+      });
+      r.end();
+    });
+    expect(await Promise.race([closed, new Promise<string>((r) => setTimeout(() => r("still open"), 4000))])).toBe("closed");
+  } finally {
+    quick.close();
+  }
+});
+
 test("the app door carries only an app's /apps/v1 calls to the kernel, with its token and the gate secret", async () => {
   const r = await hit({ host: "gate:3131", port: doorPort, from: "app", method: "POST", path: "/apps/v1/c/notes/mcp", headers: { authorization: "Bearer ahqa_x", cookie: "a=b", "x-aidenhq-gate": "forged", "content-type": "application/json" }, body: "{}" });
   expect(r.status).toBe(200);
@@ -496,4 +540,28 @@ test("My apps: the Access form posts a role, a removal or the default from exact
   accessAnswer = { status: 400, body: { why: "alpha has no role boss" } };
   const bad = await formPost({ action: "role", app: "alpha", email: "bob@x.test", role: "boss" });
   expect([bad.status, bad.body]).toEqual([400, "alpha has no role boss\n"]);
+});
+
+test("a module door's service is reached by its derived name, never an app's or a canary's", () => {
+  const pool = parsePool("10.232.0.0/16");
+  const svc = "aidenhq-primer-primer-server-0123456789abcdef:3000";
+  expect(target(svc, pool, { service: true })).toEqual({ host: "aidenhq-primer-primer-server-0123456789abcdef", port: 3000 });
+  // Only the module door asks for it: an app's address stays a pool IP.
+  expect(target(svc, pool)).toBeUndefined();
+  expect(target("evil.example.com:80", pool, { service: true })).toBeUndefined();
+  expect(target("aidenhq-x:0", pool, { service: true })).toBeUndefined();
+  expect(target("10.232.0.8:8080", pool, { service: true })).toEqual({ host: "10.232.0.8", port: 8080 });
+});
+
+test("framedBy opens a response's frame-ancestors to the board, and leaves one that says 'none' shut", () => {
+  const h: IncomingHttpHeaders = { "content-security-policy": "default-src 'self'; frame-ancestors 'self'", "x-frame-options": "SAMEORIGIN" };
+  framedBy(h, ["https://board.example"]);
+  expect(h["content-security-policy"]).toBe("default-src 'self'; frame-ancestors 'self' https://board.example");
+  expect(h["x-frame-options"]).toBeUndefined();
+  const bare: IncomingHttpHeaders = {};
+  framedBy(bare, ["https://board.example"]);
+  expect(bare["content-security-policy"]).toBe("frame-ancestors 'self' https://board.example");
+  const shut: IncomingHttpHeaders = { "content-security-policy": "frame-ancestors 'none'", "x-frame-options": "DENY" };
+  framedBy(shut, ["https://board.example"]);
+  expect(shut).toEqual({ "content-security-policy": "frame-ancestors 'none'", "x-frame-options": "DENY" });
 });
