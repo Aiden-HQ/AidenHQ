@@ -6,7 +6,7 @@ import { join, relative } from "node:path";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 // What core/image/Dockerfile COPYs, as repository paths (core/image holds ui-review too).
-const INPUTS = ["core/image", "core/launcher/protocol.ts"];
+const INPUTS = ["core/image", "core/launcher/protocol.ts", "core/modules/code-review/recipe"];
 
 function files(path: string): string[] {
   if (!statSync(path).isDirectory()) return [path];

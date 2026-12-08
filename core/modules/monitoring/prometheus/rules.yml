@@ -32,13 +32,13 @@ groups:
         annotations:
           summary: "the kernel killed {{ $value | humanize }} process(es) for memory in the last 10 minutes"
       - alert: HostMetricsStale
-        expr: time() - node_textfile_mtime_seconds{file!~".*/units\\.prom"} > 300
+        expr: time() - node_textfile_mtime_seconds > 300
         for: 5m
         labels: { severity: warning }
         annotations:
-          summary: "textfile {{ $labels.file }} not rewritten for over 5 minutes (the runner or the gateway)"
-      # Nothing in the release writes units.prom (the legacy host-metrics timer is retired), so the unit alerts below have no data and stay
-      # silent; a stopped service is the updater's health loop's, told to the operator as a `host.alert` (the module's second subscriber).
+          summary: "textfile {{ $labels.file }} not rewritten for over 5 minutes (the updater writes units.prom and containers.prom, the kernel its own)"
+      # units.prom and containers.prom are the updater's (src/updater/host-metrics.ts, every 30 s). A stopped service is the updater's health
+      # loop's, told to the operator as a `host.alert` (the module's second subscriber), so no rule here repeats it.
   - name: services
     rules:
       - alert: ContainerRestarting
@@ -47,23 +47,6 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "container {{ $labels.name }} ({{ $labels.project }}/{{ $labels.service }}) is restarting or unhealthy"
-      - alert: CoreServiceDown
-        expr: |
-          aidenhq_container_running{project="aidenhq",service!="ci-runner"} == 0
-          or aidenhq_unit_active{scope="user",unit=~"aidenhq-(kernel|computers)\\.service"} == 0
-          or (absent(aidenhq_unit_active{scope="user",unit="aidenhq-kernel.service"})
-              unless on() (absent(aidenhq_unit_active{scope="user"}) or (time() - node_textfile_mtime_seconds{file=~".*/units\\.prom"} > 180)))
-        for: 5m
-        labels: { severity: critical }
-        annotations:
-          summary: "{{ $labels.service }}{{ $labels.unit }}{{ $labels.job }} has been down for over 5 minutes"
-      # A planned drain (scripts/fleet-pause.ts) writes no aidenhq_unit_failed for the units it stopped, so this fires on a crash only.
-      # ApplyFailed: a failed health check (the host stays on the last known good until the instance's main moves) or a refusal at validation, from generations.jsonl.
-      - alert: ApplyFailed
-        expr: aidenhq_apply_failed == 1
-        labels: { severity: critical }
-        annotations:
-          summary: "apply generation {{ $labels.n }} {{ $labels.health }}: {{ $labels.reason }} (log {{ $labels.log }}); the host runs the last known good until the instance's main moves"
       - alert: UnitFailed
         expr: |
           aidenhq_unit_failed == 1
@@ -72,9 +55,9 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "systemd unit {{ $labels.unit }} ({{ $labels.scope }}) has failed (CI runners, aidenhq-ci-net, timers)"
-      # The CI runners (the ci module's containers, placed by the launcher on the aidenhq-ci network) have no series here: nothing in the release
-      # writes container names or labels (cAdvisor runs without them). The kernel's runner reconciler files the host.alert for an org whose runners
-      # are down or cannot register (legacy's CiRunnersDown, CiRunnerRestartLooping and CiRunnerBackoff), ten minutes in.
+      # The CI runners (the ci module's containers, placed by the launcher on the aidenhq-ci network) are launcher boxes, not compose services:
+      # the kernel's runner reconciler files the host.alert for an org whose runners are down or cannot register (legacy's CiRunnersDown,
+      # CiRunnerRestartLooping and CiRunnerBackoff), ten minutes in.
   - name: fleet
     rules:
       # An app container's own cgroup waits over 20% while the host waits over 15% (an app at its own CPU limit alone does not fire).
@@ -100,13 +83,10 @@ groups:
           )
       - record: aidenhq:cpu_cores:by_source
         labels: { source: ci_runners }
-        expr: sum(aidenhq:container_cpu_cores{name=~"aidenhq-ci-runner.*"}) or vector(0)
+        expr: sum(aidenhq:container_cpu_cores{name=~"aidenhq-sbx-ci-.*"}) or vector(0)
       - record: aidenhq:cpu_cores:by_source
         labels: { source: computer_boxes }
-        expr: sum(aidenhq:container_cpu_cores{name=~"aidenhq-computer-.*"}) or vector(0)
-      - record: aidenhq:cpu_cores:by_source
-        labels: { source: paperclip }
-        expr: sum(aidenhq:container_cpu_cores{service="paperclip"}) or vector(0)
+        expr: sum(aidenhq:container_cpu_cores{name=~"aidenhq-sbx-.*", name!~"aidenhq-sbx-ci-.*", project!~"app-.+"}) or vector(0)
       - record: aidenhq:cpu_cores:by_source
         labels: { source: apps }
         expr: sum(aidenhq:container_cpu_cores{project=~"app-.+"}) or vector(0)

@@ -20,7 +20,8 @@ const tryConnect = (target: string) =>
   });
 if (process.env.PROBE) {
   const found: Record<string, boolean> = {};
-  for (const t of process.env.PROBE.split(",")) found[t] = await tryConnect(t);
+  // PROBE_RETRY: a peer that may still be starting is tried again, for a while.
+  for (const t of process.env.PROBE.split(",")) for (let i = 0; i < (process.env.PROBE_RETRY ? 20 : 1) && !found[t]; i++) found[t] = (i && (await new Promise((r) => setTimeout(r, 500))), await tryConnect(t));
   console.log(`connect ${JSON.stringify(found)}`);
 }
 

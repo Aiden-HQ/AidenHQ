@@ -230,8 +230,10 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const checkpoint = read?.checkpoint?.n ?? null;
     const moved = await store.tx(async (tx) => {
       // An agent run keeps no checkpoint (its volume is its state): its relaunch starts from the same spec.
-      const parsed = relaunch && r.kind === "session" && checkpoint !== null ? SessionSpec.parse(r.spec) : undefined;
-      const spec = parsed && parsed.mode !== "agent" ? { ...parsed, resumeFrom: { sandbox: r.id, checkpoint } } : undefined;
+      const parsed = relaunch && r.kind === "session" ? SessionSpec.parse(r.spec) : undefined;
+      // A code session's replacement resumes from its checkpoint; an agent's resumes the thread its volume holds, which a `fresh` spec
+      // would forget (`fresh` itself stays: it marks where the thread began).
+      const spec = parsed?.mode === "agent" ? { ...parsed, replaced: true } : parsed && checkpoint !== null ? { ...parsed, resumeFrom: { sandbox: r.id, checkpoint } } : undefined;
       const u = await tx.query(
         `update core.sandboxes set state = $4, gen = $5, relaunches = $6, stop_reason = $7, updated_at = now(),
            started_at = case when $4 = 'running' then coalesce(started_at, now()) else started_at end,
@@ -472,6 +474,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   }
 
   // Retention under the same gate and lock as every other launcher call.
+  let sweeping: Promise<void> | undefined;
   async function retain() {
     if (!open || closed) return;
     const lock = await store.pool.connect();
@@ -486,6 +489,12 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       }
     } finally {
       lock.release();
+    }
+    // Apart from the pass and the launcher lock: a repo's git queue may be slow, and nothing waits on it. One sweep at a time.
+    if (!sweeping) {
+      sweeping = sweepStaged(store, d.git)
+        .catch((e: unknown) => console.error("sandbox: staged branches could not be swept", e))
+        .finally(() => (sweeping = undefined));
     }
   }
 
@@ -503,6 +512,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       closed = true;
       await (await listening).close();
       await loop.close();
+      await sweeping;
     },
   };
 }
@@ -564,6 +574,13 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
       console.error(`sandbox: volume ${volume} could not be reclaimed`, e);
     }
   }
+}
+
+// The branches agent boxes uploaded for `code.publish` and left staged in the kernel's cache go with the box's volume (legacy's bundles lived
+// in the workspace): those of a box whose volume is gone, or that has no row. Read from the rows each pass, so a pass lost to a restart is made up.
+export async function sweepStaged(store: Store, git: Pick<GitCache, "sweepStaged">): Promise<void> {
+  // Asked per ref after it was found, so a box that started and uploaded during the walk is never taken for gone.
+  await git.sweepStaged(async (id) => (await store.pool.query("select 1 from core.sandboxes where id = $1 and volume is not null and spec->>'mode' = 'agent'", [id])).rowCount !== 0);
 }
 
 // A generation that never started left no checkpoint of its own: the one it was to resume from stands.

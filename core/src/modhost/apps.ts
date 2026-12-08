@@ -23,6 +23,8 @@ const AppRow = z.object({ name: z.string(), module: z.string(), owner: z.string(
 export const PREVIEW = /^[a-z][a-z0-9-]*-pr-[1-9][0-9]*$/;
 /** The schema an app's own data lives in (the name phase 8 imports into): `app_` and its name with `_` for `-`. */
 export const appSchema = (app: string) => `app_${app.replaceAll("-", "_")}`;
+/** An app's own database login: `app_`, a tag of the database's name (so two installs on one server never share a role), and its name with `_` for `-`. */
+export const appLogin = (db: string, app: string) => `app_${sha256(db).slice(0, 8)}_${app.replaceAll("-", "_")}`;
 /** Where the app's caller credential is written for the launcher, in place. */
 export const appTokenSecret = (app: string) => `apps/${app}/AIDENHQ_APP_TOKEN`;
 // How long a starting generation's credential answers before its generation is routed.
@@ -75,13 +77,10 @@ export type Apps = ReturnType<typeof appsAccess>;
 type AppCaller = { app: string; module: string; owner: string; ownerModule: string; calls: Record<string, string[]> };
 
 export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceId; vault: Vault }) {
-  let tag: string | undefined;
+  let db: string | undefined;
   const loginOf = async (app: string) => {
-    if (!tag) {
-      const { rows } = await o.store.pool.query("select current_database() as db");
-      tag = sha256(String(rows[0]?.db)).slice(0, 8);
-    }
-    return `app_${tag}_${app.replaceAll("-", "_")}`;
+    db ??= String((await o.store.pool.query("select current_database() as db")).rows[0]?.db);
+    return appLogin(db, app);
   };
   const password = (app: string) => {
     const key = `pg/app/${app}`;

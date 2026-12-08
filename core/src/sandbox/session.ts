@@ -242,6 +242,15 @@ const CODE_TOOLS = [
     description: "Push a branch of your computer's clone onto the repository under the publish rules: run `aidenhq publish <org/repo> <branch>` in your computer, which uploads the branch and calls this. A push that needs review says so: it calls code.publish_reviewed then.",
     schema: BOX_PUBLISH_SCHEMA,
   },
+  // Legacy's `aidenhq apply` for the instance repository's module files: `aidenhq apply <instance repo> <branch>` uploads the branch and calls this.
+  {
+    tool: "apply",
+    access: "destructive",
+    fenced: true,
+    description:
+      "Land a branch of the instance repository that changes one local module (`modules/<name>/`) on its main, and pin the module at that commit: run `aidenhq apply <org/repo> <branch>` in your computer, which uploads the branch and calls this. The AI reviewer reads the module's files first; the branch must sit on the instance's current main.",
+    schema: BOX_PUBLISH_SCHEMA,
+  },
   { tool: "publish_reviewed", access: "destructive", fenced: true, description: "code.publish for a branch whose push needs the AI reviewer (a default-branch push in the agents org, a change under .github/): `aidenhq publish` calls it.", schema: BOX_PUBLISH_SCHEMA },
 ] as const;
 

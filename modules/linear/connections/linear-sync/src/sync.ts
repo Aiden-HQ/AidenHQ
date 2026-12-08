@@ -65,6 +65,28 @@ async function all<T>(fetch: (cursor?: string) => Promise<Page<T>>): Promise<T[]
   throw new Error("a list did not end after 200 pages");
 }
 
+/** Where the comment scan got to: the window it belongs to, the issues already read in it with the `updatedAt` they had then, and the
+ * start of the scan's first pass. A pass the SDK ends at its deadline resumes at the first issue it had not reached, and an issue that
+ * changed since it was read is read again (a comment added to it mid-scan would otherwise fall behind the cursor the scan saves).
+ * `complete` marks a window read whole. */
+type CommentScan = { key: string; done: Record<string, string>; since: string; complete?: boolean };
+
+/** A saved scan place, or undefined when there is none or its text is not one this version wrote: a malformed value rescans, never skips. */
+function parseScan(cursor: string | null): CommentScan | undefined {
+  if (!cursor) return undefined;
+  try {
+    // as: the stored scope row is text this file wrote, and every field it reads is checked below before use.
+    const v = JSON.parse(cursor) as Partial<CommentScan>;
+    const done = v?.done;
+    if (typeof v?.key !== "string" || typeof v.since !== "string" || !done || typeof done !== "object" || Array.isArray(done)) return undefined;
+    if (!Object.values(done).every((x) => typeof x === "string")) return undefined;
+    // as: every value was just checked to be a string, as the type says.
+    return { key: v.key, done: done as Record<string, string>, since: v.since, complete: v.complete === true };
+  } catch {
+    return undefined;
+  }
+}
+
 export async function syncLinear(store: SourceStore, call: Call, post: Post, log: Pick<Logger, "info">, now = Date.now()): Promise<number> {
   await store.migrate(DDL);
   const me: Person = parseMe(jsonOf("get_user", await call("get_user", { query: "me" })));
@@ -93,7 +115,9 @@ export async function syncLinear(store: SourceStore, call: Call, post: Post, log
   issues.push(...owned.filter((i) => !known.has(i.issue_id)));
   // News is only what came after the baseline pass (its time, saved once).
   const base = await store.scope("comments_baseline");
-  if (baseline) await store.saveScope("comments_baseline", new Date(now).toISOString(), true);
+  // Written once, and also for an install that baselined its issues before this marker existed: a pass the SDK ends part-way is retried, and
+  // a marker stamped from the retry's own `now` would move the scan's window (and throw away its saved progress) under it.
+  if (!base.cursor) await store.saveScope("comments_baseline", new Date(now).toISOString(), true);
   const baselineAt = base.cursor ? Date.parse(base.cursor) : now;
   for (const i of issues) {
     // An assignment is a changed assignee on a row we hold, or an issue created after the baseline: an old issue we hold no row for (it fell outside
@@ -108,16 +132,37 @@ export async function syncLinear(store: SourceStore, call: Call, post: Post, log
 
   // Every owned issue changed in this window is scanned, the baseline's too (a cap would leave later ones unread once they age out of the overlap).
   const fromTime = Math.max(since - LATE_WINDOW_H * 3_600_000, baselineAt);
-  for (const i of mine) {
-    for (const c of await all(async (cursor) => page("list_comments", jsonOf("list_comments", await call("list_comments", { issueId: i.issue_id, ...(cursor ? { cursor } : {}) })), "comments", (x, n) => comment("list_comments", x, n)))) {
-      const known = await store.pool.query(`SELECT 1 FROM src_linear.comment WHERE comment_id = $1`, [c.comment_id]);
-      // News is a comment made inside the window: an issue newly assigned to the owner brings its older discussion to the warehouse alone.
-      if (!baseline && !known.rowCount && (c.author_id ? c.author_id !== me.id : c.author !== me.name) && Date.parse(c.created_at) >= fromTime) post(commentEvent(i, c, me));
-      await put(COMMENT, { comment_id: c.comment_id, issue_id: i.issue_id, identifier: i.identifier, team: i.team, author_id: c.author_id, author: c.author, body: c.body, created_at: c.created_at, url: c.url });
+  // The SDK ends a pass at its deadline, so a first connect with thousands of owned issues cannot read them all in one pass: progress is
+  // saved per issue and a pass that was ended continues at the first issue it had not read. The key is the window, built from what a retry
+  // reads the same way (the baseline's start and the stored cursor, which only a completed pass moves); `now` is not in it, or a retry's new
+  // `now` would throw the saved work away.
+  const scanKey = `${baselineAt}|${st.cursor ?? ""}`;
+  const saved = parseScan((await store.scope("comments_scan")).cursor);
+  const resumed = saved?.key === scanKey ? saved : undefined;
+  const done = new Map<string, string>(Object.entries(resumed?.done ?? {}));
+  // The cursor is the start of the first pass that read this window, never the completing pass's: an issue read early in a scan that spans
+  // passes can take a comment while the later passes run, and moving the cursor past that issue's new `updatedAt` would leave the comment
+  // unread. The saved scan start keeps every issue changed during the scan inside the next pass's window.
+  const scanStart = resumed?.since ?? new Date(now).toISOString();
+  if (!(resumed?.complete)) {
+    for (const i of mine) {
+      // An issue is done only if it was read and has not changed since: a retried read is cheap (its rows are no-ops and a repeated event is dropped by the kernel).
+      if (done.get(i.issue_id) === i.source_updated_at) continue;
+      for (const c of await all(async (cursor) => page("list_comments", jsonOf("list_comments", await call("list_comments", { issueId: i.issue_id, ...(cursor ? { cursor } : {}) })), "comments", (x, n) => comment("list_comments", x, n)))) {
+        const known = await store.pool.query(`SELECT 1 FROM src_linear.comment WHERE comment_id = $1`, [c.comment_id]);
+        // News is a comment made inside the window: an issue newly assigned to the owner brings its older discussion to the warehouse alone.
+        if (!baseline && !known.rowCount && (c.author_id ? c.author_id !== me.id : c.author !== me.name) && Date.parse(c.created_at) >= fromTime) post(commentEvent(i, c, me));
+        await put(COMMENT, { comment_id: c.comment_id, issue_id: i.issue_id, identifier: i.identifier, team: i.team, author_id: c.author_id, author: c.author, body: c.body, created_at: c.created_at, url: c.url });
+      }
+      // After the issue's rows are in: a pass ended mid-issue reads that issue again next time (its writes are no-ops and its events repeat, which the kernel drops).
+      done.set(i.issue_id, i.source_updated_at);
+      // Every 50 issues rather than each one: the place is one row holding the ids, and re-reading at most the 49 after a checkpoint is cheaper than 3,500 rewrites.
+      if (done.size % 50 === 0) await store.saveScope("comments_scan", JSON.stringify({ key: scanKey, done: Object.fromEntries(done), since: scanStart }), true);
     }
+    await store.saveScope("comments_scan", JSON.stringify({ key: scanKey, done: Object.fromEntries(done), since: scanStart, complete: true }), true);
   }
-  // The cursor is where this pass started, never the newest item it saw: the next pass re-reads the overlap behind it, so an update the vendor's list showed late is still read.
-  await store.saveScope("issues", new Date(now).toISOString(), true);
+  // The cursor is where the scan started, never the newest item it saw or the completing pass's start: the next pass re-reads the overlap behind it, so an update (or a comment) the vendor's list showed late is still read.
+  await store.saveScope("issues", scanStart, true);
   log.info({ issues: issues.length, mine: mine.length, written }, "src_linear pass");
   return written;
 }

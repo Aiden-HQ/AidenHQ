@@ -290,6 +290,7 @@ export async function reconcileSpend(store: Store, trueUp?: TrueUp): Promise<voi
 // item (or to a check), not to an attempt. Envelope sizes are reservation steps, never caps: an envelope extends until
 // the install's day or month limit, or the task's cap, refuses.
 export const envelopeUsd = 5;
+const CENT = 0.01;
 const envelopeStepUsd = 5;
 // `since`: a standing run's window, the owner-day start; its envelope and children count toward the task's cap from then
 // (a whole-life cap when absent), the same window the loop's own calls use.
@@ -336,19 +337,37 @@ export async function reserveEnvelope(tx: Tx, owner: EnvelopeOwner, step: string
     if (!h || !(await holds(tx, owner.attempt)) || h.work_item !== owner.workItem) return refuse("stale_authority", "this attempt no longer holds the task");
   }
   const key = "check" in owner ? `envelope:check:${owner.check}:${step}` : `envelope:${owner.workItem}:${step}`;
-  const fits = await fitsInstall(tx, usd, limits);
+  // A run starts while at least a cent is left: its envelope is then sized to what is left.
+  const fits = await fitsInstall(tx, CENT, limits);
   const { rows: had } = await tx.query("select id from core.spend where workspace_id = $1 and effect_key = $2 and parent_id is null", [ws, key]);
   if (had[0]) return { id: z.string().parse(had[0].id) };
   if (!fits) return refuse("spend_limit", "the install's spend limit would be exceeded by this session's spend envelope");
   if (!("check" in owner)) {
-    const over = await taskOver(tx, ws, owner.attempt.task, usd, limits, owner.since);
+    const over = await taskOver(tx, ws, owner.attempt.task, CENT, limits, owner.since);
     if (over) return over;
   }
+  // The envelope holds what is left under the day, month and task limits when that is less than its size, as legacy's
+  // per-call check let a run start with any spend left; each call is still checked as it is charged.
+  const left = await headroom(tx, limits, "check" in owner ? undefined : { ws, task: owner.attempt.task, since: owner.since });
   const { rows } = await tx.query(
-    "insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, component, since) values ($1, $2, $3, $4, 1, 'reserved', $5, 'sandbox', $6) returning id",
-    [ws, "check" in owner ? null : owner.attempt.attempt, key, step, usd, "check" in owner ? null : (owner.since ?? null)],
+    "insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, component, since) values ($1, $2, $3, $4, 1, 'reserved', least($5::numeric, $7::numeric), 'sandbox', $6) returning id",
+    [ws, "check" in owner ? null : owner.attempt.attempt, key, step, usd, "check" in owner ? null : (owner.since ?? null), left],
   );
   return { id: z.string().parse(rows[0]?.id) };
+}
+
+// What is left under the day and month limits and, for a task, its cap: the least of them, never below zero. Under the
+// caller's spend lock, with the zone set (fitsInstall ran first).
+async function headroom(tx: Tx, l: Limits, task?: { ws: WorkspaceId; task: string; since?: Date | undefined }): Promise<string> {
+  const { rows } = await tx.query(
+    `select greatest(0, least($1::numeric - coalesce(sum(s.held) filter (where s.at::date = current_date), 0), $2::numeric - coalesce(sum(s.held), 0))) as left
+     from ${SUMMED} where s.at >= date_trunc('month', now())`,
+    [l.dayUsd, l.monthUsd],
+  );
+  const install = z.string().parse(String(rows[0]?.left));
+  if (!task) return install;
+  const t = await tx.query(`select greatest(0, least($4::numeric, $5::numeric - ${taskSpent("$2::uuid", "$3::timestamptz")}))::text as left`, [task.ws, task.task, task.since ?? null, install, l.taskUsd ?? TASK_USD]);
+  return z.string().parse(t.rows[0]?.left);
 }
 
 // A harness call's reservation under its envelope. Past the envelope it raises the envelope by at least a step. The

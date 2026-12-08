@@ -128,6 +128,14 @@ async function ownerSaid(tx: Tx, ref: AttemptRef, quote: string): Promise<boolea
        join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev
      where at.workspace_id = $1 and at.id = $2 and n.authority = 'owner' and n.body->>'kind' = 'comment'
      union all
+     -- The comments this run's computer was handed while it ran (ADR 0024): its work item covers them only once the run ends.
+     select n.sender, n.body->>'body' from core.attempts at
+       join core.work_items wi on wi.workspace_id = at.workspace_id and wi.id = at.work_item
+       join core.sandboxes s on s.workspace_id = wi.workspace_id and s.work_item = wi.id
+       join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev
+         and n.comment_id::text in (select jsonb_array_elements_text(s.run_state->'read'->'ids'))
+     where at.workspace_id = $1 and at.id = $2 and n.authority = 'owner' and n.body->>'kind' = 'comment'
+     union all
      select r.payload->'sender', r.payload->>'body' from core.wait_results r
      where r.workspace_id = $1 and r.payload->>'authority' = 'owner'
        and exists (select 1 from core.attempts b join core.attempts at on at.workspace_id = b.workspace_id and at.work_item = b.work_item

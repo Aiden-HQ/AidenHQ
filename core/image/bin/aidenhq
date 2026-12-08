@@ -1,27 +1,168 @@
 #!/bin/sh
-# `aidenhq publish <org/repo> <branch>`: an agent run's branch onto its repository (ADR 0024). The computer holds no credential, so the
-# branch goes to the kernel as a bundle of its commit (POST /git/<org>/<repo>/publish, the box's sandbox token on curl's stdin, never
-# argv), and the run's own `code.publish` pushes it under code.push's rules (the write record, grants, review). A push the rules send
-# to review goes as `code.publish_reviewed`. The branch's PR is the github connection's pr_open (pr_update for an open one).
+# The `aidenhq` commands of an agent run's computer (ADR 0024). The computer holds no credential: each is a call to the kernel with the
+# box's sandbox token (on curl's stdin, never argv).
+#   aidenhq publish <org/repo> <branch>     the branch onto its repository: it goes to the kernel as a bundle of its commit
+#       (POST /git/<org>/<repo>/publish), and the run's own `code.publish` pushes it under code.push's rules (the write record, grants,
+#       review); a push the rules send to review goes as `code.publish_reviewed`. Only a head that `self-review.ts` left its record
+#       for (legacy's gate, kept client side); the branch's PR is then the github connection's pr_open (pr_update for an open one).
+#   aidenhq apply <org/repo> <branch>       legacy's apply for the instance repository's local-module files: the branch goes up the same way and
+#       the run's own `code.apply` lands it (one module's folder, on the instance's current main; the AI reviewer reads it first, then the module is pinned).
+#   aidenhq clone [--keep] <org/repo>       the repository's default branch into origin/<branch> of its clone (a clone made when none).
+#   aidenhq ship checkout <PR link> <head>  a PR's head onto ship-pr-<n>, fetched with the box's read token for that one repository.
 set -eu
 say() { printf 'aidenhq: %s\n' "$*" >&2; }
-[ "${1:-}" = publish ] && [ $# -eq 3 ] || { say "usage: aidenhq publish <org/repo> <branch> (it pushes the branch; its PR is the github connection's pr_open, or pr_update for one already open)"; exit 2; }
-repo=$2 branch=$3
-printf '%s' "$repo" | grep -Eq '^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$' || { say "$repo is not <org/repo>"; exit 2; }
+USAGE="usage: aidenhq publish <org/repo> <branch> | apply <instance org/repo> <branch> | clone [--keep] <org/repo> | ship checkout <PR link> <head sha> (a branch's PR is the github connection's pr_open, or pr_update for one already open)"
+[ $# -ge 1 ] || { say "$USAGE"; exit 2; }
+cmd=$1; shift
+case $cmd in -h|--help|help) printf '%s\n' "$USAGE"; exit 0;; publish|apply|clone|ship) ;; *) say "$USAGE"; exit 2;; esac
 [ -n "${AIDENHQ_SANDBOX_TOKEN:-}" ] && [ -n "${AIDENHQ_GATEWAY_URL:-}" ] || { say "this computer has no kernel address or sandbox token"; exit 1; }
-org=${repo%%/*} name=${repo#*/} ws=${AIDENHQ_WORKSPACE:-/workspace}
+ws=${AIDENHQ_WORKSPACE:-/workspace}
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
+REPO_RE='^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$'
+# Whole-argument checks: a newline, a space or anything else outside the set is no match (grep alone would match one line of a longer value).
+plain() { case $1 in ''|*[!A-Za-z0-9_./:%@-]*) return 1;; esac; }
+valid_repo() { { plain "$1" && printf '%s' "$1" | grep -Eq "$REPO_RE"; } || { say "$1 is not <org/repo>"; exit 2; }; }
+full_sha() { case $1 in ''|*[!0-9a-f]*) return 1;; esac; [ ${#1} -eq 40 ]; }
 
-# The clone at /workspace/<name> (or <org>--<name>) whose origin is this repo, as the runner brought it.
-dir=
-for d in "$ws/$name" "$ws/$org--$name"; do
-  [ -d "$d/.git" ] || continue
-  url=$(lower "$(git -C "$d" config --get remote.origin.url || true)"); url=${url%/}; url=${url%.git}
-  for p in aidenhq:// https://github.com/ git@github.com: ssh://git@github.com/; do [ "$url" = "$p$(lower "$repo")" ] && dir=$d; done
-  [ -n "$dir" ] && break
-done
+# The kernel's answer to a POST: its body, then the status on the last line.
+post() {
+  curl -q -sS --max-time 600 --config - -X POST -H "content-type: $1" -H "accept: application/json, text/event-stream" "$2" "$3" -w '\n%{http_code}' "$4" <<EOF
+header = "authorization: Bearer $AIDENHQ_SANDBOX_TOKEN"
+EOF
+}
+
+# The clone at /workspace/<name> (or <org>--<name>) whose origin is this repo, as the runner brought it: `dir`, empty when none.
+find_clone() {
+  dir=
+  for d in "$ws/${1#*/}" "$ws/${1%%/*}--${1#*/}"; do
+    [ -d "$d/.git" ] || continue
+    url=$(lower "$(git -C "$d" config --get remote.origin.url || true)"); url=${url%/}; url=${url%.git}
+    for p in aidenhq:// https://github.com/ git@github.com: ssh://git@github.com/; do [ "$url" = "$p$(lower "$1")" ] && dir=$d; done
+    [ -n "$dir" ] && break
+  done
+  return 0
+}
+
+# The kernel's copy of the repository's default branch (GET /git/<org>/<name>/bundle: how a run's repos come), into origin/<branch> of its
+# clone, or a clone made beside it. Never touches the agent's own branches or files.
+clone() {
+  repo=$1 keep=$2
+  valid_repo "$repo"
+  org=${repo%%/*} name=${repo#*/}
+  find_clone "$repo"
+  if [ -n "$dir" ] && [ -n "$keep" ]; then printf '%s: kept as it is in %s\n' "$repo" "$dir"; return 0; fi
+  # A folder of that name taken (another repository's clone, or a file): the clone goes to <org>--<name>, as the run's start does.
+  dest=$dir
+  if [ -z "$dir" ]; then
+    for d in "$ws/$name" "$ws/$org--$name"; do [ -e "$d" ] || { dest=$d; break; }; done
+    [ -n "$dest" ] || { say "$ws/$name and $ws/$org--$name are taken by other repositories or files"; exit 2; }
+  fi
+  ctmp=$(mktemp -d)
+  # What origin already holds, never the agent's HEAD: a local commit is one the kernel doesn't have.
+  have=
+  [ -z "$dir" ] || have=$(git -C "$dir" for-each-ref --count=1 --format='%(objectname)' refs/remotes/origin/ 2>/dev/null || true)
+  url="$AIDENHQ_GATEWAY_URL/git/$org/$name/bundle"
+  [ -z "$have" ] || url="$url?have=$have"
+  # Exit 75: the kernel or the code host can't answer now, so the call may be made again.
+  status=$(curl -q -sS --max-time 600 --config - -o "$ctmp/repo.bundle" -w '%{http_code}' "$url" <<EOF
+header = "authorization: Bearer $AIDENHQ_SANDBOX_TOKEN"
+EOF
+  ) || { rm -rf "$ctmp"; say "the kernel didn't answer"; exit 75; }
+  if [ "$status" != 200 ]; then
+    say "the bundle of $repo was refused ($status): $(head -c 300 "$ctmp/repo.bundle")"
+    rm -rf "$ctmp"
+    [ "$status" -ge 500 ] && exit 75
+    exit 1
+  fi
+  if [ -n "$dir" ]; then
+    git -C "$dir" fetch --quiet --no-tags "$ctmp/repo.bundle" '+refs/heads/*:refs/remotes/origin/*' || { rm -rf "$ctmp"; say "fetching the bundle of $repo failed"; exit 1; }
+    git -C "$dir" bundle list-heads "$ctmp/repo.bundle" | grep ' refs/heads/' | while read -r sha ref; do
+      printf '%s: origin/%s is at %s in %s\n' "$repo" "${ref#refs/heads/}" "$(printf '%s' "$sha" | cut -c1-12)" "$dir"
+    done
+  else
+    # origin has no transport (publish goes through aidenhq): set before the clone is moved into place, so a half-stopped box never leaves a wrong origin.
+    part=$(mktemp -d "$ws/.$name.cloning-XXXXXX")
+    git clone --quiet "$ctmp/repo.bundle" "$part" && git -C "$part" remote set-url origin "aidenhq://$repo" && mv "$part" "$dest" || { rm -rf "$part" "$ctmp"; say "the clone of $repo failed"; exit 1; }
+    printf '%s: cloned into %s\n' "$repo" "$dest"
+  fi
+  rm -rf "$ctmp"
+}
+
+if [ "$cmd" = clone ]; then
+  keep=
+  [ "${1:-}" = --keep ] && { keep=1; shift; }
+  [ $# -eq 1 ] || { say "usage: aidenhq clone [--keep] <org/repo>"; exit 2; }
+  clone "$1" "$keep"
+  exit 0
+fi
+
+if [ "$cmd" = ship ]; then
+  # A PR's head commit onto ship-pr-<n> (the closed PR whose branch is gone, a handoff): the kernel's bundles carry default branches only, so the
+  # head is fetched from GitHub with the box's read token for this one repository (the token `gh` uses: contents and pull requests, read only),
+  # which goes in this one git process's environment, never on a command line, in a file or on screen.
+  [ "${1:-}" = checkout ] && [ $# -eq 3 ] || { say "usage: aidenhq ship checkout <PR link> <head sha>"; exit 2; }
+  link=$2 head=$3
+  full_sha "$head" || { say "the head isn't a full sha (40 hex characters)"; exit 2; }
+  plain "$link" || { say "the PR link isn't a GitHub pull request link (https://github.com/<org>/<repo>/pull/<n>)"; exit 2; }
+  parts=$(printf '%s' "$link" | sed -n 's|^https://github\.com/\([A-Za-z0-9_.-]*/[A-Za-z0-9_.-]*\)/pull/\([1-9][0-9]\{0,8\}\)/\{0,1\}$|\1 \2|p')
+  [ -n "$parts" ] || { say "$link isn't a GitHub pull request link (https://github.com/<org>/<repo>/pull/<n>)"; exit 2; }
+  repo=${parts% *} n=${parts#* }
+  valid_repo "$repo"
+  clone "$repo" ""
+  find_clone "$repo"
+  [ -n "$dir" ] || { say "no clone of $repo in $ws"; exit 2; }
+  dirty=$(git -C "$dir" status --porcelain) || { say "could not read the state of $dir"; exit 1; }
+  [ -z "$dirty" ] || { say "$dir has uncommitted changes: commit them on a branch of your own and check out again"; exit 2; }
+  # A fork's code is outside code: this box keeps its grants, so only a PR from this repository itself is checked out (a fork's goes to an untrusted task).
+  from=$(gh api "repos/$repo/pulls/$n" --jq '.head.repo.full_name // ""') || { say "could not read $link"; exit 1; }
+  [ "$(lower "$from")" = "$(lower "$repo")" ] || { say "$link is from ${from:-a deleted fork}, not $repo: a fork's code is outside code and is never checked out here"; exit 2; }
+  out=$(post application/json --data "$(jq -nc --arg r "$repo" '{repo: $r}')" "$AIDENHQ_GATEWAY_URL/git-token") || { say "the kernel didn't answer a token request"; exit 1; }
+  [ "$(printf '%s' "$out" | tail -n 1)" = 200 ] || { say "no read token for $repo: $(printf '%s' "$out" | sed '$d' | head -c 300)"; exit 1; }
+  token=$(printf '%s' "$out" | sed '$d' | jq -r '.token // empty')
+  [ -n "$token" ] || { say "no read token for $repo"; exit 1; }
+  basic=$(printf 'x-access-token:%s' "$token" | base64 | tr -d '\n')
+  GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="Authorization: basic $basic" \
+    git -C "$dir" fetch --quiet --no-tags "https://github.com/$repo" "+refs/pull/$n/head:refs/ship/pr-$n/head" 2>/dev/null || { say "fetching refs/pull/$n/head of $repo failed"; exit 1; }
+  at=$(git -C "$dir" rev-parse --verify --quiet "refs/ship/pr-$n/head^{commit}")
+  [ "$at" = "$head" ] || { say "$link is at $(printf '%s' "$at" | cut -c1-12), not $(printf '%s' "$head" | cut -c1-12): read the PR again for its head"; exit 1; }
+  # Never drop work: a ship-pr-<n> holding commits the head lacks is kept (publish them from a branch of your own, or rename it), checked after the head is here to compare with.
+  if kept=$(git -C "$dir" rev-parse --verify --quiet "refs/heads/ship-pr-$n^{commit}"); then
+    [ "$kept" = "$head" ] || git -C "$dir" merge-base --is-ancestor "$kept" "$head" 2>/dev/null || { say "ship-pr-$n has commits beyond $(printf '%s' "$head" | cut -c1-12): publish them from a branch of your own or rename the branch, then check out again"; exit 2; }
+  fi
+  # Checkout overwrites an ignored file the head tracks without a word (status doesn't list ignored files): refused too.
+  ignored=$(git -C "$dir" ls-files -o -i --exclude-standard) || { say "could not read the ignored files of $dir"; exit 1; }
+  tree=$(mktemp)
+  git -C "$dir" ls-tree -r --name-only "$head" | sort > "$tree"
+  clash=$(printf '%s\n' "$ignored" | sort | comm -12 - "$tree" | head -n 1)
+  rm -f "$tree"
+  [ -z "$clash" ] || { say "$dir holds an ignored file the PR tracks ($clash), which a checkout would overwrite: move it away and check out again"; exit 2; }
+  git -C "$dir" checkout --quiet -B "ship-pr-$n" "$head"
+  git -C "$dir" update-ref "refs/ship/base/pr-$n" "$head" # the PR's own review covers what lands on top of this: self-review starts here
+  printf '%s: ship-pr-%s is checked out at %s in %s\n' "$link" "$n" "$(printf '%s' "$head" | cut -c1-12)" "$dir"
+  exit 0
+fi
+
+[ $# -eq 2 ] || { say "usage: aidenhq $cmd <org/repo> <branch> (publish pushes the branch; its PR is the github connection's pr_open, or pr_update for one already open)"; exit 2; }
+repo=$1 branch=$2
+valid_repo "$repo"
+org=${repo%%/*} name=${repo#*/}
+find_clone "$repo"
 [ -n "$dir" ] || { say "no clone of $repo in $ws (its folder is $ws/$name)"; exit 2; }
 sha=$(git -C "$dir" rev-parse --verify --quiet "refs/heads/$branch^{commit}") || { say "$dir has no branch \`$branch\`: commit it first"; exit 2; }
+
+# A head goes out only if a review ran on exactly that commit, whatever it found (a finding judged wrong is published with its judgment in the PR
+# body, as the skill says): the record `self-review.ts` leaves beside the clone's git data, one file per branch, its `head` the branch's tip.
+# An apply has none (legacy's did not): the AI reviewer reads the module's files at the kernel.
+if [ "$cmd" = publish ]; then
+common=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir)
+key=$(printf '%s' "$branch" | sha256)
+[ -n "$key" ] || { say "could not hash the branch name: nothing was published"; exit 1; }
+seen=$(jq -r '.head // empty' "$common/self-review-$key.json" 2>/dev/null || true)
+[ "$seen" = "$sha" ] || { say "$repo $branch at $(printf '%s' "$sha" | cut -c1-12) has no self-review. With the branch checked out in $dir, run \`node /opt/aidenhq/code-review/self-review.ts <base-branch> $branch\` and publish again (nothing was published; skill \`publish\` has the steps)"; exit 2; }
+fi
+# The head published is the head reviewed: a branch that moved since the check is not sent.
+[ "$(git -C "$dir" rev-parse --verify --quiet "refs/heads/$branch^{commit}" || true)" = "$sha" ] || { say "$repo $branch not published; it moved after its self-review check, run self-review again"; exit 1; }
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -32,12 +173,6 @@ git -C "$dir" bundle create --quiet "$tmp/branch.bundle" "$pub" --not --remotes=
   || git -C "$dir" bundle create --quiet "$tmp/branch.bundle" "$pub" --not $(git -C "$dir" rev-parse "$sha^@") \
   || { say "the bundle of $branch failed"; exit 1; }
 
-# The kernel's answer to a POST: its body, then the status on the last line.
-post() {
-  curl -sS --max-time 600 --config - -X POST -H "content-type: $1" -H "accept: application/json, text/event-stream" "$2" "$3" -w '\n%{http_code}' "$4" <<EOF
-header = "authorization: Bearer $AIDENHQ_SANDBOX_TOKEN"
-EOF
-}
 enc=$(printf '%s' "$branch" | jq -sRr @uri)
 out=$(post application/octet-stream --data-binary "@$tmp/branch.bundle" "$AIDENHQ_GATEWAY_URL/git/$org/$name/publish?branch=$enc") || { say "the kernel didn't answer the upload"; exit 1; }
 [ "$(printf '%s' "$out" | tail -n 1)" = 200 ] || { say "the upload of $branch was refused: $(printf '%s' "$out" | sed '$d' | head -c 300)"; exit 1; }
@@ -57,7 +192,11 @@ call() {
       | if $t == "" then "error: the call gave no answer" elif .result.isError and ($t | startswith("error:") | not) then "error: " + $t else $t end end' \
     || printf 'error: the kernel answered something that is not JSON-RPC'
 }
+if [ "$cmd" = apply ]; then said=$(call code__apply); else
 said=$(call code__publish)
 case "$said" in "error: needs_review:"*) said=$(call code__publish_reviewed);; esac
+fi
 printf '%s %s at %s: %s\n' "$repo" "$branch" "$(printf '%s' "$sha" | cut -c1-12)" "$said"
 case "$said" in error:*) exit 1;; esac
+# The branch is on the code host now: the clone's origin/<branch> says so (legacy's clone refresh brought it), which self-review reads to tell a push onto an open PR from a first review.
+[ "$cmd" = apply ] || git -C "$dir" update-ref "refs/remotes/origin/$branch" "$sha" 2>/dev/null || true

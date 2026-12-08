@@ -32,6 +32,7 @@ settings:
     title: Ship settings per repo
     type: object
     writers: [owner, ship.ship_configure]
+    repos: /repos
     default:
       defaults: cautious
       repos: {}

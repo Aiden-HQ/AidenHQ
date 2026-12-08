@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TreeEntry } from "../kinds/index.ts";
 import { repoParts, type CodeHost } from "./codehost.ts";
@@ -57,6 +57,9 @@ export type GitCache = {
   stage(repo: string, file: string, ref: string): Promise<string | undefined>;
   // Drops a staged ref while it still holds `sha` (a later upload of the branch is kept).
   unstage(repo: string, ref: string, sha: string): Promise<void>;
+  // Drops every staged branch (`stagedRef`), in every cached repo, whose box `alive` does not name: a run's bundles went with its
+  // workspace in legacy, so a box whose volume is reclaimed keeps none.
+  sweepStaged(alive: (sandbox: string) => Promise<boolean>): Promise<void>;
   // Whether `head` descends from `base` (both full shas).
   descends(repo: string, base: string, head: string): Promise<boolean>;
   // The merge base of `head` and the cached branch `onto`, or null when the branch does not exist or shares nothing.
@@ -66,6 +69,9 @@ export type GitCache = {
   // What `head` changes against each of `from` (commits; null: the empty tree): the paths, and the unified diff with
   // every file's content (a binary one as a base85 patch), cut past `max` characters and never buffered past that. A failed diff throws.
   publishes(repo: string, head: string, from: (string | null)[], max: number): Promise<{ files: string[]; diff: string; cut: boolean }>;
+  // What `head` changes against `from` (null: the empty tree) in these paths only, as text (a binary file's bytes included, NUL
+  // dropped), cut past `max` characters. A failed diff throws.
+  diffOf(repo: string, head: string, from: string | null, paths: string[], max: number): Promise<{ diff: string; cut: boolean }>;
   // The remote's tip of exactly this branch, null when it has none.
   remoteTip(repo: string, branch: string): Promise<string | null>;
   // Pushes `sha` onto the branch only while the remote still holds `expected` there (null: the branch must not exist).
@@ -391,6 +397,31 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       serial(repo, async () => {
         if (STAGED.test(ref) && SHA.test(sha)) await git(repo, ["update-ref", "-d", ref, sha]);
       }),
+    async sweepStaged(alive) {
+      const dirs = (path: string, hidden: boolean) => {
+        try {
+          return readdirSync(path, { withFileTypes: true }).filter((e) => e.isDirectory() && (hidden || !e.name.startsWith(".")));
+        } catch {
+          return [];
+        }
+      };
+      for (const owner of dirs(root, false)) {
+        for (const dir of dirs(join(root, owner.name), true)) {
+          if (!dir.name.endsWith(".git")) continue;
+          const repo = `${owner.name}/${dir.name.slice(0, -4)}`;
+          try {
+            repoParts(repo);
+          } catch {
+            continue;
+          }
+          await serial(repo, async () => {
+            const listed = await git(repo, ["for-each-ref", "--format=%(refname)", "refs/aidenhq/box/"]);
+            if (listed.code !== 0) return;
+            for (const ref of listed.out.toString("utf8").split("\n").filter((r) => STAGED.test(r))) if (!(await alive(ref.split("/")[3] ?? ""))) await git(repo, ["update-ref", "-d", ref]);
+          });
+        }
+      }
+    },
     dropRef: (repo, id) =>
       serial(repo, async () => {
         if (/^[a-z0-9_-]{1,64}$/.test(id)) await git(repo, ["update-ref", "-d", `refs/aidenhq/push/${id}`]);
@@ -428,6 +459,11 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       }
       return { files: [...files], diff, cut };
     },
+    async diffOf(repo, head, from, paths, max) {
+      if (!SHA.test(head) || (from !== null && !SHA.test(from)) || paths.some((p) => p.includes("\0"))) throw new Error("not a commit");
+      const d = await capped(repo, ["diff", "--no-ext-diff", "--no-textconv", "--text", "--no-renames", "--no-color", from ?? EMPTY_TREE, head, "--", ...paths], max);
+      return { diff: d.text.replaceAll("\0", ""), cut: d.cut };
+    },
     async remoteTip(repo, branch) {
       const { token } = await codeHost.as(repo, "read");
       const want = `refs/heads/${branch}`;
@@ -446,12 +482,15 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         try {
           const index = { GIT_INDEX_FILE: join(d, "index") };
           await ok(repo, ["read-tree", base], undefined, index);
+          // A path the folder already had as an executable stays one (as commitEdits keeps it).
+          const staged = await ok(repo, ["ls-files", "--stage", "-z", "--", dir], undefined, index);
+          const executable = new Set(staged.split("\0").flatMap((l) => (/^100755 [0-9a-f]+ \d\t/.test(l) ? [l.slice(l.indexOf("\t") + 1)] : [])));
           await ok(repo, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", dir], undefined, index);
           for (const [rel, text] of Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))) {
             const f = join(d, "blob");
             writeFileSync(f, text);
             const oid = await ok(repo, ["hash-object", "-w", "--no-filters", f]);
-            await ok(repo, ["update-index", "--add", "--cacheinfo", `100644,${oid},${dir}/${rel}`], undefined, index);
+            await ok(repo, ["update-index", "--add", "--cacheinfo", `${executable.has(`${dir}/${rel}`) ? "100755" : "100644"},${oid},${dir}/${rel}`], undefined, index);
           }
           const tree = await ok(repo, ["write-tree"], undefined, index);
           const at = `${Number(await ok(repo, ["log", "-1", "--format=%ct", base])) + 1} +0000`;

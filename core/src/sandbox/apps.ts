@@ -44,8 +44,9 @@ export function launcherApps(o: { url: string; key: string }): AppPort {
     async stats() {
       return z.record(z.string(), AppStats).parse((await call("/apps/stats")) ?? {});
     },
-    async logs(name) {
-      const r = await call(`/runs/${appRunId(name)}/logs`);
+    async logs(name, { service, tail } = {}) {
+      const q = new URLSearchParams({ ...(service ? { service } : {}), ...(tail ? { tail: String(tail) } : {}) }).toString();
+      const r = await call(`/runs/${appRunId(name)}/logs${q ? `?${q}` : ""}`);
       return r === undefined ? "" : z.object({ log: z.string() }).parse(r).log;
     },
   };

@@ -87,6 +87,8 @@ connections:
         - pr_repair_plan
         # A module's open setup PR and the allowed setup files it holds (code review's deepsec scans with them until it merges).
         - setup_pending
+        # A share preview's destination (the Board's Share on a local module's page): the branch tip and what the share would remove, or why it can't go there.
+        - publish_tip
         - branch_sweep
         - github_pr_threads
         - github_product_issue_status
@@ -104,6 +106,8 @@ connections:
         - pr_update
         # Onto the default branch, once the PR it was stacked on merged there: reversible.
         - pr_retarget
+        # Its own PR held from every automatic merge (the `ship:stop` label, and out of the merge queue): reversible, no text.
+        - pr_hold
         # A commit status (code review's aidenhq/review): reversible, set again by the next verdict.
         - github_commit_status
         # A marker note on a PR (Ship's status line), the one note edited in place (a pull request preview's), and an
@@ -221,7 +225,7 @@ connections:
       # answers 200 with a null updateRefs, and a refused queue entry with a null enqueuePullRequest (GitHub puts `data` before `errors`).
       # Either changed nothing.
       - status: [200]
-        error: '^\s*\{\s*"errors"\s*:|"updateRefs"\s*:\s*null|"enqueuePullRequest"\s*:\s*null|"createCommitOnBranch"\s*:\s*null'
+        error: '^\s*\{\s*"errors"\s*:|"updateRefs"\s*:\s*null|"enqueuePullRequest"\s*:\s*null|"createCommitOnBranch"\s*:\s*null|"dequeuePullRequest"\s*:\s*null'
         doc: https://docs.github.com/en/graphql/reference/mutations#updaterefs
     sends:
       pr_open:
@@ -329,6 +333,21 @@ connections:
           member:
             - { arg: base, at: /base, required: true }
           only: { body: [base] }
+      pr_hold:
+        recheck: true
+        none: puts the repository's stop label (ship:stop) on a pull request, or lifts one this tool put on, and takes a pull request in its merge queue out of it; it carries no text
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/issues/\d+/labels
+            - DELETE /repos/[^/]+/[^/]+/issues/\d+/labels/ship%3Astop
+            - POST /graphql
+          member:
+            - { arg: pr_id, at: /variables/id, required: true, route: "POST /graphql" }
+          only: { body: [labels, query, variables] }
+          allowed:
+            /labels/0: ["ship:stop"]
+            /query: ["mutation\\(\\$id: ID!\\) \\{ dequeuePullRequest\\(input: \\{ id: \\$id \\}\\) \\{ mergeQueueEntry \\{ state \\} \\} \\}"]
       pr_update_branch:
         recheck: true
         none: brings the base branch into a pull request at the head it names; it carries no text
@@ -767,6 +786,8 @@ settings:
     title: Repos the Maintainer looks after
     type: object
     default: { repos: [] }
+    repos: /repos
+    repos_while: maintainer
     writers:
       - owner
   # Where github_product_issue files the fleet's product bugs (owner/repo); unset, nothing is filed.

@@ -61,7 +61,7 @@ test("self-review exits 2 when some part of the patch could not be reviewed, wha
     const dir = codexDir();
     if (dir === null) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
     const branch = sh(repo, "rev-parse", "--abbrev-ref", "HEAD");
-    const env = { ...process.env, PATH: dir ? `${dir}:${process.env.PATH}` : process.env.PATH, AIDENHQ_GATEWAY_URL: model.url.replace(/\/api\/v1$/, ""), AIDENHQ_RUN_TOKEN: "test-token" };
+    const env = { ...process.env, PATH: dir ? `${dir}:${process.env.PATH}` : process.env.PATH, AIDENHQ_GATEWAY_URL: model.url.replace(/\/api\/v1$/, ""), AIDENHQ_SANDBOX_TOKEN: "test-token" };
     // Asynchronous: the model endpoint is this process's.
     const run = (...args: string[]) => new Promise<{ status: number | null; stdout: string }>((ok) => {
       const c = spawn("node", [join(import.meta.dirname, "../../recipe/self-review.ts"), ...args], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });

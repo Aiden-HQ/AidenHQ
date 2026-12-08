@@ -39,6 +39,10 @@ const git = (cwd: string, ...args: string[]) => sh("git", ["-c", "user.name=T", 
 
 const state = mkdtempSync(join(tmpdir(), "ahq-ck-"));
 const data = mkdtempSync(join(tmpdir(), "ahq-ck-data-"));
+// Inside CI's 15-minute `core-sandbox` job, with room for its setup and the tests before these: each SBOM test is capped at 10,
+// so a stalled call (the launcher logs the host scan's start and duration) fails the test that ran it, named by bun, rather
+// than the job being cancelled with no output.
+const SBOM_TEST_MS = 10 * 60_000;
 const judge = join(data, "judge");
 let kernelPort = 0, controlPort = 0, boxPort = 0, hostIp = "", proc: ReturnType<typeof Bun.spawn> | undefined;
 let head = "";
@@ -95,6 +99,9 @@ beforeAll(async () => {
 
 afterAll(() => {
   proc?.kill();
+  // Bun's test timeout ends the test, not the launcher's scan: a stalled host scan leaves its syft container until the launcher's own
+  // budget. The cleanup removes it by name, so a later run does not inherit a scan of a state directory this run deletes.
+  for (const n of sh("docker", ["ps", "-aq", "--filter", "name=aidenhq-sbom-"]).split("\n").filter(Boolean)) sh("docker", ["rm", "-f", n]);
   for (const n of sh("docker", ["ps", "-aq", "--filter", `ancestor=${IMAGE}`]).split("\n").filter(Boolean)) sh("docker", ["rm", "-f", "-v", n]);
   sh("docker", ["rmi", "-f", IMAGE]);
   if (!linux) sh("docker", ["network", "rm", NETWORK]);
@@ -294,7 +301,7 @@ test("the check box writes the SBOM batch the security scan reads", async () => 
   expect(images.map((l) => l[0])).toContain(`image:${IMAGE}`);
   for (const l of images) expect(l[1] === "-" ? (l[2] ?? "").length > 0 : /^\d{3}\.json$/.test(l[1] ?? "")).toBe(true);
   expect(await launcher().file(id, "sbom/images.complete", 16)).toBeDefined();
-}, 25 * 60_000);
+}, SBOM_TEST_MS);
 
 test("an install that cannot push to the product source scans none of the product's own targets, and still scans its host", async () => {
   const x = await kernel([]);
@@ -307,7 +314,7 @@ test("an install that cannot push to the product source scans none of the produc
   expect(lines.find((l) => l[0] === `image:${IMAGE}`)).toEqual([`image:${IMAGE}`, "-", "", "", reason]);
   expect(lines.filter((l) => l[0] === "host")).toHaveLength(1);
   expect(lines.some((l) => l[0] === "host" && l[1] !== "-") || !linux).toBe(true);
-}, 25 * 60_000);
+}, SBOM_TEST_MS);
 
 test("an image the owner also runs outside the release's stack stays in scope", async () => {
   const x = await kernel([]);
@@ -319,7 +326,7 @@ test("an image the owner also runs outside the release's stack stays in scope", 
   } finally {
     sh("docker", ["rm", "-f", own]);
   }
-}, 25 * 60_000);
+}, SBOM_TEST_MS);
 
 test("a launcher whose disk is under the free-space floor leaves the host and every image out as skipped lines", async () => {
   // The box listener's address is fixed on Linux, so the usual launcher steps aside for this one and comes back after.
@@ -346,4 +353,4 @@ test("a launcher whose disk is under the free-space floor leaves the host and ev
     await proc.exited;
     proc = await start({});
   }
-}, 25 * 60_000);
+}, SBOM_TEST_MS);

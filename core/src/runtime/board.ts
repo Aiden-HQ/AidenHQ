@@ -6,6 +6,7 @@ import {
   appsOwnerTools,
   listed,
   declaredPages,
+  mcpPagesPort,
   type AnyRoute,
   boardRoutes,
   buildIdOf,
@@ -46,6 +47,7 @@ import type { Connection, Manifest } from "@aidenhq/core-sdk";
 import { ADDED_MODULE, KERNEL_DIGEST, KIT_KINDS, kitFiles, libraryListings, ownerAction, resolveRoute, savedMarketplaces, seedKernelModule, signinOrigin, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { APP_BOUNDS, MODULE_BOUNDS, ownRepo, proposalRefusal, type AppCode, type OwnerTickets } from "../sandbox/index.ts";
 import { publishAppCode } from "./app-publish.ts";
+import { sharePort } from "./share-port.ts";
 import { EMBEDDING_MODEL, type Models } from "../models/index.ts";
 import type { Settings, SettingsPorts, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -402,9 +404,9 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       ...(m ? { added: m.added, setup: setupPort(m, settings, p.writes, https), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),
     }),
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
-    ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, catalogue: () => m.catalogue(), marketplaces: (ws) => savedMarketplaces(store, ws), advisories: async () => { const got = await m.readOwner({ connection: "library_hub", tool: "advisories", args: {} }); return got.kind === "ok" ? got.result : []; } }, fetch: o.library.fetch, root: o.library.root }) : []),
+    ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, catalogue: () => m.catalogue(), marketplaces: (ws) => savedMarketplaces(store, ws), advisories: async () => { const got = await m.readOwner({ connection: "library_hub", tool: "advisories", args: {} }); return got.kind === "ok" ? got.result : []; } }, fetch: o.library.fetch, root: o.library.root, share: sharePort(m, p.writes) }) : []),
   ];
-  const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: mcpPorts(store, m, o.library, p.appSessions, o.updates) });
+  const mcp = ownerMcp({ store, routes, origin: () => origin, settings, ports: { ...mcpPorts(store, m, o.library, p.appSessions, o.updates), pages: mcpPagesPort(routes, pages, () => origin) } });
   // The apps tools: their text is the apps platform's own files (its folder, wherever the loader found it), the base the instance's main.
   for (const t of appsOwnerTools({
     dir: () => m?.registry.modules.get("apps-platform")?.dir,

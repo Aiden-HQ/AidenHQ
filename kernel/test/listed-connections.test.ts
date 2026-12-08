@@ -107,7 +107,8 @@ test("the proxy: confirmed tools listed locally, a read grant reaches no write, 
     grants: { "ag-ro": { key: "ro", tools: { acme: ["search"] } }, "ag-rw": { key: "rw", tools: { acme: ["search", "create"] } }, "ag-sess": { key: "sess", roles: ["kernel.session"], tools: { acme: ["search", "create"] } } },
     secrets: { connections_service_key: "conn-key" }, connections: conn(),
     live: (agent, c) => (c === "acme" ? new Set(granted[agent] ?? []) : undefined),
-    served: (c) => (c === "acme" ? { tools: [{ name: "search", description: "Find things.", inputSchema: { type: "object", properties: { q: { type: "string" } } } }] } : undefined),
+    // The confirmed discovery, as a Refresh of the signed-in connection records it: both its tools are in it.
+    served: (c) => (c === "acme" ? { tools: [{ name: "search", description: "Find things.", inputSchema: { type: "object", properties: { q: { type: "string" } } } }, { name: "create", description: "Make one.", inputSchema: { type: "object", properties: { title: { type: "string" } } } }] } : undefined),
   });
   const json = async (r) => r.json();
 
@@ -116,7 +117,7 @@ test("the proxy: confirmed tools listed locally, a read grant reaches no write, 
   assert.deepEqual(r.result.tools.map((x) => [x.name, x.description, x.annotations.readOnlyHint]), [["search", "Find things.", true]]);
   r = await json(await k.call("acme", "rw", { method: "tools/list" }));
   assert.deepEqual(r.result.tools.map((x) => x.name), ["create", "search"]);
-  assert.match(r.result.tools[0].description, /isn't confirmed yet/);
+  assert.equal(r.result.tools[0].description, "Make one.", "a confirmed tool keeps the vendor's own description");
   assert.equal(acme.seen.filter((s) => s.method === "tools/list").length, 0);
 
   // A read grant can't call a write.

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import { Actor, Authority, HostConfig, HostResult, WorkspaceId } from "../kinds/index.ts";
-import { asEnv, connectedValue, moduleServices, SERVICE_CORE_SETTINGS } from "../modhost/index.ts";
+import { asEnv, connectedValue, doorService, moduleServices, SERVICE_CORE_SETTINGS } from "../modhost/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { SettingsPorts } from "./kinds.ts";
 import { ctxOf, HOST_KEYS, hostSubject, lockSubjects, save } from "./revisions.ts";
@@ -34,7 +34,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   // What the host state that follows no settings revision (app hostnames, the foreign modules and their derived values) was when the updater last took
   // it (null: not yet since this kernel started, so the startup push carries it).
   let lastSent: string | null = null;
-  const signature = (b: HostConfig) => JSON.stringify([b.app_hosts ?? [], b.foreign_enabled, b.foreign_env, b.module_services]);
+  const signature = (b: HostConfig) => JSON.stringify([b.app_hosts ?? [], b.foreign_enabled, b.foreign_env, b.module_services, b.module_door]);
 
   const changesOf = async (tx: Tx, ws: WorkspaceId, id: string) =>
     (await tx.query("select subject_key, subject, after, rev from core.revision_changes where workspace_id = $1 and revision_id = $2", [ws, id])).rows.map((r) => ChangeRow.parse(r)).filter((c) => hostSubject(c.subject, ws, ports));
@@ -109,6 +109,15 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     }
     // A module's own service reads only settings the catalog gives that module, as of r.
     const services = await moduleServices(tx, ws, own, async (module, key) => (ctx.catalog.decl(key)?.module === module ? asOf(key) : undefined));
+    // The module door exists while an enabled official module serves a `share` service (the gate's own predicate, on these values): 8447 follows it.
+    const doorValues = new Map<string, string>();
+    const shares = z.record(z.string(), z.object({ share: z.boolean().optional(), when: z.record(z.string(), z.string()).optional() })).catch({});
+    for (const m of (await tx.query("select services from core.modules where workspace_id = $1 and tier = 'official' and state = 'loaded'", [ws])).rows) {
+      for (const s of Object.values(shares.parse(m.services))) {
+        if (s.share) for (const k of Object.keys(s.when ?? {})) if (!doorValues.has(k)) doorValues.set(k, String((await asOf(k)) ?? ""));
+      }
+    }
+    const moduleDoor = Boolean(await doorService(tx, ws, (k) => doorValues.get(k) ?? "", foreign));
     // Every hostname an enabled app (or My apps) is shared at, but never the Board's own: the tunnel routes each, whatever its zone.
     const mine = z.object({ host: z.string() }).safeParse(out.my_apps);
     const hosts = await tx.query(
@@ -117,12 +126,12 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
         where x.workspace_id = $1 and a.enabled and x.host is not null`,
       [ws],
     );
-    const board = new Set([out.board_hostname].filter((h): h is string => typeof h === "string"));
+    const board = new Set(typeof out.domain === "string" ? [`board.${out.domain}`] : []);
     const appHosts = [...new Set([...hosts.rows.map((r) => String(r.host)), ...(mine.success ? [mine.data.host] : [])])].filter((h) => !board.has(h) && DNS_NAME.test(h)).sort();
     // Pull request previews answer at pr-<n>.<host> of each shared app (runtime/app-previews.ts): one wildcard rule per app.
     const previews = out.app_previews === true ? hosts.rows.map((r) => String(r.host)).filter((h) => DNS_NAME.test(h)).map((h) => `*.${h}`).sort() : [];
     const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
-    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure ?? null, ...opt("domain"), ...opt("board_hostname"), ...opt("app_front"), app_hosts: [...appHosts, ...previews], ...opt("deadman_url"), foreign_enabled: foreign, foreign_env: foreignEnv, module_services: services });
+    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure ?? null, ...opt("domain"), ...opt("app_front"), app_hosts: [...appHosts, ...previews], ...opt("deadman_url"), foreign_enabled: foreign, module_door: moduleDoor, foreign_env: foreignEnv, module_services: services });
   }
 
   // What the host last ran for a subject: its latest change applied before r, else its value before the first change.

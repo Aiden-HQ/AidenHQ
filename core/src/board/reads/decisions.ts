@@ -139,6 +139,7 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false)
     },
     digest: r.digest,
     outcome: row.outcome ? { ok: r.state === "delivered", text: row.outcome } : null,
+    row,
   };
 }
 

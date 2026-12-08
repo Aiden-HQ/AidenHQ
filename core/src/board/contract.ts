@@ -267,6 +267,9 @@ export const ChatSettled = z.object({ settled: z.boolean() });
 export const SideChatAsk = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional() });
 export const SideChat = z.object({ task: Id, identifier: z.string(), comment: Id });
 export const Posted = z.object({ task: Id, comment: Id });
+/** Task references in text (`T-12`): each one's status and title, so its link shows whether it is done. Keyed by the reference as asked. */
+export const Refs = z.record(z.string(), z.object({ status: z.enum(["open", "waiting_owner", "done", "cancelled"]), title: z.string() }));
+export const RefsQuery = z.object({ ids: z.string().max(2000) });
 export const Resolved = z.object({ id: Id });
 export const RunStarted = z.object({ task: Id });
 export const RecurringSet = z.object({ schedule: Id });
@@ -529,6 +532,8 @@ export const Explanation = z.object({
   request: z.object({ connection: z.string(), tool: z.string(), account: z.string().nullable(), args: Fenced, rendered: Fenced.nullable(), partial: z.boolean() }),
   digest: z.string(),
   outcome: z.object({ ok: z.boolean(), text: z.string() }).nullable(),
+  /** The write's own decision row (its decision id, state and digest): an imported write opened by its legacy id is decided from this. */
+  row: DecisionRow,
 });
 export type Explanation = z.infer<typeof Explanation>;
 
@@ -626,7 +631,9 @@ export type Lifecycle = z.infer<typeof Lifecycle>;
 /** Code churn (docs/design/flow.md): of the lines of PRs merged more than 30 days ago, the share a later PR rewrote within 30 days (null while no PR is that old), and the lines of PRs rewritten by three or more different later PRs. */
 export const Churn = z.object({ added: z.number(), rewritten: z.number(), share30d: z.number().nullable(), hotLines: z.number() });
 export type Churn = z.infer<typeof Churn>;
-export const Flow = z.object({ journeys: z.array(Journey), lifecycles: z.array(Lifecycle), churn: Churn.nullable() });
+/** The period's own counts, over every task (the journeys list is cut at its limit): tasks created, tasks finished, tasks with activity still open, failed attempts. */
+export const FlowTotals = z.object({ started: z.number(), finished: z.number(), open: z.number(), failed: z.number() });
+export const Flow = z.object({ journeys: z.array(Journey), lifecycles: z.array(Lifecycle), churn: Churn.nullable(), totals: FlowTotals });
 export type Flow = z.infer<typeof Flow>;
 
 // --- Trace ---
@@ -829,6 +836,26 @@ export const LibraryInstall = z.strictObject({
   name: ModuleName,
   pin: ListedPin,
 });
+// A local module's Share (docs/design/sharing.md): the owner previews what would leave and where it lands, then saves exactly that.
+const ShareRepo = z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/);
+const ShareRef = z.string().regex(/^(?!-)(?!.*\.\.)[\w./-]{1,200}$/);
+export const SharePreviewInput = z.strictObject({ module: ModuleName, repo: ShareRepo, ref: ShareRef });
+/** What a share would send and where it lands. `files` hold their text only while nothing blocks the share; `findings` (the scan's, naming a file and a kind, never a value) or a `conflict` (why the destination refuses) block it. `source` is the instance commit read, `base` the branch tip it lands on, `digest` the files'. */
+export const SharePreview = z.object({
+  module: ModuleName,
+  repo: z.string(),
+  ref: z.string(),
+  source: z.string(),
+  base: z.string(),
+  digest: z.string(),
+  files: z.array(z.object({ path: z.string(), bytes: z.number(), text: z.string().optional() })),
+  removes: z.array(z.string()),
+  findings: z.array(z.object({ file: z.string(), rule: z.string(), detail: z.string() })),
+  conflict: z.string().nullable(),
+});
+/** Save of a preview: only what the preview showed. The files are read again at `source`, never taken from the page. */
+export const ShareSave = z.strictObject({ module: ModuleName, repo: ShareRepo, ref: ShareRef, source: z.string().regex(/^[0-9a-f]{40}$/), base: z.string().regex(/^[0-9a-f]{40}$/), digest: z.string().regex(/^sha256:[0-9a-f]{64}$/) });
+export const ShareSaved = z.object({ ok: z.literal(true), commit: z.string().nullable() });
 /** The module's page showed an update to this pin; one that moved since is refused (`moved`). */
 export const ModuleUpdate = z.strictObject({ pin: ListedPin });
 

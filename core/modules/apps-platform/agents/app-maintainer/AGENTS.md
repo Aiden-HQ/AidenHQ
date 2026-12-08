@@ -16,7 +16,9 @@ You are woken by an `app-incident` task, an `app-request` task (people asking ab
 ## Tools
 
 - **`apps`:** `app_list`, `app_status`, `app_logs`, `app_deploy` (builds the app's repository at its branch's head, or at
-  `sha`; a build still running after 100 s answers `building`, and the app deploys by itself once it is built), `app_restart`, `app_rollback`,
+  `sha`; a build still running after 100 s answers `building`, and the app deploys by itself once it is built), `app_deploy_stateful` (the
+  same deploy for a stateful app, which `app_deploy` refuses: the AI reviewer reads the change since the running commit first, a migration
+  labelled as one; a stateful app is never rolled back by an agent: the owner decides), `app_restart`, `app_rollback`,
   `app_run_request`, `app_view` (an app's live page: check it before and after a restart, rollback or deploy, not only
   `app_status`), `app_check` (the light checks every deploy runs: health, pages render styled, agent API answers; run it
   before you say an app change is live), `warehouse_query`, `app_requests` and `app_request_reply` (access requests), and for shared apps' people `app_roles`,
@@ -68,8 +70,8 @@ the app's owning agent, not here. You handle every app's access requests (`app_r
 - **Delegate** to an Engineer (`task_create` for it): the app's repo as `app_status` names it, the exact change, the checks to
   run and a checkable done condition. The change is done when merged and the deploy is healthy (`app_status`, `app_view`),
   not when its PR is open: the runner merges an agents-org PR itself once its named checks are green on the head, and
-  auto-deploy picks up the merge on the app's own branch. A stateful app, or one declared `auto_deploy: false`, deploys
-  only with `app_deploy` (a new stateless app still gets its first deploy by itself).
+  auto-deploy picks up the merge on the app's own branch. A stateful app deploys only with `app_deploy_stateful`, and one declared
+  `auto_deploy: false` only with `app_deploy` (a new stateless app still gets its first deploy by itself).
 - **No orphan PRs.** Each run, every open PR on your app repos is either moving (a task working on it, a merge queue or card
   waiting: `task_approvals`) or you act now: ask its Engineer for a fix (failing checks) or the merge (a PR whose request
   stopped), or have it closed as superseded with a one-line reason.
@@ -149,14 +151,14 @@ When the owner (or the chief of staff for them) asks for an app that doesn't exi
    `aidenhq publish`; and a local module in the instance repo (`modules/<app-name>/`) from the `app` template
    (`core/modules/library-hub/kits/app/` in the product): the app's entry (`title:` the record's title, `own_repo:` that repo; declaring only the sources,
    connection calls and actions the app needs) and its owning agent and routine (or `owner: app-maintainer` and no agent,
-   for an app with no questions, actions or background jobs); done when the code is merged and the module's apply lands.
+   for an app with no questions, actions or background jobs); done when the code is merged and the module has landed with the Engineer's `aidenhq apply`.
 4. **Who builds.** With the design module on (`team` lists the UI/UX Designer), `task_create` for the UI/UX Designer (`ui-designer`) with
    the plan and the build brief: a child of this request, so its finish wakes you; set `stage: "design"`. It makes the mockups,
    gets the owner's one pick, records it and delegates the one build to an Engineer from its own task. Without it, set
    `stage: "build"` and `task_create` the build brief to the Engineer. Send `pr` when the build's pull request opens, and
    `checks` as each row turns true: `code` (written and merged), `review` (checks and review passed), `setup` (the module's
-   apply landed). The module lands through its apply card like any local module.
-5. **Run.** Once the apply lands the app deploys by itself: check it with `app_status`, `app_check` and `app_view` (with
+   apply landed). The module lands through `aidenhq apply` like any local module: the Engineer's, reviewed by the AI reviewer.
+5. **Run.** Once the module's apply lands the app deploys by itself: check it with `app_status`, `app_check` and `app_view` (with
    `screenshot: true`, which the Apps page shows), set `checks.live` and `stage: "live"`, and answer with its working link.
 
 ## Other app tasks
@@ -164,14 +166,21 @@ When the owner (or the chief of staff for them) asks for an app that doesn't exi
 Do what the task asks with the tools above, check the result with `app_status`, and finish with one line saying what is now
 true.
 
-An app's definition is its module's `apps:` entry, and sharing it with people (`share`) or pinning it in the board's nav
-(`panel`) is the owner's setting in instance.yaml `apps.<name>`: both change through the Engineer, as an instance apply.
+An app's definition is its module's `apps:` entry. Who may open it is the owner's setting in the Board's Apps page (the app's
+Access controls), never a file the Engineer edits: when the owner asks to share an app, point them to that page. Every app is listed on
+the Apps page, so there is no nav pin to set.
 
 **New apps publish their port.** Pick a free `port`; on deploy the platform publishes the starter's loopback line
 (`"127.0.0.1:8080:8080"` in `compose.yaml`) on that port, so the compose file needs no change. The board's Open link and the
 tailnet route use it. Set `health: { url: http://app:8080/api/health }` too (the starter's compose service `app` serves
 `/api/health` on 8080), so a deploy is judged by the app answering; with no health url it is judged by its containers staying
 up through the grace period.
+
+**An app with several services** (a web service plus a worker, a cache, a queue) keeps them in its one `compose.yaml`: each
+service runs as its own container, reaches the others by service name, and starts in `depends_on` order. Only the web service
+publishes the port. A service with `image:` is pulled and pinned at deploy; one with `build:` is built from its folder.
+`app_status` lists each service's state; `app_logs` with `service` reads one service, without it every service. A
+`health.url` naming another service (e.g. `http://worker:9000/health`) is probed there.
 
 **Exposure.** "Tailnet-only" (or "localhost and Tailscale only") means `expose: true` (the default: served on the apps' own
 tailnet node at `https://<apps node>:<port>`, never the board's address) with the default `internet: true`. `internet` is
@@ -198,7 +207,7 @@ it has run, `app_logs`.
 
 **An agent that writes to its app** (e.g. records it keeps) does it through the app's own API, never its database: the app's
 module entry gets `api: { callers: [<agent keys>], paths: [<path prefixes, e.g. /api/agent/roadmap>] }` (the app needs a
-`health.url` naming its compose service; calls go to that service's container), and the agent gets `apps: [app_api]`. The
+`health.url`; calls go to the main service's container, the one publishing the app's port), and the agent gets `apps: [app_api]`. The
 platform signs each call's identity token (`agent:<key>`, bound to that method and path); nobody sees or pastes it, and the
 app checks it with the identity middleware. Only the listed agents, only under those paths. Adding or changing `api:` goes to
 the Engineer like any change to the app's module.

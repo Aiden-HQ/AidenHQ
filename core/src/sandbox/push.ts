@@ -41,8 +41,10 @@ export type PushScope = {
 };
 // `pin`: puts the instance's local module at a landed commit (its pinned source), answering the problem when it can't.
 // `app`: what an app's code from the owner's Claude (`code.publish_app`) needs besides the code host: the pull request side and the app starter.
-export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; launcher: LauncherClient; facts: PublishFacts; scope: PushScope; pin?: (name: string, sha: string) => Promise<string | undefined>; app?: Pick<PublishDeps, "pulls" | "starter" | "published"> & { tickets: OwnerTickets } };
-const isProposal = (tool: string) => tool === "propose_module" || tool === "library_change";
+export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; launcher: LauncherClient; facts: PublishFacts; scope: PushScope; pin?: (name: string, sha: string, current?: () => Promise<boolean>) => Promise<string | undefined>; app?: Pick<PublishDeps, "pulls" | "starter" | "published"> & { tickets: OwnerTickets } };
+const isProposal = (tool: string) => tool === "propose_module" || tool === "library_change" || tool === "apply";
+// A library change and an apply take effect once the module is pinned at the commit that landed.
+const pins = (tool: string) => tool === "library_change" || tool === "apply";
 
 const MAX_DEPTH = 25;
 const PushArgs = z.object({ session: SandboxId }).strict();
@@ -307,7 +309,43 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     }
   }
 
+  // Legacy's `aidenhq apply` of an instance-repository branch, for what core keeps there (a local module's files): the branch the run's
+  // computer uploaded, on the instance's current main, changing one module's folder; the proposal is that folder at the branch's head.
+  async function applyBranch(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal> {
+    if (!ref?.box) return refuse("not_in_computer", "code.apply applies a branch from an agent's own run in its computer: run `aidenhq apply <org/repo> <branch>`");
+    const args = BoxPublishArgs.safeParse(c.args);
+    if (!args.success) return refuse("bad_args", "pass { repo, branch, head }");
+    const bad = await agentProposalRefusal(c.ws, ref.task);
+    if (bad) return bad;
+    const { repo, branch, head } = args.data;
+    const instance = d.scope.instanceRepo();
+    if (!instance || repo.toLowerCase() !== instance.toLowerCase()) return refuse("not_instance_repo", `apply lands only on the instance repository${instance ? ` (${instance})` : ""}, not ${repo.slice(0, 200)}: other repositories are published`);
+    try {
+      if (!(await d.codeHost.reach(instance))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
+      const staged = await git.resolve(instance, stagedRef(ref.box.sandbox, branch));
+      if (!staged) return refuse("nothing_uploaded", `nothing of ${instance} \`${branch.slice(0, 200)}\` was uploaded from this run: run \`aidenhq apply ${instance} <branch>\` in your computer`);
+      if (staged !== head) return refuse("state_mismatch", "the branch was uploaded again since: apply again");
+      const { head: tip } = await git.fetch(instance);
+      if (!(await git.descends(instance, tip, head))) return refuse("base_moved", `${branch.slice(0, 200)} is not on the instance's main (${tip.slice(0, 12)}): \`aidenhq clone ${instance}\`, merge origin/main in, apply again`);
+      const { files: changed } = await git.publishes(instance, head, [tip], DIFF_MAX);
+      const names = new Set(changed.map((f) => /^modules\/([^/]+)\//.exec(f)?.[1] ?? ""));
+      const [name = ""] = names;
+      if (!changed.length) return refuse("nothing_to_apply", `${branch.slice(0, 200)} changes nothing the instance's main lacks`);
+      if (names.size !== 1 || !name) return refuse("one_module", `apply lands the files of one local module (modules/<name>/…) at a time: this branch changes ${changed.slice(0, 5).join(", ").slice(0, 300)}${changed.length > 5 ? ", …" : ""}. Settings, agents, grants, routines and module switches are change_settings and change_authority`);
+      if (name === LIBRARY) return refuse("use_library_change", "the library module is changed with library_change, which checks whose skills and routines each entry is: apply is for local modules of your own");
+      // PLAN.md is generated from the apply's own plan, so a branch's edit to it would be dropped: say so rather than report success.
+      if (changed.includes(`modules/${name}/PLAN.md`)) return refuse("plan_generated", `modules/${name}/PLAN.md is written by apply from the change's own description, so a branch that changes it is refused: restore it to the instance main's version (git checkout origin/main -- modules/${name}/PLAN.md, then commit) and apply again`);
+      const had = filesOf(await git.tree(instance, head, `modules/${name}`, 2_000_000), `modules/${name}`);
+      if (refused(had)) return had;
+      if (!had) return refuse("module_removed", `modules/${name}/ is gone from the branch: a module is removed from the board's Modules page`);
+      return await propose.prepare(c.ws, { name, base: tip, files: had, plan: `Applied from \`${branch}\` at ${head} of ${instance}, task ${ref.task}.` });
+    } catch (e) {
+      return refuse("proposal_unavailable", `the change could not be checked, so nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
+    }
+  }
+
   async function prepare(ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }): Promise<{ args: unknown } | Refusal> {
+    if (c.tool === "apply") return applyBranch(ref, c);
     // A module proposal is the owner's (its owner tool, no task) or an agent's; an agent's task must be trusted.
     if (c.tool === "propose_module") return (ref && (await agentProposalRefusal(c.ws, ref.task))) ?? propose.prepare(c.ws, c.args);
     if (c.tool === "library_change") return libraryChange(ref, c);
@@ -364,7 +402,8 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       if (bad) return { outcome: "failed", error: bad.why };
       const r = await propose.ready(w.ws, p);
       if ("kind" in r) return { outcome: "failed", error: r.why };
-      if (r.already) return { outcome: "delivered", result: { repo: p.repo, branch: p.branch, commit: p.expected } };
+      // Landed by an earlier try whose answer was lost: only the pin is left to do.
+      if (r.already) return { outcome: "delivered", result: await landed(p, pin) };
       ({ token } = await d.codeHost.token(p.repo, "write"));
     } catch (e) {
       return { outcome: "failed", error: `nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}` };
@@ -376,11 +415,16 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       if ("rejected" in out) return { outcome: "failed", error: `the instance repository refused the commit, so nothing landed (${out.rejected.slice(0, 200)}): if its main moved, propose again on the new base` };
       if (!(await propose.landed(p).catch(() => false))) return { outcome: "unknown", why: "the commit's answer was lost" };
     }
-    // A library change takes effect once the module is pinned at the commit that landed; a pin that fails is said, not hidden.
-    // At the branch's tip now, never an older commit: a pin that ran late must not roll the module back.
+    return { outcome: "delivered", result: await landed(p, pin) };
+  }
+
+  // A proposal's landed commit as its result. A library change takes effect once the module is pinned at the commit that
+  // landed (the pin is idempotent, so a try that finds the commit already landed pins too); a pin that fails is said, not
+  // hidden. At the branch's tip now, never an older commit: a pin that ran late must not roll the module back.
+  async function landed(p: ProposePrepared, pin: boolean): Promise<Record<string, string>> {
     const tip = pin ? await git.fetch(p.repo).then(() => git.resolve(p.repo, `refs/heads/${p.branch}`)).catch(() => undefined) : undefined;
-    const unpinned = pin && d.pin ? await d.pin(p.name, tip ?? p.expected).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed")) : undefined;
-    return { outcome: "delivered", result: { repo: p.repo, branch: p.branch, commit: p.expected, ...(unpinned ? { not_applied: `landed in the instance repository, but the module could not be pinned yet: ${unpinned}` } : {}) } };
+    const unpinned = !pin || !d.pin ? undefined : tip ? await d.pin(p.name, tip, async () => { await git.fetch(p.repo); return (await git.resolve(p.repo, `refs/heads/${p.branch}`)) === tip; }).catch((e: unknown) => (e instanceof Error ? e.message.slice(0, 300) : "the pin failed")) : "the branch's tip could not be read";
+    return { repo: p.repo, branch: p.branch, commit: p.expected, ...(unpinned ? { not_applied: `landed in the instance repository, but the module could not be pinned yet: ${unpinned}` } : {}) };
   }
 
   const executor: Executor = {
@@ -393,7 +437,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       if (isProposal(w.tool)) {
         const r = await stored(w.ws, { writeId: w.writeId }).catch(() => undefined);
         const p = r && r.tool === w.tool ? ProposePrepared.safeParse(r.args) : undefined;
-        return p?.success && r ? sendProposal(w, p.data, r.task_id, w.tool === "library_change") : { outcome: "failed", error: "the stored request no longer matches what was authorized" };
+        return p?.success && r ? sendProposal(w, p.data, r.task_id, pins(w.tool)) : { outcome: "failed", error: "the stored request no longer matches what was authorized" };
       }
       const notAfter = Date.now() + PREFLIGHT_MS;
       // Until git.push runs nothing can have reached the remote, so any refusal or error before it is a definite failure.
@@ -470,7 +514,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       }
       if (isProposal(row.tool)) {
         const q = ProposePrepared.safeParse(row.args);
-        return q.success && (await propose.landed(q.data).catch(() => false)) ? { state: "delivered", result: { repo: q.data.repo, branch: q.data.branch, commit: q.data.expected } } : "unknown";
+        return q.success && (await propose.landed(q.data).catch(() => false)) ? { state: "delivered", result: await landed(q.data, pins(row.tool)) } : "unknown";
       }
       const p = Prepared.safeParse(row.args);
       if (!p.success || !row.task_id) return "unknown";

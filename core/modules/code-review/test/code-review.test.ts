@@ -271,6 +271,14 @@ test("self-review asks which reviews gate its change, and the status is no agent
   expect(grants).not.toContain("github_commit_status");
 });
 
+test("an Engineer's box may call the models the gate's reviews run: every watched tier's mandatory combos and the default entry's", async () => {
+  h = await reviewWorld({ code_review: { repos: [{ repo: REPO, by_tier: { standard: { on_open: [{ engine: "codex", model: "acme/special-model", effort: "low", mandatory: true }, { engine: "codex", model: "acme/optional", effort: "low", mandatory: false }], on_push: [] } } }] } });
+  const got = (await op(h, "review:models", {})) as string[];
+  expect(got).toContain("acme/special-model");
+  expect(got).toContain("openai/gpt-6.2-sol");
+  expect(got).not.toContain("acme/optional");
+});
+
 const comment = (text: string, over: Record<string, unknown> = {}) => ({
   position: String(pos++), kind: "issue_comment.created", body: { resource: REPO, author: "maint", text, data: { number: 7, pr: true, author_kind: "owner", ...over } },
 });

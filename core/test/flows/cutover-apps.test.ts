@@ -46,11 +46,11 @@ describe("the apps plan", () => {
     expect(plans.map((p) => p.app)).toEqual(["board", "gone", "notes"]);
     expect(by("notes")).toMatchObject({ module: "notes", share: { host: "notes.example.test", aud: "aud-1", default_role: "member" }, roles: 3, secrets: ["API_KEY"], copy: { name: "app-notes_data", kind: "volume", target: "/var/lib/notes" } });
     expect(planLine(by("notes"))).toBe(
-      "notes (module notes): carries shared at notes.example.test with its audience tag, default role member; 3 people's roles; secrets API_KEY; its volume app-notes_data (at /var/lib/notes) into the app's /data. Not carried: secret AIDENHQ_APP_TOKEN: the platform's own, made again when the app starts; secret DATABASE_URL: the new core gives the app its own database login; secret OLD_KEY: the app no longer declares it; secret NEW_KEY: legacy kept no value, so set it on the app's page before it deploys",
+      "notes (module notes): carries shared at notes.example.test with its audience tag, default role member; 3 people's roles; secrets API_KEY; its volume app-notes_data (at /var/lib/notes) into the app's /data; its compose volume app-notes_data in place (its compose file mounts it again). Not carried: secret AIDENHQ_APP_TOKEN: the platform's own, made again when the app starts; secret DATABASE_URL: the new core gives the app its own database login; secret OLD_KEY: the app no longer declares it; secret NEW_KEY: legacy kept no value, so set it on the app's page before it deploys",
     );
-    // An app that keeps no volume now copies none; a bad host and a panel pin are named.
-    expect(by("board")).toMatchObject({ share: null, copy: null });
-    expect(by("board").not).toEqual(["shared host Not A Host: not an address the gate serves", "its panel pin: the new Board lists every app on its apps page", "volume app-board_cache: the app keeps no /data volume now, so it stays on the host as legacy left it"]);
+    // A stateless app copies nothing into /data: its compose volume is mounted again where it is; a bad host and a panel pin are named.
+    expect(by("board")).toMatchObject({ share: null, copy: null, kept: ["app-board_cache"] });
+    expect(by("board").not).toEqual(["shared host Not A Host: not an address the gate serves", "its panel pin: the new Board lists every app on its apps page"]);
     // An app the new core does not declare does not start, and nothing of it is carried.
     expect(by("gone")).toMatchObject({ module: null, share: null, secrets: [], copy: null });
     expect(by("gone").not).toEqual(["no enabled module of the new core declares this app, so it does not start: 1 secret, its volume (kept on the host), its roles not carried"]);

@@ -1,8 +1,8 @@
 # The alert rules' behaviour (docs/design/monitoring.md, "Alerts and routing"):
-#   promtool test rules modules/monitoring/prometheus/rules.test.yml
-# The `promtool` job of .github/workflows/ci.yml runs `promtool check rules` and `promtool test rules` on every pull request head
-# and push to main, with the prom/prometheus image modules/monitoring/prometheus/Dockerfile pins at the base commit (never the
-# head's, which a PR controls; docs/design/monitoring.md).
+#   promtool test rules core/modules/monitoring/prometheus/rules.test.yml
+# The `policy` job of .github/workflows/ci.yml runs `promtool check rules` and `promtool test rules` on every pull request head
+# and push to main, with the prom/prometheus image core/modules/monitoring/prometheus/Dockerfile pins at the base commit (never the
+# head's, which a PR controls).
 # Prometheus's own rule test: synthetic series in, alerts out at each eval time.
 rule_files:
   - rules.yml
@@ -92,5 +92,95 @@ tests:
             exp_annotations:
               summary: "systemd unit aidenhq-ci-runner@7.service (user) has failed (CI runners, aidenhq-ci-net, timers)"
 
-  # The event log off is silent for what a restart covers: the kernel's first activation, and a short stall. Ten minutes off
-  # means sources' items sit behind 503s and routine runs start, burn and read nothing, so it fires and names the state.
+  # A healthy core host, as the updater's textfiles write it (src/updater/host-metrics.ts: units are the host's own, scope="system"; the
+  # kernel and its services are compose containers of project aidenhq, a stopped one is the updater's host.alert, not a rule here):
+  # nothing fires, though an exited unit and a stopped container are in the series.
+  - name: a healthy core host fires nothing
+    interval: 1m
+    input_series:
+      - series: 'aidenhq_container_running{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1"}'
+        values: '1x40'
+      - series: 'aidenhq_container_restarts{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1"}'
+        values: '0x40'
+      - series: 'aidenhq_container_unhealthy{id="/system.slice/docker-aaa.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1"}'
+        values: '0x40'
+      - series: 'aidenhq_container_running{id="/system.slice/docker-bbb.scope",project="aidenhq",service="monitoring-grafana",name="aidenhq-monitoring-grafana-1"}'
+        values: '0x40'
+      - series: 'aidenhq_unit_active{scope="system",unit="aidenhq-updater.service"}'
+        values: '1x40'
+      - series: 'aidenhq_unit_failed{scope="system",unit="aidenhq-updater.service"}'
+        values: '0x40'
+      - series: 'aidenhq_unit_active{scope="system",unit="aidenhq-kernel-updates.service"}'
+        values: '0x40'
+      - series: 'aidenhq_unit_failed{scope="system",unit="aidenhq-kernel-updates.service"}'
+        values: '0x40'
+      - series: 'node_textfile_mtime_seconds{file="/textfile/units.prom"}'
+        values: '0+60x40'
+      - series: 'node_textfile_mtime_seconds{file="/textfile/containers.prom"}'
+        values: '0+60x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: UnitFailed
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: ContainerRestarting
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: HostMetricsStale
+        exp_alerts: []
+
+  # A core service container that keeps restarting, from containers.prom.
+  - name: a restarting core container reads as ContainerRestarting
+    interval: 1m
+    input_series:
+      - series: 'aidenhq_container_restarts{id="/system.slice/docker-aaa.scope",project="aidenhq",service="launcher",name="aidenhq-launcher-1"}'
+        values: '0 0 1 2 3 4 5 5 5 5 5 5 5 5 5 5'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ContainerRestarting
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              id: /system.slice/docker-aaa.scope
+              project: aidenhq
+              service: launcher
+              name: aidenhq-launcher-1
+            exp_annotations:
+              summary: "container aidenhq-launcher-1 (aidenhq/launcher) is restarting or unhealthy"
+
+  # The unit snapshot stops updating (systemctl failing) while the container one keeps going: the stale file is told.
+  - name: a stale unit snapshot reads as HostMetricsStale
+    interval: 1m
+    input_series:
+      - series: 'node_textfile_mtime_seconds{file="/textfile/units.prom"}'
+        values: '0x45'
+      - series: 'node_textfile_mtime_seconds{file="/textfile/containers.prom"}'
+        values: '0+60x45'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: HostMetricsStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              file: /textfile/units.prom
+            exp_annotations:
+              summary: "textfile /textfile/units.prom not rewritten for over 5 minutes (the updater writes units.prom and containers.prom, the kernel its own)"
+
+  # A failed unit of the host's own systemd (the updater runs as root, so scope="system").
+  - name: a failed system unit reads as UnitFailed
+    interval: 1m
+    input_series:
+      - series: 'aidenhq_unit_failed{scope="system",unit="aidenhq-kernel-updates.service"}'
+        values: '1x40'
+      - series: 'node_textfile_mtime_seconds{file="/textfile/units.prom"}'
+        values: '0+60x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: UnitFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              scope: system
+              unit: aidenhq-kernel-updates.service
+            exp_annotations:
+              summary: "systemd unit aidenhq-kernel-updates.service (system) has failed (CI runners, aidenhq-ci-net, timers)"

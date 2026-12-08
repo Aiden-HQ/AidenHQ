@@ -27,8 +27,10 @@ export interface Query<T> {
   fetch: () => Promise<T>;
   /** Kept in localStorage across reloads (display data only); false keeps it in memory for this page load; a function keeps only what it returns. */
   persist: Persist;
+  /** How long it stays in memory once no view reads it (the cache keeps entries for the page load by default). */
+  gcTime?: number;
 }
-const q = <T,>(key: string, fetch: () => Promise<T>, persist: Persist = true): Query<T> => ({ key, fetch, persist });
+const q = <T,>(key: string, fetch: () => Promise<T>, persist: Persist = true, gcTime?: number): Query<T> => ({ key, fetch, persist, ...(gcTime === undefined ? {} : { gcTime }) });
 
 export const QUERIES = {
   // Who is signed in: a 401 (SignInRequired) shows sign-in. Memory only.
@@ -65,9 +67,9 @@ export const reachQuery = (agent: string) => q(`reach.${agent}`, () => modulesAp
 /** One agent's chat task and its earlier chats. Chats stay in memory: their text never goes to the device. */
 export const chatsQuery = (agent: string) => q(`chat.${agent}`, () => chatApi.chats(agent), false);
 /** One chat's thread (a task). */
-export const threadQuery = (task: string) => q(`chat.thread.${task}`, () => chatApi.thread(task), false);
+export const threadQuery = (task: string) => q(`chat.thread.${task}`, () => chatApi.thread(task), false, 5 * 60_000);
 
-export const useQuery = <T,>(query: Query<T>, onSignIn?: () => void) => useCached(query.key, query.fetch, { persist: query.persist, onSignIn });
+export const useQuery = <T,>(query: Query<T>, onSignIn?: () => void) => useCached(query.key, query.fetch, { persist: query.persist, onSignIn, ...(query.gcTime === undefined ? {} : { gcTime: query.gcTime }) });
 
 /** What each tab reads first, warmed when the tab is hovered or focused. */
 const VIEW_QUERIES: Record<string, Query<unknown>[]> = {

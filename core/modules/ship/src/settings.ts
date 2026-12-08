@@ -173,6 +173,9 @@ export function loosens(before: unknown, after: unknown, fleet: string[]): strin
     // A new entry (a repo added to Ship) is the owner's.
     if (!x && y) out.push(`${r}.enabled`);
     else if (x && y) diff(r, x, y);
+    // An entry of its own also lists the repo for fleet work (the git reach `repos` declares), even where a fleet pattern already covered it.
+    const had = Object.keys(b.repos ?? {}).some((k) => lower(k) === r), has = Object.keys(a.repos ?? {}).some((k) => lower(k) === r);
+    if (!had && has && !out.includes(`${r}.enabled`)) out.push(`${r}.listed`);
   }
   return out;
 }

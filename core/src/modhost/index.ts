@@ -42,10 +42,10 @@ import { errText } from "../kinds/index.ts";
 
 export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient } from "./adapter-client.ts";
 export { ADDED_CALLBACK, ADDED_MODULE, propose, type Added, type AddedAuth, type AddedDef, type AddedTool } from "./added.ts";
-export { appSchema, appSources, appTokenSecret, mountAppCalls, type Apps } from "./apps.ts";
+export { appLogin, appSchema, appSources, appTokenSecret, mountAppCalls, type Apps } from "./apps.ts";
 export { log as logRole, lockRole, setRole } from "./app-roles.ts";
 export { canaryApp, checkTestSession, endTestSession, mintTestSession, TestUser } from "./test-sessions.ts";
-export { AppIdentity, MyApps, appUrl, appUrls, createGate, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type Gate, type GateDeps } from "./gate.ts";
+export { AppIdentity, MyApps, appUrl, appUrls, createGate, doorService, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type Gate, type GateDeps } from "./gate.ts";
 export { connectionDir, credentialStore, type Credential } from "./credentials.ts";
 export { createExecutor } from "./executor.ts";
 export type { AppMint, AppMints, GithubAppId } from "./app-account.ts";
@@ -357,6 +357,19 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // its rows commit, and a published one replaces its predecessor in the registry, the worker's routing and the skill
   // index; a refused one, or one whose code does not start, changes nothing.
   let publishing: Promise<unknown> = Promise.resolve();
+  // A running revision whose steps after its code went live have not all succeeded: the next pass runs them again (its
+  // digest already runs, so it is not published a second time).
+  const unfinished = new Set<string>();
+  const finish = async (name: string) => {
+    await apps.provision(name);
+    await apps.reconcile();
+    // A revision may move a connection's endpoint: its saved accounts are checked against the new destination.
+    await reconcileBindings();
+    // The revision's worker declares its own tools: the catalog reads them before the publish answers (vendors' lists
+    // stay on the background refresh).
+    await toolHost.refreshStrict(name);
+    unfinished.delete(name);
+  };
   const publish = (m: LoadedModule) => {
     const run = publishing.then(async (): Promise<{ ok: true } | { refused: string }> => {
       const refused = m.bundle ? codeRefused(m.tier, sandbox) : undefined;
@@ -383,13 +396,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       code.commit();
       registry.modules.set(m.name, m);
       skills = skillIndex();
-      await apps.provision(m.name);
-      await apps.reconcile();
-      // A revision may move a connection's endpoint: its saved accounts are checked against the new destination.
-      await reconcileBindings();
-      // The revision's worker declares its own tools: the catalog reads them before the publish answers (vendors' lists
-      // stay on the background refresh).
-      await toolHost.refresh({ live: true, module: m.name });
+      unfinished.add(m.name);
+      await finish(m.name);
       return r;
     });
     publishing = run.catch(() => undefined);
@@ -407,6 +415,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if ("refused" in code) throw new Error(`modhost: stopping module ${m.name}'s code failed: ${code.refused}`);
       code.commit();
       registry.modules.delete(m.name);
+      unfinished.delete(m.name);
       skills = skillIndex();
       await apps.reconcile();
     });
@@ -450,6 +459,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       }
       const changed: string[] = [];
       const starting: LoadedModule[] = [];
+      const finishing: string[] = [];
       for (const name of [...names].sort()) {
         try {
           const got = (await store.pool.query("select tier, enabled, source, digest from core.modules where workspace_id = $1 and name = $2", [o.ws, name])).rows[0];
@@ -470,11 +480,23 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           // The tree its saved pin resolves to now decides: the same digest is the revision already running.
           if (found?.module && !found.why) {
             if (found.module.digest !== live?.digest) starting.push(found.module);
+            else if (unfinished.has(name)) finishing.push(name);
           }
           else await refused(name, found?.tier ?? row.data.tier, found?.why ?? "no module folder or pinned source holds it", found?.digest);
         } catch (err) {
           retry.add(name);
           console.error(`modhost: module ${name} did not converge on its row; it is tried again`, err);
+        }
+      }
+      for (const name of finishing) {
+        try {
+          const run = publishing.then(() => finish(name));
+          publishing = run.catch(() => undefined);
+          await run;
+          changed.push(name);
+        } catch (err) {
+          retry.add(name);
+          console.error(`modhost: module ${name}'s revision runs but its apps, bindings or tools are not updated; it is tried again`, err);
         }
       }
       for (const m of publishOrder(starting)) {
@@ -695,7 +717,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const mine = addedTaken ? undefined : await added.module();
   if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);
   else if (mine) {
-    const r = await publish(mine);
+    // A start never fails on it: the failure is logged, and the module's next change publishes it again.
+    const r = await publish(mine).catch((err: unknown) => ({ refused: errText(err) }));
     if ("refused" in r) console.error(`modhost: the owner's connections can't be served: ${r.refused}`);
   }
 

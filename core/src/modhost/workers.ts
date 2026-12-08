@@ -309,6 +309,13 @@ export function startWorkers(d: WorkersDeps): Workers {
   // A replaced worker gets no new calls; its calls in flight (every call has a deadline) end before it stops.
   const drain = async (w: Worker) => {
     retiring.add(w);
+    // A renewable call (a source's listen) never ends by itself: it is cancelled here, and its lease keeper starts it again
+    // on the worker that replaced this one.
+    for (const [id, c] of live) {
+      if (c.worker !== w.key || !c.renewable) continue;
+      write(w, { jsonrpc: "2.0", method: "cancel", params: { call: id } });
+      end(id, { error: "cancelled", why: "its worker was replaced" });
+    }
     while (retiring.has(w) && [...live.values()].some((c) => c.worker === w.key)) await Bun.sleep(200);
     if (retiring.has(w)) await retire(w);
   };

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { generateKeyPairSync, createVerify } from "node:crypto";
+import { createHash, generateKeyPairSync, createVerify } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +13,8 @@ import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } f
 import { OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
 import { reserveEnvelope } from "../../src/policy/index.ts";
 import { boxAppSessions } from "../../src/runtime/index.ts";
-import { codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
+import { agentRuns, gitTokenGate, codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
+import { autonomyIn, catalogOf, type Catalog } from "../../src/settings/index.ts";
 import { boxServer } from "../../launcher/forward.ts";
 import type { AddressInfo } from "node:net";
 import type { ToolCall } from "../../src/writes/index.ts";
@@ -56,7 +57,7 @@ async function makeRepo(bare: string, n: number): Promise<string[]> {
 }
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
-async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string } = {}) {
+async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; instanceRepo?: string; price?: (m: string) => CatalogModel | "unlisted" } = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -132,9 +133,12 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
     codeHost,
     git: gitCache(dir, codeHost),
     listed: o.listed ?? (() => true),
+    ...(o.clone ? { clone: o.clone } : {}),
+    ...(o.instanceRepo ? { instanceRepo: () => o.instanceRepo } : {}),
+    tokenRefusal: gitTokenGate(db.store, (tx, ws) => autonomyIn(tx, ws, (o.catalog ?? (() => catalogOf([]).catalog))(ws))),
     render: resultText,
     tools: readTools(db.store, { read: async (r, c) => (reads.push({ ref: r, c }), { kind: "ok", result: (await o.reads?.(r, c)) ?? { ok: c.tool } }) }, () => limits),
-    gateway: { limits: () => limits, price: (m) => (m === MODEL ? PRICE : "unlisted"), openrouterKey: () => "or-key", upstream: o.upstream ?? or.url, trueUp: async () => 0.25 },
+    gateway: { limits: () => limits, resolve: (m) => (m === "role:checker" ? MODEL : m), price: (m) => (m === MODEL ? PRICE : (o.price?.(m) ?? "unlisted")), openrouterKey: () => "or-key", upstream: o.upstream ?? or.url, trueUp: async () => 0.25 },
     wake: () => void woken++,
     ...(o.agentCalls ? { agentCalls: o.agentCalls } : {}),
     appRelay: sessions.relay,
@@ -162,6 +166,15 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
 }
 
 const sse = (...events: Record<string, unknown>[]): Reply => ({ events });
+
+test("gateway takes a role a review combo names as the model it resolves to", async () => {
+  const w = await world();
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-r2" } }, { type: "response.completed", response: { id: "gen-r2", usage: { input_tokens: 1, output_tokens: 1, cost: 0.001 } } }));
+  const r = await w.post("/api/v1/responses", { model: "role:checker", input: "hi", stream: true });
+  expect(r.status).toBe(200);
+  await r.text();
+  expect(w.or.requests[0]?.body["model"]).toBe(MODEL);
+});
 
 test("gateway forces ZDR and the model list", async () => {
   const w = await world();
@@ -453,6 +466,24 @@ test("an agent box gets the bundles of its task's repos only", async () => {
   expect(w.asked).toHaveLength(0);
 });
 
+test("an agent's computer reads a repo its clone scope adds (the instance repo) and nothing more: no GitHub token, no upload", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-clone-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  await makeRepo(join(dir, "acme", "app.git"), 1);
+  await makeRepo(join(dir, "acme", "inst.git"), 1);
+  const fake: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
+  const w = await world({ agent: { repos: ["acme/app", "acme/inst"] }, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), listed: (r) => r === "acme/app", clone: (r) => r.startsWith("acme/") });
+  const get = (path: string) => fetch(`${w.http.url}/sandbox/git/${path}`, { headers: w.headers() });
+  expect((await get("acme/inst/bundle")).status).toBe(200);
+  expect((await get("acme/app/bundle")).status).toBe(200);
+  const token = (repo: string) => w.post("/git-token", { repo });
+  expect((await token("acme/app")).status).toBe(200);
+  expect((await token("acme/inst")).status).toBe(403);
+  // Without a clone scope the repo is as unreachable as ever.
+  const plain = await world({ agent: { repos: ["acme/inst"] }, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), listed: (r) => r === "acme/app" });
+  expect((await fetch(`${plain.http.url}/sandbox/git/acme/inst/bundle`, { headers: plain.headers() })).status).toBe(403);
+});
+
 test("scope and provenance hold at use", async () => {
   const dir = mkdtempSync(join(tmpdir(), "p6b-scope-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -518,6 +549,55 @@ test("a box's git token is a read token on one reachable repo, for a trusted ses
   await w.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) values ($1, $2, 'fork')", [w.ws, w.task]));
   expect((await ask("acme/other")).status).toBe(403);
   expect(asked).toHaveLength(2);
+});
+
+test("a repo that leaves the scope while its token is minting releases no credential", async () => {
+  // The allowlist drops acme/other while GitHub is minting for it: the check before the mint passes, the one after it
+  // must read the new scope. [R:core.box-no-credentials]
+  let scope = ["acme/app", "acme/other"];
+  let minted = 0;
+  const fake: CodeHost = {
+    reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }),
+    defaultBranch: async () => "main",
+    token: async (repo) => {
+      minted++;
+      // The owner's save commits while the mint is in flight.
+      scope = ["acme/app"];
+      return { token: `ghs_${repo.replace("/", "_")}`, expiresAt: new Date("2030-01-01T00:00:00Z") };
+    },
+    remote: (r) => r,
+    openPulls: async () => [],
+  };
+  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake }), listed: (repo) => scope.includes(repo) });
+  const r = await w.post("/git-token", { repo: "acme/other" }, w.headers());
+  expect(r.status).toBe(403);
+  expect(await r.text()).not.toContain("ghs_");
+  expect(minted).toBe(1);
+});
+
+test("a run's GitHub token is refused as legacy refused it: autonomy off, a third-party module's agent, a recipe-scoped run", async () => {
+  const fake: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async (repo) => ({ token: `ghs_${repo}`, expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => r, openPulls: async () => [] };
+  const w = await world({ codeHost: codeHostFor({ local: localCodeHost(mkdtempSync(join(tmpdir(), "p6b-gt-"))), github: fake }), listed: () => true });
+  const ask = async () => (await w.post("/git-token", { repo: "acme/app" }, w.headers())).status;
+  expect(await ask()).toBe(200);
+  // Autonomy is read from its row, in the gate's own transaction, not a view a save may not have reached yet.
+  await w.db.owner.tx((tx) => tx.query("insert into core.settings (workspace_id, key, value) values ($1, 'autonomy', '\"off\"'::jsonb) on conflict (workspace_id, key) do update set value = excluded.value", [w.ws]));
+  expect(await ask()).toBe(403);
+  await w.db.owner.tx((tx) => tx.query("update core.settings set value = '\"tier0\"'::jsonb where workspace_id = $1 and key = 'autonomy'", [w.ws]));
+  expect(await ask()).toBe(200);
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'strange', 'third-party', 'd', 'loaded')", [w.ws]);
+    await tx.query("update core.agents set module = 'strange' where workspace_id = $1 and id = $2", [w.ws, w.agent]);
+  });
+  expect(await ask()).toBe(403);
+  await w.db.owner.tx((tx) => tx.query("update core.agents set module = null where workspace_id = $1 and id = $2", [w.ws, w.agent]));
+  expect(await ask()).toBe(200);
+  await w.db.owner.tx((tx) => tx.query("update core.tasks set tools = array['gh.pr_read'] where workspace_id = $1 and id = $2", [w.ws, w.task]));
+  expect(await ask()).toBe(403);
+  await w.db.owner.tx((tx) => tx.query("update core.tasks set tools = null where workspace_id = $1 and id = $2", [w.ws, w.task]));
+  expect(await ask()).toBe(200);
+  await w.db.owner.tx((tx) => tx.query("insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body, tools) values ($1, $2, $3, 1, 'scoped', '{\"kind\":\"system\"}', 'owner', '{\"kind\":\"comment\"}', array['gh.pr_read'])", [w.ws, w.agent, w.task]));
+  expect(await ask()).toBe(403);
 });
 
 test("a mark that lands during a read withholds its result", async () => {
@@ -856,9 +936,11 @@ test("an agent run's `aidenhq publish` uploads its branch through the box listen
   await sh(join(ws, "app"), "git", "add", "-A");
   await sh(join(ws, "app"), "git", "commit", "-q", "-m", "fix");
   const sha = await sh(join(ws, "app"), "git", "rev-parse", "HEAD");
+  // The record self-review.ts leaves beside the clone's git data for a branch's head: `aidenhq publish` takes only a head with one.
+  const reviewed = (dir: string, branch: string, head: string) => Bun.write(join(dir, ".git", `self-review-${createHash("sha256").update(branch).digest("hex")}.json`), JSON.stringify({ base: head, head, open: 0, runs: 1 }));
   // Run alongside the kernel in this process, so never a blocking spawn.
-  const cli = async (repo: string, branch: string) => {
-    const p = Bun.spawn(["sh", join(import.meta.dir, "../../image/bin/aidenhq"), "publish", repo, branch], {
+  const cli = async (repo: string, branch: string, verb = "publish") => {
+    const p = Bun.spawn(["sh", join(import.meta.dir, "../../image/bin/aidenhq"), verb, repo, branch], {
       stdout: "pipe",
       stderr: "pipe",
       env: { PATH: process.env.PATH ?? "", HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", AIDENHQ_SANDBOX_TOKEN: w.token, AIDENHQ_GATEWAY_URL: gateway, AIDENHQ_WORKSPACE: ws },
@@ -867,6 +949,15 @@ test("an agent run's `aidenhq publish` uploads its branch through the box listen
     return { code, out, err };
   };
 
+  // A head no self-review ran on is not sent: exit 2, nothing uploaded and no call made, until the record names exactly that head.
+  const unreviewed = await cli("acme/app", "agent/1/fix");
+  expect(unreviewed.code).toBe(2);
+  expect(unreviewed.err).toContain(`acme/app agent/1/fix at ${sha.slice(0, 12)} has no self-review`);
+  expect(unreviewed.err).toContain("nothing was published");
+  expect(called).toEqual([]);
+  await reviewed(join(ws, "app"), "agent/1/fix", "0".repeat(40));
+  expect((await cli("acme/app", "agent/1/fix")).code).toBe(2);
+  await reviewed(join(ws, "app"), "agent/1/fix", sha);
   // An agent that may not publish code stages nothing.
   const refused = await cli("acme/app", "agent/1/fix");
   expect(refused.code).toBe(1);
@@ -876,6 +967,8 @@ test("an agent run's `aidenhq publish` uploads its branch through the box listen
   expect(r.err).toBe("");
   expect(r.code).toBe(0);
   expect(r.out).toContain(`acme/app agent/1/fix at ${sha.slice(0, 12)}`);
+  // The branch is on the code host now: the clone's origin/<branch> says so (self-review reads it to tell a push onto an open PR).
+  expect(await sh(join(ws, "app"), "git", "rev-parse", "refs/remotes/origin/agent/1/fix")).toBe(sha);
   // The push needs review: the command asks code.publish, then code.publish_reviewed, for the repo and branch it uploaded.
   expect(called).toEqual([
     { name: "code__publish", args: { repo: "acme/app", branch: "agent/1/fix", head: sha } },
@@ -888,6 +981,7 @@ test("an agent run's `aidenhq publish` uploads its branch through the box listen
   await sh(dir, "git", "clone", "-q", join(dir, "acme", "secret.git"), join(ws, "secret"));
   await sh(join(ws, "secret"), "git", "remote", "set-url", "origin", "aidenhq://acme/secret");
   await sh(join(ws, "secret"), "git", "commit", "-q", "--allow-empty", "-m", "x");
+  await reviewed(join(ws, "secret"), "main", await sh(join(ws, "secret"), "git", "rev-parse", "HEAD"));
   const out = await cli("acme/secret", "main");
   expect(out.code).toBe(1);
   expect(out.err).toContain("not a repository this run may publish to");
@@ -898,3 +992,198 @@ test("an agent run's `aidenhq publish` uploads its branch through the box listen
   expect((await post("not a bundle")).status).toBe(403);
   expect(called).toHaveLength(2);
 });
+
+test("an agent run's `aidenhq clone` makes or refreshes a clone from the kernel's bundle, and `ship checkout` puts a PR's head on ship-pr-<n>", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "p6b-clone-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const [first] = await makeRepo(join(dir, "acme", "app.git"), 1);
+  if (!first) throw new Error("no commit made");
+  await makeRepo(join(dir, "acme", "secret.git"), 1);
+  const fake: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
+  const w = await world({ agent: { repos: ["acme/app"] }, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), listed: (r) => r === "acme/app" });
+  const fwd = boxServer({ kernelUrl: w.http.url, key: LAUNCHER_KEY });
+  await new Promise<void>((r) => fwd.listen(0, "127.0.0.1", r));
+  cleanup.push(() => void fwd.close());
+  const gateway = `http://127.0.0.1:${(fwd.address() as AddressInfo).port}`;
+  const ws = join(dir, "workspace");
+  await sh(dir, "mkdir", "-p", ws);
+  // GitHub's address for the repo is the bare repo here (a PR's head is fetched from github.com with the box's read token).
+  const gitconfig = join(dir, "gitconfig");
+  await Bun.write(gitconfig, `[url "file://${join(dir, "acme", "app.git")}"]\n\tinsteadOf = https://github.com/acme/app\n`);
+  // The box's `gh` answers the PR's head repository: the repo itself, or the fork the test names.
+  const bin = join(dir, "bin");
+  await sh(dir, "mkdir", "-p", bin);
+  await Bun.write(join(bin, "gh"), '#!/bin/sh\nprintf "%s\\n" "${FAKE_PR_HEAD_REPO:-acme/app}"\n');
+  await sh(dir, "chmod", "755", join(bin, "gh"));
+  let headRepo = "acme/app";
+  const aidenhqIn = async (workspace: string, ...args: string[]) => {
+    const p = Bun.spawn(["sh", join(import.meta.dir, "../../image/bin/aidenhq"), ...args], { stdout: "pipe", stderr: "pipe", env: { PATH: `${bin}:${process.env.PATH ?? ""}`, FAKE_PR_HEAD_REPO: headRepo, HOME: dir, GIT_CONFIG_GLOBAL: gitconfig, AIDENHQ_SANDBOX_TOKEN: w.token, AIDENHQ_GATEWAY_URL: gateway, AIDENHQ_WORKSPACE: workspace } });
+    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    return { code, out, err };
+  };
+  const aidenhq = (...args: string[]) => aidenhqIn(ws, ...args);
+
+  // A folder of the repo's name taken by another repository: the clone goes to <org>--<name>, as the run's start does.
+  const crowded = join(dir, "crowded");
+  await sh(dir, "mkdir", "-p", join(crowded, "app"));
+  await sh(join(crowded, "app"), "git", "init", "-q", "-b", "main");
+  expect((await aidenhqIn(crowded, "clone", "acme/app")).out).toContain(`acme/app: cloned into ${join(crowded, "acme--app")}`);
+  await sh(dir, "rm", "-rf", join(crowded, "acme--app"));
+  expect((await aidenhqIn(crowded, "clone", "acme/app")).out).toContain(`cloned into ${join(crowded, "acme--app")}`);
+
+  // No clone yet: one is made at /workspace/<name>, its origin the kernel's address.
+  const made = await aidenhq("clone", "acme/app");
+  expect(made.err).toBe("");
+  expect(made.out).toContain(`acme/app: cloned into ${join(ws, "app")}`);
+  expect(await sh(join(ws, "app"), "git", "config", "--get", "remote.origin.url")).toBe("aidenhq://acme/app");
+  expect(await sh(join(ws, "app"), "git", "rev-parse", "refs/remotes/origin/main")).toBe(first);
+  // The remote moves on: a refresh brings origin/main, never touching the agent's own branch or files.
+  const upstream = mkdtempSync(join(tmpdir(), "p6b-up-"));
+  cleanup.push(() => rmSync(upstream, { recursive: true, force: true }));
+  await sh(upstream, "git", "clone", "-q", join(dir, "acme", "app.git"), "w");
+  const up = join(upstream, "w");
+  await Bun.write(join(up, "g.txt"), "g\n");
+  await sh(up, "git", "add", "-A");
+  await sh(up, "git", "commit", "-q", "-m", "second");
+  await sh(up, "git", "push", "-q", "origin", "main");
+  const second = await sh(up, "git", "rev-parse", "HEAD");
+  await sh(join(ws, "app"), "git", "checkout", "-q", "-b", "mine");
+  const refreshed = await aidenhq("clone", "acme/app");
+  expect(refreshed.out).toContain(`acme/app: origin/main is at ${second.slice(0, 12)} in ${join(ws, "app")}`);
+  expect(await sh(join(ws, "app"), "git", "rev-parse", "refs/remotes/origin/main")).toBe(second);
+  expect(await sh(join(ws, "app"), "git", "rev-parse", "--abbrev-ref", "HEAD")).toBe("mine");
+  expect((await aidenhq("clone", "--keep", "acme/app")).out).toContain("kept as it is");
+  // A repo outside the run's own is refused, and a bad name never reaches the kernel.
+  const out = await aidenhq("clone", "acme/secret");
+  expect(out.code).toBe(1);
+  expect(out.err).toContain("was refused (403)");
+  expect((await aidenhq("clone", "not-a-repo")).code).toBe(2);
+
+  // A PR's head: `refs/pull/5/head` of the repo, fetched with the box's read token and put on ship-pr-5.
+  await sh(up, "git", "checkout", "-q", "-b", "pr");
+  await Bun.write(join(up, "pr.txt"), "pr\n");
+  await sh(up, "git", "add", "-A");
+  await sh(up, "git", "commit", "-q", "-m", "pr work");
+  const head = await sh(up, "git", "rev-parse", "HEAD");
+  await sh(up, "git", "push", "-q", "origin", "HEAD:refs/pull/5/head");
+  const link = "https://github.com/acme/app/pull/5";
+  expect((await aidenhq("ship", "checkout", link, "b".repeat(40))).err).toContain("is at");
+  // A fork's PR is outside code: never checked out in this box. A malformed argument is refused before anything is asked.
+  headRepo = "evil/app";
+  expect((await aidenhq("ship", "checkout", link, head)).err).toContain("a fork's code is outside code");
+  headRepo = "acme/app";
+  expect((await aidenhq("ship", "checkout", `${link}\nhttps://github.com/acme/app/pull/6`, head)).code).toBe(2);
+  expect((await aidenhq("ship", "checkout", "https://githubxcom/acme/app/pull/5", head)).code).toBe(2);
+  expect((await aidenhq("ship", "checkout", link, `${head}\n${head}`)).code).toBe(2);
+  // Uncommitted work is never dropped.
+  await Bun.write(join(ws, "app", "scratch.txt"), "x\n");
+  expect((await aidenhq("ship", "checkout", link, head)).err).toContain("uncommitted changes");
+  await sh(join(ws, "app"), "rm", "scratch.txt");
+  // An ignored file the PR tracks would be overwritten without a word: refused as well.
+  await Bun.write(join(ws, "app", ".git", "info", "exclude"), "pr.txt\n");
+  await Bun.write(join(ws, "app", "pr.txt"), "mine\n");
+  const clash = await aidenhq("ship", "checkout", link, head);
+  expect(clash.code).toBe(2);
+  expect(clash.err).toContain("an ignored file the PR tracks (pr.txt)");
+  await sh(join(ws, "app"), "rm", "pr.txt");
+  const got = await aidenhq("ship", "checkout", link, head);
+  expect(got.err).toBe("");
+  expect(got.out).toContain(`${link}: ship-pr-5 is checked out at ${head.slice(0, 12)}`);
+  expect(await sh(join(ws, "app"), "git", "rev-parse", "HEAD")).toBe(head);
+  expect(await sh(join(ws, "app"), "git", "rev-parse", "--abbrev-ref", "HEAD")).toBe("ship-pr-5");
+  expect(await sh(join(ws, "app"), "git", "rev-parse", "refs/ship/base/pr-5")).toBe(head);
+  // The PR moves on (a head the clone doesn't hold yet): the branch moves with it, no work of the agent's is lost.
+  await sh(join(ws, "app"), "git", "checkout", "-q", "mine");
+  await Bun.write(join(up, "pr2.txt"), "pr2\n");
+  await sh(up, "git", "add", "-A");
+  await sh(up, "git", "commit", "-q", "-m", "pr work 2");
+  const head2 = await sh(up, "git", "rev-parse", "HEAD");
+  await sh(up, "git", "push", "-q", "-f", "origin", "HEAD:refs/pull/5/head");
+  expect((await aidenhq("ship", "checkout", link, head2)).out).toContain(`ship-pr-5 is checked out at ${head2.slice(0, 12)}`);
+  // Commits on ship-pr-5 the head lacks are kept: a second checkout refuses until they are published from a branch of their own.
+  await Bun.write(join(ws, "app", "mine.txt"), "m\n");
+  await sh(join(ws, "app"), "git", "add", "-A");
+  await sh(join(ws, "app"), "git", "commit", "-q", "-m", "mine");
+  await sh(join(ws, "app"), "git", "checkout", "-q", "mine");
+  expect((await aidenhq("ship", "checkout", link, head2)).err).toContain("has commits beyond");
+  expect((await aidenhq("ship", "checkout", "https://github.com/acme/app/issues/5", head)).code).toBe(2);
+}, 60_000);
+
+// An Engineer's self-review runs the gate's models in its box: the run launched through agentRuns is allowed them beside its own,
+// billed to its own envelope; a model in neither list is still refused.
+test("an agent box's gateway allows the code-review models the module names, billed to the run", async () => {
+  const SOL = "openai/gpt-6.2-sol";
+  const w = await world({ agent: {}, price: (m) => (m === SOL ? { ...PRICE, id: SOL } : "unlisted") });
+  const at = { ws: w.ws, agent: w.agent, task: w.task, attempt: w.ref.attempt, fence: 1, item: "w1", authority: "owner" as const, origKey: "o" } as never;
+  const ask = { prompt: "p", fullPrompt: "p", handbook: "", model: MODEL, effort: "high", skills: [], repos: ["acme/app"], notes: [], web: false, agentName: "A", provider: "openrouter" as const };
+  const runs = agentRuns({ store: w.db.store, limits: async () => limits, boxUrl: "http://10.0.0.1:8200", now: () => new Date(), reviewModels: async () => [SOL] });
+  const launched = await runs.launch(at, ask, "codex:1");
+  if ("kind" in launched) throw new Error(launched.why);
+  const spec = (await w.db.store.pool.query("select spec, envelope from core.sandboxes where workspace_id = $1 and id = $2", [w.ws, launched.id])).rows[0];
+  expect(spec.spec.models).toEqual([MODEL, SOL]);
+  // A run that names no repository has no self-review: its list is its own model alone.
+  const bare = await runs.launch(at, { ...ask, repos: [] }, "codex:2");
+  if ("kind" in bare) throw new Error(bare.why);
+  expect((await w.db.store.pool.query("select spec from core.sandboxes where id = $1", [bare.id])).rows[0].spec.models).toEqual([MODEL]);
+
+  const token = w.id.mintSandboxToken(launched.id, 1);
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-s1" } }, { type: "response.completed", response: { id: "gen-s1", usage: { input_tokens: 10, output_tokens: 5, cost: 0.01 } } }));
+  const ok = await w.post("/api/v1/responses", { model: SOL, input: "review", stream: true }, w.headers(token));
+  expect(ok.status).toBe(200);
+  expect(await ok.text()).toContain("response.completed");
+  expect(w.or.requests[0]?.body["model"]).toBe(SOL);
+  const charged = (await w.db.store.pool.query("select count(*)::int as n from core.spend where parent_id = $1 and model = $2", [spec.envelope, SOL])).rows[0];
+  expect(charged.n).toBe(1);
+  const no = await w.post("/api/v1/responses", { model: "openai/gpt-other", input: "x" }, w.headers(token));
+  expect(((await no.json()) as { error: { type: string } }).error.type).toBe("model_not_allowed");
+  expect(w.or.requests).toHaveLength(1);
+}, 60_000);
+
+test("an agent run's `aidenhq apply` stages the instance repository's branch only for code.apply, and needs no self-review", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "p6b-apply-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  await makeRepo(join(dir, "acme", "inst.git"), 1);
+  const fake: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
+  const called: { name: string; args: unknown }[] = [];
+  const agentCalls: AgentCalls = { tools: async () => [], call: async (_c, name, args) => (called.push({ name, args }), { text: "{\"landed\":true}", isError: false }) };
+  // The instance repository is outside every list a publish reaches (`listed`).
+  const w = await world({ agent: {}, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), agentCalls, listed: () => false, instanceRepo: "acme/inst" });
+  const grant = (tool: string) =>
+    w.db.owner.tx(async (tx) => {
+      await tx.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'code', $2, 'write') on conflict do nothing", [w.ws, tool]);
+      await tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', $3)", [w.ws, w.agent, tool]);
+    });
+  const fwd = boxServer({ kernelUrl: w.http.url, key: LAUNCHER_KEY });
+  await new Promise<void>((r) => fwd.listen(0, "127.0.0.1", r));
+  cleanup.push(() => void fwd.close());
+  const gateway = `http://127.0.0.1:${(fwd.address() as AddressInfo).port}`;
+  const ws = join(dir, "workspace");
+  await sh(dir, "git", "clone", "-q", join(dir, "acme", "inst.git"), join(ws, "inst"));
+  await sh(join(ws, "inst"), "git", "remote", "set-url", "origin", "aidenhq://acme/inst");
+  await sh(join(ws, "inst"), "git", "checkout", "-q", "-b", "fleet/kit");
+  await Bun.write(join(ws, "inst", "modules", "kit", "manifest.yaml"), "protocol: 2\n");
+  await sh(join(ws, "inst"), "git", "add", "-A");
+  await sh(join(ws, "inst"), "git", "commit", "-q", "-m", "kit");
+  const sha = await sh(join(ws, "inst"), "git", "rev-parse", "HEAD");
+  const cli = async (verb: string) => {
+    const p = Bun.spawn(["sh", join(import.meta.dir, "../../image/bin/aidenhq"), verb, "acme/inst", "fleet/kit"], {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { PATH: process.env.PATH ?? "", HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", AIDENHQ_SANDBOX_TOKEN: w.token, AIDENHQ_GATEWAY_URL: gateway, AIDENHQ_WORKSPACE: ws },
+    });
+    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    return { code, out, err };
+  };
+  // Nothing granted: nothing staged. A publish grant never reaches the instance repository.
+  expect((await cli("apply")).err).toContain("may not apply to the instance repository");
+  await grant("publish");
+  expect((await cli("apply")).err).toContain("may not apply to the instance repository");
+  expect((await cli("publish")).err).toContain("self-review");
+  await grant("apply");
+  const r = await cli("apply");
+  expect(r.err).toBe("");
+  expect(r.code).toBe(0);
+  expect(r.out).toContain(`acme/inst fleet/kit at ${sha.slice(0, 12)}: {"landed":true}`);
+  expect(called).toEqual([{ name: "code__apply", args: { repo: "acme/inst", branch: "fleet/kit", head: sha } }]);
+  expect(await sh(dir, "git", "--git-dir", join(w.dir, "git", "acme", "inst.git"), "rev-parse", stagedRef(w.sbx, "fleet/kit"))).toBe(sha);
+}, 60_000);

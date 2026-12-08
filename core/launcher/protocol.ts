@@ -109,6 +109,8 @@ export const AgentSessionSpec = z
     fullPrompt: z.string().optional(),
     handbook: z.string(),
     fresh: z.boolean(),
+    // The kernel replaced a box that went away: the thread its volume holds is resumed, never forgotten for `fresh`.
+    replaced: z.boolean().optional(),
     repos: z.array(z.string().regex(AGENT_REPO, "owner/name")).max(AGENT_REPOS_MAX),
     // What the kernel has to say before the turn (legacy's "Before you build" push policy): each leads the prompt as a kernel note.
     notes: z.array(z.string().max(2000)).max(AGENT_REPOS_MAX).default([]),
@@ -135,8 +137,48 @@ export type SessionSpec = z.infer<typeof SessionSpec>;
 const AppName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "an app name is 1-40 of [a-z0-9-]");
 export const appRunId = (name: string) => `app-${AppName.parse(name)}`;
 // A registry digest (`name@sha256:…`) or a local image id (`sha256:…`, what a `build` run loads): content, never a moving tag.
-const PinnedImage = z.string().regex(/^(?:[a-z0-9][a-z0-9._/:-]*@)?sha256:[0-9a-f]{64}$/, "an image pinned by digest");
+export const PinnedImage = z.string().regex(/^(?:[a-z0-9][a-z0-9._/:-]*@)?sha256:[0-9a-f]{64}$/, "an image pinned by digest");
 const EnvName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/, "an environment or secret name");
+// A compose service's name: a host name on the app's own network (every service's `--add-host`) and its container's suffix.
+export const ServiceName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/, "a service name is 1-63 of [A-Za-z0-9_.-]");
+const ContainerPath = z.string().regex(/^\/[A-Za-z0-9._/-]{0,200}$/).refine((t) => !t.split("/").includes(".."), "a plain path");
+// A compose volume: a named one (the Docker volume `<run id>_<name>`, legacy compose's own name, kept across generations and
+// removed with the app) or, with no name, an anonymous one of the container's own.
+export const AppVolume = z.strictObject({ name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/).optional(), target: ContainerPath, readOnly: z.literal(true).optional() });
+export type AppVolume = z.infer<typeof AppVolume>;
+// The compose file's container settings (legacy ran each service as written): a read-only root with tmpfs mounts, the
+// command and entrypoint after the image (an empty entrypoint clears the image's), the user and working directory, volumes.
+const Settings = {
+  readOnly: z.literal(true).optional(),
+  tmpfs: z.array(z.string().regex(/^\/[A-Za-z0-9._/-]{0,200}(:(rw|ro|nosuid|nodev|noexec|size=[0-9]+[kmg]?|mode=[0-7]{3,4})(,(rw|ro|nosuid|nodev|noexec|size=[0-9]+[kmg]?|mode=[0-7]{3,4}))*)?$/).refine((t) => !t.split(":")[0]?.split("/").includes(".."), "a plain path")).max(8).optional(),
+  command: z.array(z.string().max(4096)).max(256).optional(),
+  entrypoint: z.array(z.string().max(4096)).max(256).optional(),
+  user: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,31})?$/).optional(),
+  workdir: ContainerPath.optional(),
+  volumes: z.array(AppVolume).max(16).optional(),
+};
+// Another service of a multi-service app (a worker, a cache, a database): its own container of the generation, on the app's
+// network only, with the app's limits, capabilities, isolation and secrets. `restart` is the file's (compose's default: no);
+// `late`: it depends on the main service, so it starts after it; `needs`: the services it depends on being healthy (by their
+// own healthcheck; the main service by answering on its port) or having finished well, waited for before it starts;
+// `health`: its compose healthcheck.
+export const Duration = z.string().regex(/^([0-9]{1,6}(ns|us|ms|s|m|h))+$/, "a duration like 10s or 1m30s");
+// `cmd` null turns the image's healthcheck off; absent keeps the image's own command with these timings.
+const Needs = z.array(z.strictObject({ service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/), condition: z.enum(["healthy", "completed"]) })).max(8);
+export const AppHealthcheck = z.strictObject({ cmd: z.string().min(1).max(4096).nullable().optional(), interval: Duration.optional(), timeout: Duration.optional(), retries: z.number().int().min(0).max(1000).optional(), startPeriod: Duration.optional() });
+export const AppService = z.strictObject({
+  name: ServiceName,
+  image: PinnedImage,
+  env: z.record(EnvName, z.string()),
+  ...Settings,
+  restart: z.string().regex(/^(no|always|unless-stopped|on-failure(:[0-9]{1,3})?)$/).optional(),
+  late: z.literal(true).optional(),
+  needs: Needs.optional(),
+  health: AppHealthcheck.optional(),
+});
+export type AppService = z.infer<typeof AppService>;
+// An app network's container addresses (appnet.ts) hold one generation's services and the page renders that join it.
+export const APP_SERVICES_MAX = 5;
 export const AppSpec = z
   .object({
     image: PinnedImage,
@@ -158,14 +200,17 @@ export const AppSpec = z
     caps: z.array(z.string().regex(/^[A-Z][A-Z_]{1,31}$/, "a capability name like NET_ADMIN")).max(16).optional(),
     // Runs only under gVisor (its declaration's `isolation: untrusted`, and every third-party module's app): refused without it.
     untrusted: z.boolean().optional(),
-    // The compose file's container settings (legacy ran its service as written): a read-only root with tmpfs mounts, the
-    // command and entrypoint after the image (an empty entrypoint clears the image's), the user and working directory.
-    readOnly: z.literal(true).optional(),
-    tmpfs: z.array(z.string().regex(/^\/[A-Za-z0-9._/-]{0,200}(:(rw|ro|nosuid|nodev|noexec|size=[0-9]+[kmg]?|mode=[0-7]{3,4})(,(rw|ro|nosuid|nodev|noexec|size=[0-9]+[kmg]?|mode=[0-7]{3,4}))*)?$/).refine((t) => !t.split(":")[0]?.split("/").includes(".."), "a plain path")).max(8).optional(),
-    command: z.array(z.string().max(4096)).max(256).optional(),
-    entrypoint: z.array(z.string().max(4096)).max(256).optional(),
-    user: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,31})?$/).optional(),
-    workdir: z.string().regex(/^\/[A-Za-z0-9._/-]{0,200}$/).optional(),
+    ...Settings,
+    // A multi-service app: the main service's own name (the one the gate, health and requests reach) and the others, in the
+    // order they start. Every service names every other by its name.
+    service: ServiceName.optional(),
+    services: z.array(AppService).max(APP_SERVICES_MAX - 1).optional(),
+    // `health` answered by another port than `port` (a health listener of its own), or by another service on the app's
+    // network (legacy's health alias): the probe goes there.
+    healthPort: z.number().int().min(1).max(65535).optional(),
+    healthService: ServiceName.optional(),
+    // What the main service waits for before it starts (its depends_on conditions), as `AppService.needs`.
+    needs: Needs.optional(),
   })
   .strict();
 export type AppSpec = z.infer<typeof AppSpec>;
@@ -187,6 +232,8 @@ export const AppStatus = z
     // `ip:port` on the app's own network, where the gate reaches it; a new generation gets a new address.
     address: z.string().nullable(),
     startedAt: z.string().nullable(),
+    // A multi-service app's services one by one (the main first); the fields above are the whole generation's.
+    services: z.array(z.strictObject({ name: z.string(), state: z.enum(["running", "exited", "missing"]), restarts: z.number().int().nonnegative(), exitCode: z.number().int().nullable(), oom: z.boolean() })).optional(),
   })
   .strict();
 export type AppStatus = z.infer<typeof AppStatus>;
@@ -199,7 +246,8 @@ export type AppPort = {
   // Stops every generation up to `gen`, keeping its data; `remove` also deletes the container, network, secrets and data.
   stop(name: string, gen: number, o?: { remove?: boolean }): Promise<void>;
   status(name: string): Promise<AppStatus | null>;
-  logs(name: string): Promise<string>;
+  // The newest `tail` lines (default 400) of `service`, or of every service of the generation when none is named.
+  logs(name: string, o?: { service?: string; tail?: number }): Promise<string>;
   // Every running app's CPU and memory, by app name, in one read. A deployer that cannot read them leaves it out.
   stats?(): Promise<Record<string, AppStats>>;
   // `npm run <script>` once inside the running generation `gen`, killed at `timeoutMs`; argv only, no shell. A deployer that

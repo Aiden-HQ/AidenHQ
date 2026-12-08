@@ -4,6 +4,8 @@ import { ROLES, ModelError, type Picks, type ProviderId } from "./types.ts";
 const Pick = z.object({ model: z.string().min(1), effort: z.string().default("") });
 const RolePicks = z.partialRecord(z.enum(ROLES), Pick);
 const Provider = z.enum(["openrouter", "chatgpt", "claude"]);
+/** The `model_picks` setting as the gateway reads it: per provider, each role's `{ model, effort }`. */
+export const ModelPicksSetting = z.record(z.string(), RolePicks);
 
 /**
  * The install's chosen provider and its per-role picks from the `model_provider` and `model_picks` settings, read on

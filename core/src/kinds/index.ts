@@ -93,7 +93,6 @@ export const HostConfig = z.strictObject({
   timezone: z.string().nullable(),
   exposure: z.enum(["public", "tailscale", "cloudflare", "local", "gateway"]).nullable(),
   domain: z.string().optional(),
-  board_hostname: z.string().optional(),
   app_front: z.string().optional(),
   // Every hostname an enabled app, or My apps, is shared at: the Cloudflare tunnel routes each, whatever its zone.
   app_hosts: z.array(z.string()).optional(),
@@ -102,6 +101,8 @@ export const HostConfig = z.strictObject({
   foreign_enabled: z.array(z.string()),
   // The environment each enabled official adapter gets from its module's settings (`adapter_env`), by module then variable name.
   foreign_env: z.record(z.string(), z.record(z.string(), z.string())).default({}),
+  // A module door exists (an enabled official module serves a `share` service): 8447 is published, routed and opened only then.
+  module_door: z.boolean().default(false),
   // Local and third-party modules' own containers, placed by the updater (phase 3b Task 10).
   module_services: z.array(ModuleServiceSpec),
 });
