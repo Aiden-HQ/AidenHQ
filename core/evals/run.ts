@@ -179,7 +179,7 @@ const outcomeText = (final: string | undefined, did: readonly string[], asked: r
 
 type AidenRef = Extract<EvalCase["reference"], { kind: "aiden" }>;
 /** What the judge reads of one case: the work, today's outcome, and the new run's (what took effect, and what else it asked for). */
-export function judgeTexts(c: EvalCase & { reference: AidenRef }, r: Pick<AidenReplay, "writes" | "effects" | "actions"> & { final?: string | undefined; checked?: readonly Recorded[] | undefined }, wrote: ReadonlySet<string>) {
+function judgeTexts(c: EvalCase & { reference: AidenRef }, r: Pick<AidenReplay, "writes" | "effects" | "actions"> & { final?: string | undefined; checked?: readonly Recorded[] | undefined }, wrote: ReadonlySet<string>) {
   const did = [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects];
   const now = outcomeText(
     r.final,
