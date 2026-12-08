@@ -402,10 +402,12 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     return r.out.trim() || undefined;
   }
 
-  const poll = async (what: string, timeoutMs: number, probe: () => Promise<boolean>) => {
+  // Each probe gets what is left of the deadline (at least a second) as its own bound: a hung `docker compose exec` is killed
+  // rather than holding the wait past it.
+  const poll = async (what: string, timeoutMs: number, probe: (leftMs: number) => Promise<boolean>) => {
     const end = now() + timeoutMs;
     for (;;) {
-      if (await probe()) return;
+      if (await probe(Math.max(end - now(), 1_000))) return;
       if (now() > end) throw new Error(`${what} did not happen within ${Math.round(timeoutMs / 1000)} s`);
       await Bun.sleep(POLL_MS);
     }
@@ -508,7 +510,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     },
 
     async migrationEnded() {
-      await poll("the migrator to end", 10 * 60_000, async () => (await ok(["docker", "ps", "-q", "--filter", `name=^${MIGRATOR}$`], "listing the migrator")).out.trim() === "");
+      await poll("the migrator to end", 10 * 60_000, async (left) => (await ok(["docker", "ps", "-q", "--filter", `name=^${MIGRATOR}$`], "listing the migrator", { timeoutMs: left })).out.trim() === "");
     },
 
     async installedSchema() {
@@ -543,7 +545,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       // target's topology is published by the upgrade itself, at its start phase.
       if (!existsSync(composeFile)) await render(release, s.exposure, [], s.launcher, s.front);
       await ok([...compose, "up", "-d", ...(o.mirror ? ["--pull", "never"] : []), pgService], "starting postgres");
-      await poll("postgres to accept connections", 120_000, async () => (await run([...compose, "exec", "-T", pgService, "pg_isready", "-h", "127.0.0.1"])).code === 0);
+      await poll("postgres to accept connections", 120_000, async (left) => (await run([...compose, "exec", "-T", pgService, "pg_isready", "-h", "127.0.0.1"], { timeoutMs: left })).code === 0);
     },
 
     /** The compose file again for the running release (written by the last `up`) and another exposure: a mode switch or a changed
@@ -557,7 +559,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     reconcilePlacement,
 
     async prepared(timeoutMs) {
-      await poll("the held kernel to report prepared", timeoutMs, async () => (await run([...compose, "exec", "-T", "kernel", "aidenhq", "prepared"])).code === 0);
+      await poll("the held kernel to report prepared", timeoutMs, async (left) => (await run([...compose, "exec", "-T", "kernel", "aidenhq", "prepared"], { timeoutMs: left })).code === 0);
     },
 
     // On the target image like `migrate`, so it works while the kernel container is down; the image is the one in the compose
@@ -571,7 +573,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     },
 
     async ready(timeoutMs) {
-      await poll("/ready to answer 200", timeoutMs, async () => (await run([...compose, "exec", "-T", "kernel", "aidenhq", "ready"])).code === 0);
+      await poll("/ready to answer 200", timeoutMs, async (left) => (await run([...compose, "exec", "-T", "kernel", "aidenhq", "ready"], { timeoutMs: left })).code === 0);
     },
 
     async disk() {

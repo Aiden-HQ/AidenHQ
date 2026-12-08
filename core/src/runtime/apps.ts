@@ -323,6 +323,10 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   add("apps.deploy_when_built", z.strictObject({ name: NAME, sha: z.string().regex(/^[0-9a-f]{40}$/), req: z.string().regex(/^[0-9a-f-]{36}$/), attempt: z.number().int().positive(), grace_sec: z.number().int().positive().optional() }), async (call, a) => {
     const decl = async () => (await d.store.pool.query("select decl from core.apps where workspace_id = $1 and name = $2 and enabled", [d.ws, a.name])).rows[0]?.decl;
     return fileLater(call, "app_deploy", { name: a.name, sha: a.sha, waited: true, req: a.req, ...(a.grace_sec ? { grace_sec: a.grace_sec } : {}) }, `deploy-built:${a.req}:${a.attempt}`, { resumed: true, before: async () => {
+      // The commit is fetched first: an ask carried from legacy (its import) names one this server's cache may not hold yet.
+      // ignore: one that can't be fetched now is the deploy's own answer
+      const first = await decl();
+      if (first) await images().commit(await sourceOf(a.name, Decl.parse(first)), a.sha).catch(() => undefined);
       // The launcher ends a build at 30 minutes: past this the deploy is filed whatever the build says, and decides itself.
       for (const end = Date.now() + WATCH_MAX_MS; Date.now() < end; ) {
         if (d.closed?.()) return false;

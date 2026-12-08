@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { importLegacy, pgDumpSchema, warehouseDiff, type DumpSchema } from "../../src/cutover/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
+import { appLogin } from "../../src/modhost/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { tableDdl } from "../../src/sources/index.ts";
 import { emptyDb, withDb } from "../harness.ts";
@@ -99,7 +100,8 @@ describe("warehouse", () => {
   test("app data survives the cutover", async () => {
     const { legacy, next, ws, src, stage } = await sides();
     const app = `app_t${randomBytes(4).toString("hex")}`;
-    cleanups.push(() => next.owner.pool.query(`drop schema if exists ${app} cascade; drop role if exists ${app}`));
+    const login = appLogin(String((await next.owner.pool.query("select current_database() as db")).rows[0]?.db), app.slice("app_".length));
+    cleanups.push(() => next.owner.pool.query(`drop schema if exists ${app} cascade; drop owned by ${login}; drop role if exists ${login}`));
     await legacy.store.tx((tx) =>
       tx.query(`create schema ${app};
         create table ${app}.feedback (id bigserial primary key, note text not null, at timestamptz not null default now());
@@ -122,13 +124,13 @@ describe("warehouse", () => {
 
     for (const q of [`select id, note, at from ${app}.feedback order by id`, `select * from ${app}.recent`, `select * from ${app}.ci_run order by repo`, `select big::text, feedback, workspace_id, amount::text from ${app}.vote order by big`, `select id, body, extra, extra is null as sql_null from ${app}.doc order by id`])
       expect(await rowsOf({ store: next.owner }, q)).toEqual(await rowsOf(legacy, q));
-    // The materialized view is filled, and the app's function runs as the app's own role.
+    // The materialized view is filled, and the app's function runs as the app's own login.
     expect(await rowsOf({ store: next.owner }, `select n::int from ${app}.counts`)).toEqual([{ n: 31 }]);
-    expect(await rowsOf({ store: next.owner }, `select ${app}.who() as w`)).toEqual([{ w: app }]);
+    expect(await rowsOf({ store: next.owner }, `select ${app}.who() as w`)).toEqual([{ w: login }]);
     // The app's foreign key is back once every row is in.
     expect(await rowsOf({ store: next.owner }, `select conname from pg_constraint where contype = 'f' and connamespace = '${app}'::regnamespace`)).toHaveLength(1);
     const [owner] = await rowsOf({ store: next.owner }, `select pg_get_userbyid(nspowner) as o from pg_namespace where nspname = '${app}'`);
-    expect(owner).toEqual({ o: app });
+    expect(owner).toEqual({ o: login });
     // A re-run after the keys were restored sets them aside again and puts them back.
     await legacy.store.pool.query(`delete from ${app}.vote where feedback = 30; delete from ${app}.feedback where id = 30`);
     await stage("tail");
