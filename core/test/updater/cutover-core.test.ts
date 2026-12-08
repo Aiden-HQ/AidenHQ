@@ -77,7 +77,7 @@ function legacyFake(): LegacyHost {
   };
 }
 
-function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: number; out: string; err: string } | undefined } = {}) {
+function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: number; out: string; err: string } | undefined; now?: () => number } = {}) {
   const fail = o.fail;
   const tmp = mkdtempSync(join(tmpdir(), "cutover-core-"));
   const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
@@ -116,10 +116,13 @@ function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: numbe
     paths, exec, apparmorDir: join(tmp, "apparmor"), computerNet: join(tmp, "computer-net.sh"), daemonFile: join(roots.etc, "docker", "daemon.json"),
     state: async () => ({ exposure: { mode: "local", lan: false }, launcher: true }),
     verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined,
+    ...(o.now ? { now: o.now } : {}),
   });
   let updaters = 0;
   let exposures = 0;
-  const core = cutoverCore({
+  // The capacity check reads this host's disks; the adapter here only needs it to pass.
+  const disk = async () => ({ free: 1e15, total: 2e15, dev: 1 });
+  const core = { ...cutoverCore({
     paths, exec, host,
     // The real setup, except the chown to the kernel's uid that needs root.
     setup: { ...setupHost, dirs: () => void [paths.opt, paths.data, paths.dumps, join(paths.data, "postgres"), join(paths.data, "kernel"), join(paths.run, "updater")].forEach((d) => mkdirSync(d, { recursive: true })) },
@@ -133,7 +136,7 @@ function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: numbe
     exposure: async () => void (exposures += 1),
     sleep: async () => undefined,
     ...(o.fetch ? { fetch: o.fetch } : {}),
-  });
+  }), disk, dockerDisk: disk };
   const store = cutoverStore(stateDir);
   // At the commit point: what /etc and /root held then.
   let atCommit: { etc: string[]; home: string[] } | null = null;
@@ -155,6 +158,24 @@ function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: numbe
 const BEFORE = new Set(["checked", "installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"]);
 
 describe("the new core's cutover adapter", () => {
+  test("no import stage runs until the held kernel is prepared", async () => {
+    const t = setup();
+    expect((await t.run()).phase).toBe("good");
+    const line = (c: { argv: string[] }) => c.argv.join(" ");
+    const up = t.calls.findIndex((c) => line(c).includes("up -d kernel"));
+    const prepared = t.calls.findIndex((c, i) => i > up && line(c).includes("kernel aidenhq prepared"));
+    expect(up).toBeGreaterThan(-1);
+    expect(prepared).toBeGreaterThan(up);
+    expect(t.calls.findIndex((c) => c.argv.includes("--stage") && c.argv.includes("pre"))).toBeGreaterThan(prepared);
+
+    // A held kernel that never gets prepared: its wait runs out (the clock jumps past it) and no stage ever asks its socket.
+    let clock = 0;
+    const never = setup({ fail: (l) => (l.includes("kernel aidenhq prepared") ? { code: 1, out: "", err: "not prepared" } : undefined), now: () => (clock += 3_600_000) });
+    expect((await never.run()).phase).not.toBe("good");
+    expect(never.calls.some((c) => line(c).includes("kernel aidenhq prepared"))).toBe(true);
+    expect(never.calls.some((c) => c.argv.includes("--stage"))).toBe(false);
+  });
+
   test("legacy's app volume is copied read-only into the new app's own, before the tail and with the host's facts", async () => {
     const t = setup();
     expect((await t.run()).phase).toBe("good");

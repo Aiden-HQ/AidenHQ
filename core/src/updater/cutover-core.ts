@@ -141,6 +141,8 @@ export function cutoverPaths(paths: Paths): CutoverPaths {
 export const LAYOUT_MARK = "cutover-layout";
 const WAREHOUSE_ENV = "AIDENHQ_LEGACY_WAREHOUSE_URL";
 const POLL_MS = 2_000;
+// A held kernel loads every module before it opens its control socket (15 s on the rehearsal host).
+const HELD_MS = 300_000;
 const LEGACY_NETWORK = "legacy_warehouse";
 // An app's own volume as the launcher names and labels it (core/launcher/kinds.ts appVolume, docker.ts EXTRA.app, protocol.ts
 // appRunId), so its first start takes the copy as its own; the cutover's mark lets a discard remove only what a cutover made.
@@ -344,6 +346,8 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       // It holds the database password, as kernel.env does.
       writeWhole(override, `${HEADER}${JSON.stringify(doc, null, 2)}\n`, 0o600);
       await ok([...compose, "-f", override, "up", "-d", "kernel"], "starting the held kernel");
+      // The stages talk to it over its control socket, which it opens only once prepared (its modules loaded).
+      await d.host.prepared(HELD_MS);
     },
 
     kernel,
