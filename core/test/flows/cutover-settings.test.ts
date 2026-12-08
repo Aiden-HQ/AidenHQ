@@ -66,7 +66,7 @@ test("settings import only differences", async () => {
   expect(await x.w.q("select via from core.revisions order by seq")).toEqual([{ via: "import" }, { via: "import" }]);
   expect((await x.w.q("select enabled from core.modules where name = 'kit'"))[0].enabled).toBe(true);
   expect((await x.w.q("select enabled from core.modules where name = 'off'"))[0].enabled).toBe(false);
-  expect(report.listed.map((l) => `${l.kind}:${l.ref}`)).toEqual(expect.arrayContaining(["module:gone", "setting:mystery", "setting:exposure"]));
+  expect(report.listed.map((l) => `${l.kind}:${l.ref}`)).toEqual(expect.arrayContaining(["module:gone", "setting:mystery", "host_setting:exposure"]));
   // A second run changes nothing.
   await x.run();
   expect((await x.w.q("select 1 from core.revisions")).length).toBe(2);

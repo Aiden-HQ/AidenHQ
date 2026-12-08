@@ -36,6 +36,7 @@ export async function importSelfHosted(ctx: StepCtx): Promise<Counts> {
   if (!m || !secret || !password) return counts;
   counts.legacy++;
   const list = (why: string) => ctx.store.tx((tx) => listed(tx, ctx.ws, "tail", { kind: "connection", ref: `${MODULE}/${CARRIED_ACCOUNT}`, why }));
+  const carriedNote = (why: string) => ctx.store.tx((tx) => listed(tx, ctx.ws, "tail", { kind: "primer_carried", ref: `${MODULE}/${CARRIED_ACCOUNT}`, why }));
   const svc = m.services?.[SERVICE];
   if (!svc) {
     counts.dropped["no service"] = (counts.dropped["no service"] ?? 0) + 1;
@@ -70,6 +71,6 @@ export async function importSelfHosted(ctx: StepCtx): Promise<Counts> {
   await carried(ctx, TOKEN, `${MODULE}/${CARRIED_ACCOUNT}`);
   // Its server starts only once the new core is open, so verification can't read it yet: named, so a refused probe is not a failure,
   // and checked by the sign-in check after open like every connection.
-  await list("carried to this server's own Primer, which starts once the new core is open; its sign-in is checked then");
+  await carriedNote("carried to this server's own Primer, which starts once the new core is open; its sign-in is checked then");
   return counts;
 }

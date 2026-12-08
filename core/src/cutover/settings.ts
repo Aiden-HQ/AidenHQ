@@ -229,7 +229,7 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
     const key = SETTING_RENAMES[legacyKey] ?? legacyKey;
     counts.legacy++;
     if (HOST_KEYS.some((h) => h === key) && !(key in HOST_CARRIED)) {
-      list("setting", key, "a host setting: the cutover verb carries the host's own configuration", "host");
+      list("host_setting", key, "a host setting: the cutover verb carries the host's own configuration", "host");
       continue;
     }
     if (!catalog.decl(key)) {

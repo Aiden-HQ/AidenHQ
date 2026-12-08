@@ -5,7 +5,7 @@ import { recordNotice } from "../events/index.ts";
 import { UserId, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { createTask, type WorkDeps } from "../work/index.ts";
-import { summarise } from "./report-summary.ts";
+import { MAX_NAMED, summarise } from "./report-summary.ts";
 
 // The cutover's last kernel verbs, run against the core's database: the accounts going live at the commit point, and the
 // import report told to the owner once the core is open.
@@ -66,6 +66,10 @@ function reportBody(rows: Row[]): string {
 /** The report task's Board page; without `AIDENHQ_BOARD_ORIGIN` (the runtime's own value) there is none to name. */
 const boardLink = (number: number) => (process.env.AIDENHQ_BOARD_ORIGIN ? `${process.env.AIDENHQ_BOARD_ORIGIN}/#/t/${taskIdentifier(number)}` : undefined);
 
+const MAX_KEPT = 10;
+const MAX_KEPT_LINE = 160;
+/** The owner notice's own limit (`OwnerNotice` in events), less room for the closing pointer. */
+const NOTICE_MAX = 3800;
 /** `aidenhq import --report --post`: what the cutover carried and what it listed, to the owner channel once (keyed). */
 export async function postReport(store: Store, deps?: WorkDeps): Promise<string> {
   const ws = await workspace(store);
@@ -77,13 +81,22 @@ export async function postReport(store: Store, deps?: WorkDeps): Promise<string>
   const kept = rows.filter((l) => l.kind === "archive");
   const listed = rows.filter((l) => l.kind !== "archive");
   const carried = ["tasks", "runs", "events", "obligations"].filter((s) => latest.has(s)).map((s) => `${latest.get(s)} ${s}`).join(", ");
+  // One owner notice holds at most NOTICE_MAX characters: named rows shrink until the whole post fits, and the counts, which
+  // are bounded by the number of kinds, always stay.
   const text = (where: string) => {
     const plural = (n: number) => `${n} item${n === 1 ? "" : "s"}`;
-    return [
-      `The move to the new core is done${carried ? `: ${carried} carried` : ""}. Sign in once with your password and authenticator.`,
-      kept.length ? `${plural(kept.length)} of legacy data no official module owns ${kept.length === 1 ? "was" : "were"} kept untouched in the AidenHQ data folder (a module's legacy import can read ${kept.length === 1 ? "it" : "them"} from there later):\n${kept.slice(0, 10).map((l) => `${l.ref}: ${l.why}`.slice(0, 160)).join("\n")}${kept.length > 10 ? `\n…and ${kept.length - 10} more${where}` : ""}` : "",
-      listed.length ? summarise(listed, where) : "",
-    ].filter(Boolean).join("\n\n");
+    for (const max of [MAX_NAMED, 8, 4, 2, 0]) {
+      const shown = Math.min(max, MAX_KEPT);
+      const clipped = kept.slice(0, shown).some((l) => `${l.ref}: ${l.why}`.length > MAX_KEPT_LINE);
+      const out = [
+        `The move to the new core is done${carried ? `: ${carried} carried` : ""}. Sign in once with your password and authenticator.`,
+        kept.length ? `${plural(kept.length)} of legacy data no official module owns ${kept.length === 1 ? "was" : "were"} kept untouched in the AidenHQ data folder (a module's legacy import can read ${kept.length === 1 ? "it" : "them"} from there later):\n${kept.slice(0, shown).map((l) => `${l.ref}: ${l.why}`.slice(0, MAX_KEPT_LINE)).join("\n")}${kept.length > shown ? `\n…and ${kept.length - shown} more${where}` : clipped ? `\n…the full list${where}` : ""}` : "",
+        listed.length ? summarise(listed, where, max) : "",
+      ].filter(Boolean).join("\n\n");
+      if (out.length <= NOTICE_MAX) return out;
+      if (max === 0) return `${out.slice(0, 3990)}…`;
+    }
+    throw new Error("unreachable");
   };
   let posted = "";
   await store.tx(async (tx) => {

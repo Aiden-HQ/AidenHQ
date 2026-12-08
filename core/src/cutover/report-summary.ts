@@ -6,7 +6,7 @@ export type ReportRow = { kind: string; ref: string; why: string };
 /** Kinds whose rows ask the owner to do something again, named one by one and listed first. In this order. */
 const ACTION_KINDS = ["connection", "secret", "scope", "setting"];
 
-const MAX_NAMED = 12;
+export const MAX_NAMED = 12;
 const MAX_LINE = 160;
 
 /** Plain words per kind, [one, many]; the order is the order of the post (what matters to the owner first). */
@@ -28,16 +28,19 @@ const LABELS: Record<string, [string, string]> = {
   scheduled_move: ["scheduled move with no counterpart", "scheduled moves with no counterpart"],
   "scheduled-move": ["scheduled move with no counterpart", "scheduled moves with no counterpart"],
   schedule: ["schedule not carried", "schedules not carried"],
-  reader: ["event reader not carried or moved to the head", "event readers not carried or moved to the head"],
+  reader: ["event reader not carried, moved to the head or with a retention gap", "event readers not carried, moved to the head or with a retention gap"],
   summons: ["wake-up request closed because its task was not carried", "wake-up requests closed because their task was not carried"],
-  write: ["outside write whose outcome is unknown", "outside writes whose outcome is unknown"],
+  write: ["outside write not sent or of unknown outcome", "outside writes not sent or of unknown outcome"],
   "kernel-write": ["in-flight write cancelled or of unknown outcome", "in-flight writes cancelled or of unknown outcome"],
   notice: ["notice in flight at the freeze, not sent again", "notices in flight at the freeze, not sent again"],
   spend_task: ["spend total with no imported task", "spend totals with no imported task"],
   account: ["other account dropped", "other accounts dropped"],
   sessions: ["set of sign-in sessions (you sign in once again)", "sets of sign-in sessions (you sign in once again)"],
   local_module: ["local module left off until its port is finished", "local modules left off until their port is finished"],
-  app: ["app not running yet", "apps not running yet"],
+  app: ["app with what carried and what did not noted", "apps with what carried and what did not noted"],
+  host_setting: ["host setting the cutover carries itself", "host settings the cutover carries itself"],
+  primer_carried: ["Primer connection carried to this server's own Primer", "Primer connections carried to this server's own Primer"],
+  grant: ["tool grant not carried (grant it in Settings if the agent still needs it)", "tool grants not carried (grant them in Settings if the agents still need them)"],
   "module-store": ["module data store not imported", "module data stores not imported"],
   "module-table": ["module table dropped", "module tables dropped"],
   "module-work": ["module work item not filed", "module work items not filed"],
@@ -56,20 +59,20 @@ const plain = (kind: string, n: number): string => {
 const cut = (line: string) => (line.length > MAX_LINE ? `${line.slice(0, MAX_LINE)}…` : line);
 
 /** The needs-you section first (named), then the counts by kind in plain words, then where the whole list is. `where` ends the "…" pointers (": <link>", " on the Board", " in the import report."). */
-export function summarise(rows: ReportRow[], where: string): string {
+export function summarise(rows: ReportRow[], where: string, max = MAX_NAMED): string {
   const counts = new Map<string, number>();
   for (const r of rows) counts.set(r.kind, (counts.get(r.kind) ?? 0) + 1);
   const action = ACTION_KINDS.flatMap((k) => rows.filter((r) => r.kind === k));
-  const named = action.slice(0, MAX_NAMED).map((r) => `- ${cut(`${r.kind} ${r.ref}: ${r.why}`)}`);
-  const more = action.length - MAX_NAMED;
+  const named = action.slice(0, max).map((r) => `- ${cut(`${r.kind} ${r.ref}: ${r.why}`)}`);
+  const more = action.length - max;
   const known = Object.keys(LABELS).filter((k) => counts.has(k) && !ACTION_KINDS.includes(k));
   const unknown = [...counts.keys()].filter((k) => !(k in LABELS) && !ACTION_KINDS.includes(k)).sort();
   const rest = [...known, ...unknown].map((k) => `- ${plain(k, counts.get(k) ?? 0)}`);
-  const longRow = rows.some((r) => `${r.kind} ${r.ref}: ${r.why}`.length > MAX_LINE && ACTION_KINDS.includes(r.kind) && action.indexOf(r) < MAX_NAMED);
+  const longRow = rows.some((r) => `${r.kind} ${r.ref}: ${r.why}`.length > MAX_LINE && ACTION_KINDS.includes(r.kind) && action.indexOf(r) < max);
   return [
     action.length
       ? [`Needs you (${action.length}): connect, paste or choose these again.`, ...named, more > 0 ? `…and ${more} more${where}` : longRow ? `…the full list${where}` : ""].filter(Boolean).join("\n")
       : "",
-    rest.length ? `Changed from how legacy had it (nothing for you to do):\n${rest.join("\n")}\nEvery item, one by one${where}` : "",
+    rest.length ? `Changed from how legacy had it:\n${rest.join("\n")}\nEvery item, one by one${where}` : "",
   ].filter(Boolean).join("\n\n");
 }

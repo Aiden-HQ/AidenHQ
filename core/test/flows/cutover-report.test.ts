@@ -138,4 +138,25 @@ describe("the import report's task", () => {
     expect(text).toContain("Every item, one by one in the import report.");
     expect(await reportTasks(open)).toEqual([]);
   });
+
+  test("the whole post stays inside one owner notice however many long rows there are, and still files the task", async () => {
+    open = await importedWorld();
+    process.env.AIDENHQ_BOARD_ORIGIN = BOARD;
+    const add = (kind: string, ref: string, why: string) => open!.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, $2, $3, $4, 'tail')", [open!.w.ws, kind, ref, why]);
+    for (let k = 1; k <= 14; k++) await add("connection", `conn-${k}`, `connect it again: ${"y".repeat(300)}`);
+    for (let k = 1; k <= 12; k++) await add("archive", `archive-${k}`, `kept: ${"z".repeat(300)}`);
+    const text = await postReport(open.owner);
+    expect(text.length).toBeLessThanOrEqual(4_000);
+    expect(text).toContain("Every item, one by one:");
+    expect(await reportTasks(open)).toHaveLength(1);
+  });
+
+  test("a clipped archive row points at the full list even when no row is left out", async () => {
+    open = await importedWorld();
+    process.env.AIDENHQ_BOARD_ORIGIN = BOARD;
+    await open.q("delete from cutover.report where workspace_id = $1 and kind = 'archive'", [open.w.ws]);
+    await open.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'archive', 'store.db', $2, 'tail')", [open.w.ws, `kept: ${"t".repeat(300)}`]);
+    const text = await postReport(open.owner);
+    expect(text).toContain("…the full list: ");
+  });
 });

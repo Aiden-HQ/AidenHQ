@@ -77,7 +77,7 @@ test("legacy's own Primer (its default mode) is the release's: the address and t
   expect(await i.q("select connection, account, is_default from core.connection_accounts where connection = 'primer'")).toEqual([{ connection: "primer", account: "default", is_default: true }]);
   expect(await i.q("select legacy_id, new_id from cutover.idmap where new_id = 'primer/default'")).toEqual([{ legacy_id: "primer_connector_token", new_id: "primer/default" }]);
   // Named, so verification (before its server runs) never fails the cutover on its probe.
-  expect(await i.q("select ref from cutover.report where kind = 'connection'")).toEqual([{ ref: "primer/default" }]);
+  expect(await i.q("select ref from cutover.report where kind = 'primer_carried'")).toEqual([{ ref: "primer/default" }]);
   // A second run changes nothing and logs no second sign-in.
   const signins = async () => (await i.q("select count(*)::int as n from events.log where kind = 'connection.account'"))[0]?.n;
   const once = await signins();
