@@ -142,4 +142,27 @@ test("a notice goes to the owner's DM, and a threaded reply to that thread's cha
   expect(posts.at(-1)?.body).toMatchObject({ channel: "C0TEAM123", thread_ts: "1712345678.123456" });
   expect(posts.at(-1)?.body).not.toHaveProperty("username");
   expect(body().text).toStartWith("On it, as me.\n\n");
+
+  // The agent's timeline chat (no conversation of its own) answers in a DM its own filed claim names, and in no other.
+  const dm = { conversation: "slack|default|D0SHARED1|", message: "D0SHARED1:1712345700.000100", text: "Back in the DM." };
+  const claimed = async (args: unknown) => {
+    let r: unknown;
+    x.bodies.set(ada, async (a) => {
+      await x.db.owner.pool.query("update core.tasks set conversation_channel = null, conversation_thread = null where id = $1", [a.task]);
+      await x.db.owner.pool.query("delete from core.summon_claims where conversation = 'slack|default|D0SHARED1|'");
+      await x.db.owner.pool.query("insert into core.summon_claims (workspace_id, connection, conversation, message, agent_id, state, task_id) values ($1, 'slack', 'slack|default|D0SHARED1|', 'D0SHARED1:1712345700.000100', $2, 'filed', $3)", [x.ws, ada, a.task]);
+      r = await a.tool("owner-reply", { connection: "slack_user", tool: "summon_reply", args });
+      return {};
+    });
+    await x.task(ada);
+    return until("the timeline chat's reply", async () => r, 20_000);
+  };
+  const before2 = posts.length;
+  expect(await claimed({ ...dm, conversation: "slack|default|D0OTHER11|", message: "D0OTHER11:1712345700.000100" })).toMatchObject({ kind: "refused" });
+  expect(await claimed({ ...dm, conversation: `${dm.conversation}|slack:bot` })).toMatchObject({ kind: "refused" });
+  expect(posts).toHaveLength(before2);
+  expect(await claimed(dm)).toMatchObject({ kind: "ok" });
+  expect(posts.at(-1)?.body).toMatchObject({ channel: "D0SHARED1" });
+  expect(posts.at(-1)?.body).not.toHaveProperty("thread_ts");
+  expect(posts.at(-1)?.authorization).toBe("Bearer xoxp-test");
 }, 60_000);

@@ -199,17 +199,16 @@ jobs:
           wait $pg && wait $inst || exit 1
           wait $apt || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
           docker compose -f core/compose.dev.yaml up -d --wait
-      # The phase 5 gate (core/test/flows/phase5-gate.test.ts) builds core/web and drives it in Chromium; on CI a missing browser
-      # fails it. The legs that run the slow tier, or a PR leg whose added slow file is the gate, install it (a per-file step,
-      # never ~30 s on every PR leg).
+      # Chromium for the tests that drive a page in a browser: the phase 5 gate (core/test/flows/phase5-gate.test.ts, which also builds
+      # core/web) and the module page tests such as Ship's (core/modules/ship/test/page.test.ts), which sit in the fast tier, so any
+      # leg can be dealt one. On CI a missing browser fails them. Every leg restores the cache (main saves it), so the install is a
+      # check, not a download; the web's own packages stay with the legs the gate can land on.
       - id: pw
-        if: steps.slow.outputs.pw == '1'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('core/bun.lock') }}
-      - if: steps.slow.outputs.pw == '1'
-        run: cd core && bunx playwright-core install chromium-headless-shell
+      - run: cd core && bunx playwright-core install chromium-headless-shell
       - run: |
           cd core
           # the fast tier: package.json's `test` files (found, as bun would) minus those timings.json measures over 3 s, plus the
