@@ -318,17 +318,18 @@ export function createBody(d: BodyDeps): AttemptBody {
             return { reply: reported ? `${reported}\n\n${action.text}` : action.text, ...(close ? { close } : {}) };
           }
           case "stop_silent": {
-            // Words before a closing NO_REPLY line are the run's note: posted on the task, relayed to no one, and the close note's place.
-            if (action.note) return { ...(reported ? { reply: reported } : {}), note: action.note, ...(close ? { close } : {}) };
-            if (reported) return { reply: reported, ...(close ? { close } : {}) };
-            // A close note is the run's record of why it closed, even when it says nothing else.
-            if (close) return { close, ...(closeNote ? { reply: closeNote } : {}) };
-            if (!silentChecked && (a.inputs.some((n) => isWake(n, a.agent)) || refusedCall) && z.boolean().parse(await a.step(`unarmed:${label}`, () => heldUnarmed(store, a)))) {
+            // A silent end (a note alone included) that leaves this task held with nothing armed goes back once.
+            if (!close && !reported && !silentChecked && (a.inputs.some((n) => isWake(n, a.agent)) || refusedCall) && z.boolean().parse(await a.step(`unarmed:${label}`, () => heldUnarmed(store, a)))) {
               silentChecked = true;
               input.push(...turn.output, user(SILENT_END(refusedCall ? "after a refused or failed call" : "after a wake")));
               label = `m${++m}`;
               break;
             }
+            // Words before a closing NO_REPLY line are the run's note: posted on the task, relayed to no one, and the close note's place.
+            if (action.note) return { ...(reported ? { reply: reported } : {}), note: action.note, ...(close ? { close } : {}) };
+            if (reported) return { reply: reported, ...(close ? { close } : {}) };
+            // A close note is the run's record of why it closed, even when it says nothing else.
+            if (close) return { close, ...(closeNote ? { reply: closeNote } : {}) };
             return {};
           }
           case "correct":
