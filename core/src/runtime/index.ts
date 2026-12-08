@@ -2,7 +2,7 @@ import { totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
-import { boardListen, declaredJourneys, flow, markSignedOut, setupGuide, taskIdentifier } from "../board/index.ts";
+import { boardListen, markSignedOut, setupGuide, taskIdentifier } from "../board/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { installLocalTools, installWebTools, resultText, type HostPorts } from "../loop/index.ts";
@@ -37,9 +37,11 @@ import { bindCodeHostFns, bindCreateCheckFn, bindRepairFn, moduleFacts, publicat
 import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
 import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
 import { moduleWaits } from "./task-waits.ts";
+import { linkedStateFrom, registerLinkedOps } from "./linked-state.ts";
 
 export { declsOf, seedProviders, type BoardOpts } from "./board.ts";
 export { todayPort } from "./today.ts";
+export { linkedStateFrom } from "./linked-state.ts";
 export type { FleetHost } from "./fleet-ops.ts";
 export { confinement, Decl as AppDecl, retireApps, runOf, type AppImages } from "./apps.ts";
 export { appImages, BuildFailed, launcherBuilds, type AppImage, type AppSource } from "./app-images.ts";
@@ -110,7 +112,7 @@ type CoreDeps = {
   // runs on its worker. Absent both, no source runs.
   // The apps platform's deploy port (the launcher's `app` kind), its image builder and the app-facing caller address;
   // absent, the `apps.*` host functions are not registered and no app runs.
-  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs">;
+  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs"> & { runWaitMs?: number };
   sources?: {
     ws: WorkspaceId;
     loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: Summon; chats?: boolean }[];
@@ -308,6 +310,7 @@ export async function startCore(
   if (host && git && sb) bindRepairFn(host, git, sb.scope.listed);
   if (host && sb) bindCreateCheckFn(host, publish?.instanceRepo);
   if (host) registerRunnerOps(host);
+  if (host) registerLinkedOps(host);
   const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
   const now = deps.now ?? (() => new Date());
   // Check runs (phase 6), served to the modules that declare `checks:` (and the local code host's merges) through the host API.
@@ -327,7 +330,7 @@ export async function startCore(
   // An Engineer's run brings the repos its task names that sessions may reach, with the push policy on them.
   const named = sb ? { codeHost: sb.codeHost, listed: sb.scope.clone ?? sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, holderTools, securityPrs: publish?.securityPrs ?? (() => undefined) } : undefined;
   const runs = sb && launcher ? agentRuns({ store, limits, boxUrl: sb.launcher.boxUrl, now, ...(named ? { named } : {}), ...(host ? { reviewModels: reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => console.error(msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
-  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})), flowReport: (tx, o) => flow(tx, o.ws, { ...o, declared: o.ws === host.registry.ws ? declaredJourneys(host.registry.modules.values()) : [] }), setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}), ...(code ? { code } : {}) });
+  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, linkedState: linkedStateFrom(host), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})), setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}), ...(code ? { code } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
   // An imported write's self-task runs its obligation, every other task the loop.
@@ -406,7 +409,7 @@ export async function startCore(
   let lastDeclRetry = 0;
   const schemaDeps = srcCfg ? { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
   if (host && deps.apps && deps.modules && schemaDeps) {
-    bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps) });
+    bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps), ...(deps.apps.runWaitMs === undefined ? {} : { runWaitMs: deps.apps.runWaitMs }) });
   }
   if (srcCfg && schemaDeps) {
     for (const l of srcCfg.loaded) {

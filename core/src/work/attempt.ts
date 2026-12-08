@@ -376,7 +376,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     assign: async (name, task, to) =>
       void (await local(`assign:${name}`, async (w) => {
         const k = key(`assign:${name}`);
-        // The settler (the agent of the module providing fleet_ops) moves any open agent task (never one assigned to the owner): it settles stuck work.
+        // The settler (the agent of the module providing fleet_ops) moves any open agent task (a plain move; an owner-held one moves with its comment, in the tool's own locked step): it settles stuck work.
         const mine = await w.tx.query(
           `select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and (t.id = $3 or t.parent_id = $3
              or (t.status not in ('done', 'cancelled') and t.assignee_agent_id is not null and exists (select 1 from core.agents a where a.workspace_id = t.workspace_id and a.id = $4 and a.settler and a.enabled)))

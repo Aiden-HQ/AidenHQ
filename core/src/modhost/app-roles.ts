@@ -47,14 +47,21 @@ export async function setDefault(tx: Q, ws: WorkspaceId, app: string, role: stri
 export const log = (tx: Q, ws: WorkspaceId, app: string, subject: string, before: string | null, after: string | null, by: string, asked?: { by: string; request?: string }) =>
   before === after ? undefined : tx.query("insert into core.app_access_log (workspace_id, app, subject, before, after, by, asked_by, request_id) values ($1, $2, $3, $4, $5, $6, $7, $8)", [ws, app, subject, before, after, by, asked?.by ?? null, asked?.request ?? null]);
 
-/** The roles an app's page may set: blocked, member and admin, and any other role already on this app (its default or an assignment). */
+const Declared = z.array(z.object({ name: z.string(), meaning: z.string() })).catch([]);
+/** The roles the app's own declaration (its module's `apps:` entry, `roles:`) defines, with their meanings. */
+async function declaredRoles(tx: Q, ws: WorkspaceId, app: string): Promise<{ name: string; meaning: string }[]> {
+  const { rows } = await tx.query("select decl->'roles' as roles from core.apps where workspace_id = $1 and name = $2", [ws, app]);
+  return Declared.parse(rows[0]?.roles ?? []).filter((r) => !CORE_ROLES.some((c) => c === r.name));
+}
+
+/** The roles an app's page may set: blocked, member and admin, the roles the app declares, and any other role already on this app (its default or an assignment). */
 export async function knownRoles(tx: Q, ws: WorkspaceId, app: string): Promise<string[]> {
   const { rows } = await tx.query(
     `select role from core.app_roles where workspace_id = $1 and app = $2
      union select default_role from core.app_access where workspace_id = $1 and app = $2`,
     [ws, app],
   );
-  return [...new Set([...CORE_ROLES, ...rows.map((r) => String(Object.values(r)[0]))])];
+  return [...new Set([...CORE_ROLES, ...(await declaredRoles(tx, ws, app)).map((r) => r.name), ...rows.map((r) => String(Object.values(r)[0]))])];
 }
 
 export type AccessView = {
@@ -80,7 +87,10 @@ export async function accessView(tx: Q, ws: WorkspaceId, app: string, host: stri
   return {
     app,
     host,
-    roles: (await knownRoles(tx, ws, app)).map((name) => ({ name, meaning: Object.hasOwn(ROLE_MEANING, name) ? (ROLE_MEANING[name] ?? "") : "This app's own role." })),
+    roles: await (async () => {
+      const declared = new Map((await declaredRoles(tx, ws, app)).map((r) => [r.name, r.meaning]));
+      return (await knownRoles(tx, ws, app)).map((name) => ({ name, meaning: Object.hasOwn(ROLE_MEANING, name) ? (ROLE_MEANING[name] ?? "") : (declared.get(name) ?? "This app's own role.") }));
+    })(),
     default: typeof def === "string" ? def : "blocked",
     assignments: people.rows.map((r) => Person.parse(r)),
     log: changes.rows.map((r) => Change.parse(r)).map((c) => ({ ...c, at: c.at.toISOString() })),

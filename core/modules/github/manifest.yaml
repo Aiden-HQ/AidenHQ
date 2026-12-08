@@ -810,7 +810,7 @@ journeys:
       check.finished: { from: check.started, by: sandbox }
     author_kind: data.author_kind
 # Who owns a branch's open PRs (`codehost:facts`), which the kernel's push gate reads; the branches of the PRs the kernel opened for an app's code (`codehost:published`).
-provides: [publish_facts, security_prs, pr_origin]
+provides: [publish_facts, security_prs, pr_origin, linked_state]
 sources:
   github:
     connection: github

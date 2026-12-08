@@ -9,7 +9,7 @@ import type { ContextDeps } from "./context.ts";
 import { createReviewer } from "./review.ts";
 import type { IsolatedRun } from "./pdf.ts";
 import { createStream, type StreamBus } from "./stream.ts";
-import type { DeployPort, FlowRead, PageFetch, SetupGuidePort, TaskSearch, TaskWaits } from "./core-kit.ts";
+import type { DeployPort, LinkedState, PageFetch, SetupGuidePort, TaskSearch, TaskWaits } from "./core-kit.ts";
 import { coreTools, type BilledCall } from "./tools.ts";
 import { codexCalls } from "./codex-tools.ts";
 import { createCodexBody, type CodexBodyDeps } from "./codex-body.ts";
@@ -20,7 +20,7 @@ import type { AttemptCtx } from "../work/index.ts";
 import type { AttemptRef } from "../kinds/index.ts";
 
 // What the context reads from the module host, when the core runs one: the loaded modules and their skills.
-export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides"> & { setupGuide?: SetupGuidePort; flowReport?: FlowRead; waits?: TaskWaits };
+export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides"> & { setupGuide?: SetupGuidePort; waits?: TaskWaits; linkedState?: LinkedState };
 
 type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   models: Models;

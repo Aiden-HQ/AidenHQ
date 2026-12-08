@@ -20,6 +20,7 @@ import { sourceOp } from "./source-op.ts";
 import { upkeepReads, upkeepWrites } from "./upkeep.ts";
 import { onDeploy } from "./deploys.ts";
 import { armedFor, onWait, waitReads } from "./waits.ts";
+import { linkedState } from "./linked.ts";
 import { writes as coreWrites } from "./writes.ts";
 
 // The github module's code: every tool of the `github` connection. A read runs here with the connection's credential; a
@@ -72,6 +73,8 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       legacy_import: legacyImport,
       // The security-PRs push gate's reader: the repos whose Maintainer entry sets `security_prs` (a malformed list throws, so the gate fails closed).
       maintained: async (rest, _input, ctx) => (rest === "security_prs" ? securityPrRepos(ctx) : Promise.reject(new Error(`github has no op maintained:${rest}`))),
+      // `linked:state`: the pull requests a task links to, as the owner's account sees them (linked.ts).
+      linked: async (rest, input, ctx) => (rest === "state" ? linkedState(input, ctxOf(ctx).gh, ctx) : Promise.reject(new Error(`github has no op linked:${rest}`))),
       // The github source (source-op.ts): decl, scopes, start, fetch.
       source: sourceOp,
       // `subscriber:github.on_wait`: the feed's closes and default-branch pushes end the waits `github_wait` armed (waits.ts); `on_deploy`: a settled deploy wakes the deployed waits (deploys.ts).
