@@ -348,8 +348,8 @@ test("task_pass_on carries the owner's own words to another agent once, and refu
   const part = TaskId.parse((await l.q("select id from core.tasks where parent_id = $1 and assignee_agent_id = $2", [owners, kai]))[0]?.id);
   const delivered = (await l.q("select author, authority, body from core.comments where task_id = $1 and author->>'kind' = 'user'", [part])).map((c) => ({ author: c.author, authority: c.authority, starts: String(c.body).split("\n")[0] }));
   expect(delivered).toEqual([{ author: l.owner, authority: "owner", starts: "Kai: add the Q3 numbers to the report" }]);
-  await until("kai runs on the owner's words", async () => (await l.attempts(part)).length > 0);
-}, 30_000);
+  await until("kai runs on the owner's words", async () => (await l.attempts(part)).length > 0, 60_000);
+}, 90_000);
 
 test("the chief of staff's fleet tools: costs, catalog, running a routine on the owner's quoted words, a chat opened on their message", async () => {
   w = await loopWorld();

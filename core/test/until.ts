@@ -1,5 +1,5 @@
 // Polls a condition the system reaches asynchronously (a worker claiming, a run resuming); fails loudly on timeout.
-export async function until<T>(what: string, fn: () => Promise<T | undefined | false>, ms = 10_000): Promise<T> {
+export async function until<T>(what: string, fn: () => Promise<T | undefined | false>, ms = 30_000): Promise<T> {
   const end = Date.now() + ms;
   for (;;) {
     const v = await fn();

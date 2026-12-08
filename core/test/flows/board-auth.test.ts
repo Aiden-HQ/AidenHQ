@@ -11,6 +11,7 @@ import { authRoutes, buildIdOf, DEVICE_HEADER, isRaw, sseRoutes, startHub, type 
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeIssuer } from "../fakes/oidc-issuer.ts";
+import { until } from "../until.ts";
 
 const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
 const CLIENT = { clientId: "aidenhq", clientSecret: "issuer-client-secret" };
@@ -757,10 +758,9 @@ test("a link replaced while its holder's account is being made creates no accoun
     await held.query("begin");
     await held.query("select 1 from core.invites where email = 'ray@example.com' for update");
     const racing = b.post("/api/invites/accept", "", { code: old, name: "Ray", password: "ray chose this one" });
-    for (let i = 0; i < 400; i++) {
-      if ((await b.w.core.store.pool.query("select 1 from pg_stat_activity where wait_event_type = 'Lock' and query like '%core.invites%for share%'")).rowCount) break;
-      await new Promise((r) => setTimeout(r, 25));
-    }
+    // Hashing the password comes first and is slow on a loaded host: wait for the transaction to reach the lock, never go on without it.
+    // The app role cannot see other sessions' queries, so the owner's pool looks.
+    await until("the old link's account transaction to wait on the invitation row", async () => (await b.w.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%core.invites%for share%'")).rowCount === 1, 60_000);
     await held.query("update core.invites set issued = issued + 1 where email = 'ray@example.com'");
     await held.query("commit");
     const lost = await racing;
@@ -769,7 +769,7 @@ test("a link replaced while its holder's account is being made creates no accoun
     held.release();
   }
   expect((await b.w.core.store.pool.query("select 1 from core.users where email = 'ray@example.com'")).rowCount).toBe(0);
-});
+}, 90_000);
 
 test("sessions mark this browser, the session names its build, and a new password ends other sessions", async () => {
   const b = await setup();

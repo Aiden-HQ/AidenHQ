@@ -25,7 +25,6 @@
   "test/flows/github-maintainer.test.ts": 99360,
   "test/flows/microsoft.test.ts": 93888,
   "test/flows/teams.test.ts": 86863,
-  "test/restart/gate.test.ts": 86420,
   "modules/intake/test/intake.test.ts": 85361,
   "test/flows/library-hub.test.ts": 73931,
   "test/flows/cutover-credentials.test.ts": 73850,
