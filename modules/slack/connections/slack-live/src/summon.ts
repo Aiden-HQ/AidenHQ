@@ -137,7 +137,7 @@ export function summon(o: { relay?: Relay; store: Pick<Kv, "get" | "set" | "del"
       try {
         const pending = o.store.get(`summon_pending:${key}`);
         if (pending) {
-          const was = JSON.parse(pending) as { at: number; as?: "bot" | "owner" };
+          const was = JSON.parse(pending) as { at: number; as?: "bot" | "owner" }; // as: the record mark() below wrote
           const since = was.at / 1000 - 2; // our clock to Slack's: a little skew
           let seen: Json | undefined;
           if (!bot) sender = was.as === "bot" ? "bot" : "owner";
