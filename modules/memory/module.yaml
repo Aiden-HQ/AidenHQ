@@ -3,4 +3,4 @@ title: "Agent memory"
 description: "Each agent keeps its own facts and lessons and reads them again at its next job."
 prompts:
   # {{memory}}: the agent's memory, filled by the kernel when a job starts and by the chat lane each turn (kernel memory.ts), fenced as data.
-  - { id: memory, file: prompts/learned.md, order: last, when: { fields: { profile: crew } }, lane: true }
+  - { id: memory, file: prompts/learned.md, order: last, when: { tools_any: [ paperclip_tasks.memory_note, paperclip_tasks.memory_forget, paperclip_tasks.memory_read, paperclip_tasks.memory_rewrite ] }, lane: true }
