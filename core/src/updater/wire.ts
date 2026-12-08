@@ -4,12 +4,13 @@ import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { z } from "zod";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import type { ModuleServiceSpec } from "../kinds/index.ts";
 import { type Exposure, type Front, PROJECT, Paths, RESERVED } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
-import { applyExposure, applyRoutes, chooseDefault, exposureStore, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
+import { applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import { composeServices, createHealth, publicPing } from "./health.ts";
 import { textfileDir, writeAtomic, writeHostMetrics } from "./host-metrics.ts";
@@ -348,9 +349,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       const r = await exec([...compose, "down"]);
       if (r.code !== 0) throw new Error(`docker compose down failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
     },
-    sshTunnel: () => {
-      const user = process.env.SUDO_USER ?? process.env.USER ?? "root";
-      return `ssh -L 3121:localhost:3121 ${user}@<this-server>`;
+    sshTunnel: async () => {
+      // The installer runs this under sudo, which drops SSH_CONNECTION: it passes the operator's own as AIDENHQ_SSH_CONNECTION.
+      const fqdn = (await exec(["hostname", "-f"])).out.trim();
+      return sshTunnel({ user: process.env.SUDO_USER ?? process.env.USER ?? "root", sshConnection: process.env.AIDENHQ_SSH_CONNECTION || process.env.SSH_CONNECTION, publicIPv4: (await facts()).publicIPv4, hostname: fqdn || hostname() });
     },
   });
 

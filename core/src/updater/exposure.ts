@@ -14,6 +14,19 @@ import { errText } from "../kinds/index.ts";
 export type { Exposure } from "./compose.ts";
 
 export type HostFacts = { tailnet: { name: string; ip: string } | null; publicIPv4: string | null };
+
+/** The tunnel a laptop opens to reach a local-only board, as a command that works when pasted (legacy setup's `ssh_tunnel`): the
+ *  address the operator's own SSH session reached (`SSH_CONNECTION`) when it is a public one, else the host's public IPv4, else its
+ *  hostname. A private or loopback session address is one the laptop may not share, so it is never named. */
+export function sshTunnel(o: { user: string; sshConnection?: string | undefined; publicIPv4: string | null; hostname: string }): string {
+  const [, , server = "", port = ""] = (o.sshConnection ?? "").trim().split(/\s+/);
+  const v6Public = server.includes(":") && !/^(::1$|fe80:|f[cd])/i.test(server);
+  const reached = (isIPv4(server) && publicIPv4Problem(server) === null) || v6Public ? server : "";
+  const dest = reached || o.publicIPv4 || o.hostname;
+  // The session's port only with the session's own address: another address may not listen there.
+  const p = reached && port && port !== "22" ? ` -p ${port}` : "";
+  return `ssh -N${p} -L 3121:localhost:3121 ${o.user}@${dest}`;
+}
 /** tailscale on a tailnet, else public with a public IPv4, else local. */
 export function chooseDefault(f: HostFacts): Exposure["mode"] {
   if (f.tailnet) return "tailscale";

@@ -32,7 +32,7 @@ function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean; 
     },
     kernel: async (args) => (log.push(`kernel ${args.join(" ")}`), "/setup?token=abc"),
     down: async () => void log.push("down"),
-    sshTunnel: () => "ssh -L 3121:localhost:3121 me@host",
+    sshTunnel: async () => "ssh -N -L 3121:localhost:3121 me@203.0.113.7",
   };
   const dir = mkdtempSync(join(tmpdir(), "ahq-install-log-"));
   deps.logFile = join(dir, "aidenhq-install.log");
@@ -49,7 +49,13 @@ test("a fresh install runs the steps in order and prints only verified lines", a
   expect(w.out).toContain("AIDENHQ_EXPOSURE=local");
   expect(w.out).toContain("AIDENHQ_BOARD_URL=http://localhost:3121");
   expect(w.out).toContain("AIDENHQ_SETUP_URL=http://localhost:3121/setup?token=abc");
-  expect(w.out.some((l) => l.startsWith("AIDENHQ_SSH_TUNNEL="))).toBe(true);
+  expect(w.out).toContain("AIDENHQ_SSH_TUNNEL=ssh -N -L 3121:localhost:3121 me@203.0.113.7");
+  // A local board's link opens on a laptop only through the tunnel: the person is told so, with the command, before the machine lines.
+  const told = w.out.findIndex((l) => l.startsWith("The board listens on this server only"));
+  expect(told).toBeGreaterThanOrEqual(0);
+  expect(w.out[told + 1]).toBe("  ssh -N -L 3121:localhost:3121 me@203.0.113.7");
+  expect(w.out[told + 2]).toContain("http://localhost:3121/setup?token=abc");
+  expect(told).toBeLessThan(w.out.indexOf("AIDENHQ_EXPOSURE=local"));
   expect(w.out.filter((l) => l.startsWith("AIDENHQ_PROGRESS=")).length).toBe(5);
   expect((await w.store.read())?.phase).toBe("good");
 });
@@ -60,6 +66,7 @@ test("a verified public route is the printed address; no owner email and no term
   expect(w.log).toContain("switch public");
   expect(w.out).toContain("AIDENHQ_SETUP_URL=https://203.0.113.7/setup?token=abc");
   expect(w.out.some((l) => l.startsWith("AIDENHQ_SSH_TUNNEL="))).toBe(false);
+  expect(w.out.some((l) => l.startsWith("The board listens on this server only"))).toBe(false);
 });
 
 test("a failed public route ends in local, names the hop and exits 0; --one-click exits 1", async () => {

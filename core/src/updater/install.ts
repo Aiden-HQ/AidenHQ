@@ -43,7 +43,8 @@ export type InstallDeps = {
   kernel(args: string[]): Promise<string>;
   /** `docker compose down` for this install (data kept). */
   down(): Promise<void>;
-  sshTunnel(): string | undefined;
+  /** The `ssh -N -L 3121:…` command a laptop runs to reach a local-only board, naming this host by an address that works. */
+  sshTunnel(): Promise<string>;
   /** Where a failed install appends the step's untruncated output (default INSTALL_LOG); tests point it at a temp dir. */
   logFile?: string;
 };
@@ -264,11 +265,18 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   track.enter(4);
   const args = ["setup-link", ...(f.oneClick && f.setupTokenHash ? ["--hash", f.setupTokenHash] : []), ...(f.ownerEmail ? ["--email", f.ownerEmail] : []), ...(f.ownerName ? ["--name", f.ownerName] : [])];
   const out = (await d.kernel(args)).trim().split("\n").pop() ?? "";
+  // A local board answers on this server only: the link opens on a laptop only through the tunnel, so the person is told so in
+  // words before the machine lines (legacy setup's ending), or the link they open answers nothing.
+  const tunnel = live.mode === "local" && !live.lan ? await d.sshTunnel() : undefined;
+  if (tunnel) {
+    d.say("The board listens on this server only. On your laptop, open this tunnel first and leave it running:");
+    d.say(`  ${tunnel}`);
+    if (!f.oneClick) d.say(`Then open the setup link on the laptop (it works once): ${url}${out}`);
+  }
   d.say(`AIDENHQ_EXPOSURE=${live.mode}`);
   d.say(`AIDENHQ_BOARD_URL=${url}`);
   if (f.oneClick) d.say("AIDENHQ_SETUP_PRESET=ok");
   else d.say(`AIDENHQ_SETUP_URL=${url}${out}`);
-  const tunnel = live.mode === "local" ? d.sshTunnel() : undefined;
   if (tunnel) d.say(`AIDENHQ_SSH_TUNNEL=${tunnel}`);
   return 0;
 }
