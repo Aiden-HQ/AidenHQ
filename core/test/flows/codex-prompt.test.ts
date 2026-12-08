@@ -116,6 +116,15 @@ test("the thread cuts a long comment, keeps the newest within its budget and say
   expect(one).toContain("(1 older comment left out for length.)");
 });
 
+test("comments the context left out for length are counted with those the prompt leaves out, unless a resumed thread's reply came after them", () => {
+  const fresh = codexPrompt(ctx({ thread: [owner("kept one"), owner("kept two")], threadLeftOut: 5 }), { ...o, resumed: false }).fullPrompt;
+  expect(fresh).toContain("(5 older comments left out for length.)");
+  expect(fresh).toContain("kept one");
+  const resumed = codexPrompt(ctx({ thread: [self("my reply"), owner("since then")], threadLeftOut: 5 }), { ...o, resumed: true }).prompt;
+  expect(resumed).toContain("since then");
+  expect(resumed).not.toContain("left out for length");
+});
+
 test("hidden comments are stripped from the task, the thread and the inputs, and an emptied entry is left out", () => {
   const c = ctx({ thread: [owner("<!-- only hidden -->"), owner("seen<!-- hidden thread -->")], inputs: [owner("go<!-- hidden input -->"), agent("<!-- -->")] });
   const { fullPrompt } = codexPrompt(c, { ...o, resumed: false });

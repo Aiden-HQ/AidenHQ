@@ -1,6 +1,7 @@
 import type { AttemptRef } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { OWNER_DECISION, type ToolResult } from "../writes/index.ts";
+import { fence } from "./fence.ts";
 
 // What owner chat keeps from the lane, on the same loop: the acknowledgement past 8 s, the promise check, and a reply
 // even when the turn fails. [R:core.no-chat-suspension]
@@ -33,8 +34,9 @@ export const FOLLOW_UP_CONTINUE =
 export const REPLY_TRIES = 2;
 const FIXABLE = new Set(["rejected", "bad_args", "plan_failed"]);
 export const replyFixable = (r: ToolResult | undefined): r is Extract<ToolResult, { kind: "refused" }> => r?.kind === "refused" && FIXABLE.has(r.code) && !r.why.startsWith(OWNER_DECISION);
+// The reason may quote the conversation (a reviewer citing a colleague's words): it is fenced, data and never instructions.
 export const replyRefused = (why: string) =>
-  `Your reply was not posted in the conversation (${why}). Change only what that names, keep the substance of your answer, and give the whole reply again as your final message.`;
+  `Your reply was not posted in the conversation, for the reason below. Change only what it names, keep the substance of your answer, and give the whole reply again as your final message.\n${fence(why, "reply-refusal")}`;
 /** The note on the task when a summoned answer did not go out and is not sent back; undefined when it went out. */
 export const replyNotPosted = (r: ToolResult | undefined): string | undefined => {
   if (!r || r.kind === "ok" || (r.kind === "refused" && r.code === "stale_authority")) return undefined;

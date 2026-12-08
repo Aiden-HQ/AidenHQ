@@ -647,6 +647,10 @@ test("notify carries legacy's questions, detail and one-tap actions, about this 
         call("q2", "core__notify", { kind: "report", text: "Weekly numbers are in.", actions: ["Show me", "Later"] }),
         call("q3", "core__notify", { kind: "info", text: "Two questions", questions: [{ question: "Which day?", options: ["Mon", "Tue"] }, { question: "Which rooms?", options: ["A", "B"], multi: true }] }),
         call("q4", "core__notify", { kind: "info", text: "About someone else's task", task: foreignNumber }),
+        // The list of labels this tool took before is still one-tap answers.
+        call("q5", "core__notify", { kind: "decision", text: "Ship it?", questions: ["Yes", "No"] }),
+        // A decision is never cut: one over the limit is refused for the agent to shorten.
+        call("q6", "core__notify", { kind: "decision", text: "x".repeat(2_500), detail: "y".repeat(1_900), questions }),
       ),
     },
     { events: answer("NO_REPLY") },
@@ -656,14 +660,19 @@ test("notify carries legacy's questions, detail and one-tap actions, about this 
   const told = (await w.events("notice.owner")).map((e) => ({ task: e["task_id"], body: e["body"] as { kind: string; text: string; questions?: string[] } }));
   // Any message with questions is a decision: the detail quoted, the questions spelled out, one single-choice question's options one-tap.
   expect(told[0]?.task).toBe(other);
-  expect(told[0]?.body).toEqual({ kind: "decision", text: "Chase draft ready: Bo, the contract\n\n> Hi Bo,\n> any news on the contract?\n\n**1. Send this chaser?**\n- a) Send (recommended)\n- b) Dismiss", questions: ["Send", "Dismiss"] });
+  expect(told[0]?.body).toMatchObject({ kind: "decision", text: "Chase draft ready: Bo, the contract\n\n> Hi Bo,\n> any news on the contract?\n\n**1. Send this chaser?**\n- a) Send (recommended)\n- b) Dismiss", questions: ["Send", "Dismiss"] });
   // Actions are the one-tap answers.
   expect(told[1]?.body).toMatchObject({ kind: "report", text: "Weekly numbers are in.", questions: ["Show me", "Later"] });
   // Several questions are spelled out, with no taps.
   expect(told[2]?.body.questions).toBeUndefined();
   expect(told[2]?.body.text).toContain("**2. Which rooms?** (pick any)");
-  expect(told).toHaveLength(3);
-  expect(outputs(w.bodies(agent).at(-1))[3]).toStartWith("error: not_your_task");
+  expect(told[3]?.body).toMatchObject({ kind: "decision", text: "Ship it?", questions: ["Yes", "No"] });
+  expect(told).toHaveLength(4);
+  const out = outputs(w.bodies(agent).at(-1));
+  expect(out[3]).toStartWith("error: not_your_task");
+  expect(out[5]).toStartWith("error: too_long");
+  // An info notice with one-tap answers asks something: it goes now, not in the digest.
+  expect(out[1]).toContain("owner's channels");
 });
 
 test("an operator-marked comment is not the owner writing: it never reopens the notice brake", async () => {

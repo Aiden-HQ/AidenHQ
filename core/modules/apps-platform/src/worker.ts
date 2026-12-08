@@ -2,6 +2,7 @@
 // file stays the tools' alone.
 import { defineModule, z, type HostApi } from "@aidenhq/core-sdk";
 import { healthTick } from "./health.ts";
+import { proposeIdentities } from "./people.ts";
 import { onGithub, onPreviews } from "./previews.ts";
 import { onPush } from "./reconcile.ts";
 import legacyImport from "./legacy-import.ts";
@@ -9,7 +10,8 @@ import tools from "./main.ts";
 
 // `subscriber:apps-platform.<handler>`: pull request previews (previews.ts).
 const Tick = z.object({ position: z.string(), kind: z.string(), body: z.object({ name: z.string() }).loose() });
-// The module's one tick subscription: a `previews` tick runs the preview pass, a `health` tick the periodic health look.
+// The module's one tick subscription: a `previews` tick runs the preview pass, a `health` tick the periodic health look, a
+// `people` tick the hourly identity proposal pass (people.ts).
 const Events = z.object({ events: z.array(z.unknown()) }).catch({ events: [] });
 const isPush = (e: unknown) => z.object({ kind: z.literal("push") }).safeParse(e).success;
 const subscribers: Record<string, (input: unknown, ctx: HostApi) => Promise<unknown>> = {
@@ -23,11 +25,14 @@ const subscribers: Record<string, (input: unknown, ctx: HostApi) => Promise<unkn
   on_push: async (input, ctx) => (await onPush(Events.parse(input).events, ctx), []),
   on_previews: async (input, ctx) => {
     const owed = await onPreviews(input, ctx);
-    const health = z.object({ events: z.array(z.unknown()) }).catch({ events: [] }).parse(input).events.flatMap((e) => {
-      const t = Tick.safeParse(e);
-      return t.success && t.data.body.name === "health" ? [t.data] : [];
-    });
-    const last = health.at(-1);
+    const ticks = (name: string) =>
+      Events.parse(input).events.flatMap((e) => {
+        const t = Tick.safeParse(e);
+        return t.success && t.data.body.name === name ? [t.data] : [];
+      });
+    // A pass that fails (a source's users unreadable) is retried on the next tick, as legacy's was, without holding up the others.
+    if (ticks("people").length) await proposeIdentities(ctx).catch((err: unknown) => console.error(`apps-platform: people proposal pass failed: ${String(err).slice(0, 300)}`));
+    const last = ticks("health").at(-1);
     return last ? [...owed, ...(await healthTick(ctx, last.position))] : owed;
   },
 };

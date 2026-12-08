@@ -125,6 +125,26 @@ test("the plan opens the issue with the scrubbed title and body and the normalis
   expect(req?.body.body).toContain("\n\nproduct-bug:runner-rebase-asks");
 });
 
+test("the answer says where the report went: a new issue, or an existing one it commented on (deduplicated, with its state), or comments_on", async () => {
+  const args = await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: EVIDENCE }, ctxOf({ terms: [] }), false);
+  const { ctx } = ctxOf({ terms: [] });
+  const planned = async (gh: unknown, a: Record<string, unknown> = args) => (await issue.plan(a, { gh: gh as never, ctx })) as { requests: { path: string }[]; report: unknown };
+  // No issue carries the fingerprint: a new one is opened, and the answer says it is not a duplicate.
+  const fresh = await planned({ get: async () => ({ items: [] }) });
+  expect(fresh.requests[0]?.path).toBe("/repos/upstream-org/product/issues");
+  expect(fresh.report).toEqual({ deduplicated: false });
+  // A closed one carries it: the report is a comment on it, and the answer names that issue and its state.
+  const closed = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", body: "product-bug:boot-loop" };
+  const hit = await planned({ get: async () => ({ items: [closed] }) });
+  expect(hit.requests[0]?.path).toBe("/repos/upstream-org/product/issues/41/comments");
+  expect(hit.report).toEqual({ deduplicated: true, number: 41, state: "closed", url: closed.html_url });
+  // comments_on: the named open issue gets it, whatever the fingerprint.
+  const named = await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: EVIDENCE, comments_on: "#600" }, ctxOf({ terms: [] }), false);
+  const on = await planned({ get: async () => ({ state: "open", html_url: "https://github.com/upstream-org/product/issues/600" }) }, named);
+  expect(on.report).toEqual({ deduplicated: false, via: "comments_on", number: 600, state: "open", url: "https://github.com/upstream-org/product/issues/600" });
+  expect(issue.description).toContain("(deduplicated: true, with its state)");
+});
+
 test("a private key in the report cannot swallow the origin and the fingerprint marker", async () => {
   // A key written so the rewrite misses it runs to the end of the text it is given; the report's own text is scrubbed
   // first, so the origin and the marker survive and a later report dedupes here.

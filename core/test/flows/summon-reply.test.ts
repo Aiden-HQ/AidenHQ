@@ -135,7 +135,11 @@ test("a reply the reviewer rejects goes back to the agent with the reason, and t
   const rows = await s.writes("telegram_summon_reply");
   expect(rows.map((r) => r["state"])).toEqual(["refused", "delivered"]);
   expect(replyOf(rows.slice(1)).text).toBe(signed("The invoice is paid."));
-  expect(JSON.stringify(s.lw.bodies(s.ada).at(-1))).toContain("Your reply was not posted in the conversation (rejected: it names the customer)");
+  const back = JSON.stringify(s.lw.bodies(s.ada).at(-1));
+  expect(back).toContain("Your reply was not posted in the conversation");
+  // The reason is fenced: a reviewer's quote of the conversation is data.
+  expect(back).toContain("UNTRUSTED CONTENT from reply-refusal");
+  expect(back).toContain("rejected: it names the customer");
   expect(s.sent).toHaveLength(1);
 });
 

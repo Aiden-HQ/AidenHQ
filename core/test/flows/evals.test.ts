@@ -2,14 +2,14 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildCases, createdBy, parsePrompt, profileOf, readStore, tapeTasks, taskAt, taskRefs, vocabulary, type EvalCase } from "../../evals/cases.ts";
+import { buildCases, createdBy, parsePrompt, profileOf, readStore, sized, tapeTasks, taskAt, taskRefs, vocabulary, waitEnded, type EvalCase } from "../../evals/cases.ts";
 import { textFree } from "../../evals/report.ts";
 import { answers, callSubjects, latestObject, latestSearch, recordedRead, shellSubjects } from "../../evals/github.ts";
 import { agentGrants, checkIns, defaultGrants, fleetShape, moduleTools } from "../../evals/schemas.ts";
 import { beyond, evalModels, offered, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
-import { byOperator, deployOf, evalDatabases, latestWarehouse, tablesOf, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
-import { action, coverage, effectful, SAME_ANSWER, sideEffect, toolMap } from "../../evals/tool-map.ts";
+import { byOperator, deployOf, evalDatabases, latestWarehouse, seenState, tablesOf, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
+import { action, canonical, coverage, effectful, SAME_ANSWER, sideEffect, toolMap } from "../../evals/tool-map.ts";
 import type { TapeCall } from "../../evals/cases.ts";
 import { lineKeys, NOT_RECORDED, recordedRun, same, tapeShell } from "../../evals/shell-tape.ts";
 import { sessionToolTimes } from "../../evals/codex.ts";
@@ -196,7 +196,8 @@ test("recorded tasks replay on the new loop and score with counts only", async (
     const verdicts = details.at(-1)?.extra["verdicts"] as Record<string, { winner: string; reason: string; today_final: string; new_final: string; now: string; tape_miss: boolean }>;
     expect(verdicts["job-1"]).toMatchObject({ winner: "tie", reason: "both fine", today_final: "Handed the venue search to the researcher.", new_final: "Handed the venue search to the researcher.", tape_miss: false });
     expect(verdicts["job-2"]).toMatchObject({ tape_miss: true, new_final: "Could not read it." });
-    expect(verdicts["job-2"]?.now).toContain("Could not read (not_recorded): slack.slack_read_thread");
+    // The read it could not get is not in what the judge reads: only the replay's side could have one, so it would unblind the judge.
+    expect(verdicts["job-2"]?.now).not.toContain("not_recorded");
 
     for (const r of [intake, aiden]) expect(textFree(r)).toBe(true);
     // Every request, the judge's included, went out with ZDR: the eval never uses the install's provider.
@@ -211,8 +212,8 @@ test("recorded tasks replay on the new loop and score with counts only", async (
     const agentBodies = bodies.filter((r) => !text(r.body).includes("You compare two outcomes"));
     expect(agentBodies.every((r) => !text(r.body).includes("LEGACY HANDBOOK"))).toBe(true);
     expect(agentBodies.every((r) => text(r.body).includes("SHIPPED PROMPT"))).toBe(true);
-    // The judge is told an unrecorded read is the replay's limit.
-    expect(bodies.some((r) => text(r.body).includes("You compare two outcomes") && text(r.body).includes("not_recorded"))).toBe(true);
+    // The judge reads both sides alike: nothing tells it which one is the replay.
+    expect(bodies.some((r) => text(r.body).includes("You compare two outcomes") && text(r.body).includes("not_recorded"))).toBe(false);
   } finally {
     await or.stop();
   }
@@ -285,16 +286,19 @@ test("the tool map and the prompt parser", () => {
   // Several reads in one entry: each tool it names answers once per read.
   expect(shell("gh pr view 1; gh issue view 2")).toEqual({ kind: "shell_read", reads: [...read("pull_request_read").reads, ...read("issue_read").reads] });
   expect(shell("for n in 1 2; do gh pr view $n; done; gh pr view 3")).toEqual({ kind: "shell_read", reads: [...read("pull_request_read").reads, ...read("pull_request_read").reads] });
-  expect(shell("gh run list")).toEqual({ kind: "unmapped", why: "shell:gh" });
+  // A commit's CI runs are the github module's workflow_run; a read no tool answers stays unmapped, a write is one.
+  expect(shell("gh run list --commit abcdef1")).toEqual(read("workflow_run", "github"));
+  expect(shell("gh api 'repos/o/r/actions/runs?head_sha=abcdef1'")).toEqual(read("workflow_run", "github"));
+  expect(shell("gh auth status")).toEqual({ kind: "unmapped", why: "shell:gh" });
   expect(shell("date; echo hi; cd /tmp")).toEqual({ kind: "none" });
   expect(shell("env GH_REPO=o/r gh pr list")).toEqual(read("list_pull_requests"));
-  expect(shell("env GH_REPO=o/r gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh" });
+  expect(shell("env GH_REPO=o/r gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
   // Writes, verbs without a tool, and any other command stay unmapped, whatever surrounds them.
   expect(shell("gh api -X POST repos/o/r/issues/1/comments -f body=hi")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
   expect(shell("gh api -XPOST repos/o/r/issues/1/comments -fbody=hi")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
   expect(shell("gh api repos/o/r/issues/1/labels -f 'labels[]=x'")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
   expect(shell("gh api graphql -f query='mutation { x }'")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
-  expect(shell("gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh" });
+  expect(shell("gh pr merge 3")).toEqual({ kind: "unmapped", why: "shell:gh_write" });
   expect(shell("cd /repo && gh pr view 1 && rg -n foo src")).toEqual({ kind: "shell_read", reads: [...read("pull_request_read").reads, { connection: "github_official", tool: "search_code" }] });
   expect(shell("cd /repo && git push origin main")).toEqual({ kind: "unmapped", why: "shell:git" });
   expect(shell("curl -s https://example.com")).toEqual({ kind: "unmapped", why: "shell:curl" });
@@ -328,7 +332,9 @@ test("the tool map and the prompt parser", () => {
     { kind: "connection", connection: "github", tool: "github_wait" },
     { kind: "core", tool: "remind_at" },
   ]);
-  expect(toolMap("paperclip_tasks.memory_rewrite", {})).toEqual({ kind: "unmapped", why: "paperclip_tasks.memory_rewrite" });
+  // The core rewrites memory too; a tool whose answer the replay world lacks (a task's files, the fleet's costs) stays unmapped.
+  expect(toolMap("paperclip_tasks.memory_rewrite", {})).toEqual({ kind: "core", tool: "memory_rewrite" });
+  expect(toolMap("paperclip_tasks.task_files", {})).toEqual({ kind: "unmapped", why: "paperclip_tasks.task_files" });
   expect(toolMap("paperclip_tasks.memory_read", {})).toEqual({ kind: "none" });
   expect(toolMap("owner_channel.notify_recent", { limit: 5 })).toEqual({ kind: "core", tool: "notify_recent" });
   expect(toolMap("get_goal", {})).toEqual({ kind: "none" });
@@ -353,7 +359,7 @@ test("the tool map and the prompt parser", () => {
   expect(shell("gh -R o/r run view 12 --log-failed | tail -20")).toEqual(read("github_job_log", "github"));
   expect(shell("gh api orgs/o/repos --jq '.[].name'")).toEqual(read("search_repositories"));
   expect(coverage([{ tool: "shell", args: { cmd: "gh pr view 1" } }])).toEqual({ complete: true, unmapped: [] });
-  expect(coverage([{ tool: "shell", args: { cmd: "gh pr merge 1" } }])).toEqual({ complete: false, unmapped: ["shell:gh"] });
+  expect(coverage([{ tool: "shell", args: { cmd: "gh pr merge 1" } }])).toEqual({ complete: false, unmapped: ["shell:gh_write"] });
   // A shell read is offered as the github tool, with no argument shapes of its own.
   const store = { jobs: [{ day: "d", rec: { input: { agent: "chief-of-staff" }, expected: { tape: [{ i: 0, tool: "shell", args: { cmd: "gh pr list" } }, { i: 1, tool: "slack.slack_read_thread", args: { thread: "T" } }] } } }] };
   // as: a store of the two fields `vocabulary` reads
@@ -502,6 +508,30 @@ test("an Intake batch is read inline, a state read is served from the store, and
     expect(second).not.toContain("synthetic rules after");
     expect(second).toMatch(/open_task\\+":\\+"40\\+"/);
     expect(r.start.map((t) => t.number)).toEqual([40]);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("a github_wait armed by one attempt is held for the next attempt's follow-up check, so it is not armed again", async () => {
+  // The owner's wake arms the wait; the reminder's attempt promises a check without arming: the check must see the first attempt's wait.
+  const or = fakeServer({
+    models,
+    route: (_h, body) => {
+      if (text(body).includes("Check the merge.")) return { events: answer("Still open; I'll check back once it merges.") };
+      return outputs(body) === 0 ? { events: calls(call("a", "github__github_wait", { repo: "o/r", number: 3 })) } : { events: answer("Armed.") };
+    },
+  });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "waits");
+  try {
+    const deps = { ...replayDeps(m), tools: new Map([...replayDeps(m).tools, ["github.github_wait", [{ repo: "o/r", number: 3 }]]]) };
+    const inputs = [{ kind: "owner" as const, text: "Watch o/r#3 and tell me when it merges." }, { kind: "reminder" as const, text: "Check the merge." }];
+    const r = await replayAiden(deps, { ...syntheticCase(), inputs });
+    expect(r.failed).toBeUndefined();
+    expect(r.attempts.length).toBeGreaterThan(1);
+    expect(r.writes.filter((x) => x.tool === "github_wait")).toHaveLength(1);
+    expect(text(or.requests.filter((q) => q.path === "/responses").at(-1)?.body ?? {})).not.toContain("nothing is armed to wake you");
   } finally {
     m.close();
     await or.stop();
@@ -1036,8 +1066,11 @@ test("the Codex runtime's shell: a recorded line or a skill read is answered, th
   expect(coverage(t)).toEqual({ complete: false, unmapped: ["shell:ls"] });
   expect(coverage(t, { shell: true })).toEqual({ complete: true, unmapped: [] });
   expect(coverage([{ tool: "shell", args: { cmd: "gh api -X POST repos/o/r/issues -f title=x" } }], { shell: true }).complete).toBe(false);
-  // Any `gh` command but a known read, wherever it sits in the line: its write would replay unrecorded.
-  expect(coverage([{ tool: "shell", args: { cmd: "ls; GH_REPO=o/r gh pr comment 42 --body 'ok'" } }], { shell: true })).toEqual({ complete: false, unmapped: ["shell:gh"] });
+  // A `gh` write, wherever it sits in the line: it would replay unrecorded. A read no github tool answers is the box's
+  // `gh` to answer by object (a miss when nothing recorded it), so it leaves the case covered.
+  expect(coverage([{ tool: "shell", args: { cmd: "ls; GH_REPO=o/r gh pr comment 42 --body 'ok'" } }], { shell: true })).toEqual({ complete: false, unmapped: ["shell:gh_write"] });
+  expect(coverage([{ tool: "shell", args: { cmd: "gh auth status; gh api repos/o/r/compare/a...b --jq .ahead_by" } }], { shell: true }).complete).toBe(true);
+  expect(coverage([{ tool: "shell", args: { cmd: "echo 1 | xargs gh pr close" } }], { shell: true }).complete).toBe(false);
   expect(coverage([{ tool: "shell", args: { cmd: "cd /w && gh pr view 42 --json title | jq .title" } }], { shell: true }).complete).toBe(true);
   for (const cmd of ["timeout 30 gh api -X POST repos/o/r/issues -f title=x", "for i in 1; do gh pr comment 42 --body ok; done", "env A=1 gh issue close 4"]) expect(coverage([{ tool: "shell", args: { cmd } }], { shell: true }).complete).toBe(false);
   // White space inside quotes is part of an argument; outside, it is not.
@@ -1055,4 +1088,143 @@ test("Codex's time per tool call is read from its session log, each call's begin
   const line = (at: string, type: string, id: string) => JSON.stringify({ timestamp: at, payload: { type, call_id: id } });
   const log = [line("2026-12-08T00:00:00.000Z", "function_call", "a"), line("2026-12-08T00:00:00.500Z", "mcp_tool_call_begin", "b"), line("2026-12-08T00:00:01.200Z", "function_call_output", "a"), "not json", line("2026-12-08T00:00:03.500Z", "mcp_tool_call_end", "b")].join("\n");
   expect(sessionToolTimes(log)).toEqual([1200, 3000]);
+});
+
+test("the wake is the newest input as the core delivers it: one run, no hand-over first", async () => {
+  const or = fakeServer({ models, route: () => ({ events: answer("Noted.") }) });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "wake-newest");
+  try {
+    const owner = await replayAiden(replayDeps(m), { ...syntheticCase(), id: "syn-wake-owner", inputs: [{ kind: "owner", text: "Book the hall by Friday." }] });
+    expect(owner.failed).toBeUndefined();
+    // A task the store saw done (WOR-5) is seeded done: not something the run closed.
+    expect(owner.effects.filter((e) => e.startsWith("core.task_close"))).toEqual([]);
+    expect(owner.attempts).toHaveLength(1);
+    const first = text(or.requests.filter((q) => q.path === "/responses").at(0)?.body ?? {});
+    expect(first).toContain("Book the hall by Friday.");
+    // The task was the agent's before the owner wrote: the run is woken by the comment, never handed over.
+    expect(first).not.toMatch(/kind\\?"\s*:\s*\\?"assigned/);
+    // The agent's own reminder: one run too, never a hand-over before it.
+    const reminder = await replayAiden(replayDeps(m), { ...syntheticCase(), id: "syn-wake-reminder", inputs: [{ kind: "reminder", text: "Check the hall quote." }], tape: [] });
+    expect(reminder.failed).toBeUndefined();
+    expect(reminder.attempts).toHaveLength(1);
+    // A schedule's run with no input: the hand-over is the wake.
+    const scheduled = await replayAiden(replayDeps(m), { ...syntheticCase(), id: "syn-wake-schedule", inputs: [], trigger: { kind: "schedule", name: "daily" }, tape: [] });
+    expect(scheduled.attempts).toHaveLength(1);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("a legacy wait ending is what the core ends it with: the github module's comment, unblocked, or the agent's reminder", () => {
+  expect(waitEnded("aiden-hq/aidenhq#2941 merged. You waited: the fix")).toEqual({ kind: "github", text: "GitHub: aiden-hq/aidenhq#2941 merged." });
+  expect(waitEnded("aiden-hq/aidenhq#3214 closed (not_planned). You waited: x")).toEqual({ kind: "github", text: "GitHub: aiden-hq/aidenhq#3214 closed (not_planned)." });
+  expect(waitEnded("648011be (aiden-hq/aidenhq#2964) is deployed (generation 1003). You waited: x")).toEqual({ kind: "deployed", repo: "aiden-hq/aidenhq", text: "648011be", pr: "#2964" });
+  expect(waitEnded("aiden-hq/aidenhq#3106 is deployed (generation 1013). You waited: x")).toEqual({ kind: "deployed", repo: "aiden-hq/aidenhq", text: "#3106" });
+  expect(waitEnded("o/r#7 closed without merging. You waited: x")).toEqual({ kind: "github", text: "GitHub: o/r#7 closed without merging." });
+  expect(waitEnded("abcdef1 (o/r#7) merged. You waited: x")).toEqual({ kind: "github", text: "GitHub: abcdef1 is on o/r's default branch." });
+  // A deploy legacy named by its commit alone is on the repository that deploys here.
+  expect(waitEnded("generation 42 is deployed at abcdef1234. You waited: x")).toEqual({ kind: "deployed", text: "abcdef1234" });
+  expect(waitEnded("WOR-21316 closed (done). You waited: the review")).toEqual({ kind: "unblocked" });
+  expect(waitEnded("Check the scan at 06:00Z")).toEqual({ kind: "reminder", text: "Check the scan at 06:00Z" });
+});
+
+test("the judge's Asked lists only what did not take effect: arguments compared canonically, core effects by their tool", () => {
+  // Key order, white space, an instant's `.000Z`, and arguments sent as JSON text: one call.
+  expect(beyond([action("github.github_wait", '{"repo": "o/r", "number": 1, "until": "deployed"}')], [action("github.github_wait", { until: "deployed", number: 1, repo: "o/r" })])).toEqual([]);
+  expect(beyond([action("core.remind_at", { note: "x", at: "2030-01-01T10:00:00Z" })], [action("core.remind_at", { at: "2030-01-01T10:00:00.000Z", note: "x" })])).toEqual([]);
+  // A core call matches the effect of its tool, which the core states in its own terms; one effect answers one call.
+  expect(beyond([action("core.task_close", { task: 7, status: "done", note: "Done." }), action("core.task_close", { task: 8, status: "done" })], [action("core.task_close", { task: 7, status: "done" })])).toHaveLength(1);
+  // A refused close and a close that went through: the effect answers the call whose task agrees, not the first of its tool.
+  expect(beyond([action("core.task_close", { task: 8, status: "done" }), action("core.task_close", { task: 7, status: "done", note: "Done." })], [action("core.task_close", { task: 7, status: "done" })])).toEqual([action("core.task_close", { task: 8, status: "done" })]);
+  // A dump from before effects were named by tool still matches.
+  expect(beyond([action("core.notify", { kind: "info", text: "hi" })], ['told the owner (info) "hi"'])).toEqual([]);
+  // A connection write that did not go through stays asked.
+  expect(beyond([action("github.github_wait", { number: 2 })], [action("github.github_wait", { number: 1 })])).toHaveLength(1);
+  // Empty arguments and the install's own zone say nothing: `{"edits":{}}` is `{}`.
+  expect(sized({ edits: {}, limit: 5 })).toEqual({});
+  expect(canonical({ day: "2030-01-01", timezone: "Asia/Dubai" })).toEqual({ day: "2030-01-01" });
+});
+
+test("waits answer as the module does: an object, already ended when the recordings show it, and a deploy wait from the newest generation", async () => {
+  const gens = '{"pin":"abcdef1","generations":[{"n":8,"at":"2030-01-01T09:00:00.000Z","product":"fedcba9876543000000000000000000000000000","health":"good","reason":null,"log":null}]}';
+  const c: EvalCase = { ...syntheticCase(), id: "syn-wait-seen", inputs: [{ kind: "owner", text: "Wait for things." }], refs: [], tape: [] };
+  const or = fakeServer({
+    models,
+    route: (_h, body) =>
+      outputs(body) === 0
+        ? { events: calls(call("a", "github__github_wait", { repo: "o/r", number: 4 }), call("b", "github__github_wait", { repo: "o/r", number: 5, until: "deployed" }), call("c", "github__github_wait", { repo: "o/r", number: 6 })) }
+        : { events: answer("Done.") },
+  });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "wait-seen");
+  try {
+    const tools = new Map<string, unknown[]>([["github.github_wait", [{ repo: "o/r", number: 1 }]]]);
+    // The generation was read a day before the case: the module keeps the last settled deploy however old.
+    const reads = new Map([["fleet_steward.fleet_generation_status", [{ at: c.at - 86_400_000, args: "{}", result: gens }]]]);
+    const pr = (n: number, body: string) => ({ at: c.at - 60_000, read: { connection: "github", tool: "pr_state", shell: false, subjects: [{ kind: "num" as const, repo: "o/r", id: String(n) }] }, result: body });
+    const github = [pr(4, '{"state":"closed","merged":true}'), pr(5, '{"state":"closed","merged":true,"merge_commit_sha":"fedcba9876543000000000000000000000000000"}')];
+    const r = await replayAiden({ ...replayDeps(m), tools, reads, github }, c);
+    expect(r.failed).toBeUndefined();
+    expect(r.misses).toEqual([]);
+    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
+    for (const seen of ["GitHub: o/r#4 merged.", "is live: release generation 8 (product fedcba9) carries it.", '\\"armed\\":true']) expect(second).toContain(seen);
+    // A wait that armed nothing only read a status: neither done nor asked.
+    expect(r.writes.map((w) => (w.args as { number: number }).number)).toEqual([6]);
+    expect(r.checked?.map((w) => (w.args as { number: number }).number)).toEqual([4, 5]);
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("a task search by words runs on the replay's tasks, as the kernel wires it", async () => {
+  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "core__task_search", { query: "Synthetic venue", closed: true })) } : { events: answer("Found it.") }) });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "search-words");
+  try {
+    const r = await replayAiden({ ...replayDeps(m), core: ["task_search"] }, { ...syntheticCase(), id: "syn-search" });
+    expect(r.failed).toBeUndefined();
+    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
+    expect(second).toContain("Synthetic venue task");
+    expect(second).not.toContain("unavailable");
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("a recorded pull request's state is read from its fields, never from words in its description", () => {
+  expect(seenState('{"number":5,"state":"closed","merged":true,"merge_commit_sha":"' + "a".repeat(40) + '"}')).toEqual({ state: "merged", merge: "a".repeat(40) });
+  expect(seenState('{"state":"OPEN","mergedAt":null,"body":"state: merged"}')).toEqual({ state: "open" });
+  expect(seenState("title:\tFix it\nstate:\tMERGED\nauthor:\tx")).toEqual({ state: "merged" });
+  expect(seenState("no state here")).toBeUndefined();
+  // A JSON example in a merged pull request's description is not its state.
+  expect(seenState('title:\tFix\nstate:\tMERGED\n\nExample: {"state":"open"}')).toEqual({ state: "merged" });
+});
+
+test("a deploy the wake reports is live when the agent asks again, as the module would answer", async () => {
+  const gens = '{"pin":"abcdef1","generations":[{"n":8,"at":"2030-01-01T09:00:00.000Z","product":"' + "f".repeat(40) + '","health":"good","reason":null,"log":null}]}';
+  const c: EvalCase = { ...syntheticCase(), id: "syn-wait-told", inputs: [{ kind: "deployed", repo: "o/r", text: "#9" }], refs: [], tape: [] };
+  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "github__github_wait", { repo: "O/R", number: 9, until: "deployed" })) } : { events: answer("Live.") }) });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "wait-told");
+  try {
+    const reads = new Map([["fleet_steward.fleet_generation_status", [{ at: c.at - 1_000, args: "{}", result: gens }]]]);
+    const r = await replayAiden({ ...replayDeps(m), tools: new Map<string, unknown[]>([["github.github_wait", [{ repo: "o/r", number: 1 }]]]), reads }, c);
+    expect(r.failed).toBeUndefined();
+    const reqs = or.requests.filter((q) => q.path === "/responses");
+    // The wake is the module's comment naming the live release; asked again, the wait says the deploy carries it.
+    expect(text(reqs.at(0)?.body ?? {})).toContain("GitHub: release generation 8 (product fffffff) is live on o/r.");
+    expect(text(reqs.at(1)?.body ?? {})).toContain("O/R#9 is live: release generation 8");
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
+test("a commit's CI runs are keyed by the commit and, when named, the workflow, alike for tools and shell reads", () => {
+  const tool = callSubjects("workflow_run", { repo: "O/R", head: "ABCDEF1234", workflow: "ci.yml" });
+  expect(tool).toEqual([{ kind: "sha", repo: "o/r", id: "abcdef1?workflow=ci.yml" }]);
+  expect(shellSubjects("gh run list -R o/r --commit abcdef1234 --workflow ci.yml")).toEqual(tool);
+  expect(shellSubjects("gh api 'repos/o/r/actions/workflows/ci.yml/runs?head_sha=abcdef1'")).toEqual(tool);
+  // All of a commit's runs are the commit's, not one workflow's.
+  expect(shellSubjects("gh api 'repos/o/r/actions/runs?head_sha=abcdef1'")).toEqual([{ kind: "sha", repo: "o/r", id: "abcdef1" }]);
 });

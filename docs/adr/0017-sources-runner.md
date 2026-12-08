@@ -21,8 +21,8 @@ ingest into the kernel on the one Postgres.
 - One live consumer per source account, owned by its module, gated by `source_accounts.live`.
 - Modules hold no database credentials. Each `src_<x>` schema is owned by its own login, which runs all of the module's
   DDL and view SQL and holds no other role; the kernel writes rows as `aidenhq_app`, which never reads a module view.
-  Views are read by `agents_open` (and app logins granted per source), so a function in a view runs with a reader's
-  rights, never the writer's. Column types come from a closed vocabulary; no trigger, rule or function may exist in a
+  Views, and the tables a declaration marks `open` (a source's `users`, which other rows join), are read by `agents_open`
+  (and app logins granted per source), so a function in a view runs with a reader's rights, never the writer's. Column types come from a closed vocabulary; no trigger, rule or function may exist in a
   source schema.
 - Bulk ingest is a per-connection toggle, off by default: only streams an enabled feature (`requiredBy`) or an enabled
   app's declared source needs are written.

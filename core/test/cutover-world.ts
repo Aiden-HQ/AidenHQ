@@ -125,6 +125,7 @@ export async function importedWorld() {
   const dir = mkdtempSync(join(tmpdir(), "legacy-stage-"));
   const modules: ModuleImports = {
     files: () => STORES,
+    warehouse: () => ({}),
     stage: () => ({ dir, at: "/legacy" }),
     invoke: async (module) => ({
       ok: true,

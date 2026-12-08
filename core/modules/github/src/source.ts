@@ -1,6 +1,7 @@
 import { isoZ, z, type FetchFrom, type FetchResult, type Json, type ScopeDecl, type StartResult } from "@aidenhq/core-sdk";
 import { client, CursorRejected, NeedsAuthorization, RateLimited, sec, Yield, type Deps, type Gh, type Read, type Tuning } from "./api.ts";
 import { DECL } from "./decl.ts";
+import { emailsFetch } from "./emails.ts";
 import { eventOf, feedPass, parseState, tokenOf } from "./feed.ts";
 import { dig, isRec, list, str } from "./json.ts";
 import { orgFetch } from "./org.ts";
@@ -11,6 +12,7 @@ import { velocityFetch } from "./velocity.ts";
 //   feed:<repo>      the change feed's events: a token cursor of ETags, the page cache and prior state in module state
 //   org:<org>        issues, pull requests and Projects boards: a time cursor
 //   velocity:<repo>  pull requests with reviews, timeline, size, checks, comments, threads and files: 365 days of history
+//   emails:<org>     people's emails (their profile's, else their commits'): a token cursor (emails.ts)
 //   branch:<repo>@<branch>  an auto-deploying app's branch (the kernel's `codehost.deploy_branches`): its moves, as `push`
 // Mapping only: the host owns the store, cursors, backoff and history. `config` says what to cover; `http` is the host's.
 
@@ -58,6 +60,8 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
       }
       const orgs = (await deps.config.orgs()).filter((o) => NAME.test(o));
       for (const org of orgs) out.push({ scope: `org:${org.toLowerCase()}`, retire: "keep" });
+      // People's emails, read through the first org's commits (legacy did the same), for the apps platform's people matching.
+      if (orgs[0] && deps.config.noEmail) out.push({ scope: `emails:${orgs[0].toLowerCase()}`, retire: "keep", historyDays: 0, requiredBy: ["apps-platform"] });
       const owners = [...new Set([...orgs, ...(await deps.config.coverage()).map((e) => e.split("/")[0] ?? "")].filter((o) => NAME.test(o)))];
       for (const owner of owners) {
         // An owner whose repos can't be listed (renamed, access lost) loses only its own warehouse scopes this time: the scopes
@@ -73,7 +77,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
 
     // A feed takes its first read as its baseline whatever the start; org and velocity scopes start a time cursor.
     async start(scope: string, since: Date | "now"): Promise<StartResult> {
-      if (scope.startsWith("feed:") || scope.startsWith("branch:")) return { kind: "token", token: "" };
+      if (scope.startsWith("feed:") || scope.startsWith("branch:") || scope.startsWith("emails:")) return { kind: "token", token: "" };
       return { kind: "time", high: isoZ(since === "now" ? now() : since.getTime()) };
     },
 
@@ -109,6 +113,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
     if (kind === "org") return orgFetch(name, r, tuning);
     if (kind === "velocity") return velocityFetch(name, r, tuning);
     if (kind === "branch") return branchFetch(name, r);
+    if (kind === "emails") return deps.config.noEmail ? emailsFetch(name, r, deps.config.noEmail) : { page: { items: [], done: true } };
     if (kind !== "feed") throw new Error(`unknown scope ${scope}`);
     // A feed has no history: its first read is its baseline.
     if (r.mode === "history") return { page: { items: [], done: true } };

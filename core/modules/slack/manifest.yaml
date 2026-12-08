@@ -120,6 +120,11 @@ connections:
         - slack_search_public_and_private
         - slack_search_channels
         - slack_search_users
+      # A filters-only `hasmy::<emoji>:` search, which Slack's search answers with an empty page, is answered by the module from
+      # `reactions.list` (src/reactions.ts); every other search goes to Slack.
+      answer:
+        - slack_search_public
+        - slack_search_public_and_private
     sends:
       slack_send_message_draft:
         none: a draft stays in the owner's own Drafts until the owner sends it; it reaches no one

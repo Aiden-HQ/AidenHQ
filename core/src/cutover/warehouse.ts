@@ -350,14 +350,17 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
     const apps = [...new Set(tables.filter((t) => APP.test(t.schema)).map((t) => t.schema))];
     await ensureAppSchemas(ctx.owner, ctx.ws, ctx.src.warehouseUrl, apps, dump);
     await deferForeignKeys(ctx.owner, ctx.ws, apps);
+    const claimed = ctx.modules?.warehouse() ?? {};
     let missing = 0;
     for (const t of tables) {
       const n = await ctx.owner.tx((tx) => targetOf(tx, t));
       // An app table made after the pre-copy has no DDL here yet; the cutover stops rather than leave its rows behind.
       if (!n && APP.test(t.schema)) throw new Error(`warehouse: ${t.schema}.${t.name} appeared after the pre-copy; drop the new core's ${t.schema} and run pre again`);
       if (!n) {
-        missing++;
-        await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "warehouse_table", ref: `${t.schema}.${t.name}`, why: "no table of that name in the new core" }));
+        // A table a module declares (`legacy_import.warehouse`) is that module's to carry, in the modules step.
+        const by = Object.entries(claimed).find(([, ts]) => ts.includes(`${t.schema}.${t.name}`))?.[0];
+        if (!by) missing++;
+        await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "warehouse_table", ref: `${t.schema}.${t.name}`, why: by ? `carried by module ${by}'s legacy_import` : "no table of that name in the new core" }));
         continue;
       }
       // An app's DDL came from `pre`; a column it added since would be left behind, so the cutover stops instead.

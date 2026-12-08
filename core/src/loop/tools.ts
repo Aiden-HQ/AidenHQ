@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
@@ -16,6 +17,7 @@ import type { Facts, ToolView } from "./render.ts";
 import { billedTurn } from "./billing.ts";
 import { coreTool, error, formMarker, Num, ok, Questions, refOf, stale, taskByNumber, type CoreResult, type CoreTool, type CoreToolView, type ToolEnv } from "./core-kit.ts";
 import { TASK_TOOLS } from "./task-tools.ts";
+import { FLEET_TOOLS } from "./fleet-tools.ts";
 
 export { refOf, type BilledCall, type Status, type ToolEnv } from "./core-kit.ts";
 
@@ -53,25 +55,34 @@ const NotifyArgs = z.object({
   ...AgentNotice.omit({ questions: true }).shape,
   task: Num.optional(),
   // As `ask`'s, with each label trimmed: a blank option would be a one-tap answer with no words.
-  questions: z.array(z.object({ question: z.string().trim().min(1).max(300), options: z.array(z.string().trim().min(1).max(100)).min(1).max(5), multi: z.boolean().optional() })).min(1).max(4).optional(),
+  // A plain list of labels (the shape this tool took before) is one-tap answers, as `actions` are.
+  questions: z.union([
+    z.array(z.object({ question: z.string().trim().min(1).max(300), options: z.array(z.string().trim().min(1).max(100)).min(1).max(5), multi: z.boolean().optional() })).min(1).max(4),
+    z.array(z.string().trim().min(1).max(200)).min(1).max(5),
+  ]).optional(),
   detail: z.string().trim().min(1).max(2_000).optional(),
   actions: z.array(z.string().trim().min(1).max(40)).min(1).max(4).optional(),
 });
 const NOTICE_TEXT = 4_000;
 // The questions as text, for every channel: numbered, each option lettered, the first marked recommended.
-const spellOut = (q: z.infer<typeof NotifyArgs>["questions"]): string =>
+type Asked = { question: string; options: string[]; multi?: boolean | undefined }[];
+const asked = (q: z.infer<typeof NotifyArgs>["questions"]): Asked | undefined => (q && q.every((x) => typeof x !== "string") ? q : undefined);
+const labels = (q: z.infer<typeof NotifyArgs>["questions"]): string[] | undefined => (q && q.every((x) => typeof x === "string") ? q : undefined);
+const spellOut = (q: Asked | undefined): string =>
   (q ?? []).map((x, n) => [`\n\n**${n + 1}. ${x.question}**${x.multi ? " (pick any)" : ""}`, ...x.options.map((o, i) => `- ${String.fromCharCode(97 + i)}) ${o}${i === 0 ? " (recommended)" : ""}`)].join("\n")).join("");
 /** The notice a `notify` records: its words, the detail quoted and the questions spelled out under them, and its one-tap
  *  answers (the actions, else a single single-choice question's options). */
-function noticeOf(p: z.infer<typeof NotifyArgs>, kind: z.infer<typeof AgentNotice>["kind"]): z.infer<typeof AgentNotice> {
+function noticeOf(p: z.infer<typeof NotifyArgs>, kind: z.infer<typeof AgentNotice>["kind"]): z.infer<typeof AgentNotice> | { tooLong: number } {
   const quoted = p.detail ? `\n\n${p.detail.split("\n").map((l) => `> ${l}`).join("\n")}` : "";
-  const spelled = spellOut(p.questions);
-  const room = Math.max(0, NOTICE_TEXT - spelled.length);
-  const head = `${p.text}${quoted}`;
-  const text = `${head.length > room ? `${head.slice(0, Math.max(0, room - 1))}…` : head}${spelled}`.slice(0, NOTICE_TEXT);
-  const one = p.questions?.length === 1 ? p.questions[0] : undefined;
-  const taps = p.actions ?? (one && !one.multi ? one.options.map((o) => o.slice(0, 200)) : undefined);
-  return { kind, text, ...(p.dedupe_key ? { dedupe_key: p.dedupe_key } : {}), ...(taps?.length ? { questions: taps } : {}) };
+  const questions = asked(p.questions);
+  // Never cut: the owner answers what they read, so a decision over the limit is refused for the agent to shorten.
+  const text = `${p.text}${quoted}${spellOut(questions)}`;
+  if (text.length > NOTICE_TEXT) return { tooLong: text.length };
+  const one = questions?.length === 1 ? questions[0] : undefined;
+  const taps = p.actions ?? labels(p.questions) ?? (one && !one.multi ? one.options.map((o) => o.slice(0, 200)) : undefined);
+  // The same words with other one-tap answers are a new notice, never the 10-minute repeat.
+  const key = p.dedupe_key ?? (taps?.length ? `taps:${createHash("sha256").update(JSON.stringify([text, taps])).digest("hex")}` : undefined);
+  return { kind, text, ...(key ? { dedupe_key: key } : {}), ...(taps?.length ? { questions: taps } : {}) };
 }
 
 /** Every core tool, in the order they are offered: the basics here, then the task tools (task-tools.ts). */
@@ -199,8 +210,9 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     text: `Tell the owner directly, on the first of their channels that delivers it. **bold**, \`code\`, - bullets and task numbers render. \`kind\`: \`decision\` needs their call (any message with \`questions\` is one), \`alert\` something wrong now, \`report\` one they scheduled (these go at once; a report always reaches them at once and is never held for the digest); \`done\` a finished result and \`info\` news wait for their 9:00 digest. \`task\`: the task it is about, this one or another open task assigned to you (by number; this task when omitted): the owner's answer lands there. The same words about the same task within 10 minutes go once (\`dedupe_key\` names that sameness yourself, on the same task). At most ${NOTIFY_LIMIT} notices about one task go until the owner writes there (a decision always goes): batch the rest into one. \`questions\`: up to 4 multiple-choice questions, each with its options (the recommended one first; \`multi\`: they may pick several), spelled out on their phone; put the context in \`text\` and the questions here, not both. They can always answer in their own words, so add no "Other" option. One single-choice question's options are one-tap answers. \`detail\`: the text a decision is about (e.g. the draft to send), quoted under the message. \`actions\`: up to 4 one-tap answers; a press sends the label as the owner's own message on the task, so write each as the exact words they'd type.`,
     schema: NotifyArgs,
     run: async ({ e, a, store, ws, name }, p) => {
-      const kind = p.questions?.length ? "decision" : p.kind;
+      const kind = asked(p.questions)?.length ? "decision" : p.kind;
       const notice = noticeOf(p, kind);
+      if ("tooLong" in notice) return error("too_long", `the message with its detail and questions is ${notice.tooLong} characters, over ${NOTICE_TEXT}: shorten the text or the detail`);
       // The brake is checked inside the step, so a replay of a notice already recorded is not counted against itself.
       const held = await a.step(name, () =>
         store.tx(async (tx) => {
@@ -218,7 +230,8 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       // A step journaled before `task` existed holds the brake's words alone.
       const refused = z.union([z.object({ code: z.string(), why: z.string() }), z.string().transform((why) => ({ code: "notify_limit", why }))]).nullable().parse(held);
       if (refused) return error(refused.code, refused.why);
-      return ok(kind === "done" || kind === "info" ? "queued for the owner's next digest" : "queued for the owner's channels");
+      // A notice with one-tap answers asks something, so it never waits for the digest (notify/index.ts).
+      return ok((kind === "done" || kind === "info") && !notice.questions ? "queued for the owner's next digest" : "queued for the owner's channels");
     },
   }),
   // Legacy's grant: the chief of staff's and the settler's, the agents that speak to the owner for the fleet.
@@ -430,7 +443,7 @@ ${fence(r.reply, "answer")}`);
     // Either a marker (an exact lookup) or `query` (the request's words, matched against tasks' titles, descriptions and comments).
     schema: z.object({ marker: z.string().min(1).max(300).optional(), query: z.string().min(1).max(300).optional(), closed: z.boolean().optional(), limit: z.number().int().min(1).max(25).optional() }),
     run: async ({ e, ws, read }, p) => {
-      if ((p.marker === undefined) === (p.query === undefined)) return error("invalid", "give `marker` or `query`, not both");
+      if ((p.marker === undefined) === (p.query === undefined)) return error("invalid", p.marker === undefined ? "the call had neither `marker` nor `query`: give one" : "give `marker` or `query`, not both");
       if (p.query !== undefined) {
         const q = p.query;
         const search = e.searchTasks;
@@ -641,8 +654,8 @@ ${fence(r.reply, "answer")}`);
   }),
   fleet_status: coreTool({
     access: "read", fenced: true, granted: true, settler: true,
-    text: "Call it with no arguments (`{}`) for the whole fleet and the live deploy. The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), connected sources that failed 3 passes in a row or need a resync, scopes whose last two finished passes read fewer records than the source held (`incomplete_sources`: counts, the last finished pass and the newest pass's own words, as data), no source pass in 10 minutes (`all_sources_silent`: `since`/`until`, `gap_ms`, `expected` true only when a boot or suspend mark shows a host sleep or restart, with its `reason` (a heartbeat that went stale on a running host is an incident, not a note)), and modules that report their own work failing (`degraded_modules`, their words as data). `deploy` is the live deploy, read from the updater now: the release running and its `product` commit, `healthy` (only once an update settled good), `phase`, `since` (when the last update run began), the `previous` release, an `update_waiting`, and the last update's error. The fleet's settler may pass `agent` (an agent's key, as core__team lists them) for that agent's handbook, skills, grants, latest 20 runs and memory, to review it.",
-    schema: z.object({ agent: z.string().min(1).max(100).optional(), owner_after: z.number().int().positive().optional() }),
+    text: "Call it with no arguments (`{}`) for the whole fleet and the live deploy. The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), connected sources that failed 3 passes in a row or need a resync, scopes whose last two finished passes read fewer records than the source held (`incomplete_sources`: counts, the last finished pass and the newest pass's own words, as data), no source pass in 10 minutes (`all_sources_silent`: `since`/`until`, `gap_ms`, `expected` true only when a boot or suspend mark shows a host sleep or restart, with its `reason` (a heartbeat that went stale on a running host is an incident, not a note)), and modules that report their own work failing (`degraded_modules`, their words as data). `deploy` is the live deploy, read from the updater now: the release running and its `product` commit, `healthy` (only once an update settled good), `phase`, `since` (when the last update run began), the `previous` release, an `update_waiting`, and the last update's error. It also lists what the legacy detector raised: failures shared by 3+ tasks in 30 minutes (`shared_failures`, the error as data), a task whose runs failed the same way 3 times in 30 minutes (`repeat_failures`), runs alternating between two agents (`ping_pong`), runs going over 3 hours (`long_runs`), a task whose writes of one tool were refused 5 times with nothing moving since (`reject_loops`, with the newest refusal's words), writes with the AI reviewer over 15 minutes (`review_stalls`), open tasks for one agent with the same title (`duplicate_tasks`), tasks blocked on each other in a ring (`blocked_cycles`), an owner chat message unanswered for 15 minutes (`unanswered_chats`), and a day's spend over twice the prior week's daily average (`spend_spike`); each row's `since` is when its condition began. The fleet's settler may pass `agent` (an agent's key, as core__team lists them) for that agent's handbook (a page of 6,000 characters: `from` reads on where it says), skills, grants, latest 20 runs and memory, to review it.",
+    schema: z.object({ agent: z.string().min(1).max(100).optional(), owner_after: z.number().int().positive().optional(), from: z.number().int().min(0).optional() }),
     run: async ({ e, a, store, ws, name }, p) => {
       // One transaction: the attempt still holds its task and its agent is still the settler when the read is taken, and a
       // replay returns the journaled answer of that same check.
@@ -651,7 +664,7 @@ ${fence(r.reply, "answer")}`);
         if (p.agent === undefined) return { status: await fleetStatus(tx, ws, e.now(), p.owner_after) };
         const settler = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, a.agent]);
         if (!settler.rowCount) return { refused: true };
-        return { agent: (await agentReview(tx, ws, p.agent, (id) => memoryView(tx, ws, AgentId.parse(id)))) ?? null };
+        return { agent: (await agentReview(tx, ws, p.agent, { memory: (id) => memoryView(tx, ws, AgentId.parse(id)), from: p.from ?? 0 })) ?? null };
       };
       // The fleet read carries the live deploy: the updater's answer, read in the same journaled step.
       const out = await a.step(name, async () => {
@@ -683,7 +696,7 @@ ${fence(r.reply, "answer")}`);
       return ok(JSON.stringify(out));
     },
   }),
-}), ...Object.entries(TASK_TOOLS)]);
+}), ...Object.entries(TASK_TOOLS), ...Object.entries(FLEET_TOOLS)]);
 
 /** The core tool `tool` names, if it is one. */
 export const coreToolOf = (tool: string): CoreTool | undefined => CORE_TOOLS.get(tool);
