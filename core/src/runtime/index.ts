@@ -739,7 +739,13 @@ export async function startCore(
   // Behind the reopen gate with the other writers: a held kernel starts or stops no module.
   let modulesLive: Awaited<ReturnType<typeof startModuleConvergence>> | undefined;
   const startModulesLive = async () => {
-    if (host && !closing) modulesLive = await startModuleConvergence(store, host, modulesChanged);
+    if (host && !closing)
+      modulesLive = await startModuleConvergence(store, host, async (changed) => {
+        await modulesChanged(changed);
+        // A module starting or stopping changes which compose services exist: replay the complete enabled set now, rather than wait
+        // for the next poll or a settings save.
+        await writers?.hostApply.reconcile().catch((err: unknown) => console.error("settings: replaying the host state after a module change failed", err));
+      });
   };
   // Held: no scheduler pass, no reconcile (it settles sends) and no subscription position moves until the reopen row exists.
   let writers: ReturnType<typeof startWriters> | undefined;

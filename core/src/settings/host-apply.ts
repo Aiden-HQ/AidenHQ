@@ -1,10 +1,10 @@
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
 import { Actor, Authority, HostConfig, HostResult, WorkspaceId } from "../kinds/index.ts";
-import { asEnv, connectedValue, doorService, moduleServices, SERVICE_CORE_SETTINGS } from "../modhost/index.ts";
+import { asEnv, connectedValue, doorService, moduleServices, SERVICE_CORE_SETTINGS, serviceSettings } from "../modhost/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { SettingsPorts } from "./kinds.ts";
-import { ctxOf, HOST_KEYS, hostSubject, lockSubjects, save } from "./revisions.ts";
+import { ctxOf, HOST_KEYS, hostSubjectIn, lockSubjects, save } from "./revisions.ts";
 import { Subject } from "./decide.ts";
 
 export { HostConfig, HostResult };
@@ -18,7 +18,10 @@ const HOST_LOCK = 7_204_118_005;
 const DNS_NAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const On = z.object({ on: z.boolean() }).catch({ on: false });
 const ChangeRow = z.object({ subject_key: z.string(), subject: Subject, after: z.unknown(), rev: z.number() });
+type ChangeRow = z.infer<typeof ChangeRow>;
+const ModuleRow = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), enabled: z.boolean(), services: z.unknown() });
 type Pending = z.infer<typeof Pending>;
+const hasServices = (v: unknown): boolean => typeof v === "object" && v !== null && !Array.isArray(v) && Object.keys(v).length > 0;
 
 /**
  * Pushes revisions that touch host settings (or a foreign-runtime module) to the updater, one at a time, oldest first,
@@ -36,8 +39,12 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   let lastSent: string | null = null;
   const signature = (b: HostConfig) => JSON.stringify([b.app_hosts ?? [], b.foreign_enabled, b.foreign_env, b.module_services, b.module_door]);
 
-  const changesOf = async (tx: Tx, ws: WorkspaceId, id: string) =>
-    (await tx.query("select subject_key, subject, after, rev from core.revision_changes where workspace_id = $1 and revision_id = $2", [ws, id])).rows.map((r) => ChangeRow.parse(r)).filter((c) => hostSubject(c.subject, ws, ports));
+  const changesOf = async (tx: Tx, ws: WorkspaceId, id: string) => {
+    const rows = (await tx.query("select subject_key, subject, after, rev from core.revision_changes where workspace_id = $1 and revision_id = $2", [ws, id])).rows.map((r) => ChangeRow.parse(r));
+    const out: ChangeRow[] = [];
+    for (const c of rows) if (await hostSubjectIn(tx, c.subject, ws, ports)) out.push(c);
+    return out;
+  };
 
   const mark = (tx: Tx, ws: WorkspaceId, id: string, state: "applied" | "superseded" | "failed", detail?: string) =>
     tx.query("update core.revisions set host_state = $3, host_detail = $4 where workspace_id = $1 and id = $2 and host_state = 'pending'", [ws, id, state, detail ?? null]);
@@ -58,12 +65,27 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     };
     const out: Record<string, unknown> = {};
     for (const key of HOST_KEYS) out[key] = await asOf(key);
-    // Each foreign-runtime module as of r too: its latest change at or before r that did not fail, else what the host ran
-    // before the module's first change (never a later revision's `before`, which may be a failed switch), else its row now.
+    // Every module row, not only the loaded ones. A module enabled in core.modules but not loaded yet (a cutover importing,
+    // convergence retrying, a start race) must still count as desired host state: its compose services exist already and must
+    // not be pruned by a push that only saw the loaded registry.
+    const facts = ports.modules(ws);
+    const factByName = new Map(facts.map((m) => [m.name, m]));
+    const rows = (await tx.query("select name, tier, enabled, services from core.modules where workspace_id = $1", [ws])).rows.map((r) => ModuleRow.parse(r));
+    const rowByName = new Map(rows.map((r) => [r.name, r]));
+    const adapters = new Set((await tx.query("select distinct module from core.connections where workspace_id = $1 and transport->>'kind' = 'adapter'", [ws])).rows.map((r) => String(r.module)));
+    // Each candidate as of r: its latest change at or before r that did not fail, else what the host ran before the module's first
+    // change (never a later revision's `before`, which may be a failed switch), else its row now.
     const foreign: string[] = [];
     const own: string[] = [];
-    for (const m of ports.modules(ws).filter((x) => x.foreign)) {
-      const key = `module:${m.name}`;
+    for (const name of [...new Set([...factByName.keys(), ...rowByName.keys()])].sort()) {
+      const fact = factByName.get(name);
+      const row = rowByName.get(name);
+      const official = (fact?.tier ?? row?.tier) === "official";
+      // Loaded facts are the manifest's truth. Without them, the row's persisted service declarations (and an adapter connection) say
+      // whether this enabled module owns a compose service; a non-service module is never sent as foreign.
+      const capable = fact ? fact.foreign : official ? hasServices(row?.services) || adapters.has(name) : hasServices(row?.services);
+      if (!capable) continue;
+      const key = `module:${name}`;
       const asOf = await tx.query(
         `select c.after from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
          where c.workspace_id = $1 and c.subject_key = $2 and v.seq <= $3 and coalesce(v.host_state, '') not in ('failed', 'superseded') order by v.seq desc limit 1`,
@@ -74,17 +96,16 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
          where c.workspace_id = $1 and c.subject_key = $2 order by v.seq limit 1`,
         [ws, key],
       );
-      const now$ = asOf.rows[0] || first?.rows[0] ? undefined : await tx.query("select enabled from core.modules where workspace_id = $1 and name = $2", [ws, m.name]);
       // A reset journals `after: null` and restored the manifest's seeded value; `before` is always the effective value.
       const seeded = async () => (await tx.query("select seeded from core.subject_revs where workspace_id = $1 and subject_key = $2", [ws, key])).rows[0]?.seeded;
       const was = asOf.rows[0] ? (asOf.rows[0].after ?? (await seeded())) : first?.rows[0]?.before;
-      const on = asOf.rows[0] || first?.rows[0] ? On.parse(was ?? {}).on : now$?.rows[0]?.enabled === true;
-      if (on) (m.tier === "official" ? foreign : own).push(m.name);
+      const on = asOf.rows[0] || first?.rows[0] ? On.parse(was ?? {}).on : row?.enabled === true;
+      if (on) (official ? foreign : own).push(name);
     }
     foreign.sort();
     // An enabled official adapter's environment: each variable's setting as of r (a list joined by commas, as an adapter reads it).
     const foreignEnv: Record<string, Record<string, string>> = {};
-    for (const m of ports.modules(ws).filter((x) => x.tier === "official" && foreign.includes(x.name) && x.adapterEnv)) {
+    for (const m of facts.filter((x) => x.tier === "official" && foreign.includes(x.name) && x.adapterEnv)) {
       const env: Record<string, string> = {};
       for (const [name, ref] of Object.entries(m.adapterEnv ?? {})) {
         const v = await asOf(/^\$\{settings\.(.+)\}$/.exec(ref)?.[1] ?? "");
@@ -94,18 +115,22 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     }
     // An enabled official module's own services fill `${settings.<key>}` (and test `when`) in the release's entries: the values of the
     // settings their manifest reads, its own and the owner's name and email, by key, in the same channel.
-    for (const m of ports.modules(ws).filter((x) => x.tier === "official" && foreign.includes(x.name) && !x.adapterEnv && x.serviceSettings?.length)) {
+    for (const name of foreign) {
+      const m = factByName.get(name);
+      if ((m?.tier ?? rowByName.get(name)?.tier) !== "official" || m?.adapterEnv) continue;
+      const keys = m?.serviceSettings?.length ? m.serviceSettings : serviceSettings(rowByName.get(name)?.services);
+      if (!keys.length) continue;
       const values: Record<string, string> = {};
-      for (const k of m.serviceSettings ?? []) {
+      for (const k of keys) {
         // A setting of the module's own (or the owner's name and email) first; a service that serves a connection runs only while it is
         // connected (Whisper for the Telegram bot's voice notes).
-        if (ctx.catalog.decl(k)?.module === m.name || SERVICE_CORE_SETTINGS.includes(k)) values[k] = asEnv(await asOf(k));
+        if (ctx.catalog.decl(k)?.module === name || SERVICE_CORE_SETTINGS.includes(k)) values[k] = asEnv(await asOf(k));
         else {
           const served = await connectedValue(tx, ws, k);
           if (served !== undefined) values[k] = served;
         }
       }
-      foreignEnv[m.name] = values;
+      foreignEnv[name] = values;
     }
     // A module's own service reads only settings the catalog gives that module, as of r.
     const services = await moduleServices(tx, ws, own, async (module, key) => (ctx.catalog.decl(key)?.module === module ? asOf(key) : undefined));
@@ -183,12 +208,12 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     else await failed(r, res.detail ?? "the updater could not apply it");
   }
 
-  async function pass(): Promise<void> {
+  async function pass(force = false): Promise<void> {
     if (!updater) return;
     const lock = await store.pool.connect();
     try {
       if (!(await lock.query("select pg_try_advisory_lock($1) as ok", [HOST_LOCK])).rows[0]?.ok) return;
-      await drain();
+      await drain(force);
     } finally {
       await lock.query("select pg_advisory_unlock($1)", [HOST_LOCK]).catch(() => undefined);
       lock.release();
@@ -196,19 +221,20 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   }
 
   // Once per start with nothing pending: the current host state goes to the updater as it stands, so an adapter enabled by default (or
-  // by an import that changed no setting) is placed after a cutover or an updater reinstall. The updater changes nothing that is the same.
+  // by an import that changed no setting) is placed after a cutover or an updater reinstall. `reapply` asks the updater to render and
+  // start that state even when config.json already says the same: an earlier apply may have left compose without its module services.
   async function startup(): Promise<void> {
     if (started || !updater || o.startup === false) return;
     const row = (await store.pool.query("select w.id as workspace_id, coalesce((select max(seq) from core.revisions v where v.workspace_id = w.id), 0) as seq from core.workspaces w order by w.created_at limit 1")).rows[0];
     if (!row) return;
     const b = await store.tx((tx) => body(tx, Pending.parse({ workspace_id: row.workspace_id, id: "startup", seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null })));
-    const res = HostResult.safeParse(await updater.config(b));
+    const res = HostResult.safeParse(await updater.config({ ...b, reapply: true }));
     started = res.success && res.data.state === "applied";
     if (started) lastSent = signature(b);
     if (!started) console.error("settings: the updater did not take the startup state; it is pushed again at the next pass");
   }
 
-  async function drain(): Promise<void> {
+  async function drain(force = false): Promise<void> {
     if (!updater) return;
     const pendingRows = async () => (await store.pool.query("select workspace_id, id, seq, by, authority, via, undoes from core.revisions where host_state = 'pending' order by seq")).rows.map((r) => Pending.parse(r));
     // A kernel that restarted mid-push reconciles from the last config the updater finished, before pushing again.
@@ -221,7 +247,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     for (;;) {
       if (closed) return;
       const [r] = await pendingRows();
-      if (!r) return startup().then(syncHosts);
+      if (!r) return started ? syncHosts(force) : startup().then(() => syncHosts(false));
       const superseded = await store.tx(async (tx) => {
         const mine = await changesOf(tx, r.workspace_id, r.id);
         // Nothing the updater applies (its module is no longer foreign): settle it rather than block the queue.
@@ -252,20 +278,20 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   // With nothing pending: an app shared at another hostname (a Board change that is no settings revision) is a change of the
   // tunnel's routes, and a connection coming or going changes which services run; both are pushed as the current state; the updater
   // changes nothing that is the same.
-  async function syncHosts(): Promise<void> {
+  async function syncHosts(force = false): Promise<void> {
     if (!updater || !started || lastSent === null) return;
     const row = (await store.pool.query("select w.id as workspace_id, coalesce((select max(seq) from core.revisions v where v.workspace_id = w.id), 0) as seq from core.workspaces w order by w.created_at limit 1")).rows[0];
     if (!row) return;
     const b = await store.tx((tx) => body(tx, Pending.parse({ workspace_id: row.workspace_id, id: `hosts:${Date.now()}`, seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null })));
-    if (signature(b) === lastSent) return;
-    const res = HostResult.safeParse(await updater.config(b));
+    if (!force && signature(b) === lastSent) return;
+    const res = HostResult.safeParse(await updater.config(force ? { ...b, reapply: true } : b));
     if (res.success && res.data.state === "applied") lastSent = signature(b);
     else console.error(`settings: the updater did not take the host state (${res.success ? (res.data.detail ?? "failed") : "malformed"}); it is pushed again at the next pass`);
   }
 
   // One pass at a time; an unreachable updater leaves revisions pending for the next pass.
-  const kick = (): Promise<void> => {
-    running = running.then(pass).catch((err: unknown) => console.error("settings: host apply waits for the updater:", err instanceof Error ? err.message : err));
+  const kick = (force = false): Promise<void> => {
+    running = running.then(() => pass(force)).catch((err: unknown) => console.error("settings: host apply waits for the updater:", err instanceof Error ? err.message : err));
     return running;
   };
   const sub = store.listen("core_settings", { notify: () => void kick(), reconnected: () => void kick() });
@@ -273,6 +299,8 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   void kick();
   return {
     kick,
+    // A module started or stopped (or the kernel's load finished): replay the complete host state, never only when its signature moved.
+    reconcile: () => kick(true),
     async close() {
       closed = true;
       clearInterval(timer);

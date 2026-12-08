@@ -278,6 +278,51 @@ test("a kernel that starts with nothing pending tells the updater the current st
   expect(u.pushes.map((p) => [p.revision, p.foreign_enabled, p.foreign_env])).toEqual([["startup", ["chat"], { chat: { CHAT_EXCLUDE_CHATS: "" } }]]);
 });
 
+test("a module change replays the complete host state even when its signature is unchanged", async () => {
+  const x = (w = await settingsWorld());
+  await x.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled, services) values ($1, 'monitoring', 'official', 'd', 'loaded', true, $2)", [
+    x.ws,
+    JSON.stringify({ prometheus: { image: "prometheus", port: 9090, limits: { memory: "128m", cpus: 1 } } }),
+  ]);
+  const u = fakeUpdater();
+  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
+  cleanups.push(() => host.close());
+  await host.kick();
+  await host.reconcile();
+  expect(u.pushes.map((p) => [p.foreign_enabled, p.reapply])).toEqual([[["monitoring"], true], [["monitoring"], true]]);
+});
+
+test("a startup push names an enabled module from core.modules even before the module host has loaded it", async () => {
+  const x = (w = await settingsWorld());
+  // Its row is what the apply has to preserve; the registry has no facts for it yet.
+  await x.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled, services) values ($1, 'monitoring', 'official', 'd', 'loaded', true, $2)", [
+    x.ws,
+    JSON.stringify({ prometheus: { image: "prometheus", port: 9090, env: { OWNER: "${settings.owner_email}" }, limits: { memory: "128m", cpus: 1 } } }),
+  ]);
+  const u = fakeUpdater();
+  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
+  cleanups.push(() => host.close());
+  await host.kick();
+  expect(u.pushes.map((p) => [p.revision, p.foreign_enabled, p.foreign_env, p.reapply])).toEqual([["startup", ["monitoring"], { monitoring: { owner_email: "" } }, true]]);
+});
+
+test("disabling the last enabled module still removes its services before it loads", async () => {
+  const x = (w = await settingsWorld());
+  await x.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled, services) values ($1, 'monitoring', 'official', 'd', 'loaded', true, $2)", [
+    x.ws,
+    JSON.stringify({ prometheus: { image: "prometheus", port: 9090, limits: { memory: "128m", cpus: 1 } } }),
+  ]);
+  const u = fakeUpdater();
+  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000, startup: false });
+  cleanups.push(() => host.close());
+  u.box.down = true;
+  const off = await x.s.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "module", module: "monitoring" }, value: { on: false }, base: await x.rev("module:monitoring") }], "board");
+  if ("kind" in off) throw new Error(off.why);
+  u.box.down = false;
+  await host.kick();
+  expect(u.pushes.map((p) => [p.revision, p.foreign_enabled])).toEqual([[off.revision, []]]);
+});
+
 test("a failed apply rolls back only the subjects it still holds", async () => {
   const { x, u, host, states } = await hostWorld();
   u.box.down = true;

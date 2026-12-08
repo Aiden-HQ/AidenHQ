@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { Actor, Authority, refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import { syncTeams } from "../modhost/index.ts";
+import { serviceSettings, syncTeams } from "../modhost/index.ts";
 import type { Tx } from "../store/index.ts";
 import { catalogOf, type Catalog } from "./catalog.ts";
 import { CORE_SETTINGS } from "./core-settings.ts";
@@ -99,7 +99,7 @@ async function stale(tx: Tx, ws: WorkspaceId, c: Change, locked: Locked, ctx: Ki
 }
 
 /** A subject the updater applies: one of its settings, or a module that runs a foreign-runtime service. */
-export function hostSubject(s: Subject, ws: WorkspaceId, ports: SettingsPorts): boolean {
+function hostSubject(s: Subject, ws: WorkspaceId, ports: SettingsPorts): boolean {
   if (s.kind === "setting") return HOST_KEYS.some((k) => k === s.key) || ports.modules(ws).some((m) => (m.foreign && (m.serviceSettings ?? []).includes(s.key)) || (m.foreign && m.tier === "official" && Object.values(m.adapterEnv ?? {}).some((v) => v === `\${settings.${s.key}}`)));
   if (s.kind === "module") {
     const name = s.module;
@@ -107,7 +107,28 @@ export function hostSubject(s: Subject, ws: WorkspaceId, ports: SettingsPorts): 
   }
   return false;
 }
-const touchesHost = (changes: Change[], ctx: KindCtx, ws: WorkspaceId) => changes.some((c) => hostSubject(c.subject, ws, ctx.ports));
+const hasServices = (v: unknown): boolean => typeof v === "object" && v !== null && !Array.isArray(v) && Object.keys(v).length > 0;
+
+/** As `hostSubject`, but also reads a module's row when the registry has not loaded it yet (a setting it declares, or its own services). */
+export async function hostSubjectIn(tx: Tx, s: Subject, ws: WorkspaceId, ports: SettingsPorts): Promise<boolean> {
+  if (hostSubject(s, ws, ports)) return true;
+  if (s.kind === "setting") {
+    const { rows } = await tx.query("select services from core.modules where workspace_id = $1 and enabled", [ws]);
+    return rows.some((r) => serviceSettings(r.services).includes(s.key));
+  }
+  if (s.kind !== "module") return false;
+  const { rows } = await tx.query("select tier, services from core.modules where workspace_id = $1 and name = $2", [ws, s.module]);
+  const row = rows[0];
+  if (!row) return false;
+  if (row.tier !== "official") return hasServices(row.services);
+  if (hasServices(row.services)) return true;
+  return (await tx.query("select 1 from core.connections where workspace_id = $1 and module = $2 and transport->>'kind' = 'adapter'", [ws, s.module])).rowCount === 1;
+}
+
+const touchesHost = async (tx: Tx, changes: Change[], ctx: KindCtx, ws: WorkspaceId) => {
+  for (const c of changes) if (await hostSubjectIn(tx, c.subject, ws, ctx.ports)) return true;
+  return false;
+};
 
 /**
  * One revision. Refusals all come before the first write (Decision 2): parse, lock in sorted order, compare every base,
@@ -151,7 +172,7 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
   plan.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   // Host revisions take their sequence number in commit order, so the updater applies them in the order they landed. The
   // lock comes before any write (and so before the event head an effect may take).
-  const host = touchesHost(changes, ctx, ws);
+  const host = await touchesHost(tx, changes, ctx, ws);
   if (host) await tx.query("select pg_advisory_xact_lock(hashtext('core.revisions.host:' || $1))", [ws]);
   // ---- Writes from here on.
   const revision = randomUUID();

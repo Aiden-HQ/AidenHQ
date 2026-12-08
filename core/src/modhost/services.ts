@@ -47,12 +47,12 @@ const megabytes = (memory: string) => Number(memory.slice(0, -1)) * (memory.ends
 export const asEnv = (v: unknown) => (typeof v === "string" ? v : v === undefined || v === null ? "" : JSON.stringify(v));
 
 /**
- * The host-apply body's `module_services`: every service of the named local and third-party modules that are loaded,
+ * The host-apply body's `module_services`: every service of the named local and third-party modules, loaded or still loading,
  * with each `${settings.<key>}` in its environment resolved through `setting` (the module's own setting, or nothing). An official module's services are never
  * here: they are the release's foreign runtimes, switched by `foreign_enabled`.
  */
 export async function moduleServices(tx: Tx, ws: WorkspaceId, modules: string[], setting: (module: string, key: string) => Promise<unknown>): Promise<ModuleServiceSpec[]> {
-  const { rows } = await tx.query("select name, tier, services from core.modules where workspace_id = $1 and name = any($2) and state = 'loaded' and tier <> 'official' order by name", [ws, modules]);
+  const { rows } = await tx.query("select name, tier, services from core.modules where workspace_id = $1 and name = any($2) and tier <> 'official' order by name", [ws, modules]);
   const out: ModuleServiceSpec[] = [];
   for (const r of rows.map((x) => Row.parse(x))) {
     for (const [service, s] of Object.entries(r.services).sort(([a], [b]) => a.localeCompare(b))) {
