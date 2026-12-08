@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { buildCacheCeilingGb, CommandFailed, dockerHost, hostSetup, mergeDaemon, Paths, type Exec } from "../../src/updater/index.ts";
+import { buildCacheCeilingGb, CommandFailed, dockerHost, hostSetup, mergeDaemon, Paths, reason, type Exec } from "../../src/updater/index.ts";
 
 const RUNSC = "/usr/bin/runsc";
 const diskBytes = (path: string) => {
@@ -230,6 +230,16 @@ test("a digest-pinned image the host holds is not pulled; a missing one and a ta
   const quiet = spyOn(console, "error").mockImplementation(() => undefined);
   try { await host.pull([held, missing, tagged]); } finally { quiet.mockRestore(); }
   expect(seen.filter((c) => c.startsWith("docker pull"))).toEqual([`docker pull --quiet ${missing}`, `docker pull --quiet ${tagged}`]);
+});
+
+test("a step's reason drops Docker's warnings and keeps a cause that comes first or last", () => {
+  const warn = 'time="t" level=warning msg="Found orphan containers (aidenhq-x-1)"\n'.repeat(30);
+  expect(reason({ out: "", err: `${warn}dependency failed to start` })).toBe("dependency failed to start");
+  const restore = reason({ out: "", err: `pg_restore: error: could not execute query: ERROR: permission denied\nCommand was: ${"x".repeat(900)}` });
+  expect(restore).toContain("permission denied");
+  const compose = reason({ out: "", err: `${" Container a-1 Starting\n".repeat(60)}Error response from daemon: port is already allocated` });
+  expect(compose).toContain("port is already allocated");
+  expect(compose.length).toBeLessThan(420);
 });
 
 test("CommandFailed keeps both streams whole in detail() and only the end in its message", () => {

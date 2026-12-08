@@ -507,5 +507,6 @@ describe("a failed step's reason", () => {
     const s = await t.run();
     expect(s.phase).not.toBe("good");
     expect(String(s.why)).toContain("dependency failed to start: container aidenhq-postgres-1 exited (0)");
+    expect(String(s.why)).not.toContain("orphan");
   });
 });
