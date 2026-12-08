@@ -58,7 +58,7 @@ describe("ported connection modules", () => {
   test("a Slack search that names no workspace runs in every connected one", () => {
     const c = manifestOf("slack").connections?.slack;
     expect(c?.accounts).toBe("many");
-    expect(c?.tools.sweep).toEqual(["slack_search_public", "slack_search_public_and_private"]);
+    expect(c?.tools.sweep).toEqual(["slack_search_public", "slack_search_public_and_private", "slack_search_channels", "slack_search_users"]);
   });
 
   test("a signed tool names a field its fixture lists, and a fixture lists every tagged tool of its connection", () => {
