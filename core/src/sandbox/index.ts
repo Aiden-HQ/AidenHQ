@@ -19,7 +19,7 @@ export { startPrebuilder } from "./prebuild.ts";
 export { MODULE_BOUNDS, proposalRefusal } from "./propose.ts";
 export { APP_BOUNDS, appCode, digestOf, ownApp, ownRepo, type AppChanges, type AppCode } from "./app-code.ts";
 export { githubPulls, ownerTickets, PublishArgs, publishApp, publishRefusal, repoRefusal, type OwnerTickets, type PullApi } from "./publish-app.ts";
-export { applyLibrary, filesOf, LibraryArgs } from "./library.ts";
+export { applyLibrary, filesOf, LibraryArgs, routineModule } from "./library.ts";
 export { codePush, openPrFacts, publishScopeRefusal, securityPrsOpen, unverifiedFacts, type PublishFacts, type PushDeps, type PushScope } from "./push.ts";
 export { publishParts, type Branch, type Part, type Ship } from "./publish.ts";
 export { localChanges, LocalRefused, type LocalChanges } from "./local-changes.ts";
