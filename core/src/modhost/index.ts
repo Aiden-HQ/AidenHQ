@@ -42,7 +42,7 @@ import { errText } from "../kinds/index.ts";
 
 export { adapterClient, adapterKeys, mcpCall, type AdapterAt, type AdapterCall, type AdapterClient } from "./adapter-client.ts";
 export { ADDED_CALLBACK, ADDED_MODULE, propose, type Added, type AddedAuth, type AddedDef, type AddedTool } from "./added.ts";
-export { appSchema, appSources, appTokenSecret, mountAppCalls, type Apps } from "./apps.ts";
+export { appLogin, appSchema, appSources, appTokenSecret, mountAppCalls, type Apps } from "./apps.ts";
 export { log as logRole, lockRole, setRole } from "./app-roles.ts";
 export { canaryApp, checkTestSession, endTestSession, mintTestSession, TestUser } from "./test-sessions.ts";
 export { AppIdentity, MyApps, appUrl, appUrls, createGate, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type Gate, type GateDeps } from "./gate.ts";

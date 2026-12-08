@@ -40,6 +40,13 @@ const CUTOVER_S = 45;
 // runs); under CHECK_MIN_S they are not started and the record says so.
 const CHECK_MAX_S = 75;
 const CHECK_MIN_S = 20;
+// What the health wait leaves for the checks when they run: CHECK_MIN_S, postCheck's own 5 s margin and a poll's overshoot.
+const CHECK_ROOM_S = CHECK_MIN_S + 5 + POLL_MS / 1000 + 3;
+
+/** The health wait: the app's grace (or a caller's shorter one), ending early enough to leave `reserveS`, and the checks their room. */
+export function graceFor(o: { grace: number; shorter?: number | undefined; leftS: number; reserveS: number; checks: Checks }): number {
+  return Math.max(Math.min(o.grace, o.shorter ?? Infinity, o.leftS - o.reserveS - (o.checks === "none" ? 0 : CHECK_ROOM_S)), 1);
+}
 // How long a deploy waits for its image to build before it answers `building`: its own budget fits in the rest of the call.
 const BUILD_WAIT_S = 100;
 // An image built from source on this server: its local id.
@@ -129,6 +136,8 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
   }
   // The running generation may be ahead of this table (a start whose record was lost): never reuse a generation.
   const gen = Math.max(num(rows[0]?.gen ?? 1), (running?.gen ?? 0) + 1);
+  // Under the app's claim no other operation runs: a generation still `starting` was cut off by a kernel restart.
+  await ctx.db.query("update deploys set state = 'failed', detail = 'cut off before it was routed (the kernel restarted)' where app = $1 and state = 'starting'", [name]);
   await ctx.db.query("insert into deploys (app, gen, image, sha, kind, state, auto_token, run) values ($1, $2, $3, $4, $5, 'starting', $6, $7)", [name, gen, image, sha, kind, autoAsk, runJson(settings)]);
   const fail = async (detail: string, started = true, hold?: Outcome["hold"]): Promise<Outcome> => {
     await ctx.db.query("update deploys set state = 'failed', detail = $3, started = $4 where app = $1 and gen = $2", [name, gen, detail.slice(0, 2000), started]);
@@ -143,8 +152,7 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
   if (!isMap(started) || !statusOf(started)) return fail("the launcher answered no status");
   const liveness = started.liveness === true;
   const first = statusOf(started);
-  const left = Math.floor((endsAt - Date.now()) / 1000);
-  const graceS = Math.max(Math.min(num(started.grace_sec) || 60, shorter ?? Infinity, left - reserveS), 1);
+  const graceS = graceFor({ grace: num(started.grace_sec) || 60, shorter, leftS: Math.floor((endsAt - Date.now()) / 1000), reserveS, checks });
   const deadline = Date.now() + graceS * 1000;
   // Judged by its health path, or (no health.url) by staying up, without a restart, through the whole grace.
   const proven = (s: Status | null) => s?.gen === gen && (liveness ? s.state === "running" && s.restarts === first?.restarts && Date.now() >= deadline : s.healthy);
@@ -192,7 +200,9 @@ type Verdict = { ok: true; note: string } | { ok: false; why: string; unsafe?: t
 // apps-mcp's verify). One attempt. Record text is generated (`summary`), never the page's or the app's own words.
 async function postCheck(ctx: HostApi, name: string, gen: number, mode: "full" | "identity", until: number): Promise<Verdict> {
   const seconds = Math.min(CHECK_MAX_S, Math.floor((until - Date.now()) / 1000) - 5);
-  if (seconds < CHECK_MIN_S) return { ok: true, note: "checks not run: no time left in this call" };
+  // A deploy is never routed unchecked: one whose start ate the checks' time (a slow pull) fails and is deployed again; a rollback
+  // target, checked when it was deployed, goes back as before.
+  if (seconds < CHECK_MIN_S) return mode === "full" ? { ok: false, why: "the post-deploy checks had no time left in this call (a slow start): deploy again" } : { ok: true, note: "checks not run: no time left in this call" };
   let result: Awaited<ReturnType<typeof checkApp>>;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
