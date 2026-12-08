@@ -3,7 +3,7 @@
 // when the owner gave a dead-man URL, a GET every 5 minutes while `/ready` is ok. It works while the kernel is down.
 import { z } from "zod";
 import { RESERVED } from "./compose.ts";
-import { publicIPv4Problem } from "./exposure.ts";
+import { publicIPv4Problem } from "./caddy.ts";
 import type { StateStore } from "./state.ts";
 
 const DISK_MS = 15 * 60_000;

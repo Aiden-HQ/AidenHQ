@@ -7,10 +7,6 @@
 .app:not(.mobile) .setup-overlay { top: 52px; }
 @media (width > 1000px) { .app:has(.ask-aiden > .ui-side) .setup-overlay { right: clamp(25rem, 28vw, 32.5rem); } }
 .setup-page { margin: 0 auto; width: 100%; max-width: 1680px; }
-@container (width >= 1000px) {
-  .setup-grid { grid-template-columns: minmax(0, 3fr) minmax(340px, 2fr); }
-  .setup-side { position: sticky; top: var(--page-top); }
-}
 .setup-card { display: grid; gap: 12px; padding: 18px 20px; min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
 .setup-step h2 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: var(--text-lg); font-weight: 600; letter-spacing: -0.01em; }
 .setup-num { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--radius-md); font-size: var(--text-sm); font-weight: 700; color: var(--accent-text); background: var(--accent); }
@@ -30,10 +26,8 @@
 .setup-ok-line { margin: 0; font-weight: 600; color: var(--ok-text); }
 .setup-actions { display: flex; gap: 8px; }
 .setup-paired { align-items: center; flex-wrap: wrap; gap: 12px; }
-.setup-error { margin: 0; padding: 9px 12px; border-radius: var(--radius-md); font-size: var(--text-base); color: var(--bad-text); background: color-mix(in srgb, var(--danger) 9%, var(--surface)); border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border)); }
 .setup-hint { margin: 0; font-size: var(--text-sm); color: var(--muted); }
 .setup-card > .btn { justify-self: start; }
-.setup-bad { color: var(--bad-text); }
 .setup-field input[aria-invalid="true"] { border-color: var(--danger); }
 .setup-steps code { padding: 1px 5px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border); font-size: var(--text-sm); white-space: nowrap; }
 /* A value and its Copy wrap as one unit; a long address (`.long`) may break only at its slashes. */

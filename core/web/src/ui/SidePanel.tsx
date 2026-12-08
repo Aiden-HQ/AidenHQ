@@ -2,7 +2,7 @@
 // and its own buttons (history, close), the body, and a footer for the composer. Non-modal: the page stays usable; Escape
 // closes it and focus goes back to what opened it. Full height of its slot, --pane-w wide; a full-screen sheet on a phone.
 import { useId } from "react";
-import { usePane } from "./DetailPane";
+import { usePane } from "./pane";
 
 export function SidePanel({ open, onClose, title, sub, face, headerActions, footer, children }: { open: boolean; onClose: () => void; title: React.ReactNode; sub?: React.ReactNode; face?: React.ReactNode; headerActions?: React.ReactNode; footer?: React.ReactNode; children: React.ReactNode }) {
   const p = usePane(open, onClose);

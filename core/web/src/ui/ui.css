@@ -52,13 +52,6 @@
 .ui-none { color: var(--faint); }
 
 /* ------------------------------------------------------------ status and tags */
-/* A task's state (TaskState.tsx): the dot and word, what it is doing or waiting for, and a warning when an agent must act. */
-.ts { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; font-size: var(--text-sm); white-space: nowrap; }
-.ts > .ui-status { flex: none; font-size: inherit; align-items: center; }
-.ts-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
-.ts-warn { flex: none; color: var(--warn-text); }
-.ts-quiet .ui-status, .ts-quiet .ts-detail { color: var(--faint); }
-
 /* Status (StatusDot.tsx): a dot and a word; the dot carries the tone, the word the meaning. */
 .ui-status { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; font-size: var(--text-base); color: var(--muted); white-space: nowrap; }
 .ui-status > i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
@@ -142,9 +135,6 @@ a.ui-tag:hover { color: var(--text); border-color: var(--border-strong); }
 .ui-input:disabled, .ui-select:disabled { background: var(--surface-2); color: var(--muted); }
 .ui-select { appearance: none; padding-right: 30px; background: var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5l3 3 3-3' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E") no-repeat right 10px center; }
 .ui-input.small { padding: 4px 9px; font-size: var(--text-sm); }
-.ui-input-row { display: flex; gap: 8px; min-width: 0; }
-.ui-input-row > .ui-input { flex: 1; }
-@media (max-width: 560px) { .ui-input-row { flex-wrap: wrap; } .ui-input-row > .btn { width: 100%; } }
 
 /* A field row: a setting's name and help on the left, its value or control on the right; stacks on a phone. */
 .ui-field-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 20px; padding: 13px 16px; min-width: 0; }
@@ -224,7 +214,7 @@ a.ui-tag:hover { color: var(--text); border-color: var(--border-strong); }
 .ui-row-time { text-align: right; font-size: 0.88em; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 640px) {
   .ui-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title time" "meta meta" "status status"; row-gap: 2px; padding: 9px 14px; }
-  .ui-row > .ui-status, .ui-row > .ts { grid-area: status; justify-self: start; font-size: var(--text-sm); }
+  .ui-row > .ui-status { grid-area: status; justify-self: start; font-size: var(--text-sm); }
   .ui-row-title { grid-area: title; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
   .ui-row-id, .ui-row-from { width: auto; }
   .ui-row-note { min-width: 0; }
@@ -326,35 +316,6 @@ a.ui-mate:focus-visible { outline: none; box-shadow: var(--ring); }
 .ui-sc-body { padding: 14px 16px; display: grid; gap: 10px; align-content: start; }
 .ui-sc-flush { display: flex; flex-direction: column; min-width: 0; }
 
-/* Decision row (DecisionRow.tsx): who asks, the question, the draft, the buttons; a receipt once answered. */
-.ui-dr { --dr-indent: 48px; display: grid; gap: 10px; padding: 14px 16px; border-top: 1px solid var(--border); transition: background-color var(--fast) var(--ease-out), box-shadow var(--fast) var(--ease-out); }
-.ui-dr:first-child { border-top: 0; }
-.ui-dr:hover { background: color-mix(in srgb, var(--hover) 50%, transparent); }
-.ui-dr.on, .ui-dr.on:hover { background: color-mix(in srgb, var(--accent) 5%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, var(--border)); }
-.ui-dr-top { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; column-gap: 12px; width: 100%; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; }
-button.ui-dr-top { cursor: pointer; border-radius: var(--radius-sm); }
-button.ui-dr-top:focus-visible { outline: none; box-shadow: var(--ring); }
-button.ui-dr-top:hover .ui-dr-q { color: var(--accent); }
-.ui-dr-main { display: grid; gap: 2px; min-width: 0; }
-.ui-dr-who { font-size: var(--text-xs); font-weight: 500; color: var(--faint); }
-.ui-dr-who > b { color: var(--text); font-weight: 600; }
-.ui-dr-q { font-size: var(--text-body); font-weight: 600; line-height: 1.4; transition: color var(--fast) var(--ease-out); overflow-wrap: anywhere; }
-.ui-dr-meta { font-size: var(--text-xs); color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; padding-top: 1px; }
-.ui-dr-meta.overdue { color: var(--bad-text); font-weight: 600; }
-.ui-dr-detail { margin: 0 0 0 var(--dr-indent); padding: 8px 11px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); font-size: var(--text-base); line-height: 1.5; color: var(--muted); white-space: pre-line; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
-.ui-dr-detail::before { content: open-quote; }
-.ui-dr-detail::after { content: close-quote; }
-.ui-dr-actions, .ui-dr-receipt { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-left: var(--dr-indent); font-size: var(--text-sm); color: var(--faint); }
-/* One button size in a row, whoever supplies them (an approval card's Decide included). */
-.ui-dr-actions .btn:not(.primary) { font-size: var(--text-md); padding: 5px 12px; }
-.ui-dr-receipt { animation: ui-enter var(--medium) var(--ease-out) both; }
-.ui-dr-done { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-base); font-weight: 600; color: var(--ok-text); }
-@media (max-width: 560px) {
-  .ui-dr { --dr-indent: 0px; }
-  .ui-dr-top { grid-template-columns: auto minmax(0, 1fr); }
-  .ui-dr-meta { grid-column: 2; padding-top: 2px; }
-}
-
 /* Digest (DigestList.tsx): exactly one line per item, ~40px. The buttons lie over the row's right end on hover or focus, on a
    fade from transparent to the row's own (opaque) background, so the text and the age slip under them without moving. */
 .ui-digest { display: flex; flex-direction: column; min-width: 0; }
@@ -390,17 +351,11 @@ button.ui-dr-top:hover .ui-dr-q { color: var(--accent); }
 .ui-digest-row.cols .ui-digest-text { flex: none; }
 .ui-digest-more { align-self: flex-end; padding: 8px 16px 10px; font-size: var(--text-sm); font-weight: 600; text-decoration: none; }
 
-/* Panes (DetailPane.tsx, SidePanel.tsx): slide in from the right, leave faster. On a phone, the whole screen. */
+/* Panes (SidePanel.tsx): slide in from the right, leave faster. On a phone, the whole screen. */
 .ui-pane { width: var(--pane-w); max-width: 100%; min-width: 0; display: flex; flex-direction: column; background: var(--surface); color: var(--text); animation: ui-pane-in var(--medium) var(--ease-out) both; }
 .ui-pane.leaving { animation: ui-pane-out var(--fast) var(--ease-in) both; }
 @keyframes ui-pane-in { from { opacity: 0; transform: translateX(14px); } }
 @keyframes ui-pane-out { to { opacity: 0; transform: translateX(14px); } }
-.ui-detail { gap: 14px; padding: 14px 18px 18px; border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
-.ui-detail-head { display: flex; align-items: center; gap: 8px; min-height: 28px; }
-.ui-detail-head h2 { flex: 1; min-width: 0; margin: 0; font-size: var(--text-sm); font-weight: 600; color: var(--faint); }
-.ui-detail-head .btn { gap: 8px; }
-.ui-detail-body { display: grid; gap: 14px; align-content: start; min-width: 0; }
-.ui-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
 .ui-side { height: 100%; border-left: 1px solid var(--border); box-shadow: var(--shadow-pane); }
 .ui-side-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 12px 10px 12px 14px; border-bottom: 1px solid var(--border); }
 .ui-side-head .btn.quiet { padding: 6px; }
@@ -411,7 +366,6 @@ button.ui-dr-top:hover .ui-dr-q { color: var(--accent); }
 .ui-side-foot { flex: none; padding: 12px 14px 14px; border-top: 1px solid var(--border); display: grid; gap: 10px; }
 @media (max-width: 640px) {
   .ui-pane { position: fixed; inset: 0; z-index: 60; width: auto; height: auto; border: 0; border-radius: 0; box-shadow: none; }
-  .ui-detail { overflow-y: auto; padding-top: max(14px, env(safe-area-inset-top)); }
   @keyframes ui-pane-in { from { opacity: 0; transform: translateY(16px); } }
   @keyframes ui-pane-out { to { opacity: 0; transform: translateY(16px); } }
 }
@@ -458,14 +412,13 @@ button.ui-dr-top:hover .ui-dr-q { color: var(--accent); }
 
 /* ------------------------------------------------------------ motion and layout helpers */
 /* .enter: arrives rising (style --i: n staggers siblings). .lift: a card that rises on hover. .press: a control that
-   gives under the pointer. .ui-grid: cards that add columns as the screen grows. */
+   gives under the pointer. */
 .enter { animation: ui-enter var(--medium) var(--ease-out) both; animation-delay: calc(var(--i, 0) * var(--stagger)); }
 @keyframes ui-enter { from { opacity: 0; transform: translateY(var(--enter-y)); } }
 .lift { transition: transform var(--fast) var(--ease-out), box-shadow var(--fast) var(--ease-out), border-color var(--fast) var(--ease-out); }
 .lift:hover { transform: translateY(var(--lift-y)); box-shadow: var(--shadow), var(--shadow-hover); }
 .press { transition: transform var(--instant) var(--ease); }
 .press:active { transform: scale(var(--press-scale)); }
-.ui-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(var(--grid-min), 100%), 1fr)); gap: 12px; }
 
 /* Reduced motion: every transition and animation on the board, the page's own included, becomes instant. */
 @media (prefers-reduced-motion: reduce) {

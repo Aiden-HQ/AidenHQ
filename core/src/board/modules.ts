@@ -6,7 +6,7 @@ import { errText, PIN_URL, refuse, type Refusal, type UserId, type WorkspaceId }
 import { browse, fetchListed, KERNEL_DIGEST, listedAt, marketplacesOf, resolveRef, suggestions, type Facts, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
 import { urlProblem, type Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
-import { LibraryInstall, LibrarySuggestions, MarketplaceResolve, MarketplaceResolved, ModuleRow, ModulesList, ModuleToggle, ModuleUpdate, SettingsSaved, SharePreview, SharePreviewInput, ShareSave, ShareSaved } from "./contract.ts";
+import { LibraryInstall, LibrarySuggestions, MarketplaceResolve, MarketplaceResolved, ModuleRow, ModulesList, ModuleUpdate, SettingsSaved, SharePreview, SharePreviewInput, ShareSave, ShareSaved } from "./contract.ts";
 import { NoInput, route, type Route } from "./route.ts";
 
 /** The module host as these routes read it, and the owner's marketplace list as their settings hold it (phase 3b's `marketplace` kind). */
@@ -119,23 +119,6 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         // `rev` is the module setting's revision, so Turn on needs nothing from the marketplace-reading modules list.
         const revs = new Map((await d.settings.read(ctx.ws, fit.map((f) => subject(f.name)))).map((r) => [r.key, r.rev]));
         return { suggestions: fit.map((f) => ({ ...f, rev: revs.get(`module:${f.name}`) ?? 0 })) };
-      },
-    }),
-    route({
-      method: "POST",
-      path: "/api/modules/:name",
-      auth: "session",
-      input: ModuleToggle,
-      output: SettingsSaved,
-      async handle(ctx): Promise<unknown> {
-        if (!ctx.user) return noOwner;
-        const name = ctx.params.name ?? "";
-        const cur = await current(ctx.ws, name);
-        if (!cur) return refuse("unknown_module", `there is no module ${name}`);
-        // The pinned source rides along, so turning a module off and on keeps the code it was approved at.
-        const source = z.object({ source: z.unknown() }).safeParse(cur.value);
-        const value = { on: ctx.input.on, ...(source.success && source.data.source !== undefined ? { source: source.data.source } : {}) };
-        return save(ctx.ws, ctx.user, name, value, ctx.input.base ?? cur.rev, ctx.via);
       },
     }),
     route({
