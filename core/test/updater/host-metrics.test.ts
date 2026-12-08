@@ -154,6 +154,20 @@ test("the textfile volume is the one node-exporter mounts, named as compose name
   expect(TEXTFILE_VOLUME).toBe(`aidenhq_${moduleVolume("monitoring", "textfile")}`);
 });
 
+test("a docker inspect that fails for a reason other than a vanished container leaves containers.prom as it was", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "host-metrics-"));
+  const round = (err: string, code: number, out: string) =>
+    writeHostMetrics({
+      run: async (argv) => (argv[0] === "docker" && argv[1] === "inspect" ? { code, out, err } : argv[0] === "docker" && argv[1] === "ps" ? { code: 0, out: "k1\n", err: "" } : argv[0] === "systemctl" ? { code: 0, out: "", err: "" } : { code: 0, out: "", err: "" }),
+      dir: async () => dir,
+      write: writeAtomic,
+    });
+  await expect(round("Cannot connect to the Docker daemon", 1, "[]")).rejects.toThrow("docker inspect");
+  expect(readdirSync(dir)).toEqual(["units.prom"]);
+  // A container removed since the listing: the rest is read.
+  expect(await round("Error: No such object: k1", 1, "[]")).toContain("containers.prom");
+});
+
 test("no textfile volume (monitoring off) writes nothing and asks nothing else of the host", async () => {
   const h = host({ volume: "missing" });
   expect(await h.round()).toEqual([]);

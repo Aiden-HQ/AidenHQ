@@ -102,7 +102,7 @@ groups:
         expr: sum(aidenhq:container_cpu_cores{name=~"aidenhq-sbx-ci-.*"}) or vector(0)
       - record: aidenhq:cpu_cores:by_source
         labels: { source: computer_boxes }
-        expr: sum(aidenhq:container_cpu_cores{name=~"aidenhq-sbx-(job|session)-.*"}) or vector(0)
+        expr: sum(aidenhq:container_cpu_cores{name=~"aidenhq-sbx-.*", name!~"aidenhq-sbx-ci-.*", project!~"app-.+"}) or vector(0)
       - record: aidenhq:cpu_cores:by_source
         labels: { source: paperclip }
         expr: sum(aidenhq:container_cpu_cores{service="paperclip"}) or vector(0)

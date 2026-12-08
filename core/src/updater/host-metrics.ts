@@ -115,8 +115,10 @@ export async function writeHostMetrics(d: HostMetricsDeps): Promise<string[]> {
   else {
     const list = [...new Set(ids.out.split("\n").map((l) => l.trim()).filter(Boolean))];
     const inspected = list.length ? await d.run(["docker", "inspect", ...list], { timeoutMs: 20_000 }) : { code: 0, out: "[]", err: "" };
-    // A container removed between the listing and the inspect makes docker exit 1 but still print the rest: that array is read.
-    if (inspected.code !== 0 && !inspected.out.trimStart().startsWith("[")) problems.push(`docker inspect: ${(inspected.err || inspected.out).trim().slice(0, 200)}`);
+    // A container removed between the listing and the inspect makes docker exit 1 but still print the rest: that array is read, and only
+    // when every complaint is a missing container (a daemon that went away prints `[]` too, and must not blank the snapshot).
+    const gone = inspected.err.split("\n").map((l) => l.trim()).filter(Boolean).every((l) => /^Error: No such (object|container)/i.test(l));
+    if (inspected.code !== 0 && !(gone && inspected.out.trimStart().startsWith("["))) problems.push(`docker inspect: ${(inspected.err || inspected.out).trim().slice(0, 200)}`);
     else {
       d.write(dir, "containers.prom", renderContainers(JSON.parse(inspected.out)));
       wrote.push("containers.prom");
