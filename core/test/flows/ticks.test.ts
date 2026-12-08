@@ -40,7 +40,7 @@ function modules(clock = false): string {
 }
 
 test("a tick is posted once per slot, with no agent, and reaches only its own module's subscriber", async () => {
-  h = await hostWorld({ dirs: { official: modules() }, livenessMs: 10_000 });
+  h = await hostWorld({ moduleTicks: true, dirs: { official: modules() }, livenessMs: 10_000 });
   const x = h;
   expect(await x.q("select module, name, cron, tz from core.module_ticks")).toEqual([{ module: "beater", name: "beat", cron: YEARLY, tz: "UTC" }]);
   const ticks = async () => x.q("select source, source_id, kind, body from events.log where kind = 'beater.tick'");

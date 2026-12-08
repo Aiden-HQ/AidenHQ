@@ -154,7 +154,7 @@ export async function runTrial(w: W, module: string, agents: AgentId[]): Promise
 }
 
 // `due` adds another module's due pass to this one loop (the source runner's spawns), and `retain` its hourly retention.
-export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: number; owner?: Store; reconcile?: () => Promise<void>; due?: () => Promise<void>; retain?: () => Promise<void> } = {}) {
+export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolean; backstopMs?: number; owner?: Store; reconcile?: () => Promise<void>; due?: () => Promise<void>; retain?: () => Promise<void> } = {}) {
   const inWs = <T>(ws: WorkspaceId, fn: (w: W) => Promise<T>) => store.tx((tx) => fn({ ...deps, tx, ws }));
   let lastRetention = 0;
   let lastReconcile = 0;
@@ -396,7 +396,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { backstopMs?: n
       await wakes();
       await due();
       await schedules();
-      await ticks();
+      if (o.ticks !== false) await ticks();
       await beat();
       if (Date.now() - lastStale >= 3_600_000) {
         lastStale = Date.now();
