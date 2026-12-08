@@ -128,8 +128,9 @@ export function render(c: Context, o: { chat: boolean }): { instructions: string
       }
     }
   };
+  // A task's thread is budgeted and each comment cut (fence.ts); a chat's history keeps its own limits, each message whole.
   const note = leftOut(c.threadLeftOut ?? 0);
-  const input = [...contextBlocks(c).map(user), ...(note ? [user(note)] : []), ...c.thread.map((l) => line({ ...l, text: cutComment(stripHidden(l.text)) })), ...c.inputs.map(line)];
+  const input = [...contextBlocks(c).map(user), ...(note ? [user(note)] : []), ...c.thread.map((l) => (o.chat ? line(l) : line({ ...l, text: cutComment(stripHidden(l.text)) }))), ...c.inputs.map(line)];
   return { instructions, input, tools };
 }
 
