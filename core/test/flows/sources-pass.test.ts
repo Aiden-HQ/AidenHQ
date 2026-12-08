@@ -336,6 +336,9 @@ test("a paced backfill shares one account budget, resumes to completion, and fle
       expect(Number(first.fails)).toBe(0);
       const gap = (await s.w.tx((x) => fleetStatus(x.tx, x.ws, s.now()))).incomplete_sources.items.find((r) => r.scope === "acct/c1");
       expect(gap).toMatchObject({ short: false, latest_error: "rate limited", latest_finished: false, last_finished_at: null });
+      // While the account waits out its shared budget, the scopes queued behind it are not the scheduler going silent.
+      const waiting = new Date(s.now().getTime() + 11 * MIN);
+      expect((await s.w.tx((x) => fleetStatus(x.tx, x.ws, waiting))).all_sources_silent.items).toEqual([]);
 
       const names = ["c1", "c2", "c3", "c4"];
       const covered = async () =>
@@ -370,6 +373,29 @@ test("a paced backfill shares one account budget, resumes to completion, and fle
       }
     },
   ), 60_000);
+
+test("a history read that keeps failing does not stop the live walk from resuming", () =>
+  run({ historyDays: 7 }, async (s, v) => {
+    const fetch = v.calls.fetch.bind(v.calls);
+    let historyFails = 2;
+    v.calls.fetch = async (src, account, scope, from, mode, state, deadlineMs, now) => {
+      if (mode === "history" && historyFails > 0) {
+        historyFails--;
+        throw new Error("the history endpoint answered 503");
+      }
+      return fetch(src, account, scope, from, mode, state, deadlineMs, now);
+    };
+    const liveReads = () => v.log.filter((l) => /^fetch:.*:live:/.test(l)).length;
+    await s.connect();
+    await until("the first history refusal", async () => Number((await s.scope()).fails) >= 1);
+    const before = liveReads();
+    await s.nextPass();
+    // The pass took the live cursor first even though the history walk still failed, so new events keep arriving.
+    expect(liveReads()).toBeGreaterThan(before);
+    // Once the history read answers, the backfill finishes and the scope returns to its normal live cadence.
+    await s.nextPass();
+    await until("the scope is live", async () => (await s.scope()).state === "live");
+  }), 60_000);
 
 test("consecutive authorization refusals back off into one needs-authorization state; a good pass or a reconnect resumes", () =>
   run({ origin: "https://board.example" }, async (s, v) => {

@@ -242,9 +242,10 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       tx,
       Silent,
       `with hb as (select at, boot, coalesce(events, '[]'::jsonb) as events from core.kernel_heartbeat where workspace_id = $1),
+       -- A pass with no error is activity whether or not it finished: a budgeted backfill commits pages across many passes.
        passes as (select i.source, i.scope, i.finished_at, i.next_at from src_meta.ingest_run i
-                  where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true),
-       eligible as (select s.source, s.account || '/' || s.scope as run_scope, s.every_ms, s.next_at, s.live_run,
+                  where i.workspace_id = $1 and i.status is null and i.error is null),
+       eligible as (select s.source, s.account, s.account || '/' || s.scope as run_scope, s.every_ms, s.next_at, s.live_run, a.rate_next_at,
                            coalesce(s.live_since, a.live_since) as start_at
                     from core.source_scopes s
                     join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
@@ -259,7 +260,15 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
          select coalesce(l.at, f.at) as starts, null::timestamptz as ends from last l, first f
          where coalesce(l.at, f.at) is not null and coalesce(l.at, f.at) <= $3
            and (exists (select 1 from eligible e where e.live_run is null
-                          and $2 >= coalesce(e.next_at, e.start_at + make_interval(secs => e.every_ms::double precision / 1000.0)) + make_interval(secs => $4))
+                          and $2 >= coalesce(e.next_at, e.start_at + make_interval(secs => e.every_ms::double precision / 1000.0)) + make_interval(secs => $4)
+                          -- An account on a shared read budget with a slot in the future, or a pass in the last bound, is working
+                          -- through its queue: a scope waiting behind it is not the scheduler going silent.
+                          and not (e.rate_next_at is not null
+                                   and (e.rate_next_at > $2
+                                        or exists (select 1 from src_meta.ingest_run i
+                                                   where i.workspace_id = $1 and i.source = e.source and i.status is null
+                                                     and i.finished_at > $2 - make_interval(secs => $4)
+                                                     and left(i.scope, length(e.account) + 1) = e.account || '/'))))
                 or (coalesce(l.at, f.at) <= $2 - make_interval(secs => $4)
                     and exists (select 1 from src_meta.ingest_run i join eligible e on e.run_scope = i.scope and e.source = i.source
                                 where i.workspace_id = $1 and i.finished_at > coalesce(l.at, f.at) and i.finished_at <= $2

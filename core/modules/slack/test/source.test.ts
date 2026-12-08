@@ -6,6 +6,7 @@ import type { SourceKey } from "../../../src/kinds/index.ts";
 import { applyEffects, commitPage, loadScope } from "../../../src/sources/index.ts";
 import { sourcesDb } from "../../../test/sources-fixture.ts";
 import { isObj, toSourceEvent, tsAt, type Obj } from "../src/map.ts";
+import { sourceOp } from "../src/live.ts";
 import { APP_EVENTS, decl, fetchScope, RateLimited, scopes, SlackError, summonCheck, webhook, type Env, type From, type Paired, type Push } from "../src/source.ts";
 
 const tapes = (name: string): unknown => JSON.parse(readFileSync(join(import.meta.dir, "tapes", name), "utf8"));
@@ -446,6 +447,23 @@ test("a conversation gone for good is an empty page, but a missing permission fa
   const failing = (code: string): Env => ({ ...homeEnv(tapeEnv()), api: async (m) => Promise.reject(new SlackError(m, code)) });
   expect(await fetchScope(failing("channel_not_found"), "D1", from("D1"), {})).toEqual({ page: { items: [], done: true } });
   for (const code of ["missing_scope", "access_denied"]) await expect(fetchScope(failing(code), "D1", from("D1"), {})).rejects.toThrow(code);
+});
+
+test("a weekly thread Slack says is gone does not tombstone the replies it stored", async () => {
+  const stored = [{ ts: "1701000350.000100", thread_ts: "1701000300.000100" }];
+  const env = homeEnv(tapeEnv({ stored: (name) => (name === "week_messages" ? stored : []) }));
+  const api = env.api;
+  const gone = await walk({ ...env, async api(method, params = {}) {
+    if (method === "conversations.replies" && params.ts === "1701000300.000100") throw new SlackError(method, "thread_not_found");
+    return api(method, params);
+  } }, "week:D1");
+  // The lookup never established the reply was deleted, so the stored row keeps its text.
+  expect(gone.items.filter((i) => i.tombstone)).toEqual([]);
+});
+
+test("the start op takes the boundary the kernel declared, not the host clock", () => {
+  const declared = "2026-12-08T09:00:00.000Z";
+  expect(sourceOp("slack.start", { account: "a", scope: "c", since: "now", now: declared }, {} as never)).toEqual({ kind: "time", high: declared });
 });
 
 test("the weekly pass reads the threads of stored roots history no longer lists", async () => {

@@ -167,8 +167,10 @@ export const pushFor = (ctx: Host): Push => ({
 const fail = (why: string): never => {
   throw new Error(why);
 };
-const FetchInput = z.object({ scope: z.string(), from: z.object({ since: z.string(), until: z.string().optional(), page: z.string().optional() }), state: z.record(z.string(), z.unknown()).default({}) });
+const FetchInput = z.object({ scope: z.string(), from: z.object({ since: z.string(), until: z.string().optional(), page: z.string().optional() }), state: z.record(z.string(), z.unknown()).default({}), now: z.string().optional() });
 const field = (o: unknown, k: string): unknown => (isObj(o) ? o[k] : undefined);
+// The kernel times a read by the clock it hands the module; a call that omits one (a unit test) falls back to the host clock.
+const clock = (v: unknown): number => (typeof v === "string" && Number.isFinite(Date.parse(v)) ? Date.parse(v) : Date.now());
 
 // `source:slack.<op>`: the Slack source on the runner (src/source.ts).
 export function sourceOp(rest: string, input: unknown, ctx: HostApi): unknown {
@@ -176,10 +178,11 @@ export function sourceOp(rest: string, input: unknown, ctx: HostApi): unknown {
   const account = str(field(input, "account")) ?? "";
   if (op === "decl") return { decl, listen: true };
   if (op === "scopes") return scopes(envFor(ctx, account));
-  if (op === "start") return start(field(input, "since") === "now" ? "now" : new Date(String(field(input, "since"))), Date.now());
+  if (op === "start") return start(field(input, "since") === "now" ? "now" : new Date(String(field(input, "since"))), clock(field(input, "now")));
   if (op === "fetch") {
     const a = FetchInput.parse(input);
-    return fetchScope(envFor(ctx, account), a.scope, a.from, a.state);
+    const env = envFor(ctx, account);
+    return fetchScope(a.now === undefined ? env : { ...env, now: () => clock(a.now) }, a.scope, a.from, a.state);
   }
   if (op === "webhook") return webhook(pushFor(ctx), Envelope.parse(field(input, "envelope")));
   if (op === "summon_check") return summonCheck(envFor(ctx, account), String(field(input, "conversation")));

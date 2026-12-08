@@ -239,7 +239,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       return { done: true };
     } catch (err) {
       if (!(err instanceof SlackError && GONE_THREAD.test(err.code))) throw err;
-      threads.add(ts);
+      // A failed lookup is not proof the thread's stored replies were deleted, so it stays out of the weekly tombstone set.
       return { done: true };
     }
   };

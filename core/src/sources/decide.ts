@@ -86,10 +86,12 @@ export type ScopeState = {
 type SourceShape = { cursor: "time" | "token"; overlapMs: number };
 
 // Which walk a pass step reads: the live cursor until its walk is done this pass, then the history cursor.
-export function walkOf(s: Pick<ScopeState, "state" | "polledAt">, liveDone: boolean): Walk | undefined {
-  // A backfill whose boundary live read landed resumes history first; otherwise a budget-cut pass never reaches it.
-  if (!liveDone && s.state === "history" && s.polledAt !== null) return "history";
-  if (!liveDone) return "live";
+export function walkOf(s: Pick<ScopeState, "state" | "polledAt" | "fails">, liveDone: boolean): Walk | undefined {
+  if (!liveDone) {
+    // Resume a budget-cut backfill first, but after a failed pass poll live first, so a failing history read cannot starve news.
+    if (s.state === "history" && s.polledAt !== null && s.fails === 0) return "history";
+    return "live";
+  }
   return s.state === "history" ? "history" : undefined;
 }
 
