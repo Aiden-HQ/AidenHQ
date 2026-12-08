@@ -147,6 +147,21 @@ test("the in-box `aidenhq task|tasks` reads are the tasks module's default grant
   assert.deepEqual(reads({ ...crew, profile: "engineer" }), ["task_get", "task_search"], "an Engineer");
 });
 
+test("the memory prompt follows the memory tools an agent holds, not its profile", () => {
+  const agents = (tools) => {
+    const dir = mkdtempSync(join(tmpdir(), "inst-"));
+    writeFileSync(join(dir, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: BUNDLE, settings: owner, overrides: { agents: { engineer: { connections: { paperclip_tasks: tools } } } } }));
+    return compile(product, dir).paperclip.agents;
+  };
+  // The Engineer is not crew: it reads its memory only because the override grants it memory_note.
+  const granted = agents(["memory_note"]);
+  assert.ok(granted.engineer.enabled_tools.paperclip_tasks.includes("memory_note"));
+  assert.ok(granted.engineer.prompts.includes("memory.memory"), "an Engineer granted memory_note reads the memory prompt");
+  assert.ok(granted["chief-of-staff"].prompts.includes("memory.memory"), "a crew agent with the default grants keeps it");
+  const none = agents(["task_get"]);
+  assert.ok(!none.engineer.prompts.includes("memory.memory"), "an agent holding none of the four memory tools reads no memory prompt");
+});
+
 test("a webhook's secrets are named from its module and routine, and owned by that module", async () => {
   const { webhookSecrets } = await import("../modules.ts");
   assert.equal(webhookSecrets("meetings", "meeting-scan"), "meetings_meeting_scan_webhook");
