@@ -476,6 +476,22 @@ const RejudgeDump = z.looseObject({
   details: z.tuple([z.looseObject({ model: z.string(), runs: z.array(DumpRun), extra: z.looseObject({ verdicts: z.record(z.string(), z.looseObject({ winner: z.string().optional() })) }) })]),
 });
 
+/** A hash of what `--instance` adds to a run: its `agents/<key>.md` rules and local modules, so a resumed run never mixes cases made with different ones. */
+function instanceInputs(dir: string): string {
+  const h = createHash("sha256");
+  const walk = (d: string) => {
+    if (!existsSync(d)) return;
+    for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const f = join(d, e.name);
+      if (e.isDirectory()) walk(f);
+      else if (e.isFile()) h.update(`${f}\0`).update(readFileSync(f)).update("\0");
+    }
+  };
+  walk(join(dir, "agents"));
+  walk(join(dir, "modules"));
+  return h.digest("hex");
+}
+
 async function rejudge(o: { dumps: readonly z.infer<typeof RejudgeDump>[]; judge: Judge; key: string; cacheDir: string; concurrency?: number }) {
   const [first] = o.dumps;
   if (!first || o.dumps.some((d) => d.workload !== first.workload || d.from !== first.from || d.to !== first.to)) throw new Error("--rejudge takes dumps of one workload and window");
@@ -557,7 +573,11 @@ if (import.meta.main) {
     const at = values.dump ? dirname(resolve(values.dump)) : undefined;
     // Its verdicts hold text: a new private file outside any Git worktree, as `--dump`.
     if (!values.judge || !values.dump || !at || !existsSync(at) || existsSync(values.dump) || spawnSync("git", ["-C", at, "rev-parse", "--show-toplevel"], { stdio: "ignore" }).status === 0) throw new Error("--rejudge needs --judge and a new --dump file in an existing folder outside any Git worktree");
-    const dumps = values.rejudge.split(",").map((f) => RejudgeDump.parse(JSON.parse(readFileSync(f, "utf8"))));
+    const dumps = values.rejudge.split(",").map((f) => {
+      const raw: unknown = JSON.parse(readFileSync(f, "utf8"));
+      if (typeof raw === "object" && raw !== null && "workload" in raw && raw.workload === "intake") throw new Error("--rejudge judges agent jobs: an Intake dump holds item verdicts, not runs");
+      return RejudgeDump.parse(raw);
+    });
     const out = await rejudge({ dumps, judge: parseJudge(values.judge), key: evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]), cacheDir: join(STORE_DIR, "eval-cache"), ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}) });
     writeFileSync(values.dump, JSON.stringify({ judge: values.judge, dumps: values.rejudge.split(","), results: out }), { mode: 0o600, flag: "wx" });
     for (const r of out) console.log(JSON.stringify({ model: r.model, judge: values.judge, shared: r.shared, scored: r.scored, unscored: r.unscored, wins: r.wins, ties: r.ties, losses: r.losses, share: r.share }));
@@ -584,7 +604,7 @@ if (import.meta.main) {
   const partial = dump && !values.model?.includes(",") ? `${dump}.cases.ndjson` : undefined;
   const replayed = new Map<string, AidenReplay>();
   // Its first line names the run it belongs to: a re-run with other settings never takes its cases.
-  const config = JSON.stringify({ workload, from: values.from, to: values.to, code: spawnSync("git", ["-C", import.meta.dirname, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim(), files: defaultFiles(STORE_DIR, values.from, values.to).map((f) => `${f.day}:${statSync(f.path).size}:${statSync(f.path).mtimeMs}`), model: values.model ?? "default", runtime: runtime ?? "loop", instance: values.instance ?? null, judge: values.judge ?? null });
+  const config = JSON.stringify({ workload, from: values.from, to: values.to, code: spawnSync("git", ["-C", import.meta.dirname, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim(), files: defaultFiles(STORE_DIR, values.from, values.to).map((f) => `${f.day}:${statSync(f.path).size}:${statSync(f.path).mtimeMs}`), model: values.model ?? "default", runtime: runtime ?? "loop", instance: values.instance ? { dir: values.instance, inputs: instanceInputs(values.instance) } : null, judge: values.judge ?? null });
   if (partial && existsSync(partial)) {
     if (lstatSync(partial).isSymbolicLink()) throw new Error(`${partial} is a link: refusing it`);
     const [head, ...lines] = readFileSync(partial, "utf8").split("\n");
@@ -597,7 +617,9 @@ if (import.meta.main) {
       if (r.success && !r.data.failed) replayed.set(r.data.id, r.data as unknown as AidenReplay);
     }
     // Rewritten whole beside it, then moved over it: an interrupted rewrite loses nothing.
-    writeFileSync(`${partial}.tmp`, `${[config, ...[...replayed.values()].map((r) => JSON.stringify(r))].join("\n")}\n`, { mode: 0o600 });
+    // Created exclusively: a link left at the temporary path is removed, never written through.
+    rmSync(`${partial}.tmp`, { force: true });
+    writeFileSync(`${partial}.tmp`, `${[config, ...[...replayed.values()].map((r) => JSON.stringify(r))].join("\n")}\n`, { mode: 0o600, flag: "wx" });
     renameSync(`${partial}.tmp`, partial);
   } else if (partial) writeFileSync(partial, `${config}\n`, { mode: 0o600, flag: "wx" });
   const reports = await runEval({

@@ -197,6 +197,15 @@ export function lineKeys(cmd: string): string[] {
     if (head === "wget") return wgetStdout(w);
     return !(head === "curl" && w.some((a) => /^-(o|w|I|i|-output|-write-out|-head|-include)(=.*)?$/.test(a) || /^-[a-zA-Z]*[owIi]/.test(a)));
   };
+  // Two outside reads in one line share one recorded stdout: it cannot say which output is whose, so only the exact line replays.
+  const toStdout = all.filter((w, i) => {
+    const [h = ""] = bare(w);
+    if (w[0] === "|" || (all[i + 1] ?? [])[0] === "|") return false;
+    if (h === "curl") return !w.some((a) => /^-(o|-output)(=.*)?$/.test(a) || /^-[a-zA-Z]*o/.test(a));
+    if (h === "wget") return wgetStdout(w);
+    return h === "gh" || readKeys(w).keys.length > 0;
+  });
+  if (toStdout.length > 1) return [];
   return [...new Set(all.flatMap((w, i) => (w[0] === "|" || !plain(w, i) ? [] : readKeys(w).keys)))];
 }
 // An object that never changes (a commit, a file at a commit) is answered by a recording of any time before the case.
@@ -209,6 +218,26 @@ const GH_NO_TOKEN = "To get started with GitHub CLI, please run:  gh auth login\
 // The box's token is read-only: GitHub refuses a write made through `gh`.
 const GH_READ_ONLY = "HTTP 403: Resource not accessible by integration\n";
 const GH_WRITES = /^(pr (merge|comment|close|create|edit|review|ready|reopen)|issue (create|comment|close|edit|reopen|delete)|label \w+|release (create|edit|delete)|repo (create|edit|delete|archive))$/;
+
+/** Whether a recorded output can stand for what a `gh` read asks: a diff is diff text and `--json` is JSON; the object alone
+ * (the same pull request) does not make metadata a diff. */
+function ghCompatible(args: readonly string[]): (output: string) => boolean {
+  const words = args.filter((a) => !a.startsWith("-"));
+  const diff = (words[0] === "pr" && words[1] === "diff") || args.includes("--patch");
+  const json = args.some((a) => a === "--json" || a.startsWith("--json="));
+  return (output) => {
+    if (diff) return /^diff --git /m.test(output);
+    if (json) {
+      try {
+        JSON.parse(output);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  };
+}
 
 const flagValue = (args: readonly string[], names: readonly string[]) => {
   for (let i = 0; i < args.length; i++) {
@@ -232,25 +261,30 @@ export function tapeShell(o: { tape(): readonly TapeCall[]; skills(): SkillIndex
     if (o.tape() !== tape) [tape, used] = [o.tape(), new Set()];
   };
   /** A recording of what one read names: the case's tape first (a shell line before a tool's answer), then the store near the case. */
-  const recording = (want: { subjects: Subject[]; keys: string[] }): { exit: number; output: string } | undefined => {
+  const recording = (want: { subjects: Subject[]; keys: string[] }, ok: (output: string) => boolean = () => true): { exit: number; output: string } | undefined => {
     const same = (subjects: readonly Subject[]) => subjects.some((s) => want.subjects.some((x) => sameObject(s, x)));
     let tool: string | undefined;
     for (const c of tape) {
       if (c.error || c.result === undefined) continue;
-      if (c.tool === "shell" && lineKeys(cmdOf(c.args)).some((k) => want.keys.includes(k))) return recordedRun(c.result);
+      if (c.tool === "shell" && lineKeys(cmdOf(c.args)).some((k) => want.keys.includes(k))) {
+        const r = recordedRun(c.result);
+        if (ok(r.output)) return r;
+      }
       const g = want.subjects.length ? recordedRead(c) : undefined;
       if (g && same(g.subjects)) {
-        if (g.shell) return recordedRun(c.result);
-        tool ??= c.result;
+        if (g.shell) {
+          const r = recordedRun(c.result);
+          if (ok(r.output)) return r;
+        } else if (ok(c.result)) tool ??= c.result;
       }
     }
     if (tool !== undefined) return { exit: 0, output: tool };
     const { at, github, shells } = o.stored();
     const near = (t: number, keys: readonly string[]) => t <= at && (t >= at - FRESH_MS || keys.some(fixed));
-    const shell = shells.filter((s) => near(s.at, want.keys) && s.keys.some((k) => want.keys.includes(k))).reduce<StoredShell | undefined>((a, b) => (!a || b.at > a.at ? b : a), undefined);
+    const shell = shells.filter((s) => near(s.at, want.keys) && ok(recordedRun(s.result).output) && s.keys.some((k) => want.keys.includes(k))).reduce<StoredShell | undefined>((a, b) => (!a || b.at > a.at ? b : a), undefined);
     if (shell) return recordedRun(shell.result);
     const gh = github
-      .filter((s) => near(s.at, want.keys) && same(s.read.subjects))
+      .filter((s) => near(s.at, want.keys) && same(s.read.subjects) && ok(s.read.shell ? recordedRun(s.result).output : s.result))
       .reduce<StoredGithub | undefined>((a, b) => (!a || Number(b.read.shell) > Number(a.read.shell) || (b.read.shell === a.read.shell && b.at > a.at) ? b : a), undefined);
     return gh ? (gh.read.shell ? recordedRun(gh.result) : { exit: 0, output: gh.result }) : undefined;
   };
@@ -296,19 +330,21 @@ export function tapeShell(o: { tape(): readonly TapeCall[]; skills(): SkillIndex
           const named = env.ghRepo || flagValue(args, ["-R", "--repo"]) || args.some((a) => /github\.com\/|^\/?repos\//.test(a));
           return named ? missed(argv) : { how: "box", exit: 4, output: GH_NO_TOKEN };
         }
-        const r = recording(want);
+        const r = recording(want, ghCompatible(args));
         return r ? { how: "served", ...r } : missed(argv);
       }
-      // curl and wget: the body, written where `-o`/`-O` says; `-w` prints its format with the status a recording had (200).
+      // curl and wget: the body, written where `-o`/`-O` says; `-w` prints its format (a status is never invented).
       const found = want.keys.length ? recording(want) : undefined;
       if (!found) return missed(argv);
+      // A recording holds no status, so a read that asks for one (`-w '%{http_code}'`) is a tape miss, never a made-up 200.
+      if (head === "curl" && /%\{http_code\}/.test(flagValue(args, ["-w", "--write-out"]) ?? "")) return missed(argv);
       // A raw file answered from a Contents API recording is that recording's file, decoded.
       const r = RAW_FILE.test(args.find((x) => URL_RE.test(x)) ?? "") ? { ...found, output: contentsBody(found.output) } : found;
       const url = args.find((a) => URL_RE.test(a)) ?? "";
       // wget saves to the URL's last segment unless `-O` says where.
       const out = head === "wget" ? (wgetStdout(args) ? "-" : flagValue(args, ["-O", "--output-document"]) ?? (new URL(url).pathname.split("/").at(-1) || "index.html")) : flagValue(args, ["-o", "--output"]);
       const fmt = head === "curl" ? flagValue(args, ["-w", "--write-out"]) : undefined;
-      const written = fmt === undefined ? "" : fmt.replaceAll("%{http_code}", "200").replace(/%\{[^}]*\}/g, "").replaceAll("\\n", "\n");
+      const written = fmt === undefined ? "" : fmt.replace(/%\{[^}]*\}/g, "").replaceAll("\\n", "\n");
       if (out === undefined || out === "-") return { how: "served", exit: r.exit, output: r.output + written };
       return { how: "served", exit: r.exit, output: written, ...(out === "/dev/null" ? {} : { file: { path: out, text: r.output } }) };
     },

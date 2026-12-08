@@ -991,7 +991,13 @@ test("the Codex runtime's shell: a recorded line or a skill read is answered, th
   expect(sh.exec("ls -la /workspace").how).toBe("box");
   // Outside reads inside a running line: a URL by itself (reused), a pull request by object from any tool's recording.
   expect(await sh.read(["curl", "-s", "https://example.test/a/"])).toEqual({ how: "served", exit: 0, output: "first\n" });
-  expect(await sh.read(["curl", "-s", "-o", "/tmp/x", "-w", "%{http_code}\\n", "https://example.test/a"])).toEqual({ how: "served", exit: 0, output: "200\n", file: { path: "/tmp/x", text: "first\n" } });
+  // A recording holds no status: a read of one is a tape miss, while the body alone is served.
+  expect((await sh.read(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "https://example.test/a"])).how).toBe("missed");
+  expect(await sh.read(["curl", "-s", "-o", "/tmp/x", "https://example.test/a"])).toEqual({ how: "served", exit: 0, output: "", file: { path: "/tmp/x", text: "first\n" } });
+  // The same pull request's metadata is no diff.
+  expect((await sh.read(["gh", "pr", "diff", "7", "-R", "o/r"])).how).toBe("missed");
+  // Two reads in one recorded line cannot be told apart: only the exact line replays.
+  expect(lineKeys("curl -s https://example.test/a; curl -s https://example.test/b")).toEqual([]);
   expect(await sh.read(["gh", "pr", "view", "7", "-R", "O/R", "--json", "state"])).toEqual({ how: "served", exit: 0, output: '{"number":7}' });
   expect(await sh.read(["curl", "-s", "https://api.github.com/repos/o/r/pulls/7"])).toEqual({ how: "served", exit: 0, output: '{"number":7}' });
   expect(await sh.read(["gh", "pr", "view", "8"], { ghRepo: "o/r" })).toEqual({ how: "missed", exit: 1, output: NOT_RECORDED });
@@ -1017,7 +1023,7 @@ test("the Codex runtime's shell: a recorded line or a skill read is answered, th
   tape = [...tape, { i: 3, tool: "github_official.get_file_contents", args: { owner: "o", repo: "r", path: "a/b.md", ref: "main" }, result: JSON.stringify({ encoding: "base64", content: Buffer.from("# b\n").toString("base64") }) }];
   expect((await sh.read(["curl", "-s", "https://raw.githubusercontent.com/o/r/main/a/b.md"])).output).toBe("# b\n");
   expect(lineKeys("git ls-remote https://gitlab.test/A/b.git HEAD")).toEqual(["git:ls-remote:https://gitlab.test/A/b:HEAD"]);
-  expect(missed).toHaveLength(4);
+  expect(missed).toHaveLength(6);
   // A new case's tape starts with every recording unused.
   tape = [...tape];
   expect(sh.exec("curl -s https://example.test/a").how).toBe("served");
