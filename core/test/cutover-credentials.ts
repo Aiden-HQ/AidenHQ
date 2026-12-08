@@ -26,7 +26,12 @@ export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault:
   const sub = (m: Manifest): Manifest => ({
     ...m,
     connections: Object.fromEntries(
-      Object.entries(m.connections ?? {}).map(([n, c]) => [n, c.transport.kind === "mcp" ? { ...c, transport: { ...c.transport, url: c.transport.url.replace(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g, (all, k: string) => String(d.settings?.get(k) ?? all)) } } : c]),
+      Object.entries(m.connections ?? {}).map(([n, c]) => {
+        if (c.transport.kind !== "mcp") return [n, c];
+        const fill = (x: string) => x.replace(/\$\{settings\.([A-Za-z0-9_.-]+)\}/g, (all, k: string) => String(d.settings?.get(k) ?? all));
+        const headers = c.transport.headers ? Object.fromEntries(Object.entries(c.transport.headers).map(([h, v]) => [h, fill(v)])) : undefined;
+        return [n, { ...c, transport: { ...c.transport, url: fill(c.transport.url), ...(headers ? { headers } : {}) } }];
+      }),
     ),
   });
   const ownerOf = (c: string) => [...modules.values()].map((m) => ({ manifest: sub(m.manifest) })).find((m) => m.manifest.connections?.[c]);

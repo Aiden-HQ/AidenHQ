@@ -330,6 +330,12 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
       if (!value) continue;
       counts.legacy++;
       const signs = signingWith(m, name);
+      // A key is bound to its connection's destination when it is saved: the address and header settings legacy kept in its vault
+      // go in first, and the kernel's view follows them, or the key is bound to no address and reads signed out once they do.
+      for (const c of signs) {
+        const unset = await fillSettings(ctx, port, dir, c);
+        if (unset.length) await list("connection", `${c}/${CARRIED_ACCOUNT}`, `legacy kept no value for the setting ${unset.join(", ")}, which the new connection reads: set it, then paste its key again`);
+      }
       // Saved whole by an earlier run of this stage (the key, and each connection's sign-in from it): saving again would log
       // the sign-in a second time.
       const done = ctx.vault?.get(`secrets/${module}/${name}`) === value && (await everySaved(ctx, port, signs, { access_token: value }));

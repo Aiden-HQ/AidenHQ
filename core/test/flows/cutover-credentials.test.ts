@@ -203,6 +203,41 @@ describe("carrying legacy's sign-ins", () => {
   });
 });
 
+const AUDITOR = manifestOf(`
+protocol: 2
+name: auditor
+title: Auditor
+description: test
+settings:
+  auditor_url: { title: Address, type: url, default: "" }
+  auditor_client_id: { title: Client id, default: "" }
+connections:
+  auditor:
+    transport: { kind: mcp, url: "\${settings.auditor_url}", headers: { x-client-id: "\${settings.auditor_client_id}" }, auth: { header: x-client-secret, secret: auditor_secret } }
+    tools: { read: [], write: [], destructive: [] }
+`);
+
+describe("a pasted key whose connection's address and header are settings", () => {
+  test("is saved bound to the address and header legacy kept, so it reads signed in", async () => {
+    open = await importedWorld();
+    const i = open;
+    const dir = mkdtempSync(join(tmpdir(), "legacy-vault-"));
+    writeFileSync(join(dir, "auditor_url"), "https://auditor.example/mcp\n");
+    writeFileSync(join(dir, "auditor_client_id"), "client-1\n");
+    writeFileSync(join(dir, "auditor_secret"), `s-${SECRET}\n`);
+    const values = new Map<string, unknown>();
+    const settings = {
+      read: async (_ws: unknown, subjects: { key: string }[]) => subjects.map((x) => ({ value: values.get(x.key) ?? "", rev: 0 })),
+      save: async (_ws: unknown, b: { changes: { subject: { key: string }; value: unknown }[] }) => (b.changes.forEach((c) => values.set(c.subject.key, c.value)), {}),
+    } as unknown as ReturnType<typeof createSettings>;
+    const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [AUDITOR], settings: values });
+    await importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings, only: ["credentials"], legacyVault: dir, vault: i.vault, credentials: port });
+    expect(values.get("auditor_client_id")).toBe("client-1");
+    expect(tokenOf(i, "auditor", "default")).toMatchObject({ endpoint: "https://auditor.example/mcp" });
+    expect(await port.get("auditor")).toMatchObject({ value: `s-${SECRET}` });
+  });
+});
+
 const PRIMER = manifestOf(`
 protocol: 2
 name: primer

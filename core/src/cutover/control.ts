@@ -138,7 +138,14 @@ export async function credentialsCheck(d: Pick<ControlDeps, "ws" | "store" | "va
 const OWN_WAIT_MS = 5 * 60_000;
 /** Every connection's live sign-in check; each failure is marked by the check itself and named to the owner in one notice. */
 export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin" | "providers" | "settings">, o: { ownWaitMs?: number; pollMs?: number } = {}): Promise<{ connection: string; problem: string }[]> {
-  const { rows } = await d.store.pool.query("select name from core.connections where workspace_id = $1 order by name", [d.ws]);
+  // Only a connection that is connected or holds a sign-in is checked: one this install never connected (a connection new in the
+  // core, or one legacy never had) has nothing to verify and nothing to tell the owner.
+  const { rows } = await d.store.pool.query(
+    `select c.name from core.connections c where c.workspace_id = $1
+       and (c.status = 'connected' or exists (select 1 from core.connection_accounts a where a.workspace_id = c.workspace_id and a.connection = c.name))
+     order by c.name`,
+    [d.ws],
+  );
   const failed: { connection: string; problem: string }[] = [];
   // A connection whose main account legacy itself had signed out is not asked again: it needs connecting, as the report says.
   const signedOut = await legacySignedOut(d.store, d.ws);

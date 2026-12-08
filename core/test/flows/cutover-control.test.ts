@@ -113,6 +113,19 @@ describe("the cutover's kernel verbs", () => {
     expect((await open.q("select status from core.connections where name = $1", [main.connection]))[0].status).toBe("needs_connect");
   });
 
+  test("a connection this install never connected is not checked or named", async () => {
+    open = await importedWorld();
+    const i = open;
+    const [mod] = await i.q("select module from core.connections limit 1");
+    await i.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'never_had', $2, '{}', 'needs_connect')", [i.w.ws, mod.module]);
+    const asked: string[] = [];
+    const base = control(i);
+    const deps = { ...base, signin: { ...base.signin, serves: () => true, check: async (c: string) => (asked.push(c), { ok: false as const, problem: "not connected", fix: "connect" }) } };
+    const failed = await signinCheck(deps);
+    expect(asked).not.toContain("never_had");
+    expect(failed.map((f) => f.connection)).not.toContain("never_had");
+  });
+
   test("a model provider whose key the cutover carried reads connected once its own check passes, so the model is ready", async () => {
     open = await importedWorld();
     const i = open;
