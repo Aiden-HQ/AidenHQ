@@ -324,12 +324,12 @@ export function controlServer(cfg: Config, runtime: string) {
     mkdirSync(work, { recursive: true });
     // The launcher's stderr is the check's log: a scan that overruns its budget is named here, never only by a silent job cancel.
     const started = Date.now();
-    console.error(`launcher: host scan for ${id} started`);
     try {
       if (freeBytes() < floorBytes) {
         writeFileSync(join(next, "host.err"), `skipped: ${gb(freeBytes())} GB free, under the ${cfg.sbomMinFreeGb} GB floor`);
         return;
       }
+      console.error(`launcher: host scan for ${id} started`);
       const skip = [...HOST_SKIP, cfg.state, ...cfg.hostSkip].flatMap((p) => ["--exclude", `./${p.replace(/^\/+/, "")}/**`]);
       const scan = await docker([
         "run", "--rm", "--name", name, "--network", "none", "--runtime=runc", "--user", ctx().user, "--memory", "6144m", "--cpus", "2", "--pids-limit", "1024",
