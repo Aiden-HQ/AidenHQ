@@ -212,7 +212,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   task_assign: coreTool({
     access: "write", fenced: false,
-    text: "Reassign this task, or a task under it, to another agent by key (`to`; left out, the agent that holds it now, and then `comment` is needed), with your `comment` (what is decided and what to do next), which wakes that agent. The fleet's settler may put any stuck open agent task back in work this way (a closed one, done or cancelled, stays closed; the owner's tasks and standing chats stay put): to hand it to the agent that does the work, or to restart an agent's own task. `unblock: true` (the settler's) drops the task's blockers too (a cycle of tasks blocked on each other, broken at this one).",
+    text: "Reassign this task, or a task under it, to another agent by key (`to`; left out, the agent that holds it now, and then `comment` is needed), with your `comment` (what is decided and what to do next), which wakes that agent. The fleet's settler may put any stuck open agent task back in work this way (a closed one, done or cancelled, stays closed; a standing chat stays put), and may hand it a task the owner holds, naming the agent that does the work (`to`): to hand it to the agent that does the work, or to restart an agent's own task. `unblock: true` (the settler's) drops the task's blockers too (a cycle of tasks blocked on each other, broken at this one).",
     schema: z.object({ task: Num, to: z.string().min(1).optional(), comment: z.string().min(1).max(20_000).optional(), unblock: z.boolean().optional() }),
     run: async ({ a, store, ws, name }, p) => {
       const t = await store.tx((tx) => taskByNumber(tx, ws, p.task));
@@ -229,8 +229,10 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       if (p.to === undefined && p.comment === undefined) return error("bad_args", "name the agent it goes to (`to`), or put it back in work with its agent with a `comment`");
       // A plain move is the step it always was (`assign:<name>`), so a call journaled before this tool took a comment replays as itself.
       if (to && p.comment === undefined && !p.unblock) {
-        // The settler moves open agent tasks only (the owner's own tasks stay put), as the step checks again under its lock.
-        if (!own && (t.status === "done" || t.status === "cancelled" || !(await agentTask(store, ws, t.id)))) return error("not_yours", "you can reassign only this task or a task under it; the owner's tasks stay with the owner");
+        // The settler moves open tasks only, an owner-held one included [legacy task_route]; the step checks again under its lock.
+        if (!own && (t.status === "done" || t.status === "cancelled")) return error("closed_task", `task #${t.number} is ${t.status}: a closed task stays closed, and new work is a new task`);
+        // Legacy's route always carried the decision: a task the owner holds goes to an agent with the comment that says why.
+        if (!own && !(await agentHeld(store, ws, t.id))) return error("comment_needed", `task #${t.number} is with the owner: say in a \`comment\` what is decided and what the agent does`);
         await a.assign(name, t.id, to);
         return ok(`task #${t.number} reassigned to ${p.to}`);
       }
@@ -241,10 +243,10 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         // The settler's role is read again under its row's lock, held to commit: a role lost meanwhile moves nothing.
         const settles = !own || p.unblock ? ((await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled for share", [ws, a.agent])).rowCount ?? 0) > 0 : false;
         if ((!own || p.unblock) && !settles) return { code: "not_the_settler", error: "only the fleet's settler moves another agent's task or drops its blockers" };
-        // The settler moves open agent tasks only: the owner's own tasks stay put.
-        if (!own && !now.assignee_agent_id) return { code: "not_yours", error: "you can reassign only this task or a task under it; the owner's tasks stay with the owner" };
         // A comment on a closed task would open it again: a closed one stays closed, whoever moves it.
         if ((!own || p.comment) && (now.status === "done" || now.status === "cancelled")) return { code: "closed_task", error: `task #${t.number} is ${now.status}: a closed task stays closed, and new work is a new task` };
+        // A task the owner holds moves with the comment that says why, whichever way it is asked (legacy's route always carried it).
+        if (!own && !now.assignee_agent_id && p.comment === undefined) return { code: "comment_needed", error: `task #${t.number} is with the owner: say in a \`comment\` what is decided and what the agent does` };
         const agent = to ?? now.assignee_agent_id;
         if (!agent) return { code: "no_agent", error: `task #${t.number} is with the owner: name the agent it goes to (\`to\`)` };
         const enabled = await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [ws, agent]);
@@ -607,7 +609,7 @@ ${fence(r.reply, "answer")}`);
   }),
   fleet_status: coreTool({
     access: "read", fenced: true, granted: true, settler: true,
-    text: "Call it with no arguments (`{}`) for the whole fleet and the live deploy. The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), connected sources that failed 3 passes in a row or need a resync, scopes whose last two finished passes read fewer records than the source held (`incomplete_sources`: counts, the last finished pass and the newest pass's own words, as data), no source pass in 10 minutes (`all_sources_silent`: `since`/`until`, `gap_ms`, `expected` true only when a boot or suspend mark shows a host sleep or restart, with its `reason` (a heartbeat that went stale on a running host is an incident, not a note)), and modules that report their own work failing (`degraded_modules`, their words as data). `deploy` is the live deploy, read from the updater now: the release running and its `product` commit, `healthy` (only once an update settled good), `phase`, `since` (when the last update run began), the `previous` release, an `update_waiting`, and the last update's error. It also lists what the legacy detector raised: failures shared by 3+ tasks in 30 minutes (`shared_failures`, the error as data), a task whose runs failed the same way 3 times in 30 minutes (`repeat_failures`), runs alternating between two agents (`ping_pong`), runs going over 3 hours (`long_runs`), a task whose writes of one tool were refused 5 times with nothing moving since (`reject_loops`, with the newest refusal's words), writes with the AI reviewer over 15 minutes (`review_stalls`), open tasks for one agent with the same title (`duplicate_tasks`), tasks blocked on each other in a ring (`blocked_cycles`), an owner chat message unanswered for 15 minutes (`unanswered_chats`), and a day's spend over twice the prior week's daily average (`spend_spike`); each row's `since` is when its condition began. The fleet's settler may pass `agent` (an agent's key, as core__team lists them) for that agent's handbook (a page of 6,000 characters: `from` reads on where it says), skills, grants, latest 20 runs and memory, to review it.",
+    text: "Call it with no arguments (`{}`) for the whole fleet and the live deploy. The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), connected sources that failed 3 passes in a row or need a resync, scopes whose last two finished passes read fewer records than the source held (`incomplete_sources`: counts, the last finished pass and the newest pass's own words, as data), no source pass in 10 minutes (`all_sources_silent`: `since`/`until`, `gap_ms`, `expected` true only when a boot or suspend mark shows a host sleep or restart, with its `reason` (a heartbeat that went stale on a running host is an incident, not a note)), and modules that report their own work failing (`degraded_modules`, their words as data). `deploy` is the live deploy, read from the updater now: the release running and its `product` commit, `healthy` (only once an update settled good), `phase`, `since` (when the last update run began), the `previous` release, an `update_waiting`, and the last update's error. It also lists what the legacy detector raised: failures shared by 3+ tasks in 30 minutes (`shared_failures`, the error as data), a task whose runs failed the same way 3 times in 30 minutes (`repeat_failures`), runs alternating between two agents (`ping_pong`), runs going over 3 hours (`long_runs`), a task whose writes of one tool were refused 5 times with nothing moving since (`reject_loops`, with the newest refusal's words), writes with the AI reviewer over 15 minutes (`review_stalls`), open tasks for one agent with the same title (`duplicate_tasks`), tasks blocked on each other in a ring (`blocked_cycles`), an owner chat message unanswered for 15 minutes (`unanswered_chats`), and a day's spend over twice the prior week's daily average (`spend_spike`); each row's `since` is when its condition began. The fleet's settler may pass `agent` (an agent's key, as core__team lists them) for that agent's handbook (a page of 6,000 characters: `from` reads on where it says), skills, grants, latest 20 runs, the traces of its newest 4 ended runs (the reason, failed writes, last words, steps, cost), its last 7 days of spend, the apps it owns and its memory, to review it.",
     schema: z.object({ agent: z.string().min(1).max(100).optional(), owner_after: z.number().int().positive().optional(), from: z.number().int().min(0).optional() }),
     run: async ({ e, a, store, ws, name }, p) => {
       // One transaction: the attempt still holds its task and its agent is still the settler when the read is taken, and a
@@ -617,7 +619,7 @@ ${fence(r.reply, "answer")}`);
         if (p.agent === undefined) return { status: await fleetStatus(tx, ws, e.now(), p.owner_after) };
         const settler = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, a.agent]);
         if (!settler.rowCount) return { refused: true };
-        return { agent: (await agentReview(tx, ws, p.agent, { memory: (id) => memoryView(tx, ws, AgentId.parse(id)), from: p.from ?? 0 })) ?? null };
+        return { agent: (await agentReview(tx, ws, p.agent, { memory: (id) => memoryView(tx, ws, AgentId.parse(id)), from: p.from ?? 0, now: e.now() })) ?? null };
       };
       // The fleet read carries the live deploy: the updater's answer, read in the same journaled step.
       const out = await a.step(name, async () => {
@@ -753,7 +755,7 @@ function fitted(v: unknown, first: Record<string, unknown> = {}): string {
   return text;
 }
 
-const agentTask = async (store: Store, ws: string, task: TaskId) =>
+const agentHeld = async (store: Store, ws: string, task: TaskId) =>
   ((await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id is not null", [ws, task]))).rowCount ?? 0) > 0;
 const isSettler = async (store: Store, ws: string, agent: AgentId) =>
   ((await store.tx((tx) => tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, agent]))).rowCount ?? 0) > 0;

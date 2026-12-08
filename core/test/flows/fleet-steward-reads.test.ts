@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { offeredCore } from "../../src/loop/index.ts";
-import { agentReview, blockedCycles, coachDue, createTask, dueList, fleetStatus, normalizeError, ownerCards, ownerRecheck, pingPong, recordReview, repeatedFailures, reviewHistory, spendSpike } from "../../src/work/index.ts";
+import { agentReview, blockedCycles, coachDue, createTask, dueList, fleetStatus, linkedAsks, normalizeError, ownerCards, ownerRecheck, pingPong, recheckRows, recordReview, repeatedFailures, reviewHistory, spendSpike, RecheckSlice } from "../../src/work/index.ts";
+import type { LinkedFact } from "@aidenhq/core-sdk";
 import { world, type World } from "../fixture.ts";
 
 // The legacy Fleet Steward's reads ported onto the core (the tool audit's Steward rows): the cards that reached the owner, the
@@ -120,7 +121,7 @@ test("fleet_owner_cards lists the decisions put to the owner, newest first, page
   expect(next.next).toBeNull();
 }, 60_000);
 
-test("owner_tasks_recheck takes 20 owner tasks untouched 48 hours, least recently checked first, marks them, and names each linked PR and what finishes the ask", async () => {
+test("owner_tasks_recheck takes 20 owner tasks untouched 48 hours, least recently checked first, marks them, and names each linked address and what finishes the ask", async () => {
   w = await world();
   const b = await w.agent("b");
   const owner = async (title: string, body: string, labels: string[] = []) => {
@@ -128,7 +129,7 @@ test("owner_tasks_recheck takes 20 owner tasks untouched 48 hours, least recentl
     await w!.q("update core.tasks set updated_at = now() - interval '3 days', labels = $2 where id = $1", [t, labels]);
     return t;
   };
-  const merge = await owner("Merge the retry fix", "PR: https://github.com/acme/app/pull/12\nAlso see https://github.com/acme/app/pull/13");
+  const merge = await owner("Merge the retry fix", `PR: https://github.com/acme/app/pull/12\nAlso see https://github.com/acme/app/pull/13 and https://files.test/signed?sig=${"s".repeat(600)}`);
   // Filed by an agent: its `PR:` line is the ask.
   await w.q("update core.tasks set created_by = $2 where id = $1", [merge, JSON.stringify({ kind: "agent", agent: b, attempt: "a1" })]);
   const review = await owner("Look at the deck", "No links here.");
@@ -143,8 +144,8 @@ test("owner_tasks_recheck takes 20 owner tasks untouched 48 hours, least recentl
   expect(first.due).toBe(3);
   expect(first.tasks.map((r) => r.task)).toEqual([await num(w, merge), await num(w, review), await num(w, long)]);
   expect(first.tasks[2]).toMatchObject({ finishes: "merge", title: expect.stringMatching(/^Review x+$/) });
-  expect(first.tasks[0]).toMatchObject({ status: "open", idle_days: 3, filed_by: "agent", asked_at: expect.any(String), finishes: "merge", prs: [{ repo: "acme/app", number: 12, asks: true }, { repo: "acme/app", number: 13 }] });
-  expect(first.tasks[1]).not.toHaveProperty("prs");
+  expect(first.tasks[0]).toMatchObject({ status: "open", idle_days: 3, filed_by: "agent", asked_at: expect.any(String), finishes: "merge", asks: "https://github.com/acme/app/pull/12", links: ["https://github.com/acme/app/pull/12", "https://github.com/acme/app/pull/13"] });
+  expect(first.tasks[1]?.links).toEqual([]);
   expect(first.tasks.map((r) => r.task)).not.toContain(await num(w, fresh));
   // Both were checked; the one checked longer ago comes first next time.
   await w.q("update core.owner_rechecks set checked_at = now() - interval '1 hour' where task_id = $1", [review]);
@@ -291,4 +292,102 @@ test("fleet_status {agent} reads the handbook a page at a time, with the whole m
 test("the Steward's restored tools are the settler's alone: no other agent is offered them", () => {
   const tools = ["fleet_owner_cards", "coach_due", "coach_record", "owner_tasks_recheck"];
   for (const t of tools) expect([t, offeredCore(true).includes(t), offeredCore(false).includes(t)]).toEqual([t, true, false]);
+});
+
+// The recheck's close and cancel hints come from what the modules say of the linked items (linked:state) and the task's own times,
+// as legacy computed them from the code host's read: the kernel names no vendor.
+const URL12 = "https://github.com/acme/app/pull/12";
+const slice = (o: Partial<RecheckSlice["tasks"][number]> = {}): RecheckSlice => ({
+  tasks: [{ task: 7, title: "Merge the retry fix", status: "open", idle_days: 3, filed_by: "agent", asked_at: "2026-11-20T10:00:00Z", finishes: "merge", asks: URL12, links: [URL12, "https://example.com/other"], ...o }],
+  due: 1,
+  owner_accounts: [],
+});
+const hints = (o: Partial<RecheckSlice["tasks"][number]>, facts: LinkedFact[], unavailable?: string) => recheckRows(slice(o), { items: new Map([[7, facts]]), ...(unavailable ? { unavailable } : {}) });
+const fact = (f: Partial<LinkedFact> = {}): LinkedFact => ({ url: URL12, state: "open", ...f });
+
+test("the recheck's close hint: a merge after the ask, or the owner's review the ask accepts at or after it; a close without merge cancels; stale or unknown times decide nothing", () => {
+  // Only the addresses a module recognised are shown, the asking one first and marked.
+  const open = hints({}, [fact()]);
+  expect(open.tasks[0]).toMatchObject({ finishes: "merge", links: [{ url: URL12, state: "open", asks: true }] });
+  expect(open.tasks[0]).not.toHaveProperty("close");
+  expect(linkedAsks(slice())).toEqual([{ task: 7, links: [URL12, "https://example.com/other"] }]);
+  // No module recognised any address: no links, no hint, and nothing about what finishes it.
+  expect(hints({}, []).tasks[0]).not.toHaveProperty("links");
+  expect(hints({}, [], "github: down").linked_unavailable).toBe("github: down");
+
+  // Merged after the ask closes it; merged before a reopen does not.
+  expect(hints({}, [fact({ state: "merged", merged_at: "2026-11-21T09:00:00Z", closed_at: "2026-11-21T09:00:00Z" })]).tasks[0]?.close).toBe(`${URL12} merged 2026-11-21T09:00:00Z`);
+  expect(hints({ reopened_at: "2026-11-22T00:00:00Z", asked_at: "2026-11-22T00:00:00Z" }, [fact({ state: "merged", merged_at: "2026-11-21T09:00:00Z" })]).tasks[0]).not.toHaveProperty("close");
+  // The ask time unknown (older than the event history, no reopen known): no time is decisive.
+  expect(hints({ asked_at: null }, [fact({ state: "merged", merged_at: "2026-11-21T09:00:00Z" })]).tasks[0]).not.toHaveProperty("close");
+
+  // A review ask takes the owner's latest review of any kind at or after the ask; an approve ask only an approval; a merge ask none.
+  const reviews = [{ state: "commented", at: "2026-11-21T10:00:00Z" }, { state: "approved", at: "2026-11-21T08:00:00Z" }];
+  expect(hints({ finishes: "review" }, [fact({ reviews })]).tasks[0]?.close).toBe(`${URL12} reviewed by the owner at 2026-11-21T10:00:00Z (commented)`);
+  expect(hints({ finishes: "approve" }, [fact({ reviews })]).tasks[0]?.close).toBe(`${URL12} reviewed by the owner at 2026-11-21T08:00:00Z (approved)`);
+  expect(hints({ finishes: "approve" }, [fact({ reviews: [reviews[0]!] })]).tasks[0]).not.toHaveProperty("close");
+  expect(hints({ finishes: "merge" }, [fact({ reviews })]).tasks[0]).not.toHaveProperty("close");
+  expect(hints({ finishes: "review" }, [fact({ reviews: [{ state: "approved", at: "2026-11-19T08:00:00Z" }] })]).tasks[0]).not.toHaveProperty("close");
+
+  // Closed without merging at or after the ask withdraws it, unless the owner's review already settled it; an older close does not.
+  expect(hints({}, [fact({ state: "closed", closed_at: "2026-11-21T09:00:00Z" })]).tasks[0]?.cancel).toBe(`${URL12} was closed without merging at 2026-11-21T09:00:00Z`);
+  expect(hints({}, [fact({ state: "closed", closed_at: "2026-11-19T09:00:00Z" })]).tasks[0]).not.toHaveProperty("cancel");
+  expect(hints({ finishes: "review" }, [fact({ state: "closed", closed_at: "2026-11-21T09:00:00Z", reviews: [{ state: "commented", at: "2026-11-21T08:00:00Z" }] })]).tasks[0]).not.toHaveProperty("cancel");
+  // Another linked item is evidence, never the ask: only the `PR:` line's decides.
+  expect(hints({}, [fact({ url: "https://github.com/acme/app/pull/13", state: "merged", merged_at: "2026-11-21T09:00:00Z" })]).tasks[0]).not.toHaveProperty("close");
+});
+
+test("owner_tasks_recheck lists the owner's accounts as their connections' modules named them", async () => {
+  w = await world();
+  await w.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'github', 'official', 'sha256:t', 'loaded', true)", [w.ws]);
+  await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected')", [w.ws]);
+  await w.q("insert into core.connection_accounts (workspace_id, connection, account, is_default, identity) values ($1, 'github', 'default', true, 'octo-owner'), ($1, 'github', 'work', false, null)", [w.ws]);
+  expect((await w.tx((x) => ownerRecheck(x.tx, x.ws, new Date()))).owner_accounts).toEqual([{ connection: "github", account: "default", identity: "octo-owner", default: true }]);
+});
+
+test("fleet_status {agent} carries the agent's run traces, week of spend and owned apps, and keeps some trace when the reply is cut", async () => {
+  w = await world();
+  const b = await w.agent("b");
+  const t = await quiet(w, b, "an errand");
+  // A failed run that ended in tool calls (its model outputs have no text) and one that said something.
+  await run(w, b, t, { state: "failed", started: 30, ended: 29, why: "the tool refused" });
+  await run(w, b, t, { state: "done", started: 20, ended: 19 });
+  const attempts = (await w.q("select id, work_item, state from core.attempts where task_id = $1 and started_at > now() - interval '1 day' order by started_at", [t])) as { id: string; work_item: string; state: string }[];
+  const [failed, done] = attempts;
+  await w.q("insert into core.model_outputs (workspace_id, work_item, step, output) values ($1, $2, 'm1', $3), ($1, $2, 'm2', $4), ($1, $5, 'm1', $6)", [
+    w.ws, failed!.work_item, JSON.stringify({ text: "Trying the export." }), JSON.stringify({ tool_calls: [{ name: "x" }] }), done!.work_item, JSON.stringify({ text: "Exported 12 rows." }),
+  ]);
+  await w.q("insert into core.writes (workspace_id, attempt_id, task_id, agent_id, connection, tool, state, args, digest, effect_key, authority) values ($1, $2, $3, $4, 'sheets', 'append', 'refused', '{}', 'd', 'k1', 'owner')", [w.ws, failed!.id, t, b]);
+  await w.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, model, tokens) values ($1, $2, 'e1', 'model:1', 'settled', 0.25, 'm', $3), ($1, $4, 'e2', 'model:1', 'settled', 0.5, 'm', $3)", [w.ws, failed!.id, JSON.stringify({ input: 100, output: 10 }), done!.id]);
+  await w.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'm', 'official', 'sha256:t', 'loaded', true)", [w.ws]);
+  await w.q("insert into core.apps (workspace_id, name, module, owner, decl) values ($1, 'dash', 'm', 'b', $2), ($1, 'other', 'm', 'someone-else', '{}')", [w.ws, JSON.stringify({ name: "dash", own_repo: "acme/dash", sources: ["github"] })]);
+  const read = (memory: string) => w!.tx((x) => agentReview(x.tx, x.ws, "b", { memory: async () => memory, now: new Date() }));
+  const r = await read("- a fact");
+  expect(r?.traces.slice(0, 2).map((x) => x.state)).toEqual(["done", "failed"]);
+  expect(r?.traces[0]).toMatchObject({ last_words: ["Exported 12 rows."], steps: 1, usd: 0.5 });
+  expect(r?.traces[1]).toMatchObject({ why: "the tool refused", failed_writes: ["sheets.append: refused"], last_words: ["Trying the export."], steps: 2, usd: 0.25 });
+  expect(r?.spend.total_usd).toBe(0.75);
+  expect(r?.spend.days[0]).toMatchObject({ calls: 2, usd: 0.75 });
+  expect(r?.apps).toEqual([{ name: "dash", enabled: true, repo: "acme/dash", sources: ["github"] }]);
+  // A full handbook page and a long memory fill the reply: the older runs give way first and a trace of the newest runs stays.
+  await w.q("update core.agents set handbook = $1 where key = 'b'", ["h".repeat(7_000)]);
+  const full = await read("m".repeat(5_000));
+  expect(JSON.stringify(full).length).toBeLessThanOrEqual(14_000);
+  expect(full?.traces.length).toBeGreaterThan(0);
+  expect(full?.traces[0]).toMatchObject({ state: "done" });
+});
+
+test("recheck: a link too long for a module is never sent, an old journaled slice still reads, and a full reply keeps every task and hint", () => {
+  // A journaled slice from before links and accounts existed still parses.
+  expect(RecheckSlice.parse({ tasks: [{ task: 1, title: "t", status: "open", idle_days: 3, filed_by: "user", asked_at: null }], due: 1 })).toMatchObject({ tasks: [{ finishes: "review", links: [] }], owner_accounts: [] });
+  // Many tasks with several items and reviews each: the evidence around a hint gives way, the tasks and the hints stay.
+  const many = Array.from({ length: 20 }, (_, i) => ({ task: i + 1, title: "Merge it", status: "open", idle_days: 3, filed_by: "agent", asked_at: "2026-11-20T10:00:00Z", finishes: "merge" as const, asks: `https://h.test/pr/${i}`, links: [`https://h.test/pr/${i}`, `https://h.test/o/${i}a`, `https://h.test/o/${i}b`] }));
+  const reviews = Array.from({ length: 2 }, (_, k) => ({ state: `state_${k}`, at: "2026-11-21T10:00:00Z" }));
+  const items = new Map(many.map((t) => [t.task, t.links.map((url) => ({ url, state: "merged" as const, merged_at: "2026-11-21T09:00:00Z", reviews: reviews.map((r) => ({ ...r, state: `${r.state}${"x".repeat(40)}` })) }))]));
+  const out = recheckRows({ tasks: many, due: 20, owner_accounts: [] }, { items });
+  expect(JSON.stringify(out).length).toBeLessThanOrEqual(14_000);
+  expect(out.tasks).toHaveLength(20);
+  expect(out.tasks.every((t) => typeof t.close === "string")).toBe(true);
+  expect(out.tasks[0]?.links).toHaveLength(3);
+  expect(out.tasks[19]?.links?.length).toBe(1);
 });

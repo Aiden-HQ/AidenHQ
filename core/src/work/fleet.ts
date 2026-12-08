@@ -335,7 +335,7 @@ const page = (s: string, from: number) => {
 
 /** One agent as the settler reviews it: its definition, grants, latest runs and memory; undefined for an unknown key. `from`
  * pages the handbook (its first page by default); the memory comes whole (it is kept under its own limit). */
-export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: (agent: string) => Promise<string>; from?: number }) {
+export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: (agent: string) => Promise<string>; from?: number; now?: Date }) {
   const from = o.from ?? 0;
   const row = (await tx.query("select id, key, name, enabled, handbook, skills, description from core.agents where workspace_id = $1 and key = $2", [ws, key])).rows[0];
   if (!row) return undefined;
@@ -346,7 +346,10 @@ export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: 
      where x.workspace_id = $1 and x.agent_id = $2 order by x.started_at desc limit 20`,
     [ws, a.id],
   );
-  // The whole read stays inside one tool reply: the oldest runs give way first (`runs_more`), after the handbook page and memory.
+  const traces = await runTraces(tx, ws, a.id);
+  const spend = await agentSpend(tx, ws, a.key, o.now ?? new Date());
+  const apps = (await tx.query("select name, enabled, decl->>'own_repo' as own_repo, decl->>'repo' as repo, decl->'sources' as sources from core.apps where workspace_id = $1 and owner = $2 order by name", [ws, a.key])).rows.map((r) => OwnedApp.parse(r));
+  // The whole read stays inside one tool reply: the oldest traces give way first (`traces_more`), then the oldest runs (`runs_more`), after the handbook page and memory.
   const out = {
     key: a.key,
     name: a.name,
@@ -358,13 +361,72 @@ export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: 
     grants,
     runs: runs.rows.map((r) => Run.parse(r)),
     runs_more: false,
+    traces,
+    traces_more: false,
+    spend,
+    apps: apps.slice(0, APPS_SHOWN).map((x) => ({ name: x.name, enabled: x.enabled, ...(x.own_repo ?? x.repo ? { repo: x.own_repo ?? x.repo } : {}), sources: x.sources ?? [] })),
+    apps_more: apps.length > APPS_SHOWN,
     memory: await o.memory(a.id),
   };
-  while (out.runs.length && JSON.stringify(out).length > REVIEW_REPLY_MAX) {
-    out.runs.pop();
-    out.runs_more = true;
+  // Older runs give way first, down to 8, then older traces, down to 2: some trace of the newest runs always survives a full handbook page.
+  const over = () => JSON.stringify(out).length > REVIEW_REPLY_MAX;
+  const cutRun = () => (out.runs.pop(), (out.runs_more = true));
+  const cutTrace = () => (out.traces.pop(), (out.traces_more = true));
+  while (over() && out.runs.length > KEEP_RUNS) cutRun();
+  while (over() && out.traces.length > KEEP_TRACES) cutTrace();
+  while (over() && out.runs.length) cutRun();
+  while (over() && out.traces.length) cutTrace();
+  return out;
+}
+
+/** What a trimmed review read keeps longest. */
+const KEEP_RUNS = 8;
+const KEEP_TRACES = 2;
+const APPS_SHOWN = 10;
+const OwnedApp = z.object({ name: z.string(), enabled: z.boolean(), own_repo: z.string().nullable(), repo: z.string().nullable(), sources: z.array(z.string()).nullable() });
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+/** How many of an agent's newest ended runs come with a trace, and what a trace carries of each. */
+const TRACES = 4;
+const TRACE_TEXT = 300;
+const TraceRow = z.object({ id: z.string(), number: z.coerce.number(), state: z.string(), why: z.string().nullable(), work_item: z.string(), ended_at: z.date(), usd: z.coerce.number() });
+
+/**
+ * The newest ended runs of an agent as the core's own journal holds them: the task, how it ended and the reason, the writes
+ * that failed or were refused, the model's last words and the run's cost. All of it is data the agent wrote, clipped.
+ */
+async function runTraces(tx: Tx, ws: string, agent: string) {
+  const { rows } = await tx.query(
+    `select x.id, t.number, x.state, x.why, x.work_item, x.ended_at,
+       coalesce((select sum(l.usd) from core.ledger l where l.workspace_id = x.workspace_id and l.attempt_id = x.id), 0) as usd
+     from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+     where x.workspace_id = $1 and x.agent_id = $2 and x.ended_at is not null order by x.ended_at desc limit $3`,
+    [ws, agent, TRACES],
+  );
+  const out = [];
+  for (const raw of rows) {
+    const r = TraceRow.parse(raw);
+    const failed = await tx.query("select tool, connection, state from core.writes where workspace_id = $1 and attempt_id = $2 and state in ('failed', 'refused', 'unknown') order by created_at limit 6", [ws, r.id]);
+    const said = await tx.query("select output->>'text' as text from core.model_outputs where workspace_id = $1 and work_item = $2 and coalesce(output->>'text', '') <> '' order by at desc, step desc limit 3", [ws, r.work_item]);
+    const steps = z.coerce.number().parse((await tx.query("select count(*) as n from core.model_outputs where workspace_id = $1 and work_item = $2", [ws, r.work_item])).rows[0]?.n ?? 0);
+    const texts = said.rows.map((x) => z.string().parse(x.text));
+    out.push({
+      task: r.number,
+      state: r.state,
+      ended_at: r.ended_at,
+      ...(r.state !== "done" && r.why ? { why: clip(r.why, TRACE_TEXT) } : {}),
+      failed_writes: failed.rows.map((x) => `${z.string().parse(x.connection)}.${z.string().parse(x.tool)}: ${z.string().parse(x.state)}`),
+      last_words: texts.reverse().map((x) => clip(x, TRACE_TEXT)),
+      steps,
+      usd: r.usd,
+    });
   }
   return out;
+}
+
+/** An agent's model spend over the last 7 days, newest day first, from the spend ledger (`fleetCosts`: settled calls). */
+async function agentSpend(tx: Tx, ws: string, key: string, now: Date) {
+  const days = (await fleetCosts(tx, ws, now, 7)).filter((c) => c.agent === key).map(({ day, calls, usd, tokens_in, tokens_out }) => ({ day, calls, usd, tokens_in, tokens_out }));
+  return { days, total_usd: days.reduce((n, d) => n + d.usd, 0) };
 }
 
 const Cost = z.object({ day: z.string(), agent: z.string(), calls: z.coerce.number(), usd: z.coerce.number(), tokens_in: z.coerce.number(), tokens_out: z.coerce.number() });

@@ -521,3 +521,57 @@ test("a third-party pin names an https repository or a local path and a folder i
   expect(MarketplacePin.safeParse({ ...ok, path: "../escape" }).success).toBe(false);
   expect(MarketplacePin.safeParse({ ...ok, path: "/abs" }).success).toBe(false);
 });
+
+// Legacy fleet_pauses: the fleet's settler resumes only a pause it made itself. Read from the journal of revisions, at prepare and
+// again at execute; another agent's resume and the owner's are not held to it.
+test("the settler resumes only the pauses it made: the owner's, a seeded one and one the owner changed since are refused", async () => {
+  const { x } = await open();
+  const steward = await agentWith(x, "steward");
+  await x.q("update core.agents set settler = true where id = $1", [steward]);
+  const other = await agentWith(x, "other");
+  const sched = async (key: string, paused: boolean) => {
+    await x.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, paused) values ($1, $2, '{\"title\":\"r\"}', '0 * * * *', 'UTC', now() + interval '1 hour', 'm', $3, $4)", [x.ws, steward, key, paused]);
+    return String((await x.q("select id::text as id from core.schedules where key = $1", [key]))[0]?.id);
+  };
+  const [r1, r2, r3] = [await sched("m.one", false), await sched("m.two", true), await sched("m.three", false)];
+  const paused = (id: string, value: boolean, base: number) => ({ changes: [{ subject: { kind: "schedule" as const, schedule: id, field: "paused" as const }, value, base }] });
+  const owner = (id: string, value: boolean, base: number) => x.s.ownerSave(x.ws, x.ownerId, paused(id, value, base).changes, "board");
+  const run = async (agent: AgentId, tool: string, id: string, value: boolean, base: number) => {
+    const c = await call(x, agent, tool, paused(id, value, base));
+    await x.settled(c.task);
+    return c.results[0];
+  };
+
+  // Its own pause: resumed.
+  expect(await run(steward, "change_settings", r1, true, 0)).toMatchObject({ kind: "ok" });
+  expect(await run(steward, "change_authority", r1, false, 1)).toMatchObject({ kind: "ok" });
+  expect((await x.q("select paused from core.schedules where id = $1", [r1]))[0]?.paused).toBe(false);
+
+  // The owner's pause, and one seeded before any revision: refused, and both stay paused.
+  await owner(r3, true, 0);
+  expect(await run(steward, "change_authority", r3, false, 1)).toMatchObject({ kind: "refused", code: "not_your_pause" });
+  expect(await run(steward, "change_authority", r2, false, 0)).toMatchObject({ kind: "refused", code: "not_your_pause" });
+  expect((await x.q("select id::text as id from core.schedules where paused order by key")).map((r) => r.id)).toEqual([r3, r2]);
+
+  // Its pause, resumed by the owner and paused again by the owner: no longer its to resume.
+  expect(await run(steward, "change_settings", r1, true, 2)).toMatchObject({ kind: "ok" });
+  await owner(r1, false, 3);
+  await owner(r1, true, 4);
+  expect(await run(steward, "change_authority", r1, false, 5)).toMatchObject({ kind: "refused", code: "not_your_pause" });
+
+  // Another agent is not held to it (the reviewer still reads the change).
+  expect(await run(other, "change_authority", r3, false, 1)).toMatchObject({ kind: "ok" });
+
+  // An agent it disabled is its own to re-enable, one the owner disabled is not.
+  const [mine, theirs] = [await x.agent("mine"), await x.agent("theirs")];
+  const enabled = (agent: AgentId, value: boolean, base: number) => ({ changes: [{ subject: { kind: "agent" as const, agent, field: "enabled" as const }, value, base }] });
+  const runAgent = async (tool: string, a: ReturnType<typeof enabled>) => {
+    const c = await call(x, steward, tool, a);
+    await x.settled(c.task);
+    return c.results[0];
+  };
+  expect(await runAgent("change_settings", enabled(mine, false, 0))).toMatchObject({ kind: "ok" });
+  expect(await runAgent("change_authority", enabled(mine, true, 1))).toMatchObject({ kind: "ok" });
+  await x.s.ownerSave(x.ws, x.ownerId, enabled(theirs, false, 0).changes, "board");
+  expect(await runAgent("change_authority", enabled(theirs, true, 1))).toMatchObject({ kind: "refused", code: "not_your_pause" });
+}, 60_000);

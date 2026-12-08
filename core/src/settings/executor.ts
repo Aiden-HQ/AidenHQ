@@ -268,8 +268,29 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     const r = await rate(tx, ws, changes, ctx, agent);
     if ("kind" in r) return r;
     if (tool === "self_change" && r.rating !== "plain") return refuse("not_plain", "self_change takes only a change to your own rules");
+    const foreign = await foreignResume(tx, ws, agent, r.effective);
+    if (foreign) return foreign;
     if (tool === "change_settings" && r.rating !== "plain") return refuse("needs_change_authority", `this change rates ${r.rating}: use core.change_authority, which the AI reviewer reads${r.rating === "owner_only" ? " and the owner decides" : ""}`);
     return r;
+  }
+
+  // The fleet's settler resumes only a pause it made itself: a schedule or an agent it finds paused by anyone else (the owner, another agent,
+  // a seed) stays paused. Read under the subject locks the rating took, so the same check holds at prepare and again at execute. [legacy fleet_pauses]
+  async function foreignResume(tx: Tx, ws: WorkspaceId, agent: AgentId, effective: { key: string; before: unknown; after: unknown }[]): Promise<Refusal | undefined> {
+    const settles = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, agent]);
+    if (!settles.rowCount) return undefined;
+    for (const e of effective) {
+      const paused = /^schedule:[^:]+:paused$/.test(e.key) ? e.before === true && e.after === false : /^agent:[^:]+:enabled$/.test(e.key) ? e.before === false && e.after === true : false;
+      if (!paused) continue;
+      const { rows } = await tx.query(
+        "select r.by, c.after from core.revision_changes c join core.revisions r on r.workspace_id = c.workspace_id and r.id = c.revision_id where c.workspace_id = $1 and c.subject_key = $2 order by c.rev desc limit 1",
+        [ws, e.key],
+      );
+      const last = z.object({ by: Actor, after: z.unknown() }).safeParse(rows[0]);
+      if (!last.success || last.data.by.kind !== "agent" || last.data.by.agent !== agent || last.data.after !== e.before)
+        return refuse("not_your_pause", `${e.key} was not paused by you: you resume only your own pauses; resuming another's is the owner's`);
+    }
+    return undefined;
   }
 
   async function claimantRefusal(tx: Tx, ws: WorkspaceId, attempt: string, tool: string): Promise<string | undefined> {

@@ -47,8 +47,7 @@ product: report it as a product bug (skill `fleet-check`) and stop retrying.
 A task you leave waiting on a later check ends its run with the wait on its event (`task_block` on a fix task, `github_wait` on its pull
 request, with `until: "deployed"` for a deploy), else `remind_at` (between 15 minutes and 7 days ahead), and says in
 its last comment when it resumes and what it will check. A hold on a routine (you paused it) names what releases it: a fix
-task's number or a date, on your hold task (marker `fleet-steward:paused:<key>`), open until you resume it; you resume
-only your own pauses.
+task's number or a date, on your hold task (marker `fleet-steward:paused:<key>`), open until you resume it.
 
 ## Done
 
