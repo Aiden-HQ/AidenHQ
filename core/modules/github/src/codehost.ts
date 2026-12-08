@@ -43,8 +43,10 @@ async function stillApproved(gh: GitHub, owner: string, name: string, number: nu
   let held = false;
   for (const r of rows) {
     const got = await gh.raw(`/repos/${owner}/${name}/pulls/${number}/reviews/${r.id}`);
+    // A lookup that failed any other way is no answer: the state read fails rather than say the approval is gone.
+    if (got.status >= 300 && got.status !== 404) throw new HttpError(got.status, `GitHub ${got.status} for GET review ${r.id} of ${owner}/${name}#${number}: ${errorDetail(parse(got.body))}`);
     if (got.status < 300 && z.looseObject({ state: z.string() }).safeParse(parse(got.body)).data?.state === "APPROVED") held = true;
-    else if (got.status === 404 || got.status < 300) await ctx.db.query("delete from app_approvals where repo = $1 and number = $2 and review_id = $3", [`${owner}/${name}`.toLowerCase(), number, r.id]);
+    else await ctx.db.query("delete from app_approvals where repo = $1 and number = $2 and review_id = $3", [`${owner}/${name}`.toLowerCase(), number, r.id]);
   }
   return held;
 }

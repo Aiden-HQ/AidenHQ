@@ -797,6 +797,11 @@ test("the App's approval on this head counts only while GitHub still holds it as
   review = "DISMISSED";
   expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { app_approved_here: false } });
   expect((await w.h.db.owner.pool.query("select count(*)::int as n from mod_github.app_approvals")).rows[0]?.n).toBe(0);
+  // A lookup GitHub failed is no word on the approval: the state is not read, and the record stays.
+  await w.h.db.owner.pool.query("insert into mod_github.app_approvals (repo, number, review_id, head) values ('acme/api', 7, 56, $1)", [HEAD]);
+  w.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: needs } : { status: 502, body: { message: "bad gateway" } });
+  expect((await w.call("pr_state", { repo: "acme/api", number: 7 })).kind).not.toBe("ok");
+  expect((await w.h.db.owner.pool.query("select count(*)::int as n from mod_github.app_approvals")).rows[0]?.n).toBe(1);
 }, 60_000);
 
 test("on a merge-queue branch a ready PR enters the queue at its head, then waits while queued; a direct merge is said at once", async () => {
