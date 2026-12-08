@@ -135,7 +135,7 @@ const callerPath = (url: string) => {
 };
 
 type Refusal = { status: number; msg: string; location?: string; cookies?: string[] };
-type Pass = { app: string; at: { host: string; port: number }; token: string; host: string; proto: string; strip?: string; frame?: string[] };
+type Pass = { app: string; role: string; at: { host: string; port: number }; token: string; host: string; proto: string; strip?: string; frame?: string[] };
 type Intake = { op: "new" | "one" | "mine"; id?: string; who: { host: string; session: string } | { host: string; email: string } };
 type Access = { who: { host: string; session: string } | { host: string; email: string }; write: boolean };
 type Decision = { refuse: Refusal } | { mine: Mine } | { access: Access } | { handoff: URLSearchParams } | { signOut: string } | { intake: Intake } | { pass: Pass };
@@ -321,7 +321,7 @@ export function createGate(d: GateDeps): Server {
     if ((upgrade || !read) && !sameOrigin(req, origin)) return no(403, "forbidden: cross-origin");
     const at = Object.hasOwn(t.apps, site.app) ? target(t.apps[site.app]?.address ?? null, d.pool, { service: site.module === true }) : undefined;
     if (!at) return no(503, "unavailable: this app isn't running");
-    return { pass: { app: site.app, at, token: await signFor(site.app, who, idp), host: new URL(origin).host, proto: new URL(origin).protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}), ...(site.frame?.length ? { frame: site.frame } : {}) } };
+    return { pass: { app: site.app, role: who.role, at, token: await signFor(site.app, who, idp), host: new URL(origin).host, proto: new URL(origin).protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}), ...(site.frame?.length ? { frame: site.frame } : {}) } };
   }
 
   // <app>.app-session.internal: the owner's own Claude, relayed by the kernel; the session token names the person and role.
@@ -340,7 +340,7 @@ export function createGate(d: GateDeps): Server {
     if (!at) return no(404, "not found: the app isn't running");
     const origin = new URL(s.origin);
     const token = "read_only" in s ? s.identity : await signFor(app, s, "app-session");
-    return { pass: { app, at, token, host: origin.host, proto: origin.protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}) } };
+    return { pass: { app, role: "read_only" in s ? "" : s.role, at, token, host: origin.host, proto: origin.protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}) } };
   }
 
   const plain = (res: ServerResponse, status: number, msg: string, headers: OutgoingHttpHeaders = {}) =>
@@ -442,7 +442,7 @@ export function createGate(d: GateDeps): Server {
       delete h["clear-site-data"];
       if (p.frame) framedBy(h, p.frame);
       // An event stream stays open past the request: it is re-checked like an upgraded socket.
-      if (String(h["content-type"] ?? "").toLowerCase().startsWith("text/event-stream")) track(req, p.app, res.destroy.bind(res), (fn) => res.on("close", fn));
+      if (String(h["content-type"] ?? "").toLowerCase().startsWith("text/event-stream")) track(req, p, res.destroy.bind(res), (fn) => res.on("close", fn));
       const kept = appCookies(h["set-cookie"]);
       if (kept.length) h["set-cookie"] = kept;
       else delete h["set-cookie"];
@@ -453,13 +453,13 @@ export function createGate(d: GateDeps): Server {
   // and end when it would not (a session that expired, a role taken away), so none rides on after its access did. A gate that
   // cannot reach the kernel keeps them: nothing says the access ended.
   const open = new Set<{ again(): Promise<boolean>; end(): void }>();
-  const track = (req: IncomingMessage, app: string, end: () => void, onClose: (fn: () => void) => void, upgrade = false) => {
+  const track = (req: IncomingMessage, p: Pass, end: () => void, onClose: (fn: () => void) => void, upgrade = false) => {
     const t = {
       again: async () => {
         const a = await authorize(req, upgrade);
-        // Still the same app's: a host that changed apps is another connection's access. Anything but the kernel being out of reach
-        // (a refusal, a redirect to sign in) ends it.
-        if ("pass" in a) return a.pass.app === app;
+        // Still the same app's and role's: another app's host, or a role taken away, is no longer this connection's access (the app
+        // was handed the old role). Anything but the kernel being out of reach (a refusal, a redirect to sign in) ends it too.
+        if ("pass" in a) return a.pass.app === p.app && a.pass.role === p.role;
         return "refuse" in a && a.refuse.status >= 500;
       },
       end,
@@ -478,7 +478,7 @@ export function createGate(d: GateDeps): Server {
     const a = await authorize(req, true);
     if (!("pass" in a)) return refuseSocket(socket, "refuse" in a ? a.refuse.status : 404, "refuse" in a ? a.refuse.msg : "not found");
     const p = a.pass;
-    track(req, p.app, () => socket.destroy(), (fn) => socket.on("close", fn), true);
+    track(req, p, () => socket.destroy(), (fn) => socket.on("close", fn), true);
     proxyUpgrade(socket, head, { host: p.at.host, port: p.at.port, method: req.method, path: req.url, headers: upstreamHeaders(req, p.token, { upgrade: true, proto: p.proto, host: p.host, ...(p.strip ? { strip: p.strip } : {}) }) }, (r) => {
       let s = `HTTP/1.1 ${r.statusCode ?? 101} ${r.statusMessage ?? "Switching Protocols"}\r\n`;
       for (let i = 0; i < r.rawHeaders.length; i += 2) {
