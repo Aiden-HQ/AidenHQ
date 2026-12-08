@@ -53,7 +53,7 @@ cite them) for any change under `core/`.
   a claim no run will replay (any origin) is reconciled once it is older than any vendor call, and a retry that is not
   the claim's own run leaves a recent claim alone. Nothing re-sends, and only the owner resolves `unknown`. Sending
   again is a new write. A write that has not settled outlives retention, with the attempt that resolving it reads.
-  Enforced by: `core/test/restart/gate.test.ts`, `core/test/flows/amendments.test.ts`.
+  Enforced by: `core/test/restart/gate-*.test.ts`, `core/test/flows/amendments.test.ts`.
 - **[R:core.side-by-side]** New-core module files live only under `core/modules/<m>/` (`manifest.yaml`, `src/`, `test/`),
   never under `modules/`, and a port never edits a file the old core reads, so `main` stays releasable until phase 9
   deletes the legacy part; new-core code imports nothing outside `core/` (a helper it needs is copied in with its tests).
