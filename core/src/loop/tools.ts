@@ -46,6 +46,18 @@ const LIST_MAX = 50;
 const LIST_DEFAULT = 100;
 const LIST_LIMIT_MAX = 200;
 const LIST_PAGE_CHARS = 4_000;
+// `task_get`'s markers line: whole markers only (each is an exact `task_search` key), at most this many characters, then how many more there are.
+const MARKERS_CHARS = 2_000;
+function markerLine(all: string[]): string {
+  const kept: string[] = [];
+  let size = 0;
+  for (const m of all) {
+    size += m.length + 2;
+    if (kept.length && size > MARKERS_CHARS) break;
+    kept.push(m);
+  }
+  return all.length ? `\nMarkers: ${kept.join(", ")}${kept.length < all.length ? ` (and ${all.length - kept.length} more)` : ""}` : "";
+}
 // A page of one comment, or of comments read on from a point, that `task_get` returns: a small reply (R:design.small-replies).
 const READ_FULL = 8_000;
 // A page of `memory_read` stays inside one fenced tool result.
@@ -344,6 +356,7 @@ ${fence(r.reply, "answer")}`);
       if (p.cursor !== undefined && !at) return error("bad_cursor", "cursor is not one from a task_list `more` note: pass it back unchanged, or leave it out to read the list from its top");
       const before = at ? Number(at[1]) : null;
       const left = at ? Number(at[2]) : (p.limit ?? LIST_DEFAULT);
+      if (left < 1 || left > LIST_LIMIT_MAX) return error("bad_cursor", "cursor is not one from a task_list `more` note: pass it back unchanged, or leave it out to read the list from its top");
       const rows = await read(async (tx) => {
         const due = p.due === true;
         const { rows } = await tx.query(
@@ -426,7 +439,7 @@ ${fence(r.reply, "answer")}`);
         return {
           head: `#${rows[0].number} [${rows[0].status}] ${rows[0].title}${rows[0].parent ? ` (part of #${Number(rows[0].parent)})` : ""}${
             // The markers it carries (source:..., idempotency keys), as legacy's description showed them: where its item came from, and what task_search finds it by.
-            z.array(z.string()).parse(rows[0].markers).length ? `\nMarkers: ${cap(z.array(z.string()).parse(rows[0].markers).join(", "), 1_000)}` : ""
+            markerLine(z.array(z.string()).parse(rows[0].markers))
           }${
             // What a change to its repeat through change_settings names: the schedule, its fields and their revisions (0 when never changed).
             rows[0].schedule ? `\nRepeats on schedule ${String(rows[0].schedule)}: cron ${String(rows[0].cron)}, tz ${String(rows[0].tz)}, paused ${String(rows[0].paused)}; revisions: ${String(rows[0].revs ?? "none changed yet")}` : ""
