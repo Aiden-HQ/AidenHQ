@@ -83,7 +83,7 @@ function fakeStore(failIngestInsert = { value: false }) {
       return {
         rows: all
           .filter((r) => r.target === p[0] && r.tool === p[1] && (r.present || (fresh && r.out_of_scope_reason != null) || (repair && r.out_of_scope_reason == null && r.resolved_reason == null && (r.locations ?? []).length > 0)))
-          .map((r) => ({ package: r.package, version: r.version, vuln_id: r.vuln_id, locations: r.locations ?? [], present: r.present, out_of_scope_reason: r.out_of_scope_reason ?? null })),
+          .map((r) => ({ package: r.package, version: r.version, vuln_id: r.vuln_id, locations: r.locations ?? [], present: r.present, out_of_scope_reason: r.out_of_scope_reason ?? null, resolved_excluded_roots: r.resolved_excluded_roots ?? null })),
       };
     }
     if (sql.includes("SET epss")) for (const r of all) {
@@ -97,7 +97,7 @@ function fakeStore(failIngestInsert = { value: false }) {
   return { store: store as unknown as SourceStore, rows, runs, changes, scopes, attempts, failIngestInsert };
 }
 
-const FINDING_SEED = { name: "finding", key: ["target", "package", "version", "vuln_id"], cols: { target: "text", package: "text", version: "text", vuln_id: "text", tool: "text", locations: "text[]", present: "boolean", resolved_at: "timestamptz", resolved_reason: "text", out_of_scope_reason: "text", url: "text" }, tracked: [] } as never;
+const FINDING_SEED = { name: "finding", key: ["target", "package", "version", "vuln_id"], cols: { target: "text", package: "text", version: "text", vuln_id: "text", tool: "text", locations: "text[]", present: "boolean", resolved_at: "timestamptz", resolved_reason: "text", out_of_scope_reason: "text", resolved_excluded_roots: "text[]", url: "text" }, tracked: [] } as never;
 
 const match = (pkg: string, version: string, id: string, path: string, fixed = "1.2.4") => ({
   vulnerability: { id, severity: "High", fix: { versions: [fixed], state: "fixed" }, dataSource: `https://nvd.nist.gov/vuln/detail/${id}`, cvss: [{ metrics: { baseScore: 7.5 } }] },
@@ -553,6 +553,9 @@ it("src_security: a host finding whose only locations are under a root the pass 
   await seed("go-module", ["/opt/aidenhq/kernel/c/.deepsec/go.sum"], { present: false, resolved_at: new Date("2026-12-04T10:56:19Z") });
   // Already resolved with a location outside: left as it was.
   await seed("curl", ["/usr/bin/curl"], { present: false, resolved_at: new Date("2026-12-04T10:56:19Z") });
+  // Resolved while the kernel root was still scanned (product scanning on then): a verified fix, not scope loss. Its settling
+  // pass excluded nothing, so the repair must leave it alone rather than reopen it as "no longer inspected".
+  await seed("lodash", ["/opt/aidenhq/kernel/d/.deepsec/lodash.lock"], { present: false, resolved_at: new Date("2026-12-04T10:56:19Z"), resolved_excluded_roots: [] });
 
   const deps = {
     dbUpdate: async () => undefined,
@@ -580,6 +583,10 @@ it("src_security: a host finding whose only locations are under a root the pass 
   for (const pkg of ["cross-spawn", "ws", "npm"]) expect(row(pkg)).toMatchObject({ present: false, resolved_at: new Date(now), resolved_reason: null, out_of_scope_reason: null });
   // A row already resolved outside the roots keeps its resolution and its date.
   expect(row("curl")).toMatchObject({ present: false, resolved_at: new Date("2026-12-04T10:56:19Z"), resolved_reason: null, out_of_scope_reason: null });
+  // A fix verified by a scan that covered the root (its settling pass excluded nothing) is not scope loss: the repair leaves it resolved.
+  expect(row("lodash")).toMatchObject({ present: false, resolved_at: new Date("2026-12-04T10:56:19Z"), resolved_reason: null, out_of_scope_reason: null });
+  // The repaired row was stamped with the pass's excluded roots, so a later pass over the same exclusion leaves it (no rewrite each pass).
+  expect(under.resolved_excluded_roots).toEqual(["./home/**", excluded]);
   rmSync(root, { recursive: true, force: true });
 });
 

@@ -14,7 +14,7 @@ export const FINDING: Table = {
     target: "text", package: "text", version: "text", vuln_id: "text", finding_id: "text", target_kind: "text", tool: "text",
     pkg_type: "text", purl: "text", locations: "text[]", severity: "text", cvss: "real", fixed_version: "text", fix_state: "text",
     aliases: "text[]", title: "text", description: "text", url: "text", present: "boolean", resolved_at: "timestamptz", resolved_reason: "text", last_seen: "timestamptz",
-    kev: "boolean", kev_added: "date", epss: "real", epss_percentile: "real", out_of_scope_reason: "text",
+    kev: "boolean", kev_added: "date", epss: "real", epss_percentile: "real", out_of_scope_reason: "text", resolved_excluded_roots: "text[]",
   },
   tracked: ["severity", "fixed_version", "fix_state", "present", "kev", "out_of_scope_reason"],
   scope: "target",
@@ -34,6 +34,10 @@ ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS kev_added date;
 ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS epss real;
 ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS epss_percentile real;
 ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS out_of_scope_reason text;
+-- The syft --exclude patterns the pass that settled this row as absent was given, so a repair can tell "resolved by a scan that
+-- covered the root" (a verified fix, left alone) from "resolved by a scan that never looked there" (scope loss, re-settled).
+-- An empty array means that scan excluded nothing; null predates the column, and those rows the excluded-root repair re-settles once.
+ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS resolved_excluded_roots text[];
 -- Historical retired rows: only retireTarget writes these three resolved_reason shapes, so they are safely backfilled once.
 -- The backfill re-delivers each row as a real change (new seq, one change row) so Security Watch's cursor-based triage reaches
 -- tasks it closed under the old rule; a plain UPDATE would leave seq unchanged and the correction invisible.
@@ -116,7 +120,7 @@ function parseGrype(target: string, out: any): Row[] {
       cvss: scores.length ? Math.max(...scores) : null, fixed_version: (v.fix?.versions ?? []).join(", ") || null, fix_state: v.fix?.state ?? null,
       aliases: [...new Set(related.map((r) => String(r?.id ?? "")).filter((id) => id && id !== v.id))].sort(), title: null,
       description: capText(v.description || related.find((r) => r?.description)?.description || null, 1000).text,
-      url: v.dataSource || v.urls?.[0] || related[0]?.dataSource || null, present: true, resolved_at: null, resolved_reason: null, out_of_scope_reason: null, ...x,
+      url: v.dataSource || v.urls?.[0] || related[0]?.dataSource || null, present: true, resolved_at: null, resolved_reason: null, out_of_scope_reason: null, resolved_excluded_roots: null, ...x,
     });
   }
   return [...rows.values()];
@@ -147,9 +151,11 @@ async function syncTarget(store: SourceStore, target: string, tool: string, rows
 
 async function resolveGone(store: SourceStore, target: string, tool: string, keep: Set<string>, now: Date, fresh: boolean, excludedRoots: string[]): Promise<number> {
   // A fresh clean scan of this target is proof for every row it does not report, including a row a previous pass settled out of scope: the target came back and no longer carries it. A stale batch settles only present rows, as before.
-  // A row resolved although every location sat under a root this pass excluded was never checked (a pass that covered less while reading as clean); a fresh pass re-selects it so the scope loss is written over that false resolution.
+  // A resolved row is re-selected for repair (bound $4) when it is a clean-scan resolution (`resolved_reason`, `out_of_scope_reason` null) with a known
+  // location: a disappearance under a root this pass excludes is scope loss, and one whose settling scan never carried the covering root
+  // (`resolved_excluded_roots` lacks it, or predates that record) was settled while the root was uncovered, so it is repaired to scope loss too.
   const cur = await store.pool.query(
-    `SELECT package, version, vuln_id, locations, present, out_of_scope_reason, url FROM src_security.finding
+    `SELECT package, version, vuln_id, locations, present, out_of_scope_reason, resolved_excluded_roots, url FROM src_security.finding
       WHERE target = $1 AND tool = $2
         AND (present OR ($3 AND out_of_scope_reason IS NOT NULL)
           OR ($3 AND $4 AND out_of_scope_reason IS NULL AND resolved_reason IS NULL AND cardinality(locations) > 0))`,
@@ -158,21 +164,26 @@ async function resolveGone(store: SourceStore, target: string, tool: string, kee
   let n = 0;
   for (const r of cur.rows) {
     if (keep.has(`${r.package}|${r.version}|${r.vuln_id}`)) continue;
-    const excluded = excludedReason(target, rowLocations(r), excludedRoots);
-    if (excluded) {
+    const locations = rowLocations(r);
+    const roots = [...excludedRoots].sort();
+    // A clean-scan resolution this pass would rewrite, unless its settling scan did not exclude the root covering the row: then
+    // the absence was observed and the fix verified, so it is left as it was (null predates the record and is repaired once).
+    const excluded = excludedReason(target, locations, excludedRoots);
+    const verifiedUnderCoverage = !r.present && r.resolved_excluded_roots != null && excludedReason(target, locations, r.resolved_excluded_roots) == null;
+    if (excluded && !verifiedUnderCoverage) {
       // Scope loss, not remediation: the same settled shape and tracked transitions retireTarget writes. A row being repaired keeps its original resolved_at.
       if (!r.present && r.out_of_scope_reason === excluded) continue;
       const settled = await store.upsert(
         FINDING,
-        { target, package: r.package, version: r.version, vuln_id: r.vuln_id, present: false, ...(r.present ? { resolved_at: now } : {}), resolved_reason: excluded, out_of_scope_reason: excluded, url: r.url },
+        { target, package: r.package, version: r.version, vuln_id: r.vuln_id, present: false, ...(r.present ? { resolved_at: now } : {}), resolved_reason: excluded, out_of_scope_reason: excluded, resolved_excluded_roots: roots, url: r.url },
         { baseline: false },
       );
       if (settled !== "same") n++;
       continue;
     }
-    // A row re-selected for repair whose locations are not all excluded was genuinely resolved: leave that resolution alone.
+    // A row re-selected for repair that stays resolved (outside the roots, or a fix verified under coverage): leave that resolution alone.
     if (!r.present && r.out_of_scope_reason == null) continue;
-    if ((await store.upsert(FINDING, { target, package: r.package, version: r.version, vuln_id: r.vuln_id, present: false, resolved_at: now, resolved_reason: null, out_of_scope_reason: null }, { baseline: false })) !== "same") n++;
+    if ((await store.upsert(FINDING, { target, package: r.package, version: r.version, vuln_id: r.vuln_id, present: false, resolved_at: now, resolved_reason: null, out_of_scope_reason: null, resolved_excluded_roots: roots }, { baseline: false })) !== "same") n++;
   }
   return n;
 }
