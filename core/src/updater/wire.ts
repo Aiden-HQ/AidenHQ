@@ -6,7 +6,7 @@ import { z } from "zod";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ModuleServiceSpec } from "../kinds/index.ts";
-import { type Exposure, type Front, PROJECT, Paths } from "./compose.ts";
+import { type Exposure, type Front, PROJECT, Paths, RESERVED } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
 import { applyExposure, applyRoutes, chooseDefault, exposureStore, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
@@ -22,7 +22,9 @@ import { mirrorSource, mirroredManifest } from "./mirror.ts";
 import { hostSetup } from "./setup.ts";
 import { Busy, STATE_DIR, fileStore, withLock } from "./state.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
-import type { ApiDeps, Available, Config, ConfigResult } from "./api.ts";
+import { RestartUnknown, type ApiDeps, type Available, type Config, type ConfigResult } from "./api.ts";
+
+const RESTART_MS = 5 * 60_000;
 
 export const BIN = "/usr/local/lib/aidenhq/aidenhq-updater";
 const LOCAL: Exposure = { mode: "local", lan: false };
@@ -174,6 +176,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     }
   };
   let available: Available | null = null;
+  let listing: Promise<string[]> | undefined;
   const apiDeps: ApiDeps = {
     store,
     verify: async (release, explicit) => (release ? verified(release, explicit) : newest()),
@@ -253,6 +256,24 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     disk: async () => {
       const d = await host.disk();
       return { free: d.free, reserve: Math.max(15_000_000_000, Math.ceil(d.total / 10)) };
+    },
+    // A module's own services are every compose service the release does not reserve, as the health loop tells them apart. Calls
+    // that arrive together share one listing.
+    moduleServices: () =>
+      (listing ??= (async () => {
+        const r = await exec([...compose, "config", "--services"], { timeoutMs: RESTART_MS });
+        if (r.code !== 0) throw new Error(`listing the compose services failed: ${(r.err || r.out).trim().slice(0, 300)}`);
+        return r.out.split("\n").map((l) => l.trim()).filter((n) => n && !RESERVED.has(n));
+      })().finally(() => (listing = undefined))),
+    // A deadline, so a hung Docker daemon never keeps the lock; a recreate cut off by it may have happened.
+    restart: async (service) => {
+      // A monotonic clock: a host clock step never turns a cut-off recreate into a refusal.
+      const at = performance.now();
+      // Raced on its own timer too: a Compose plugin that outlives the killed CLI and holds its pipes never keeps the lock.
+      const r = await Promise.race([exec([...compose, "up", "-d", "--force-recreate", "--no-deps", service], { timeoutMs: RESTART_MS }), Bun.sleep(RESTART_MS + 5_000).then(() => null)]);
+      if (r?.code === 0) return;
+      if (!r || performance.now() - at >= RESTART_MS) throw new RestartUnknown(`restarting ${service} took over ${RESTART_MS / 60_000} minutes and was cut off: it may have restarted`);
+      throw new Refused(`restarting ${service} failed: ${(r.err || r.out).trim().slice(0, 300)}`);
     },
   };
 

@@ -1,6 +1,7 @@
 // The updater's socket (plan p7 Task 5): HTTP over a Unix socket in a `root:10001` 0750 directory that only the kernel container mounts.
-// Five verbs and nothing else: no shell, no file reads. The kernel asks for verified releases and exposure modes; it never names a
-// path, an image or a command. An update starts only with the kernel's review of exactly the manifest the updater verified.
+// Seven verbs and nothing else: no shell, no file reads. The kernel asks for verified releases and exposure modes, and for a restart of
+// one of the modules' own services by its compose name; it never names a path, an image or a command. An update starts only with the
+// kernel's review of exactly the manifest the updater verified.
 import { chmodSync, chownSync } from "node:fs";
 import { z } from "zod";
 import type { CoreManifest, UpdaterState } from "./decide.ts";
@@ -40,6 +41,10 @@ const UpdateBody = z.strictObject({
   review: z.strictObject({ manifest_sha256: z.string().regex(/^[0-9a-f]{64}$/), verdict: z.literal("approved") }),
 });
 const AckBody = z.strictObject({ ids: z.array(z.string()).max(200) });
+// The Fleet Steward's restart (legacy fleet_operate restart_service): one module service by its compose name, as GET /services lists it.
+/** A restart cut off by its deadline: the service may have been recreated, so the answer is "unknown", never "refused". */
+export class RestartUnknown extends Error {}
+const RestartBody = z.strictObject({ service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/) });
 
 /** What the verbs need from the machine; the service wires the real ones and the tests fake them. */
 export type ApiDeps = {
@@ -56,6 +61,10 @@ export type ApiDeps = {
   /** Applies the owner's host settings; a failed exposure leaves the old mode and says why. */
   config(c: Config): Promise<ConfigResult>;
   disk(): Promise<{ free: number; reserve: number }>;
+  /** The modules' own services in the compose file (every service but the release's reserved ones), by compose name. */
+  moduleServices(): Promise<string[]>;
+  /** Recreates one compose service (`up -d --force-recreate --no-deps`); the caller holds the lock. */
+  restart(service: string): Promise<void>;
   /** The clock the retry gate reads; the real one unless a test passes its own. */
   now?(): Date;
 };
@@ -176,6 +185,26 @@ export function createApi(d: ApiDeps) {
     return json(lastConfig);
   }
 
+  // Under the updater's lock, like a settings push: never while an update renders or starts the services. Only a module's own service,
+  // checked here against the compose file again, whatever the kernel checked.
+  async function restart(req: Request): Promise<Response> {
+    const body = RestartBody.safeParse(await req.json().catch(() => null));
+    if (!body.success) return refuse(400, "bad_request", { why: body.error.issues[0]?.message ?? "unknown shape" });
+    const release = await d.lock();
+    if (!release) return refuse(409, "busy", { why: "an update or another updater command is running" });
+    try {
+      if (!(await d.moduleServices()).includes(body.data.service)) return refuse(409, "refused", { why: `no module service ${body.data.service} (a compose service a module runs)` });
+      await d.restart(body.data.service);
+    } catch (e) {
+      if (e instanceof Refused) return refuse(409, "refused", { why: e.message });
+      if (e instanceof RestartUnknown) return refuse(409, "unknown", { why: e.message });
+      throw e;
+    } finally {
+      release();
+    }
+    return json({ restarted: body.data.service });
+  }
+
   return {
     /** Awaits the run a POST /update started (tests). */
     idle: async () => void (await running),
@@ -189,6 +218,8 @@ export function createApi(d: ApiDeps) {
         }
         if (req.method === "POST" && pathname === "/update") return await update(req);
         if (req.method === "PUT" && pathname === "/config") return await config(req);
+        if (req.method === "GET" && pathname === "/services") return json({ services: await d.moduleServices() });
+        if (req.method === "POST" && pathname === "/restart") return await restart(req);
         if (req.method === "POST" && pathname === "/alerts/ack") {
           const body = AckBody.safeParse(await req.json().catch(() => null));
           if (!body.success) return refuse(400, "bad_request", { why: body.error.issues[0]?.message ?? "unknown shape" });
@@ -209,7 +240,7 @@ export function createApi(d: ApiDeps) {
  * updater creates the socket as root:root, so `gid` (the kernel's group) is set explicitly. The idle timeout is Bun's maximum: a
  * route check waits up to 180 s inside one request. */
 export function serveSocket(path: string, fetch: (req: Request) => Promise<Response>, o: { gid?: number } = {}): { stop(): void } {
-  // development: false, so Bun registers no diagnostic route of its own ahead of these five verbs; no idle cut on a request that
+  // development: false, so Bun registers no diagnostic route of its own ahead of these seven verbs; no idle cut on a request that
   // waits out a certificate.
   const server = Bun.serve({
     unix: path,

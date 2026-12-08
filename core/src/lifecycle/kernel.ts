@@ -183,7 +183,7 @@ export async function runKernel(env: Env): Promise<void> {
     // What a call really cost, read back from the gateway's generation, so a close or the gateway books the true figure and not an estimate.
     trueUp: (g) => models.trueUp(g).catch(() => undefined),
     ...(computers ? { sandbox: computers } : {}),
-    ...(updater ? { updater } : {}),
+    ...(updater ? { updater, fleetHost: updater } : {}),
     ...(ownerUpdateEntry ? { updates: ownerUpdateEntry } : {}),
     ...(apps ? { apps } : {}),
     // Every agent's fleet read carries the live deploy, as the updater reports it.
