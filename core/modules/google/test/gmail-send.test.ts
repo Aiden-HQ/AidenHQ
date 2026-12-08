@@ -159,9 +159,20 @@ test("a restore takes one thread or a batch: a batch plans one batchModify over 
   const args = await gmailWrites.gmail_untrash!.args!({ threads: all }, ctx(g));
   const tool = verifyOf("gmail_untrash");
   expect(await checkPlan(connection(), { tool, plan: plan(planned as never), args, allowHttp: true })).toBeUndefined();
-  // A batch where one thread lost a message the caller read refuses the whole call, naming that thread; nothing is written.
+  // A batch where one thread lost a message the caller read is not refused: that thread is left out of what is sent and reported in `failed`, and the rest is restored.
   const lost = all.map((t) => (t.thread_id === "t-0003" ? { thread_id: "t-0003", message_ids: ["m4", "m9"] } : t));
-  await expect(gmailWrites.gmail_untrash!.plan({ threads: lost }, ctx(g))).rejects.toThrow(/nothing was restored: t-0003 could not be restored/);
+  const kept = (await gmailWrites.gmail_untrash!.args!({ threads: lost }, ctx(g))) as { threads: unknown[]; message_ids: string[]; failed: { thread_id: string; reason: string }[] };
+  expect(kept.message_ids).toEqual(["m1", "m2", "m3"]);
+  expect(kept.failed).toEqual([{ thread_id: "t-0003", reason: expect.stringContaining("gone from the thread") }]);
+  const partial = (await gmailWrites.gmail_untrash!.plan(kept, ctx(g))) as { requests: { body?: { ids?: string[] } }[]; report: unknown };
+  expect(partial.requests[0]!.body!.ids).toEqual(["m1", "m2", "m3"]);
+  expect(partial.report).toEqual({ untrashed: ["t-0001", "t-0002"], failed: kept.failed });
+  expect(await checkPlan(connection(), { tool, plan: plan(partial as never), args: kept, allowHttp: true })).toBeUndefined();
+  // A batch that restores everything reports no failure; a restore also names its threads `restored`.
+  expect((planned as { report: unknown }).report).toEqual({ untrashed: ["t-0001", "t-0002", "t-0003"], failed: [] });
+  expect(((await gmailWrites.gmail_restore_to_inbox!.plan({ threads: all }, ctx(g))) as { report: unknown }).report).toEqual({ restored: ["t-0001", "t-0002", "t-0003"], failed: [] });
+  // Only when every thread fails is the call refused, naming each.
+  await expect(gmailWrites.gmail_untrash!.args!({ threads: [{ thread_id: "t-0003", message_ids: ["m9"] }] }, ctx(g))).rejects.toThrow(/nothing was restored: t-0003 could not be restored/);
   // A thread that gained a reply after the read is still restored, exactly the messages read.
   threadIds["t-0003"] = ["m4", "m5", "m6"];
   const gained = await gmailWrites.gmail_restore_to_inbox!.plan({ thread_id: "t-0003", message_ids: ["m4", "m5"] }, ctx(g));

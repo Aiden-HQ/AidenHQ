@@ -757,6 +757,53 @@ test("a stacked PR waits on its parent, then moves onto the default branch once 
   expect(w.vendor.seen.slice(before).filter((r) => r.method !== "GET" && path(r) !== "/graphql")).toEqual([]);
 }, 90_000);
 
+test("a PR everything passes on that the branch rules still need a review for says it needs an approval, and merges once GitHub counts one", async () => {
+  g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW } });
+  const w = g;
+  const needs = mergeState({ merge: "BLOCKED" });
+  Object.assign(needs.data.repository.pullRequest, { reviewDecision: "REVIEW_REQUIRED" });
+  w.vendor.state.answer = () => ({ status: 200, body: needs });
+  // Past the settling time after its last check, so a BLOCKED with no review rule would be a branch rule's refusal; here the review is the reason.
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", approval: true, why: expect.stringContaining("approving review") } } });
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused" });
+  expect(sent(w)).toHaveLength(0);
+  w.vendor.state.answer = () => ({ status: 200, body: mergeState() });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge" } } });
+}, 60_000);
+
+test("an App approval left on an earlier commit holds the merge verdict and pr_merge until it is dismissed", async () => {
+  g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW } });
+  const w = g;
+  w.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: mergeState() } : { status: 200, body: { merged: true, sha: "c".repeat(40) } });
+  await w.h.db.owner.pool.query("insert into mod_github.app_approvals (repo, number, review_id, head) values ('acme/api', 7, 55, $1)", ["b".repeat(40)]);
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { stale_app_approval: true, app_approved_here: false, merge: { do: "wait", why: expect.stringContaining("earlier commit") } } });
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("earlier commit") });
+  expect(sent(w)).toHaveLength(0);
+  // Dismissed (its record gone): the verdict is merge again, and an approval on this head says so.
+  await w.h.db.owner.pool.query("update mod_github.app_approvals set head = $1", [HEAD]);
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { stale_app_approval: false, app_approved_here: true, merge: { do: "merge" } } });
+}, 60_000);
+
+test("the App's approval on this head counts only while GitHub still holds it as an approval", async () => {
+  g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW } });
+  const w = g;
+  const needs = mergeState({ merge: "BLOCKED" });
+  Object.assign(needs.data.repository.pullRequest, { reviewDecision: "REVIEW_REQUIRED" });
+  let review = "APPROVED";
+  w.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: needs } : { status: 200, body: { id: 55, state: review } });
+  await w.h.db.owner.pool.query("insert into mod_github.app_approvals (repo, number, review_id, head) values ('acme/api', 7, 55, $1)", [HEAD]);
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { app_approved_here: true } });
+  // A maintainer dismissed it: it no longer stands, its record goes, and the App may approve this head again.
+  review = "DISMISSED";
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { app_approved_here: false } });
+  expect((await w.h.db.owner.pool.query("select count(*)::int as n from mod_github.app_approvals")).rows[0]?.n).toBe(0);
+  // A lookup GitHub failed is no word on the approval: the state is not read, and the record stays.
+  await w.h.db.owner.pool.query("insert into mod_github.app_approvals (repo, number, review_id, head) values ('acme/api', 7, 56, $1)", [HEAD]);
+  w.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: needs } : { status: 502, body: { message: "bad gateway" } });
+  expect((await w.call("pr_state", { repo: "acme/api", number: 7 })).kind).not.toBe("ok");
+  expect((await w.h.db.owner.pool.query("select count(*)::int as n from mod_github.app_approvals")).rows[0]?.n).toBe(1);
+}, 60_000);
+
 test("on a merge-queue branch a ready PR enters the queue at its head, then waits while queued; a direct merge is said at once", async () => {
   g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW } });
   const w = g;

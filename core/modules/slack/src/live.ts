@@ -88,7 +88,7 @@ export function envFor(ctx: Host, account: string): Env {
       const id = { team, domain, user: str(me.user_id) ?? "" };
       // The webhook maps a verified team back to the account that signed in to it. Every reconcile of a connected account
       // learns it again, so the newest mapping of a team belongs to an account that is still connected.
-      await ctx.db.query("insert into mod_slack.teams (account, team) values ($1, $2) on conflict (account) do update set team = excluded.team, learned_at = now()", [account, team]);
+      await ctx.db.query("insert into mod_slack.teams (account, team, user_id) values ($1, $2, $3) on conflict (account) do update set team = excluded.team, user_id = excluded.user_id, learned_at = now()", [account, team, id.user || null]);
       identities.set(account, id);
       return id;
     },
