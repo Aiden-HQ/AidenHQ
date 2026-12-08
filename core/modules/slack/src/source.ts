@@ -69,7 +69,7 @@ const READS = {
   roots: "SELECT ts FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND NOT deleted AND (thread_ts IS NULL OR thread_ts = ts) AND source_ts > now() - $4::interval ORDER BY ts DESC LIMIT 100",
   stored: "SELECT channel_id, max(channel_type) AS channel_type FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 GROUP BY channel_id",
   bots: "SELECT user_id FROM src_slack.users WHERE workspace_id = $1 AND team_id = $2 AND is_bot",
-  orphans: "SELECT DISTINCT channel_id FROM src_slack.message m WHERE workspace_id = $1 AND team_id = $2 AND NOT EXISTS (SELECT 1 FROM src_slack.channel c WHERE c.workspace_id = m.workspace_id AND c.team_id = m.team_id AND c.channel_id = m.channel_id)",
+  orphans: "SELECT DISTINCT channel_id FROM src_slack.message m WHERE workspace_id = $1 AND team_id = $2 AND NOT EXISTS (SELECT 1 FROM src_slack.channel c WHERE c.workspace_id = m.workspace_id AND c.team_id = m.team_id AND c.channel_id = m.channel_id) AND ($3::text IS NULL OR m.channel_id > $3) ORDER BY channel_id LIMIT 2",
 };
 
 // Slack's history tier allows 50 calls a minute for a workspace; every scope reads through that one account budget.
@@ -200,6 +200,9 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   const { team, extra, owner, route } = await who(env);
   // Both walks share one module state, so a live page must not read or clear a history walk's page-in-progress.
   const sk = (k: string) => (walk === undefined ? k : `${walk}.${k}`);
+  // An install upgrading mid-scan has the old unprefixed page state: read it for a history walk, and clear it when that walk ends.
+  const held = (k: string) => state[sk(k)] ?? (walk === "history" ? state[k] : undefined);
+  const drops = (k: string) => (walk === "history" ? [sk(k), k] : [sk(k)]);
   const type = strings(state.type)[0] ?? guessType(channel) ?? conversationType(await conversation(env, channel));
   const first = from.page === undefined;
   const now = env.now();
@@ -209,13 +212,13 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   // After a rate limit mid-page the next fetch (`threads`) skips the history read: the threads not yet read, and where the
   // history continues, are in the scope's state.
   const resume = from.page === THREADS;
-  const r: Obj = resume ? { response_metadata: { next_cursor: strings(state[sk("after")])[0] ?? "" } } : await env.api("conversations.history", { channel, oldest, limit: "200", ...(latest ? { latest } : {}), ...(from.page ? { cursor: from.page } : {}) });
+  const r: Obj = resume ? { response_metadata: { next_cursor: strings(held("after"))[0] ?? "" } } : await env.api("conversations.history", { channel, oldest, limit: "200", ...(latest ? { latest } : {}), ...(from.page ? { cursor: from.page } : {}) });
 
   const items: Item[] = [];
-  const seen = new Set(first ? [] : strings(state[sk("seen")]));
-  const threads = new Set(first ? [] : strings(state[sk("threads")]));
-  let newest = first ? 0 : Number(strings(state[sk("newest")])[0] ?? 0);
-  const readFrom = first ? tsAt(now) : (strings(state[sk("readFrom")])[0] ?? tsAt(now));
+  const seen = new Set(first ? [] : strings(held("seen")));
+  const threads = new Set(first ? [] : strings(held("threads")));
+  let newest = first ? 0 : Number(strings(held("newest"))[0] ?? 0);
+  const readFrom = first ? tsAt(now) : (strings(held("readFrom"))[0] ?? tsAt(now));
   const add = (m: Obj) => {
     const w = messageWrite(team, channel, m, type);
     const ts = String(m.ts);
@@ -246,7 +249,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     }
   };
 
-  const pending = resume ? pendingThreads(state[sk("pending")]) : [];
+  const pending = resume ? pendingThreads(held("pending")) : [];
   const named = new Set<string>(pending.map((p) => p.ts));
   for (const m of objs(r.messages)) {
     add(m);
@@ -289,7 +292,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       items.push({ at: tsDate(ts) ?? iso(now), table: "message", row: tombstone(team, channel, ts, type), tombstone: true });
     }
   }
-  return { items, done: true as const, cursor: undefined, state: { del: [sk("newest"), sk("readFrom"), sk("seen"), sk("threads"), sk("pending"), sk("after")] }, newest, retryAfterMs: undefined };
+  return { items, done: true as const, cursor: undefined, state: { del: [...drops("newest"), ...drops("readFrom"), ...drops("seen"), ...drops("threads"), ...drops("pending"), ...drops("after")] }, newest, retryAfterMs: undefined };
 }
 
 // The workspace's people, then its conversations (names and types), then the names of channels we hold messages of but
@@ -309,11 +312,11 @@ async function directoryPage(env: Env, from: From) {
     const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
     return { items, next: more ? `u:${more}` : "c:" };
   }
-  const r = await env.api("users.conversations", { types: "public_channel,private_channel,mpim,im", exclude_archived: "true", limit: "200", ...(cursor ? { cursor } : {}) });
-  for (const c of objs(r.channels)) items.push({ at, table: "channel", row: { team_id: team, channel_id: String(c.id), name: str(c.name) ?? str(c.user) ?? null, channel_type: conversationType(c) } });
-  const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
-  if (more) return { items, next: `c:${more}` };
-  for (const o of await env.read("orphans", [team])) {
+  // One orphan lookup per budgeted fetch, with the last channel_id as the cursor, so a long tail cannot burst the vendor.
+  if (page.startsWith("o:")) {
+    const orphs = await env.read("orphans", [team, cursor || null]);
+    const o = orphs[0];
+    if (!o) return { items, next: undefined };
     const id = String(o.channel_id);
     try {
       const info = await conversation(env, id);
@@ -323,8 +326,14 @@ async function directoryPage(env: Env, from: From) {
       if (err instanceof SlackError && PERMANENT.test(err.code)) items.push({ at, table: "channel", row: { team_id: team, channel_id: id, name: null, channel_type: null } });
       else throw err;
     }
+    return { items, next: orphs.length > 1 ? `o:${id}` : undefined };
   }
-  return { items, next: undefined };
+  const r = await env.api("users.conversations", { types: "public_channel,private_channel,mpim,im", exclude_archived: "true", limit: "200", ...(cursor ? { cursor } : {}) });
+  for (const c of objs(r.channels)) items.push({ at, table: "channel", row: { team_id: team, channel_id: String(c.id), name: str(c.name) ?? str(c.user) ?? null, channel_type: conversationType(c) } });
+  const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
+  if (more) return { items, next: `c:${more}` };
+  const orphans = await env.read("orphans", [team, null]);
+  return { items, next: orphans.length > 0 ? "o:" : undefined };
 }
 
 const liveCursor = (high: string): Cursor => ({ kind: "time", high });

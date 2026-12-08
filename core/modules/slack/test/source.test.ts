@@ -461,6 +461,19 @@ test("a weekly thread Slack says is gone does not tombstone the replies it store
   expect(gone.items.filter((i) => i.tombstone)).toEqual([]);
 });
 
+test("a weekly scan resuming from the pre-upgrade page state keeps what it had seen", async () => {
+  const stored = [{ ts: "1701000299.000100", thread_ts: null }];
+  const env = homeEnv(tapeEnv({ stored: (name) => (name === "week_messages" ? stored : []) }));
+  // The old single-state keys an in-flight week walk left before the upgrade.
+  const legacy = { seen: ["1701000299.000100"], threads: ["1701000300.000100"], newest: ["1701000350.000100"], readFrom: [String(NOW)], pending: [], after: [""] };
+  const last = await fetchScope(env, "week:D1", from("week:D1", "D1p2"), legacy, "history");
+  if (!("page" in last)) throw new Error("no page");
+  expect(last.page.items.filter((i) => i.tombstone)).toEqual([]);
+  // The completed walk clears the old keys so the next scan starts from its prefixed state.
+  expect(last.page.state?.del).toContain("seen");
+  expect(last.page.state?.del).toContain("history.seen");
+});
+
 test("the start op takes the boundary the kernel declared, not the host clock", () => {
   const declared = "2026-12-08T09:00:00.000Z";
   expect(sourceOp("slack.start", { account: "a", scope: "c", since: "now", now: declared }, {} as never)).toEqual({ kind: "time", high: declared });
@@ -580,6 +593,35 @@ test("a live page leaves a history walk's pending replies untouched, so the hist
   const resumed = await fetchScope(env, "D1", from("D1", "threads"), afterLive, "history");
   if (!("page" in resumed)) throw new Error("no page");
   expect(rowsOf(resumed.page.items, "message").map((m) => m.ts)).toContain("1701000350.000100");
+});
+
+test("directory orphan lookups take one vendor call per budgeted fetch", async () => {
+  const orphans = [{ channel_id: "C1" }, { channel_id: "C2" }];
+  let infos = 0;
+  const env: Env = {
+    ...homeEnv(tapeEnv({ stored: (name, params) => (name === "orphans" ? orphans.filter((o) => params[1] == null || o.channel_id > String(params[1])) : []) })),
+    async api(method, params = {}) {
+      if (method === "users.list") return { ok: true, members: [], response_metadata: { next_cursor: "" } };
+      if (method === "users.conversations") return { ok: true, channels: [], response_metadata: { next_cursor: "" } };
+      if (method === "conversations.info") {
+        infos++;
+        return { ok: true, channel: { id: params.channel, name: String(params.channel), is_channel: true } };
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+  };
+  const first = await fetchScope(env, "T1", from("T1", "c:"), {});
+  if (!("page" in first)) throw new Error("no page");
+  expect(first.page.next?.page).toBe("o:");
+  expect(infos).toBe(0);
+  const second = await fetchScope(env, "T1", from("T1", "o:"), {});
+  if (!("page" in second)) throw new Error("no page");
+  expect(infos).toBe(1);
+  expect(second.page.next?.page).toBe("o:C1");
+  const third = await fetchScope(env, "T1", from("T1", "o:C1"), {});
+  if (!("page" in third)) throw new Error("no page");
+  expect(infos).toBe(2);
+  expect(third.page.done).toBe(true);
 });
 
 test("conversations the live feed stored but the owner is not in are scopes too, so a disconnect purges them", async () => {

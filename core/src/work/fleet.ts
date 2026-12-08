@@ -273,12 +273,15 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
                                                      and i.finished_at > $2 - make_interval(secs => $4)
                                                      and left(i.scope, length(e.account) + 1) = e.account || '/'))))
                 or (coalesce(l.at, f.at) <= $2 - make_interval(secs => $4)
-                    and exists (select 1 from src_meta.ingest_run i join eligible e on e.run_scope = i.scope and e.source = i.source
-                                where i.workspace_id = $1 and i.finished_at > coalesce(l.at, f.at) and i.finished_at <= $2
-                                  and (i.error is not null or i.finished is not true)
-                                  -- The poll the failed pass scheduled (its cadence, or a vendor's retry deadline) is itself ten
-                                  -- minutes overdue: a retry the vendor asked to wait for is not a stall.
-                                  and coalesce(i.next_at, i.finished_at + make_interval(secs => e.every_ms::double precision / 1000.0)) <= $2 - make_interval(secs => $4))))
+                    and exists (select 1 from eligible e
+                                -- The newest failed pass's own deadline decides, so an earlier retry it superseded is not a stall;
+                                -- when that deadline is ten minutes overdue, a retry the vendor asked to wait for is not one.
+                                where (select coalesce(i.next_at, i.finished_at + make_interval(secs => e.every_ms::double precision / 1000.0))
+                                       from src_meta.ingest_run i
+                                       where i.workspace_id = $1 and i.source = e.source and i.scope = e.run_scope
+                                         and i.status is null and i.finished_at > coalesce(l.at, f.at) and i.finished_at <= $2
+                                         and (i.error is not null or i.finished is not true)
+                                       order by i.finished_at desc limit 1) <= $2 - make_interval(secs => $4))))
          union all
          select p.starts, p.ends from (select lag(q.finished_at) over (order by q.finished_at) as starts, q.finished_at as ends
                                        from (select distinct finished_at from passes) q) p
@@ -294,6 +297,11 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
                          and p.ends >= coalesce(
                            (select q1.next_at from runs q1
                             where q1.source = e.source and q1.scope = e.run_scope and q1.finished_at > p.starts and q1.finished_at < p.ends and q1.next_at is not null
+                              -- A wait recorded only after the source was already late cannot excuse the earlier stall.
+                              and q1.finished_at <= (select coalesce(q0.next_at, q0.finished_at + make_interval(secs => e.every_ms::double precision / 1000.0))
+                                                     from runs q0
+                                                     where q0.source = e.source and q0.scope = e.run_scope and q0.finished_at < q1.finished_at
+                                                     order by q0.finished_at desc limit 1) + make_interval(secs => $4)
                             order by q1.finished_at desc limit 1),
                            (select coalesce(q1.next_at, q1.finished_at + make_interval(secs => e.every_ms::double precision / 1000.0))
                             from runs q1
