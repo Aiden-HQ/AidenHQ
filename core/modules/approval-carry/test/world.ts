@@ -98,6 +98,11 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
   const h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000 });
   const refused = h.host.registry.refused.get("approval-carry");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("approval-carry")) throw new Error(`approval-carry did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
+  // The world hands on_core its events itself (`deliver`, `finishJudge`). The kernel's own delivery of the same settings.changed
+  // raced it and, on a loaded runner, judged the open PRs first, so the test's delivery found nothing left to do: the kernel's
+  // subscription is parked (a resync keeps a row's state).
+  const parked = await h.core.store.pool.query("update core.subscriptions set state = 'behind' where owner_kind = 'module' and module = 'approval-carry' and handler = 'on_core'");
+  if (parked.rowCount !== 1) throw new Error("approval-carry's on_core subscription is missing");
   h.host.registerOpNamespace("page", (await import("zod")).z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
   const store = h.core.store, limits = h.core.settings.limits;
   const reach: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, openPulls: async () => [] };
