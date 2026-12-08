@@ -697,7 +697,10 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         const c = await ctl(scope);
         const enable = unitsBy(rec, scope, (u) => u.enabled);
         if (enable.length) await ok([...c, "enable", ...enable], `enabling legacy ${scope} units`);
-        const active = unitsBy(rec, scope, (u) => u.active);
+        // A timer's own service (systemd's default pairing, foo.timer runs foo.service) is the timer's to run when the timer is
+        // started here: a periodic oneshot caught mid-run (a full SBOM scan) would otherwise hold the rollback until it finished.
+        const timed = new Set(unitsBy(rec, scope, (u) => u.active).filter((n) => n.endsWith(".timer")).map((n) => n.slice(0, -".timer".length)));
+        const active = unitsBy(rec, scope, (u) => u.active).filter((n) => !(n.endsWith(".service") && timed.has(n.slice(0, -".service".length))));
         if (active.length) await ok([...c, "start", ...active], `starting legacy ${scope} units`);
         // The new core's layout rewrote the `aidenhq_ci` table without legacy's gateway exception; the oneshot unit stays active
         // (RemainAfterExit), so a start alone would never apply legacy's rule again: it is restarted.
