@@ -165,13 +165,22 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
 
     // A self-task holding a write the owner approved sends that same write first; its result goes into the turn. A send whose
     // delivery is unknown stays held: the turn ends, and the owner's word on it is the next input.
+    // So is one this attempt itself holds and the owner has approved (an attempt the owned loop left suspended on its decision).
+    const approved = z.array(WriteId).parse(
+      await a.step("codex:approved", async () =>
+        (await store.pool.query(
+          `select w.id from core.writes w join core.decisions d on d.workspace_id = w.workspace_id and d.write_id = w.id
+           where w.workspace_id = $1 and w.attempt_id = $2 and w.state = 'awaiting_decision' and d.state = 'approved' order by w.created_at`,
+          [a.ws, a.attempt],
+        )).rows.map((r) => String(r.id)),
+      ),
+    );
+    const writes = [...new Set([...a.inputs.flatMap((n) => { const made = DecisionMade.safeParse(n.body); return made.success ? [made.data.write] : []; }), ...approved])];
     const held: string[] = [];
-    for (const n of a.inputs) {
-      const made = DecisionMade.safeParse(n.body);
-      if (!made.success) continue;
-      const r = await a.tool(`resume:${made.data.write}`, { resume: made.data.write });
+    for (const write of writes) {
+      const r = await a.tool(`resume:${write}`, { resume: write });
       if (r.kind === "refused" && r.code === "delivery_unknown") return {};
-      held.push(`The owner approved the held write ${made.data.write}. Its result:\n${fence(resultText(r, { connection: "write", tool: "result", fenced: false }), "write result")}`);
+      held.push(`The owner approved the held write ${write}. Its result:\n${fence(resultText(r, { connection: "write", tool: "result", fenced: false }), "write result")}`);
     }
 
     await contextStep(a, store, d);

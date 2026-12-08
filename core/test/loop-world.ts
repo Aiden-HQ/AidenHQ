@@ -18,9 +18,9 @@ const ofAgent = (session: string, agent: string) => session === `aidenhq:${agent
 const CommentRow = z.object({ body: z.string(), kind: z.string(), author: z.looseObject({ kind: z.string() }) });
 
 const BoxSpecRow = z.looseObject({ prompt: z.string(), fullPrompt: z.string().optional(), handbook: z.string(), model: z.string(), effort: z.string(), harness: z.string(), fresh: z.boolean(), web: z.boolean() });
-export type BoxSpec = z.infer<typeof BoxSpecRow> & { id: string; agent: AgentId; task: TaskId };
+type BoxSpec = z.infer<typeof BoxSpecRow> & { id: string; agent: AgentId; task: TaskId };
 /** One call a scripted box made, as its MCP answered it. */
-export type BoxCall = { agent: AgentId; box: string; name: string; args: Record<string, unknown>; text: string; isError: boolean; images?: string[] };
+type BoxCall = { agent: AgentId; box: string; name: string; args: Record<string, unknown>; text: string; isError: boolean; images?: string[] };
 
 // A running core whose agents run in their computers (ADR 0024) on a stub launcher. Each agent box is a scripted run: it makes
 // the scripted calls through the kernel's MCP (the agent's real tools, grants and gates) in order, then ends with the scripted

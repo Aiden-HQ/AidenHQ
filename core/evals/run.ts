@@ -311,7 +311,13 @@ function defaultFiles(dir: string, from: string, to: string): { day: string; pat
 }
 
 /** How many eligible jobs of a window have a tape the new core can serve, and why the rest are not: no model call, no database. */
+// Intake's batch replay ran on the owned agent loop, which is gone: it has to be ported to box runs first.
+function noIntake(workload: string) {
+  if (workload === "intake") throw new Error("--workload intake: Intake's batch replay ran on the owned agent loop, which is gone; it needs porting to box runs");
+}
+
 async function coverageOnly(o: Pick<EvalOptions, "workload" | "from" | "to" | "files" | "modulesDir" | "prompt">) {
+  noIntake(o.workload);
   const store = await readStore(o.files ?? defaultFiles(STORE_DIR, o.from, o.to));
   const modulesDir = o.modulesDir ?? MODULES_DIR;
   const shipped = o.prompt !== "legacy" && shippedAgent(modulesDir, agentOf(o.workload)) !== undefined;
@@ -329,8 +335,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const log = o.log ?? (() => undefined);
   const files = o.files ?? defaultFiles(STORE_DIR, o.from, o.to);
   const store = await readStore(files);
-  // Intake's batch replay ran on the owned agent loop, which is gone: it has to be ported to box runs first.
-  if (o.workload === "intake") throw new Error("--workload intake: Intake's batch replay ran on the owned agent loop, which is gone; it needs porting to box runs");
+  noIntake(o.workload);
   const runsShipped = o.prompt !== "legacy" && shippedAgent(o.modulesDir ?? MODULES_DIR, agentOf(o.workload), o.instanceDir) !== undefined;
   const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR), { shell: true, shipped: runsShipped });
   // Every recorded day is run; fewer than MIN_DAYS stop the run before any spend.
