@@ -13,7 +13,7 @@ import { agentOf, buildCases, coreUsed, readStore, vocabulary, type EvalCase, ty
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
 import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
 import { agentGrants, checkIns, fleetShape, connectionTools, defaultGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
-import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type CaseRun, type OpenTask, type ShellCounts } from "./tape.ts";
+import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type Recorded, type CaseRun, type OpenTask, type ShellCounts } from "./tape.ts";
 import { codexEval } from "./codex.ts";
 
 // The recorded-task eval: `bun run eval --workload intake|aiden --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
@@ -179,14 +179,21 @@ const outcomeText = (final: string | undefined, did: readonly string[], asked: r
 
 type AidenRef = Extract<EvalCase["reference"], { kind: "aiden" }>;
 /** What the judge reads of one case: the work, today's outcome, and the new run's (what took effect, and what else it asked for). */
-export function judgeTexts(c: EvalCase & { reference: AidenRef }, r: Pick<AidenReplay, "writes" | "effects" | "actions"> & { final?: string | undefined }, wrote: ReadonlySet<string>) {
+export function judgeTexts(c: EvalCase & { reference: AidenRef }, r: Pick<AidenReplay, "writes" | "effects" | "actions"> & { final?: string | undefined; checked?: readonly Recorded[] | undefined }, wrote: ReadonlySet<string>) {
   const did = [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects];
   const now = outcomeText(
     r.final,
     did,
     // An action is "<tool> <args as JSON, capped>": a GET through a tool that also writes is a read. As on today's side,
     // only what did not take effect is listed as asked: a call already in "Did" is not listed twice.
-    beyond(r.actions.filter((a) => !/"method":\s*"(GET|HEAD)"/i.test(a) && (effectful(a.split(" ")[0] ?? "", {}) || wrote.has(a.split(" ")[0] ?? ""))), did),
+    // A wait that armed nothing only read a status: it is neither done nor asked.
+    beyond(
+      beyond(
+        r.actions.filter((a) => !/"method":\s*"(GET|HEAD)"/i.test(a) && (effectful(a.split(" ")[0] ?? "", {}) || wrote.has(a.split(" ")[0] ?? ""))),
+        (r.checked ?? []).map((w) => action(`${w.connection}.${w.tool}`, w.args)),
+      ),
+      did,
+    ),
   );
   return { work: workText(c), today: outcomeText(c.reference.final, c.reference.actions, c.reference.asked), now };
 }
@@ -198,27 +205,28 @@ const EFFECT_WORDS: [RegExp, string][] = [
   [/^told the owner /, "core.notify"],
   [/^closed this task as /, "core.task_close"],
 ];
-/** An action or effect as `tool` and its canonical arguments (`key`; none when cut short), white space aside. */
-function judged(s: string): { tool: string; key?: string; flat: string } {
+/** An action or effect as `tool` and its canonical arguments (`key`, `args`; none when cut short), white space aside. */
+function judged(s: string): { tool: string; key?: string; args?: Record<string, unknown>; flat: string } {
   const named = EFFECT_WORDS.find(([re]) => re.test(s));
   if (named) return { tool: named[1], flat: s.replace(/\s+/g, "") };
   const at = s.indexOf(" ");
   const tool = at < 0 ? s : s.slice(0, at);
   const rest = at < 0 ? "" : s.slice(at + 1);
-  let key: string | undefined;
+  let args: unknown;
   try {
-    key = canonicalJson(judgedArgs(JSON.parse(rest)));
+    args = judgedArgs(JSON.parse(rest));
   } catch {
-    key = undefined;
+    args = undefined;
   }
-  return { tool, ...(key !== undefined ? { key } : {}), flat: rest.replace(/\s+/g, "") };
+  const obj = z.record(z.string(), z.unknown()).safeParse(args).data;
+  return { tool, ...(args !== undefined ? { key: canonicalJson(args) } : {}), ...(obj ? { args: obj } : {}), flat: rest.replace(/\s+/g, "") };
 }
 
 /**
  * The calls in `asked` beyond those that took effect (`did`), one for one, in order: first each matched to the same call (tool
- * and canonical arguments, so key order, white space and an instant's form aside; a capped one up to the shorter), then a core
- * call to any effect of its tool left, since the core lists what took effect in its own terms (a reminder's instant, a filed
- * task's title and assignee).
+ * and canonical arguments, so key order, white space and an instant's form aside; a capped one up to the shorter); then a core
+ * call to an effect of its tool whose shared arguments agree (the core states what took effect in its own terms: a close
+ * without its note); then to any effect of its tool left (a forgotten fact quoted in part).
  */
 export function beyond(asked: readonly string[], did: readonly string[]): string[] {
   const left = did.map(judged);
@@ -226,10 +234,22 @@ export function beyond(asked: readonly string[], did: readonly string[]): string
     const n = Math.min(a.length, b.length);
     return a.slice(0, n) === b.slice(0, n);
   };
-  const take = (i: number) => (i < 0 ? false : (left.splice(i, 1), true));
-  const asks = asked.map((a) => ({ a, j: judged(a) }));
-  const exact = asks.map(({ j }) => take(left.findIndex((d) => d.tool === j.tool && (d.key !== undefined && j.key !== undefined ? d.key === j.key : prefix(d.flat, j.flat)))));
-  return asks.filter(({ j }, i) => !exact[i] && !(j.tool.startsWith("core.") && take(left.findIndex((d) => d.tool === j.tool)))).map(({ a }) => a);
+  const agree = (a: Record<string, unknown> | undefined, b: Record<string, unknown> | undefined) =>
+    a !== undefined && b !== undefined && Object.keys(a).every((k) => !(k in b) || canonicalJson(a[k]) === canonicalJson(b[k]));
+  const asks = asked.map((a) => ({ a, j: judged(a), done: false }));
+  const pass = (fits: (j: ReturnType<typeof judged>, d: ReturnType<typeof judged>) => boolean) => {
+    for (const x of asks) {
+      if (x.done) continue;
+      const i = left.findIndex((d) => d.tool === x.j.tool && fits(x.j, d));
+      if (i < 0) continue;
+      left.splice(i, 1);
+      x.done = true;
+    }
+  };
+  pass((j, d) => (d.key !== undefined && j.key !== undefined ? d.key === j.key : prefix(d.flat, j.flat)));
+  pass((j, d) => j.tool.startsWith("core.") && agree(j.args, d.args));
+  pass((j) => j.tool.startsWith("core."));
+  return asks.filter((x) => !x.done).map((x) => x.a);
 }
 
 /** The work as the judge reads it: the task, its conversation, then what started this run, in the core's terms. */
@@ -246,7 +266,7 @@ const workText = (c: EvalCase) =>
           : n.kind === "notice" || n.kind === "github"
             ? `A module's notice on the task: ${n.text ?? ""}`
             : n.kind === "deployed"
-              ? `A module's notice on the task: a deploy settled on ${n.repo ?? ""}, to ask whether it carries ${n.text ?? ""}.`
+              ? `A module's notice on the task: a deploy settled${n.repo ? ` on ${n.repo}` : ""}, to ask whether it carries ${n.text ?? ""}.`
               : n.kind === "unblocked"
                 ? "What this task was blocked on has closed."
                 : `Request: ${n.text ?? ""}`,
@@ -506,6 +526,7 @@ const DumpRun = z.looseObject({
   failed: z.string().optional(),
   final: z.string().optional(),
   writes: z.array(z.object({ connection: z.string(), tool: z.string(), args: z.unknown() })),
+  checked: z.array(z.object({ connection: z.string(), tool: z.string(), args: z.unknown() })).optional(),
   effects: z.array(z.string()),
   actions: z.array(z.string()),
   misses: z.array(z.string()),
@@ -557,21 +578,45 @@ async function rejudge(o: { dumps: readonly z.infer<typeof RejudgeDump>[]; judge
       if (!a || !b || o.dumps.length !== 2) throw new Error("--pair judges two dumps of one arm against each other");
       const runsOf = (d: z.infer<typeof RejudgeDump>) => new Map<string, DumpRun>(d.details[0].runs.filter((r) => !r.failed).map((r) => [r.id, r]));
       const [ra, rb] = [runsOf(a), runsOf(b)];
-      const verdicts = new Map<string, JudgeVerdict & { first: string; second: string }>();
+      // Each case judged three ways with the one judge: the second run against the first, and each against today (the flips).
+      const verdicts = new Map<string, JudgeVerdict & { first: string; second: string; first_vs_today?: string; second_vs_today?: string }>();
       await pool(shared, o.concurrency ?? 4, async (id) => {
         const c = byId.get(id);
         const [x, y] = [ra.get(id), rb.get(id)];
         if (!c || !x || !y || c.reference.kind !== "aiden") return;
         const ref = { ...c, reference: c.reference };
         const [tx, ty] = [judgeTexts(ref, x, store.wrote), judgeTexts(ref, y, store.wrote)];
-        const v = await judge(models, { id, work: tx.work, today: tx.now, now: ty.now, hint: c.reference.nextOwnerComment }, o.judge);
-        if (v) verdicts.set(id, { ...v, first: tx.now, second: ty.now });
+        const hint = c.reference.nextOwnerComment;
+        const [v, vx, vy] = await Promise.all([
+          judge(models, { id, work: tx.work, today: tx.now, now: ty.now, hint }, o.judge),
+          judge(models, { id, work: tx.work, today: tx.today, now: tx.now, hint }, o.judge),
+          judge(models, { id, work: ty.work, today: ty.today, now: ty.now, hint }, o.judge),
+        ]);
+        if (v) verdicts.set(id, { ...v, first: tx.now, second: ty.now, ...(vx ? { first_vs_today: vx.winner } : {}), ...(vy ? { second_vs_today: vy.winner } : {}) });
       });
       const scored = [...verdicts.values()];
-      const [wins, ties, losses] = (["new", "tie", "today"] as const).map((w) => scored.filter((v) => v.winner === w).length) as [number, number, number];
-      const against = (d: z.infer<typeof RejudgeDump>, id: string) => d.details[0].extra.verdicts[id]?.winner;
-      const flips = shared.filter((id) => against(a, id) !== against(b, id)).length;
-      return [{ model: `${a.details[0].model} (2nd run vs 1st)`, shared: shared.length, scored: scored.length, unscored: shared.length - scored.length, wins, ties, losses, share: scored.length ? (wins + ties / 2) / scored.length : 0, decisive: scored.length ? (wins + losses) / scored.length : 0, flips, verdicts: Object.fromEntries(verdicts) }];
+      const n = (w: JudgeVerdict["winner"]) => scored.filter((v) => v.winner === w).length;
+      const [wins, ties, losses] = [n("new"), n("tie"), n("today")];
+      const both = scored.filter((v) => v.first_vs_today !== undefined && v.second_vs_today !== undefined);
+      const flips = both.filter((v) => v.first_vs_today !== v.second_vs_today).length;
+      const shareOf = (k: "first_vs_today" | "second_vs_today") => (both.length ? both.reduce((t, v) => t + (v[k] === "new" ? 1 : v[k] === "tie" ? 0.5 : 0), 0) / both.length : 0);
+      return [
+        {
+          model: `${a.details[0].model} (2nd run vs 1st)`,
+          shared: shared.length,
+          scored: scored.length,
+          unscored: shared.length - scored.length,
+          wins,
+          ties,
+          losses,
+          share: scored.length ? (wins + ties / 2) / scored.length : 0,
+          decisive: scored.length ? (wins + losses) / scored.length : 0,
+          flips,
+          flipped_of: both.length,
+          vs_today: { first: shareOf("first_vs_today"), second: shareOf("second_vs_today") },
+          verdicts: Object.fromEntries(verdicts),
+        },
+      ];
     }
     const arms = await Promise.all(
       o.dumps.map(async (d) => {
@@ -650,7 +695,7 @@ if (import.meta.main) {
     });
     const out = await rejudge({ dumps, judge: parseJudge(values.judge), key: evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]), cacheDir: join(STORE_DIR, "eval-cache"), ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}), ...(values.self ? { self: true } : {}), ...(values.pair ? { pair: true } : {}) });
     writeFileSync(values.dump, JSON.stringify({ judge: values.judge, self: values.self === true, pair: values.pair === true, dumps: values.rejudge.split(","), results: out }), { mode: 0o600, flag: "wx" });
-    for (const r of out) console.log(JSON.stringify({ model: r.model, judge: values.judge, shared: r.shared, scored: r.scored, unscored: r.unscored, wins: r.wins, ties: r.ties, losses: r.losses, share: r.share, ...("flips" in r ? { decisive: r.decisive, flips: r.flips } : {}) }));
+    for (const r of out) console.log(JSON.stringify({ model: r.model, judge: values.judge, shared: r.shared, scored: r.scored, unscored: r.unscored, wins: r.wins, ties: r.ties, losses: r.losses, share: r.share, ...("flips" in r ? { decisive: r.decisive, flips: r.flips, flipped_of: r.flipped_of, vs_today: r.vs_today } : {}) }));
     process.exit(0);
   }
   const workload = values.workload;

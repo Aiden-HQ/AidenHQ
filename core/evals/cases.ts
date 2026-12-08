@@ -435,22 +435,29 @@ const renderRoutine = (text: string, at: number) =>
 
 // Legacy ended every wait as "your wait is over", led by what ended it. The core ends a GitHub wait with the github module's
 // comment, a wait on a task with `unblocked`, and only a timed one (`remind_at`) as the agent's own reminder.
-const ENDED_PR = /^([\w.-]+\/[\w.-]+)#(\d+) (merged|closed(?: \(([\w_]+)\))?)\. You waited:/;
+// Legacy's own words for each (kernel/src/idle.ts), before " You waited:".
+const ENDED_PR = /^([\w.-]+\/[\w.-]+)#(\d+) (merged|closed without merging|closed \(([\w_ ]+)\))\. You waited:/;
+const ENDED_LANDED = /^([0-9a-f]{7,40}) \(([\w.-]+\/[\w.-]+)#\d+\) merged\. You waited:/;
 const ENDED_DEPLOY = /^(?:([0-9a-f]{7,40}) \()?([\w.-]+\/[\w.-]+)#(\d+)\)? is deployed \(generation \d+\)\. You waited:/;
+const ENDED_GENERATION = /^generation \d+ is deployed at ([0-9a-f]{7,40})\. You waited:/;
 const ENDED_TASK = /^[A-Z]+-\d+ closed \((?:done|cancelled)\)\. You waited:/;
-/** A legacy "your wait is over" as the core ends that wait: the github module's comment, `unblocked`, or the agent's own reminder. */
+/** A legacy "your wait is over" as the core ends that wait: the github module's comment (waits.ts, deploys.ts), `unblocked`, or
+ * the agent's own reminder. A deploy legacy named by its commit alone is on the repository that deploys here (no `repo`). */
 export function waitEnded(text: string): CaseInput {
   const pr = ENDED_PR.exec(text);
   if (pr) {
     const [, repo = "", n = "", how = "", reason] = pr;
-    // The module's own words (waits.ts `said`): a legacy close names no kind, so a closed one with a reason was an issue.
     return { kind: "github", text: `GitHub: ${repo}#${n} ${how === "merged" ? "merged" : reason ? `closed (${reason})` : "closed without merging"}.` };
   }
+  const landed = ENDED_LANDED.exec(text);
+  if (landed) return { kind: "github", text: `GitHub: ${landed[1] ?? ""} is on ${landed[2] ?? ""}'s default branch.` };
   const deployed = ENDED_DEPLOY.exec(text);
   if (deployed) {
     const [, sha, repo = "", n = ""] = deployed;
     return { kind: "deployed", repo, text: sha ? sha.slice(0, 7) : `#${n}` };
   }
+  const generation = ENDED_GENERATION.exec(text);
+  if (generation) return { kind: "deployed", text: (generation[1] ?? "").slice(0, 7) };
   if (ENDED_TASK.test(text)) return { kind: "unblocked" };
   return { kind: "reminder", text };
 }

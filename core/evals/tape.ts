@@ -109,6 +109,8 @@ export type CaseRun = {
   id: string;
   final?: string;
   writes: Recorded[];
+  // Waits that armed nothing (what they waited for had already happened): a status read, neither done nor asked.
+  checked?: Recorded[];
   misses: string[];
   attempts: string[];
   // Each attempt's end, and every model output it made (a failed attempt's too): what a `malformed_output` is diagnosed from.
@@ -244,9 +246,10 @@ const LEGACY_DEPLOY = "fleet_steward.fleet_generation_status";
 const GENERATION = /\{"n":(\d+),"at":"([^"]+)","product":"([0-9a-f]+)","health":"(\w+)","reason":(null|"(?:[^"\\]|\\.)*")/g;
 /** A recorded legacy generation read as the core's deploy: the running release is the newest generation that is live or going
  * live (a refused or failed apply never switched the product), while the newest apply says the phase, health and last error. */
-export function deployOf(recorded: string): Deploy | undefined {
+export function deployOf(recorded: string, o: { settled?: boolean } = {}): Deploy | undefined {
   const all = [...recorded.matchAll(GENERATION)];
-  const [top, before] = all.filter((m) => m[4] === "good" || m[4] === "pending");
+  // `settled`: only a generation live and healthy, as a deploy wait asks of the last settled deploy (deploys.ts).
+  const [top, before] = all.filter((m) => m[4] === "good" || (!o.settled && m[4] === "pending"));
   const last = all[0];
   if (!top || !last) return undefined;
   const pin = /"pin":"([0-9a-f]+)"/.exec(recorded)?.[1] ?? null;
@@ -325,14 +328,16 @@ function armed(args: unknown, live?: Deploy): { armed: true; now: string } {
   return { armed: true, now: `${what} ${a.sha ? "is not on the default branch yet" : "is open"}: this task runs again when it ${a.sha ? "lands on the default branch" : "closes or merges"}. End your turn.` };
 }
 
-/** A pull request's or issue's state as a recorded read of it says (JSON or text), and a merged pull request's merge commit. */
+/** A pull request's or issue's state as a recorded read of it says: its structured fields (`"state"`, `"merged"`, a merge time;
+ * `gh pr view`'s own `state:` line), never words in its description. A merged pull request carries its merge commit. */
 export function seenState(result: string): { state: "merged" | "closed" | "open"; merge?: string } | undefined {
-  const merged = /"merged"\s*:\s*true|"(?:merged_at|mergedAt)"\s*:\s*"\d|"state"\s*:\s*"MERGED"|\bstate\W{1,4}merged\b/i.test(result);
+  const field = (name: string) => new RegExp(`"${name}"\\s*:\\s*("([^"]*)"|true|false|null)`).exec(result);
+  const state = (field("state")?.[2] ?? /^state:\s*(\w+)\s*$/im.exec(result)?.[1] ?? "").toLowerCase();
+  const mergedAt = field("merged_at")?.[2] ?? field("mergedAt")?.[2];
+  const merged = field("merged")?.[1] === "true" || state === "merged" || (mergedAt !== undefined && mergedAt !== "");
   const merge = /"merge_commit_sha"\s*:\s*"([0-9a-f]{40})"|"mergeCommit"\s*:\s*\{\s*"oid"\s*:\s*"([0-9a-f]{40})"/i.exec(result);
   if (merged) return { state: "merged", ...(merge?.[1] ?? merge?.[2] ? { merge: (merge[1] ?? merge[2] ?? "").toLowerCase() } : {}) };
-  if (/"state"\s*:\s*"closed"|\bstate\W{1,4}closed\b/i.test(result)) return { state: "closed" };
-  if (/"state"\s*:\s*"open"|\bstate\W{1,4}open\b/i.test(result)) return { state: "open" };
-  return undefined;
+  return state === "closed" || state === "open" ? { state } : undefined;
 }
 
 // A module's answer is an object (the host parses it); a recorded one that is JSON text is given back as that object.
@@ -351,8 +356,8 @@ function writeAnswer(tool: string, args: unknown): unknown {
 }
 
 /** The github module's comment when a deploy settles after a deploy wait (deploys.ts `wakeText`), from the live deploy at the case. */
-const deployedText = (live: Deploy | undefined, n: { repo?: string; text?: string }) =>
-  `GitHub: release ${live?.release ?? "(unknown)"}${live?.product ? ` (product ${live.product.slice(0, 7)})` : ""} is live on ${n.repo ?? ""}. Ask github_wait again for ${n.text ?? ""} with until "deployed" to learn whether it carries it.`;
+const deployedText = (live: Deploy | undefined, n: { repo?: string; text?: string }, product: string | undefined) =>
+  `GitHub: release ${live?.release ?? "(unknown)"}${live?.product ? ` (product ${live.product.slice(0, 7)})` : ""} is live on ${n.repo ?? product ?? "the product repository"}. Ask github_wait again for ${n.text ?? ""} with until "deployed" to learn whether it carries it.`;
 
 /** A running replay world: one database, one core, one replayed agent, its standing or case tasks. */
 async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; clock: { at: number } }) {
@@ -375,7 +380,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   // `turnsBefore`: for each unanswered read, the model turns that existed when it was answered (the turn that asked for it
   // among them), so a later turn is told from one decided in the same step.
   // On the Codex runtime, its calls as the box made them (`calls`, with what was unanswered before each) and its shell's answers.
-  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; misses: string[]; unanswered: Unanswered[]; turnsBefore: Set<string>[]; started: Date; batch: Batch; calls: string[]; marked: Marked[]; shell: ShellCounts; missedLines: Set<string>; skills: Set<string> } = { tape: [], uses: new Map(), writes: [], misses: [], unanswered: [], turnsBefore: [], started: new Date(), batch: [], calls: [], marked: [], shell: noShell(), missedLines: new Set(), skills: new Set() };
+  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; checked: Recorded[]; misses: string[]; unanswered: Unanswered[]; turnsBefore: Set<string>[]; started: Date; batch: Batch; calls: string[]; marked: Marked[]; shell: ShellCounts; missedLines: Set<string>; skills: Set<string> } = { tape: [], uses: new Map(), writes: [], checked: [], misses: [], unanswered: [], turnsBefore: [], started: new Date(), batch: [], calls: [], marked: [], shell: noShell(), missedLines: new Set(), skills: new Set() };
   const unanswered = async (tool: string, why: string) => {
     current.unanswered.push({ at: Date.now(), tool, why });
     // Only this case's turns: those since it started.
@@ -454,18 +459,23 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   };
   // The live deploy a deploy wait is asked against: the module keeps the last settled one however old, so the newest
   // generation recorded at or before the case answers when none was read in the hour.
+  // The live deploy a deploy wait is asked against: the last settled one, as the module keeps it however old, so the newest
+  // generation recorded at or before the case (its own tape's last), live and healthy.
   const liveForWait = (): Deploy | undefined =>
-    running() ??
-    (d.reads?.get(LEGACY_DEPLOY) ?? [])
-      .filter((r) => r.at <= o.clock.at)
-      .sort((a, b) => a.at - b.at)
-      .map((r) => deployOf(r.result))
+    [
+      ...(d.reads?.get(LEGACY_DEPLOY) ?? [])
+        .filter((r) => r.at <= o.clock.at)
+        .sort((a, b) => a.at - b.at)
+        .map((r) => r.result),
+      ...current.tape.flatMap((c) => (c.tool === LEGACY_DEPLOY && c.result !== undefined ? [c.result] : [])),
+    ]
+      .map((r) => deployOf(r, { settled: true }))
       .findLast((x) => x !== undefined);
   // What the newest recording of one pull request or issue said at or before the case (its own tape first): the module looks
   // before it arms. A recording of several objects at once (a loop) says nothing of one.
   const lastSeen = (repo: string, number: string) => {
-    const want = [{ kind: "num" as const, repo: repo.toLowerCase(), id: number }];
-    const one = (subjects: readonly { kind: string; repo: string; id: string }[]) => subjects.length === 1 && subjects.some((x) => want.some((w) => sameObject(x as Subject, w)));
+    const want: Subject = { kind: "num", repo: repo.toLowerCase(), id: number };
+    const one = (subjects: readonly Subject[]) => subjects.length === 1 && subjects.some((x) => sameObject(x, want));
     const own = current.tape.filter((c) => !c.error && c.result !== undefined && one(recordedRead(c)?.subjects ?? [])).map((c) => c.result ?? "");
     const stored = (d.github ?? []).filter((g) => g.at <= o.clock.at && one(g.read.subjects)).sort((a, b) => a.at - b.at).map((g) => g.result);
     for (const r of [...own].reverse().concat([...stored].reverse())) {
@@ -521,7 +531,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
           await unanswered(`${w.connection}.${w.tool}`, "not_recorded");
           return { outcome: "failed", error: "not_recorded" };
         }
-        current.writes.push({ connection: w.connection, tool: w.tool, args: w.args });
+        (answer.armed ? current.writes : current.checked).push({ connection: w.connection, tool: w.tool, args: w.args });
         return { outcome: "delivered", result: answer };
       }
       const hit = served(w.connection, w.tool, w.args, false);
@@ -752,7 +762,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     legacy,
     current,
     profile,
-    running,
+    liveForWait,
     // Settles one case: its tape in force while `fn` delivers its input, then what its attempts spent and said.
     // A replay that breaks (a harness fault, not the agent's) is that case's failure, never the whole run's.
     async run(c: EvalCase, task: TaskId, fn: () => Promise<void>): Promise<CaseRun> {
@@ -775,6 +785,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     current.tape = c.tape;
     current.uses = new Map();
     current.writes = [];
+    current.checked = [];
     current.misses = [];
     current.unanswered = [];
     current.turnsBefore = [];
@@ -826,6 +837,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       id: c.id,
       ...(reply ? { final: String(reply.body) } : {}),
       writes: current.writes,
+      checked: current.checked,
       misses: current.misses,
       attempts: ids,
       ended: attempts.map((r) => ({ state: String(r.state), why: r.why ? String(r.why) : null })),
@@ -983,23 +995,25 @@ export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenRepl
     const self: Actor = { kind: "agent", agent: w.agent, attempt: history };
     // A module's words on the task (a notice, a wait it ended) are the system's comment, as the module host posts them.
     const system: Actor = { kind: "system" };
-    const wasClosed = new Set((await w.q("select id from core.tasks where status in ('done', 'cancelled')")).map((r) => String(r.id)));
+    // The tasks closed before the run (seeded as the store saw them, which happens as the case starts): the rest it closed.
+    let wasClosed = new Set<string>();
     const knew = new Set((await w.q("select id from core.memory where agent_id = $1", [w.agent])).map((r) => String(r.id)));
     // What woke it, as the core delivers it: the owner's or another's newest comment, a module's comment, the agent's own
     // reminder coming due, or its blocker closing.
-    const run = await w.run(c, task, () =>
-      w.tx(async (x) => {
+    const run = await w.run(c, task, async () => {
+      wasClosed = new Set((await w.q("select id from core.tasks where status in ('done', 'cancelled')")).map((r) => String(r.id)));
+      await w.tx(async (x) => {
         if (handedOver) await assign(x, task, { to: { agent: w.agent }, by, authority: "owner" });
         for (const [i, n] of c.inputs.entries()) {
           if (n.kind === "owner") await comment(x, task, { body: n.text ?? "", by: ownerActor, ...(byOperator(n.text ?? "") ? { operator: true } : {}) });
           if (n.kind === "agent") await comment(x, task, { body: n.text ?? "", by: other });
           if (n.kind === "notice" || n.kind === "github") await comment(x, task, { body: n.text ?? "", by: system });
-          if (n.kind === "deployed") await comment(x, task, { body: deployedText(w.running(), n), by: system });
+          if (n.kind === "deployed") await comment(x, task, { body: deployedText(w.liveForWait(), n, d.repos?.product), by: system });
           if (n.kind === "reminder") await enqueue(x, { agent: w.agent, task, key: `wake:${c.id}:${i}`, input: { sender: self, authority: "owner", body: { kind: "reminder", note: n.text ?? "" } } });
           if (n.kind === "unblocked") await enqueue(x, { agent: w.agent, task, key: `unblocked:${c.id}:${i}`, input: { sender: { kind: "system" }, authority: "owner", body: { kind: "unblocked" } } });
         }
-      }),
-    );
+      });
+    });
     const delegated = (await w.q("select g.key from core.tasks t join core.agents g on g.id = t.assignee_agent_id where t.parent_id = $1 or (t.id <> $1 and t.created_by->>'agent' = $2)", [task, w.agent])).map((r) =>
       String(r.key),
     );

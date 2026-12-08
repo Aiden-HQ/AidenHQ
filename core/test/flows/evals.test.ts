@@ -8,7 +8,7 @@ import { answers, callSubjects, latestObject, latestSearch, recordedRead, shellS
 import { agentGrants, checkIns, defaultGrants, fleetShape, moduleTools } from "../../evals/schemas.ts";
 import { beyond, evalModels, offered, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
-import { byOperator, deployOf, evalDatabases, latestWarehouse, tablesOf, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
+import { byOperator, deployOf, evalDatabases, latestWarehouse, seenState, tablesOf, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
 import { action, canonical, coverage, effectful, SAME_ANSWER, sideEffect, toolMap } from "../../evals/tool-map.ts";
 import type { TapeCall } from "../../evals/cases.ts";
 import { lineKeys, NOT_RECORDED, recordedRun, same, tapeShell } from "../../evals/shell-tape.ts";
@@ -1070,8 +1070,10 @@ test("the wake is the newest input as the core delivers it: one run, no hand-ove
   const or = fakeServer({ models, route: () => ({ events: answer("Noted.") }) });
   const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "wake-newest");
   try {
-    const owner = await replayAiden(replayDeps(m), { ...syntheticCase(), id: "syn-wake-owner", inputs: [{ kind: "owner", text: "Book the hall by Friday." }], tape: [] });
+    const owner = await replayAiden(replayDeps(m), { ...syntheticCase(), id: "syn-wake-owner", inputs: [{ kind: "owner", text: "Book the hall by Friday." }] });
     expect(owner.failed).toBeUndefined();
+    // A task the store saw done (WOR-5) is seeded done: not something the run closed.
+    expect(owner.effects.filter((e) => e.startsWith("core.task_close"))).toEqual([]);
     expect(owner.attempts).toHaveLength(1);
     const first = text(or.requests.filter((q) => q.path === "/responses").at(0)?.body ?? {});
     expect(first).toContain("Book the hall by Friday.");
@@ -1095,6 +1097,10 @@ test("a legacy wait ending is what the core ends it with: the github module's co
   expect(waitEnded("aiden-hq/aidenhq#3214 closed (not_planned). You waited: x")).toEqual({ kind: "github", text: "GitHub: aiden-hq/aidenhq#3214 closed (not_planned)." });
   expect(waitEnded("648011be (aiden-hq/aidenhq#2964) is deployed (generation 1003). You waited: x")).toEqual({ kind: "deployed", repo: "aiden-hq/aidenhq", text: "648011b" });
   expect(waitEnded("aiden-hq/aidenhq#3106 is deployed (generation 1013). You waited: x")).toEqual({ kind: "deployed", repo: "aiden-hq/aidenhq", text: "#3106" });
+  expect(waitEnded("o/r#7 closed without merging. You waited: x")).toEqual({ kind: "github", text: "GitHub: o/r#7 closed without merging." });
+  expect(waitEnded("abcdef1 (o/r#7) merged. You waited: x")).toEqual({ kind: "github", text: "GitHub: abcdef1 is on o/r's default branch." });
+  // A deploy legacy named by its commit alone is on the repository that deploys here.
+  expect(waitEnded("generation 42 is deployed at abcdef1234. You waited: x")).toEqual({ kind: "deployed", text: "abcdef1" });
   expect(waitEnded("WOR-21316 closed (done). You waited: the review")).toEqual({ kind: "unblocked" });
   expect(waitEnded("Check the scan at 06:00Z")).toEqual({ kind: "reminder", text: "Check the scan at 06:00Z" });
 });
@@ -1105,6 +1111,8 @@ test("the judge's Asked lists only what did not take effect: arguments compared 
   expect(beyond([action("core.remind_at", { note: "x", at: "2030-01-01T10:00:00Z" })], [action("core.remind_at", { at: "2030-01-01T10:00:00.000Z", note: "x" })])).toEqual([]);
   // A core call matches the effect of its tool, which the core states in its own terms; one effect answers one call.
   expect(beyond([action("core.task_close", { task: 7, status: "done", note: "Done." }), action("core.task_close", { task: 8, status: "done" })], [action("core.task_close", { task: 7, status: "done" })])).toHaveLength(1);
+  // A refused close and a close that went through: the effect answers the call whose task agrees, not the first of its tool.
+  expect(beyond([action("core.task_close", { task: 8, status: "done" }), action("core.task_close", { task: 7, status: "done", note: "Done." })], [action("core.task_close", { task: 7, status: "done" })])).toEqual([action("core.task_close", { task: 8, status: "done" })]);
   // A dump from before effects were named by tool still matches.
   expect(beyond([action("core.notify", { kind: "info", text: "hi" })], ['told the owner (info) "hi"'])).toEqual([]);
   // A connection write that did not go through stays asked.
@@ -1136,6 +1144,9 @@ test("waits answer as the module does: an object, already ended when the recordi
     expect(r.misses).toEqual([]);
     const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
     for (const seen of ["GitHub: o/r#4 merged.", "is live: release generation 8 (product fedcba9) carries it.", '\\"armed\\":true']) expect(second).toContain(seen);
+    // A wait that armed nothing only read a status: neither done nor asked.
+    expect(r.writes.map((w) => (w.args as { number: number }).number)).toEqual([6]);
+    expect(r.checked?.map((w) => (w.args as { number: number }).number)).toEqual([4, 5]);
   } finally {
     m.close();
     await or.stop();
@@ -1156,3 +1167,10 @@ test("a task search by words runs on the replay's tasks, as the kernel wires it"
     await or.stop();
   }
 }, 120_000);
+
+test("a recorded pull request's state is read from its fields, never from words in its description", () => {
+  expect(seenState('{"number":5,"state":"closed","merged":true,"merge_commit_sha":"' + "a".repeat(40) + '"}')).toEqual({ state: "merged", merge: "a".repeat(40) });
+  expect(seenState('{"state":"OPEN","mergedAt":null,"body":"state: merged"}')).toEqual({ state: "open" });
+  expect(seenState("title:\tFix it\nstate:\tMERGED\nauthor:\tx")).toEqual({ state: "merged" });
+  expect(seenState("no state here")).toBeUndefined();
+});

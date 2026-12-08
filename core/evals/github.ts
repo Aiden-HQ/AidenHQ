@@ -67,7 +67,9 @@ export function callSubjects(tool: string, args: unknown): Subject[] {
   add("file", path?.replace(/^\/+/, ""));
   if (!path) {
     const sha = [a["sha"], a["commit_sha"], a["head_sha"], a["head"], a["commit"], a["ref"]].find((v): v is string => typeof v === "string" && SHA.test(v));
-    add("sha", sha ? shaKey(sha) : named?.sha);
+    // One named workflow's runs on a commit are not the commit, nor another workflow's runs on it.
+    const workflow = str("workflow");
+    add("sha", sha ? `${shaKey(sha)}${workflow ? `?workflow=${workflow}` : ""}` : named?.sha);
   }
   add("job", digits(a["job_id"] ?? a["jobId"]));
   add("run", digits(a["run_id"] ?? a["runId"]));
