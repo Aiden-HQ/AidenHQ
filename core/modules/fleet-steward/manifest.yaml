@@ -33,6 +33,7 @@ agents:
       - fleet-steward.handbook-prune
       - fleet-steward.knowledge-daily
       - fleet-steward.knowledge-lint
+      - fleet-steward.owner-recheck
       - fleet-steward.review-digest
       - fleet-steward.route-security-fix
       - tasks.delegate-work
@@ -50,8 +51,9 @@ agents:
       mcp_grafana?: read
       # Reads, plus one write: person_identity_decide confirms or rejects a proposed identity link (the grant is the librarian role).
       apps?: [app_list, app_status, app_logs, app_view, warehouse_query, person_identity_decide]
-      # Where the product-bug issues the Maintainer filed stand; the prefilled link when no Maintainer can file one.
-      github?: [github_product_issue_status, github_issue_list, github_issue_read, github_wait]
+      # Where the product-bug issues the Maintainer filed stand, and a PR's state for the owner-task recheck (pr_state, a read);
+      # the prefilled link when no Maintainer can file one.
+      github?: [github_product_issue_status, github_issue_list, github_issue_read, github_wait, pr_state]
       github_report_link?: [github_issue_link]
       ship?: [ship_status]
       security?: [scan_status]
@@ -82,9 +84,9 @@ routines:
     title: "Owner tasks: re-triage"
     agent: fleet-steward
     description: |
-      Now {{timestamp}}. `fleet_status` lists the owner's open tasks untouched for 48 hours (`owner_stale`, 20 at a time;
-      while `more`, read on with `owner_after` the last number). Follow your owner-triage skill's "Closing on evidence" for
-      each: close one its source shows handled, with the evidence, and cancel duplicates. Then close this task with the counts.
+      Now {{timestamp}}. Follow your owner-recheck skill: call `owner_tasks_recheck` once (this run's slice of the owner's
+      tasks untouched for 48 hours), close each its source or PR shows handled, with the evidence, and cancel duplicates.
+      Then close this task with the counts and `due`.
     concurrency: skip_if_active
     schedules:
       - { schedule: "40 */6 * * *", timezone: "${settings.timezone}", label: "every 6 hours" }
@@ -110,8 +112,8 @@ routines:
     title: "Agent Coach: review"
     agent: fleet-steward
     description: |
-      Now {{timestamp}}. Follow your agent-review skill: review the (at most 3) agents least recently reviewed, file at most
-      2 new fixes in total, record each review in memory, then close this task with one line.
+      Now {{timestamp}}. Follow your agent-review skill: review the agents `coach_due` lists (at most 3), file at most
+      2 new fixes in total, record each review with `coach_record`, then close this task with one line.
     concurrency: skip_if_active
     schedules:
       - { schedule: "20 */6 * * *", timezone: "${settings.timezone}", label: "every 6 hours" }
