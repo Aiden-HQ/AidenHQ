@@ -8,6 +8,8 @@ import { Cursor } from "./source.ts";
 
 const Input = z.object({
   files: z.array(z.object({ rel: z.string(), path: z.string() })),
+  // Each declared legacy warehouse table's rows (as JSON objects), by `src_<schema>.<table>`; a table the install never had is absent.
+  warehouse: z.record(z.string(), z.array(z.record(z.string(), z.unknown()))).default({}),
   idmap: z.object({ tasks: z.record(z.string(), z.string()), numbers: z.record(z.string(), z.string()), agents: z.record(z.string(), z.string()), markers: z.record(z.string(), z.string()).default({}), keys: z.record(z.string(), z.string()).default({}), identifiers: z.record(z.string(), z.string()).default({}) }),
 });
 
@@ -37,6 +39,8 @@ type LegacyRun = {
   store(rel: string): LegacyStore | undefined;
   /** The text of a staged state file (a module whose legacy state is a JSON file), or none when the install never had it. */
   file(rel: string): string | undefined;
+  /** The rows of a declared legacy warehouse table (`legacy_import.warehouse`), or none when the install never had it. */
+  warehouse(table: string): Record<string, unknown>[] | undefined;
 };
 
 /** A legacy millisecond timestamp as an ISO time; a missing one is `undefined`. */
@@ -46,13 +50,14 @@ export const legacyTime = (ms: unknown): string | undefined => (typeof ms === "n
 export function legacyImport(module: string, run: (r: LegacyRun) => Promise<LegacyResult>): (rest: string, input: unknown, ctx: HostApi) => Promise<LegacyResult> {
   return async (rest, input, ctx) => {
     if (rest !== module) throw new Error(`legacy_import:${rest} is not this module's op (${module})`);
-    const { files, idmap } = Input.parse(input);
+    const { files, idmap, warehouse } = Input.parse(input);
     const open: DatabaseSync[] = [];
     try {
       return await run({
         db: ctx.db,
         call: ctx.call,
         idmap,
+        warehouse: (table) => warehouse[table],
         file: (rel) => {
           const f = files.find((x) => x.rel === rel);
           return f ? readFileSync(f.path, "utf8") : undefined;

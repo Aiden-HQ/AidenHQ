@@ -84,7 +84,9 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   `warehouseReader` in `src/sources/schema.ts`; cursors are the module's own table), in-app requests (the gate's `/.aidenhq/ask` and `/.aidenhq/requests` forward each, with the visitor it verified, to
   `/v1/gate/app-request/{new,one,mine}`, `src/runtime/app-requests.ts`: one child task per viewer under the app's durable task; the owner's own request is the chief of staff's `app_request_from_owner` tool),
   people roles (`core.app_roles`), `app_run_request` (`AppPort.run`, the launcher's `/runs/<id>/exec`), build records and the people
-  tables. The apps connection opens no tool to apps (`tools.app: []`): an app reads sources through its own login only.
+  tables (`src/people.ts`: the hourly `people` tick proposes a link where every source's open `users` table gives the same email,
+  legacy's rules; `person_identity_decide` settles one; the cutover hands it legacy's `src_meta.person*` rows through
+  `legacy_import.warehouse`). The apps connection opens no tool to apps (`tools.app: []`): an app reads sources through its own login only.
 - Pull request previews (setting `app_previews`): the apps platform's subscriber (`core/modules/apps-platform/src/previews.ts`) keeps the
   open PRs from the change feed's events and, on each event and its minute tick, asks the kernel to run the newest 3 same-repository PRs
   into each eligible app's deploy branch (a shared app whose `own_repo`/`repo` is in an agents org and in `github_repos`) and to remove the rest. The kernel

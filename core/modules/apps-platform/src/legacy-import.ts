@@ -16,6 +16,8 @@
 //     token when the app starts; legacy tokens are never copied), `build:`, `incident:` and `request:` for open work. Each
 //     running stateful app is also asked to deploy again at the commit it ran (`pending_deploys`, handed to the kernel by the
 //     minute tick): it gets no first deploy of its own, as a stateless one does.
+//   - the warehouse's people and identity links (`src_meta.person`, `src_meta.person_identity`) go to the module's own `person` and
+//     `person_identity` as legacy holds them, ids, statuses and decisions included, so the librarian settles the same proposals.
 //   - every other table is dropped, with its reason.
 // A legacy app the new modules no longer declare gets nothing written and nothing owed: its rows are reported as dropped.
 import { legacyImport, z, type HostApi, type LegacyResult } from "@aidenhq/core-sdk";
@@ -112,6 +114,8 @@ async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: H
       )).rowCount;
   }
 
+  Object.assign(counts, await people(r));
+
   if (gone.size) dropped.push({ table: "apps", why: `${[...gone].sort().join(", ")}: no enabled app of a loaded module has this name now, so its roles, default, requests, incidents and running record are not carried` });
   if (refused) dropped.push({ table: "app_roles", why: `${refused} roles name an address or a role the gate does not accept` });
   if (accounts?.has("app_roles")) dropped.push({ table: "app_roles (set_by, at)", why: "the gate keeps who gets which role, not who set it or when" });
@@ -126,6 +130,36 @@ async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: H
   if (platform?.has("shots")) dropped.push({ table: "shots", why: "the newest app_view screenshot of each app, taken again by the next view" });
   if (platform?.has("withheld")) dropped.push({ table: "withheld", why: "routes held after a failed teardown; the new gate routes only a generation that proved healthy" });
   return { counts, obligations, dropped };
+}
+
+const CHUNK = 1000;
+/**
+ * The warehouse's people and their identity links, made equal to legacy's (a re-run replaces what an earlier one wrote): each
+ * person keeps its id, and the id sequence moves past them so the next proposal pass makes new people after them.
+ */
+async function people(r: Parameters<Parameters<typeof legacyImport>[1]>[0]): Promise<Record<string, number>> {
+  const persons = r.warehouse("src_meta.person");
+  const links = r.warehouse("src_meta.person_identity") ?? [];
+  if (!persons) return {};
+  return r.db.tx(async ({ query }) => {
+    await query("delete from person");
+    for (let i = 0; i < persons.length; i += CHUNK)
+      await query(
+        `insert into person (person_id, display_name, email, created_at, updated_at) overriding system value
+         select person_id, display_name, email, created_at, updated_at from jsonb_to_recordset($1::jsonb) as x(person_id bigint, display_name text, email text, created_at timestamptz, updated_at timestamptz)`,
+        [JSON.stringify(persons.slice(i, i + CHUNK))],
+      );
+    for (let i = 0; i < links.length; i += CHUNK)
+      await query(
+        `insert into person_identity (source, source_user_id, person_id, confidence, status, evidence, display_name, email, proposed_at, decided_at, decided_by, decision_reason)
+         select source, source_user_id, person_id, confidence, status, evidence, display_name, email, proposed_at, decided_at, decided_by, decision_reason
+         from jsonb_to_recordset($1::jsonb) as x(source text, source_user_id text, person_id bigint, confidence real, status text, evidence text, display_name text, email text,
+           proposed_at timestamptz, decided_at timestamptz, decided_by text, decision_reason text)`,
+        [JSON.stringify(links.slice(i, i + CHUNK))],
+      );
+    await query("select setval(pg_get_serial_sequence('person', 'person_id'), coalesce((select max(person_id) from person), 0) + 1, false)");
+    return { person: persons.length, person_identity: links.length };
+  });
 }
 
 /** The `ops.legacy_import` handler of the apps platform: `run` with the module's own host functions. */

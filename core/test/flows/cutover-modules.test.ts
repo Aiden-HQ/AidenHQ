@@ -33,6 +33,7 @@ async function setup(result: unknown, extra: string[] = []) {
   const seen: string[][] = [];
   const modules: ModuleImports = {
     files: (m) => (m === "intake" ? [INTAKE] : undefined),
+    warehouse: () => ({}),
     stage: (m) => (m === "intake" ? { dir, at: "/legacy" } : undefined),
     invoke: async (module, input) => {
       calls.push({ module, input: input as Call["input"] });

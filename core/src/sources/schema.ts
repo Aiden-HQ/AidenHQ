@@ -145,10 +145,11 @@ export async function applySchema(d: SchemaDeps, ws: WorkspaceId, module: string
       // The writer gets the tables only: it never reads a module's view, whose functions would run with its rights.
       const tables = [...HOST_TABLES, ...decl.tables.map((t) => t.name)].map((t) => `${ident(schema)}.${ident(t)}`);
       await owner.query(`grant select, insert, update, delete on ${tables.join(", ")} to aidenhq_app`);
-      // Readers see views only, never the tables behind them.
+      // Readers see the views and the tables declared open, never the other tables behind them.
+      const readable = [...decl.views.map((v) => v.name), ...decl.tables.filter((t) => t.open).map((t) => t.name)];
       await owner.query(`revoke all on all tables in schema ${ident(schema)} from agents_open`);
-      for (const v of decl.views) await owner.query(`grant select on ${ident(schema)}.${ident(v.name)} to agents_open`);
-      await owner.query("update core.source_schemas set ddl_sha256 = $3, views = $4, applied_at = now() where workspace_id = $1 and source = $2", [ws, decl.name, sha, decl.views.map((v) => v.name)]);
+      for (const name of readable) await owner.query(`grant select on ${ident(schema)}.${ident(name)} to agents_open`);
+      await owner.query("update core.source_schemas set ddl_sha256 = $3, views = $4, applied_at = now() where workspace_id = $1 and source = $2", [ws, decl.name, sha, readable]);
     } finally {
       await owner.query("select pg_advisory_unlock(hashtext($1))", [schema]);
     }
@@ -270,7 +271,7 @@ async function schemaLogin(d: Pick<SchemaDeps, "databaseUrl" | "store" | "vault"
 }
 
 // The read grants of one non-module login (an app's): USAGE on each listed source's schema and SELECT on exactly its
-// views, and neither on every other source schema of the workspace. Identifiers come from the catalog, never the caller,
+// readable relations (its views and open tables), and neither on every other source schema of the workspace. Identifiers come from the catalog, never the caller,
 // except the role, which must exist. Idempotent: run again whenever an app's sources or a source's views change. `tx` is
 // an owner-role transaction, so a caller holding a transaction-scoped lock applies the grants under it.
 export async function grantSourceReads(tx: Tx, ws: WorkspaceId, role: string, sources: readonly string[]): Promise<void> {
@@ -279,9 +280,9 @@ export async function grantSourceReads(tx: Tx, ws: WorkspaceId, role: string, so
     if (!r.rowCount) throw new Error(`role ${role} does not exist`);
     const { rows } = await tx.query("select source, schema, views from core.source_schemas where workspace_id = $1 and applied_at is not null", [ws]);
     for (const row of rows.map((x) => z.object({ source: z.string(), schema: z.string(), views: z.array(z.string()) }).parse(x))) {
-      // Only the views the current declaration publishes, and only those that exist.
-      const views = await tx.query("select viewname from pg_views where schemaname = $1 and viewname = any($2)", [row.schema, row.views]);
-      const names = views.rows.map((v) => `${ident(row.schema)}.${ident(String(v.viewname))}`);
+      // Only the relations the current declaration publishes, and only those that exist.
+      const views = await tx.query("select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = $1 and c.relname = any($2) and c.relkind in ('r', 'p', 'v', 'm')", [row.schema, row.views]);
+      const names = views.rows.map((v) => `${ident(row.schema)}.${ident(String(v.relname))}`);
       if (sources.includes(row.source)) {
         await tx.query(`grant usage on schema ${ident(row.schema)} to ${ident(role)}`);
         await tx.query(`revoke all on all tables in schema ${ident(row.schema)} from ${ident(role)}`);

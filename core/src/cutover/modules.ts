@@ -4,7 +4,8 @@ import { dirname, join } from "node:path";
 import { Cursor } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { KIND, listed } from "./idmap.ts";
-import { jsonFiles, readOnlySqlite, sqliteFiles } from "./legacy.ts";
+import pg from "pg";
+import { jsonFiles, readOnlyPg, readOnlySqlite, sqliteFiles } from "./legacy.ts";
 import { importSourceState, type SourceScopeState } from "./cursors.ts";
 import { declares, importStop, JSON_STATE, moduleOwners, OWED_BY_PORT } from "./map.ts";
 import { enqueueRoutineWork } from "../work/index.ts";
@@ -120,18 +121,41 @@ async function idmaps(ctx: StepCtx): Promise<{ tasks: Record<string, string>; nu
   return { tasks, numbers, agents: of(KIND.agent), markers: Object.fromEntries(m.rows.map((r) => [String(r.marker), String(r.number)])), keys: Object.fromEntries(k.rows.map((r) => [String(r.key), String(r.id)])), identifiers };
 }
 
-/** Runs every loaded module's `legacy_import` over snapshots of the legacy tables it owns. */
+const Row = z.object({ row: z.string() });
+/** The rows of each named legacy warehouse table that exists, as JSON objects (times in ISO, UTC), read-only. */
+async function warehouseRows(url: string, tables: readonly string[]): Promise<Record<string, Record<string, unknown>[]>> {
+  const out: Record<string, Record<string, unknown>[]> = {};
+  if (!tables.length) return out;
+  const wh = readOnlyPg(url, { timezone: "UTC", datestyle: "ISO" });
+  try {
+    for (const t of tables) {
+      const [schema = "", name = ""] = t.split(".");
+      const [has] = await wh.rows(z.object({ ok: z.boolean() }), "select to_regclass($1) is not null as ok", [`${pg.escapeIdentifier(schema)}.${pg.escapeIdentifier(name)}`]);
+      if (!has?.ok) continue;
+      const rows = await wh.rows(Row, `select to_jsonb(x)::text as row from ${pg.escapeIdentifier(schema)}.${pg.escapeIdentifier(name)} x`);
+      out[t] = rows.map((r) => z.record(z.string(), z.unknown()).parse(JSON.parse(r.row)));
+    }
+    return out;
+  } finally {
+    await wh.end();
+  }
+}
+
+/** Runs every loaded module's `legacy_import` over snapshots of the legacy tables it owns and the warehouse tables it declares. */
 export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
   const counts: Counts = { legacy: 0, imported: 0, dropped: {} };
   // Each module's tables, by store, from every SQLite store the install has.
   const owned = new Map<string, { rel: string; tables: string[] | "all" }[]>();
   for (const rel of [...sqliteFiles(ctx.src.root), ...jsonFiles(ctx.src.root).filter((f) => f in JSON_STATE)])
     for (const o of moduleOwners(rel)) owned.set(o.module, [...(owned.get(o.module) ?? []), { rel, tables: o.tables }]);
-  if (!owned.size) return counts;
+  const claimed = ctx.modules?.warehouse() ?? {};
+  if (!owned.size && !Object.keys(claimed).length) return counts;
   const port = ctx.modules;
   if (!port) throw new Error(`the legacy stores of ${[...owned.keys()].join(", ")} need their modules' legacy_import, and no module host was given to the import`);
   const maps = await idmaps(ctx);
-  for (const [module, all] of owned) {
+  for (const module of new Set([...owned.keys(), ...Object.keys(claimed)])) {
+    const all = owned.get(module) ?? [];
+    const tables = claimed[module] ?? [];
     const stage = port.stage(module);
     const declared = port.files(module);
     // A module whose port has not landed its importer: its stores are listed as owed, never thrown on (the census stops the cutover by name).
@@ -143,7 +167,7 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
           for (const s of missing) await listed(tx, ctx.ws, "tail", { kind: "module-store", ref: s.rel, why: `${importStop(module)}: not imported` });
         });
         stores = all.filter((s) => !missing.includes(s));
-        if (!stores.length) continue;
+        if (!stores.length && !tables.length) continue;
       }
     }
     // A store a module owns and has no importer for would be carried by nobody: stop, naming both.
@@ -157,7 +181,7 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
         snapshot(join(ctx.src.root, s.rel), join(dir, s.rel), s.tables);
         return { rel: s.rel, path: `${stage.at}/${module}/${s.rel}` };
       });
-      const out = await port.invoke(module, { files, idmap: maps });
+      const out = await port.invoke(module, { files, idmap: maps, warehouse: await warehouseRows(ctx.src.warehouseUrl, tables) });
       if (!("ok" in out)) throw new Error(`module ${module}'s legacy import failed (${out.error}): ${out.why}`);
       const r = Result.parse(out.value);
       for (const o of r.obligations) if (!files.some((f) => f.rel === o.file)) throw new Error(`module ${module} returned an owed item from ${o.file}, which it was not given`);
@@ -204,9 +228,10 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
 }
 
 /** The module host as the import uses it: each loaded module's declared legacy files, its worker's read-only slot and its op. */
-export function hostImports(host: { registry: { modules: Map<string, { manifest: { legacy_import?: { files: string[] } | undefined } }> }; workers: { legacyFor(module: string): { dir: string; at: string } | undefined; invoke(module: string, op: string, input: unknown, deadlineMs: number): Promise<{ ok: true; value: unknown } | { error: string; why: string }> } }): ModuleImports {
+export function hostImports(host: { registry: { modules: Map<string, { manifest: { legacy_import?: { files: string[]; warehouse?: string[] | undefined } | undefined } }> }; workers: { legacyFor(module: string): { dir: string; at: string } | undefined; invoke(module: string, op: string, input: unknown, deadlineMs: number): Promise<{ ok: true; value: unknown } | { error: string; why: string }> } }): ModuleImports {
   return {
     files: (module) => host.registry.modules.get(module)?.manifest.legacy_import?.files,
+    warehouse: () => Object.fromEntries([...host.registry.modules].flatMap(([name, m]) => (m.manifest.legacy_import?.warehouse?.length ? [[name, m.manifest.legacy_import.warehouse]] : []))),
     stage: (module) => host.workers.legacyFor(module),
     // A module's whole legacy store can take a while to carry.
     invoke: (module, input) => host.workers.invoke(module, legacyImportOp(module), input, 15 * 60_000),

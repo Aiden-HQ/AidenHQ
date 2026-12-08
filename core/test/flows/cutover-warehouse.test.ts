@@ -5,7 +5,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { importLegacy, pgDumpSchema, warehouseDiff, type DumpSchema } from "../../src/cutover/index.ts";
+import { importLegacy, pgDumpSchema, warehouseDiff, type DumpSchema, type ModuleImports } from "../../src/cutover/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { appLogin } from "../../src/modhost/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
@@ -84,6 +84,43 @@ describe("warehouse", () => {
     // A re-run changes nothing.
     await stage("tail");
     expect(await rowsOf({ store: next.owner }, "select id, body, seq from src_tst.item order by id")).toEqual(want);
+  });
+
+  test("a warehouse table a module declares is handed to that module's import, not dropped", async () => {
+    const { legacy, next, ws, src } = await sides();
+    await legacy.store.tx((tx) =>
+      tx.query(`create schema src_meta; create sequence src_meta.seq;
+        create table src_meta.person (person_id bigserial primary key, display_name text, email text unique, created_at timestamptz not null default now(), updated_at timestamptz not null default now());
+        create table src_meta.person_identity (source text not null, source_user_id text not null, person_id bigint not null references src_meta.person, confidence real not null, status text not null,
+          evidence text not null, display_name text, email text, proposed_at timestamptz not null default now(), decided_at timestamptz, decided_by text, decision_reason text, primary key (source, source_user_id));
+        insert into src_meta.person (person_id, email, created_at, updated_at) values (7, 'ada@x.test', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z');
+        insert into src_meta.person_identity (source, source_user_id, person_id, confidence, status, evidence, email, proposed_at, decided_at, decided_by, decision_reason)
+          values ('slack', 'U1', 7, 1, 'approved', 'exact email match: ada@x.test', 'ada@x.test', '2026-12-01T10:00:00Z', '2026-12-02T10:00:00Z', 'fleet-steward', 'same email'),
+                 ('github', 'g1', 7, 1, 'proposed', 'exact email match: ada@x.test', 'ada@x.test', '2026-12-01T10:00:00Z', null, null, null)`),
+    );
+    const handed: unknown[] = [];
+    const modules: ModuleImports = {
+      files: () => undefined,
+      warehouse: () => ({ "apps-platform": ["src_meta.person", "src_meta.person_identity", "src_meta.absent"] }),
+      stage: () => ({ dir: mkdtempSync(join(tmpdir(), "legacy-stage-")), at: "/legacy" }),
+      invoke: async (_m, input) => (handed.push(input), { ok: true, value: { counts: { person: 1, person_identity: 2 } } }),
+    };
+    const report = await importLegacy(next.store, next.owner, src, "tail", { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, modules, only: ["warehouse", "modules"] });
+    // The warehouse copy leaves the tables to the module, and counts none as dropped.
+    expect(report.counts.warehouse?.dropped).toEqual({});
+    expect(report.listed.filter((l) => l.kind === "warehouse_table")).toEqual([
+      { kind: "warehouse_table", ref: "src_meta.person", why: "carried by module apps-platform's legacy_import" },
+      { kind: "warehouse_table", ref: "src_meta.person_identity", why: "carried by module apps-platform's legacy_import" },
+    ]);
+    expect(report.counts.modules).toEqual({ legacy: 3, imported: 3, dropped: {} });
+    // The module is handed each table's rows as JSON (times in UTC ISO); a table legacy never had is absent.
+    const input = handed[0] as { files: unknown[]; warehouse: Record<string, Record<string, unknown>[]> };
+    expect(input.files).toEqual([]);
+    expect(Object.keys(input.warehouse).sort()).toEqual(["src_meta.person", "src_meta.person_identity"]);
+    expect(input.warehouse["src_meta.person"]).toEqual([{ person_id: 7, display_name: null, email: "ada@x.test", created_at: "2026-12-01T10:00:00+00:00", updated_at: "2026-12-01T10:00:00+00:00" }]);
+    expect(input.warehouse["src_meta.person_identity"]?.map((r) => `${String(r.source)}/${String(r.source_user_id)} ${String(r.status)} ${String(r.decided_by)}`).sort()).toEqual(["github/g1 proposed null", "slack/U1 approved fleet-steward"]);
+    // Verification does not count them as lost.
+    expect((await warehouseDiff(next.owner, ws, src.warehouseUrl)).map((d) => d.table)).not.toContain("src_meta.person");
   });
 
   test("a pull request preview's own schema stays behind: the new core builds each preview again with an empty one", async () => {

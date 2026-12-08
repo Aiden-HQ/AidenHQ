@@ -30,7 +30,7 @@ const MESSAGE = {
 const CHANNEL = { name: "channel", key: ["team_id", "channel_id"], cols: { team_id: "text", channel_id: "text", name: "text", channel_type: "text" }, tracked: [], scope: "channel_id", requiredBy: ["intake"] };
 // The directory's scope is its team id, and `team_id` is its scope column, so retiring a workspace purges its people.
 const USERS = {
-  name: "users", key: ["team_id", "user_id"], tracked: ["tz", "title", "deleted"], scope: "team_id", requiredBy: ["intake"],
+  name: "users", key: ["team_id", "user_id"], tracked: ["tz", "title", "deleted"], scope: "team_id", requiredBy: ["intake"], open: true,
   cols: { team_id: "text", user_id: "text", handle: "text", display_name: "text", email: "text", is_bot: "boolean", tz: "text", tz_offset: "integer", title: "text", deleted: "boolean" },
 };
 
