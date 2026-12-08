@@ -12,9 +12,9 @@ import { ADAPTER_ACCOUNT, adapterAccount } from "./connections.ts";
 import type { Counts, StepCtx } from "./step.ts";
 
 // Consumer offsets and source state (plan Task 5). Every legacy reader becomes its subscription's position by the offset
-// rule; a reader whose subscription the new core does not have stops the import by name (a later sync would start it at the
-// head and lose its unacked range). Approved scopes carry to their account, and accounts are made not live: the cutover sets
-// them live only after legacy ingress is stopped (one consumer per source).
+// rule; a reader no subscription of the new core matches (its consumer retired, or its module off) is listed and not carried.
+// Approved scopes carry to their account, and accounts are made not live: the cutover sets them live only after legacy ingress
+// is stopped (one consumer per source).
 
 const EVENTS = "data/kernel/events.db";
 const Reader = z.object({ reader: z.string(), acked: z.number() });
@@ -23,12 +23,14 @@ const Pruned = z.object({ pruned_through: z.coerce.bigint() });
 const Id = z.object({ id: z.uuid() });
 
 /** The subscription a legacy reader name maps to: a module's by its connection key, an event routine's by its key. */
-async function subscriptionOf(tx: Tx, ws: WorkspaceId, reader: string): Promise<string> {
+async function subscriptionOf(tx: Tx, ws: WorkspaceId, reader: string): Promise<string | undefined> {
   const m = READER.exec(reader)?.groups;
   const { rows } = m?.["module"]
     ? await tx.query("select id from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2 and filter->>'connection' = $3", [ws, m["module"], reader.slice(`module:${m["module"]}:`.length)])
     // An event routine is `<module>.<routine>` in the new core; legacy named it by its routine key alone.
     : await tx.query("select id from core.subscriptions where workspace_id = $1 and (routine = $2 or right(routine, length($2) + 1) = '.' || $2)", [ws, m?.["routine"] ?? ""]);
+  // None: the reader's consumer is retired in the new core, or its module stays off; nothing here reads that range.
+  if (!rows.length) return undefined;
   if (rows.length !== 1) throw new Error(`legacy reader ${reader} maps to ${rows.length} subscriptions in the new core, the import needs exactly one`);
   return Id.parse(rows[0]).id;
 }
@@ -66,15 +68,19 @@ export async function readerPositions(ctx: StepCtx): Promise<Counts> {
   const { readers, pruned } = found;
   counts.legacy = readers.length;
   for (const r of readers) {
-    await store.tx(async (tx) => {
+    const carried = await store.tx(async (tx) => {
       const sub = await subscriptionOf(tx, ws, r.reader);
+      if (!sub) {
+        await listed(tx, ws, "tail", { kind: "reader", ref: r.reader, why: "no subscription in the new core reads it (its consumer is retired, or its module is off): its checkpoint is not carried, and a module switched on later starts at the head" });
+        return false;
+      }
       const t = await translatedPosition(tx, ws, r.acked, found);
       // Once: a re-run after the core opened finds the reader moved and leaves its live position alone.
       const first = await upsertMapped(tx, ws, "reader", r.reader, async () => {
         await tx.query("update core.subscriptions set position = $3, tries = 0, state = 'active' where workspace_id = $1 and id = $2", [ws, sub, t.position.toString()]);
         return sub;
       });
-      if (!first.fresh) return;
+      if (!first.fresh) return true;
       if (t.gap) {
         // Retention had removed events this reader never read: visible, and nothing for the owner to resync.
         // Once: a re-run of the step finds its gap recorded.
@@ -86,8 +92,10 @@ export async function readerPositions(ctx: StepCtx): Promise<Counts> {
         await listed(tx, ws, "tail", { kind: "reader", ref: r.reader, why: `gap: checkpoint ${r.acked} is below what legacy retention removed (through ${pruned})` });
       }
       if (t.clamped) await listed(tx, ws, "tail", { kind: "reader", ref: r.reader, why: `clamped to the head: checkpoint ${r.acked} is above the last event` });
+      return true;
     });
-    counts.imported++;
+    if (carried) counts.imported++;
+    else counts.dropped.no_consumer = (counts.dropped.no_consumer ?? 0) + 1;
   }
   return counts;
 }

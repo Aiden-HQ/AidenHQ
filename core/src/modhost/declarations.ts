@@ -431,7 +431,9 @@ async function writeTicks(c: Load, m: LoadedModule, o: DeclOpts) {
 
 function routineEvent(raw: Record<string, unknown>, at: string): { filter: Selector; history: boolean } {
   const { history, ...rest } = raw;
-  const parsed = Selector.safeParse(typeof rest.kind === "string" ? { ...rest, kind: [rest.kind] } : rest);
+  // One kind or one resource may be written bare, as legacy manifests did (`resource: velocity`); "*" stays every resource.
+  const one = (v: unknown, all?: string) => (typeof v === "string" && v !== all ? [v] : v);
+  const parsed = Selector.safeParse({ ...rest, ...(rest.kind !== undefined ? { kind: one(rest.kind) } : {}), ...(rest.resource !== undefined ? { resource: one(rest.resource, "*") } : {}) });
   if (!parsed.success) return refuse(`${at}: its event selector ${parsed.error.issues.map((i) => `${i.path.join(".") || "event"}: ${i.message}`).join("; ")}`);
   if (history !== undefined && typeof history !== "boolean") return refuse(`${at}: event history is true or false`);
   return { filter: parsed.data, history: history === true };
