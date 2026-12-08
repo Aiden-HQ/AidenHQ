@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { append } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { HostRefused, type HostFn } from "./workers.ts";
@@ -29,8 +31,15 @@ export function accountIdentityFns(d: { store: Store; ws: WorkspaceId }): Record
         const bound = call.bound;
         if (!bound) throw new HostRefused("account.identify speaks for the account a call is bound to, and this call has none");
         if (!call.module.manifest.connections?.[bound.connection]) throw new HostRefused(`${bound.connection} is not a connection of module ${call.module.name}`);
-        const r = await d.store.pool.query("update core.connection_accounts set identity = coalesce($4, identity), link_hosts = coalesce($5::jsonb, link_hosts) where workspace_id = $1 and connection = $2 and account = $3", [d.ws, bound.connection, bound.account, identity ?? null, hosts ? JSON.stringify(hosts) : null]);
-        return { recorded: (r.rowCount ?? 0) > 0 };
+        const recorded = await d.store.tx(async (tx) => {
+          const before = (await tx.query("select link_hosts from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3 for update", [d.ws, bound.connection, bound.account])).rows[0];
+          if (!before) return false;
+          await tx.query("update core.connection_accounts set identity = coalesce($4, identity), link_hosts = coalesce($5::jsonb, link_hosts) where workspace_id = $1 and connection = $2 and account = $3", [d.ws, bound.connection, bound.account, identity ?? null, hosts ? JSON.stringify(hosts) : null]);
+          // The board's read carries the hosts (`appHosts`): a change reaches the open boards.
+          if (hosts && JSON.stringify(before.link_hosts ?? null) !== JSON.stringify(hosts)) await append(tx, d.ws, { source: "connections", sourceId: `${bound.connection}:hosts:${randomUUID()}`, kind: "connection.hosts", actor: { kind: "system" }, body: { connection: bound.connection } });
+          return true;
+        });
+        return { recorded };
       },
     },
   };

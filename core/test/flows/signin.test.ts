@@ -563,6 +563,11 @@ test("account.identify records the login of the account the call is bound to, an
   expect(await hosts()).toBeNull();
   expect(await identify.run(bound, { hosts: { "acme.example.com": "T012AB" } })).toEqual({ recorded: true });
   expect(await hosts()).toEqual({ "acme.example.com": "T012AB" });
+  // A change of hosts is an event the open boards read; the same report again, or a name alone, is not.
+  const hostEvents = async () => (await s.w.q("select count(*)::int as n from events.log where workspace_id = $1 and kind = 'connection.hosts'", [s.w.ws]))[0]?.n;
+  expect(await hostEvents()).toBe(1);
+  await identify.run(bound, { hosts: { "acme.example.com": "T012AB" } });
+  expect(await hostEvents()).toBe(1);
   expect(await identity()).toBe("octo-owner");
   await identify.run(bound, { identity: "octo-owner" });
   expect(await hosts()).toEqual({ "acme.example.com": "T012AB" });

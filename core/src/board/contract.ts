@@ -157,8 +157,8 @@ export const Board = z.object({
   asOf: At,
   timezone: z.string(),
   timeFormat: z.enum(["12h", "24h"]),
-  /** Web host → the vendor's id for it, from the connected accounts: links to those hosts open in the vendor's app. */
-  appHosts: z.record(z.string(), z.string()),
+  /** Per connection: web host → the vendor's id for it, as its connected accounts reported them. Links to those hosts open in the vendor's app. */
+  appHosts: z.record(z.string(), z.record(z.string(), z.string())),
   agentsActive: z.number(),
   spend: SpendNow.nullable(),
 });

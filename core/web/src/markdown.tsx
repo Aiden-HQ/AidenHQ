@@ -3,11 +3,11 @@ import { marked } from "marked";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { slackAppLink } from "./slack";
 
-let appHosts: Record<string, string> = {};
+let appHosts: Record<string, Record<string, string>> = {};
 let hostsVersion = 0;
 const hostListeners = new Set<() => void>();
-/** Host → the vendor's id, from the board: links to those hosts open the vendor's app, without a tab. Markdown already on screen renders again. */
-export function setAppHosts(hosts: Record<string, string>) {
+/** Per connection, host → the vendor's id, from the board: links to those hosts open the vendor's app, without a tab. Markdown already on screen renders again. */
+export function setAppHosts(hosts: Record<string, Record<string, string>>) {
   if (JSON.stringify(hosts) === JSON.stringify(appHosts)) return;
   rendered.clear();
   appHosts = hosts;
@@ -53,7 +53,7 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
 export function openLink(node: Element) {
   const href = node.getAttribute("href") ?? "";
   if (href.startsWith("#/")) return;
-  const app = slackAppLink(href, appHosts);
+  const app = slackAppLink(href, appHosts.slack ?? {});
   if (app) {
     node.setAttribute("href", app);
     node.setAttribute("title", href);

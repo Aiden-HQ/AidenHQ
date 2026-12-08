@@ -33,7 +33,7 @@ const link = (href: string) => {
 };
 
 it("opens a Slack permalink in the app once the board has the workspace, and any other link in a tab", () => {
-  setAppHosts(TEAMS);
+  setAppHosts({ slack: TEAMS });
   const a = link(THREAD);
   expect(a.getAttribute("href")).toBe("slack://channel?team=T012AB&id=C0ABC123&message=1733650000.123456&host=slack.com");
   expect(a.getAttribute("title")).toBe(THREAD);
@@ -43,8 +43,13 @@ it("opens a Slack permalink in the app once the board has the workspace, and any
   expect(link("#/t/WOR-1").getAttribute("target")).toBeNull();
 });
 
+it("ignores a host another connection reported", () => {
+  setAppHosts({ wiki: TEAMS });
+  expect(link(THREAD).getAttribute("target")).toBe("_blank");
+});
+
 it("opens the link in a tab again when the board no longer knows the workspace", () => {
-  setAppHosts(TEAMS);
+  setAppHosts({ slack: TEAMS });
   setAppHosts({});
   const a = link(THREAD);
   expect(a.getAttribute("href")).toBe(THREAD);
