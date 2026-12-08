@@ -96,15 +96,12 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     open = true;
   });
 
-  // A pass that found the lock held: the holder's release kicks it again.
-  let skipped = false;
   async function pass() {
     if (!open || closed) return;
-    skipped = false;
     const lock = await store.pool.connect();
     try {
-      // Held by retention, whose release runs the pass this one skipped; or by another kernel, which reconciles itself.
-      if (!(await lock.query(LOCK)).rows[0]?.ok) return void (skipped = true);
+      // Held by retention, whose release runs a pass; or by another kernel, which reconciles itself.
+      if (!(await lock.query(LOCK)).rows[0]?.ok) return;
       try {
         if (!swept) {
           await sweepInterrupted();
@@ -496,7 +493,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
         await reclaimVolumes(store, d.launcher, d.now(), RETAIN_BATCH);
       } finally {
         await lock.query(UNLOCK).catch(() => undefined);
-        if (skipped) loop.kick();
+        // A pass that found the lock held while retention ran did nothing: this one takes what it skipped.
+        loop.kick();
       }
     } finally {
       lock.release();
