@@ -71,8 +71,8 @@ export interface LegacyHost {
   /** Paperclip's database read-only and its other sessions ended (its UI and API take no write the dump would miss), with
    * `image`'s psql; Paperclip is started first if a reboot stopped it. */
   quiescePaperclip(rec: LegacyRecord, image: string): Promise<void>;
-  /** Undoes that quiesce; a no-op without Paperclip. */
-  resetPaperclip(rec: LegacyRecord, image: string): Promise<void>;
+  /** Undoes that quiesce with Paperclip stopped (it is left stopped: restarting legacy starts it); a no-op without Paperclip. */
+  resetPaperclip(rec: LegacyRecord): Promise<void>;
   /** `pg_dump -Fc` of the quiesced Paperclip database with `image`'s pg_dump, to `file`. */
   dumpPaperclip(rec: LegacyRecord, image: string, file: string): Promise<void>;
   stopPaperclip(rec: LegacyRecord): Promise<void>;
@@ -138,6 +138,19 @@ export const OPEN_SQL = "SELECT count(*) FROM pg_stat_activity WHERE datname = c
 export const RESET_SQL = "DO $$BEGIN EXECUTE format('ALTER DATABASE %I RESET default_transaction_read_only', current_database()); END$$";
 /** The reset's session is never read-only, even when the database's default already is. */
 export const WRITABLE_SESSION = "-c default_transaction_read_only=off";
+/**
+ * Paperclip's reset on its stopped database files, in its own image: Paperclip writes as it boots, so read-only it exits at once
+ * and its restart policy loops it, and a database reached through the running app may be gone mid-reset. Its embedded Postgres
+ * runs single-user as the files' owner; the session's SET clears the read-only default before the ALTER that resets it.
+ */
+export const PC_RESET_SH = [
+  'db="$PAPERCLIP_HOME/instances/$PAPERCLIP_INSTANCE_ID/db"',
+  'bin=$(find / -xdev -path "*/bin/postgres" -type f 2>/dev/null | head -n 1)',
+  'test -n "$bin" || { echo "no postgres binary in the Paperclip image" >&2; exit 1; }',
+  // Single-user Postgres exits 0 after a failed command: its ERROR line decides.
+  'out=$(printf "%s\\n" "SET default_transaction_read_only = off;" "ALTER DATABASE paperclip RESET default_transaction_read_only;" | setpriv --reuid "$(stat -c %u "$db")" --regid "$(stat -c %g "$db")" --clear-groups "$bin" --single -D "$db" paperclip 2>&1) || { echo "$out" >&2; exit 1; }',
+  'case "$out" in *ERROR:*|*FATAL:*) echo "$out" >&2; exit 1 ;; esac',
+].join("\n");
 
 const DRAIN_KILL_GRACE_MS = 10_000;
 // Docker's answer for an id it no longer has.
@@ -553,12 +566,16 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         await sleep(2_000);
       }
     },
-    async resetPaperclip(rec, image) {
-      if (!rec.containers.some(isPaperclip)) return;
-      const pc = await paperclipUp(rec, image);
-      await inPaperclip(pc, image, RESET_SQL, "resetting Paperclip's read-only default", WRITABLE_SESSION);
-      // Started only for the reset: left as `checked` found it.
-      if (!pc.running) await stop([pc.id]);
+    async resetPaperclip(rec) {
+      const pc = rec.containers.find(isPaperclip);
+      if (!pc) return;
+      await stop([pc.id]);
+      // Its image, and the home and instance its container runs with (a compose override may set them): --volumes-from copies only mounts.
+      const { image, env } = z
+        .object({ image: z.string().min(1), env: z.array(z.string()).nullable() })
+        .parse(JSON.parse((await ok(["docker", "inspect", "--format", '{"image":{{json .Image}},"env":{{json .Config.Env}}}', pc.id], "reading Paperclip's container")).out));
+      const pass = (env ?? []).filter((e) => /^PAPERCLIP_(HOME|INSTANCE_ID)=/.test(e)).flatMap((e) => ["-e", e]);
+      await ok(["docker", "run", "--rm", "--network", "none", "--volumes-from", pc.id, ...pass, "--user", "0", "--entrypoint", "sh", image, "-c", PC_RESET_SH], "resetting Paperclip's read-only default");
     },
     async dumpPaperclip(rec, image, file) {
       const pc = await paperclipUp(rec, image);

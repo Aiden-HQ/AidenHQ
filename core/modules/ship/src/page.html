@@ -76,6 +76,9 @@
   // What Ship's App does for each risk tier code review gives a PR (which PRs are in which tier is set on the Reviews page). `skip` has no review, so no approval.
   const TIERS = [["trivial", "Trivial", "A small change by a member, with one cheap review."], ["standard", "Standard", "Everything that is neither trivial nor sensitive."], ["sensitive", "Sensitive", "Sensitive paths, outsiders, big changes and critical repos get the strongest review."]];
   const APPROVE = [["off", "Off"], ["observe", "Report only"], ["on", "On"]];
+  // Merging by tier: `skip` (no review) has a merge setting only, and `unwatched` is a repo code review doesn't watch, with no tier.
+  const MERGE = [["off", "Off"], ["ready", "When ready"]];
+  const MERGES = [["skip", "Skip", "No review. Only a rule you add picks it; the default rules never do."], ...TIERS, ["unwatched", "Unwatched", "A repo code review doesn't watch has no risk tier."]];
   // A tier map laid over another, tier by tier and field by field, as the backend resolves it.
   const overTiers = (a, b) => Object.fromEntries(Object.keys({ ...a, ...b }).map((t) => [t, { ...a?.[t], ...b?.[t] }]));
   const eqs = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -103,6 +106,13 @@
     const e = entryOf(repo), d = cfg.setting.defaults, follows = e.preset === undefined && draftOf(repo).preset === undefined;
     return draftOf(repo).by_tier?.[tier]?.approve ?? e.by_tier?.[tier]?.approve ?? (follows && d && typeof d === "object" ? d.by_tier?.[tier]?.approve : undefined) ?? cfg.presets[val(repo, "preset")].by_tier[tier].approve;
   };
+  // A tier's merge (or the unwatched repos' merge) the same way: the draft, the saved entry, the defaults' own, then the preset.
+  const mergeOf = (repo, tier) => {
+    const e = entryOf(repo), d = cfg.setting.defaults, follows = e.preset === undefined && draftOf(repo).preset === undefined;
+    const at = (o) => (tier === "unwatched" ? o?.unwatched?.merge : o?.by_tier?.[tier]?.merge);
+    return at(draftOf(repo)) ?? at(e) ?? (follows && d && typeof d === "object" ? at(d) : undefined) ?? at(cfg.presets[val(repo, "preset")]);
+  };
+  const setMerge = (repo, tier, x) => change(repo, tier === "unwatched" ? { unwatched: { merge: x } } : { by_tier: { ...draftOf(repo).by_tier, [tier]: { ...draftOf(repo).by_tier?.[tier], merge: x } } });
   // One tier's approval: the draft keeps every tier it already changed, and the change names only this tier's field.
   const setApprove = (repo, tier, x) => change(repo, { by_tier: { ...draftOf(repo).by_tier, [tier]: { ...draftOf(repo).by_tier?.[tier], approve: x } } });
 
@@ -171,6 +181,9 @@
       sec("Approval by risk tier",
         h("p", { className: "sintro" }, "Code review gives each PR a risk tier. Off leaves approval to a person; Report only says in Ship's report what it would approve; On has Ship's App approve once code review has passed the PR."),
         ...TIERS.map(([tier, title, desc]) => srow(`${title} PRs`, [desc], seg(repo, `approve:${tier}`, APPROVE, approveOf(repo, tier), (x) => setApprove(repo, tier, x), `Approval of ${title.toLowerCase()} PRs (${repo})`)))),
+      sec("Merging by risk tier",
+        h("p", { className: "sintro" }, "When ready, Ship merges a PR of this kind once every gate has passed: checks, code review and approval. Off leaves the merge to a person."),
+        ...MERGES.map(([tier, title, desc]) => srow(`${title} PRs`, [desc], seg(repo, `merge:${tier}`, MERGE, mergeOf(repo, tier), (x) => setMerge(repo, tier, x), `Merge of ${title.toLowerCase()} PRs (${repo})`)))),
       sec("Repair",
         srow("Rebase", ["When Ship brings a PR's branch up to its base."], seg(repo, "rebase", [["conflict", "On conflict"], ["behind", "When behind"]], v("rebase"), (x) => change(repo, { rebase: x }))),
         srow("Ship may fix", ["Merge conflicts, failing checks, and review comments."], editor({ kind: "checks", label: `Ship may fix (${repo})`, f: `${repo}|fix`, value: v("fix"), values: ["conflicts", "ci", "review"], titles: { conflicts: "Merge conflicts", ci: "Failing checks", review: "Review comments" }, set: (x) => change(repo, { fix: x }) }))),

@@ -522,7 +522,9 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       const [from, to] = [rest.indexOf(":"), rest.lastIndexOf(":")];
       return from >= 0 && to > from ? [rest.slice(from + 1, to)] : [];
     });
-    return { channel: rows[0]?.conversation_channel ?? null, thread: rows[0]?.conversation_thread ?? null, conversations };
+    // The conversations of the claims this task answers for (the one chat of an agent's timeline answers in each DM it was summoned in).
+    const claimed = await d.store.pool.query("select distinct conversation from core.summon_claims where workspace_id = $1 and task_id = $2 and state = 'filed'", [d.ws, id]);
+    return { channel: rows[0]?.conversation_channel ?? null, thread: rows[0]?.conversation_thread ?? null, conversations, claimed: claimed.rows.map((r) => String(r.conversation)) };
   });
   // A short hash of one entry of a map secret (tokens, which are long and random): a module notices that a pasted value changed
   // without ever holding it. null while there is none.

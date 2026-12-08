@@ -107,8 +107,10 @@ async function appArgs(input: unknown, ctx: HostApi) {
   // The owner's account answers only the conversation the run's own chat is for (never one the caller names), whatever grant it holds.
   if (i.connection === "slack_user" && i.tool === "summon_reply") {
     const named = (str(isMap(i.args) ? i.args : {}, "conversation") ?? "").split("|");
-    const here = z.object({ channel: z.string().nullable(), thread: z.string().nullable() }).safeParse(await ctx.host("task.conversation", {}).catch(() => undefined));
-    if (!here.success || !here.data.channel || here.data.channel !== (named[2] ?? "").split(":").at(-1) || (here.data.thread ?? "") !== (named[3] ?? "")) return { refuse: "that is not the conversation this chat is for" };
+    const here = z.object({ channel: z.string().nullable(), thread: z.string().nullable(), claimed: z.array(z.string()).default([]) }).safeParse(await ctx.host("task.conversation", {}).catch(() => undefined));
+    // A thread chat answers in its own thread; the agent's timeline chat, in one of the DMs it was summoned in (a claim of this very task).
+    const ownThread = here.success && !!here.data.channel && here.data.channel === (named[2] ?? "").split(":").at(-1) && (here.data.thread ?? "") === (named[3] ?? "");
+    if (!here.success || !(ownThread || (!here.data.channel && here.data.claimed.includes(named.join("|"))))) return { refuse: "that is not the conversation this chat is for" };
     return undefined;
   }
   if (i.connection !== "slack_app") return undefined;

@@ -68,20 +68,45 @@ export function isSummonReply(to: ReplyTarget | undefined, c: { connection: stri
   return args.success && args.data.conversation === to.conversation && args.data.message === to.message;
 }
 
-export async function summonReplyTo(tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId, summonOf: RouterDeps["summonOf"]): Promise<ReplyTarget | undefined> {
+export async function summonReplyTo(tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId, summonOf: RouterDeps["summonOf"], attempt?: string): Promise<ReplyTarget | undefined> {
+  const at = await tx.query("select chat_agent is not null as chat, conversation, conversation_channel as channel, conversation_thread as thread from core.tasks where workspace_id = $1 and id = $2", [ws, task]);
+  const t = z.object({ chat: z.boolean(), conversation: z.string().nullable(), channel: z.string().nullable(), thread: z.string().nullable() }).safeParse(at.rows[0]);
+  if (!t.success) return undefined;
+  // A thread chat the owner's reply opened under a claim made on the timeline (a DM's top-level message) answers for that parent claim: the
+  // claim's own conversation with the thread left out, which is the one claim of this agent whose key it shares.
+  const parts = t.data.conversation?.split("|");
+  const parent = parts && t.data.thread ? [...parts.slice(0, 3), "", ...parts.slice(4)].join("|") : null;
+  // The claims a task answers for: an ordinary task's own; a chat's own, which for the one chat of the agent's timeline are one per
+  // DM it was summoned in (the one the owner last wrote in, among the words the attempt had read when it started, answers: a line
+  // that came in since is the next attempt's), and for a thread chat its own claim, else its parent's.
   const { rows } = await tx.query(
-    `select c.connection, c.conversation, c.message, c.account, t.chat_agent is not null as chat from core.summon_claims c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id
-     where c.workspace_id = $1 and c.task_id = $2 and c.agent_id = $3 and c.state = 'filed' and (t.chat_agent is null or t.conversation = c.conversation) order by c.opened_at desc limit 1`,
-    [ws, task, agent],
+    `with bound as (
+       select coalesce(max(n.at), 'infinity'::timestamptz) as at from core.inputs n
+       where n.workspace_id = $1 and n.task_id = $2 and n.agent_id = $3
+         and n.revision <= (select a.handled from core.attempts a where a.workspace_id = $1 and a.id = $7::text)
+     )
+     select c.connection, c.conversation, c.message, c.account from core.summon_claims c, bound
+     where c.workspace_id = $1 and c.agent_id = $3 and c.state = 'filed'
+       and ((c.task_id = $2 and (not $4::boolean or $5::text is null or c.conversation = $5::text)) or ($4::boolean and c.conversation = $6::text))
+     order by (c.conversation = $5::text) desc nulls last,
+       (select max(cm.at) from unnest(c.events) p
+          join core.effects e on e.workspace_id = c.workspace_id and e.effect_key = 'summon:' || c.id || ':' || p
+          join core.comments cm on cm.workspace_id = c.workspace_id and cm.task_id = $2 and cm.id::text = e.ref_id and cm.authority = 'owner' and cm.at <= bound.at) desc nulls last,
+       c.opened_at desc limit 1`,
+    [ws, task, agent, t.data.chat, t.data.conversation, parent, attempt ?? null],
   );
-  const c = rows[0] ? ClaimTo.parse(rows[0]) : undefined;
+  const c = rows[0] ? ClaimTo.parse({ ...rows[0], chat: t.data.chat }) : undefined;
   const summon = c ? summonOf(c.connection)?.src.summon : undefined;
   const entry = c?.conversation.split("|")[4];
   // A chat that came in through a bot or an app is answered by that entry's notice; only the owner's own account (no entry)
-  // answers its chat through the source's own `reply`, as a signed reply from the owner, and only a chat of its own conversation (a
-  // thread): chats shared by several conversations (top-level DMs on one timeline) never pick one of them to answer in.
+  // answers its chat through the source's own `reply`, as a signed reply from the owner.
   const to = c && summon && !(c.chat && entry) ? replyFor(c.connection, summon, entry) : undefined;
-  return c && to ? { ...to, account: c.account, conversation: c.conversation, message: c.message, ...(c.chat ? { chat: c.connection } : {}) } : undefined;
+  if (!c || !to) return undefined;
+  // The parent's thread chat answers in its own thread: the reply names that conversation and the thread's root as its message, never the
+  // timeline the parent claim sits on.
+  const inThread = c.chat && t.data.conversation !== null && c.conversation !== t.data.conversation;
+  const [conversation, message] = inThread ? [t.data.conversation ?? c.conversation, `${t.data.channel ?? ""}:${t.data.thread ?? ""}`] : [c.conversation, c.message];
+  return { ...to, account: c.account, conversation, message, ...(c.chat ? { chat: c.connection } : {}) };
 }
 
 // The settle run of a pending claim (phase 8's importer spawns it for imported claims too).
@@ -193,7 +218,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     // The new chat's first run carries the follow-up's own thread, so the agent can read the discussion it answers.
     const context = where === undefined ? undefined : { body: { kind: "summon", connection, conversation: where.key, message: f.id ?? `${f.resource ?? ""}:${f.thread ?? ""}` } };
     const t = (where ? await conversationChat(w, AgentId.parse(claim.agent), e.actor, where, undefined, context) : undefined) ?? TaskId.parse(task);
-    await comment(w, t, { body: lineOf(f, owner), by: e.actor });
+    await comment(w, t, { body: lineOf(f, owner), by: e.actor, effect: { key: `summon:${id}:${e.position}`, item: `summon:${id}` } });
     // The filed claim holds the line too, so no other claim's release hands it to triage.
     await tx.query("update core.summon_claims set events = array_append(events, $3::bigint) where workspace_id = $1 and id = $2", [ws, id, e.position.toString()]);
     await eventDisposition(tx, ws, e, "held", `held: ${t}`, { task: t });
