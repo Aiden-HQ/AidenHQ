@@ -32,7 +32,7 @@ const DECLARED = {
         {
           repo: REPO,
           base: { type: "string", description: "the base branch" },
-          files: { type: "array", maxItems: 201, items: objectSchema({ path: { type: "string" }, previous: { type: "string" }, additions: { type: "integer" }, deletions: { type: "integer" } }, ["path", "additions", "deletions"]) },
+          files: { type: "array", maxItems: 3001, items: objectSchema({ path: { type: "string" }, previous: { type: "string" }, additions: { type: "integer" }, deletions: { type: "integer" } }, ["path", "additions", "deletions"]) },
         },
         ["repo", "base", "files"],
       ),
@@ -69,7 +69,7 @@ const DECLARED = {
     },
     code_review_audit: {
       description:
-        "A repository audit: one review run per lens over the whole tree at one commit: { repo: owner/name, commit: the full 40-character sha, lenses? (some of correctness, security, maintainability, performance, ui; default all), options? (catalog option ids, code_review_catalog lists them: each is its own run instead of the lenses), paths? (the repo's file paths, to check each option fits) }. Posts nothing and gates no merge. Returns each run's id; code_review_runs shows what each came to.",
+        "A repository audit: one review run per lens over the whole tree at one commit: { repo: owner/name, commit: the full 40-character sha, lenses? (some of correctness, security, maintainability, performance, ui; default all), options? (catalog option ids, code_review_catalog lists them: each is its own run instead of the lenses), paths? (the repo's file paths, to check each option fits) }. Posts no review and gates no merge (a deepsec option on a repo not yet set up can open its setup pull request, a gated GitHub write). Returns each run's id; code_review_runs shows what each came to.",
       input_schema: objectSchema(
         {
           repo: REPO,
