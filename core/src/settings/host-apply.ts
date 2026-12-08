@@ -79,6 +79,8 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     // change (never a later revision's `before`, which may be a failed switch), else its row now.
     const foreign: string[] = [];
     const own: string[] = [];
+    // An enabled module whose manifest has not loaded, so its environment cannot be resolved: the set is incomplete.
+    let partial = false;
     for (const name of [...new Set([...factByName.keys(), ...rowByName.keys()])].sort()) {
       const fact = factByName.get(name);
       const row = rowByName.get(name);
@@ -88,8 +90,11 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       const capable = fact ? fact.foreign : official ? hasServices(row?.services) || adapters.has(name) : hasServices(row?.services);
       if (!capable) continue;
       // An unloaded adapter's variables are named only by its manifest (`adapter_env`): pushing it with none would restart it without
-      // the owner's exclusions. Defer it; the updater's reapply prunes nothing, so it keeps running, and the next sync places it.
-      if (!fact && official && !hasServices(row?.services) && adapters.has(name)) continue;
+      // the owner's exclusions. Defer it (the push prunes nothing, so it keeps running); the next sync places it with its settings.
+      if (!fact && official && !hasServices(row?.services) && adapters.has(name)) {
+        partial = true;
+        continue;
+      }
       const key = `module:${name}`;
       const asOf = await tx.query(
         `select c.after from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
@@ -139,8 +144,13 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       }
       foreignEnv[name] = values;
     }
-    // A module's own service reads only settings the catalog gives that module, as of r.
-    const services = await moduleServices(tx, ws, own, async (module, key) => (ctx.catalog.decl(key)?.module === module ? asOf(key) : undefined));
+    // An unloaded module's own services name settings the catalog cannot see yet: its persisted service declarations say which are its own.
+    const ownServiceSettings = new Map(own.map((name) => [name, new Set(serviceSettings(rowByName.get(name)?.services))]));
+    const settingOf = async (module: string, key: string) => {
+      const decl = ctx.catalog.decl(key);
+      return decl?.module === module || (decl === undefined && ownServiceSettings.get(module)?.has(key)) ? asOf(key) : undefined;
+    };
+    const services = await moduleServices(tx, ws, own, settingOf);
     // The module door exists while an enabled official module serves a `share` service (the gate's own predicate, on these values): 8447 follows it.
     const doorValues = new Map<string, string>();
     const shares = z.record(z.string(), z.object({ share: z.boolean().optional(), when: z.record(z.string(), z.string()).optional() })).catch({});
@@ -163,7 +173,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     // Pull request previews answer at pr-<n>.<host> of each shared app (runtime/app-previews.ts): one wildcard rule per app.
     const previews = out.app_previews === true ? hosts.rows.map((r) => String(r.host)).filter((h) => DNS_NAME.test(h)).map((h) => `*.${h}`).sort() : [];
     const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
-    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure ?? null, ...opt("domain"), ...opt("app_front"), app_hosts: [...appHosts, ...previews], ...opt("deadman_url"), foreign_enabled: foreign, module_door: moduleDoor, foreign_env: foreignEnv, module_services: services });
+    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure ?? null, ...opt("domain"), ...opt("app_front"), app_hosts: [...appHosts, ...previews], ...opt("deadman_url"), foreign_enabled: foreign, module_door: moduleDoor, foreign_env: foreignEnv, module_services: services, ...(partial ? { keep_orphans: true } : {}) });
   }
 
   // What the host last ran for a subject: its latest change applied before r, else its value before the first change.

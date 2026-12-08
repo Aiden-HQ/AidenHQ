@@ -91,6 +91,8 @@ export const HostConfig = z.strictObject({
   revision: z.string().min(1),
   // Reconcile this exact state even when the updater already stores it (a kernel start or module convergence, never a settings save).
   reapply: z.boolean().optional(),
+  // This set is known to be incomplete (an enabled module's manifest has not loaded): start what it names, but prune nothing.
+  keep_orphans: z.boolean().optional(),
   auto_update: z.enum(["on", "off"]).nullable(),
   timezone: z.string().nullable(),
   exposure: z.enum(["public", "tailscale", "cloudflare", "local", "gateway"]).nullable(),

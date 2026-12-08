@@ -231,6 +231,18 @@ test("a reapply renders and starts the same foreign set again, without a setting
   expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign voice keep-orphans", "foreign "]);
 });
 
+test("an incomplete set starts what it names but prunes nothing", async () => {
+  const a = applier();
+  await a.push({ foreign_enabled: ["voice"] });
+  expect(await a.push({ revision: "r2", foreign_enabled: [], keep_orphans: true })).toEqual({ revision: "r2", state: "applied" });
+  expect(a.config.read().foreign_enabled).toEqual([]);
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign  keep-orphans"]);
+  // A later complete set still prunes: the kernel says it has every module again.
+  await a.push({ revision: "r3", foreign_enabled: ["voice"] });
+  expect(await a.push({ revision: "r4", foreign_enabled: [], keep_orphans: false })).toEqual({ revision: "r4", state: "applied" });
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign  keep-orphans", "foreign voice", "foreign "]);
+});
+
 test("a front door address re-renders only when it changes, is a tailnet address, and a failed bring-up puts the old one back", async () => {
   const a = applier({ frontUp: (address) => address !== "100.64.0.9" });
   expect(await a.push({ app_front: "100.83.83.30:8445" })).toEqual({ revision: "r1", state: "applied" });

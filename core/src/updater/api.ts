@@ -17,6 +17,8 @@ export const Config = z.strictObject({
   revision: z.string(),
   // Re-render and start this state even when config.json already matches (a kernel start or module convergence, never a settings save).
   reapply: z.boolean().optional(),
+  // The kernel could not resolve an enabled module yet: start this set but do not prune what it leaves out.
+  keep_orphans: z.boolean().optional(),
   auto_update: z.unknown(),
   timezone: z.unknown(),
   exposure: z.unknown(),

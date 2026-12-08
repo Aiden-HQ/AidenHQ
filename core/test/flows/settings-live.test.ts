@@ -288,12 +288,40 @@ test("an unloaded adapter is deferred until its manifest can name its environmen
   cleanups.push(() => host.close());
   await host.kick();
   // No manifest facts: its adapter_env cannot be resolved, so it is not restarted with an empty exclusion list.
-  expect(u.pushes.map((p) => [p.foreign_enabled, p.reapply])).toEqual([[[], true]]);
+  expect(u.pushes.map((p) => [p.foreign_enabled, p.reapply, p.keep_orphans])).toEqual([[[], true, true]]);
+  // An ordinary host revision while it is unresolved is marked incomplete, so the updater prunes nothing.
+  const saved = await x.s.ownerSave(x.ws, x.ownerId, [set("auto_update", "off", 0)], "board");
+  if ("kind" in saved) throw new Error(saved.why);
+  await host.kick();
+  expect(u.pushes.find((p) => p.revision === saved.revision)).toMatchObject({ foreign_enabled: [], keep_orphans: true });
   x.facts.push(moduleFacts("telegram", { foreign: true, adapterEnv: { OWNER_EMAIL: "${settings.owner_email}" } }));
   await host.kick();
-  expect(u.pushes.map((p) => [p.foreign_enabled, p.foreign_env, p.reapply])).toEqual([
-    [[], {}, true],
-    [["telegram"], { telegram: { OWNER_EMAIL: "owner@example.test" } }, undefined],
+  expect(u.pushes.map((p) => [p.foreign_enabled, p.foreign_env, p.reapply, p.keep_orphans])).toEqual([
+    [[], {}, true, true],
+    [[], {}, undefined, true],
+    [["telegram"], { telegram: { OWNER_EMAIL: "owner@example.test" } }, undefined, undefined],
+  ]);
+});
+
+test("an unloaded local module's service gets its saved own settings", async () => {
+  const x = (w = await settingsWorld());
+  const image = `registry.example/echo@sha256:${"1".repeat(64)}`;
+  const rev = crypto.randomUUID();
+  await x.q("insert into core.revisions (workspace_id, id, by, authority, via, host_state) values ($1, $2, '{\"kind\":\"system\"}', 'owner', 'import', 'applied')", [x.ws, rev]);
+  await x.q(
+    "insert into core.revision_changes (workspace_id, revision_id, subject_key, subject, before, before_inherited, after, rev) values ($1, $2, 'setting:local_greeting', '{\"kind\":\"setting\",\"key\":\"local_greeting\"}', null, true, '\"hi\"'::jsonb, 1)",
+    [x.ws, rev],
+  );
+  await x.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled, services) values ($1, 'echo', 'local', 'd', 'loaded', true, $2)", [
+    x.ws,
+    JSON.stringify({ echo: { image, port: 8080, env: { GREETING: "${settings.local_greeting}" }, volume: false, limits: { memory: "128m", cpus: 0.25, pids: 64 } } }),
+  ]);
+  const u = fakeUpdater();
+  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
+  cleanups.push(() => host.close());
+  await host.kick();
+  expect(u.pushes.at(-1)?.module_services).toEqual([
+    { module: "echo", service: "echo", tier: "local", image, port: 8080, env: { GREETING: "hi" }, volume: false, limits: { memoryMb: 128, cpus: 0.25, pids: 64 } },
   ]);
 });
 

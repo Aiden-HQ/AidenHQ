@@ -135,6 +135,8 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       // A kernel start or module convergence replays the complete state: render and start it even when config.json already matches,
       // so an apply that once left compose without its module services is repaired without a same-value settings save.
       const reapply = c.reapply === true;
+      // A replay or a set the kernel knows is incomplete adds services but prunes none.
+      const keepOrphans = reapply || c.keep_orphans === true;
       const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort()) || JSON.stringify(env) !== JSON.stringify(cur.foreign_env) || sortedServices(services) !== sortedServices(cur.module_services) || door !== cur.module_door;
       const changedFront = !isDeepStrictEqual(front, cur.front);
       const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, module_door: door, front, revision: c.revision };
@@ -150,9 +152,9 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       };
       if (changedForeign || reapply) {
         try {
-          // A reapply restores what an earlier apply pruned; it never prunes itself, so a transiently empty or partial set
-          // cannot remove a service the complete enabled set (pushed by a fixed kernel) still names.
-          await d.foreign(enabled, env, services, door, { removeOrphans: !reapply });
+          // A reapply (or a set the kernel knows is incomplete) restores what an earlier apply pruned; it never prunes itself, so a
+          // transiently empty or partial set cannot remove a service the complete enabled set still names.
+          await d.foreign(enabled, env, services, door, { removeOrphans: !keepOrphans });
         } catch (e) {
           // A half-applied set (compose written, `up` cut short) goes back to the old one before the revision is reported failed.
           if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services, cur.module_door, { removeOrphans: true }).catch(() => undefined);
