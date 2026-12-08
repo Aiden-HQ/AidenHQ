@@ -1,8 +1,8 @@
 import { AgentId, UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 
-export type Holder = { agent: AgentId } | { user: UserId };
-export type Resolved<T> = { found: T } | { code: string; error: string };
+type Holder = { agent: AgentId } | { user: UserId };
+type Resolved<T> = { found: T } | { code: string; error: string };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const norm = (s: string) => s.trim().toLowerCase();
