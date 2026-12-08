@@ -192,9 +192,9 @@ cite them) for any change under `core/`.
   The owner's Claude plan login lives in the launcher's tool-less claude box; a Claude-harness session on OpenRouter calls
   the gateway with its sandbox token. The last exception (owner, 2026-12-07; legacy engine-claude parity): a session on the
   owner's Claude plan, opt-in by choosing Claude as the model provider, gets that login folder mounted read-write at
-  `/claude-login`, so the unmodified CLI calls Anthropic and refreshes the login itself. Its shell can read the login. AidenHQ
-  code never reads, relays or refreshes it; no other box mounts it, nor a session whose task holds code from outside
-  the repository.
+  `/claude-login`, so the unmodified CLI calls Anthropic and refreshes the login itself; so does an agent's run on the plan
+  (Claude Code in its computer, legacy engine-claude). Its shell can read the login. AidenHQ code never reads, relays or
+  refreshes it; no other box mounts it, nor a session or agent run whose task holds code from outside the repository.
   A CI runner (the launcher's `runner` kind) is handed one org's one-hour runner registration token, minted by the kernel as the
   owner, as a file copied into the fresh container before it starts and deleted by its entrypoint before it registers: never in
   argv, env, a label or a mount, and never to a box (legacy ci-runner parity).

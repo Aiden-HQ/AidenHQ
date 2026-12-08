@@ -105,7 +105,9 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     if (!who) return status(401, "unauthorized");
     return h(who, req, params);
   };
-  const boxProvider = (s: { spec: SessionSpec; provider?: string | undefined }): BoxProvider | undefined => (s.provider === "openrouter" ? "openrouter" : s.provider === "chatgpt" && s.spec.mode === "agent" ? "chatgpt" : undefined);
+  // An agent run on a plan calls its box tools' models (self-review) on that plan; a coding session on the Claude plan calls none here.
+  const boxProvider = (s: { spec: SessionSpec; provider?: string | undefined }): BoxProvider | undefined =>
+    s.provider === "openrouter" ? "openrouter" : (s.provider === "chatgpt" || s.provider === "claude") && s.spec.mode === "agent" ? s.provider : undefined;
   const session = (who: Who) => (who.c.kind === "session" && who.spec ? { c: who.c, spec: who.spec, provider: who.provider } : undefined);
 
   const models: SandboxRoute[] = MODEL_ROUTES.map((route) => ({
@@ -118,7 +120,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       if (who.c.kind === "check") return who.model && who.c.envelope ? forwardModel({ env: { ws: who.c.ws, id: who.c.envelope }, models: null, route, req }, { ...d.gateway, store }) : status(403, "forbidden");
       const s = session(who);
       if (!s || !s.c.envelope) return status(403, "forbidden");
-      // The provider the session was launched on: OpenRouter, or for an agent run the ChatGPT plan. A session on the owner's
+      // The provider the session was launched on: OpenRouter, or for an agent run its plan. A coding session on the owner's
       // Claude plan calls Anthropic itself, on the login its box mounts: it has no model calls here.
       const provider = boxProvider(s);
       if (!provider) return status(403, `a session on ${s.provider} calls its vendor itself`);

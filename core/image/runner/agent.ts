@@ -1,7 +1,8 @@
-// An agent's own run (ADR 0024): one Codex turn on its task's thread, in the task's workspace volume. The Codex home lives on the
-// volume, so the thread carries across runs; each run resets the home's instructions, config and skills (legacy engine-codex's
-// `reset`), writes the handbook the kernel froze, brings the task's named repos and runs the turn. No setup, services, evidence or
-// checkpoint: the volume is the state.
+// An agent's own run (ADR 0024): one turn of its harness (Codex, or Claude Code on the owner's plan) on its task's thread, in the
+// task's workspace volume. The harness home lives on the volume, so the thread carries across runs (a plan thread's history is in
+// the mounted login's folder); each run resets the home's instructions, config and skills (legacy engine-codex's and
+// engine-claude's `reset`), writes the handbook the kernel froze, brings the task's named repos and runs the turn. No setup,
+// services, evidence or checkpoint: the volume is the state.
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
@@ -10,7 +11,7 @@ import type { AgentSessionSpec, SessionResult } from "../../launcher/protocol.ts
 import { forgetSession, installSkills, loadSession, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
 import { git, run } from "./proc.ts";
 
-/** What no run leaves for a later one (legacy modules/engine-codex/module.yaml `reset`). */
+/** What no run leaves for a later one (legacy modules/engine-codex/module.yaml `reset`, a superset of engine-claude's). */
 const RESET = ["AGENTS.md", "AGENTS.override.md", "skills", "config.toml", "auth.json", "hooks.json", "rules", "plugins", ".agents"];
 
 /**
@@ -231,7 +232,8 @@ export async function mcpReady(url: string, token: string, o: { deadline: Date; 
 }
 
 export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise<SessionResult> {
-  const home = join(o.ws, ".aidenhq", "codex");
+  // Each harness its own home: a thread one wrote never resumes on the other.
+  const home = join(o.ws, ".aidenhq", spec.harness);
   let harness: HarnessResult = { exit: "failed", final: "", session: null };
   let why: string | undefined;
   // The comments the turn read, across a stale rerun and a reconnect: the result says which.
@@ -291,5 +293,6 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
   return {
     exit, base: "", head: null, dirty: false, commits: 0, diffstat: { files: 0, added: 0, removed: 0 }, final: harness.final, evidence: [], checkpoint: 0,
     harnessSession: harness.session, steered, ...(harness.steps === undefined ? {} : { steps: harness.steps }), ...(why === undefined ? {} : { why }), ...(harness.error === undefined ? {} : { harnessError: harness.error }),
+    ...(harness.costUsd === undefined ? {} : { costUsd: harness.costUsd }), ...(harness.resetAt === undefined ? {} : { resetAt: harness.resetAt }),
   };
 }

@@ -10,9 +10,10 @@ import { repoScope, type CodeHost } from "./codehost.ts";
 import { securityPrsNote, type PushScope } from "./push.ts";
 import { sandboxIdOf } from "./session.ts";
 
-// An agent's run as a Codex turn in its computer (ADR 0024): launch records the intent (the reconciler starts the box), the
-// attempt waits on the box durably, and collect reads how it ended. The task keeps one Codex thread across its runs, on a
-// workspace volume of its own; the kernel decides when a thread starts fresh and freezes the handbook it started under.
+// An agent's run as one turn of its harness in its computer (ADR 0024): Codex, or Claude Code on the owner's Claude plan (legacy
+// engine-claude). Launch records the intent (the reconciler starts the box), the attempt waits on the box durably, and collect
+// reads how it ended. The task keeps one thread across its runs, on a workspace volume of its own; the kernel decides when a
+// thread starts fresh and freezes the handbook it started under.
 
 /** Jobs one Codex thread serves on a task before the next starts fresh (legacy MAX_SESSION_JOBS). */
 export const THREAD_RUNS = 20;
@@ -35,8 +36,9 @@ export type AgentRunAsk = {
   // Codex's own web search: the run is offered the `web` tools (its agent's `web_search`, its recipe's scope).
   web: boolean;
   agentName: string;
-  // The provider the box gateway calls for it: OpenRouter, or the ChatGPT plan through the Codex backend (codex-body's CODEX_PROVIDERS).
-  provider: "openrouter" | "chatgpt";
+  // The provider its model calls go to: OpenRouter or the ChatGPT plan through the box gateway (a Codex turn), or the owner's
+  // Claude plan, which Claude Code calls itself on the mounted login (codex-body's AGENT_PROVIDERS).
+  provider: "openrouter" | "chatgpt" | "claude";
   // A standing task's (owner chat, subscription) spend window: the owner-day start. The run's envelope and its model calls
   // count toward the task's cap from then, as the loop's own calls do; absent, the cap is the task's whole life.
   since?: Date;
@@ -75,30 +77,35 @@ type NamedDeps = { codeHost: CodeHost; listed(repo: string): boolean } & Pick<Pu
 /** The task's workspace volume: one per agent and task, kept across runs (its Codex thread and clones). */
 export const agentVolume = (ws: string, agent: string, task: string) => `ws-${createHash("sha256").update(`${ws}:${agent}:${task}`).digest("hex").slice(0, 12)}`;
 
-const Thread = z.object({ spec: z.unknown(), provider: z.string(), harness_session: z.string().nullable(), volume: z.string().nullable() });
+const Thread = z.object({ spec: z.unknown(), provider: z.string(), harness_session: z.string().nullable(), volume: z.string().nullable(), result: z.unknown().nullable() });
 const Frozen = z.looseObject({ handbook: z.string(), fresh: z.boolean() });
+const Billed = z.looseObject({ plan: z.object({ billedUsd: z.number().optional() }).optional() });
 
 /**
  * Whether this run starts a fresh thread, and the handbook it runs under: a thread resumes the task's last agent run's,
  * under the handbook frozen when it began, until it has served THREAD_RUNS runs or the provider changed. A run whose
- * last box left no thread starts fresh. Read in the launch transaction.
+ * last box left no thread starts fresh. Read in the launch transaction. `billedUsd`: on the Claude plan, what Claude Code already
+ * reported for the thread this run resumes (its running total), which this run's cost is counted above.
  */
-async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, provider: string, handbook: string): Promise<{ fresh: boolean; handbook: string }> {
+async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, provider: string, handbook: string): Promise<{ fresh: boolean; handbook: string; billedUsd: number }> {
   const { rows } = await tx.query(
-    `select spec, provider, volume, result->>'harnessSession' as harness_session from core.sandboxes
+    `select spec, provider, volume, result, result->>'harnessSession' as harness_session from core.sandboxes
      where workspace_id = $1 and agent_id = $2 and task_id = $3 and kind = 'session' and spec->>'mode' = 'agent'
      order by created_at desc limit $4`,
     [a.ws, a.agent, a.task, THREAD_RUNS],
   );
   const runs = rows.map((r) => Thread.parse(r));
   const last = runs[0];
+  const fresh = { fresh: true, handbook, billedUsd: 0 };
   // A reclaimed volume (reclaimVolumes) took the thread's files with it: the next run starts afresh.
-  if (!last || last.provider !== provider || !last.harness_session || last.volume === null) return { fresh: true, handbook };
+  if (!last || last.provider !== provider || !last.harness_session || last.volume === null) return fresh;
   // The runs since the thread began, the one that began it included.
   const began = runs.findIndex((r) => Frozen.safeParse(r.spec).data?.fresh === true);
-  if (began < 0 || began + 1 >= THREAD_RUNS) return { fresh: true, handbook };
+  if (began < 0 || began + 1 >= THREAD_RUNS) return fresh;
   const frozen = Frozen.safeParse(runs[began]?.spec).data?.handbook;
-  return frozen === undefined ? { fresh: true, handbook } : { fresh: false, handbook: frozen };
+  if (frozen === undefined) return fresh;
+  const billedUsd = SessionResult.partial().safeParse(last.result).data?.costUsd ?? Billed.safeParse(last.spec).data?.plan?.billedUsd ?? 0;
+  return { fresh: false, handbook: frozen, billedUsd };
 }
 
 export type AgentRuns = {
@@ -161,17 +168,23 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
         // Held until this commits, so a reclaim of the volume (reclaimVolumes) either finished first and the thread starts
         // fresh, or sees this box and leaves the volume.
         await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
+        // A task already marked untrusted asks for no hosted search (the gateway would refuse its every call): ADR 0022.
+        const untrusted = Boolean((await tx.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [a.ws, a.task])).rowCount);
+        const plan = ask.provider === "claude";
+        // The plan login never goes to a box whose task holds code from outside its repositories (ADR 0022), as it never goes to
+        // such a coding session: on the plan, such a task's agent can't run.
+        if (plan && untrusted) return refuse("untrusted_plan", "this task holds code from outside its repositories, and the Claude plan's login never goes to such a computer");
         const env = await reserveEnvelope(tx, { workItem: a.item, attempt: refOf(a), ...(ask.since ? { since: ask.since } : {}) }, step, envelopeUsd, limits);
         if ("kind" in env) return env;
         const thread = await threadOf(tx, a, ask.provider, ask.handbook);
-        // A task already marked untrusted asks for no hosted search (the gateway would refuse its every call): ADR 0022.
-        const untrusted = Boolean((await tx.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [a.ws, a.task])).rowCount);
         const deadline = new Date(d.now().getTime() + RUN_MIN * 60_000);
-        // Built through the runner's own schema, so a spec the box would refuse fails here, loudly.
+        // Built through the runner's own schema, so a spec the box would refuse fails here, loudly. On the plan Claude Code calls
+        // Anthropic itself; the gateway serves only its box tools' calls (the review models) on the plan.
         const spec = AgentSessionSpec.parse({
-          mode: "agent", sandbox: id, agent: ask.agentName, harness: "codex", model: ask.model, effort: ask.effort, models: [...new Set([ask.model, ...(untrusted ? [] : review)])], skills: ask.skills,
+          mode: "agent", sandbox: id, agent: ask.agentName, harness: plan ? "claude" : "codex", model: ask.model, effort: ask.effort, models: [...new Set([ask.model, ...(untrusted ? [] : review)])], skills: ask.skills,
           // An untrusted task's box brings no repo its text names (ADR 0022: its code reaches nothing beyond what it holds).
           repos: untrusted ? [] : ask.repos, notes: untrusted ? [] : ask.notes, web: ask.web && !untrusted, handbook: thread.handbook, fresh: thread.fresh, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
+          ...(plan ? { plan: { budgetUsd: envelopeUsd, ...(!thread.fresh && thread.billedUsd > 0 ? { billedUsd: thread.billedUsd } : {}) } } : {}),
         });
         await tx.query(
           `insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, wait, spec, envelope, untrusted, deadline_at, provider, volume)

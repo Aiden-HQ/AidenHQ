@@ -2,8 +2,10 @@ import { afterAll, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { CodeSessionSpec } from "../../launcher/protocol.ts";
-import { claude, claudeArgv, claudeEnv } from "../../image/runner/harness-claude.ts";
+import { AgentSessionSpec, type CodeSessionSpec } from "../../launcher/protocol.ts";
+import { runArgs } from "../../launcher/kinds.ts";
+import { claude, claudeAgentArgv, claudeArgv, claudeEnv, claudeStep } from "../../image/runner/harness-claude.ts";
+import { planPause } from "../../src/sandbox/reconcile.ts";
 import { lineSink, loadSession, redact, saveSession } from "../../image/runner/harness.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "claude-harness-"));
@@ -139,4 +141,93 @@ test("a token split across output chunks is still redacted, and a linked session
   saveSession(dir, "s2");
   expect(readFileSync(target, "utf8")).toBe("keep");
   expect(loadSession(dir)).toBe("s2");
+});
+
+// An agent's run on the owner's Claude plan (legacy engine-claude's one-turn engine): the frozen handbook is the system prompt, the
+// kernel's MCP server its tools, no setting source, web tools only with the web, its skills as a plugin, the run's budget (above what
+// a resumed thread already reported), and the login folder as the config folder.
+const agentRun = (o: Partial<AgentSessionSpec> = {}): AgentSessionSpec =>
+  AgentSessionSpec.parse({
+    sandbox: "a1", mode: "agent", prompt: "short", handbook: "# H\n", fresh: true, web: true, repos: [], agent: "Aiden", harness: "claude", model: "sonnet", effort: "medium",
+    models: ["sonnet"], skills: [], deadlineAt: new Date(Date.now() + 60_000).toISOString(), kernelUrl: "http://k:8200", plan: { budgetUsd: 5, billedUsd: 1.5 }, ...o,
+  });
+
+test("an agent's plan run is legacy engine-claude's: the handbook as the system prompt, its tools over MCP, held to its budget", () => {
+  const argv = claudeAgentArgv(agentRun(), { home: "/h", mcpConfig: "/h/mcp.json", resume: "sess-1", plugin: "/h/plugin" });
+  const at = (flag: string) => argv[argv.indexOf(flag) + 1];
+  expect(at("--system-prompt-file")).toBe("/h/AGENTS.md");
+  expect(at("--setting-sources")).toBe("");
+  expect(at("--tools")?.split(",")).toEqual(expect.arrayContaining(["Bash", "Edit", "WebSearch", "WebFetch"]));
+  expect(at("--resume")).toBe("sess-1");
+  expect(at("--plugin-dir")).toBe("/h/plugin");
+  // A resumed thread's total runs on: its budget starts above what it already reported.
+  expect(at("--max-budget-usd")).toBe("6.5");
+  const fresh = claudeAgentArgv(agentRun({ web: false }), { home: "/h", mcpConfig: "/h/mcp.json", resume: null });
+  expect(fresh[fresh.indexOf("--max-budget-usd") + 1]).toBe("5");
+  expect(fresh[fresh.indexOf("--tools") + 1]).not.toContain("Web");
+  expect(fresh).not.toContain("--resume");
+  const env = claudeEnv({ PATH: "/bin", ANTHROPIC_BASE_URL: "http://x" }, agentRun(), "/h", "tok");
+  expect(env).toMatchObject({ CLAUDE_CONFIG_DIR: "/claude-login", MCP_TOOL_TIMEOUT: "600000", AIDENHQ_SANDBOX_TOKEN: "tok" });
+  expect(env.ANTHROPIC_BASE_URL).toBeUndefined();
+  // Claude Code runs an agent on the plan only, and the plan runs only Claude Code.
+  expect(AgentSessionSpec.safeParse({ ...agentRun(), plan: undefined }).success).toBe(false);
+  expect(AgentSessionSpec.safeParse({ ...agentRun(), harness: "codex" }).success).toBe(false);
+  // The progress judge reads its tool calls in legacy's words.
+  expect(claudeStep("Bash", { command: "bun test" })).toBe("Running bun test");
+  expect(claudeStep("mcp__aidenhq__core__task_search", { query: "hi" })).toBe("aidenhq · core__task_search: hi");
+  expect(claudeStep("Write", { file_path: "a.ts" })).toBe("Editing a.ts");
+});
+
+test("an agent's plan turn reports its words, its work steps, its cost, and a plan limit with when it resets", async () => {
+  const bin = join(tmp, "agent-bin"), login = join(tmp, "agent-login"), home = join(tmp, "agent-home"), report = join(tmp, "agent-report.json");
+  for (const d of [bin, login, join(home, "skills", "s")]) mkdirSync(d, { recursive: true });
+  const stub = join(tmp, "agent-claude.ts");
+  const lines = (limit: boolean) => [
+    { type: "system", subtype: "init", session_id: "s9" },
+    { type: "assistant", message: { content: [{ type: "text", text: "Looking." }, { type: "tool_use", name: "Bash", input: { command: "ls" } }, { type: "tool_use", name: "mcp__aidenhq__core__task_search", input: { query: "x" } }] } },
+    ...(limit ? [{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1_900_000_000 } }] : []),
+    limit ? { type: "result", subtype: "success", is_error: true, result: "You've hit your session limit", total_cost_usd: 0.4 } : { type: "result", subtype: "success", result: "All done.", total_cost_usd: 0.4 },
+  ];
+  writeFileSync(stub, `
+for await (const _ of console) break;
+await Bun.write(${JSON.stringify(report)}, JSON.stringify({ config: process.env.CLAUDE_CONFIG_DIR, argv: process.argv.slice(2) }));
+const limit = process.argv.includes("--resume");
+for (const l of (limit ? ${JSON.stringify(lines(true))} : ${JSON.stringify(lines(false))})) console.log(JSON.stringify(l));
+`);
+  const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${q(process.execPath)} ${q(stub)} "$@"\n`);
+  chmodSync(join(bin, "claude"), 0o755);
+  const saved = { PATH: process.env.PATH, AIDENHQ_CLAUDE_LOGIN: process.env.AIDENHQ_CLAUDE_LOGIN };
+  process.env.PATH = `${bin}:${saved.PATH}`;
+  process.env.AIDENHQ_CLAUDE_LOGIN = login;
+  const steps: string[] = [];
+  const said: string[] = [];
+  try {
+    const o = { workdir: tmp, stateDir: home, resume: null, prompt: "go", deadline: new Date(Date.now() + 30_000), token: "tok", abort: new AbortController().signal, progress() {}, step: (s: string) => void steps.push(s), delta: (t: string) => void said.push(t), log() {} };
+    expect(await claude.run(agentRun(), o)).toEqual({ exit: "done", final: "All done.", session: "s9", steps: 1, costUsd: 0.4 });
+    expect(steps).toEqual(["Running ls", "aidenhq · core__task_search: x"]);
+    expect(said).toEqual(["Looking."]);
+    expect(loadSession(home)).toBe("s9");
+    const got = JSON.parse(readFileSync(report, "utf8"));
+    expect(got.config).toBe(login);
+    expect(got.argv[got.argv.indexOf("--plugin-dir") + 1]).toBe(join(home, "plugin"));
+    const limited = await claude.run(agentRun(), { ...o, resume: "s9" });
+    expect(limited).toMatchObject({ exit: "failed", error: "You've hit your session limit", resetAt: new Date(1_900_000_000_000).toISOString(), costUsd: 0.4 });
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+  // The kernel reads that error as the pause its run waits out.
+  expect(planPause("You've hit your session limit", "2030-01-01T00:00:00.000Z")).toEqual({ kind: "quota", message: "You've hit your session limit", resetAt: "2030-01-01T00:00:00.000Z" });
+  expect(planPause("Not logged in · Please run /login")?.kind).toBe("auth");
+  expect(planPause("something else broke")).toBeUndefined();
+});
+
+test("an agent's plan run mounts the plan login, and none before a sign-in", () => {
+  const state = join(tmp, "launcher-state");
+  const spec = { kind: "session" as const, image: "img", token: "t", limits: { memoryMb: 1, cpus: 1, pids: 1 }, deadlineAt: new Date().toISOString(), sessionJson: agentRun() };
+  const ctx = { state, runtime: "runc", network: "n", boxUrl: "http://box", user: "1000:1000", now: 0 };
+  expect(() => runArgs("a1", 1, spec, ctx)).toThrow("claude_signed_out");
+  mkdirSync(join(state, "claude-login"), { recursive: true });
+  writeFileSync(join(state, "claude-login", ".credentials.json"), "{}");
+  expect(runArgs("a1", 1, spec, ctx)).toContain(`${join(state, "claude-login")}:/claude-login`);
 });

@@ -13,7 +13,7 @@ import { createStream, type StreamBus } from "./stream.ts";
 import type { DeployPort, LinkedState, PageFetch, SetupGuidePort, TaskSearch, TaskWaits } from "./core-kit.ts";
 import { coreTools, type BilledCall } from "./tools.ts";
 import { codexCalls } from "./codex-tools.ts";
-import { CODEX_PROVIDERS, createCodexBody, type CodexBodyDeps } from "./codex-body.ts";
+import { AGENT_PROVIDERS, createCodexBody, type CodexBodyDeps } from "./codex-body.ts";
 import { codexPrompt } from "./codex-prompt.ts";
 import type { AgentCalls, AgentInbox, AgentRuns } from "../sandbox/index.ts";
 import { codexInbox } from "./codex-input.ts";
@@ -35,16 +35,16 @@ type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   // How `web.fetch` reaches the public web (the module host's net policy); without it no page is read.
   fetchPage?: PageFetch;
   searchTasks?: TaskSearch;
-  // ADR 0024's one switch: `codex` starts every new attempt as a Codex turn in its computer, wherever the core runs a launcher
-  // and the provider serves Codex (`runtimeFor`).
+  // ADR 0024's one switch: `codex` starts every new attempt as a run in its computer (Codex, or Claude Code on the Claude plan),
+  // wherever the core runs a launcher (`runtimeFor`).
   runtime?: Runtime;
   // The turn input a Codex run gets; legacy's `buildPrompt` (codex-prompt.ts) unless a test scripts its own.
   codexPrompt?: CodexBodyDeps["prompt"];
 };
 
 export type Runtime = "loop" | "codex";
-/** The runtime a new attempt starts on: Codex where the kernel runs it (a launcher) and the provider serves it, else the loop. */
-export const runtimeFor = (runtime: Runtime | undefined, computers: boolean, provider: ProviderId): Runtime => (runtime === "codex" && computers && CODEX_PROVIDERS.has(provider) ? "codex" : "loop");
+/** The runtime a new attempt starts on: its computer where the kernel runs one (a launcher) and an agent runs on the provider, else the loop. */
+export const runtimeFor = (runtime: Runtime | undefined, computers: boolean, provider: ProviderId): Runtime => (runtime === "codex" && computers && AGENT_PROVIDERS.has(provider) ? "codex" : "loop");
 
 /**
  * The attempt's runtime, recorded the first time it runs: a successor of its work item keeps its predecessor's (it finds the box
