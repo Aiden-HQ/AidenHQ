@@ -86,14 +86,14 @@ export function createLoop(d: LoopDeps): {
           boxed ??
           // The run waits, unacked, five minutes at a time: the work stays owed, and once the kernel runs with its launcher the
           // same attempt's next wake runs it as a box run. The owner is told once, in Needs you. A question the attempt was
-          // suspended on settles first, so the wait record is the question's until then.
+          // suspended on settles after the owner is told, so the wait record is the question's until then.
           (async (a) => {
             d.log("loop: an agent's run can't start: this kernel runs no agent computers", { task: a.task });
-            await settleAsked(a, store);
             await a.act("no-computers", (w) => raiseNoComputers(w));
+            await settleAsked(a, store);
             for (let i = 0; ; i++) {
-              const at = z.number().parse(await a.step(`no-computers:${i}`, async () => d.now().getTime()));
-              await a.sleepUntil(`no-computers:${i}`, new Date(at + 300_000));
+              const due = z.number().parse(await a.step(`no-computers:${i}:due`, async () => d.now().getTime() + 300_000));
+              await a.sleepUntil(`no-computers:${i}`, new Date(due));
             }
           }),
         // The reviewer of destructive writes, billed and replayed like every other model call of the run.
