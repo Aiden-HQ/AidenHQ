@@ -217,7 +217,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   // `app_run_request`: `npm run <script>` once in the running app, by its owner alone (never a platform agent, never an app). It runs up
   // to RUN_LIMIT_MS; past one call's wait the answer is `{ running: true, handle }`, and `apps.exec_result` (`app_run_result`) waits on that handle.
   type Outcome = { exitCode: number | null; timedOut: boolean; output: string };
-  type Run = { app: string; owner: string; script: string; startedAt: string; outcome?: Outcome; failed?: string; ended: Promise<void> };
+  type Run = { app: string; owner: string; script: string; startedAt: string; outcome?: Outcome; failed?: { error: unknown }; ended: Promise<void> };
   const runs = new Map<string, Run>();
   const waitMs = d.runWaitMs ?? RUN_WAIT_MS;
   const answer = async (id: string, r: Run) => {
@@ -225,7 +225,8 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     const waited = await Promise.race([r.ended.then(() => true), new Promise<false>((res) => { timer = setTimeout(() => res(false), waitMs); timer.unref?.(); })]);
     clearTimeout(timer);
     if (!waited) return { running: true, handle: id, app: r.app, script: r.script, started_at: r.startedAt };
-    if (r.failed !== undefined) throw new HostRefused(r.failed);
+    // A launcher that dropped its reply after the script started leaves the outcome unknown: the error is the call's own.
+    if (r.failed !== undefined) throw r.failed.error;
     return r.outcome!;
   };
   add("apps.exec", z.strictObject({ name: NAME, script: z.string() }), (call, a) => before(async () => {
@@ -241,7 +242,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     const r: Run = { app: app.name, owner: app.owner, script: a.script, startedAt: new Date().toISOString(), ended: Promise.resolve() };
     r.ended = run(app.name, s.gen, a.script, RUN_LIMIT_MS).then(
       (o) => { r.outcome = o; },
-      (e: unknown) => { r.failed = errText(e); },
+      (e: unknown) => { r.failed = { error: e }; },
     ).finally(() => { setTimeout(() => runs.delete(id), RUN_KEEP_MS).unref?.(); });
     runs.set(id, r);
     return answer(id, r);

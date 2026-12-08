@@ -51,7 +51,7 @@ const Declared = z.array(z.object({ name: z.string(), meaning: z.string() })).ca
 /** The roles the app's own declaration (its module's `apps:` entry, `roles:`) defines, with their meanings. */
 async function declaredRoles(tx: Q, ws: WorkspaceId, app: string): Promise<{ name: string; meaning: string }[]> {
   const { rows } = await tx.query("select decl->'roles' as roles from core.apps where workspace_id = $1 and name = $2", [ws, app]);
-  return Declared.parse(rows[0]?.roles ?? []).filter((r) => !(CORE_ROLES as readonly string[]).includes(r.name));
+  return Declared.parse(rows[0]?.roles ?? []).filter((r) => !CORE_ROLES.some((c) => c === r.name));
 }
 
 /** The roles an app's page may set: blocked, member and admin, the roles the app declares, and any other role already on this app (its default or an assignment). */

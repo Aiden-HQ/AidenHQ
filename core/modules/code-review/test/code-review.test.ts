@@ -171,7 +171,7 @@ test("a run stores its review whole: run detail returns it, and the report reads
   // A repo review: two targets report one finding (overlapping lines, one title) with a fix brief, one run covered part, costs add up.
   const out = (await tool(h, "code_review_audit", { repo: REPO, commit: C, lenses: ["security", "correctness"] })) as { ok: { runs: { run: string }[] } };
   const [a, b] = out.ok.runs.map((r) => r.run);
-  const f = (option: string, line: number, end: number) => ({ id: `${option}1`, severity: "important", path: "src/db.ts", line, end_line: end, title: "sql built from input", why: "user text reaches a query", evidence: "q(x)", fix_brief: "bind the value", option, lens: "security" });
+  const f = (option: string, line: number, end: number) => ({ id: `${option}1`, severity: "important", path: "src/db.ts", line, end_line: end, title: "sql built from input", why: "user text reaches a query", evidence: "q(x)", fix_brief: option === "correctness" ? "bind the value" : "", option, lens: "security" });
   const review = (findings: unknown[], cost: number, incomplete: string | null) => JSON.stringify({ findings, cost_usd: cost, coverage: { reviewed: [], excluded: [], incomplete }, withheld: { important: 0, nit: 0, pre_existing: 0 } });
   await h.db.owner.pool.query(`update ${T}.runs set status = 'done', review = $2 where id = $1`, [a, review([f("security", 9, 12)], 0.25, null)]);
   await h.db.owner.pool.query(`update ${T}.runs set status = 'done', review = $2 where id = $1`, [b, review([f("correctness", 11, 14)], 0.5, "half the files were unreadable")]);
@@ -185,6 +185,11 @@ test("a run stores its review whole: run detail returns it, and the report reads
   expect(r.ok.markdown).toContain("- Total: $0.75");
   expect(r.ok.markdown).toContain("## Fix prompt");
   expect(r.ok.markdown).toContain("- src/db.ts:9: sql built from input. bind the value");
+  // A run with no stored review (recorded before it was kept) has an unknown cost, never a free one.
+  await h.db.owner.pool.query(`update ${T}.runs set review = null where id = $1`, [a]);
+  const old = (await tool(h, "code_review_report", { repo: REPO, commit: C })) as { ok: { markdown: string } };
+  expect(old.ok.markdown).toContain("- security: unknown");
+  expect(old.ok.markdown).toContain("- Total of the known costs: $0.50");
 });
 
 test("bulk off, review still fed", async () => {

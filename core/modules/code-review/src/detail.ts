@@ -56,19 +56,34 @@ const LENS_TITLE: Record<string, string> = { ui: "UI" };
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
 type Ui = { page: string; width?: number; theme?: string; region?: string; change?: string; best?: string };
+const uiOf = (f: Record<string, unknown>): Ui | undefined => {
+  const u = f.ui;
+  if (!isMap(u) || typeof u.page !== "string") return undefined;
+  return { page: u.page, ...(typeof u.width === "number" ? { width: u.width } : {}), ...(typeof u.theme === "string" ? { theme: u.theme } : {}), ...(typeof u.region === "string" ? { region: u.region } : {}), ...(typeof u.change === "string" ? { change: u.change } : {}), ...(typeof u.best === "string" ? { best: u.best } : {}) };
+};
 type Found = { id: string; severity: (typeof SEVERITIES)[number]; path: string; line: number; end_line: number; title: string; why: string; evidence: string; fix_brief: string; option: string; lens: string; ui?: Ui };
 type Cov = { incomplete: string | null; counts?: { eligible: number; reviewed: number }; failed: { id: string; why: string }[] };
+type Why = { id: string; why: string };
 type Verdict = "blocked" | "concerns" | "incomplete" | "clean";
 
 /** The review a run stored: its object, whatever way the driver hands a jsonb back. */
 const reviewOf = (r: Record<string, unknown>): Record<string, unknown> | undefined => {
-  const v = typeof r.review === "string" ? (() => { try { return JSON.parse(r.review as string) as unknown; } catch { return undefined; } })() : r.review;
-  return isMap(v) ? v : undefined;
+  const raw = r.review;
+  if (typeof raw === "string") {
+    try {
+      const v: unknown = JSON.parse(raw);
+      return isMap(v) ? v : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return isMap(raw) ? raw : undefined;
 };
 const coverageOf = (rev: Record<string, unknown> | undefined): Cov => {
   const c = rev && isMap(rev.coverage) ? rev.coverage : {};
   const counts = isMap(c.counts) && num(c.counts.eligible) ? { eligible: num(c.counts.eligible), reviewed: num(c.counts.reviewed) } : undefined;
-  return { incomplete: typeof c.incomplete === "string" && c.incomplete ? c.incomplete : null, ...(counts ? { counts } : {}), failed: (Array.isArray(c.failed) ? c.failed : []).flatMap((f) => (isMap(f) ? [{ id: text(f.id), why: text(f.why) }] : [])) };
+  const failed = (Array.isArray(c.failed) ? c.failed : []).flatMap((f) => (isMap(f) ? [{ id: text(f.id), why: text(f.why) }] : []));
+  return { incomplete: typeof c.incomplete === "string" && c.incomplete ? c.incomplete : null, ...(counts ? { counts } : {}), failed };
 };
 
 /** A review's findings with the fields its result carries (an end line, a fix brief, the finding option's lens, a UI finding's place); a run with no stored review has its filed rows. */
@@ -78,7 +93,7 @@ function foundOf(run: Record<string, unknown>, rows: Record<string, unknown>[], 
   return raw.flatMap((f) => {
     const severity = SEVERITIES.find((s) => s === f.severity);
     if (!severity || typeof f.id !== "string" || typeof f.path !== "string" || typeof f.title !== "string") return [];
-    const ui = isMap(f.ui) && typeof f.ui.page === "string" ? ({ page: f.ui.page, ...(typeof f.ui.width === "number" ? { width: f.ui.width } : {}), ...(typeof f.ui.theme === "string" ? { theme: f.ui.theme } : {}), ...(typeof f.ui.region === "string" ? { region: f.ui.region } : {}), ...(typeof f.ui.change === "string" ? { change: f.ui.change } : {}), ...(typeof f.ui.best === "string" ? { best: f.ui.best } : {}) } as Ui) : undefined;
+    const ui = uiOf(f);
     return [{ id: f.id, severity, path: f.path, line: num(f.line), end_line: num(f.end_line) || num(f.line), title: f.title, why: text(f.why), evidence: text(f.evidence), fix_brief: text(f.fix_brief), option: typeof f.option === "string" && f.option ? f.option : text(run.audit) || text(run.engine), lens: typeof f.lens === "string" && f.lens ? f.lens : lens, ...(ui ? { ui } : {}) }];
   });
 }
@@ -132,7 +147,7 @@ export async function report(input: unknown, ctx: HostApi): Promise<{ markdown: 
   const findings = runs.flatMap((r) => foundOf(r, filed.filter((f) => f.run === r.id), lensOf(r)));
   const groups = display(findings);
   // Coverage: each target ran, failed, was skipped, or ran with partial coverage (the review's own words, or its files confirmed read).
-  const cov = { ran: [] as string[], failed: [] as { id: string; why: string }[], skipped: [] as { id: string; why: string }[], partial: [] as { id: string; why: string }[] };
+  const cov: { ran: string[]; failed: Why[]; skipped: Why[]; partial: Why[] } = { ran: [], failed: [], skipped: [], partial: [] };
   for (const r of runs) {
     const id = targetOf(r);
     const c = coverageOf(reviewOf(r));
@@ -150,10 +165,12 @@ export async function report(input: unknown, ctx: HostApi): Promise<{ markdown: 
   // From every finding, whatever the size cut below leaves out of the document: a trimmed report never softens its verdict.
   const important = findings.filter((f) => f.severity === "important");
   const v: Verdict = important.some((f) => f.lens === "security") ? "blocked" : important.length ? "concerns" : cov.failed.length || cov.skipped.length || cov.partial.length ? "incomplete" : "clean";
-  const counts = { important: 0, nit: 0, pre_existing: 0 } as Record<string, number>;
+  const counts: Record<string, number> = { important: 0, nit: 0, pre_existing: 0 };
   for (const g of groups) counts[g.severity]!++;
-  const costs = new Map<string, number>(runs.map((r) => [targetOf(r), num(reviewOf(r)?.cost_usd)]));
-  const total = [...costs.values()].reduce((a, b) => a + b, 0);
+  const costs = new Map<string, number | undefined>(runs.map((r) => { const c = reviewOf(r)?.cost_usd; return [targetOf(r), typeof c === "number" ? c : undefined]; }));
+  const total = [...costs.values()].reduce<number>((a, b) => a + (b ?? 0), 0);
+  const unknownCost = [...costs.values()].some((c) => c === undefined);
+  const fixOf = (g: (typeof groups)[number]) => g.items.find((x) => x.fix_brief)?.fix_brief ?? "";
   const entry = (g: (typeof groups)[number]) => {
     const f = g.items[0]!;
     const by = g.options.map((o) => flat(o, 80)).join(", ");
@@ -165,15 +182,15 @@ export async function report(input: unknown, ctx: HostApi): Promise<{ markdown: 
     }
     const lines = g.end > g.line ? `${g.line}-${g.end}` : `${g.line}`;
     return [`#### ${flat(f.title, 200)}`, `${g.severity} · \`${plain(g.path, 300).replace(/`/g, "'")}:${lines}\` · found by ${by}`, "",
-      ...(f.why ? [flat(f.why, 1500), ""] : []), ...(f.evidence ? [fence(f.evidence.slice(0, 1500)), ""] : []), ...(f.fix_brief ? [`Fix: ${flat(f.fix_brief, 1000)}`, ""] : [])].join("\n");
+      ...(f.why ? [flat(f.why, 1500), ""] : []), ...(f.evidence ? [fence(f.evidence.slice(0, 1500)), ""] : []), ...(fixOf(g) ? [`Fix: ${flat(fixOf(g), 1000)}`, ""] : [])].join("\n");
   };
   const texts = groups.map(entry);
   // An important finding's line in the fix prompt (plain: the prompt is in a fence, pasted into an agent); its size counts too when entries are cut.
-  const fixLines = groups.map((g) => (g.severity === "important" ? `- ${plain(g.path, 300)}:${g.line}: ${plain(g.items[0]!.title, 200)}. ${plain(g.items[0]!.fix_brief, 600)}` : ""));
+  const fixLines = groups.map((g) => (g.severity === "important" ? `- ${plain(g.path, 300)}:${g.line}: ${plain(g.items[0]!.title, 200)}. ${plain(fixOf(g), 600)}` : ""));
   const shown = groups.map(() => true);
-  const dropped = { important: 0, nit: 0, pre_existing: 0 } as Record<string, number>;
+  const dropped: Record<string, number> = { important: 0, nit: 0, pre_existing: 0 };
   const build = () => {
-    const out = [`# Repo review: ${repo}`, "", `Commit \`${commit}\` · ${text(runs[0]?.created_at instanceof Date ? runs[0].created_at.toISOString() : runs[0]?.created_at).slice(0, 10)} · ${usd(total)} spent`, "", "## Verdict", "", HEADLINE[v], "",
+    const out = [`# Repo review: ${repo}`, "", `Commit \`${commit}\` · ${text(runs[0]?.created_at instanceof Date ? runs[0].created_at.toISOString() : runs[0]?.created_at).slice(0, 10)} · ${usd(total)} spent${unknownCost ? " (known costs)" : ""}`, "", "## Verdict", "", HEADLINE[v], "",
       `${counts.important} important · ${counts.nit} nits · ${counts.pre_existing} pre-existing`, "", "## Findings by lens", ""];
     const lenses = [...new Set(groups.map((g) => g.lens))].sort((a, z) => (LENS_ORDER.indexOf(a) + 1 || 99) - (LENS_ORDER.indexOf(z) + 1 || 99));
     if (!groups.length) out.push("No findings.", "");
@@ -191,8 +208,8 @@ export async function report(input: unknown, ctx: HostApi): Promise<{ markdown: 
     for (const f of cov.skipped) out.push(`- ${flat(f.id, 80)}: skipped: ${flat(f.why, 300)}`);
     for (const f of cov.partial) out.push(`- ${flat(f.id, 80)}: partial: ${flat(f.why, 300)}`);
     out.push("", "## Cost", "");
-    for (const [k, x] of costs) out.push(`- ${flat(k, 80)}: ${usd(x)}`);
-    out.push(`- Total: ${usd(total)}`, "");
+    for (const [k, x] of costs) out.push(`- ${flat(k, 80)}: ${x === undefined ? "unknown" : usd(x)}`);
+    out.push(`- Total${unknownCost ? " of the known costs" : ""}: ${usd(total)}`, "");
     const fix = fixLines.filter((l, i) => l && shown[i]);
     out.push("## Fix prompt", "", "Paste into Claude Code or Codex, in a checkout of this commit:", "",
       fence([`Fix these findings from a code review of ${repo} at ${commit}. For each, confirm it in the code first; fix it with a test if it holds, or say why it doesn't.`,
