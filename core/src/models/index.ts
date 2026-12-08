@@ -26,7 +26,7 @@ export { createChatGPT } from "./providers/chatgpt.ts";
 export { CLIENT_ID as CHATGPT_CLIENT_ID, TOKENS as CHATGPT_TOKENS, read as readChatgptTokens, tokenSet as chatgptTokenSet, usable as chatgptUsable, TokenSet as ChatgptTokenSet } from "./providers/chatgpt-tokens.ts";
 export { createClaude, CLAUDE_PICKS, kindOf as claudeErrorKind, type BoxProcess } from "./providers/claude.ts";
 export { launcherClaudeBox } from "./providers/claude-box.ts";
-export { activeFromSettings } from "./live.ts";
+export { activeFromSettings, ModelPicksSetting } from "./live.ts";
 export { MAX_OUTPUT } from "./prices.ts";
 export { GENERATION } from "./stream.ts";
 export { AgentModels, ModelError, ModelErrorKind, ROLES, Turn } from "./types.ts";

@@ -42,7 +42,7 @@ const Nets = z.array(
     Name: z.string(),
     Labels: z.record(z.string(), z.string()).nullable(),
     IPAM: z.object({ Config: z.array(z.object({ Subnet: z.string().optional() })).nullable() }),
-    Containers: z.record(z.string(), z.object({ Name: z.string() })).nullable(),
+    Containers: z.record(z.string(), z.object({ Name: z.string(), IPv4Address: z.string().optional() })).nullable(),
     Created: z.string().optional(),
   }),
 );
@@ -57,6 +57,7 @@ async function appNetworks(label: string = EXTRA.app) {
     name: n.Name,
     subnet: n.IPAM.Config?.[0]?.Subnet ?? "",
     containers: Object.values(n.Containers ?? {}).map((c) => c.Name),
+    addresses: Object.values(n.Containers ?? {}).flatMap((c) => (c.IPv4Address ? [c.IPv4Address.split("/")[0] ?? ""] : [])),
     id: n.Labels?.[label] ?? "",
     created: Date.parse(n.Created ?? "") || 0,
   }));
@@ -96,10 +97,44 @@ export function ensureAppNetwork(name: string, id: string, pool: Pool, members: 
       const subnet = `${base.join(".")}/28`;
       const r = await docker(["network", "create", "--driver", "bridge", "-o", `com.docker.network.bridge.name=${APP_BRIDGE}${i}`, "--subnet", subnet, "--gateway", at(base, 1), "--ip-range", `${at(base, 8)}/29`, "--label", `${EXTRA.app}=${id}`, name]);
       if (r.exitCode !== 0) throw new Error(`creating ${name} failed: ${r.stderr.trim()}`);
-      net = { name, subnet, containers: [], id, created: Date.now() };
+      net = { name, subnet, containers: [], addresses: [], id, created: Date.now() };
     }
     await join([net], members);
     return net.subnet;
+  });
+}
+
+// Addresses chosen for containers not started yet, per network: two starts (an app's and a job's on its network) never pick
+// the same one.
+const claimed = new Map<string, Set<string>>();
+
+/**
+ * `count` free addresses of the app network's container range (.8-.14) for containers about to start. An app's services
+ * name each other through `--add-host` (Docker's DNS fails under gVisor), so each takes a fixed address chosen before any
+ * starts. `reserved`: addresses no one else may take (an app's stopped containers keep theirs); `last`: taken only when
+ * nothing else is free, in that order (the replaced generation's, its main's last, so a route the gate still holds reaches no
+ * new container). Release once the containers started or failed.
+ */
+export function claimAddresses(name: string, count: number, o: { reserved?: string[]; last?: string[] } = {}): Promise<{ ips: string[]; release(): void }> {
+  return serial(async () => {
+    const net = (await appNetworks()).find((n) => n.name === name);
+    if (!net) throw new Error(`${name} does not exist`);
+    const mine = claimed.get(name) ?? new Set<string>();
+    const taken = new Set([...net.addresses, ...(o.reserved ?? []), ...mine]);
+    const base = octets(net.subnet);
+    const last = o.last ?? [];
+    const free = Array.from({ length: 7 }, (_, k) => at(base, 8 + k)).filter((ip) => !taken.has(ip)).sort((a, b) => last.indexOf(a) - last.indexOf(b));
+    if (free.length < count) throw new Error(`${name} has ${free.length} free address${free.length === 1 ? "" : "es"}, ${count} needed: an app's services and the page checks on its network share 7`);
+    const ips = free.slice(0, count);
+    for (const ip of ips) mine.add(ip);
+    claimed.set(name, mine);
+    return {
+      ips,
+      release: () => {
+        for (const ip of ips) mine.delete(ip);
+        if (!mine.size) claimed.delete(name);
+      },
+    };
   });
 }
 
@@ -131,7 +166,7 @@ export function ensureCanaryNetwork(id: string, pool: Pool, members: Member[]): 
       const subnet = `${base.join(".")}/28`;
       const r = await docker(["network", "create", "--driver", "bridge", "--internal", "-o", `com.docker.network.bridge.name=${APP_BRIDGE}${i}`, "--subnet", subnet, "--gateway", at(base, 1), "--ip-range", `${at(base, 8)}/29`, "--label", `${EXTRA.canary}=${id}`, name]);
       if (r.exitCode !== 0) throw new Error(`creating ${name} failed: ${r.stderr.trim()}`);
-      net = { name, subnet, containers: [], id, created: Date.now() };
+      net = { name, subnet, containers: [], addresses: [], id, created: Date.now() };
     }
     const ip = at(octets(net.subnet), 2);
     if (!net.containers.includes(member.container)) {

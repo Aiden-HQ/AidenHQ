@@ -30,7 +30,11 @@ export const daemonGone = (err: unknown): boolean => /Cannot connect to the Dock
 // The label names the launcher adds beside protocol.ts's: when a check or build must be killed, and what a build tags.
 // `app` marks an app's own network (appnet.ts); `port` and `health` are where an app's health is probed.
 // `config` and `image` are a runner's: the plan it was started under and the runner image it runs.
-export const EXTRA = { deadline: "aidenhq.deadline", tag: "aidenhq.tag", app: "aidenhq.app", port: "aidenhq.port", health: "aidenhq.health", canary: "aidenhq.canary", config: "aidenhq.config", image: "aidenhq.image" } as const;
+// An app's other services carry `service` (their name); its main container `services` (its own first, then theirs, so a
+// missing one is seen), and
+// `health-port` / `health-service` when its health is probed elsewhere than its serving port. `order`: an app container's
+// place in its generation's start order; `oneshot`: a service another waits on to finish, so its clean exit is done, not down.
+export const EXTRA = { deadline: "aidenhq.deadline", tag: "aidenhq.tag", app: "aidenhq.app", port: "aidenhq.port", health: "aidenhq.health", canary: "aidenhq.canary", config: "aidenhq.config", image: "aidenhq.image", service: "aidenhq.service", services: "aidenhq.services", healthPort: "aidenhq.health-port", healthService: "aidenhq.health-service", order: "aidenhq.order", oneshot: "aidenhq.oneshot" } as const;
 
 const Inspect = z.array(
   z.object({
@@ -53,6 +57,8 @@ export type Box = {
   tag: string | null;
   config: string | null;
   image: string | null;
+  // An app's other service (its compose name); null for every other container, an app's main one included.
+  service: string | null;
   state: "running" | "created" | "exited";
   exitCode: number | null;
   oom: boolean;
@@ -93,6 +99,7 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
         tag: l[EXTRA.tag] ?? null,
         config: l[EXTRA.config] ?? null,
         image: l[EXTRA.image] ?? null,
+        service: l[EXTRA.service] ?? null,
         state: created ? "created" : running ? "running" : "exited",
         exitCode: running || created ? null : x.State.ExitCode,
         oom: x.State.OOMKilled,

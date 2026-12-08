@@ -44,6 +44,8 @@ type ToolHost = {
   // `module`: only that module's code connections, whose tools its revision's worker declares (it just went live).
   // `connection`: that one connection's list.
   refresh(o?: { live: boolean; module?: string; connection?: string }): Promise<void>;
+  /** `refresh({ live: true, module })` whose failure rejects, for a publication that must not report ready on an old catalog. */
+  refreshStrict(module: string): Promise<void>;
   stop(): Promise<void>;
 };
 type Deps = { store: Store; ws: WorkspaceId; registry: Registry; workers: Workers; mcp: Mcp; net: NetPolicy; credentials: Credentials; creds: CredentialStore; mints?: AppMints; timeoutOf(connection: string): number; adapterAccount?: (connection: string) => Promise<string | undefined>; adapterRead?: (connection: string, tool: string, args: unknown, timeoutMs?: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }> };
@@ -518,12 +520,18 @@ export function createToolHost(d: Deps): ToolHost {
     void settled.then(() => lanes.get(name) === settled && lanes.delete(name));
     return run;
   };
+  // A module's publication needs its catalog written: the failure surfaces to the caller, which keeps its convergence pending.
+  const refreshStrict = (module: string): Promise<void> => {
+    const run = running.then(() => (stopped ? undefined : pass(true, { module }, true)));
+    running = run.catch(() => undefined);
+    return run;
+  };
   const refresh = (o: { live: boolean; module?: string; connection?: string } = { live: true }): Promise<void> => {
     if (o.connection !== undefined) return stopped ? Promise.resolve() : pass(o.live, { connection: o.connection }).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
     running = running.then(() => (stopped ? undefined : pass(o.live, o.module === undefined ? {} : { module: o.module }))).catch((err: unknown) => console.error("modhost: a tool refresh failed", err));
     return running;
   };
-  async function pass(live: boolean, only: { module?: string; connection?: string } = {}): Promise<void> {
+  async function pass(live: boolean, only: { module?: string; connection?: string } = {}, strict = false): Promise<void> {
     for (const m of d.registry.modules.values()) {
       if (only.module !== undefined && m.name !== only.module) continue;
       for (const [name, c] of Object.entries(m.manifest.connections ?? {})) {
@@ -533,6 +541,7 @@ export function createToolHost(d: Deps): ToolHost {
         try {
           await lane(name, () => refreshOne(name, m, c, live));
         } catch (err) {
+          if (strict) throw err;
           // One vendor's failure never stops the others; the next pass tries again.
           console.error(`modhost: refreshing ${name}'s tools failed`, err);
         }
@@ -549,6 +558,7 @@ export function createToolHost(d: Deps): ToolHost {
     },
     readFor,
     refresh,
+    refreshStrict,
     async stop() {
       stopped = true;
       clearInterval(timer);

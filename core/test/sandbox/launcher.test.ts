@@ -611,6 +611,66 @@ test("a replacement that does not start leaves the running generation serving", 
   expect(await port.status(name)).toBeNull();
 }, 180_000);
 
+test("a multi-service app runs each service as a container of its generation: they name each other, keep their volumes and are read, replaced and removed together", async () => {
+  const name = `${RUN}m`, img = appImage(7), port = apps(), id = `app-${name}`;
+  // A volume legacy compose left for this app (its project and key): the new generation mounts it where it is.
+  sh("docker", ["volume", "create", "--label", `com.docker.compose.project=${id}`, "--label", "com.docker.compose.volume=old", `${id}_old`]);
+  const spec = (services: AppSpec["services"]) => appSpec(img, { needs: [{ service: "migrate", condition: "completed" }], service: "web", stateful: true, volumes: [{ name: "store", target: "/data" }, { name: "old", target: "/old" }], env: { PROBE: "cache:9100,gate:7000", PROBE_RETRY: "1" }, services });
+  const sidecars = (cacheImage = img): AppSpec["services"] => [
+    // A one-shot the rest wait for: it finishes well before they start, and counts as done, not down.
+    { name: "migrate", image: img, env: {}, entrypoint: ["bun", "-e", "console.log('migrated')"] },
+    { name: "cache", image: cacheImage, env: { PORT: "9100" }, volumes: [{ target: "/scratch" }], restart: "unless-stopped", needs: [{ service: "migrate", condition: "completed" }] },
+    // It depends on web, so it starts after it, and finds it.
+    { name: "worker", image: img, env: { PORT: "9000", PROBE: "web:8080,cache:9100,postgres:5432", PROBE_RETRY: "1" }, late: true },
+  ];
+  await port.start(name, 1, spec(sidecars()));
+  const workerSaw = await until("the worker's probe", async () => (await port.logs(name, { service: "worker" })).split("\n").find((l) => l.startsWith("connect ")));
+  expect(JSON.parse(workerSaw.slice(8))).toEqual({ "web:8080": true, "cache:9100": true, "postgres:5432": true });
+  const webSaw = (await port.logs(name, { service: "web" })).split("\n").find((l) => l.startsWith("connect ")) ?? "";
+  expect(JSON.parse(webSaw.slice(8))).toEqual({ "cache:9100": true, "gate:7000": true });
+  // Every service's lines, each under its name; one service's alone; a service the app does not run is refused.
+  const all = await port.logs(name, { tail: 50 });
+  expect(all).toContain("== web ==");
+  expect(all).toContain("== worker ==");
+  expect(port.logs(name, { service: "nope" })).rejects.toThrow("no_service");
+  const s = await until("every service to run", async () => {
+    const x = await port.status(name);
+    return x?.state === "running" && x.services?.length === 4 ? x : undefined;
+  });
+  expect(s.services?.map((v) => [v.name, v.state])).toEqual([["web", "running"], ["migrate", "exited"], ["cache", "running"], ["worker", "running"]]);
+  expect(await port.logs(name, { service: "migrate" })).toContain("migrated");
+  expect((await port.stats?.())?.[name]).toMatchObject({ mem_limit_bytes: 3 * 256 * 1024 * 1024 });
+  // Each service is hardened as the main one is; a service keeps the file's restart policy (compose's default: none).
+  for (const [c, policy] of [[appContainer(name, 1), "unless-stopped"], [`${appContainer(name, 1)}_cache`, "unless-stopped"], [`${appContainer(name, 1)}_worker`, "no"]])
+    expect(sh("docker", ["inspect", "-f", "{{json .HostConfig.CapDrop}}|{{json .HostConfig.SecurityOpt}}|{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.Memory}}", c ?? ""]).trim()).toMatch(new RegExp(`^\\["(CAP_)?ALL"\\]\\|\\["no-new-privileges"\\]\\|${policy}\\|268435456$`));
+  const volumes = () => sh("docker", ["volume", "ls", "-q"]).split("\n").filter((v) => v.includes(name)).sort();
+  // The compose file's own volume at /data is mounted there, not the platform's (Docker takes one mount per path).
+  expect(sh("docker", ["inspect", "-f", '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}', appContainer(name, 1)]).trim()).toBe(`${id}_store`);
+  expect(volumes()).toEqual([`aidenhq-${id}-data`, `${id}_old`, `${id}_store`, expect.stringMatching(new RegExp(`^aidenhq-anon-${id}_[0-9a-f]{16}$`))].sort());
+  // A new generation replaces every container and keeps every volume.
+  await port.start(name, 2, spec(sidecars()));
+  expect(sh("docker", ["ps", "-a", "--format", "{{.Names}}", "--filter", `name=aidenhq-sbx-app-${name}-g`]).split("\n").filter(Boolean).sort()).toEqual([appContainer(name, 2), `${appContainer(name, 2)}_cache`, `${appContainer(name, 2)}_migrate`, `${appContainer(name, 2)}_worker`]);
+  expect(volumes().length).toBe(4);
+  // A replacement one of whose services does not start leaves every service of the running generation serving.
+  await expect(port.start(name, 3, spec(sidecars(appImage(8, "nosuchuser"))))).rejects.toThrow("docker_run_failed");
+  expect(await until("generation 2 to run again", async () => {
+    const x = await port.status(name);
+    return x?.state === "running" ? x : undefined;
+  })).toMatchObject({ gen: 2 });
+  // Only what ran comes back: the finished one-shot is not run again.
+  expect(sh("docker", ["logs", `${appContainer(name, 2)}_migrate`]).match(/migrated/g)?.length).toBe(1);
+  expect(sh("docker", ["ps", "-a", "--format", "{{.Names}}", "--filter", `name=aidenhq-sbx-app-${name}-g3`]).trim()).toBe("");
+  // A service may not take a name the network's members or the app's own services hold.
+  for (const bad of [[{ name: "gate", image: img, env: {} }], [{ name: "web", image: img, env: {} }]]) {
+    const r = await put(id, { gen: 4, spec: { kind: "app", ...spec(bad) } });
+    expect(r.status).toBe(400);
+  }
+  // Removing the app takes every container and volume of it.
+  await port.stop(name, 3, { remove: true });
+  expect(await port.status(name)).toBeNull();
+  expect(volumes()).toEqual([]);
+}, 240_000);
+
 test("an app image must be pinned by digest", async () => {
   const id = `app-${RUN}v`;
   const r = await put(id, { gen: 1, spec: { kind: "app", ...appSpec(IMAGE) } });
@@ -694,7 +754,7 @@ test("a canary's job reaches the gate on its own internal network and nothing el
 }, 180_000);
 
 test("the sweep removes a job long past its deadline and keeps a fresh one", async () => {
-  const box = (id: string, deadline: number) => ({ name: `aidenhq-sbx-${id}-g1`, cid: id, id, gen: 1, kind: "job", deadline, tag: null, state: "exited" as const, exitCode: 0, oom: false, restarts: 0, startedAt: null, finishedAt: null, config: null, image: null });
+  const box = (id: string, deadline: number) => ({ name: `aidenhq-sbx-${id}-g1`, cid: id, id, gen: 1, kind: "job", deadline, tag: null, state: "exited" as const, exitCode: 0, oom: false, restarts: 0, startedAt: null, finishedAt: null, config: null, image: null, service: null });
   const old = `${RUN}js`, fresh = `${RUN}jf`;
   for (const id of [old, fresh]) mkdirSync(join(state, "runs", id, "in"), { recursive: true });
   await sweepJobs(state, [box(old, Date.now() - 11 * 60_000), box(fresh, Date.now() - 60_000)], Date.now());

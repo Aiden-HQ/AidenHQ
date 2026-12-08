@@ -1,11 +1,15 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { EXTRA } from "./docker.ts";
 import { canaryNetwork } from "./appnet.ts";
-import { appRunId, containerName, LABEL, PLAN_LOGIN, PRODUCT_OUT_OF_SCOPE, type LaunchSpec, type Limits } from "./protocol.ts";
+import { type AppService, type AppVolume, appRunId, containerName, LABEL, PLAN_LOGIN, PRODUCT_OUT_OF_SCOPE, type LaunchSpec, type Limits } from "./protocol.ts";
 
-// `blankLabels`: labels the image carries that the app container must not (Docker Compose's), set empty.
-export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string; blankLabels?: string[] };
+// `blankLabels`: labels the image carries that the app container must not (Docker Compose's), set empty. `ip`: an app
+// container's own address on its network.
+// `imageVolumes`: the paths an app image declares as VOLUME, each kept as an anonymous volume of its service's own. `labels`:
+// more of the launcher's own on an app container (its start order, a one-shot's mark).
+export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string; blankLabels?: string[]; ip?: string; imageVolumes?: string[]; labels?: Record<string, string> };
 
 export const runDir = (state: string, id: string) => join(state, "runs", id);
 // One out folder per generation, made fresh by the launcher: a later generation never sees an earlier one's files.
@@ -20,6 +24,13 @@ export const secretsDir = (state: string, id: string, gen: number) => join(runDi
 // An app's own network and volume, named from its run id so every generation shares them (appnet.ts makes the network).
 export const appNetwork = (id: string) => `aidenhq-${id}`;
 export const appVolume = (id: string) => `aidenhq-${id}-data`;
+// A compose volume: a named one is `<run id>_<name>`, the name legacy compose gave it (project `app-<name>`), so an app keeps
+// the data legacy left; an anonymous one (the file's, or a VOLUME of the image's) is the service's own at that path, kept
+// across generations as compose kept it (the main service's under no name, so naming it changes nothing). No run id holds `_`.
+export const composeVolume = (id: string, service: string, v: AppVolume) =>
+  v.name !== undefined ? `${id}_${v.name}` : `aidenhq-anon-${id}_${createHash("sha256").update(`${service}\0${v.target}`).digest("hex").slice(0, 16)}`;
+// Another service's container: the generation's name and the service's after `_`, which no app name or generation holds.
+export const serviceContainer = (id: string, gen: number, service: string) => `${containerName(id, gen)}_${service}`;
 // A check's staged images, beside its context (an upload replaces `in/`) and removed with its containers.
 export const imagesDir = (state: string, id: string) => join(runDir(state, id), "images");
 // A build's base as an OCI layout (`docker save`), beside its context, and the digest of the manifest to build from.
@@ -121,24 +132,13 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
   if (spec.kind === "app") {
     // An untrusted app runs under gVisor or not at all (legacy `runtime: runsc` for `untrusted`).
     if (spec.untrusted && c.runtime !== "runsc") throw new Refused("this app is untrusted: it runs only under gVisor (runsc), which this server lacks; install gVisor (see the install guide)");
-    // The image's own user, no capability but the ones it declares, its own network and nothing else of the host but its
-    // secrets and volume. The network's members (the gate, Postgres) are named by `hosts`.
-    return [
-      ...head(spec.limits, { user: null, network: appNetwork(id), shm: false, extra: { [EXTRA.port]: String(spec.port), [EXTRA.health]: spec.health } }), "--restart", "unless-stopped", "--cap-drop", "ALL",
-      ...(spec.caps ?? []).flatMap((cap) => ["--cap-add", cap]),
-      // The local driver rotates by default, so an app that runs for months never fills the disk with its logs.
-      "--log-driver", "local",
-      ...(c.hosts ?? []).flatMap((h) => ["--add-host", h]),
-      ...(c.blankLabels ?? []).flatMap((k) => ["--label", `${k}=`]),
-      ...Object.entries(spec.env).flatMap(([k, x]) => ["-e", `${k}=${x}`]),
-      ...v(resolv, `${secretsDir(c.state, id, gen)}:/run/secrets:ro`, ...(spec.stateful ? [`${appVolume(id)}:/data`] : [])),
-      ...(spec.readOnly ? ["--read-only"] : []), ...(spec.tmpfs ?? []).flatMap((t) => ["--tmpfs", t]),
-      ...(spec.user ? ["--user", spec.user] : []), ...(spec.workdir ? ["-w", spec.workdir] : []),
-      // docker run takes one entrypoint word; the rest go before the command (Compose's own mapping).
-      ...(spec.entrypoint ? ["--entrypoint", spec.entrypoint[0] ?? ""] : []),
-      spec.image,
-      ...(spec.entrypoint ?? []).slice(1), ...(spec.command ?? []),
-    ];
+    const main = { name: spec.service ?? "", image: spec.image, env: spec.env, readOnly: spec.readOnly, tmpfs: spec.tmpfs, command: spec.command, entrypoint: spec.entrypoint, user: spec.user, workdir: spec.workdir, volumes: spec.volumes };
+    const extra = {
+      [EXTRA.port]: String(spec.port), [EXTRA.health]: spec.health,
+      ...(spec.healthPort !== undefined ? { [EXTRA.healthPort]: String(spec.healthPort) } : {}), ...(spec.healthService ? { [EXTRA.healthService]: spec.healthService } : {}),
+      ...(spec.services?.length ? { [EXTRA.services]: [spec.service ?? "", ...spec.services.map((x) => x.name)].join(",") } : {}),
+    };
+    return appArgs(head(spec.limits, { user: null, network: appNetwork(id), shm: false, extra }), { id, gen, spec, isMain: true }, main, c);
   }
 
   if (spec.kind === "job") {
@@ -150,6 +150,7 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     const network = spec.network === "boxes" ? c.network : "canary" in spec.network ? canaryNetwork(id) : appNetwork(appRunId(spec.network.app));
     return [
       ...head(JOB_LIMITS, { user: JOB_USER, network, extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }),
+      ...(c.ip ? ["--ip", c.ip] : []),
       "--cap-drop", "ALL", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "-e", "HOME=/tmp", "-w", "/tmp",
       ...(canary ? (c.hosts ?? []).flatMap((h) => ["--add-host", h]) : []),
       ...v(canary ? `${join(c.state, "resolv-none.conf")}:/etc/resolv.conf:ro` : resolv, `${inn}:/aidenhq-in:ro`, `${out}:/aidenhq-out`),
@@ -165,4 +166,53 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     ...head(spec.limits), "-e", "HOME=/claude", "-e", "CLAUDE_CONFIG_DIR=/claude", "-w", "/tmp",
     ...v(resolv, `${loginDir(c.state)}:/claude`), spec.image, "sleep", "infinity",
   ];
+}
+
+type One = Pick<AppService, "name" | "image" | "env" | "restart"> & { readOnly?: true | undefined; tmpfs?: string[] | undefined; command?: string[] | undefined; entrypoint?: string[] | undefined; user?: string | undefined; workdir?: string | undefined; volumes?: AppVolume[] | undefined };
+type AppSpecOf = Extract<LaunchSpec, { kind: "app" }>;
+
+// One service's container of an app: the image's own user, no capability but the ones the app declares, its own network
+// and nothing else of the host but its secrets and volumes. The network's members (the gate, Postgres) and the app's own
+// services are named by `hosts`.
+function appArgs(head: string[], at: { id: string; gen: number; spec: AppSpecOf; isMain: boolean }, one: One, c: Ctx): string[] {
+  const { id, gen, spec, isMain } = at;
+  const resolv = `${join(c.state, "resolv.conf")}:/etc/resolv.conf:ro`;
+  const key = isMain ? "" : one.name;
+  const declared = one.volumes ?? [];
+  // A stateful app's /data is its platform volume, unless its compose file mounts a volume there itself (legacy's data).
+  const data = isMain && spec.stateful && !declared.some((v) => v.target === "/data");
+  // The file's own mounts (a volume or a tmpfs) at an image VOLUME's path win over it.
+  const tmpfs = (one.tmpfs ?? []).map((t) => t.split(":")[0]);
+  const mounts = [...declared, ...(c.imageVolumes ?? []).filter((t) => !declared.some((v) => v.target === t) && !tmpfs.includes(t) && !(data && t === "/data")).map((target) => ({ target }))];
+  const h = isMain ? undefined : spec.services?.find((x) => x.name === one.name)?.health;
+  return [
+    ...head, "--restart", isMain ? "unless-stopped" : (one.restart ?? "no"), "--cap-drop", "ALL",
+    ...(spec.caps ?? []).flatMap((cap) => ["--cap-add", cap]),
+    // The local driver rotates by default, so an app that runs for months never fills the disk with its logs.
+    "--log-driver", "local",
+    ...(c.ip ? ["--ip", c.ip] : []),
+    ...(c.hosts ?? []).flatMap((x) => ["--add-host", x]),
+    ...(c.blankLabels ?? []).flatMap((k) => ["--label", `${k}=`]),
+    ...Object.entries(c.labels ?? {}).flatMap(([k, x]) => ["--label", `${k}=${x}`]),
+    ...Object.entries(one.env).flatMap(([k, x]) => ["-e", `${k}=${x}`]),
+    // Another service's own healthcheck (the main service's health is the platform's probe).
+    ...(h ? (h.cmd === null ? ["--no-healthcheck"] : [...(h.cmd ? ["--health-cmd", h.cmd] : []), ...(h.interval ? ["--health-interval", h.interval] : []), ...(h.timeout ? ["--health-timeout", h.timeout] : []), ...(h.retries !== undefined ? ["--health-retries", String(h.retries)] : []), ...(h.startPeriod ? ["--health-start-period", h.startPeriod] : [])]) : []),
+    "-v", resolv, "-v", `${secretsDir(c.state, id, gen)}:/run/secrets:ro`, ...(data ? ["-v", `${appVolume(id)}:/data`] : []),
+    ...mounts.flatMap((v) => ["-v", `${composeVolume(id, key, v)}:${v.target}${"readOnly" in v && v.readOnly ? ":ro" : ""}`]),
+    ...(one.readOnly ? ["--read-only"] : []), ...(one.tmpfs ?? []).flatMap((t) => ["--tmpfs", t]),
+    ...(one.user ? ["--user", one.user] : []), ...(one.workdir ? ["-w", one.workdir] : []),
+    // docker run takes one entrypoint word; the rest go before the command (Compose's own mapping).
+    ...(one.entrypoint ? ["--entrypoint", one.entrypoint[0] ?? ""] : []),
+    one.image,
+    ...(one.entrypoint ?? []).slice(1), ...(one.command ?? []),
+  ];
+}
+
+/** The `docker run` line of one of an app's other services, in its generation (labelled with its service's name). */
+export function serviceArgs(id: string, gen: number, spec: AppSpecOf & { one: AppService }, c: Ctx): string[] {
+  const svc = spec.one;
+  if (spec.untrusted && c.runtime !== "runsc") throw new Refused("this app is untrusted: it runs only under gVisor (runsc), which this server lacks; install gVisor (see the install guide)");
+  const labels = Object.entries({ [LABEL.sandbox]: id, [LABEL.gen]: String(gen), [LABEL.kind]: "app", [EXTRA.service]: svc.name }).flatMap(([k, v]) => ["--label", `${k}=${v}`]);
+  const head = ["run", "-d", "--name", serviceContainer(id, gen, svc.name), `--runtime=${c.runtime}`, "--init", "--network", appNetwork(id), ...limits(spec.limits), "--security-opt", "no-new-privileges", ...labels];
+  return appArgs(head, { id, gen, spec, isMain: false }, svc, c);
 }
