@@ -202,7 +202,7 @@ export function coachReads(d: { kernel: KernelClient; kv: Pick<Kv, "get">; apps:
         if (!Array.isArray(ledger)) throw new Error("the job ledger answered no jobs, so a done task can't be told from one the agent never ran");
         const since = await d.kernel.call("GET", `/v1/work?since=${encodeURIComponent(from)}`);
         // The scorecard counts a done task as work only when this agent ran it: the job's task id is what matches the two.
-        return scorecard({ closed, records: since.records, usage: since.usage, jobs: ledger.map((j) => ({ state: j.state, started_at: j.started_at, task: j.task, started: j.started })) }, { id: a.id, key: keyOf(a) }, now, tz);
+        return scorecard({ closed, records: since.records, usage: since.usage, jobs: ledger.map((j) => ({ state: j.state, started_at: j.started_at, task: j.task, started: j.started, machinery: j.machinery })) }, { id: a.id, key: keyOf(a) }, now, tz);
       });
       const fixes = await part("corrections", () => corrections(now));
       const s = detectorState(d.kv);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { fleetSummary, type Facts } from "../src/fleet-stats.js";
+import { fleetSummary, scorecard, type Facts } from "../src/fleet-stats.js";
 import type { Approval } from "../src/records.js";
 import type { Issue } from "../src/paperclip.js";
 
@@ -69,5 +69,15 @@ describe("fleet summary: a blocked task is its own list, never waiting on the ow
     expect(got.blocked).toEqual([{ identifier: "WOR-42", title: "Task 42", link: "#/t/WOR-42" }]);
     expect(got.waiting.cards.map((c) => c.task)).toEqual(["WOR-1"]);
     expect("blocked" in got.waiting).toBe(false);
+  });
+});
+
+describe("the Agents page scorecard: a machinery kill is not a failed run", () => {
+  // The kernel marks a sandbox SIGKILL or an OOM on the ended row (`why.machinery`); it keeps the failed state and exit but is no verdict.
+  const run = (id: string, status: string, machinery: string | null = null) => ({ id, status, agentId: "agent-1", issueId: null, startedAt: new Date(now - 3_600_000).toISOString(), finishedAt: at, error: null, machinery });
+  it("counts three kills as no failed run, and a real failure beside them still counts", () => {
+    const runs = ["r1", "r2", "r3"].map((id) => run(id, "failed", "sandbox-kill")).concat([run("r4", "failed"), run("r5", "timeout"), run("r6", "done")]);
+    expect(scorecard({ closed: [], approvals: [], cost: [], runs }, "agent-1", now).runsFailed).toBe(2);
+    expect(scorecard({ closed: [], approvals: [], cost: [], runs: runs.slice(0, 3) }, "agent-1", now).runsFailed).toBe(0);
   });
 });

@@ -530,6 +530,24 @@ test("a task its own run closed `done` is not stopped: the run ends by itself an
   assert.deepEqual(k.scheduled, [], "no retry for a run that finished");
 });
 
+// The sandbox killed it at its memory limit after its own task_finish closed the task: the kernel records it `done` with the kill on the
+// row, and its reply is still the answer it was finishing toward. The exit and the kernel's kill line never turn it into a `**Failed**`.
+test("a self-finished run the sandbox then killed posts its reply, not a failed notice", async () => {
+  const task = { id: "t1", identifier: "WOR-18", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
+  const k = fake({ task });
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await k.dispatch.tick();
+  Object.assign(k.jobs.get("j1"), { selfFinished: true });
+  Object.assign(task, { status: "done" });
+  Object.assign(k.jobs.get("j1"), { state: "done", exit: 137, machinery: "sandbox-kill", final: "Done: the report is attached.\n\nThe job was ended by the sandbox after it finished: the sandbox killed the run's process (exit 137)", ended: Date.now() });
+  await k.dispatch.tick();
+  const reply = k.posts.find((p) => p.job === "j1" && p.kind === "reply");
+  assert.ok(reply, "the finished run's reply is posted");
+  assert.match(reply.body, /^Done: the report is attached\./);
+  assert.doesNotMatch(reply.body, /\*\*Failed\*\*/);
+  assert.equal(k.jobs.get("j1").acked, true);
+});
+
 test("a self-finished run that ends without a reply posts no notice on its done task", async () => {
   const task = { id: "t1", identifier: "WOR-17", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
   const k = fake({ task });

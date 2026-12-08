@@ -61,6 +61,8 @@ interface ActivityJob {
   started_at: string | null;
   ended_at: string | null;
   error?: string | null;
+  /** The machinery that killed the run (kernel `why.machinery`), not the agent's failure; absent/`null` for its own end. */
+  machinery?: string | null;
 }
 
 export interface KernelActivity {
@@ -90,10 +92,12 @@ export interface PastRun {
   startedAt: string | null;
   finishedAt: string | null;
   error: string | null;
+  /** The machinery that killed the run (kernel `why.machinery`: a sandbox SIGKILL or the box's OOM), not the agent's failure; absent for a run that ended by its own exit. */
+  machinery?: string | null;
 }
 
 export const liveRunsOf = (a: KernelActivity): LiveRun[] => a.running.map((j) => ({ id: j.id, status: j.state, agentId: j.agent, issueId: j.task, startedAt: j.started_at }));
-export const pastRunsOf = (a: KernelActivity): PastRun[] => a.recent.map((j) => ({ id: j.id, status: j.state, agentId: j.agent, issueId: j.task, startedAt: j.started_at, finishedAt: j.ended_at, error: j.error ?? null }));
+export const pastRunsOf = (a: KernelActivity): PastRun[] => a.recent.map((j) => ({ id: j.id, status: j.state, agentId: j.agent, issueId: j.task, startedAt: j.started_at, finishedAt: j.ended_at, error: j.error ?? null, machinery: j.machinery ?? null }));
 /** Each agent's newest job (start time and state), running or ended. */
 export function lastRunsOf(a: KernelActivity): Map<string, { at: string; status: string }> {
   const last = new Map<string, { at: string; status: string }>();

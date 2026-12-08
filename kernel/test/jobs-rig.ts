@@ -51,6 +51,8 @@ export function sandbox() {
   const killed = engine("killed.mjs", `emit({ t: "final", text: "the answer was said" });\nprocess.exit(137);`);
   // An engine SIGKILLed inside its box: no stderr line at all, only the exit status 137.
   const sigkill = engine("sigkill.mjs", `process.exit(137);`);
+  // An engine that answers, waits to be let go, then is killed at 137: what a run killed after its own task_finish looks like.
+  const killAfter = engine("kill-after.mjs", `while (!existsSync(join(dir, "..", "..", "..", "state", "logs", "release"))) await new Promise((r) => setTimeout(r, 25));\nprocess.exit(137);`);
   // A run whose docker exec died with 128 and the bare WaitPID EOF in its log, as the sandbox's OOM kill surfaced.
   const oom = engine("oom.mjs", `console.error('Failed (exit code 128): waiting on pid 19: waiting on PID 19 in sandbox "box-1": urpc method "containerManager.WaitPID" failed: EOF');\nprocess.exit(128);`);
   // An engine that returns 128 itself, with no exec wait EOF: its own error, never a sandbox kill.
@@ -81,6 +83,7 @@ export function sandbox() {
     near: { module: "test", dir: join(dir, "engines"), bin: near, kind: "near", box: true },
     killed: { module: "test", dir: join(dir, "engines"), bin: killed, kind: "killed", box: true },
     sigkill: { module: "test", dir: join(dir, "engines"), bin: sigkill, kind: "sigkill", box: true },
+    killAfter: { module: "test", dir: join(dir, "engines"), bin: killAfter, kind: "killAfter", box: true },
     echo: { module: "engine-echo", dir: "fixtures/engine-echo", bin: "fixtures/engine-echo/bin/engine", kind: "echo", live_input: true, box: true },
     slow: { module: "test", dir: join(dir, "engines"), bin: slow, kind: "slow", box: true },
     env: { module: "test", dir: join(dir, "engines"), bin: envdump, kind: "env", box: true },

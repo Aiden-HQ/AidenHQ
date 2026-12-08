@@ -94,6 +94,21 @@ test("activity: what waits, and the agents whose last 3 ended jobs all failed or
   assert.deepEqual(a.recent.filter((r) => r.agent === "bad").map((r) => [r.id, r.error]), [["f2", "The job failed: boom 2"], ["f1", "lost"], ["f0", "The job failed: boom 0"]]);
 });
 
+// A machinery kill (a sandbox SIGKILL or the box's OOM) is no evidence against the agent: it leaves the last-three window like a 143
+// stop, so three kills raise nothing and a kill does not hide a real failure behind it. A kill before its own finish keeps its failed row.
+test("activity: the failing list excludes a machinery kill, and three kills raise no flag", () => {
+  const { work, records } = setup();
+  records.db.exec("CREATE TABLE wakes (key TEXT PRIMARY KEY, task TEXT, agent TEXT, state TEXT, cause TEXT, at INTEGER, until INTEGER, job TEXT)");
+  const add = (id, agent, state, ended, why, exit) => records.db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, ended, why, exit) VALUES (?, 'dispatch', ?, 't', 'codex', 1, '', '', 1, '[]', 0, 0, ?, ?, ?, ?)").run(id, agent, state, ended, why, exit);
+  for (let i = 0; i < 3; i++) add(`k${i}`, "killed", "failed", 10 + i, JSON.stringify({ machinery: "sandbox-kill" }), 137);
+  add("k3", "killed", "failed", 13, JSON.stringify({ machinery: "oom" }), 137);
+  // A kill behind three real failures leaves those three in the window, so the flag still raises.
+  for (let i = 0; i < 3; i++) add(`r${i}`, "real", "failed", 10 + i, "{}", 1);
+  add("r3", "real", "failed", 14, JSON.stringify({ machinery: "sandbox-kill" }), 137);
+  const a = work.activity();
+  assert.deepEqual(a.failing.map((f) => f.agent), ["real"], "three kills raise no flag; the three real failures behind a kill still do");
+});
+
 test("the host's apply generations: the pin skips a refused apply, and a missing file is an error", async () => {
   const { fleetGenerations } = await import("../src/generations.ts");
   const dir = mkdtempSync(join(tmpdir(), "gens-"));
@@ -311,7 +326,7 @@ test("an agent's history leaves quiet routine runs out before its limit of 50", 
   // `brief`: the same window and rows, one query's worth of fields, no per-job timeline (three reads each).
   const brief = work.agent("a9", { since: 0, brief: true }).jobs;
   assert.equal(brief.length, 61);
-  assert.deepEqual(Object.keys(brief[0]).sort(), ["agent", "ended_at", "engine", "id", "profile", "saw", "session", "started", "started_at", "state", "task"]);
+  assert.deepEqual(Object.keys(brief[0]).sort(), ["agent", "ended_at", "engine", "exit", "id", "machinery", "profile", "saw", "session", "started", "started_at", "state", "task"]);
 });
 
 test("GET /v1/facts: a module holding kernel.flow-read reads the log after a seq; without since, only its tail", async (t) => {

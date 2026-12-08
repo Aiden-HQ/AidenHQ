@@ -200,6 +200,33 @@ test("a job's own finish is recorded on its row and read back on JobView", async
   await finished(jobs, j.id);
 });
 
+// A run that closed its own task and was then killed at the sandbox's memory limit did its work: the kill is `done`, not a failure
+// against the agent, and its finished reply still posts (outcomes.ts reads the job's own mark). Its exit and the kill's final line stay.
+test("a self-finished job killed at exit 137 ends done, with its exit and the kill after its reply", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 6442450944 }));
+  const j = jobs.run(sb, "killAfter");
+  jobs.selfFinished(j.id);
+  writeFileSync(join(sb.cfg.workDir, "..", "state", "logs", "release"), "");
+  const v = await finished(jobs, j.id);
+  assert.equal(v.state, "done", "the kill is not a failure for a run that finished itself");
+  assert.equal(v.exit, 137, "its exit is kept");
+  assert.equal(v.machinery, "sandbox-kill", "the machinery that killed it is on the row's why");
+  assert.match(v.final, /The job was ended by the sandbox after it finished: the sandbox killed the run's process \(exit 137\) \(the container's configured memory limit is 6 GB\)/);
+  assert.doesNotMatch(v.final, /^The job failed:/);
+});
+
+// A kill before its own finish keeps the failed row and its exit, but the row carries the machinery, so a counter can exclude it.
+test("a job killed at exit 137 before its own finish stays failed and records the machinery", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 6442450944 }));
+  const v = await finished(jobs, jobs.run(sb, "sigkill").id);
+  assert.equal(v.state, "failed");
+  assert.equal(v.exit, 137);
+  assert.equal(v.machinery, "sandbox-kill");
+  assert.match(v.final, /^The job failed: the sandbox killed the run's process \(exit 137\)/);
+});
+
 // A model can return a tokenizer's control tokens as literal text: they are stripped from the recorded final message, and a final
 // that was nothing but sentinels leaves no message, so its dispatcher sees a run that ended without a reply.
 test("a job's final has model-format sentinels stripped, and a final of only sentinels records no reply", async () => {

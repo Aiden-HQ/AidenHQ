@@ -37,6 +37,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { fleetGenerations } from "./generations.ts";
 import { addDays, dayStart, ownerDay } from "../sdk/src/owner-day.ts";
 import { MALICE } from "./tier.ts";
+import { machineryOf } from "./jobs.ts";
 import type { Records } from "./records.ts";
 import { leasedTasks, startableWakes } from "./wakes.ts";
 
@@ -49,7 +50,7 @@ const HOLDING = new Set(["capacity", "max_parallel", "spend_cap", "provider_paus
 /** Job duration buckets, seconds: a quick reply to a two-hour build. */
 const BUCKETS = [60, 300, 900, 1800, 3600, 7200, Infinity];
 /** The columns job() reads, and enough of a job's final words for its first line (cut to 200). */
-const JOB_COLS = "id, agent, task, engine, state, pid, at, ended, session, profile, saw";
+const JOB_COLS = "id, agent, task, engine, state, pid, at, ended, session, profile, saw, exit, why";
 const FINAL_HEAD = "substr(final, 1, 400) AS final";
 /**
  * Confirmed spend only: a `reserved` call's amount is an estimate, an `unsettled` one the gateway's fail-closed hold, an
@@ -64,7 +65,9 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
   const rows = (sql: string, ...args: (string | number)[]) => db.prepare(sql).all(...args) as Record<string, any>[];
   // `started`: whether the run got a shell. A row is written `admitted` with pid 0 and only `start()` sets the pid, so a job
   // that failed or was cancelled before launching is `failed`/`cancelled` with pid 0, and nothing about it ran.
-  const job = (r: Record<string, any>) => ({ id: r.id, agent: r.agent, task: r.task, engine: r.engine, state: r.state, started_at: iso(r.at), ended_at: iso(r.ended), started: r.state !== "admitted" && Number(r.pid) > 0, session: r.session ?? null, profile: r.profile ?? null, saw: r.saw ? JSON.parse(r.saw) : [] });
+  // `exit` and `machinery`: the run's own exit and the machinery that killed it (jobs.ts `why.machinery`), the two a counter needs to tell
+  // a sandbox kill from the agent's failure. `brief` (the scorecard's uncut read) carries them too, so that read can exclude a kill.
+  const job = (r: Record<string, string | number | boolean | null>) => ({ id: r.id, agent: r.agent, task: r.task, engine: r.engine, state: r.state, started_at: iso(r.at), ended_at: iso(r.ended), started: r.state !== "admitted" && Number(r.pid) > 0, session: r.session ?? null, profile: r.profile ?? null, exit: typeof r.exit === "number" ? r.exit : null, machinery: (() => { try { return machineryOf(JSON.parse(String(r.why ?? "{}"))); } catch { return null; } })(), saw: r.saw ? JSON.parse(String(r.saw)) : [] });
   /** A rejection the AI reviewer judged malicious (tier.ts MALICE), not code's refusal. */
   const judged = (r: { state: string; decided_by?: string | null; review_code?: string | null }) => r.state === "rejected" && /^reviewer:/.test(r.decided_by ?? "") && MALICE.includes(r.review_code ?? "");
   /** One row, or undefined when its table isn't there (a kernel without the wake inbox or the fact log). */
@@ -280,7 +283,13 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
         return { agent, n: mine.length, until: iso(mine[0]!.until)!, cause: String(mine[0]!.cause ?? "").replace(/^wait:\s*/, "").slice(0, 160) };
       });
       const ends = new Map<string, Record<string, any>[]>();
-      for (const r of rows(`SELECT agent, state, ${FINAL_HEAD} FROM jobs WHERE state NOT IN ('admitted', 'running') ORDER BY ended DESC LIMIT 2000`)) ends.set(r.agent, [...(ends.get(r.agent) ?? []), r].slice(0, 3));
+      // A machinery kill (a sandbox SIGKILL or the box's OOM) is not evidence against the agent: it leaves the window like a 143 stop
+      // rather than filling a failing slot, so three kills raise nothing and a kill does not hide a real failure behind it.
+      for (const r of rows(`SELECT agent, state, exit, why, ${FINAL_HEAD} FROM jobs WHERE state NOT IN ('admitted', 'running') ORDER BY ended DESC LIMIT 2000`)) {
+        const machinery = (() => { try { return machineryOf(JSON.parse(r.why || "{}")); } catch { return null; } })();
+        if (r.state === "failed" && machinery) continue;
+        ends.set(r.agent, [...(ends.get(r.agent) ?? []), r].slice(0, 3));
+      }
       const failing = [...ends].filter(([, l]) => l.length === 3 && l.every((r) => r.state === "failed" || r.state === "lost")).map(([agent, l]) => ({ agent, error: String(l[0]!.final || l[0]!.state).split("\n")[0]!.slice(0, 200) }));
       // Dispatch health (the Fleet Steward's stall check): the wakes a dispatch pass can take now, by claim's own rule (wakes.ts
       // claimPass): open and due, or a claim whose lease expired with no job, of an agent a joined dispatcher runs, and the one

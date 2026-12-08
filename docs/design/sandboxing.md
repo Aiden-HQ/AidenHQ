@@ -78,6 +78,10 @@ with `computer: true` gets the handbook section about its computer. No repo code
   OOM flag). The container's `HostConfig.Memory` is named as its configured limit only: a tighter cgroup above it can be what
   killed the run. A memory kill also quotes the run's last two steps and the in-box sampler's top processes at the kill. A box
   that reports nothing useful leaves the run's log's first error as the quote, and a stop (exit 143) is still not a failure.
+  A machinery kill is not the agent's failure either: the kernel records the kill on the ended row (`why.machinery`: a sandbox
+  SIGKILL, exit 137, or the box's `OOMKilled`), keeps the failed state and exit for a run the kill cut before its own `task_finish`,
+  and ends a run that had already finished itself `done` with the kill said after its reply. Every "did the agent fail" read (the
+  Steward's last-three check, the board's failing agents, both scorecards) leaves a kill out, and dispatch already retries it.
 
 
 ## Build box
