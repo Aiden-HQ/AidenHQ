@@ -526,21 +526,26 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
     const f = Fields.safeParse(e.body);
     return chatty && owner && (c.conversation.split("|")[3] ?? "") === "" && f.success && f.data.thread !== undefined ? eventConversation(c.connection, e.body) : undefined;
   };
-  const groups: { to: Conversation | undefined; lines: Logged[] }[] = [];
+  const roster = await rosterOf(tx, ws);
+  // A later owner line that is for the people in the conversation (after another sender spoke, so not a quick continuation of the opener, no thread chat of its own, no mention of this
+  // agent) is held to the same rule as one after filing: context on the task, no wake. Judged line by line before grouping.
+  const asideLine = (e: Logged, to: Conversation | undefined) => {
+    const f = Fields.safeParse(e.body);
+    return events.slice(0, events.indexOf(e)).some((p) => JSON.stringify(p.actor) !== JSON.stringify(first?.actor)) && to === undefined && d.attests(e.source) && e.actor.kind === "connector" && e.actor.attestedOwner === true && (c.conversation.split("|")[4] ?? "") === "" && matchSummons(f.success ? (f.data.text ?? "") : "", roster.filter((x) => x.id === c.agent_id)).length === 0;
+  };
+  const groups: { to: Conversation | undefined; aside: boolean; lines: Logged[] }[] = [];
   for (const e of events) {
     const to = destOf(e);
+    const aside = asideLine(e, to);
     const g = groups.at(-1);
-    if (g && JSON.stringify(g.lines[0]?.actor) === JSON.stringify(e.actor) && g.to?.key === to?.key) g.lines.push(e);
-    else groups.push({ to, lines: [e] });
+    if (g && JSON.stringify(g.lines[0]?.actor) === JSON.stringify(e.actor) && g.to?.key === to?.key && g.aside === aside) g.lines.push(e);
+    else groups.push({ to, aside, lines: [e] });
   }
   for (const g of groups) {
     const head = g.lines[0];
     if (!head) continue;
     const owner = d.attests(head.source) && head.actor.kind === "connector" && head.actor.attestedOwner;
-    // A later owner line that arrived after another sender's (a slow check) is held to the same rule as one after filing.
-    const aside = owner && g !== groups[0] && (c.conversation.split("|")[4] ?? "") === "" && matchSummons(g.lines.map((e) => Fields.safeParse(e.body)).map((f) => (f.success ? (f.data.text ?? "") : "")).join("\n"), (await rosterOf(tx, ws)).filter((x) => x.id === c.agent_id)).length === 0;
-    // A destination of its own (or the chat the claim opened): the line lands on that chat, never on another thread's. A chat
-    // made here is given the summons, so its first run carries the thread's channel, root and message, as `file()` gives its own.
+    const aside = g.aside;
     const headFields = Fields.safeParse(head.body);
     const headMessage = headFields.success && headFields.data.id !== undefined ? headFields.data.id : `${g.to?.channel ?? ""}:${g.to?.thread ?? ""}`;
     const summons = g.to === undefined ? undefined : { body: { kind: "summon", connection: c.connection, conversation: g.to.key, message: headMessage } };

@@ -454,6 +454,26 @@ test("the owner's later line in a conversation they summoned from wakes the agen
     await s.w.settled(task.id, before + 2);
   }));
 
+test("while a summons is pending, an owner line for others after another sender spoke files as context, and a named one as the owner's words", async () => {
+  const gate: { open?: (a: Answer) => void } = {};
+  await run({ answer: () => new Promise<Answer>((r) => (gate.open = r)) }, async (s) => {
+    await s.post({ id: "m1", text: "cc Ada can you check the invoice", owner: true });
+    await s.post({ id: "m2", text: "which invoice?", owner: false, author: "U9" });
+    await s.post({ id: "m3", text: "an FYI for everyone: a rewrite is coming", owner: true });
+    await s.post({ id: "m4", text: "cc Ada the March one", owner: true });
+    await pass(s.w);
+    await until("the lines reach the subscriber", async () => s.seen.length === 4 || (await pass(s.w), false));
+    await until("the source is asked", async () => gate.open !== undefined && true);
+    gate.open?.("ok");
+    await claimIs(s, "filed");
+    const [task] = await s.tasksOf(s.ada);
+    const comments = await s.comments(task.id);
+    expect(comments.map((c) => c.authority)).toEqual(["owner", "external", expect.not.stringMatching(/^owner$/), "owner"]);
+    expect(comments[2]?.body).toContain("an FYI for everyone");
+    expect(comments[3]?.body).toBe("cc Ada the March one");
+  });
+});
+
 test("closed summons releases", () =>
   run({}, async (s) => {
     await s.post({ id: "m1", text: "cc Ada sort this", owner: true });
