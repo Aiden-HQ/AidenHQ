@@ -43,13 +43,14 @@ afterEach(async () => {
   h = undefined;
 }, 30_000);
 
-async function dataWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<void> } = {}) {
+async function dataWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<void>; answerAfterMs?: number } = {}) {
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-data-"));
   cpSync(OFFICIAL, official, { recursive: true });
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
   const sent: Sent[] = [];
   const answer = { status: 200, headers: { "content-type": "application/json", "set-cookie": "sid=secret", "x-app": "1" } as Record<string, string | string[]>, body: JSON.stringify({ items: [{ id: 1 }] }) };
   const ran: { name: string; gen: number; script: string; timeoutMs: number }[] = [];
+  const budgets: number[] = [];
   const status: AppStatus = { gen: 3, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: "10.232.0.5:8090", startedAt: new Date().toISOString() };
   const port: AppPort = {
     start: async (_n: string, gen: number, _s: AppSpec) => ({ ...status, gen }),
@@ -57,9 +58,11 @@ async function dataWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
     status: async () => status,
     logs: async () => "",
     // The launcher sends to the address it inspects; the routed address stands in for it here.
-    request: async (_n, gen, r) => {
+    request: async (_n, gen, r, at) => {
       if (r.path.startsWith("/api/agent/gone")) throw new AppRequestRefused("app run app-tracker is not running generation 3");
       sent.push({ url: `http://10.232.0.5:8080${r.path}`, method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), gen });
+      if (at?.timeoutMs !== undefined) budgets.push(at.timeoutMs);
+      if (o.answerAfterMs) await Bun.sleep(o.answerAfterMs);
       return { ...answer };
     },
     ...(o.run === false ? {} : { run: async (name, gen, script, timeoutMs) => { ran.push({ name, gen, script, timeoutMs }); if (script === "slow") await o.hold; return { exitCode: 0, timedOut: false, output: `ran ${script}` }; } }),
@@ -107,7 +110,7 @@ async function dataWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
   const share = (host = "tracker.team.example.com", defaultRole = "member") => w.q("insert into core.app_access (workspace_id, app, host, default_role) values ($1, 'tracker', $2, $3) on conflict (workspace_id, app) do update set host = excluded.host", [w.ws, host, defaultRole]);
   const agentId = async (key: string) => String((await w.q("select id from core.agents where workspace_id = $1 and key = $2", [w.ws, key]))[0]?.id);
   const mod = (sql: string, params: unknown[] = []) => w.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"'), params).then((r) => r.rows);
-  return { ...w, sent, answer, ran, port, as, read, write, direct, fails, gate, share, agentId, mod, status };
+  return { ...w, sent, answer, ran, budgets, port, as, read, write, direct, fails, gate, share, agentId, mod, status };
 }
 type DataWorld = Awaited<ReturnType<typeof dataWorld>>;
 
@@ -173,6 +176,24 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   expect(claims(a.sent.at(-1) ?? first)).toMatchObject({ role: "member", path: "/api/public/vote" });
   // An app that is not declared, or is switched off, is no app.
   expect(await a.write("app_api", { name: "nope", method: "GET", path: "/x" })).toMatchObject({ ok: false, error: expect.stringContaining("no enabled app nope") });
+}, 120_000);
+
+test("an app_api answer past the old request cap is delivered and files no owner confirmation", async () => {
+  const a = await dataWorld({ answerAfterMs: 80 });
+  h = a;
+  const agent = String((await a.q("select id from core.agents where workspace_id = $1 and key = 'tracker-bot'", [a.ws]))[0]?.id);
+  const results: unknown[] = [];
+  a.bodies.set(agent, async (at) => {
+    results.push(await at.tool("score", { connection: "apps", tool: "app_api", args: { name: "tracker", method: "POST", path: "/api/agent/items", body: { t: 1 } }, detachDelivery: true }));
+    return {};
+  });
+  const task = await a.task(agent as never);
+  await a.settled(task);
+  expect(results).toEqual([{ kind: "ok", result: expect.objectContaining({ status: 200 }) }]);
+  // The app_api path hands the launcher the call's remaining budget, not the old fixed 30 s cap.
+  expect(a.budgets.at(-1)).toBeGreaterThan(30_000);
+  expect(await a.q("select state from core.writes where workspace_id = $1 and connection = 'apps' and tool = 'app_api'", [a.ws])).toEqual([{ state: "delivered" }]);
+  expect(await a.q("select 1 from core.tasks where workspace_id = $1 and title = 'Confirm whether apps.app_api was delivered'", [a.ws])).toEqual([]);
 }, 120_000);
 
 test("an app reaches no apps tool through its calls: the apps connection opens none to apps", async () => {

@@ -46,6 +46,42 @@ async function body(req: http.IncomingMessage, max: number) {
   return Buffer.concat(chunks);
 }
 
+// The caller's budget bounds the app's answer, not the fixed app-request default: a slow handler past the old cap is read.
+// `timeoutMs` defaults to APP_REQUEST_TIMEOUT_MS only when the caller names none. `gone` aborts the fetch when the caller
+// disconnects, so a longer budget never holds the app's lifecycle lock after nobody is waiting.
+export async function readAppResponse(url: URL, r: AppRequest, timeoutMs: number = APP_REQUEST_TIMEOUT_MS, gone?: AbortSignal): Promise<AppResponse> {
+  const timeout = AbortSignal.timeout(Math.max(1, Math.floor(timeoutMs)));
+  const signal = gone ? AbortSignal.any([timeout, gone]) : timeout;
+  const res = await fetch(url, { method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), redirect: "manual", signal }).catch((e: unknown) => {
+    if (gone?.aborted) throw new Problem(409, "caller_gone", "the caller stopped waiting");
+    throw new Problem(502, "app_unreachable", `the app didn't answer: ${e instanceof Error ? e.message : String(e)}`);
+  });
+  const headers: Record<string, string | string[]> = {};
+  res.headers.forEach((v, k) => (headers[k] = k === "set-cookie" ? res.headers.getSetCookie() : v));
+  const reader = res.body?.getReader();
+  const dec = new TextDecoder();
+  let text = "";
+  let cut = false;
+  let interrupted = false;
+  // The status stands even when the body breaks off: what arrived is returned, marked cut.
+  try {
+    while (reader) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += dec.decode(value, { stream: true });
+      if (text.length >= APP_BODY_CAP) {
+        await reader.cancel();
+        text = text.slice(0, APP_BODY_CAP);
+        cut = true;
+        break;
+      }
+    }
+  } catch {
+    interrupted = true;
+  }
+  return { status: res.status, headers, body: text, ...(cut ? { cut: true as const } : {}), ...(interrupted ? { interrupted: true as const } : {}) };
+}
+
 // Entries the box side may not smuggle into a context: anything but regular files and folders, or a path that climbs out.
 function walkClean(dir: string) {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -56,7 +92,7 @@ function walkClean(dir: string) {
 
 const PROGRESS_BYTES = 256 * 1024;
 const LINE_MAX = 16 * 1024;
-const AppRequestBody = z.object({ gen: z.number().int().positive(), request: AppRequest }).strict();
+const AppRequestBody = z.object({ gen: z.number().int().positive(), request: AppRequest, timeoutMs: z.number().int().positive().max(15 * 60_000).optional() }).strict();
 const AppExec = z.object({ gen: z.number().int().positive(), script: z.string().regex(/^[a-z0-9][a-z0-9:_-]{0,63}$/), timeoutMs: z.number().int().min(1000).max(600_000) }).strict();
 const TermJson = z.object({ username: z.string().min(1), credential: z.string().min(1) });
 const CKPT_FILES = ["state.bundle", "harness.tar", "manifest.json"];
@@ -761,40 +797,15 @@ export function controlServer(cfg: Config, runtime: string) {
 
   // The kernel's request to an app (AppPort.request): sent from the host, which reaches every app network, to the address
   // inspected now, so it can't land elsewhere if the app's IP changed hands. Redirects are not followed; the body is capped.
-  async function appRequest(id: string, gen: number, r: AppRequest): Promise<AppResponse> {
+  async function appRequest(id: string, gen: number, r: AppRequest, o?: { deadlineAt?: number; gone?: AbortSignal }): Promise<AppResponse> {
     const run = latest(await boxes(id));
     const at = run?.kind === "app" && run.gen === gen ? await appAddress(run) : undefined;
     if (!at) throw new Problem(409, "not_running", `app run ${id} is not running generation ${gen}`);
     const base = `http://${at.address}`;
     const url = new URL(base + r.path);
     if (url.origin !== base) throw new Problem(400, "bad_path", "the path leaves the app's origin");
-    const res = await fetch(url, { method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), redirect: "manual", signal: AbortSignal.timeout(APP_REQUEST_TIMEOUT_MS) }).catch((e: unknown) => {
-      throw new Problem(502, "app_unreachable", `the app didn't answer: ${e instanceof Error ? e.message : String(e)}`);
-    });
-    const headers: Record<string, string | string[]> = {};
-    res.headers.forEach((v, k) => (headers[k] = k === "set-cookie" ? res.headers.getSetCookie() : v));
-    const reader = res.body?.getReader();
-    const dec = new TextDecoder();
-    let text = "";
-    let cut = false;
-    let interrupted = false;
-    // The status stands even when the body breaks off: what arrived is returned, marked cut.
-    try {
-      while (reader) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        text += dec.decode(value, { stream: true });
-        if (text.length >= APP_BODY_CAP) {
-          await reader.cancel();
-          text = text.slice(0, APP_BODY_CAP);
-          cut = true;
-          break;
-        }
-      }
-    } catch {
-      interrupted = true;
-    }
-    return { status: res.status, headers, body: text, ...(cut ? { cut: true as const } : {}), ...(interrupted ? { interrupted: true as const } : {}) };
+    // The caller's budget starts when it sent the request: time spent waiting for a lifecycle step is not the app's.
+    return readAppResponse(url, r, o?.deadlineAt === undefined ? APP_REQUEST_TIMEOUT_MS : Math.max(1, o.deadlineAt - Date.now()), o?.gone);
   }
 
   // The upload is staged under names of its own and published atomically under the run's lock.
@@ -1017,8 +1028,16 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     if (m === "POST" && sub === "request") {
       const a = AppRequestBody.parse(JSON.parse((await body(req, APP_REQUEST_MAX)).toString("utf8")));
+      const deadlineAt = a.timeoutMs === undefined ? undefined : Date.now() + a.timeoutMs;
       // A caller that gave up while the request waited for a lifecycle step never has it sent.
-      return json(res, 200, await shared(id, () => (req.socket.destroyed ? Promise.reject(new Problem(409, "caller_gone", "the caller stopped waiting")) : appRequest(id, a.gen, a.request))));
+      const gone = new AbortController();
+      const stop = () => gone.abort();
+      req.socket.once("close", stop);
+      try {
+        return json(res, 200, await shared(id, () => (req.socket.destroyed ? Promise.reject(new Problem(409, "caller_gone", "the caller stopped waiting")) : appRequest(id, a.gen, a.request, { ...(deadlineAt === undefined ? {} : { deadlineAt }), gone: gone.signal }))));
+      } finally {
+        req.socket.off("close", stop);
+      }
     }
     if (m !== "GET" || !sub) throw new Problem(404, "not_found");
     const b = latest(await boxes(id));

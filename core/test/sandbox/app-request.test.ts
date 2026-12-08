@@ -1,0 +1,48 @@
+import { expect, test } from "bun:test";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { readAppResponse } from "../../launcher/api.ts";
+
+// A shortened stand-in for the old fixed cap: the test must not sleep 30 s to show a slower answer is read.
+const OLD_CAP_MS = 40;
+
+async function appAnsweringAfter(ms: number) {
+  const server = http.createServer((req, res) => {
+    req.resume();
+    setTimeout(() => res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}'), ms);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: new URL(`http://127.0.0.1:${port}/api/agent/scores`),
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+test("an app request waits for the caller's budget, not the old fixed cap", async () => {
+  const app = await appAnsweringAfter(OLD_CAP_MS * 2);
+  const request = { method: "POST" as const, path: "/api/agent/scores", headers: {}, body: "{}" };
+  try {
+    // The app answers past the old cap but inside the caller's 300 s app_api budget: the answer is read.
+    expect(await readAppResponse(app.url, request, 300_000)).toMatchObject({ status: 200, body: '{"ok":true}' });
+    // A caller with less time than the answer takes ends at its own budget, which the fixed cap would not have done.
+    await expect(readAppResponse(app.url, request, OLD_CAP_MS / 2)).rejects.toThrow("the app didn't answer");
+  } finally {
+    await app.close();
+  }
+});
+
+test("a gone caller stops the app fetch before its budget ends", async () => {
+  const app = await appAnsweringAfter(500);
+  const request = { method: "POST" as const, path: "/api/agent/scores", headers: {}, body: "{}" };
+  const gone = new AbortController();
+  setTimeout(() => gone.abort(), 30);
+  const started = Date.now();
+  try {
+    // The app would answer in 500 ms, well inside the 300 s budget, but nobody is waiting: the fetch ends at once.
+    await expect(readAppResponse(app.url, request, 300_000, gone.signal)).rejects.toThrow("the caller stopped waiting");
+    expect(Date.now() - started).toBeLessThan(300);
+  } finally {
+    await app.close();
+  }
+});

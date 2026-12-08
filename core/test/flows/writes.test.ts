@@ -419,7 +419,7 @@ test("a decision its run's reassignment cancels moves the write with its decisio
 
 // A running attempt that owns the task's pending row, for driving a tool step by hand.
 async function liveAttempt(agent: AgentId, task: TaskId) {
-  const item = `work:${agent}:${task}:9`;
+  const item = `work:${agent}:${task}:${crypto.randomUUID()}`;
   const attempt = crypto.randomUUID();
   await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [w.ws, item, agent, task]);
   await w.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, fence) values ($1, $2, $3, $4, $2, $5, 'owner', 'running', 1)", [w.ws, attempt, agent, task, item]);
@@ -431,3 +431,51 @@ const journalStep =
   () =>
   async <T>(_name: string, fn: () => Promise<T>): Promise<T> =>
     fn();
+
+test("retries of one app_api request from one task share one delivery confirmation", async () => {
+  const executor: Executor = { execute: async () => ({ outcome: "unknown", why: "socket hang up" }) };
+  w = await world({ executor });
+  const agent = await w.agent("scorer");
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'apps', 'app_api', 'write')", [w.ws]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'apps', 'app_api')", [w.ws, agent]);
+  const args = { name: "velocity", method: "POST", path: "/api/agent/scores", body: { prs: [1, 2] } };
+  const send = async (task: TaskId) => {
+    const { item, attempt } = await liveAttempt(agent, task);
+    const tool = w.core.writes.toolStep({ ws: w.ws, agent, task, attempt: AttemptId.parse(attempt), fence: 1, authority: "owner", item, runId: attempt, origKey: item, agentName: "scorer", inputs: [], step: journalStep(), waitFor: async () => "expired" });
+    return tool("batch", { connection: "apps", tool: "app_api", args, detachDelivery: true });
+  };
+  const task = await w.task(agent);
+  await done(task);
+  // Two attempts of the same task each send the same request; each leaves a write whose outcome is unknown.
+  for (let n = 0; n < 2; n++) expect(await send(task)).toMatchObject({ kind: "refused", code: "delivery_unknown" });
+  const held = await w.q("select id from core.tasks where title = 'Confirm whether apps.app_api was delivered'");
+  expect(held).toHaveLength(1);
+  const rows = await w.q("select id, state, wait_task, task_id from core.writes where connection = 'apps' and tool = 'app_api' order by created_at");
+  expect(rows).toHaveLength(2);
+  expect(rows.map((r) => r.wait_task)).toEqual([held[0]?.id, held[0]?.id]);
+  expect(rows.map((r) => r.task_id)).toEqual([task, task]);
+  // The owner's one answer settles both retries of the same request.
+  expect(await w.tx((x) => w.core.writes.resolveUnknown(x.tx, x.ws, rows[0]?.id as string, "delivered", { user: w.ownerId }))).toEqual({ id: rows[0]?.id });
+  expect((await w.q("select state from core.writes where connection = 'apps' and tool = 'app_api' order by created_at")).map((r) => r.state)).toEqual(["delivered", "delivered"]);
+});
+
+test("the same app_api request from another task keeps its own confirmation", async () => {
+  const executor: Executor = { execute: async () => ({ outcome: "unknown", why: "socket hang up" }) };
+  w = await world({ executor });
+  const agent = await w.agent("scorer");
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'apps', 'app_api', 'write')", [w.ws]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'apps', 'app_api')", [w.ws, agent]);
+  const args = { name: "velocity", method: "POST", path: "/api/agent/scores", body: { prs: [1, 2] } };
+  const send = async (task: TaskId) => {
+    const { item, attempt } = await liveAttempt(agent, task);
+    const tool = w.core.writes.toolStep({ ws: w.ws, agent, task, attempt: AttemptId.parse(attempt), fence: 1, authority: "owner", item, runId: attempt, origKey: item, agentName: "scorer", inputs: [], step: journalStep(), waitFor: async () => "expired" });
+    return tool("batch", { connection: "apps", tool: "app_api", args, detachDelivery: true });
+  };
+  for (let n = 0; n < 2; n++) {
+    const task = await w.task(agent);
+    await done(task);
+    expect(await send(task)).toMatchObject({ kind: "refused", code: "delivery_unknown" });
+  }
+  // Two tasks making the same call are two writes with two follow-ups, never one task's answer read for both.
+  expect(await w.q("select 1 from core.tasks where title = 'Confirm whether apps.app_api was delivered'")).toHaveLength(2);
+});

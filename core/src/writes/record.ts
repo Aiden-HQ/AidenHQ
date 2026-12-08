@@ -770,6 +770,24 @@ export function createWrites(d: WriteDeps) {
     const w = await loadWrite(tx, ws, id);
     if (w.wait_task) return { task: w.wait_task };
     if (w.state !== "unknown") return { settled: result(w) };
+    // Retries of one app_api request from this task are one logical write for the owner: attach to the open confirmation,
+    // or create it. Another task's identical call is its own write and keeps its own confirmation, since its run needs the
+    // owner's answer too. The lock serialises attachments; the task row lock keeps a resolution from racing one.
+    if (w.connection === "apps" && w.tool === "app_api") {
+      await tx.query("select pg_advisory_xact_lock(hashtextextended('core.delivery:' || $1 || ':' || $2 || ':' || $3, 0))", [ws, r.task_id, w.digest]);
+      const prior = await tx.query(
+        `select t.id from core.writes x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.wait_task
+         where x.workspace_id = $1 and x.task_id = $3 and x.connection = 'apps' and x.tool = 'app_api' and x.digest = $2 and x.state = 'unknown'
+           and t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'delivery' and t.merged_into is null
+         order by t.created_at, t.id limit 1 for update of t`,
+        [ws, w.digest, r.task_id],
+      );
+      if (prior.rows[0]) {
+        const task = TaskId.parse(prior.rows[0].id);
+        await tx.query("update core.writes set wait_task = $3 where workspace_id = $1 and id = $2", [ws, id, task]);
+        return { task };
+      }
+    }
     const held = await d.taskWaits.detach(tx, ws, {
       parent: r.task_id,
       agent: AgentId.parse(r.agent_id),
@@ -993,7 +1011,7 @@ export function createWrites(d: WriteDeps) {
     if (of.rows[0]?.task_id) await lockTask(tx, ws, TaskId.parse(of.rows[0].task_id));
     if (of.rows[0]?.wait_task) await lockTask(tx, ws, TaskId.parse(of.rows[0].wait_task));
     const { rows } = await tx.query(
-      `select w.task_id, w.wait_task, i.origin_key from core.writes w
+      `select w.id, w.task_id, w.wait_task, i.origin_key from core.writes w
        left join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.attempt_id
        left join core.work_items i on i.workspace_id = a.workspace_id and i.id = a.work_item
        where w.workspace_id = $1 and w.id = $2 and w.state = 'unknown' for update of w`,
@@ -1004,17 +1022,35 @@ export function createWrites(d: WriteDeps) {
     const waitTask = TaskId.nullable().parse(rows[0].wait_task);
     const origKey = z.string().nullable().parse(rows[0].origin_key);
     const actor: Actor = { kind: "user", user };
-    // The owner's word replaces the lost send's reason, so the run never reads that reason as the vendor's result.
-    await move(tx, ws, { id, state: "unknown", task_id: task }, { kind: "resolved", outcome }, actor, outcome === "delivered" ? { resolvedBy: "owner" } : "the owner says it was not delivered");
+    // A confirmation can hold several retries of one app_api request: the owner's word settles every one of them.
+    const held = waitTask
+      ? z.array(z.object({ id: WriteId, task_id: TaskId.nullable() })).parse(
+          (await tx.query("select id, task_id from core.writes where workspace_id = $1 and wait_task = $2 and state = 'unknown' order by created_at, id for update", [ws, waitTask])).rows,
+        )
+      : [{ id: WriteId.parse(id), task_id: task }];
+    for (const w of held) {
+      // The owner's word replaces the lost send's reason, so the run never reads that reason as the vendor's result.
+      await move(tx, ws, { id: w.id, state: "unknown", task_id: w.task_id }, { kind: "resolved", outcome }, actor, outcome === "delivered" ? { resolvedBy: "owner" } : "the owner says it was not delivered");
+      await event(tx, ws, "delivery.resolved", w.id, actor, w.task_id, { outcome });
+    }
     // A detached delivery reopens its self-task with the outcome; an attempt's run has two waits naming this write; a
     // write with no attempt has no run waiting on it.
-    if (waitTask) await d.taskWaits.resumed(tx, ws, waitTask, `write:${id}:delivery`, { outcome }, actor);
-    else if (task && origKey) {
+    if (waitTask) {
+      // Resume only the exact delivery wait this confirmation holds, and only while it still names a write being resolved:
+      // a reassigned self-task that now waits on something else must not take the old delivery's outcome.
+      const on = z
+        .object({ kind: z.string(), wait: z.string(), write: z.string().optional() })
+        .nullable()
+        .parse((await tx.query("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [ws, waitTask])).rows[0]?.waiting_on ?? null);
+      const ids = new Set<string>(held.map((w) => w.id));
+      if (on?.kind === "delivery" && on.write && ids.has(on.write) && on.wait === `write:${on.write}:delivery`) {
+        await d.taskWaits.resumed(tx, ws, waitTask, on.wait, { outcome }, actor);
+      }
+    } else if (task && origKey) {
       await d.taskWaits.resumed(tx, ws, task, waitName(origKey, "delivery", id), { outcome });
       await d.engine.signal(tx, waitName(origKey, "delivery", id), { outcome });
       await d.engine.signal(tx, waitName(origKey, "delivery", `${id}:escalated`), { outcome });
     }
-    await event(tx, ws, "delivery.resolved", id, actor, task, { outcome });
     return { id };
   }
 
