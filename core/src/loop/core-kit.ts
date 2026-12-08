@@ -33,9 +33,6 @@ export type Deploy = {
 export type DeployPort = () => Promise<Deploy>;
 /** A keyword search over tasks, best match first (`open`: only tasks not done or cancelled, before the limit applies), within the caller's transaction. */
 export type TaskSearch = (tx: Tx, ws: string, q: string, o: { limit: number; open: boolean }) => Promise<{ identifier: string; status: string; title: string }[]>;
-/** The fleet's flow over a window, as the Board draws it: totals, each declared journey, code churn and the latest tasks (one task's alone when `task` is given). */
-export type FlowRead = (tx: Tx, o: { ws: WorkspaceId; since: Date; limit: number; now: Date; task?: number }) => Promise<unknown>;
-
 /** Whether a loaded module holds a wait it armed for the task (its `hook:waits`): the core can't read modules' own tables. */
 export type TaskWaits = (task: TaskId) => Promise<boolean>;
 export type ToolEnv = {
@@ -59,8 +56,6 @@ export type ToolEnv = {
   searchTasks?: TaskSearch;
   // The updater's view of the live deploy; absent where the install has no updater (a development run).
   deploy?: DeployPort;
-  // The Flow read `flow_report` answers from (the Board's, over the journeys the loaded modules declare); absent without a module host.
-  flowReport?: FlowRead;
   // Rebuilt in the same order on every replay, so they count what the journal holds.
   // Per run: tasks it created, and advisor answers it got (replayed calls count again, so a rerun counts the same).
   counters: { created: number; advice: number };

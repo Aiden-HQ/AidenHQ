@@ -599,6 +599,11 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
       }
       held.set(c, new Set([...(held.get(c) ?? []), ...list]));
     }
+    // A tool's companions (its declaring module's `tools.companions`) come with it.
+    for (const [c, ts] of held) {
+      const companions = [...admitted.values()].map((m) => m.manifest.connections?.[c]?.tools?.companions).find((x) => x !== undefined) ?? {};
+      for (const t of [...ts]) for (const x of companions[t] ?? []) if ((await tools(c))?.some((y) => y.tool === x)) ts.add(x);
+    }
     // `web_search` is the declaration's own (model-tools' web grant is `unless: { fields: { web_search: disabled } }`).
     const view = { tools: new Set([...held].flatMap(([c, ts]) => [...ts].map((t) => `${c}.${t}`))), modules, fields: { profile: "crew", ...a, ...(decl.web_search ? { web_search: decl.web_search } : {}) } };
     for (const owner of admitted.values()) {

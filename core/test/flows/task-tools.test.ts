@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
-import { flow, setupGuide } from "../../src/board/index.ts";
+import { setupGuide } from "../../src/board/index.ts";
 import { AttemptId, TaskId, type Actor, type AgentId, type Authority } from "../../src/kinds/index.ts";
 import { isolatedRunner } from "../../src/modhost/index.ts";
 import { block, close, comment, createTask } from "../../src/work/index.ts";
@@ -438,23 +438,6 @@ test("the daily brief's Still open: fleet_status lists the owner's idle tasks, t
   expect(await l.q("select ref from core.snoozes where user_id = $1", [l.ownerId])).toEqual([{ ref: `task:${idle}` }]);
   expect(r.out[2]).not.toContain("Reply to the auditor");
   expect(r.out[3]).toContain("owner_task_only");
-}, 30_000);
-
-test("flow_report: the period's totals and journeys, and one task's journey by number", async () => {
-  w = await loopWorld({ flowReport: async (tx, o) => flow(tx, o.ws, o) });
-  const l = w;
-  const aiden = await l.agent("chief-of-staff");
-  await grantCore(l, aiden, "flow_report");
-  const other = await agentTask(l, await l.agent("other"), { title: "Build the thing" });
-  const n = await numberOf(l, other);
-  const r = await run(l, aiden, () => agentTask(l, aiden, { title: "brief" }), ["flow_report", {}], ["flow_report", { task: n }], ["flow_report", { task: 99999 }]);
-  const text = r.out[0] ?? "";
-  const all = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)) as { totals: { started: number }; journeys: { task: { identifier: string } }[]; lifecycles: unknown[]; churn: unknown };
-  expect(all.totals.started).toBeGreaterThanOrEqual(1);
-  expect(all.journeys.map((j) => j.task.identifier)).toContain(`T-${n}`);
-  expect(Array.isArray(all.lifecycles)).toBe(true);
-  expect(r.out[1]).toContain("Build the thing");
-  expect(r.out[2]).toContain("no_activity");
 }, 30_000);
 
 test("Open Loops' sweep: it joins the owner's task, drafts on its part, hands the part back, and the owner's reply there wakes it", async () => {

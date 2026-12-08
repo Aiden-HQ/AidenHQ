@@ -84,8 +84,6 @@ agents:
         - change_settings
         - record_decision
         - fleet_status
-        # Where time goes in the fleet's work: totals, the declared journeys' steps and waits, code churn.
-        - flow_report
         - fleet_costs
         - fleet_catalog
         - fleet_control

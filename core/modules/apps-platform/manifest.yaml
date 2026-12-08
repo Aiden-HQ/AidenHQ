@@ -18,10 +18,12 @@ connections:
     # never answers.
     timeout_s: 300
     tools:
-      read: [app_list, app_status, app_logs, app_view, app_check, app_page_canary, web_view, warehouse_query, source_new, app_query, app_requests, app_roles, source_sample]
+      read: [app_list, app_status, app_logs, app_view, app_check, app_page_canary, web_view, warehouse_query, source_new, app_query, app_requests, app_roles, app_run_result, source_sample]
       write: [app_deploy, app_restart, app_rollback, app_incident, app_api, app_build_update, source_ack, app_request_reply, app_request_from_owner, app_role_set, person_identity_decide]
       # A one-off command changes the app's own data, and a stateful app's deploy may migrate it: the AI reviewer decides each first.
       destructive: [app_run_request, app_deploy_stateful]
+      # A command that outlives one call leaves a handle only app_run_result reads: whoever may start one may read its result.
+      companions: { app_run_request: [app_run_result] }
       # No app calls these through its `calls`: each acts as, or reads for, the calling agent.
       app: []
     sends:
@@ -88,7 +90,7 @@ agents:
     max_parallel: 2
     effort: high
     connections:
-      apps: [app_list, app_status, app_logs, app_view, app_check, app_deploy, app_deploy_stateful, app_restart, app_rollback, app_incident, app_query, app_api, warehouse_query, source_new, source_ack, app_requests, app_roles, app_request_reply, app_role_set, app_run_request, app_build_update, web_view]
+      apps: [app_list, app_status, app_logs, app_view, app_check, app_deploy, app_deploy_stateful, app_restart, app_rollback, app_incident, app_query, app_api, warehouse_query, source_new, source_ack, app_requests, app_roles, app_run_result, app_request_reply, app_role_set, app_run_request, app_build_update, web_view]
       core?: [fleet_catalog]
       # The plan page and its review comments (its handbook's step 2), when Primer is connected.
       primer?: [primer_whoami, primer_resolve_url, primer_get_document, primer_get_version_content, primer_list_versions, primer_get_comments, primer_get_document_comments, primer_list_documents, primer_find_document, primer_get_doc, primer_create_document, primer_add_version, primer_reply_to_thread]
