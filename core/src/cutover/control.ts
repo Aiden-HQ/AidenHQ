@@ -170,7 +170,10 @@ export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin"
   // pasted on the Connections door is. Only the provider that runs the agents is named when it fails.
   if (d.providers) {
     const active = z.string().catch("openrouter").parse((await d.settings.read(d.ws, [{ kind: "setting", key: "model_provider" }]))[0]?.value);
+    // A provider already connected (a key the owner saved since open) is not checked again: its own save checked it.
+    const connected = new Set((await d.store.pool.query("select name from core.connections where workspace_id = $1 and status = 'connected'", [d.ws])).rows.map((r) => String(r.name)));
     for (const id of d.providers.ids) {
+      if (connected.has(id)) continue;
       const r = await d.providers.test(id);
       if (!r.ok && id === active) failed.push({ connection: id, problem: r.problem });
     }

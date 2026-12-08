@@ -145,8 +145,12 @@ describe("the cutover's kernel verbs", () => {
     expect((await port.facts(i.w.ws)).model.ready).toBe(false);
     expect(await signinCheck({ ...control(i), providers })).toEqual([]);
     expect((await port.facts(i.w.ws)).model.ready).toBe(true);
-    // A key the provider refuses is named, and the connection stays signed out.
+    // A connected provider is not checked again (the owner's own save checked it).
     i.vault.put("openrouter_key", "sk-or-revoked");
+    expect(await signinCheck({ ...control(i), providers })).toEqual([]);
+    expect((await port.facts(i.w.ws)).model.ready).toBe(true);
+    // A carried key the provider refuses is named, and the connection stays signed out.
+    await i.q("update core.connections set status = 'needs_connect' where name = 'openrouter'");
     expect((await signinCheck({ ...control(i), providers })).map((f) => f.connection)).toEqual(["openrouter"]);
     expect((await port.facts(i.w.ws)).model.ready).toBe(false);
   });
