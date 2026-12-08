@@ -3,12 +3,12 @@
 # exit 1 if any FAIL. A check that cannot read what it needs FAILs: nothing here passes by finding nothing.
 #   checks.sh after-good          right after the cutover reached good: every check below
 #   checks.sh after-reboot        after `reboot`: the same, and the kernel reopened by itself
-#   checks.sh <stage>             one stage: core | apps | adapters | gvisor
+#   checks.sh <stage>             one stage: core | apps | adapters | gvisor | codex (run codex at the reopen, beside the scenario)
 #   checks.sh library <marker>    after an agent made a `library_change` whose skill text carries <marker> (see the stage's own header)
 # Env: REHEARSAL_USER (the legacy service user, default: the owner of /home/*/aidenhq), REHEARSAL_APPS (apps the dry run listed as
 # carried, default "roadmap-keeper velocity"), REHEARSAL_COMPUTER_IMAGE (default: the computer image the host holds).
 set -uo pipefail
-STAGE="${1:?after-good|after-reboot|core|apps|adapters|gvisor|library <marker>}"
+STAGE="${1:?after-good|after-reboot|core|apps|adapters|gvisor|codex|library <marker>}"
 fail=0
 here="$(cd "$(dirname "$0")" && pwd)"
 NFT="${REHEARSAL_NFT:-/root/nft-rehearsal.sh}"; [ -r "$NFT" ] || NFT="$here/nft-rehearsal.sh"
@@ -148,6 +148,36 @@ gvisor() {
   case "$out" in *Chrome*) pass "chrome binary runs under gVisor: ${out:0:60}" ;; *) bad "chrome --version under gVisor: ${out:0:200}" ;; esac
 }
 
+# Agents run on Codex (ADR 0024). Run it right after the reopen, beside the scenario (its routine's agent job is the Codex turn): it
+# waits up to REHEARSAL_CODEX_WAIT seconds (default 900) for an attempt finished on the `codex` runtime since the reopen, and while it
+# waits inspects each agent-mode sandbox's own container (aidenhq-sbx-<id>-g<gen>) for its runtime before the box is collected.
+codex() {
+  local since end ids rt seen="" done_=0 loop boxes
+  since="$(sqlq "select min(at) from core_meta.reopened")" || return
+  [ -n "$since" ] || { bad "no reopened row: the new core never opened"; return; }
+  end=$(( $(date +%s) + ${REHEARSAL_CODEX_WAIT:-900} ))
+  while :; do
+    ids="$(sqlq "select id||'-g'||gen from core.sandboxes where spec->>'mode' = 'agent' and queued_at >= timestamptz '$since'")" || return
+    for c in $ids; do
+      case " $seen " in *" $c="*) continue ;; esac
+      rt="$(docker inspect -f '{{.HostConfig.Runtime}}' "aidenhq-sbx-$c" 2>/dev/null)" && seen="$seen $c=$rt"
+    done
+    done_="$(sqlq "select count(*) from core.attempts where runtime = 'codex' and state = 'done' and started_at >= timestamptz '$since'")" || return
+    [ "${done_:-0}" -ge 1 ] && [ -n "$seen" ] && break
+    [ "$(date +%s)" -ge "$end" ] && break
+    sleep 2
+  done
+  [ "${done_:-0}" -ge 1 ] && pass "$done_ attempts finished on the Codex runtime since the reopen" || bad "no attempt finished on the Codex runtime within ${REHEARSAL_CODEX_WAIT:-900} s of the check"
+  info "attempts since the reopen (runtime, state, count): $(sqlq "select coalesce(runtime,'-')||' '||state||' '||count(*) from core.attempts where started_at >= timestamptz '$since' group by runtime, state order by 1" | tr '\n' ';')"
+  loop="$(sqlq "select count(*) from core.attempts where runtime = 'loop' and started_at >= timestamptz '$since'")"
+  [ "$loop" = 0 ] && pass "no new attempt on the owned loop" || bad "$loop attempts started on the owned loop since the reopen"
+  boxes="$(sqlq "select state||' '||coalesce(status,'-')||' '||count(*) from core.sandboxes where spec->>'mode' = 'agent' and queued_at >= timestamptz '$since' group by state, status order by 1" | tr '\n' ';')"
+  info "agent sandboxes since the reopen (state, status, count): ${boxes:-none}"
+  if [ -z "$seen" ]; then bad "no agent sandbox's container was seen running, so its runtime is unproven"
+  elif grep -qvE '=runsc$' <<<"$(tr ' ' '\n' <<<"${seen# }")"; then bad "agent sandboxes not under gVisor:${seen}"
+  else pass "every agent sandbox seen ran under gVisor:${seen}"; fi
+}
+
 # library_change on the real instance repo. An agent's job makes the change (a module has no signing identity), so the owner asks
 # one crew agent once, in their own words, through the owner scripts or the Board:
 #     "TEST: call library_change once, adding the single line '<marker>' to a new skill library/skills/rehearsal-check/SKILL.md"
@@ -168,9 +198,9 @@ library() {
 
 case "$STAGE" in
   after-good|after-reboot) core; apps; adapters; [ "$STAGE" = after-good ] && gvisor; [ "$STAGE" = after-reboot ] && info "uptime: $(uptime -p)" ;;
-  core|apps|adapters|gvisor) "$STAGE" ;;
+  core|apps|adapters|gvisor|codex) "$STAGE" ;;
   library) library "${2:-}" ;;
-  *) echo "usage: checks.sh after-good|after-reboot|core|apps|adapters|gvisor|library <marker>" >&2; exit 2 ;;
+  *) echo "usage: checks.sh after-good|after-reboot|core|apps|adapters|gvisor|codex|library <marker>" >&2; exit 2 ;;
 esac
 [ ! -s "$ERRF" ] || { cat "$ERRF"; fail=1; }
 [ "$fail" = 0 ] && echo "checks: all PASS" || echo "checks: FAIL above"

@@ -35,18 +35,30 @@ end=$(date +%s)
 if [ "$MODE" = drill ]; then
   bad=0
   echo "drill: legacy frozen? $("$ROOT/ops/aidenhq-freeze" status 2>/dev/null || echo unknown)"
-  "$BIN" cutover --legacy-root "$ROOT" --release "$REL" --rollback 2>&1 | tee -a "$LOG"
-  [ "${PIPESTATUS[0]}" = 0 ] || { echo "FAIL the rollback verb exited non-zero"; bad=1; }
+  # A failed rollback is reported with every check below, never ended by set -e.
+  set +e; "$BIN" cutover --legacy-root "$ROOT" --release "$REL" --rollback 2>&1 | tee -a "$LOG"; rb=${PIPESTATUS[0]}; set -e
+  [ "$rb" = 0 ] || { echo "FAIL the rollback verb exited $rb"; bad=1; }
   echo "after rollback: phase $(phase), why: $(jq -r .why "$STATE")"
   [ "$(phase)" = rolled_back ] || { echo "FAIL phase is $(phase), not rolled_back"; bad=1; }
-  # Legacy serves again: its kernel unit, the freeze lifted, the warehouse writable, the new core stopped.
+  # Legacy serves again, with no hand step: its kernel unit, the freeze lifted, the warehouse writable, the new core stopped.
   [ "$(runuser -u "$U" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$U")" systemctl --user is-active aidenhq-kernel)" = active ] || { echo "FAIL the legacy kernel is not active"; bad=1; }
   fz="$("$ROOT/ops/aidenhq-freeze" status 2>&1)" || { echo "FAIL the freeze status could not be read: $fz"; bad=1; }; echo "freeze: $fz"
   [ "$(jq -r '.frozen' <<<"$fz" 2>/dev/null)" = false ] || { echo "FAIL legacy is not unfrozen (.frozen is not false)"; bad=1; }
-  ro="$(docker exec app-warehouse-postgres-1 sh -c 'psql -U warehouse -d warehouse -tAc "show default_transaction_read_only"' 2>&1)"
+  ro="$(docker exec app-warehouse-postgres-1 sh -c 'psql -U warehouse -d warehouse -tAc "show default_transaction_read_only"' 2>&1 || true)"
   [ "$ro" = off ] && echo "warehouse writable" || { echo "FAIL warehouse default_transaction_read_only is '$ro'"; bad=1; }
   if docker ps --filter label=com.docker.compose.project=aidenhq --format '{{.Names}}' | grep -qE '^aidenhq-(postgres|kernel)-1$'; then echo "FAIL: new core still running"; bad=1; else echo "new core stopped"; fi
   curl -fsS -o /dev/null --max-time 15 http://127.0.0.1:3121/ && echo "legacy board answers" || { echo "FAIL the legacy board does not answer"; bad=1; }
+  # Paperclip boots writing, so it stays up only once its read-only default is gone: up to 60 s to answer, then 30 s answering on every
+  # poll, running, with no restart.
+  pcok() { [ "$(docker inspect -f '{{.State.Status}}' aidenhq-paperclip-1 2>/dev/null)" = running ] && curl -fsS -o /dev/null --max-time 5 http://127.0.0.1:3100/api/health; }
+  pcr() { docker inspect -f '{{.RestartCount}}' aidenhq-paperclip-1 2>/dev/null || echo gone; }
+  t=$(( $(date +%s) + 60 )); until pcok || [ "$(date +%s)" -ge "$t" ]; do sleep 2; done
+  if pcok; then
+    r0="$(pcr)"; steady=1; t=$(( $(date +%s) + 30 ))
+    while [ "$(date +%s)" -lt "$t" ]; do pcok && [ "$(pcr)" = "$r0" ] || { steady=0; break; }; sleep 2; done
+    [ "$steady" = 1 ] && { pcok && [ "$(pcr)" = "$r0" ] || steady=0; }
+    [ "$steady" = 1 ] && echo "legacy Paperclip answers, steady for 30 s (restarts $r0)" || { echo "FAIL legacy Paperclip stopped answering or restarted within 30 s (restarts $r0 -> $(pcr))"; bad=1; }
+  else echo "FAIL legacy Paperclip does not answer within 60 s (status $(docker inspect -f '{{.State.Status}}' aidenhq-paperclip-1 2>&1), restarts $(pcr))"; bad=1; fi
   exit "$bad"
 fi
 echo "end: $(phase) after $(( end - t0 ))s; why: $(jq -r '.why // "none"' "$STATE")"
