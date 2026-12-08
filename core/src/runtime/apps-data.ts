@@ -220,7 +220,9 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
       try {
         authorize({ name: app.name, ...(app.api ? { api: app.api } : {}) }, who.key, a.path, a.method, a.role ?? "admin");
       } catch (e) {
-        throw new HostRefused(errText(e));
+        // An app whose module is not loaded says nothing of its declaration to an agent its API does not list: the caller list is only
+        // disclosed once the app can serve the call, so one refusal never carries the other's reason.
+        throw new HostRefused(app.unready ? `this agent may not call ${app.name}'s API` : errText(e));
       }
       requireReady(app);
       return deliver(app, who.key, { method: a.method, path: a.path, deadline: call.deadline, ...(a.body !== undefined ? { body: a.body } : {}) }, a.role ?? "admin");

@@ -8,9 +8,14 @@ import { z, type HostApi } from "@aidenhq/core-sdk";
  * appended (the worker stopped between the row and the event) is published here by the next look, under the same event id.
  * `seen`, a health look's generation: the row is written only while that is still the app's newest generation and no deploy claim is fresh,
  * in the one statement that inserts it (a look made before a redeploy never opens an incident for the healthy app).
+ * `stillDue`, a stalled first deploy's own condition, checked in the same insert: the app is still enabled and still due an automatic
+ * first deploy. A look queued before the app was switched off, made stateful, or began its first deploy opens nothing.
  * Returns whether a new incident opened.
  */
 export async function raise(ctx: HostApi, app: string, kind: string, detail: string, seen?: number): Promise<boolean> {
+  // A stalled first deploy's own condition, read now (not when the look that queued it ran): the app is still due an automatic first
+  // deploy. Switched off, made stateful, or with its module unloaded in between, it has nothing to wait on, so nothing opens.
+  const stillDue = kind === "first_deploy_stalled" ? (await dueFirst(ctx, app)) : true;
   const { rows } = await ctx.db.query(
     `insert into incidents (app, kind, detail)
      select $1, $2, $3 where ($4::int is null or ((select max(gen) from deploys where app = $1) = $4 and not exists (select 1 from ops where app = $1 and since > now() - make_interval(secs => $5))))
@@ -20,8 +25,9 @@ export async function raise(ctx: HostApi, app: string, kind: string, detail: str
        and ($2 <> 'first_deploy_stalled' or not exists (select 1 from deploys where app = $1))
        and ($2 <> 'first_deploy_stalled' or not exists (select 1 from pending_deploys where app = $1))
        and ($2 <> 'first_deploy_stalled' or not exists (select 1 from ops where app = $1 and since > now() - make_interval(secs => $5)))
+       and ($2 <> 'first_deploy_stalled' or $6::boolean)
      on conflict (app) where closed_at is null do nothing returning id`,
-    [app, kind, detail.slice(0, 200), seen ?? null, CLAIM_STALE_S],
+    [app, kind, detail.slice(0, 200), seen ?? null, CLAIM_STALE_S, stillDue],
   );
   const open = rows[0] ?? (await ctx.db.query("select id, kind, detail from incidents where app = $1 and closed_at is null and not published", [app])).rows[0];
   if (!open) return false;
@@ -30,6 +36,18 @@ export async function raise(ctx: HostApi, app: string, kind: string, detail: str
   await ctx.events.append({ kind: "app.incident", sourceId: `health-incident:${app}:${String(open.id)}`, body: { app, ...row } });
   await ctx.db.query("update incidents set published = true where id = $1", [open.id]);
   return rows[0] !== undefined;
+}
+
+/** Whether the app is still one the reconcile pass owes an automatic first deploy (enabled, loaded, stateless with a repository). */
+async function dueFirst(ctx: HostApi, app: string): Promise<boolean> {
+  const due = await ctx.host("apps.auto_deploying", {}).catch((err: unknown) => {
+    // A registry read that failed says nothing about the app: leave its incident to a later look, never raise for a switched-off one.
+    console.error(`apps: reading what deploys itself to judge ${app}'s first deploy failed`, err);
+    return undefined;
+  });
+  if (due === undefined) return false;
+  const apps = z.array(z.object({ app: z.string(), first: z.boolean() }).loose()).safeParse(due);
+  return apps.success && apps.data.some((a) => a.app === app && a.first);
 }
 
 /**

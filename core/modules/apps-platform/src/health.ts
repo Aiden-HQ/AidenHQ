@@ -41,14 +41,15 @@ export async function healthTick(ctx: HostApi, position: string, now = Date.now(
   if (kept) return z.array(EffectRow).parse(kept.effects);
   // The reconcile pass rides the same tick; it files its deploys itself, in the background.
   await reconcileTick(ctx);
-  const { calls, alerts: owedAlerts, filed } = await look(ctx, position, now);
+  const { calls, alerts: owedAlerts } = await look(ctx, position, now);
   const owed: Effect[] = [...calls, ...owedAlerts.map((a) => a.effect)];
-  // The alerts and one-off markers are marked filed with the effects that file them, in one transaction: a stop before it
-  // leaves both for the next tick, so no marker ever says "reported" about a result that was never saved.
+  // The alerts are marked filed with the effects that file them, in one transaction: a stop before it leaves both for the next
+  // tick, so no marker ever says "reported" about a result that was never saved. A stalled first deploy needs no such marker: the
+  // incident row its `app_incident` call writes is the one that says it was raised (see firstDeployStalled).
   const saved = await ctx.db.tx(async ({ query: q }) => {
     const r = await q("insert into health_effects (position, effects) values ($1, $2) on conflict do nothing returning position", [position, JSON.stringify(owed)]);
     if (!r.rows.length) return false;
-    for (const key of [...owedAlerts.map((a) => a.key), ...filed]) await q("insert into alerts_filed (key) values ($1) on conflict do nothing", [key]);
+    for (const key of owedAlerts.map((a) => a.key)) await q("insert into alerts_filed (key) values ($1) on conflict do nothing", [key]);
     return true;
   });
   await ctx.db.query("delete from health_effects where at < now() - interval '2 days'");
@@ -63,10 +64,8 @@ const EffectRow = z.union([
 const REDEPLOY_MS = 10 * 60_000;
 
 /** One pass over every app: the incidents it owes, as calls of the module's own (the event comes from a bound call). A deploy still going (a claim fresh enough to be a live one), or one inside its grace, is not judged; an app with no good generation behind a failed deploy has nothing running. */
-async function look(ctx: HostApi, position: string, now: number): Promise<{ calls: CallEffect[]; alerts: Alert[]; filed: string[] }> {
+async function look(ctx: HostApi, position: string, now: number): Promise<{ calls: CallEffect[]; alerts: Alert[] }> {
   const out: CallEffect[] = [];
-  // Keys the tick marks filed beside its effects (a stalled first deploy is raised once).
-  const filed: string[] = [];
   const looks = Look.parse(await ctx.host("apps.health", {}));
   for (const l of looks) {
     const { rows } = await ctx.db.query(
@@ -93,9 +92,10 @@ async function look(ctx: HostApi, position: string, now: number): Promise<{ call
         [l.name, CLAIM_STALE_S],
       );
       if (progress.rows[0]?.working === true) continue;
-      const key = await firstDeployStalled(ctx, l.name, now);
-      if (!key) continue;
-      filed.push(key);
+      if (!(await firstDeployStalled(ctx, l.name, now))) continue;
+      // Marked filed only once the incident row exists: the insert below is the one that decides it, so a look whose raise the
+      // guard declines (a first deploy that started meanwhile) does not suppress the next look's. The ref is the same each tick,
+      // so a refiled call carries no second filing key.
       out.push({ position, kind: "call", connection: "apps", tool: "app_incident", args: { app: l.name, kind: "first_deploy_stalled", detail: `no first deploy landed within ${Math.round(FIRST_DEPLOY_S / 60)} min: the automatic first deploy is stuck (app_deploy shows why)` }, ref: `first-deploy:${l.name}:${position}` });
       continue;
     }
@@ -142,23 +142,22 @@ async function look(ctx: HostApi, position: string, now: number): Promise<{ call
   }
   // An app that is gone or no longer due a first deploy keeps no pending marker.
   await ctx.db.query("delete from pending_first_deploy where app <> all($1::text[])", [looks.map((l) => l.name)]);
-  return { calls: out, alerts: await alerts(ctx, position, looks, now), filed };
+  return { calls: out, alerts: await alerts(ctx, position, looks, now) };
 }
 
 /**
  * Whether an app with no deploy row has waited past FIRST_DEPLOY_S for its first. The window starts at the first look that saw
- * it pending (pending_first_deploy); the caller marks the returned key filed in the tick's own transaction, so a stop between
- * this look and that save raises it again next tick instead of losing it. The first deploy's healthy look closes the incident
- * like any other. Answers undefined when the look should say nothing.
+ * it pending (pending_first_deploy). The incident row is the dedupe: an open `first_deploy_stalled` means one is already raised, and
+ * its own insert (`incidents.ts`) rechecks the app is still due a first deploy before writing it — so a look queued before the first
+ * deploy started opens nothing, and the next tick raises it again rather than recording it as filed. The first deploy's healthy look
+ * closes the incident like any other.
  */
-async function firstDeployStalled(ctx: HostApi, name: string, now: number): Promise<string | undefined> {
+async function firstDeployStalled(ctx: HostApi, name: string, now: number): Promise<boolean> {
   const { rows } = await ctx.db.query("insert into pending_first_deploy (app, since) values ($1, now()) on conflict (app) do update set since = pending_first_deploy.since returning since", [name]);
   const first = rows[0];
   const since = first?.since instanceof Date ? first.since.getTime() : typeof first?.since === "string" ? Date.parse(first.since) : Number(first?.since ?? now);
-  if (!Number.isFinite(since) || now - since < FIRST_DEPLOY_S * 1000) return undefined;
-  const key = `first-deploy-stalled:${name}`;
-  if ((await ctx.db.query("select 1 from alerts_filed where key = $1", [key])).rowCount) return undefined;
-  return key;
+  if (!Number.isFinite(since) || now - since < FIRST_DEPLOY_S * 1000) return false;
+  return (await ctx.db.query("select 1 from incidents where app = $1 and kind = 'first_deploy_stalled' and closed_at is null", [name])).rowCount === 0;
 }
 
 // The post-deploy watch (legacy loops.ts watchRollback): a healthy auto-deploy that starts failing within WATCH_MS, with the app's own

@@ -173,6 +173,13 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   expect(claims(a.sent.at(-1) ?? first)).toMatchObject({ role: "member", path: "/api/public/vote" });
   // An app that is not declared, or is switched off, is no app.
   expect(await a.write("app_api", { name: "nope", method: "GET", path: "/x" })).toMatchObject({ ok: false, error: expect.stringContaining("no enabled app nope") });
+  // An app whose module is not loaded does not tell an agent its API does not list who it would have to be: the caller list is only
+  // disclosed once the app can serve the call, so one refusal never carries the other's reason.
+  await a.q("update core.modules set state = 'refused', why = 'rebuilding' where workspace_id = $1 and name = 'tracker'", [a.ws]);
+  const stranger = await a.write("app_api", { name: "tracker", method: "POST", path: "/api/agent/items", body: { t: 1 } }, a.as("reader-bot"));
+  expect(stranger).toMatchObject({ ok: false, error: "this agent may not call tracker's API" });
+  expect(JSON.stringify(stranger)).not.toContain("callers:");
+  expect(JSON.stringify(stranger)).not.toContain("not loaded");
 }, 120_000);
 
 test("an app reaches no apps tool through its calls: the apps connection opens none to apps", async () => {

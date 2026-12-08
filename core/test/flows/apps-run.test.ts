@@ -1095,3 +1095,38 @@ test("an enabled app whose module is not loaded reads unknown, not 'no enabled a
   expect(checked.result.checks.flatMap((c) => c.findings).filter((f) => f.hard)).toEqual([]);
   expect(JSON.stringify(checked.result)).toContain("its module dash is not loaded");
 }, 60_000);
+
+// The stall is deduped on the incident it opens, not on a queued filing: the insert rechecks the app is still due a first deploy, so a
+// look made before the app changed opens nothing — and the next look raises it again instead of counting it as reported.
+test("a stalled first deploy raises nothing once the app no longer owes one, and the next tick raises it again", async () => {
+  const a = await runWorld();
+  h = a;
+  // `pad` is a stateless app with a repository, past its first-deploy window.
+  await a.q(`update core.apps set decl = decl || '{"own_repo":"example-org/pad","stateful":false}'::jsonb where workspace_id = $1 and name = 'pad'`, [a.ws]);
+  await mod(a, "insert into <m>.pending_first_deploy (app, since) values ('pad', now() - interval '11 minutes')");
+  const incidents = async () => (await mod(a, "select kind, closed_at is not null as closed from <m>.incidents order by id")) as { kind: string; closed: boolean }[];
+  const look = async (position: string) => {
+    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position, kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
+    if (!("ok" in r)) throw new Error(JSON.stringify(r));
+    return (r.value as { tool?: string; args?: Record<string, unknown> }[]).filter((c) => c.tool === "app_incident" && c.args?.kind === "first_deploy_stalled");
+  };
+  // A look past the window: the tick owes one raise.
+  expect(await look("h1")).toHaveLength(1);
+  // Made stateful before that raise runs, it owes no first deploy: the insert declines it, and no incident opens.
+  await a.q(`update core.apps set decl = decl || '{"stateful":true}'::jsonb where workspace_id = $1 and name = 'pad'`, [a.ws]);
+  expect(await a.write("app_incident", { app: "pad", kind: "first_deploy_stalled", detail: "queued before the app was made stateful" })).toMatchObject({ opened: false });
+  expect(await incidents()).toEqual([]);
+  // A switched-off app is declined too.
+  await a.q(`update core.apps set decl = decl - 'stateful', enabled = false where workspace_id = $1 and name = 'pad'`, [a.ws]);
+  expect(await a.write("app_incident", { app: "pad", kind: "first_deploy_stalled", detail: "queued before the app was switched off" })).toMatchObject({ opened: false });
+  expect(await incidents()).toEqual([]);
+  // Enabled and stateless again, the stall is still real: the next look raises it (the declined raise was never marked filed).
+  await a.q("update core.apps set enabled = true where workspace_id = $1 and name = 'pad'", [a.ws]);
+  const raised = await look("h2");
+  expect(raised).toHaveLength(1);
+  await a.write("app_incident", raised[0]?.args ?? {});
+  expect(await incidents()).toEqual([{ kind: "first_deploy_stalled", closed: false }]);
+  // An open incident is the dedupe: no second raise, no second row.
+  expect(await look("h3")).toEqual([]);
+  expect(await incidents()).toEqual([{ kind: "first_deploy_stalled", closed: false }]);
+}, 120_000);
