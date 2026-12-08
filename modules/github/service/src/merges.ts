@@ -12,7 +12,7 @@
 // productMergeEligible) is checked again right before the merge; no longer eligible, it fails and the merge is filed again.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CODE_REVIEW_STATUS, contextChecks, contextRank, namedChecks, rollupOf, skippedImageScan, type Check } from "./aidenhq-sdk/checks.ts";
+import { CODE_REVIEW_STATUS, contextChecks, contextRank, judgedChecks, namedChecks, rollupOf, skippedImageScan, type Check } from "./aidenhq-sdk/checks.ts";
 import { waitReason, type Flow } from "./flow.ts";
 import { randomUUID } from "node:crypto";
 import { mergeable, trailer } from "./git-auth.ts";
@@ -441,7 +441,7 @@ export function createMerges(d: {
       // credited.
       // CI on this head is over once every named check has finished: seen here, at the first poll that finds it so. Each name is
       // judged by its newest run (headChecks), as decide does: a run an edit superseded neither holds the poll nor reads failing.
-      const named = headChecks(namedChecks(rollupOf(pull)));
+      const named = headChecks(judgedChecks(namedChecks(rollupOf(pull))));
       if (p.checked !== p.head && pull?.headRefOid === p.head && named.length && named.every((c) => !c.pending)) {
         p.checked = p.head;
         d.flow?.checksCompleted(p.repo, p.number, p.head, named.filter((c) => !c.ok).map((c) => c.name).slice(0, 20));

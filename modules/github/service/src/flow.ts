@@ -9,7 +9,7 @@ import { churnFromGit, DEFAULT_CHURN_EXCLUDE } from "@aidenhq/sdk/churn";
 import { factEmitter, kernelClient, type FactIn, type KernelError } from "@aidenhq/sdk/kernel-client";
 import { hasFooter, hasTrailer } from "@aidenhq/sdk/attribution";
 import type { Hook } from "./feed.ts";
-import { latestChecks, namedChecks } from "./aidenhq-sdk/checks.ts";
+import { judgedChecks, latestChecks, namedChecks } from "./aidenhq-sdk/checks.ts";
 
 type Json = any;
 type Gh = (method: string, path: string, o?: { etag?: string }) => Promise<{ status: number; body: any; headers?: Headers }>;
@@ -327,7 +327,7 @@ export function createFlow(d: FlowDeps) {
   /** Once none of the head's named checks (check runs and statuses; design and code reviews left out) is pending, CI completed for each PR on it, at the later of the last run's completion and the last status's time. */
   const ciDone = (repo: string, head: string, prs: number[]) => {
     // Each name's newest judgement at the head: a cancelled run a retarget superseded is settled, not a check still running.
-    const named = latestChecks(namedChecks(feed.rollup(repo, head)));
+    const named = latestChecks(judgedChecks(namedChecks(feed.rollup(repo, head))));
     if (!named.length || named.some((c) => c.pending)) return;
     const statuses = ((feed.rollup(repo, head) as { contexts: { nodes: { __typename: string; context?: string; createdAt?: string }[] } }).contexts.nodes).filter((n) => n.__typename === "StatusContext" && named.some((c) => c.name === n.context));
     const ends = [...feed.runs(repo, head).map((r) => r.completed ?? ""), ...statuses.map((s) => s.createdAt ?? "")].map((v) => Date.parse(v)).filter(Number.isFinite);
