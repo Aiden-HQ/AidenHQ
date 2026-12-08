@@ -579,7 +579,8 @@ async function rejudge(o: { dumps: readonly z.infer<typeof RejudgeDump>[]; judge
       const runsOf = (d: z.infer<typeof RejudgeDump>) => new Map<string, DumpRun>(d.details[0].runs.filter((r) => !r.failed).map((r) => [r.id, r]));
       const [ra, rb] = [runsOf(a), runsOf(b)];
       // Each case judged three ways with the one judge: the second run against the first, and each against today (the flips).
-      const verdicts = new Map<string, JudgeVerdict & { first: string; second: string; first_vs_today?: string; second_vs_today?: string }>();
+      const verdicts = new Map<string, JudgeVerdict & { first: string; second: string }>();
+      const baselines = new Map<string, { first_vs_today: string; second_vs_today: string }>();
       await pool(shared, o.concurrency ?? 4, async (id) => {
         const c = byId.get(id);
         const [x, y] = [ra.get(id), rb.get(id)];
@@ -592,12 +593,13 @@ async function rejudge(o: { dumps: readonly z.infer<typeof RejudgeDump>[]; judge
           judge(models, { id, work: tx.work, today: tx.today, now: tx.now, hint }, o.judge),
           judge(models, { id, work: ty.work, today: ty.today, now: ty.now, hint }, o.judge),
         ]);
-        if (v) verdicts.set(id, { ...v, first: tx.now, second: ty.now, ...(vx ? { first_vs_today: vx.winner } : {}), ...(vy ? { second_vs_today: vy.winner } : {}) });
+        if (v) verdicts.set(id, { ...v, first: tx.now, second: ty.now });
+        if (vx && vy) baselines.set(id, { first_vs_today: vx.winner, second_vs_today: vy.winner });
       });
       const scored = [...verdicts.values()];
       const n = (w: JudgeVerdict["winner"]) => scored.filter((v) => v.winner === w).length;
       const [wins, ties, losses] = [n("new"), n("tie"), n("today")];
-      const both = scored.filter((v) => v.first_vs_today !== undefined && v.second_vs_today !== undefined);
+      const both = [...baselines.values()];
       const flips = both.filter((v) => v.first_vs_today !== v.second_vs_today).length;
       const shareOf = (k: "first_vs_today" | "second_vs_today") => (both.length ? both.reduce((t, v) => t + (v[k] === "new" ? 1 : v[k] === "tie" ? 0.5 : 0), 0) / both.length : 0);
       return [
@@ -614,7 +616,7 @@ async function rejudge(o: { dumps: readonly z.infer<typeof RejudgeDump>[]; judge
           flips,
           flipped_of: both.length,
           vs_today: { first: shareOf("first_vs_today"), second: shareOf("second_vs_today") },
-          verdicts: Object.fromEntries(verdicts),
+          verdicts: Object.fromEntries([...verdicts].map(([id, v]) => [id, { ...v, ...baselines.get(id) }])),
         },
       ];
     }

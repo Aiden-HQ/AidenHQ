@@ -69,7 +69,8 @@ export type Reference =
  */
 // `github`: the github module's comment when a pull request or issue the task waited on closed; `deployed`: its comment when a
 // deploy settled after a deploy wait (`text` names the waited ref; the replay adds the live release).
-type CaseInput = { kind: "owner" | "agent" | "batch" | "reminder" | "notice" | "unblocked" | "github" | "deployed"; text?: string; repo?: string; items?: z.infer<typeof BatchItem>[] };
+// A `deployed` input's `text` is the commit or `#n` legacy named, `pr` the pull request it named beside a commit.
+type CaseInput = { kind: "owner" | "agent" | "batch" | "reminder" | "notice" | "unblocked" | "github" | "deployed"; text?: string; repo?: string; pr?: string; items?: z.infer<typeof BatchItem>[] };
 /** Who handed the task over: the owner, a schedule (a routine's run) or a module (a task it filed). */
 export type Trigger = { kind: "owner" } | { kind: "schedule"; name: string } | { kind: "module" };
 export type EvalCase = {
@@ -454,10 +455,10 @@ export function waitEnded(text: string): CaseInput {
   const deployed = ENDED_DEPLOY.exec(text);
   if (deployed) {
     const [, sha, repo = "", n = ""] = deployed;
-    return { kind: "deployed", repo, text: sha ? sha.slice(0, 7) : `#${n}` };
+    return { kind: "deployed", repo, ...(sha ? { text: sha, pr: `#${n}` } : { text: `#${n}` }) };
   }
   const generation = ENDED_GENERATION.exec(text);
-  if (generation) return { kind: "deployed", text: (generation[1] ?? "").slice(0, 7) };
+  if (generation) return { kind: "deployed", text: generation[1] ?? "" };
   if (ENDED_TASK.test(text)) return { kind: "unblocked" };
   return { kind: "reminder", text };
 }

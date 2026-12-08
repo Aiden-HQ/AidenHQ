@@ -119,8 +119,9 @@ export function ghSubjects(args: string[], envRepo: string | undefined): Subject
       const rest = m[2] ?? "";
       const k = [/^(?:pulls|issues)\/(\d+)(?:\/|$)/.exec(rest), /^commits\/([0-9a-f]{7,40})(?:\/|$)/i.exec(rest), /^actions\/jobs\/(\d+)/.exec(rest), /^actions\/runs\/(\d+)/.exec(rest), /^contents\/(.+)$/.exec(rest)];
       // A commit's workflow runs (`actions/runs?head_sha=`, a workflow's runs) are about that commit.
-      const head = /^actions\/(?:runs|workflows\/[^/]+\/runs)$/.test(rest) ? query.get("head_sha") : null;
-      if (head && SHA.test(head)) add("sha", shaKey(head), repo);
+      const runs = /^actions\/(?:runs|workflows\/([^/]+)\/runs)$/.exec(rest);
+      const head = runs ? query.get("head_sha") : null;
+      if (head && SHA.test(head)) add("sha", `${shaKey(head)}${runs?.[1] ? `?workflow=${runs[1]}` : ""}`, repo);
       else if (k[0]) add("num", keyed(k[0][1] ?? ""), repo);
       else if (k[1]) add("sha", shaKey(k[1][1] ?? ""), repo);
       else if (k[2]) add("job", keyed(k[2][1] ?? ""), repo);
@@ -138,7 +139,8 @@ export function ghSubjects(args: string[], envRepo: string | undefined): Subject
     add("num", u?.number ?? digits(target), u?.repo ?? scope);
   } else if (group === "run" && verb === "list") {
     const c = flags.get("--commit") ?? flags.get("-c");
-    if (c && SHA.test(c)) add("sha", shaKey(c));
+    const workflow = flags.get("--workflow") ?? flags.get("-w");
+    if (c && SHA.test(c)) add("sha", `${shaKey(c)}${workflow ? `?workflow=${workflow}` : ""}`);
   } else if (group === "run" && verb === "view") {
     add("run", digits(target));
     add("job", digits(flags.get("--job") ?? flags.get("-j")));

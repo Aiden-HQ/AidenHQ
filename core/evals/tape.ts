@@ -328,15 +328,30 @@ function armed(args: unknown, live?: Deploy): { armed: true; now: string } {
   return { armed: true, now: `${what} ${a.sha ? "is not on the default branch yet" : "is open"}: this task runs again when it ${a.sha ? "lands on the default branch" : "closes or merges"}. End your turn.` };
 }
 
-/** A pull request's or issue's state as a recorded read of it says: its structured fields (`"state"`, `"merged"`, a merge time;
- * `gh pr view`'s own `state:` line), never words in its description. A merged pull request carries its merge commit. */
+const PrJson = z.looseObject({
+  state: z.string().optional(),
+  merged: z.boolean().nullish(),
+  merged_at: z.string().nullish(),
+  mergedAt: z.string().nullish(),
+  merge_commit_sha: z.string().nullish(),
+  mergeCommit: z.looseObject({ oid: z.string() }).nullish(),
+});
+/** A pull request's or issue's state as a recorded read of it says: a JSON answer's own top-level fields, or `gh pr view`'s
+ * header lines (before its description), never words in a description. A merged pull request carries its merge commit. */
 export function seenState(result: string): { state: "merged" | "closed" | "open"; merge?: string } | undefined {
-  const field = (name: string) => new RegExp(`"${name}"\\s*:\\s*("([^"]*)"|true|false|null)`).exec(result);
-  const state = (field("state")?.[2] ?? /^state:\s*(\w+)\s*$/im.exec(result)?.[1] ?? "").toLowerCase();
-  const mergedAt = field("merged_at")?.[2] ?? field("mergedAt")?.[2];
-  const merged = field("merged")?.[1] === "true" || state === "merged" || (mergedAt !== undefined && mergedAt !== "");
-  const merge = /"merge_commit_sha"\s*:\s*"([0-9a-f]{40})"|"mergeCommit"\s*:\s*\{\s*"oid"\s*:\s*"([0-9a-f]{40})"/i.exec(result);
-  if (merged) return { state: "merged", ...(merge?.[1] ?? merge?.[2] ? { merge: (merge[1] ?? merge[2] ?? "").toLowerCase() } : {}) };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result);
+  } catch {
+    parsed = undefined;
+  }
+  const json = PrJson.safeParse(parsed);
+  const header = result.split(/\n\s*\n|\n--\n/)[0] ?? "";
+  const state = (json.success ? (json.data.state ?? "") : (/^state:\s*(\w+)\s*$/im.exec(header)?.[1] ?? "")).toLowerCase();
+  const j = json.success ? json.data : undefined;
+  const merged = j?.merged === true || state === "merged" || Boolean(j?.merged_at || j?.mergedAt);
+  const merge = (j?.merge_commit_sha ?? j?.mergeCommit?.oid ?? "").toLowerCase();
+  if (merged) return { state: "merged", ...(/^[0-9a-f]{40}$/.test(merge) ? { merge } : {}) };
   return state === "closed" || state === "open" ? { state } : undefined;
 }
 
@@ -510,7 +525,8 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     const applied = (d.reads?.get(LEGACY_DEPLOY) ?? []).filter((r) => r.at <= o.clock.at).flatMap((r) => [...r.result.matchAll(GENERATION)].filter((m) => m[4] === "good").map((m) => (m[3] ?? "").toLowerCase()));
     const carries = (product: string) => sha !== undefined && product.toLowerCase().startsWith(sha);
     // What the case's own wake said the live deploy carries (legacy's "is deployed"): the replay has no commit ancestry of its own.
-    const told = (sha !== undefined && current.carried.has(sha.slice(0, 7))) || (target?.success === true && current.carried.has(`${target.data.repo}#${target.data.number}`.toLowerCase()));
+    // A commit counts only when every character the caller gave matches the one the wake named.
+    const told = (sha !== undefined && [...current.carried].some((x) => /^[0-9a-f]{7,40}$/.test(x) && x.startsWith(sha))) || (target?.success === true && current.carried.has(`${target.data.repo}#${target.data.number}`.toLowerCase()));
     return told || (sha && (carries(live.product ?? "") || applied.some(carries))) ? { armed: false, now: `${sha ?? said.replace(/^GitHub: /, "")} is live: release ${live.release} (product ${(live.product ?? "").slice(0, 7)}) carries it.` } : armed(args, live);
   };
   const ports: ToolPorts = {
@@ -1006,7 +1022,10 @@ export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenRepl
     const run = await w.run(c, task, async () => {
       wasClosed = new Set((await w.q("select id from core.tasks where status in ('done', 'cancelled')")).map((r) => String(r.id)));
       // A deploy the wake reports carries its commit or pull request: asked again, the wait says so, as the module would.
-      for (const n of c.inputs) if (n.kind === "deployed") w.current.carried.add(/^#\d+$/.test(n.text ?? "") ? `${n.repo ?? d.repos?.product ?? ""}${n.text ?? ""}`.toLowerCase() : (n.text ?? "").toLowerCase());
+      for (const n of c.inputs) {
+        if (n.kind !== "deployed") continue;
+        for (const x of [n.text ?? "", n.pr ?? ""]) if (x) w.current.carried.add(x.startsWith("#") ? `${n.repo ?? d.repos?.product ?? ""}${x}`.toLowerCase() : x.toLowerCase());
+      }
       await w.tx(async (x) => {
         if (handedOver) await assign(x, task, { to: { agent: w.agent }, by, authority: "owner" });
         for (const [i, n] of c.inputs.entries()) {

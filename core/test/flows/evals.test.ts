@@ -1095,12 +1095,12 @@ test("the wake is the newest input as the core delivers it: one run, no hand-ove
 test("a legacy wait ending is what the core ends it with: the github module's comment, unblocked, or the agent's reminder", () => {
   expect(waitEnded("aiden-hq/aidenhq#2941 merged. You waited: the fix")).toEqual({ kind: "github", text: "GitHub: aiden-hq/aidenhq#2941 merged." });
   expect(waitEnded("aiden-hq/aidenhq#3214 closed (not_planned). You waited: x")).toEqual({ kind: "github", text: "GitHub: aiden-hq/aidenhq#3214 closed (not_planned)." });
-  expect(waitEnded("648011be (aiden-hq/aidenhq#2964) is deployed (generation 1003). You waited: x")).toEqual({ kind: "deployed", repo: "aiden-hq/aidenhq", text: "648011b" });
+  expect(waitEnded("648011be (aiden-hq/aidenhq#2964) is deployed (generation 1003). You waited: x")).toEqual({ kind: "deployed", repo: "aiden-hq/aidenhq", text: "648011be", pr: "#2964" });
   expect(waitEnded("aiden-hq/aidenhq#3106 is deployed (generation 1013). You waited: x")).toEqual({ kind: "deployed", repo: "aiden-hq/aidenhq", text: "#3106" });
   expect(waitEnded("o/r#7 closed without merging. You waited: x")).toEqual({ kind: "github", text: "GitHub: o/r#7 closed without merging." });
   expect(waitEnded("abcdef1 (o/r#7) merged. You waited: x")).toEqual({ kind: "github", text: "GitHub: abcdef1 is on o/r's default branch." });
   // A deploy legacy named by its commit alone is on the repository that deploys here.
-  expect(waitEnded("generation 42 is deployed at abcdef1234. You waited: x")).toEqual({ kind: "deployed", text: "abcdef1" });
+  expect(waitEnded("generation 42 is deployed at abcdef1234. You waited: x")).toEqual({ kind: "deployed", text: "abcdef1234" });
   expect(waitEnded("WOR-21316 closed (done). You waited: the review")).toEqual({ kind: "unblocked" });
   expect(waitEnded("Check the scan at 06:00Z")).toEqual({ kind: "reminder", text: "Check the scan at 06:00Z" });
 });
@@ -1173,6 +1173,8 @@ test("a recorded pull request's state is read from its fields, never from words 
   expect(seenState('{"state":"OPEN","mergedAt":null,"body":"state: merged"}')).toEqual({ state: "open" });
   expect(seenState("title:\tFix it\nstate:\tMERGED\nauthor:\tx")).toEqual({ state: "merged" });
   expect(seenState("no state here")).toBeUndefined();
+  // A JSON example in a merged pull request's description is not its state.
+  expect(seenState('title:\tFix\nstate:\tMERGED\n\nExample: {"state":"open"}')).toEqual({ state: "merged" });
 });
 
 test("a deploy the wake reports is live when the agent asks again, as the module would answer", async () => {
@@ -1193,3 +1195,12 @@ test("a deploy the wake reports is live when the agent asks again, as the module
     await or.stop();
   }
 }, 120_000);
+
+test("a commit's CI runs are keyed by the commit and, when named, the workflow, alike for tools and shell reads", () => {
+  const tool = callSubjects("workflow_run", { repo: "O/R", head: "ABCDEF1234", workflow: "ci.yml" });
+  expect(tool).toEqual([{ kind: "sha", repo: "o/r", id: "abcdef1?workflow=ci.yml" }]);
+  expect(shellSubjects("gh run list -R o/r --commit abcdef1234 --workflow ci.yml")).toEqual(tool);
+  expect(shellSubjects("gh api 'repos/o/r/actions/workflows/ci.yml/runs?head_sha=abcdef1'")).toEqual(tool);
+  // All of a commit's runs are the commit's, not one workflow's.
+  expect(shellSubjects("gh api 'repos/o/r/actions/runs?head_sha=abcdef1'")).toEqual([{ kind: "sha", repo: "o/r", id: "abcdef1" }]);
+});
