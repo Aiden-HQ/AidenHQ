@@ -31,7 +31,7 @@ never in this file.
   `modules/apps-platform/` holds `apps-mcp`, `gate` (shared-app door), the app starter and the design system.
 - `scripts/`: compiler (`compile.ts`, `modules.ts`), Paperclip setup (`paperclip-setup.ts`), account auth,
   health, backup and restore.
-- `ops/`: apply, install (`setup.sh`), systemd units, vault, VM provisioning, the GitHub credential helper.
+- `ops/`: apply, install (`setup.sh`), systemd units, vault, VM provisioning, the GitHub credential helper, `operator/` (the owner's helper scripts for the core: `ops/operator/README.md`).
 - `config/`: generated files (gitignored) plus the ops-mcp `routing` and `system` `*.example.yaml` templates. `docs/`: see
   "Docs" below.
 
