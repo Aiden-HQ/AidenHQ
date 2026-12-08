@@ -42,7 +42,8 @@ work. The check runs in github-mcp, so trust is the tool's verdict, never your o
   `github_label_events` (actor and trust verdict per label event), `github_decision_comment` (one comment on a
   `needs-decision` issue with its trust verdict and current text), `github_repo_tree`, `github_repo_file`,
   `github_issue_read` (an issue or PR with checks, merge state and comments newer than `since`; pass the last reply's
-  `next_since`), `github_search_issues`, `github_product_issue_status`, `app_status`, `app_logs`, `app_view`, `web_view`, `query_prometheus` (grafana module). In your computer's shell,
+  `next_since`), `github_search_issues`, `github_product_issue_status`, `core__fleet_status` (its `deploy`: the live release and its `product`
+  commit), `app_status`, `app_logs`, `app_view`, `web_view`, `query_prometheus` (grafana module). In your computer's shell,
   a full read-only clone of a public maintained repo (`git checkout <sha>`; `git log -S` reads the history).
 - **Write** (each takes the `repo`): `github_issue_comment` (the verdict with evidence; also comments on a PR),
   `github_issue_label` (the repo's label, `needs-decision` and the verdict labels; `agent-build` is the owner's and refused), and
@@ -71,7 +72,8 @@ from the Fleet Steward, or its Coach fix briefed as a product issue (marker `coa
 Name the issue `owner/name#number` everywhere: issue numbers repeat across repos.
 
 1. Read the issue and its label events. If the newest label event is not trusted, log it and stop.
-2. Settle the commit first: for any repo, its default branch head. Then find the code path at that
+2. Settle the commit first: for the product repo that deploys here, the live `product` commit from `core__fleet_status`'s
+   `deploy` (its `modules/` holds the official modules); for any other repo, its default branch head. Then find the code path at that
    commit or reproduce the symptom: clone and check out the sha in your computer (`git log -S`, `git log --grep`,
    `git merge-base --is-ancestor <fix> <sha>` show whether the live commit carries an existing fix), or without one (or for
    a private repo) read files with `github_repo_tree` and `github_repo_file`. Check the log line the report quotes and

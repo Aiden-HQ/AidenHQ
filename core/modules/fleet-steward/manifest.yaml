@@ -41,12 +41,13 @@ agents:
     # It reads every agent's evidence and untrusted text, so it holds no public write: product bugs go to the Maintainer.
     connections:
       # Pausing a looping routine narrows authority (change_settings); resuming it widens it, so the AI reviewer reads it.
-      core?: [change_settings, change_authority]
+      core?: [change_settings, change_authority, fleet_catalog]
       monitoring?: [alerts, prometheus_query]
       grafana?: read
       # The host's own Grafana (the monitoring module's mcp-grafana), where Grafana isn't Grafana Cloud.
       mcp_grafana?: read
-      apps?: [app_list, app_status, app_logs, app_view, warehouse_query]
+      # Reads, plus one write: person_identity_decide confirms or rejects a proposed identity link (the grant is the librarian role).
+      apps?: [app_list, app_status, app_logs, app_view, warehouse_query, person_identity_decide]
       # Where the product-bug issues the Maintainer filed stand; the prefilled link when no Maintainer can file one.
       github?: [github_product_issue_status, github_issue_list, github_issue_read, github_wait]
       github_report_link?: [github_issue_link]
@@ -134,8 +135,8 @@ routines:
     title: Librarian daily pass
     agent: fleet-steward
     description: |
-      Today is {{date}}. Follow your knowledge-daily skill: review what is new since yesterday in the notes, fix what the
-      tools allow, note the rest for the weekly report, then close this task with a short count summary.
+      Today is {{date}}. Follow your knowledge-daily skill: review what is new since yesterday in the notes and the
+      people proposals, fix what the tools allow, note the rest for the weekly report, then close this task with a short count summary.
     concurrency: coalesce_if_active
     schedules:
       - { schedule: "30 6 * * *", timezone: "${settings.timezone}", label: "daily" }
