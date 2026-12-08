@@ -549,5 +549,22 @@ export const STDIN_MAX = 64 * 1024 * 1024;
 // The exec route's stream from the launcher: frames of [type u8][length u32 BE][payload], the exit frame last. To it, the
 // kernel sends the stdin line.
 export const FRAME = { stdout: 1, stderr: 2, exit: 3 } as const;
+export const frame = (type: number, payload: Buffer): Buffer => {
+  const head = Buffer.alloc(5);
+  head.writeUInt8(type, 0);
+  head.writeUInt32BE(payload.length, 1);
+  return Buffer.concat([head, payload]);
+};
+/** Hands each whole frame at the start of `buf` to `on`; the bytes after them, or null when a frame announces more than `max`. */
+export const unframe = (buf: Buffer, max: number, on: (type: number, payload: Buffer) => void): Buffer | null => {
+  while (buf.length >= 5) {
+    const len = buf.readUInt32BE(1);
+    if (len > max) return null;
+    if (buf.length < 5 + len) break;
+    on(buf.readUInt8(0), buf.subarray(5, 5 + len));
+    buf = buf.subarray(5 + len);
+  }
+  return buf;
+};
 export const EXEC_UPGRADE = "aidenhq-claude";
 export const ExitFrame = z.object({ code: z.number().int().nullable() }).strict();

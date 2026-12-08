@@ -1,11 +1,11 @@
 // Reads and writes of Meetings' own schema (mod_meetings), shared by the tools and the source.
+import { isMap } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 import type { Extraction } from "./extraction.ts";
 import type { CalendarEvent, ScoredCandidate } from "./types.ts";
 
 export type Query = HostApi["db"]["query"];
 type Dict = Record<string, unknown>;
-export const isMap = (v: unknown): v is Dict => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const iso = (v: unknown): string => (v instanceof Date ? v.toISOString() : String(v));
 

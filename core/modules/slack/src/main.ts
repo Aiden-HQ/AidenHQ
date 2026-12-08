@@ -1,6 +1,6 @@
-import { defineModule, z, type HostApi, type PlanResult } from "@aidenhq/core-sdk";
+import { defineModule, z, type HostApi, type PlanResult, isMap } from "@aidenhq/core-sdk";
 import { toSlackMrkdwn } from "./mrkdwn.ts";
-import { argsOf, isMap, Refused, str } from "./args.ts";
+import { argsOf, Refused, str } from "./args.ts";
 import page from "./page.html" with { type: "text" };
 import { appApi, ownerOf, sourceOp } from "./live.ts";
 import legacyImport from "./legacy-import.ts";

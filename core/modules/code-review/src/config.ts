@@ -4,7 +4,7 @@
 // went with the service (core's model roles resolve a combo's model at run time).
 import { createHash } from "node:crypto";
 import { DEFAULT_RULES, parseRules, REPO_CLASSES, TIERS, type RepoClass, type Rule, type Tier } from "../recipe/tiers.ts";
-import { isMap } from "@aidenhq/core-sdk";
+import { isMap, REPO_NAME } from "@aidenhq/core-sdk";
 
 export const ENGINES = {
   codex: { efforts: ["minimal", "low", "medium", "high", "xhigh"] },
@@ -98,7 +98,6 @@ export const gatesAny = (e: Entry) => TIERS.some((t) => gated(e.tiers[t]));
 export const label = (c: { engine: string; model: string; effort: string }) => `${c.engine} · ${c.model} · ${c.effort}`;
 export const sameCombo = (a: Pick<Combo, "engine" | "model" | "effort">, b: Pick<Combo, "engine" | "model" | "effort">) => a.engine === b.engine && a.model === b.model && a.effort === b.effort;
 
-const SLUG = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 // An OpenRouter id (vendor/name, or a ~alias), a role (`role:checker`), or a bare id.
 const MODEL = /^(~?[\w.-]+\/[\w.:~-]+|role:(default|checker|advisor)|[\w.:-]{1,100})$/;
 const MAX_COMBOS = 4;
@@ -155,7 +154,7 @@ const FIELDS = ["repo", "preset", "repo_class", "rules", "by_tier", "drafts", "f
 
 function entry(raw: unknown): Entry | { error: string } {
   if (!isMap(raw)) return { error: "a repo is { repo: owner/name, … }" };
-  if (typeof raw.repo !== "string" || !SLUG.test(raw.repo)) return { error: "repo is owner/name" };
+  if (typeof raw.repo !== "string" || !REPO_NAME.test(raw.repo)) return { error: "repo is owner/name" };
   const extra = Object.keys(raw).filter((k) => !FIELDS.includes(k));
   if (extra.length) return { error: `unknown field ${extra.join(", ")}` };
   const preset = raw.preset ?? "standard";
