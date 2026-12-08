@@ -213,13 +213,14 @@ export function securityPrsFrom(host: ModuleHost | undefined, base: PushScope["s
  * Engineer's box may call for its self-review (legacy's self-review ran the gate's models). None loaded, or an answer that
  * does not parse, is no models: the self-review then ends "incomplete" and the PR's own review stands.
  */
-export function reviewModelsFrom(host: ModuleHost | undefined): () => Promise<string[]> {
+export function reviewModelsFrom(host: ModuleHost | undefined, resolve: (model: string) => string = (m) => m): () => Promise<string[]> {
   return async () => {
     const m = [...(host?.registry.modules.values() ?? [])].find((x) => x.manifest.provides?.includes("review_gate"));
     if (!host || !m) return [];
     const r = await host.workers.invoke(m.name, "review:models", {}, FACTS_MS);
     const list = "ok" in r ? z.array(z.string().min(1).max(200)).max(1000).safeParse(r.value) : undefined;
-    return list?.success ? list.data : [];
+    // A role (`role:checker`) is allowed as the model it is on this install: the gateway resolves the box's call the same way.
+    return list?.success ? [...new Set(list.data.map(resolve))] : [];
   };
 }
 

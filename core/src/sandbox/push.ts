@@ -332,6 +332,9 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       const [name = ""] = names;
       if (!changed.length) return refuse("nothing_to_apply", `${branch.slice(0, 200)} changes nothing the instance's main lacks`);
       if (names.size !== 1 || !name) return refuse("one_module", `apply lands the files of one local module (modules/<name>/…) at a time: this branch changes ${changed.slice(0, 5).join(", ").slice(0, 300)}${changed.length > 5 ? ", …" : ""}. Settings, agents, grants, routines and module switches are change_settings and change_authority`);
+      if (name === LIBRARY) return refuse("use_library_change", "the library module is changed with library_change, which checks whose skills and routines each entry is: apply is for local modules of your own");
+      // PLAN.md is generated from the apply's own plan, so a branch's edit to it would be dropped: say so rather than report success.
+      if (changed.includes(`modules/${name}/PLAN.md`)) return refuse("plan_generated", `modules/${name}/PLAN.md is written by apply from the change's own description: leave it out of the branch`);
       const had = filesOf(await git.tree(instance, head, `modules/${name}`, 2_000_000), `modules/${name}`);
       if (refused(had)) return had;
       if (!had) return refuse("module_removed", `modules/${name}/ is gone from the branch: a module is removed from the board's Modules page`);
@@ -511,7 +514,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       }
       if (isProposal(row.tool)) {
         const q = ProposePrepared.safeParse(row.args);
-        return q.success && (await propose.landed(q.data).catch(() => false)) ? { state: "delivered", result: await landed(q.data, row.tool === "library_change") } : "unknown";
+        return q.success && (await propose.landed(q.data).catch(() => false)) ? { state: "delivered", result: await landed(q.data, pins(row.tool)) } : "unknown";
       }
       const p = Prepared.safeParse(row.args);
       if (!p.success || !row.task_id) return "unknown";

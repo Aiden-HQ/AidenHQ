@@ -27,7 +27,9 @@ and what it affects. Rollback is the previous value, changed the same way.
   one module's folder per apply (settings, grants, schedules and module switches are the tools above, never files). The AI
   reviewer reads the module's files first; on approval the commit lands on the instance's `main` and the module is pinned at it,
   and the answer says so. A refusal names why: a branch behind `main` is `aidenhq clone <instance repo>`, merge `origin/main`
-  in, apply again; the files of an official module are a product PR. Rollback is a revert commit applied the same way. Your own
+  in, apply again; the files of an official module are a product PR. Rollback of an update is a revert commit applied the same way; a
+  module you just added cannot be reverted that way (a revert deletes its folder, which apply refuses): the owner removes or disables it
+  on the board's Modules page. Your own
   skills and routines are `library_change`.
 - The product pin (`product:`) is the updater's: a release is installed by the nightly update (`auto_update`) or the owner's
   Update now, so there is no pin to bump. Forks (skill `forks`) are the

@@ -196,6 +196,12 @@ test("code.apply lands one local module's folder from a branch on the instance's
   await r.upload("a/outside", { repo: instance, files: { ...kit, "instance.yaml": "x" } });
   expect(await refusedWith(await apply("a/outside"))).toContain("one_module");
   expect(await main()).toBe(was);
+  // The library module goes through library_change, whose checks apply would bypass.
+  await r.upload("a/lib", { repo: instance, files: { "modules/library/manifest.yaml": "protocol: 2\nname: library\ntitle: Library\ndescription: x\n" } });
+  expect(await refusedWith(await apply("a/lib"))).toContain("use_library_change");
+  // PLAN.md is apply's own: an edit to it is refused, never silently dropped.
+  await r.upload("a/plan", { repo: instance, files: { ...kit, "modules/kit/PLAN.md": "my plan\n" } });
+  expect(await refusedWith(await apply("a/plan"))).toContain("plan_generated");
   // The module's own checks still hold: no manifest, no module.
   await r.upload("a/bare", { repo: instance, files: { "modules/kit/skills/hello/SKILL.md": "# hello\n" } });
   expect(await refusedWith(await apply("a/bare"))).toContain("bad_proposal");

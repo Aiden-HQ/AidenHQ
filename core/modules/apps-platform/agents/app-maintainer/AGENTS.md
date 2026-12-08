@@ -166,8 +166,9 @@ When the owner (or the chief of staff for them) asks for an app that doesn't exi
 Do what the task asks with the tools above, check the result with `app_status`, and finish with one line saying what is now
 true.
 
-An app's definition is its module's `apps:` entry, and sharing it with people (`share`) or pinning it in the board's nav
-(`panel`) is the owner's setting in instance.yaml `apps.<name>`: both change through the Engineer.
+An app's definition is its module's `apps:` entry. Who may open it is the owner's setting in the Board's Apps page (the app's
+Access controls), never a file the Engineer edits: when the owner asks to share an app, point them to that page. Every app is listed on
+the Apps page, so there is no nav pin to set.
 
 **New apps publish their port.** Pick a free `port`; on deploy the platform publishes the starter's loopback line
 (`"127.0.0.1:8080:8080"` in `compose.yaml`) on that port, so the compose file needs no change. The board's Open link and the

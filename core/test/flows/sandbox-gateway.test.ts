@@ -138,7 +138,7 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
     tokenRefusal: gitTokenGate(db.store, (tx, ws) => autonomyIn(tx, ws, (o.catalog ?? (() => catalogOf([]).catalog))(ws))),
     render: resultText,
     tools: readTools(db.store, { read: async (r, c) => (reads.push({ ref: r, c }), { kind: "ok", result: (await o.reads?.(r, c)) ?? { ok: c.tool } }) }, () => limits),
-    gateway: { limits: () => limits, price: (m) => (m === MODEL ? PRICE : (o.price?.(m) ?? "unlisted")), openrouterKey: () => "or-key", upstream: o.upstream ?? or.url, trueUp: async () => 0.25 },
+    gateway: { limits: () => limits, resolve: (m) => (m === "role:checker" ? MODEL : m), price: (m) => (m === MODEL ? PRICE : (o.price?.(m) ?? "unlisted")), openrouterKey: () => "or-key", upstream: o.upstream ?? or.url, trueUp: async () => 0.25 },
     wake: () => void woken++,
     ...(o.agentCalls ? { agentCalls: o.agentCalls } : {}),
     appRelay: sessions.relay,
@@ -166,6 +166,15 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
 }
 
 const sse = (...events: Record<string, unknown>[]): Reply => ({ events });
+
+test("gateway takes a role a review combo names as the model it resolves to", async () => {
+  const w = await world();
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-r2" } }, { type: "response.completed", response: { id: "gen-r2", usage: { input_tokens: 1, output_tokens: 1, cost: 0.001 } } }));
+  const r = await w.post("/api/v1/responses", { model: "role:checker", input: "hi", stream: true });
+  expect(r.status).toBe(200);
+  await r.text();
+  expect(w.or.requests[0]?.body["model"]).toBe(MODEL);
+});
 
 test("gateway forces ZDR and the model list", async () => {
   const w = await world();
