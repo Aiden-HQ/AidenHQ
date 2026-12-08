@@ -119,6 +119,8 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   const bundle = box(async (who, req, params) => {
     const s = session(who);
     if (!s) return status(403, "forbidden");
+    // An agent run on a task that now holds code from outside gets no repo, whatever it was launched with.
+    if (s.spec.mode === "agent" && who.c.untrusted) return status(403, "forbidden");
     const repo = `${params["owner"] ?? ""}/${params["repo"] ?? ""}`;
     // An agent run's repos (ADR 0024) come as a session's `also` do: the default branch, never a branch or base of its own.
     const code = s.spec.mode === "agent" ? undefined : s.spec;

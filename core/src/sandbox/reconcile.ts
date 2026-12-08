@@ -480,13 +480,15 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       try {
         // A bounded batch per hold of the lock, so a backlog never keeps stops and launches waiting.
         await sandboxRetention(store, d.launcher, d.now(), RETAIN_BATCH);
-        await reclaimVolumes(store, d.launcher, d.now(), RETAIN_BATCH, d.git);
+        await reclaimVolumes(store, d.launcher, d.now(), RETAIN_BATCH);
       } finally {
         await lock.query(UNLOCK).catch(() => undefined);
       }
     } finally {
       lock.release();
     }
+    // Outside the launcher lock: a repo's git queue may be slow, and no launch or stop waits on it.
+    await sweepStaged(store, d.git).catch((e: unknown) => console.error("sandbox: staged branches could not be swept", e));
   }
 
   const loop = serialPass("sandbox", pass, o.backstopMs);
@@ -527,13 +529,12 @@ export async function sandboxRetention(store: Store, launcher: LauncherClient, n
 // Agent volumes (legacy's engine homes, workspaces.ts): a task's volume goes 1 day after its task closed with no run started
 // since, or after 3 idle days (its last box's end) whatever the task's state. Never while any of its boxes is launching,
 // running or stopping: each is checked again under the volume's lock, which a launch on the volume takes too. The rows
-// then lose their `volume`, so the task's next run starts a fresh thread (agent-run.ts threadOf). The branches those boxes uploaded
-// for `code.publish` and left staged in the kernel's cache go with it: in legacy a run's bundles lived in the workspace. Legacy's tighter limits
+// then lose their `volume`, so the task's next run starts a fresh thread (agent-run.ts threadOf). Legacy's tighter limits
 // under disk pressure are the host's to do (Docker's own prune), not this pass's.
 const VOLUME_IDLE_DAYS = 3;
 const VOLUME_CLOSED_DAYS = 1;
 const LIVE = "('launching', 'running', 'stopping')";
-export async function reclaimVolumes(store: Store, launcher: LauncherClient, now: Date, batch = 500, git?: Pick<GitCache, "dropStaged">): Promise<void> {
+export async function reclaimVolumes(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<void> {
   const idle = new Date(now.getTime() - VOLUME_IDLE_DAYS * DAY), closed = new Date(now.getTime() - VOLUME_CLOSED_DAYS * DAY);
   // The volumes no box uses whose idle or closed time has passed: asked for the batch, and again for one volume under its lock.
   const due = (db: Pick<Tx, "query">, volume?: string, limit = batch) =>
@@ -548,7 +549,6 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
        limit $3`,
       [idle, closed, limit, volume ?? null],
     );
-  const gone: string[] = [];
   for (const r of (await due(store.pool)).rows) {
     const volume = z.string().parse(r.volume);
     try {
@@ -560,15 +560,20 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
         if (!(await due(tx, volume, 1)).rowCount) return;
         // Docker keeps a volume a container still mounts: left for the next pass.
         if (!(await launcher.removeVolume(volume))) return;
-        const freed = await tx.query("update core.sandboxes set volume = null where volume = $1 returning id, spec->>'mode' as mode", [volume]);
-        for (const x of freed.rows) if (x.mode === "agent") gone.push(z.string().parse(x.id));
+        await tx.query("update core.sandboxes set volume = null where volume = $1", [volume]);
       });
     } catch (e) {
       console.error(`sandbox: volume ${volume} could not be reclaimed`, e);
     }
   }
-  // Once the rows committed: a branch still staged for one of these boxes can no longer be published.
-  for (const id of gone) await git?.dropStaged(id).catch((e: unknown) => console.error(`sandbox: the branches ${id} staged could not be dropped`, e));
+}
+
+// The branches agent boxes uploaded for `code.publish` and left staged in the kernel's cache go with the box's volume (legacy's bundles lived
+// in the workspace): those of a box whose volume is gone, or that has no row. Read from the rows each pass, so a pass lost to a restart is made up.
+export async function sweepStaged(store: Store, git: Pick<GitCache, "sweepStaged">): Promise<void> {
+  const { rows } = await store.pool.query("select id from core.sandboxes where volume is not null and spec->>'mode' = 'agent'");
+  const alive = new Set(rows.map((r) => z.string().parse(r.id)));
+  await git.sweepStaged((id) => alive.has(id));
 }
 
 // A generation that never started left no checkpoint of its own: the one it was to resume from stands.
