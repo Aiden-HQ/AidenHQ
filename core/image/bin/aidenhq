@@ -128,6 +128,13 @@ if [ "$cmd" = ship ]; then
   if kept=$(git -C "$dir" rev-parse --verify --quiet "refs/heads/ship-pr-$n^{commit}"); then
     [ "$kept" = "$head" ] || git -C "$dir" merge-base --is-ancestor "$kept" "$head" 2>/dev/null || { say "ship-pr-$n has commits beyond $(printf '%s' "$head" | cut -c1-12): publish them from a branch of your own or rename the branch, then check out again"; exit 2; }
   fi
+  # Checkout overwrites an ignored file the head tracks without a word (status doesn't list ignored files): refused too.
+  ignored=$(git -C "$dir" ls-files -o -i --exclude-standard) || { say "could not read the ignored files of $dir"; exit 1; }
+  tree=$(mktemp)
+  git -C "$dir" ls-tree -r --name-only "$head" | sort > "$tree"
+  clash=$(printf '%s\n' "$ignored" | sort | comm -12 - "$tree" | head -n 1)
+  rm -f "$tree"
+  [ -z "$clash" ] || { say "$dir holds an ignored file the PR tracks ($clash), which a checkout would overwrite: move it away and check out again"; exit 2; }
   git -C "$dir" checkout --quiet -B "ship-pr-$n" "$head"
   git -C "$dir" update-ref "refs/ship/base/pr-$n" "$head" # the PR's own review covers what lands on top of this: self-review starts here
   printf '%s: ship-pr-%s is checked out at %s in %s\n' "$link" "$n" "$(printf '%s' "$head" | cut -c1-12)" "$dir"

@@ -999,6 +999,13 @@ test("an agent run's `aidenhq clone` makes or refreshes a clone from the kernel'
   await Bun.write(join(ws, "app", "scratch.txt"), "x\n");
   expect((await aidenhq("ship", "checkout", link, head)).err).toContain("uncommitted changes");
   await sh(join(ws, "app"), "rm", "scratch.txt");
+  // An ignored file the PR tracks would be overwritten without a word: refused as well.
+  await Bun.write(join(ws, "app", ".git", "info", "exclude"), "pr.txt\n");
+  await Bun.write(join(ws, "app", "pr.txt"), "mine\n");
+  const clash = await aidenhq("ship", "checkout", link, head);
+  expect(clash.code).toBe(2);
+  expect(clash.err).toContain("an ignored file the PR tracks (pr.txt)");
+  await sh(join(ws, "app"), "rm", "pr.txt");
   const got = await aidenhq("ship", "checkout", link, head);
   expect(got.err).toBe("");
   expect(got.out).toContain(`${link}: ship-pr-5 is checked out at ${head.slice(0, 12)}`);
