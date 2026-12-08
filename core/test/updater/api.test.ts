@@ -3,19 +3,20 @@ import { mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModuleServiceSpec } from "../../src/kinds/index.ts";
-import { Refused, applyConfig, configStore, createApi, exposureStore, fileStore, serveSocket, type ApiDeps, type Available, type Config, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { Refused, RestartUnknown, applyConfig, configStore, createApi, exposureStore, fileStore, serveSocket, type ApiDeps, type Available, type Config, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
 import { PREVIOUS, TARGET, h, memFs, state } from "./world.ts";
 
 const DIR = "/var/lib/aidenhq/updater";
 const SHA = h("9");
 const forbidden = ["POST /update", "GET /nope", "POST /shell", "GET /file?path=/etc/passwd"];
 
-function setup(o: { verify?: ApiDeps["verify"]; lock?: ApiDeps["lock"]; run?: () => Promise<void>; now?: () => Date } = {}) {
+function setup(o: { verify?: ApiDeps["verify"]; lock?: ApiDeps["lock"]; run?: () => Promise<void>; now?: () => Date; restart?: ApiDeps["restart"] } = {}) {
   const log: string[] = [];
   const fs = memFs(log);
   fs.files.set(`${DIR}/state.json`, JSON.stringify(state("good", { to: PREVIOUS, from: null, settled: true })));
   const store = fileStore(DIR, fs);
   const started: string[] = [];
+  const restarted: string[] = [];
   let locked = false;
   let avail: Available | null = null;
   const api = createApi({
@@ -34,15 +35,37 @@ function setup(o: { verify?: ApiDeps["verify"]; lock?: ApiDeps["lock"]; run?: ()
     available: () => avail,
     config: async (c) => ({ revision: c.revision, state: "applied" }),
     disk: async () => ({ free: 100e9, reserve: 15e9 }),
+    moduleServices: async () => ["code-review", "monitoring-grafana"],
+    restart: o.restart ?? (async (service) => void restarted.push(service)),
     ...(o.now ? { now: o.now } : {}),
   });
   const call = async (method: string, path: string, body?: unknown) => {
     const res = await api.fetch(new Request(`http://updater${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
-  return { api, call, started, store, fs };
+  return { api, call, started, restarted, store, fs };
 }
 const review = { manifest_sha256: SHA, verdict: "approved" } as const;
+
+// Legacy fleet_operate restart_service (kernel/test/fleet-ops.test.ts "only a module's service"): one module service by its compose
+// name, recreated under the updater's lock; a release service, a name it doesn't run or a shell string is refused and nothing restarts.
+test("a restart recreates only a module's own service, under the lock", async () => {
+  const w = setup();
+  expect((await w.call("GET", "/services")).body).toEqual({ services: ["code-review", "monitoring-grafana"] });
+  expect(await w.call("POST", "/restart", { service: "monitoring-grafana" })).toEqual({ status: 200, body: { restarted: "monitoring-grafana" } });
+  expect((await w.call("POST", "/restart", { service: "kernel" })).body).toMatchObject({ error: "refused", why: "no module service kernel (a compose service a module runs)" });
+  expect((await w.call("POST", "/restart", { service: "a; rm -rf /" })).status).toBe(400);
+  expect((await w.call("POST", "/restart", { service: "x", extra: 1 })).status).toBe(400);
+  expect(w.restarted).toEqual(["monitoring-grafana"]);
+  const busy = setup({ lock: async () => null });
+  expect((await busy.call("POST", "/restart", { service: "code-review" })).body).toMatchObject({ error: "busy" });
+  expect(busy.restarted).toEqual([]);
+  const failing = setup({ restart: async () => { throw new Refused("restarting code-review failed: no such image"); } });
+  expect(await failing.call("POST", "/restart", { service: "code-review" })).toEqual({ status: 409, body: { error: "refused", why: "restarting code-review failed: no such image" } });
+  // Cut off by its deadline, the recreate may have happened: unknown, never refused.
+  const late = setup({ restart: async () => { throw new RestartUnknown("restarting code-review took over 5 minutes and was cut off: it may have restarted"); } });
+  expect((await late.call("POST", "/restart", { service: "code-review" })).body).toMatchObject({ error: "unknown" });
+});
 
 test("an unknown verb gets 404, and nothing else exists", async () => {
   const w = setup();

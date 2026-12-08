@@ -39,6 +39,8 @@ function pair(o: { applied?: Config[]; available?: Available | null; updateStart
     available: () => avail,
     config: async (c) => (o.applied?.push(c), { revision: c.revision, state: "applied" }),
     disk: async () => ({ free: 100e9, reserve: 15e9 }),
+    moduleServices: async () => [],
+    restart: async () => undefined,
   });
   const sent: unknown[] = [];
   const client = updaterClient(async (method, path, body) => {

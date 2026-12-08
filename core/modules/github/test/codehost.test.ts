@@ -266,6 +266,40 @@ test("merge waits and fails by the merge rule and code review's verdict, then me
   expect(json(puts[0])).toEqual({ sha: HEAD, merge_method: "squash", commit_message: expect.stringMatching(/^AidenHQ-Merge: [0-9a-f-]{36}$/) });
 }, 90_000);
 
+test("a cancelled check from a superseded run is no verdict: the raw-named aggregate and a skip over an older cancel don't hold a green head", async () => {
+  g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW } });
+  const w = g;
+  let state = mergeState({ checks: [
+    // The superseded run's checks, older by databaseId (mergeState numbers them in array order).
+    { name: "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'", conclusion: "CANCELLED" },
+    { name: "nightly-alert", conclusion: "CANCELLED" },
+    // The replacement run's: a skip and the real aggregate pass.
+    { name: "nightly-alert", conclusion: "SKIPPED" },
+    { name: "ci-required", conclusion: "SUCCESS" },
+  ] });
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/graphql") return { status: 200, body: state };
+    if (/^\/repos\/acme\/api\/pulls\/\d+\/merge$/.test(p) && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
+    return { status: 404 };
+  };
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok", result: { merged: true } });
+
+  // A required name whose only run was cancelled still fails the gate: a job cancelled on this head is red, not a wait.
+  state = mergeState({ checks: [{ name: "build", conclusion: "CANCELLED" }, { name: "ci-required", conclusion: "SUCCESS" }] });
+  expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("1 check(s) failed") });
+
+  // An unsettled aggregate (its only run cancelled, no replacement) is shown pending in pr_state's checks: Ship's CI facts then see a
+  // check still to finish, not a green head, so it takes its pending-check recovery instead of idling on a merge that can't come.
+  state = mergeState({ checks: [
+    { name: "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'", conclusion: "CANCELLED" },
+    { name: "build", conclusion: "SUCCESS" },
+  ] });
+  const shown = await w.call("pr_state", { repo: "acme/api", number: 7 });
+  expect(shown).toMatchObject({ kind: "ok", result: { checks: expect.arrayContaining([{ name: "ci-required", status: "PENDING" }]), merge: { do: "wait" } } });
+  expect((shown as { result: { checks: { name: string; status: string }[] } }).result.checks).not.toEqual(expect.arrayContaining([{ name: "ci-required", status: "CANCELLED" }]));
+}, 90_000);
+
 test("a PR over 100 files whose image scan was skipped merges unless a page of its files changes an image", async () => {
   g = await githubWorld({ publish: {}, stubs: { "code-review": REVIEW } });
   const w = g;

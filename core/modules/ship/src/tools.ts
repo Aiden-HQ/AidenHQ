@@ -3,7 +3,7 @@
 // through the kernel's `settings.save` and may only tighten (what loosens is the owner's).
 import { z, type HostApi, isMap, REPO_NAME } from "@aidenhq/core-sdk";
 import { readConfig } from "./subscriber.ts";
-import { effective, loosens, PRESETS, validate } from "./settings.ts";
+import { CAP_KEYS, effective, presetOf, loosens, PRESETS, removable, TIERS, validate } from "./settings.ts";
 
 type Dict = Record<string, unknown>;
 
@@ -11,12 +11,36 @@ const Input = z.strictObject({
   repo: z.string().regex(REPO_NAME).or(z.literal("defaults")).optional(),
   change: z.unknown().optional(),
   paused: z.boolean().optional(),
+  // Several repos' changes (and the kill switch) together: the Fleet page's pending edits.
+  edits: z.strictObject({ repos: z.record(z.string(), z.unknown()).optional(), paused: z.boolean().optional() }).optional(),
+  // The owner's: give a repo its own entry, or drop it (a fleet repo stays covered).
+  add: z.boolean().optional(),
+  remove: z.boolean().optional(),
   // Set by `hook:args`: the whole values the change computes to, and the revisions they were computed from.
   settings: z.record(z.string(), z.unknown()).optional(),
   base: z.record(z.string(), z.number()).optional(),
 });
 
-/** One entry of the raw setting changed: a preset, a map of fields merged into the entry (caps and tiers field by field), or null to drop it. */
+const RESETTABLE = new Set([
+  "enabled", "handoff", "rebase", "generated", "fix", "protected", "stop_label", "ignore_authors", "dependabot", "quiet_pr_days",
+  ...CAP_KEYS.map((k) => `caps.${k}`), ...TIERS.map((t) => `by_tier.${t}.merge`), "unwatched.merge",
+]);
+
+/** `path` ("caps.rounds", "by_tier.trivial.merge") dropped from `m`; a map it leaves empty goes with it. */
+function drop(m: Dict, path: string[]): Dict {
+  const [k, ...rest] = path;
+  const out = { ...m };
+  if (k === undefined) return out;
+  const sub = m[k];
+  if (!rest.length) delete out[k];
+  else if (isMap(sub)) {
+    const left = drop({ ...sub }, rest);
+    if (Object.keys(left).length) out[k] = left; else delete out[k];
+  }
+  return out;
+}
+
+/** One entry of the raw setting changed: a preset, a map of fields merged into the entry (caps and tiers field by field; `reset` drops fields back to the preset), or null to drop it. */
 export function applyChange(raw: unknown, repo: string, change: unknown): Dict {
   const value: Dict = structuredClone(isMap(raw) ? raw : {});
   const repos = isMap(value.repos) ? value.repos : {};
@@ -27,34 +51,78 @@ export function applyChange(raw: unknown, repo: string, change: unknown): Dict {
   else if (typeof change === "string") holder[key] = change;
   else if (isMap(change)) {
     const base: Dict = typeof old === "string" ? { preset: old } : isMap(old) ? old : {};
-    const nested = (k: string) => (isMap(change[k]) ? { [k]: { ...(isMap(base[k]) ? base[k] : {}), ...change[k] } } : {});
-    const tiers = isMap(change.by_tier) ? { by_tier: Object.fromEntries([...Object.keys(isMap(base.by_tier) ? base.by_tier : {}), ...Object.keys(change.by_tier)].map((t) => [t, { ...(isMap(base.by_tier) && isMap(base.by_tier[t]) ? base.by_tier[t] : {}), ...(isMap(change.by_tier) && isMap(change.by_tier[t]) ? change.by_tier[t] : {}) }])) } : {};
-    holder[key] = { ...base, ...change, ...nested("caps"), ...nested("unwatched"), ...tiers };
+    const { reset: asked, ...fields } = change;
+    const reset = z.array(z.string()).optional().safeParse(asked);
+    if (!reset.success) throw new Error('reset is a list of fields, such as ["caps.rounds", "by_tier.trivial.merge"]');
+    const nested = (k: string) => (isMap(fields[k]) ? { [k]: { ...(isMap(base[k]) ? base[k] : {}), ...fields[k] } } : {});
+    const tiers = isMap(fields.by_tier) ? { by_tier: Object.fromEntries([...Object.keys(isMap(base.by_tier) ? base.by_tier : {}), ...Object.keys(fields.by_tier)].map((t) => [t, { ...(isMap(base.by_tier) && isMap(base.by_tier[t]) ? base.by_tier[t] : {}), ...(isMap(fields.by_tier) && isMap(fields.by_tier[t]) ? fields.by_tier[t] : {}) }])) } : {};
+    let entry: Dict = { ...base, ...fields, ...nested("caps"), ...nested("unwatched"), ...tiers };
+    for (const p of reset.data ?? []) {
+      if (!RESETTABLE.has(p)) throw new Error(`can't reset ${p.slice(0, 40)} (one of ${[...RESETTABLE].join(", ")})`);
+      entry = drop(entry, p.split("."));
+    }
+    holder[key] = entry;
   } else throw new Error("change is a preset name (cautious or full), a map of fields, or null");
   if (repo !== "defaults") value.repos = repos;
   return value;
 }
 
-/** What one `ship_configure` call computes to against the live setting: the new value, its problems, what it loosens. */
-export function plan(input: unknown, raw: unknown, paused: boolean, fleet: string[]): { changes: Dict; summary: string[]; loosened: string[]; problems: string[] } {
+const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+const entryKey = (raw: unknown, repo: string) => Object.keys(isMap(raw) && isMap(raw.repos) ? raw.repos : {}).find((k) => sameRepo(k, repo));
+
+/** What one `ship_configure` call computes to against the live setting: the new value, its problems, what it loosens. Adding or removing a repo's entry is the owner's (`byOwner`: the Fleet page's proposal). */
+export function plan(input: unknown, raw: unknown, paused: boolean, fleet: string[], byOwner = false): { changes: Dict; summary: string[]; loosened: string[]; problems: string[] } {
   const a = Input.parse(input);
-  if (a.repo === undefined && a.paused === undefined) throw new Error("say what to change: a repo and its change, or paused");
   const changes: Dict = {};
   const summary: string[] = [];
   let loosened: string[] = [];
   let problems: string[] = [];
-  if (a.repo !== undefined) {
-    const value = applyChange(raw, a.repo, a.change);
+  const ownerOnly = (what: string) => new Error(`${what} is the owner's: ask them to do it from the Fleet page`);
+  const repoPaused = a.edits ? a.edits.paused : a.paused;
+  if (a.remove === true || a.add === true) {
+    if (a.repo === undefined || a.repo === "defaults") throw new Error("add and remove take a repo (owner/name)");
+    if (a.remove && a.add) throw new Error("add and remove are separate changes");
+    if (a.edits || repoPaused !== undefined) throw new Error("adding or removing a repo is its own change: pause separately");
+    if (!byOwner) throw ownerOnly(a.remove ? "removing a repo" : "adding a repo");
+    const key = entryKey(raw, a.repo);
+    let value: Dict;
+    if (a.remove) {
+      if (!removable(a.repo, fleet, key !== undefined)) throw new Error(`${a.repo} has no entry of its own to remove (a fleet repo stays covered)`);
+      const repo = a.repo;
+      const base: Dict = structuredClone(isMap(raw) ? raw : {});
+      base.repos = Object.fromEntries(Object.entries(isMap(base.repos) ? base.repos : {}).filter(([k]) => !sameRepo(k, repo)));
+      value = base;
+      summary.push(`${a.repo}: removed from Ship`);
+    } else {
+      if (key !== undefined) throw new Error(`${a.repo} is already on Ship: change it in the table`);
+      // No `change` is an empty entry that follows the defaults.
+      value = applyChange(raw, a.repo, a.change ?? {});
+      summary.push(`${a.repo}: added to Ship`);
+    }
+    changes.ship = value;
+    return { changes, summary, loosened: [], problems: validate(value) };
+  }
+  const repos: [string, unknown][] = a.edits ? Object.entries(a.edits.repos ?? {}) : a.repo !== undefined ? [[a.repo, a.change]] : [];
+  if (!repos.length && repoPaused === undefined) throw new Error("say what to change: a repo and its change, or paused");
+  if (a.edits && (a.repo !== undefined || a.paused !== undefined)) throw new Error("use edits (its own paused too) or repo, change and paused, not both");
+  if (repos.length) {
+    let value: unknown = raw;
+    for (const [r, change] of repos) {
+      if (r !== "defaults" && !REPO_NAME.test(r)) throw new Error(`${r.slice(0, 100)} isn't owner/name`);
+      // Dropping a repo's entry takes it off Ship: the owner's, like Remove.
+      if (!byOwner && change === null && r !== "defaults" && removable(r, fleet, entryKey(value, r) !== undefined)) throw ownerOnly("removing a repo");
+      value = applyChange(value, r, change);
+      summary.push(`${r} changed`);
+    }
     problems = validate(value);
     changes.ship = value;
     loosened = loosens(raw, value, fleet);
-    summary.push(`${a.repo} changed`);
   }
-  if (a.paused !== undefined) {
-    changes.ship_paused = a.paused;
-    summary.push(a.paused ? "ship paused" : "ship resumed");
+  if (repoPaused !== undefined) {
+    changes.ship_paused = repoPaused;
+    summary.push(repoPaused ? "ship paused" : "ship resumed");
     // Resuming the kill switch is the owner's, whatever an agent last saw.
-    if (!a.paused && paused) loosened.push("paused");
+    if (!repoPaused && paused) loosened.push("paused");
   }
   return { changes, summary, loosened, problems };
 }
@@ -68,9 +136,25 @@ export const shipTools = {
 
   ship_status: async (input: unknown, ctx: HostApi) => {
     const only = isMap(input) && typeof input.repo === "string" ? input.repo.toLowerCase() : undefined;
-    const { paused } = await readConfig(ctx);
+    const { raw, paused, fleet } = await readConfig(ctx);
     const { rows } = await ctx.db.query("select repo, number, state, via, held_why, at from adoptions where state in ('held', 'stopped') and ($1::text is null or repo = $1) order by at", [only ?? null]);
-    return { paused, holds: rows.map((r) => ({ repo: r.repo, number: r.number, state: r.state, why: r.held_why })) };
+    const r = isMap(raw) && isMap(raw.repos) ? raw.repos : {};
+    // Each listed repo (an entry of its own, or one of the fleet's named repos): its preset, whether it follows the defaults, and the headline settings.
+    const names = [...new Set([...Object.keys(r), ...fleet.filter((f) => !f.includes("*"))])].filter((n) => !only || n.toLowerCase() === only);
+    const repos = names.map((n) => {
+      const key = entryKey(raw, n);
+      const entry = key === undefined ? undefined : r[key];
+      const own = isMap(entry) ? Object.fromEntries(Object.entries(entry).filter(([k]) => k !== "preset")) : {};
+      const s = effective(raw, n, fleet);
+      return { repo: n, removable: removable(n, fleet, key !== undefined), preset: presetOf(raw, n), enabled: !!s?.enabled, handoff: s?.handoff, by_tier: s?.by_tier, unwatched: s?.unwatched, settings: s, own, inherits: !(isMap(entry) && "preset" in entry) && typeof entry !== "string", over: Object.keys(own) };
+    });
+    const defaults = isMap(raw) ? raw.defaults : undefined;
+    return {
+      paused,
+      repos,
+      defaults: { preset: presetOf(raw, "*/*"), own: isMap(defaults) ? Object.fromEntries(Object.entries(defaults).filter(([k]) => k !== "preset")) : {}, settings: effective(raw, "*/*", ["*/*"]) },
+      holds: rows.map((x) => ({ repo: x.repo, number: x.number, state: x.state, why: x.held_why })),
+    };
   },
 
   ship_configure: async (input: unknown, ctx: HostApi) => {
@@ -84,7 +168,7 @@ export const shipTools = {
     }
     // The owner's page takes back its last edit with an empty call: the proposal clears, the Board's bar goes away.
     if (isMap(input) && Object.keys(input).length === 0) return { changes: [], _aidenhq: { settings_change: [] } };
-    const p = plan(input, raw, paused, fleet);
+    const p = plan(input, raw, paused, fleet, true);
     if (p.problems.length) throw new Error(`that setting wouldn't work: ${p.problems.join("; ")}`);
     return { changes: p.summary, _aidenhq: { settings_change: Object.entries(p.changes).map(([key, value]) => ({ kind: "setting", key, value })) } };
   },

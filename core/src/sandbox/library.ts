@@ -4,6 +4,8 @@ import { isMap, type Refusal, refuse, type TreeEntry } from "../kinds/index.ts";
 // `code.library_change`: an agent's change to its own skills and routines, legacy's `self_change` kinds `skill`, `skills` and
 // `routine_def`, as a module proposal against the instance's local module `library` (propose.ts is the one path that changes
 // module files). The files are built here from the module as it is at the instance's main; the AI reviewer reads the write.
+// A routine an agent's own module already declares (a seeded "Improve <name>", its key `<agent>-<key>`) is edited in that
+// module's manifest instead: writing it to the library would leave the original in place and compile as a duplicate.
 
 const SkillId = z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9-]*$/);
 export const LIBRARY = "library";
@@ -13,7 +15,8 @@ const SKILL_MAX = 20_000;
 const Change = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("skill"), name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,60}$/), text: z.string().min(1).max(SKILL_MAX) }),
   z.strictObject({ kind: z.literal("skills"), agent: z.string().optional(), add: z.array(SkillId).max(50).optional(), remove: z.array(SkillId).max(50).optional() }),
-  z.strictObject({ kind: z.literal("routine_def"), key: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/), routine: z.record(z.string(), z.unknown()).optional(), delete: z.literal(true).optional() }),
+  // The seed compile's routine key allows `_`; a joined key (`<agent>-<key>`) must be addressable either way.
+  z.strictObject({ kind: z.literal("routine_def"), key: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/), routine: z.record(z.string(), z.unknown()).optional(), delete: z.literal(true).optional() }),
 ]);
 export const LibraryArgs = z.strictObject({ changes: z.array(Change).min(1).max(10), why: z.string().min(1).max(1000) });
 const Frontmatter = z.looseObject({ name: z.string().optional(), description: z.string().trim().min(1).refine((d) => !d.includes("\n"), "one line") });
@@ -37,20 +40,25 @@ export function filesOf(entries: TreeEntry[] | undefined, dir = `modules/${LIBRA
 
 const text = (v: Record<string, unknown>) => Bun.YAML.stringify(v, null, 2);
 
-/** The `library` module's files with the caller's changes applied, or the refusal naming what is wrong. */
-export function applyLibrary(existing: Record<string, string> | undefined, caller: { key: string; module: string | null }, args: z.infer<typeof LibraryArgs>): { files: Record<string, string>; plan: string } | Refusal {
+/** The module's files (`module`, the library unless a routine's declaring module) with the caller's changes applied, or the refusal naming what is wrong. */
+export function applyLibrary(existing: Record<string, string> | undefined, caller: { key: string; module: string | null }, args: z.infer<typeof LibraryArgs>, module: string = LIBRARY): { files: Record<string, string>; plan: string } | Refusal {
   const files = { ...(existing ?? {}) };
   let manifest: Record<string, unknown>;
+  let parsed: unknown;
   try {
-    const parsed = files["manifest.yaml"] === undefined ? undefined : Bun.YAML.parse(files["manifest.yaml"]);
-    manifest = isMap(parsed) ? parsed : { protocol: 2, name: LIBRARY, title: "Library", description: "The agents' own skills and routines." };
+    parsed = files["manifest.yaml"] === undefined ? undefined : Bun.YAML.parse(files["manifest.yaml"]);
   } catch {
-    return refuse("bad_library", "the library module's manifest.yaml is not YAML: fix it in the instance repository first");
+    return refuse("bad_library", `modules/${module}/manifest.yaml is not YAML: fix it in the instance repository first`);
   }
+  // Only the library may be created here: a local module already exists (its manifest declares the routine being edited).
+  if (!isMap(parsed) && module !== LIBRARY) return refuse("bad_module", `modules/${module}/manifest.yaml is missing: fix it in the instance repository first`);
+  manifest = isMap(parsed) ? parsed : { protocol: 2, name: LIBRARY, title: "Library", description: "The agents' own skills and routines." };
   const routines = isMap(manifest.routines) ? { ...manifest.routines } : {};
   const added = isMap(manifest.agent_skills) ? { ...manifest.agent_skills } : {};
   const lines: string[] = [];
   for (const ch of args.changes) {
+    // Skills live in the library's folder only; a routine may be edited in its declaring module.
+    if (ch.kind !== "routine_def" && module !== LIBRARY) return refuse("bad_module", `${ch.kind} is a library change: modules/${module} declares only the routine`);
     if (ch.kind === "skill") {
       const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(ch.text);
       // The loader's own reading of the frontmatter: text that does not parse as YAML is no skill.
@@ -92,18 +100,38 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
       lines.push(`routine ${full}`);
     }
   }
-  // Every skill the list names from the library exists in it after these changes.
-  const ids = new Set(Object.keys(files).flatMap((f) => /^skills\/([^/]+)\/SKILL\.md$/.exec(f)?.[1] ?? []));
-  for (const list of Object.values(added)) for (const id of z.array(z.string()).catch([]).parse(list)) if (id.startsWith(`${LIBRARY}.`) && !ids.has(id.slice(LIBRARY.length + 1))) return refuse("bad_skills", `${id} is not a skill of the library`);
+  // Every skill the list names from the library exists in it after these changes. Only the library's own skills are checked:
+  // another module's agent_skills name library skills that live in the library's folder, not the one being edited here.
+  if (module === LIBRARY) {
+    const ids = new Set(Object.keys(files).flatMap((f) => /^skills\/([^/]+)\/SKILL\.md$/.exec(f)?.[1] ?? []));
+    for (const list of Object.values(added)) for (const id of z.array(z.string()).catch([]).parse(list)) if (id.startsWith(`${LIBRARY}.`) && !ids.has(id.slice(LIBRARY.length + 1))) return refuse("bad_skills", `${id} is not a skill of the library`);
+  }
   if (Object.keys(routines).length) manifest.routines = routines;
   else delete manifest.routines;
   if (Object.keys(added).length) manifest.agent_skills = added;
   else delete manifest.agent_skills;
-  // A routine runs its agent of another module: the library requires that module.
-  if (caller.module !== null && caller.module !== LIBRARY && Object.values(routines).some((r) => isMap(r) && r.agent === caller.key)) {
+  // A routine runs its agent of another module: the library requires that module (the caller's own module declares its own routine).
+  if (module === LIBRARY && caller.module !== null && caller.module !== LIBRARY && Object.values(routines).some((r) => isMap(r) && r.agent === caller.key)) {
     const requires = z.array(z.string()).catch([]).parse(manifest.requires);
     manifest.requires = [...new Set([...requires, caller.module])];
   }
   files["manifest.yaml"] = text(manifest);
   return { files, plan: `${args.why}\n\nChanges by ${caller.key}: ${lines.join(", ")}.` };
+}
+
+/** The module a `routine_def` key resolves to: the caller's own local module when its manifest already declares
+ * `<caller key>-<key>` (a seeded "Improve <name>" routine lives there), else the library for a new one. A manifest that
+ * is not YAML is refused rather than sent to the library, where a routine it declares would be duplicated. */
+export function routineModule(caller: { key: string; module: string | null }, key: string, callerManifest: string | undefined): string | Refusal {
+  if (!caller.module || caller.module === LIBRARY) return LIBRARY;
+  // No manifest, no local module: nothing declares the routine, so it is a new library routine.
+  if (callerManifest === undefined) return LIBRARY;
+  let parsed: unknown;
+  try {
+    parsed = Bun.YAML.parse(callerManifest);
+  } catch {
+    return refuse("bad_module", `modules/${caller.module}/manifest.yaml is not YAML: fix it in the instance repository first`);
+  }
+  const routines = isMap(parsed) && isMap(parsed.routines) ? parsed.routines : undefined;
+  return routines && Object.hasOwn(routines, `${caller.key}-${key}`) ? caller.module : LIBRARY;
 }

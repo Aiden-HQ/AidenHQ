@@ -137,8 +137,8 @@ const tip = async (r: Rig, branch: string, repo = "demo") => {
 };
 
 // An agent granted both pushes whose body files the given calls on its first work item, keeping each result by name.
-async function pusher(r: Rig, key = "eng") {
-  const a = await r.x.agent(key);
+async function pusher(r: Rig, key = "eng", module?: string) {
+  const a = await r.x.agent(key, false, module);
   for (const t of ["push", "push_reviewed", "code_session", "propose_module", "library_change"]) await r.x.tx((x) => grant(x, a, "code", t));
   const got = new Map<string, ToolResult>();
   const calls: { name: string; tool: string; args: unknown }[] = [];
@@ -456,6 +456,32 @@ test("a library change lands the local library module's files in one commit, on 
   await p.push({ name: "again", tool: "library_change", args: { changes: [{ kind: "skills", remove: ["library.owner-taste"] }], why: "taste moved to the reviewer" } });
   expect(code(p.got.get("again"))).toBe("ok");
   expect(await git(r.dir, "--git-dir", inst, "show", `${await main()}:modules/library/manifest.yaml`)).not.toContain("agent_skills");
+}, 60_000);
+
+test("a routine change to a routine the agent's own module declares lands in that module, not the library", async () => {
+  const r = await setup();
+  const p = await pusher(r, "eng", "design");
+  const inst = join(r.remotes, "instance.git");
+  const main = async () => (await git(r.dir, "--git-dir", inst, "rev-parse", "main")).trim();
+  // The instance's main carries the caller's local module `design`, declaring the seeded `<key>-improve_note` routine.
+  const seed = join(r.dir, "seed-design");
+  await git(r.dir, "clone", "-q", join(r.remotes, "instance.git"), seed);
+  const designManifest = "protocol: 2\nname: design\ntitle: Design\ndescription: Design module\nagents:\n  eng: { name: Eng, description: d }\nroutines:\n  eng-improve_note: { title: Improve Eng, agent: eng, description: d, schedules: [{ schedule: '0 9 * * 1' }] }\n";
+  mkdirSync(join(seed, "modules/design"), { recursive: true });
+  await Bun.write(join(seed, "modules/design/manifest.yaml"), designManifest);
+  await git(seed, "add", "-A");
+  await git(seed, "commit", "-qm", "seed design module");
+  await git(seed, "push", "-q", "origin", "main");
+  const base = await main();
+  await p.push({ name: "local", tool: "library_change", args: { changes: [{ kind: "routine_def", key: "improve_note", routine: { title: "Improve Eng", description: "Read the taste skill.", schedules: [{ schedule: "0 20 * * 1" }] } }], why: "the seeded routine's schedule moved" } });
+  expect(code(p.got.get("local"))).toBe("ok");
+  const landed = await main();
+  expect(await git(r.dir, "--git-dir", inst, "rev-parse", `${landed}^`)).toBe(base);
+  // The commit is the declaring module's folder only; the library is untouched.
+  expect((await git(r.dir, "--git-dir", inst, "diff", "--name-only", base, landed)).split("\n").sort()).toEqual(["modules/design/PLAN.md", "modules/design/manifest.yaml"]);
+  const next = z.object({ routines: z.record(z.string(), z.unknown()) }).parse(Bun.YAML.parse(await git(r.dir, "--git-dir", inst, "show", `${landed}:modules/design/manifest.yaml`)));
+  expect(next.routines["eng-improve_note"]).toMatchObject({ agent: "eng", description: "Read the taste skill.", schedules: [{ schedule: "0 20 * * 1" }] });
+  await expect(git(r.dir, "--git-dir", inst, "show", `${landed}:modules/library/manifest.yaml`)).rejects.toThrow();
 }, 60_000);
 
 test("a module proposal writes only its module path at its base", async () => {

@@ -445,6 +445,13 @@ test("the UI testing page is a served view over tools Design declares, with the 
   expect(view.contents[0]?.text).toContain("/*kit:js*/");
   // The page's reads: each app with its last run, and the recent runs.
   await setting(h, "ui_testing", { apps: [APP] });
-  expect(await tool(h, "design_overview", {})).toMatchObject({ ok: { apps: [{ name: "acme" }] } });
+  expect(await tool(h, "design_overview", {})).toMatchObject({ ok: { apps: [{ name: "acme", login: false, today_usd: 0 }] } });
+  expect(await tool(h, "design_apps", {})).toMatchObject({ ok: { apps: [{ name: "acme", login: false }] } });
+  // A supplied login is reported as set (never its contents), for that app only.
+  h.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { login_url: "https://acme.example.com/login", username: "u", password: "hunter2-secret" } }));
+  const withLogin = JSON.stringify(await tool(h, "design_overview", {}));
+  expect(withLogin).toContain('"login":true');
+  expect(withLogin).not.toContain("hunter2-secret");
+  expect(await tool(h, "design_apps", {})).toMatchObject({ ok: { apps: [{ name: "acme", login: true }] } });
   expect(await tool(h, "design_runs", { limit: 12 })).toEqual({ ok: { runs: [] } });
 });
