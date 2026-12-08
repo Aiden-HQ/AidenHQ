@@ -2,7 +2,7 @@
 // failed), a failed or skipped suite is judged as the gate script says, and the PR title is the `title` workflow's alone.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -54,4 +54,12 @@ test("core's PR fast tier reads its files from package.json's test script, minus
   const timings = JSON.parse(read("core/test/timings.json")).files as Record<string, number>;
   const slow = Object.entries(timings).filter(([, ms]) => ms > 3000).map(([f]) => f);
   for (const f of slow) assert.ok(!files.includes(`./${f}`), `${f} is over 3 s`);
+  // The slow files the diff can break join the same pool (one `bun test --shard=k/4` argument list), and a plain PR adds none.
+  const dir = mkdtempSync(join(tmpdir(), "ci-slow-"));
+  writeFileSync(join(dir, "slow-added"), "./test/flows/google.test.ts\n");
+  const withAdded = execFileSync("bash", ["-c", `${step}\nfast`], {
+    cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LEG: "fast-1/4", RUNNER_TEMP: dir },
+  }).split("\n").filter(Boolean);
+  assert.ok(withAdded.includes("./test/flows/google.test.ts"), "an added slow file is not in the fast pool");
+  assert.equal(withAdded.filter((f) => f === "./test/flows/google.test.ts").length, 1, "an added slow file is listed twice");
 });

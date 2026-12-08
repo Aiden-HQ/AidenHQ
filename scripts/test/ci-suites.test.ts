@@ -4,10 +4,14 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { shard, suitesFor } from "../../.github/ci/select.ts";
+import { shard, slowFor, suitesFor } from "../../.github/ci/select.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const map = JSON.parse(readFileSync(`${root}.github/ci/areas.json`, "utf8"));
+const timings = JSON.parse(readFileSync(`${root}core/test/timings.json`, "utf8")).files as Record<string, number>;
+// core/package.json's `test` roots: exactly the roots the fast tier builds its pool from.
+const roots = (JSON.parse(readFileSync(`${root}core/package.json`, "utf8")).scripts.test as string)
+  .split(/\s+/).filter((t) => t.startsWith("./")).map((t) => t.replace(/^\.\//, "").replace(/\/$/, ""));
 
 for (const dir of ["scripts", "kernel"]) {
   test(`every ${dir}/test file Bun discovers runs in exactly one suite`, () => {
@@ -60,4 +64,32 @@ test("a docs-only or contributor-markdown change selects the lint suite, which r
   for (const f of ["docs/design/access.md", "CLAUDE.md", "GLOSSARY.md", "README.md"]) assert.deepEqual(suitesFor(map, [f]), { all: false, names: ["lint"] }, f);
   // Handbook sections are runtime text the compiler suites assert, so they run those too.
   assert.ok(suitesFor(map, ["scripts/prompts/untrusted.md"]).names.includes("lint"));
+});
+
+test("a PR that touches a slow test file adds it to the fast pool", () => {
+  // google.test.ts (113 s) is over 3 s, so the fast tier leaves it out; a PR that edits it must still run it.
+  assert.deepEqual(slowFor(timings, ["core/test/flows/google.test.ts"], roots), ["test/flows/google.test.ts"]);
+});
+
+test("a PR that touches a module anywhere adds that module's slow test files", () => {
+  // A change to core/modules/design/manifest.yaml, not its test dir, must still run design.test.ts (64 s).
+  assert.deepEqual(slowFor(timings, ["core/modules/design/manifest.yaml"], roots), ["modules/design/test/design.test.ts", "modules/design/test/legacy-import.test.ts"]);
+  // A changed file of an untouched module, or of the root modules/ tree (not core's), adds nothing.
+  assert.deepEqual(slowFor(timings, ["core/modules/design/manifest.yaml"], roots).filter((f) => f.startsWith("modules/google/")), []);
+  assert.deepEqual(slowFor(timings, ["modules/design/manifest.yaml"], roots), []);
+});
+
+test("a PR that touches no slow file and no module directory adds nothing, so its fast list is today's", () => {
+  assert.deepEqual(slowFor(timings, ["core/src/loop/codex-body.ts", "core/test/flows/migrations.test.ts"], roots), []);
+  assert.deepEqual(slowFor(timings, [], roots), []);
+});
+
+test("a diff with no base adds every slow file of the fast tier, not the restart or bench tiers", () => {
+  const every = slowFor(timings, null, roots);
+  const slow = Object.entries(timings)
+    .filter(([f, ms]) => ms > 3000 && roots.some((r) => f === r || f.startsWith(`${r}/`))).map(([f]) => f).sort();
+  assert.deepEqual(every, slow);
+  assert.ok(every.includes("test/flows/google.test.ts"));
+  assert.ok(every.includes("modules/design/test/design.test.ts"));
+  for (const f of every) assert.ok(!f.startsWith("test/restart/") && !f.startsWith("test/bench/"), `${f} is another tier`);
 });

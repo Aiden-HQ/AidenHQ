@@ -5,7 +5,7 @@
 // docs/ nor Markdown. A counted file under `everything` (CI's own definition, shared code) or under no suite's paths selects every suite. A suite's
 // `ignore` lists files and folders under its paths that it does not need (another suite's tests, say).
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 export interface Suite { name: string; dir?: string; paths: string[]; ignore?: string[]; noClaim?: boolean; main?: boolean; secs?: number; run?: string; job?: string }
 export interface AreaMap { markdown: string[]; everything: string[]; suites: Suite[] }
@@ -77,6 +77,22 @@ export function plan(tests: (Test & { job?: string })[]) {
   return { shards };
 }
 
+/**
+ * The slow core-pg files a change can break, core-relative: every file `timings` records over 3 s, under one of `roots` (the fast
+ * tier's test roots from core/package.json), that the diff touches, and every such file of a module the diff touches anywhere
+ * under core/modules/<name>/ (a manifest or a source file breaks the module's suite as surely as its test dir does: a manifest once
+ * added a tool with no stand-in in the world its suite builds). The roots keep the restart and bench tiers (which run only on
+ * main) out of a PR leg. `null` files are a diff that can't be computed: every slow file, so a change fails closed instead of
+ * skipping what it can't see. `files` are repo-relative, as `git diff --name-only` from the root prints them.
+ */
+const SLOW_MS = 3000;
+export function slowFor(timings: Record<string, number>, files: string[] | null, roots: string[]): string[] {
+  const slow = Object.entries(timings).filter(([f, ms]) => ms > SLOW_MS && roots.some((r) => under(f, r))).map(([f]) => f);
+  if (files === null) return slow.sort();
+  const touched = new Set(files.map((f) => /^core\/modules\/([^/]+)\//.exec(f)?.[1]).filter((m): m is string => m !== undefined));
+  return slow.filter((f) => files.includes(`core/${f}`) || touched.has(/^modules\/([^/]+)\//.exec(f)?.[1] ?? "")).sort();
+}
+
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20 }).trim();
 // --no-renames: a moved file lists both its old and its new path, so the suites of both sides run.
 const changed = (a: string, b: string) => git("diff", "--name-only", "--no-renames", a, b).split("\n").filter(Boolean);
@@ -99,4 +115,19 @@ function main() {
   process.stdout.write(`${JSON.stringify({ tests, ...plan(tests) })}\n`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+/** `select.ts slow`: the paths (as `./x.test.ts`, core-relative) the PR's fast legs add from BASE..HEAD; a missing base prints every one. */
+function slow() {
+  const files = (JSON.parse(readFileSync("core/test/timings.json", "utf8")).files) as Record<string, number>; // as: timings.json
+  const roots = String((JSON.parse(readFileSync("core/package.json", "utf8")).scripts.test))
+    .split(/\s+/).filter((t) => t.startsWith("./")).map((t) => t.replace(/^\.\//, "").replace(/\/$/, ""));
+  const base = process.env.BASE, head = process.env.HEAD;
+  let changedFiles: string[] | null = null;
+  if (base && !/^0+$/.test(base) && head) { try { changedFiles = changed(base, head); } catch { changedFiles = null; } }
+  if (changedFiles === null) console.error("Every slow file: there is no base commit to diff");
+  // A path the tree lacks (a file the diff deletes) is nothing to run; bun ignores a path it can't find without a word.
+  const run = slowFor(files, changedFiles, roots).filter((f) => existsSync(`core/${f}`)).map((f) => `./${f}`);
+  process.stdout.write(run.join("\n").concat("\n"));
+}
+
+if (process.argv[2] === "slow") slow();
+else if (import.meta.url === `file://${process.argv[1]}`) main();
