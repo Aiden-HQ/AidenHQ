@@ -127,7 +127,7 @@ const updateInput = z.object({
 
 export const writes: Record<string, Write> = {
   github_issue_comment: write(
-    "Post a comment, signed by you, on a GitHub issue or pull request. Markdown body; it can't be edited or deleted from here. On the product repo (the github_product_repo setting) and the maintained repos (the maintainer_repos setting; refused there while the issue's fix label is untrusted) owner data (names, emails, hosts, IPs, account and chat ids, uuids, credentials) is replaced with `[redacted]` before it is sent, and a form the rewrite can't reach refuses the whole comment.",
+    "Post a comment, as AidenHQ's GitHub App where it is installed (else as the owner) and signed by you, on a GitHub issue or pull request. Markdown body; it can't be edited or deleted from here. On the product repo (the github_product_repo setting) and the maintained repos (the maintainer_repos setting; refused there while the issue's fix label is untrusted) owner data (names, emails, hosts, IPs, account and chat ids, uuids, credentials) is replaced with `[redacted]` before it is sent, and a form the rewrite can't reach refuses the whole comment.",
     z.object({ ...ref, body: z.string().min(1).max(60_000) }),
     async (a, { gh, ctx }) => {
       const r = parseRef(a);
