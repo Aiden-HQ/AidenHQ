@@ -656,7 +656,7 @@ export async function authorityFor(w: W, actor: Actor): Promise<Authority> {
 
 // A comment's authority comes from its verified author, never from its caller.
 /** `operator`: the owner's operator (their own Claude, through the owner MCP) posted it for them; only code that knows how it came in sets it. */
-export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; operator?: boolean; effect?: { key: string; item: string }; due?: Date; hold?: boolean }): Promise<string> {
+export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; operator?: boolean; effect?: { key: string; item: string }; due?: Date; hold?: boolean; attach?: boolean }): Promise<string> {
   if (b.effect) {
     const c = await claimEffect(w, b.effect.key, b.effect.item, "comment");
     if (!c.fresh) return c.ref;
@@ -696,7 +696,7 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   );
   const id = z.string().parse(rows[0]?.id);
   // Anything said on a settled chat brings it back to the active list.
-  await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, task]);
+  if (!b.attach) await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, task]);
   await emit(w, "comment.added", { actor: b.by, task, body: { comment: id }, sourceId: `comment:${id}` });
   const fromTask = b.by.kind === "agent" ? await attemptTask(w, b.by.attempt) : undefined;
   const starts = b.by.kind !== "agent" || (await startsWork(w, task, b.by.agent));
@@ -704,7 +704,7 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   const scheduled = fromTask && fromTask !== task ? (await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'kind' = 'schedule'", [w.ws, fromTask])).rowCount === 1 : false;
   // The work it wakes keeps the authority it was asked with: a check-in lends it none.
   const resumed = scheduled ? z.object({ created_authority: Authority }).parse((await w.tx.query("select created_authority from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]).created_authority : undefined;
-  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), ...(scheduled ? { fromRoutine: true } : {}), authority: resumed === "external" ? "external" : authority, ownerPrincipal, body, ...(operator ? { operator } : {}), ...(starts ? {} : { starts: false }) }, b.by, b.due, b.hold);
+  await applyTask(w, task, { kind: "comment", id, from: b.by, ...(fromTask ? { fromTask } : {}), ...(scheduled ? { fromRoutine: true } : {}), authority: resumed === "external" ? "external" : authority, ownerPrincipal, body, ...(operator ? { operator } : {}), ...(starts ? {} : { starts: false }), ...(b.attach ? { attach: true } : {}) }, b.by, b.due, b.hold);
   if (b.effect) await recordEffect(w, b.effect.key, id);
   return id;
 }

@@ -23,7 +23,8 @@ export type TaskEvent =
   // `starts: false`: an agent that is neither the task's asker nor a fleet overseer wrote it, so it starts no work (the sender is told once).
   // `fromRoutine`: written from a routine's run of another task (a check-in): new input even from the assignee.
   // `operator`: the owner's operator posted it for them (set in code, see `comment`).
-  | { kind: "comment"; id?: string; from: Actor; fromTask?: TaskId; fromRoutine?: boolean; authority: Authority; ownerPrincipal: boolean; body: string; operator?: boolean; starts?: boolean }
+  // `attach`: context only, recorded on the task and waking nothing.
+  | { kind: "comment"; id?: string; from: Actor; fromTask?: TaskId; fromRoutine?: boolean; authority: Authority; ownerPrincipal: boolean; body: string; operator?: boolean; starts?: boolean; attach?: boolean }
   // `quiet`: a task parked on a team address no member can take wakes nobody.
   | { kind: "assign"; to: Assignee; by: Actor; authority: Authority; quiet?: boolean }
   | { kind: "wait"; on: WaitOn }
@@ -56,6 +57,8 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
   const enqueue = (input: Input, comment?: string): TaskEffect[] => (agent ? [{ kind: "enqueue", agent, input, ...(comment ? { comment } : {}) }] : []);
   switch (e.kind) {
     case "comment": {
+      // Context only: the comment is on the task and nothing wakes, resumes or reopens.
+      if (e.attach) return { state: t, effects: [] };
       const input: Input = { sender: e.from, authority: e.authority, body: { kind: "comment", body: e.body, ...(e.operator ? { operator: true } : {}) } };
       // The assignee's own words are its output, never new input for it, except a check-in's (a routine's run) on another task.
       const own = e.from.kind === "agent" && e.from.agent === agent && e.fromRoutine !== true;

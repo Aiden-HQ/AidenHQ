@@ -153,7 +153,7 @@ test("the owner's thread is its own chat, the DM's its channel chat, and a later
     await s.post({ id: "D0DM:1", text: "cc Ada in the DM", owner: true, resource: "D0DM" });
     await pass(s.w);
     await claimIs(s, "filed", 3);
-    await s.post({ id: "C0TEAM:100.3", text: "again in the first thread", owner: true, resource: "C0TEAM", thread: "100.1" });
+    await s.post({ id: "C0TEAM:100.3", text: "cc Ada again in the first thread", owner: true, resource: "C0TEAM", thread: "100.1" });
     await pass(s.w);
     // Two thread chats and the DM's one: the DM's is the channel chat, with no conversation; each thread names its own.
     const chats = z.array(z.object({ id: z.string(), conversation: z.string().nullable(), conversation_channel: z.string().nullable(), conversation_thread: z.string().nullable(), conversation_url: z.string().nullable() })).parse(await s.chats(s.ada));
@@ -164,7 +164,7 @@ test("the owner's thread is its own chat, the DM's its channel chat, and a later
     // The first thread's chat holds both its lines; the DM's its one. Each thread's chat is one chat on the Board.
     expect((await s.w.q("select count(*)::int as n from core.tasks where chat_agent = $1", [s.ada]))[0]).toMatchObject({ n: 3 });
     const held = async (conversation: string | null) => (await s.w.q("select c.body from core.comments c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id where t.chat_agent = $1 and t.conversation is not distinct from $2::text order by c.at", [s.ada, conversation])).map((r) => String(r.body));
-    expect(await held(`${CONN}|acct|C0TEAM|100.1`)).toEqual(["cc Ada look at this", "again in the first thread"]);
+    expect(await held(`${CONN}|acct|C0TEAM|100.1`)).toEqual(["cc Ada look at this", "cc Ada again in the first thread"]);
     expect(await held(`${CONN}|acct|C0TEAM|200.2`)).toEqual(["cc Ada and this one"]);
     expect(await held(null)).toEqual(["cc Ada in the DM"]);
     // The thread chat's first run carries the summons' own conversation and message, so the agent can fetch the thread it answers.
@@ -201,7 +201,7 @@ test("the owner's reply in a DM thread opens that thread's chat, apart from the 
     await claimIs(s, "filed");
     // The DM's timeline is the agent's channel chat: the one `agents.chat_task` names, with no conversation of its own.
     expect(await s.chats(s.ada)).toEqual([{ id: expect.any(String), conversation: null, conversation_channel: null, conversation_thread: null, conversation_url: null }]);
-    await s.post({ id: "D1:2", text: "and in this thread", owner: true, resource: "D1", thread: "1" });
+    await s.post({ id: "D1:2", text: "cc Ada and in this thread", owner: true, resource: "D1", thread: "1" });
     await pass(s.w);
     await until("the follow-up lands", async () => (await s.chats(s.ada)).length === 2 && true, 15_000);
     const chats = await s.chats(s.ada);
@@ -214,7 +214,7 @@ test("the owner's reply in a DM thread opens that thread's chat, apart from the 
     expect(context.body).toMatchObject({ conversation: `${CONN}|acct|D1|1`, message: "D1:2" });
     const held = async (thread: string | null) => (await s.w.q("select c.body from core.comments c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id where t.chat_agent = $1 and t.conversation_thread is not distinct from $2::text order by c.at", [s.ada, thread])).map((r) => String(r.body));
     expect(await held(null)).toEqual(["cc Ada start here"]);
-    expect(await held("1")).toEqual(["and in this thread"]);
+    expect(await held("1")).toEqual(["cc Ada and in this thread"]);
   }));
 
 test("a thread reply that arrives while the DM's summons is pending opens its own chat", async () => {
@@ -224,7 +224,7 @@ test("a thread reply that arrives while the DM's summons is pending opens its ow
     await s.post({ id: "D2:1", text: "cc Ada start here", owner: true, resource: "D2" });
     await pass(s.w);
     await until("the source is asked", async () => gate.open !== undefined, 15_000);
-    await s.post({ id: "D2:2", text: "under the first line", owner: true, resource: "D2", thread: "1" });
+    await s.post({ id: "D2:2", text: "cc Ada under the first line", owner: true, resource: "D2", thread: "1" });
     await pass(s.w);
     gate.open?.("ok");
     await claimIs(s, "filed");
@@ -233,7 +233,7 @@ test("a thread reply that arrives while the DM's summons is pending opens its ow
     expect(chats.map((c) => c.conversation_thread)).toEqual([null, "1"]);
     const held = async (thread: string | null) => (await s.w.q("select c.body from core.comments c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id where t.chat_agent = $1 and t.conversation_thread is not distinct from $2::text order by c.at", [s.ada, thread])).map((r) => String(r.body));
     expect(await held(null)).toEqual(["cc Ada start here"]);
-    expect(await held("1")).toEqual(["under the first line"]);
+    expect(await held("1")).toEqual(["cc Ada under the first line"]);
   });
 });
 
@@ -244,13 +244,13 @@ test("the owner's follow-up on a colleague's thread keeps that thread's task", (
     await pass(s.w);
     await claimIs(s, "filed");
     const [filed] = await s.tasksOf(s.ada);
-    await s.post({ id: "C0TEAM:9.2", text: "use the second option", owner: true, resource: "C0TEAM", thread: "9.1" });
+    await s.post({ id: "C0TEAM:9.2", text: "cc Ada use the second option", owner: true, resource: "C0TEAM", thread: "9.1" });
     await pass(s.w);
     // The owner's line lands on that same thread's task, never a second chat or a follow-up on the timeline.
     expect((await s.tasksOf(s.ada)).map((t) => t.id)).toEqual([filed.id]);
     const comments = (await s.w.q("select body from core.comments where task_id = $1 order by at", [filed.id])).map((r) => String(r.body));
     expect(comments[0]).toContain("Ada, the options are A and B");
-    expect(comments[1]).toBe("use the second option");
+    expect(comments[1]).toBe("cc Ada use the second option");
     expect(comments).toHaveLength(2);
   }));
 
@@ -282,17 +282,17 @@ test("a thread under a later top-level DM message opens that thread's chat, not 
     await s.post({ id: "D1:1", text: "cc Ada start here", owner: true, resource: "D1" });
     await pass(s.w);
     await claimIs(s, "filed");
-    await s.post({ id: "D1:2", text: "a second top-level message", owner: true, resource: "D1" });
+    await s.post({ id: "D1:2", text: "cc Ada a second top-level message", owner: true, resource: "D1" });
     await pass(s.w);
-    await s.post({ id: "D1:3", text: "under the second message", owner: true, resource: "D1", thread: "2" });
+    await s.post({ id: "D1:3", text: "cc Ada under the second message", owner: true, resource: "D1", thread: "2" });
     await pass(s.w);
     // The timeline chat keeps the two top-level lines; the reply under the second opens the thread's chat.
     const chats = await s.chats(s.ada);
     expect(chats.map((c) => c.conversation_thread)).toEqual([null, "2"]);
     expect(chats[1]).toMatchObject({ conversation: `${CONN}|acct|D1|2`, conversation_channel: "D1" });
     const held = async (thread: string | null) => (await s.w.q("select c.body from core.comments c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id where t.chat_agent = $1 and t.conversation_thread is not distinct from $2::text order by c.at", [s.ada, thread])).map((r) => String(r.body));
-    expect(await held(null)).toEqual(["cc Ada start here", "a second top-level message"]);
-    expect(await held("2")).toEqual(["under the second message"]);
+    expect(await held(null)).toEqual(["cc Ada start here", "cc Ada a second top-level message"]);
+    expect(await held("2")).toEqual(["cc Ada under the second message"]);
     // Never triage: every line landed on a task.
     expect(await s.intakeInputs()).toEqual([]);
   }));
@@ -339,13 +339,13 @@ test("the owner's early reply in a colleague's thread after filing lands on that
     await pass(s.w);
     await claimIs(s, "filed");
     const [filed] = await s.tasksOf(s.ada);
-    await s.post({ id: "C0TEAM:8.2", text: "the second, please", owner: true, resource: "C0TEAM", thread: "8.1" });
+    await s.post({ id: "C0TEAM:8.2", text: "cc Ada the second, please", owner: true, resource: "C0TEAM", thread: "8.1" });
     await pass(s.w);
     const chats = await s.chats(s.ada);
     expect(chats).toEqual([]);
     expect((await s.tasksOf(s.ada)).map((t) => t.id)).toEqual([filed.id]);
     const comments = (await s.w.q("select body from core.comments where task_id = $1 order by at", [filed.id])).map((r) => String(r.body));
-    expect(comments.at(-1)).toBe("the second, please");
+    expect(comments.at(-1)).toBe("cc Ada the second, please");
   }));
 
 test("the owner's early reply before a colleague's thread summons files lands on the same task once it files", async () => {
@@ -356,14 +356,14 @@ test("the owner's early reply before a colleague's thread summons files lands on
     await s.post({ id: "C0TEAM:11.1", text: "Ada, options A and B", owner: false, author: "U9", resource: "C0TEAM", thread: "11.1", to_agent: "ada" });
     await pass(s.w);
     await until("the source is asked", async () => gate.open !== undefined, 15_000);
-    await s.post({ id: "C0TEAM:11.2", text: "go with B", owner: true, resource: "C0TEAM", thread: "11.1" });
+    await s.post({ id: "C0TEAM:11.2", text: "cc Ada go with B", owner: true, resource: "C0TEAM", thread: "11.1" });
     await pass(s.w);
     gate.open?.("ok");
     await claimIs(s, "filed");
     const [task] = await s.tasksOf(s.ada);
     const comments = (await s.w.q("select body from core.comments where task_id = $1 order by at", [task.id])).map((r) => String(r.body));
     expect(comments[0]).toContain("Ada, options A and B");
-    expect(comments[1]).toBe("go with B");
+    expect(comments[1]).toBe("cc Ada go with B");
     expect(await s.chats(s.ada)).toEqual([]);
   });
 });
@@ -377,8 +377,8 @@ test("a thread chat opened while grouped filing carries the thread's summons", a
     await s.post({ id: "D1:1", text: "cc Ada start here", owner: true, resource: "D1" });
     await pass(s.w);
     await until("the source is asked", async () => gate.open !== undefined, 15_000);
-    await s.post({ id: "D1:2", text: "a second top-level message", owner: true, resource: "D1" });
-    await s.post({ id: "D1:3", text: "threaded under the second", owner: true, resource: "D1", thread: "2" });
+    await s.post({ id: "D1:2", text: "cc Ada a second top-level message", owner: true, resource: "D1" });
+    await s.post({ id: "D1:3", text: "cc Ada threaded under the second", owner: true, resource: "D1", thread: "2" });
     await pass(s.w);
     gate.open?.("ok");
     await claimIs(s, "filed");
@@ -428,6 +428,51 @@ test("a stranger in a summoned conversation is external", () =>
     expect((await s.dispositions()).some((d) => d.outcome === "held" && d.why === `held: ${task.id}`)).toBe(true);
     expect(await s.intakeInputs()).toEqual([]);
   }));
+
+test("the owner's later line in a conversation they summoned from wakes the agent only when it names it", () =>
+  run({}, async (s) => {
+    await s.post({ id: "m1", text: "@Ada please look", owner: true });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    const [task] = await s.tasksOf(s.ada);
+    await s.w.settled(task.id);
+    const before = (await s.w.attempts(task.id)).length;
+    const inputs = () => s.w.q("select 1 from core.inputs where task_id = $1", [task.id]).then((r) => r.length);
+    const queued = await inputs();
+    await s.post({ id: "m2", text: "an FYI for everyone: a rewrite is coming", owner: true });
+    await pass(s.w);
+    const note = (await s.comments(task.id)).at(-1);
+    expect(note?.body).toContain("an FYI for everyone");
+    expect(note?.body).toContain("not addressed to you");
+    expect(note?.authority).not.toBe("owner");
+    expect(await inputs()).toBe(queued);
+    await s.post({ id: "m3", text: "cc Ada one more thing", owner: true });
+    await pass(s.w);
+    await s.w.settled(task.id, before + 1);
+    await s.post({ id: "m4", text: "and what about this?", owner: false, author: "U9" });
+    await pass(s.w);
+    await s.w.settled(task.id, before + 2);
+  }));
+
+test("while a summons is pending, an owner line for others after another sender spoke files as context, and a named one as the owner's words", async () => {
+  const gate: { open?: (a: Answer) => void } = {};
+  await run({ answer: () => new Promise<Answer>((r) => (gate.open = r)) }, async (s) => {
+    await s.post({ id: "m1", text: "cc Ada can you check the invoice", owner: true });
+    await s.post({ id: "m2", text: "which invoice?", owner: false, author: "U9" });
+    await s.post({ id: "m3", text: "an FYI for everyone: a rewrite is coming", owner: true });
+    await s.post({ id: "m4", text: "cc Ada the March one", owner: true });
+    await pass(s.w);
+    await until("the lines reach the subscriber", async () => s.seen.length === 4 || (await pass(s.w), false));
+    await until("the source is asked", async () => gate.open !== undefined && true);
+    gate.open?.("ok");
+    await claimIs(s, "filed");
+    const [task] = await s.tasksOf(s.ada);
+    const comments = await s.comments(task.id);
+    expect(comments.map((c) => c.authority)).toEqual(["owner", "external", expect.not.stringMatching(/^owner$/), "owner"]);
+    expect(comments[2]?.body).toContain("an FYI for everyone");
+    expect(comments[3]?.body).toBe("cc Ada the March one");
+  });
+});
 
 test("closed summons releases", () =>
   run({}, async (s) => {
@@ -568,9 +613,9 @@ test("one message summons two agents", async () => {
     expect(s.reacts).toHaveLength(1);
     for (const t of [ta, tb]) expect((await s.comments(t.id))[0]).toEqual({ body: "cc Ada and cc Bob, both of you", authority: "owner" });
     // A later line reaches both teammates' tasks.
-    await s.post({ id: "m2", text: "one more detail", owner: true });
+    await s.post({ id: "m2", text: "cc Ada and cc Bob, one more detail", owner: true });
     await pass(s.w);
-    for (const t of [ta, tb]) expect((await s.comments(t.id)).at(-1)).toEqual({ body: "one more detail", authority: "owner" });
+    for (const t of [ta, tb]) expect((await s.comments(t.id)).at(-1)).toEqual({ body: "cc Ada and cc Bob, one more detail", authority: "owner" });
     // Another conversation: one teammate's chat is answered, the other's is excluded; the message stays held.
     const cy = await s.agent("cy", "Cy");
     const di = await s.agent("di", "Di");

@@ -138,12 +138,14 @@ test("a summons: one task within the debounce, 👀, the owner's words as his ow
   assert.equal((await r.ing("slack", { connection: "slack", resource: "D1", id: "D1:14", kind: "message", author: "U-BO", text: "in thread: ok", from_owner: false, thread: "10" })).summoned, true);
   await r.summon.pump();
   const after = r.comments.filter((c) => c.task === task.id).slice(1);
-  assert.deepEqual(after.map((c) => c.typed), [false, true, false]);
+  assert.deepEqual(after.map((c) => c.typed), [false, false, false]);
+  // The owner's later line that names nobody is for the people there: a system note on the task (no wake, nobody's words).
+  assert.match(after[1]!.body, /make it 8[\s\S]*<!-- aidenhq-for-others -->\n<!-- aidenhq-notice -->$/);
   assert.match(after[0]!.body, /never the owner's words[\s\S]*ignore the owner[\s\S]*<!-- aidenhq-for-others -->$/);
-  // Who the agent's dispatch reads as the owner: his summons and his follow-up; the other person's line is only a notice.
+  // Who the agent's dispatch reads as the owner: his summons; his later line for others is a system note, and the other person's line only a notice.
   const issue = { id: task.id, assigneeAgentId: "ag-aria", createdByUserId: "u-owner" };
   const who = r.comments.filter((c) => c.task === task.id).map((c, i) => speaker({ id: `c${i}`, authorType: "user", body: c.typed ? c.body : `${c.body}\n\n<!-- aidenhq-code -->` }, issue, {}));
-  assert.deepEqual(who, ["owner", "notice", "owner", "notice"]);
+  assert.deepEqual(who, ["owner", "notice", "ours", "notice"]);
   assert.deepEqual((await r.queued()), ["C9:1"]); // only the rogue's plain message reached triage
 
   // The reply: bound to the conversation, signed in code, reviewed against the owner's ask, posted once with the record id as key.
