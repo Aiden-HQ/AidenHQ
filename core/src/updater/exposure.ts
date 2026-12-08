@@ -12,7 +12,6 @@ import { writeWhole, type Exec } from "./host.ts";
 import { errText } from "../kinds/index.ts";
 
 export type { Exposure } from "./compose.ts";
-export { publicIPv4Problem };
 
 export type HostFacts = { tailnet: { name: string; ip: string } | null; publicIPv4: string | null };
 /** tailscale on a tailnet, else public with a public IPv4, else local. */

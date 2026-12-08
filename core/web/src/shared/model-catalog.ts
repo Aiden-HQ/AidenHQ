@@ -77,12 +77,5 @@ export const priceText = (m: CatalogModel) => {
   return `$${f(m.in)} / $${f(m.out)}`;
 };
 
-/**
- * A router engine stores its models with a prefix (openrouter/z-ai/glm-5.3) where the catalog lists z-ai/glm-5.3: the prefix is
- * whatever the stored model carries before its vendor/name, and the picker adds it back to a pick.
- */
-export const prefixOf = (model: string) => model.split("/").slice(0, -2).map((x) => `${x}/`).join("");
-export const bare = (model: string, prefix: string) => (prefix && model.startsWith(prefix) ? model.slice(prefix.length) : model);
-
 /** "400k", "1M". */
 export const contextText = (n: number) => (n >= 1e6 ? `${Number((n / 1e6).toFixed(1))}M` : `${Math.round(n / 1e3)}k`);

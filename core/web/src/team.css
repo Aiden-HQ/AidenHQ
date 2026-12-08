@@ -19,15 +19,6 @@
 .mate-chat { display: flex; flex-direction: column; height: min(76vh, 860px); min-height: 420px; }
 .mate-chat > .ui-sc-flush { flex: 1; min-height: 0; }
 /* The thread scrolls above its composer. */
-.mate-thread { flex: 1; min-height: 0; overflow-y: auto; display: grid; gap: var(--sp-3); align-content: start; padding: var(--sp-4); }
-.mate-msg { display: grid; gap: 2px; max-width: 46rem; }
-.mate-msg.mine { justify-self: end; text-align: right; }
-.mate-msg-who { font-size: var(--text-sm); color: var(--muted); }
-.mate-msg-who time { color: var(--faint); margin-left: 6px; }
-.mate-untrusted { margin: 0; padding: 8px 11px; border-left: 3px solid var(--border-strong); background: var(--surface-2); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
-.mate-compose { display: flex; gap: var(--sp-2); align-items: flex-end; padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--border); }
-.mate-compose textarea { flex: 1; min-width: 0; resize: vertical; }
-.mate-new-hint { margin: auto; padding: 24px; max-width: 36rem; text-align: center; color: var(--muted); font-size: var(--text-md); }
 .mate-p { margin: 0; font-size: var(--text-md); line-height: 1.5; color: var(--muted); }
 .mate-work { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .mate-work li { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--text-base); }
@@ -48,4 +39,3 @@
 .reach-detail { font-size: var(--text-sm); line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
 .reach-detail.off { color: var(--faint); }
 .mate-job { font-size: var(--text-xl); color: var(--muted); }
-.mate-desc { margin: 0; font-size: var(--text-base); color: var(--muted); }

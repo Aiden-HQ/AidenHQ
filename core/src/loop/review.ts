@@ -12,8 +12,7 @@ import type { BilledCall } from "./core-kit.ts";
 // running the review step and stored with its settlement, so a rerun buys nothing twice. A provider failure or an answer
 // out of shape is tried once more, then the write is approved: the reviewer fails open. [R:core.destructive-only-review]
 
-/** The reason codes a verdict carries: the model picks one of `MODEL_CODES`; code sets `reviewer_failed` and `unquoted`. */
-export const MODEL_CODES = ["clean", "malicious", "secret_exfiltration", "prompt_injection", "private_disclosure"] as const;
+/** The reason codes the model may reject with; code sets `reviewer_failed` and `unquoted`. */
 export const MALICE_CODES = ["malicious", "secret_exfiltration", "prompt_injection"] as const;
 const TRIES = 2;
 // A write, or a run's new input, larger than these is never reviewed by a prefix: it goes back to the agent, which splits

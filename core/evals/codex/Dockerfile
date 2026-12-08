@@ -1,11 +1,13 @@
 # The Codex replay eval's box (evals/codex.ts): the real runner and Codex 0.166.0 (legacy's pin, as core/image/Dockerfile), with
 # Codex's shell answered from the legacy recordings. Built from the repository root:
 #   docker build -f core/evals/codex/Dockerfile -t aidenhq-codex-eval:dev .
-# No toolchains: a command never runs here unless it only reads the agent's own skill files or is plumbing (shell-tape.ts).
+# A command line runs in the box; the commands that read outside it (gh, curl, wget, git on a remote or a commit) are shims the
+# replay answers from the recordings (shell-tape.ts). The box's read tools a Codex line uses (rg, jq, ps) are here as in the
+# product's image.
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
 FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
 # apt-source: debian trixie
-RUN apt-get update && apt-get install -y --no-install-recommends git=1:2.47.3-0+deb13u1 libnss-wrapper=1.1.16-1 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends git=1:2.47.3-0+deb13u1 libnss-wrapper=1.1.16-1 ripgrep=14.1.1-1+b4 jq=1.7.1-6+deb13u4 procps=2:4.0.4-9 && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local /usr/local
 RUN npm i -g @openai/codex@0.166.0 && npm cache clean --force && codex --version
 WORKDIR /opt/aidenhq
@@ -20,10 +22,13 @@ COPY --chmod=755 core/image/hooks hooks
 # which would run a capture script through the shell.
 COPY core/evals/codex/managed_config.toml /etc/codex/managed_config.toml
 # Codex's shell is the first `bash` on its PATH (the box's uid has no passwd entry for its static binary to read), or `sh` or
-# `zsh` when the model names one: each is the tape shim, which hands Codex's commands to the replay.
+# `zsh` when the model names one: each is the tape shim, which asks the replay before the real shell runs a line. `gh`, `curl`
+# and `wget` exist only as shims; `git` is the real one outside a Codex line (the runner's own git) and in a checkout.
 COPY core/evals/codex/tape-shell.ts evals/tape-shell.ts
 RUN for s in bash sh zsh; do real=/bin/bash; [ "$s" = sh ] && real=/bin/sh; \
-      printf '#!/bin/sh\nexec /usr/local/bin/bun /opt/aidenhq/evals/tape-shell.ts %s "$@"\n' "$real" > "/usr/local/bin/$s" && chmod 755 "/usr/local/bin/$s"; done
+      printf '#!/bin/sh\nexec /usr/local/bin/bun /opt/aidenhq/evals/tape-shell.ts line %s "$@"\n' "$real" > "/usr/local/bin/$s" && chmod 755 "/usr/local/bin/$s"; done \
+ && for t in gh curl wget git; do real=-; [ "$t" = git ] && real=/usr/bin/git; \
+      printf '#!/bin/sh\n[ -n "$AIDENHQ_EVAL_LINE" ] || [ "%s" = - ] || exec %s "$@"\nexec /usr/local/bin/bun /opt/aidenhq/evals/tape-shell.ts read %s %s "$@"\n' "$real" "$real" "$t" "$real" > "/usr/local/bin/$t" && chmod 755 "/usr/local/bin/$t"; done
 RUN mkdir -p /workspace && chmod 1777 /workspace
 WORKDIR /workspace
 ENTRYPOINT ["bun", "/opt/aidenhq/image/runner/main.ts"]

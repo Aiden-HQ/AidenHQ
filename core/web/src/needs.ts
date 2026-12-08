@@ -22,7 +22,7 @@ const dismissable = (row: NeedRow) => row.kind === "open";
 const typing = (el: Element | null) => !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || (el as HTMLElement).isContentEditable);
 // A menu portaled to the page (a row's Later) is its own layer: its keys belong to it, never to Home's rows. It is tested by
 // its presence, not only by focus: a click on its heading or blank space can leave focus on the body with the menu still open.
-const AWAY = "#ask-aiden, .ui-detail, dialog[open], .palette, .drawer-backdrop, .menu.popover";
+const AWAY = "#ask-aiden, dialog[open], .palette, .drawer-backdrop, .menu.popover";
 const LAYER = "dialog[open], .palette, .drawer-backdrop, .menu.popover";
 const CONTROL = "button, a[href], summary, [role=button], [role=link]";
 

@@ -1,5 +1,5 @@
 // The Settings door's pages (#/settings/<key>) and which core settings each owns. A module's own settings are edited on that
-// module's page, never here: GENERAL_KEYS keeps the few that live on these pages off their module's Settings tab.
+// module's page, never here.
 
 export const CATEGORIES = [
   { key: "general", name: "General", group: "You" },
@@ -29,5 +29,3 @@ export const PAGE_SETTINGS = {
 /** The settings kept under a page's collapsed Advanced row. */
 export const ADVANCED_SETTINGS = { access: ["computers_max"] } as const satisfies Partial<Record<Category, readonly string[]>>;
 
-/** Every setting a page here owns: kept off its module's Settings tab. */
-export const GENERAL_KEYS = new Set<string>([...Object.values(PAGE_SETTINGS).flat(), ...Object.values(ADVANCED_SETTINGS).flat()]);

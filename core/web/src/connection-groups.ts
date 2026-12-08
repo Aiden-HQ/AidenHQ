@@ -31,9 +31,6 @@ export const tileLine = (t: ConnectionTile) => t.view.state === "problem" ? "Not
 /** Whether this connection has a sign-in the owner can start. */
 export const canSignIn = (t: Pick<ConnectionTile, "signin">) => !!t.signin && t.signin.mode !== "none";
 
-/** "Reconnect", "Change access" or "Connect": the kernel's own action label. */
-export const connectWord = (t: Pick<ConnectionTile, "view">) => (t.view.action?.kind === "setup" ? "Connect" : (t.view.action?.label ?? "Connect"));
-
 /** A connection or module name as words ("channel-push" becomes "Channel push"). */
 export const displayName = (name: string) => name.replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 

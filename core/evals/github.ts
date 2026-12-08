@@ -20,7 +20,7 @@ const shaKey = (s: string) => s.toLowerCase().slice(0, 7);
 const clean = (id: string) => !/[$`]/.test(id);
 
 // `o/r` from `o/r`, a github.com URL or `o/r#5`, lower-cased; a bare name stays bare.
-function repoOf(s: string): string | undefined {
+export function repoOf(s: string): string | undefined {
   const path = s.trim().replace(/^https?:\/\/(?:www\.)?github\.com\//i, "").replace(/^git@github\.com:/i, "").replace(/[#?].*$/s, "");
   const [a, b] = path.split("/");
   return a ? (b ? `${a}/${b.replace(/\.git$/, "")}` : a).toLowerCase() : undefined;
@@ -81,7 +81,7 @@ const VALUE_FLAGS = new Set([...GH_VALUE_FLAGS, "-S", "-j", "--job"]);
 const LEAD = new Set(["do", "then", "else", "elif", "!", "time"]);
 
 /** What one `gh` command reads, by its object: `pr view 5`, `issue view 5`, `run view 9`, `search issues q`, `api repos/o/r/...`. */
-function ghSubjects(args: string[], envRepo: string | undefined): Subject[] {
+export function ghSubjects(args: string[], envRepo: string | undefined): Subject[] {
   const flags = new Map<string, string>();
   const pos: string[] = [];
   for (let i = 0; i < args.length; i++) {
@@ -211,7 +211,7 @@ function looseQuery(a: string, b: string): boolean {
   const sameQuals = x.quals.size === y.quals.size && subset(x.quals, y.quals);
   return sameQuals && x.free.size > 0 && y.free.size > 0 && (subset(x.free, y.free) || subset(y.free, x.free));
 }
-const sameObject = (a: Subject, b: Subject) => a.kind === b.kind && sameRepo(a.repo, b.repo) && (a.kind === "search" ? looseQuery(a.id, b.id) : a.id === b.id);
+export const sameObject = (a: Subject, b: Subject) => a.kind === b.kind && sameRepo(a.repo, b.repo) && (a.kind === "search" ? looseQuery(a.id, b.id) : a.id === b.id);
 
 /** How well a recording answers a read of `connection.tool` about the same object: 0 the same tool, 1 a shell read, 2 another tool; undefined when it is another object. */
 export function answers(read: GithubRead, connection: string, tool: string, want: readonly Subject[]): number | undefined {
