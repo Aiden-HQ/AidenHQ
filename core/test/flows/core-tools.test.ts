@@ -159,6 +159,13 @@ test("a full memory refuses a note, and a rewrite against the read digest compac
     }
   }
   const m = await w.tx((x) => read(x.tx, ws, agent));
+  if ("kind" in m) throw new Error(m.why);
+  // A page past the first names the first page's digest; a changed memory sends the reader back to the start.
+  const paged = await w.tx((x) => read(x.tx, ws, agent, { page: 1_000 }));
+  if ("kind" in paged || paged.next === undefined) throw new Error("no second page");
+  const next = paged.next;
+  expect(await w.tx((x) => read(x.tx, ws, agent, { from: next, digest: "other", page: 1_000 }))).toMatchObject({ code: "memory_changed" });
+  expect(await w.tx((x) => read(x.tx, ws, agent, { from: next, digest: paged.digest, page: 1_000 }))).toMatchObject({ digest: m.digest });
   expect(m.size).toBeLessThanOrEqual(MEMORY_MAX);
   const [first, second, ...rest] = m.facts;
   if (!first || !second) throw new Error("no facts");
@@ -167,7 +174,9 @@ test("a full memory refuses a note, and a rewrite against the read digest compac
   expect(await w.tx((x) => rewrite(x.tx, ws, agent, { facts, digest: "stale" }, key()))).toMatchObject({ code: "memory_changed" });
   expect(await w.tx((x) => rewrite(x.tx, ws, agent, { facts, digest: m.digest }, key()))).toMatchObject({ ok: true, forgotten: 3 });
   // A kept line keeps its place; a new one is the newest.
-  expect((await w.tx((x) => read(x.tx, ws, agent))).facts.map((f) => f.fact)).toEqual([...rest.slice(0, -1), facts[0]].map((f) => String(f?.fact)));
+  const after = await w.tx((x) => read(x.tx, ws, agent));
+  if ("kind" in after) throw new Error(after.why);
+  expect(after.facts.map((f) => f.fact)).toEqual([...rest.slice(0, -1), facts[0]].map((f) => String(f?.fact)));
   expect(await noted(String(rest.at(-1)?.fact))).toMatchObject({ code: "forgotten" });
   expect(await noted("A new fact fits now.")).toEqual({ ok: true });
 });

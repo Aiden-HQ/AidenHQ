@@ -47,8 +47,9 @@ const lineOf = (m: { day: string; src: string; fact: string }) => `- (${m.day}, 
 const sizeOf = (lines: { day: string; src: string; fact: string }[]) => lines.reduce((n, m, i) => n + lineOf(m).length + (i ? 1 : 0), 0);
 const FULL = `memory is full (${MEMORY_MAX} characters): compact it with memory_rewrite (merge, fix or drop lines) or drop a stale line with memory_forget, then note again`;
 
-// One agent's memory changes one at a time: the agent's row is the lock, so two runs never both pass the size or digest check.
-const lock = (tx: Tx, ws: WorkspaceId, agent: AgentId) => tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 for update", [ws, agent]);
+// One agent's memory changes one at a time, so two runs never both pass the size or digest check: a transaction lock of its
+// own (the agent's row is share-locked by the authority check, and upgrading that lock would deadlock two writers).
+const lock = (tx: Tx, ws: WorkspaceId, agent: AgentId) => tx.query("select pg_advisory_xact_lock(hashtextextended('memory:' || $1 || ':' || $2, 0))", [ws, agent]);
 
 async function live(tx: Tx, ws: WorkspaceId, agent: AgentId): Promise<{ id: string; day: string; src: string; fact: string }[]> {
   const { rows } = await tx.query(
@@ -59,22 +60,25 @@ async function live(tx: Tx, ws: WorkspaceId, agent: AgentId): Promise<{ id: stri
 }
 const digestOf = (lines: { day: string; src: string; fact: string }[]) => createHash("sha256").update(JSON.stringify(lines.map(lineOf))).digest("hex").slice(0, 16);
 
+type Page = { facts: { date: string; src: string; fact: string }[]; size: number; max: number; digest: string; next?: number };
 /**
- * The agent's memory, oldest first, from line `from` as many whole lines as fit `page` characters, with its size and the
- * digest `rewrite` checks (legacy memory_read): the digest is the whole memory's, so every page of one read carries the same.
+ * The agent's memory, oldest first (legacy memory_read), with its size and the digest `rewrite` checks. From line `from`, as
+ * many whole lines as keep the serialized reply within `page` characters; a later page names the digest the first one gave,
+ * and a memory that changed in between is refused, so no page skips a line a rewrite would then drop.
  */
-export async function read(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { from?: number; page?: number } = {}): Promise<{ facts: { date: string; src: string; fact: string }[]; size: number; max: number; digest: string; next?: number }> {
+export async function read(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { from?: number; digest?: string; page?: number } = {}): Promise<Page | Refusal> {
   const lines = await live(tx, ws, agent);
+  const digest = digestOf(lines);
   const from = o.from ?? 0;
-  const facts: { date: string; src: string; fact: string }[] = [];
-  let room = o.page ?? Number.POSITIVE_INFINITY;
+  if (from > 0 && o.digest !== digest) return refuse("memory_changed", "memory changed since your first page: memory_read again from the start");
+  const page: Page = { facts: [], size: sizeOf(lines), max: MEMORY_MAX, digest };
   for (const m of lines.slice(from)) {
-    room -= lineOf(m).length + 1;
-    if (room < 0 && facts.length) break;
-    facts.push({ date: m.day, src: m.src, fact: m.fact });
+    const more = { ...page, facts: [...page.facts, { date: m.day, src: m.src, fact: m.fact }], next: lines.length };
+    if (o.page !== undefined && JSON.stringify(more).length > o.page && page.facts.length) break;
+    page.facts = more.facts;
   }
-  const next = from + facts.length < lines.length ? from + facts.length : undefined;
-  return { facts, size: sizeOf(lines), max: MEMORY_MAX, digest: digestOf(lines), ...(next === undefined ? {} : { next }) };
+  const next = from + page.facts.length;
+  return next < lines.length ? { ...page, next } : page;
 }
 
 /** The agent's live facts, newest first, one line each, cut at MEMORY_MAX characters on a whole line. */

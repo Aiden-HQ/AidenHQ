@@ -394,14 +394,14 @@ ${fence(r.reply, "answer")}`);
   }),
   memory_read: coreTool({
     access: "read", fenced: true,
-    text: "Read your memory: its lines (date, src, fact), oldest first, its size against the limit, and its digest (memory_rewrite needs it). A long memory comes in pages: pass the `from` the reply names as `next`.",
-    schema: z.object({ from: z.number().int().min(0).optional() }),
+    text: "Read your memory: its lines (date, src, fact), oldest first, its size against the limit, and its digest (memory_rewrite needs it). A long memory comes in pages: when the reply has `next`, call again with `from` set to it and `digest` set to the first page's digest.",
+    schema: z.object({ from: z.number().int().min(0).optional(), digest: z.string().optional() }),
     run: async ({ a, ws, read }, p) => {
       const m = await read(async (tx) => {
         if (!(await holds(tx, refOf(a)))) throw stale();
-        return memoryRead(tx, ws, a.agent, { from: p.from ?? 0, page: MEMORY_PAGE });
+        return memoryRead(tx, ws, a.agent, { from: p.from ?? 0, ...(p.digest ? { digest: p.digest } : {}), page: MEMORY_PAGE });
       });
-      return ok(JSON.stringify(m));
+      return "kind" in m ? error(m.code, m.why) : ok(JSON.stringify(m));
     },
   }),
   memory_rewrite: coreTool({
