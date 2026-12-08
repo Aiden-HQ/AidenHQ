@@ -605,3 +605,27 @@ test("an agent lists a task's attachments and reads a text one, and a binary one
   // Text with NUL bytes (a UTF-16 file) is refused, not journaled.
   expect(out[7]).toStartWith("error: not_text");
 });
+
+test("task_get reads one comment in full by its id, and every comment since an instant, oldest first", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w, "maintainer");
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'task_get')", [w.ws, agent]);
+  const t = await w.tx((x) => createTask(x, { title: "long thread", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
+  const long = `start ${"x".repeat(3_000)} end-of-long`;
+  for (const body of [long, "after one", "after two"]) await say(w, t, body);
+  const [row] = await w.q("select id, at from core.comments where workspace_id = $1 and body = $2", [w.ws, long]);
+  const at = row?.["at"];
+  if (!(at instanceof Date)) throw new Error("no comment");
+  const [num] = await w.q("select number from core.tasks where id = $1", [t]);
+  const n = Number(num?.["number"]);
+  w.replyAs(agent, { events: calls(call("g1", "core__task_get", { task: n, comment: String(row?.["id"]) }), call("g2", "core__task_get", { task: n, since: new Date(at.getTime() - 1).toISOString() }), call("g3", "core__task_get", { task: n })) }, { events: answer("Read.") });
+  const before = w.bodies(agent).length;
+  await say(w, chat, "read the long thread");
+  await w.settled(chat, 2);
+  const out = outputs(w.bodies(agent)[before + 1]);
+  expect(out[0]).toContain("end-of-long");
+  expect(out[1]).toContain("start ");
+  expect(out[1]).not.toContain("end-of-long");
+  expect(out[1]?.indexOf("start ")).toBeLessThan(out[1]?.indexOf("after two") ?? -1);
+  expect(out[2]).not.toContain("end-of-long");
+});
