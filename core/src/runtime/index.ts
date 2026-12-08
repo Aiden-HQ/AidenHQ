@@ -184,7 +184,7 @@ export async function startCore(
   http?: Http;
   sources?: SourcesApi;
   subscriptions: SubscriptionsApi;
-  sandbox?: { code: CodeSession; stop: typeof stopSandbox; pass(): Promise<void>; wake(): void; checks: Checks; prebuild(): Promise<void> };
+  sandbox?: { code: CodeSession; stop: typeof stopSandbox; pass(): Promise<void>; wake(): void; retain(): Promise<void>; checks: Checks; prebuild(): Promise<void> };
   pass(): Promise<void>;
   pause(): void;
   close(): Promise<void>;
@@ -851,6 +851,7 @@ export async function startCore(
             stop: stopSandbox,
             pass: reconciler.pass,
             wake: reconciler.wake,
+            retain: reconciler.retain,
             prebuild: async () => await prebuilder?.pass(),
             checks: checks ?? { run: (b) => runCheck(store, b, { now: now(), limits }), result: checkResult, verify: (receipt, binding) => verifyReceipt(deps.secret("receipt_secret"), receipt, binding), kept: async () => undefined },
           },
