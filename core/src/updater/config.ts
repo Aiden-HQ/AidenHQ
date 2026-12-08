@@ -64,7 +64,7 @@ type ApplyDeps = {
    * `removeOrphans: false` (a reapply) only adds and starts what is missing: it never prunes a service the render no longer names. */
   foreign(enabled: string[], env: Record<string, Record<string, string>>, services: ModuleServiceSpec[], door: boolean, o?: { removeOrphans?: boolean }): Promise<void>;
   /** Re-renders compose for this front door (null: none) and recreates Caddy; throws when it doesn't come up. */
-  front(f: Front | null): Promise<void>;
+  front(f: Front | null, o?: { keepOrphans?: boolean }): Promise<void>;
   /** The tunnel's routes only (the same exposure, other app hostnames): its config again and cloudflared recreated, nothing else. */
   routes(e: Exposure): Promise<void>;
   alert(id: string, text: string): Promise<void>;
@@ -146,8 +146,8 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       // Putting the old front door and foreign set back; what doesn't come back is said in the revision's failure.
       const undo = async (): Promise<string> => {
         const failures: string[] = [];
-        if (changedFront) await d.front(cur.front).catch((e: unknown) => void failures.push(`the old front door did not come back either (${errText(e)})`));
-        if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services, cur.module_door, { removeOrphans: true }).catch(() => undefined);
+        if (changedFront) await d.front(cur.front, { keepOrphans }).catch((e: unknown) => void failures.push(`the old front door did not come back either (${errText(e)})`));
+        if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services, cur.module_door, { removeOrphans: !keepOrphans }).catch(() => undefined);
         return failures.length ? `; ${failures.join("; ")}` : "";
       };
       if (changedForeign || reapply) {
@@ -157,13 +157,13 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
           await d.foreign(enabled, env, services, door, { removeOrphans: !keepOrphans });
         } catch (e) {
           // A half-applied set (compose written, `up` cut short) goes back to the old one before the revision is reported failed.
-          if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services, cur.module_door, { removeOrphans: true }).catch(() => undefined);
+          if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services, cur.module_door, { removeOrphans: !keepOrphans }).catch(() => undefined);
           return failed(errText(e));
         }
       }
       if (changedFront) {
         try {
-          await d.front(front);
+          await d.front(front, { keepOrphans });
         } catch (e) {
           const after = await undo();
           return failed(`the front door at ${front ? `${front.address}:${front.port}` : "its old address"} did not come up: ${errText(e)}${after}`);
@@ -185,7 +185,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
           return failed(`the tunnel's routes did not apply: ${errText(e)}${after}`);
         }
       } else if (!sameExposure(previous, next)) {
-        const r = await switchExposure(d.ops, d.verify, d.exposure, previous, next);
+        const r = await switchExposure(d.ops, d.verify, d.exposure, previous, next, keepOrphans);
         if (!r.ok) {
           const after = await undo();
           await d.alert(`exposure:${c.revision}`, `Switching to ${next.mode} failed (${r.hop}); the board stays on ${previous.mode}${r.restored ? "" : ", and it did not come back: run the installer again to repair access"}.`);

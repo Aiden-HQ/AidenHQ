@@ -150,7 +150,17 @@ function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: s
   const config = configStore(dir);
   const exposure = exposureStore(dir);
   const calls: string[] = [];
-  const ops: ExposureOps = { paths: { opt: join(dir, "opt"), data: dir, secrets: dir, dumps: dir, run: dir }, run: async () => ({ code: 0, out: "", err: "" }), compose: ["docker", "compose"], rerender: async (e) => void calls.push(`rerender ${e.mode}`), door: () => false, vault: (n) => (n === "cloudflared_credentials.json" ? JSON.stringify({ TunnelID: "123e4567-e89b-12d3-a456-426614174000" }) : undefined) };
+  const ops: ExposureOps = {
+    paths: { opt: join(dir, "opt"), data: dir, secrets: dir, dumps: dir, run: dir },
+    run: async (argv) => {
+      if (argv.includes("up") && argv.includes("compose")) calls.push(`compose ${argv.join(" ")}`);
+      return { code: 0, out: "", err: "" };
+    },
+    compose: ["docker", "compose"],
+    rerender: async (e) => void calls.push(`rerender ${e.mode}`),
+    door: () => false,
+    vault: (n) => (n === "cloudflared_credentials.json" ? JSON.stringify({ TunnelID: "123e4567-e89b-12d3-a456-426614174000" }) : undefined),
+  };
   const alerts: string[] = [];
   const apply = applyConfig({
     config, exposure, ops,
@@ -170,8 +180,8 @@ function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: s
       calls.push(`foreign ${names.join(",")}${door ? " door" : ""}${Object.keys(env).length ? ` ${JSON.stringify(env)}` : ""}${services.length ? ` svc:${services.map((x) => `${x.module}/${x.service}`).join(",")}` : ""}${opt?.removeOrphans === false ? " keep-orphans" : ""}`);
       if (o.foreignFails?.(services)) throw new Error("docker compose up failed");
     },
-    front: async (f) => {
-      calls.push(`front ${f ? `${f.address}:${f.port}` : "none"}`);
+    front: async (f, opt) => {
+      calls.push(`front ${f ? `${f.address}:${f.port}` : "none"}${opt?.keepOrphans ? " keep-orphans" : ""}`);
       if (f && o.frontUp && !o.frontUp(f.address)) throw new Error(`cannot assign ${f.address}`);
     },
     alert: async (id, text) => void alerts.push(`${id}: ${text}`),
@@ -241,6 +251,22 @@ test("an incomplete set starts what it names but prunes nothing", async () => {
   await a.push({ revision: "r3", foreign_enabled: ["voice"] });
   expect(await a.push({ revision: "r4", foreign_enabled: [], keep_orphans: false })).toEqual({ revision: "r4", state: "applied" });
   expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign  keep-orphans", "foreign voice", "foreign "]);
+});
+
+test("an incomplete set keeps orphans through a front-door or exposure change and its rollback", async () => {
+  const a = applier();
+  await a.push({ foreign_enabled: ["voice"] });
+  expect(await a.push({ revision: "r2", foreign_enabled: [], keep_orphans: true, app_front: "100.83.83.30:8445", exposure: "tailscale" })).toEqual({ revision: "r2", state: "applied" });
+  expect(a.calls).toContain("front 100.83.83.30:8445 keep-orphans");
+  const ups = a.calls.filter((c) => c.startsWith("compose") && c.includes("up"));
+  expect(ups.length).toBeGreaterThan(0);
+  expect(ups.every((c) => !c.includes("--remove-orphans"))).toBe(true);
+
+  const b = applier({ frontUp: () => false });
+  await b.push({ foreign_enabled: ["voice"] });
+  expect((await b.push({ revision: "r2", foreign_enabled: [], keep_orphans: true, app_front: "100.83.83.30:8445" })).state).toBe("failed");
+  expect(b.calls.filter((c) => c.startsWith("front"))).toEqual(["front 100.83.83.30:8445 keep-orphans", "front none keep-orphans"]);
+  expect(b.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign  keep-orphans", "foreign voice keep-orphans"]);
 });
 
 test("a front door address re-renders only when it changes, is a tailnet address, and a failed bring-up puts the old one back", async () => {

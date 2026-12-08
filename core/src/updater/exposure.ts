@@ -150,7 +150,7 @@ export async function applyRoutes(ops: ExposureOps, e: Exposure): Promise<void> 
 }
 
 /** The Caddy config, cloudflared's, the firewall's 443 and the containers for `e`. Throws on the first failure. */
-export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void> {
+export async function applyExposure(ops: ExposureOps, e: Exposure, keepOrphans = false): Promise<void> {
   checked(e);
   const paths = ops.paths ?? Paths;
   const dir = join(paths.opt, "cloudflared");
@@ -171,7 +171,7 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
   await ops.rerender(e);
   // The kernel's board origin is part of its environment: compose recreates it only when the new mode changed that. Caddy reads its
   // file once (admin is off), so it is always recreated: that is its reload.
-  await must(ops, [...ops.compose, "up", "-d", "--remove-orphans"], "applying the new compose file");
+  await must(ops, [...ops.compose, "up", "-d", ...(keepOrphans ? [] : ["--remove-orphans"])], "applying the new compose file");
   await must(ops, [...ops.compose, "up", "-d", "--force-recreate", "caddy", ...(e.mode === "cloudflare" ? ["cloudflared"] : [])], "starting Caddy");
 }
 
@@ -222,11 +222,12 @@ export async function switchExposure(
   store: ReturnType<typeof exposureStore>,
   previous: Exposure,
   next: Exposure,
+  keepOrphans = false,
 ): Promise<Switch> {
   let hop: string;
   store.begin(previous, next);
   try {
-    await applyExposure(ops, next);
+    await applyExposure(ops, next, keepOrphans);
     const r = await verify(next);
     if (r.ok) {
       store.write(next);
@@ -237,7 +238,7 @@ export async function switchExposure(
   } catch (e) {
     hop = errText(e);
   }
-  const back = await restore(ops, verify, store, previous);
+  const back = await restore(ops, verify, store, previous, keepOrphans);
   // The previous mode would not come back either: the caller's alert says so and the installer rerun repairs access.
   if (back.threw) hop = `${hop}; putting ${previous.mode} back failed too (${back.threw})`;
   return { ok: false, hop, restored: back.restored };
@@ -247,11 +248,11 @@ type Verify = (e: Exposure) => Promise<{ ok: true; url: string; notes: string[] 
 
 /** Applies and verifies `previous` again. Once it verified it is the stored exposure and the switch marker goes; otherwise the
  * marker stays, so the next start tries again. */
-async function restore(ops: ExposureOps, verify: Verify, store: ReturnType<typeof exposureStore>, previous: Exposure): Promise<{ restored: boolean; threw?: string }> {
+async function restore(ops: ExposureOps, verify: Verify, store: ReturnType<typeof exposureStore>, previous: Exposure, keepOrphans = false): Promise<{ restored: boolean; threw?: string }> {
   let restored = false;
   let threw: string | undefined;
   try {
-    await applyExposure(ops, previous);
+    await applyExposure(ops, previous, keepOrphans);
     restored = (await verify(previous)).ok;
   } catch (e) {
     threw = errText(e);

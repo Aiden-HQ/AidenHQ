@@ -325,6 +325,19 @@ test("an unloaded local module's service gets its saved own settings", async () 
   ]);
 });
 
+test("disabling an unloaded adapter removes it rather than marking the set incomplete", async () => {
+  const x = (w = await settingsWorld());
+  await x.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'telegram', 'official', 'd', 'loaded', true)", [x.ws]);
+  await x.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'telegram_account', 'telegram', '{\"kind\":\"adapter\"}', 'needs_connect')", [x.ws]);
+  const u = fakeUpdater();
+  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000, startup: false });
+  cleanups.push(() => host.close());
+  const off = await x.s.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "module", module: "telegram" }, value: { on: false }, base: await x.rev("module:telegram") }], "board");
+  if ("kind" in off) throw new Error(off.why);
+  await host.kick();
+  expect(u.pushes.map((p) => [p.revision, p.foreign_enabled, p.keep_orphans])).toEqual([[off.revision, [], undefined]]);
+});
+
 test("a reapply that fails is retried although its signature did not change", async () => {
   const x = (w = await settingsWorld());
   await x.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'monitoring', 'official', 'd', 'loaded', true)", [x.ws]);

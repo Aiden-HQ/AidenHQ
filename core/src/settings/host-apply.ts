@@ -63,7 +63,10 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
          where c.workspace_id = $1 and c.subject_key = $2 and v.seq <= $3 and coalesce(v.host_state, '') not in ('failed', 'superseded') order by v.seq desc limit 1`,
         [ws, `setting:${key}`, r.seq],
       );
-      return rows[0]?.after ?? ctx.catalog.decl(key)?.decl.default ?? null;
+      if (rows[0]) return rows[0].after;
+      // A setting no revision changed still has its manifest's seeded value, which survives a module not loading this start.
+      const seeded = (await tx.query("select seeded from core.subject_revs where workspace_id = $1 and subject_key = $2", [ws, `setting:${key}`])).rows[0]?.seeded;
+      return seeded ?? ctx.catalog.decl(key)?.decl.default ?? null;
     };
     const out: Record<string, unknown> = {};
     for (const key of HOST_KEYS) out[key] = await asOf(key);
@@ -89,12 +92,6 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       // whether this enabled module owns a compose service; a non-service module is never sent as foreign.
       const capable = fact ? fact.foreign : official ? hasServices(row?.services) || adapters.has(name) : hasServices(row?.services);
       if (!capable) continue;
-      // An unloaded adapter's variables are named only by its manifest (`adapter_env`): pushing it with none would restart it without
-      // the owner's exclusions. Defer it (the push prunes nothing, so it keeps running); the next sync places it with its settings.
-      if (!fact && official && !hasServices(row?.services) && adapters.has(name)) {
-        partial = true;
-        continue;
-      }
       const key = `module:${name}`;
       const asOf = await tx.query(
         `select c.after from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
@@ -110,7 +107,14 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       const seeded = async () => (await tx.query("select seeded from core.subject_revs where workspace_id = $1 and subject_key = $2", [ws, key])).rows[0]?.seeded;
       const was = asOf.rows[0] ? (asOf.rows[0].after ?? (await seeded())) : first?.rows[0]?.before;
       const on = asOf.rows[0] || first?.rows[0] ? On.parse(was ?? {}).on : row?.enabled === true;
-      if (on) (official ? foreign : own).push(name);
+      if (!on) continue;
+      // An unloaded adapter's variables are named only by its manifest (`adapter_env`): pushing it with none would restart it without
+      // the owner's exclusions. Defer it (the push prunes nothing, so it keeps running); the next sync places it with its settings.
+      if (!fact && official && !hasServices(row?.services) && adapters.has(name)) {
+        partial = true;
+        continue;
+      }
+      (official ? foreign : own).push(name);
     }
     foreign.sort();
     // An enabled official adapter's environment: each variable's setting as of r (a list joined by commas, as an adapter reads it).
