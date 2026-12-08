@@ -175,6 +175,12 @@ tailnet route use it. Set `health: { url: http://app:8080/api/health }` too (the
 `/api/health` on 8080), so a deploy is judged by the app answering; with no health url it is judged by its containers staying
 up through the grace period.
 
+**An app with several services** (a web service plus a worker, a cache, a queue) keeps them in its one `compose.yaml`: each
+service runs as its own container, reaches the others by service name, and starts in `depends_on` order. Only the web service
+publishes the port. A service with `image:` is pulled and pinned at deploy; one with `build:` is built from its folder.
+`app_status` lists each service's state; `app_logs` with `service` reads one service, without it every service. A
+`health.url` naming another service (e.g. `http://worker:9000/health`) is probed there.
+
 **Exposure.** "Tailnet-only" (or "localhost and Tailscale only") means `expose: true` (the default: served on the apps' own
 tailnet node at `https://<apps node>:<port>`, never the board's address) with the default `internet: true`. `internet` is
 the app's outbound internet access, not its exposure; `internet: false` with a `port` is refused, because Docker can't
@@ -200,7 +206,7 @@ it has run, `app_logs`.
 
 **An agent that writes to its app** (e.g. records it keeps) does it through the app's own API, never its database: the app's
 module entry gets `api: { callers: [<agent keys>], paths: [<path prefixes, e.g. /api/agent/roadmap>] }` (the app needs a
-`health.url` naming its compose service; calls go to that service's container), and the agent gets `apps: [app_api]`. The
+`health.url`; calls go to the main service's container, the one publishing the app's port), and the agent gets `apps: [app_api]`. The
 platform signs each call's identity token (`agent:<key>`, bound to that method and path); nobody sees or pastes it, and the
 app checks it with the identity middleware. Only the listed agents, only under those paths. Adding or changing `api:` goes to
 the Engineer like any change to the app's module.

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AppBuildOptions, AppBuildView, appImageTag, CONTEXT_MAX } from "../../launcher/protocol.ts";
-import { type ComposeRun, parseCompose } from "./app-compose.ts";
+import { type ComposePart, type ComposeRun, parseCompose } from "./app-compose.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused } from "../modhost/index.ts";
 import type { GitCache } from "../sandbox/index.ts";
@@ -14,8 +14,10 @@ import type { GitCache } from "../sandbox/index.ts";
 // `untrusted`: the app runs only under gVisor, so it may build from any repository (legacy checkOrg). `compose`: its compose
 // file's name in the folder (legacy's registry default, compose.yaml).
 // `thirdParty`: a third-party module's app, which never reads with the install's credential (only public source builds).
-export type AppSource = { name: string; repo?: string; path?: string; branch?: string; pr?: number; untrusted?: boolean; thirdParty?: boolean; compose?: string };
-// `run`: the compose file's settings for the container, resolved at the commit and kept with the generation.
+// `healthHost`: the host its health.url names (the main service of a compose file that publishes no port).
+export type AppSource = { name: string; repo?: string; path?: string; branch?: string; pr?: number; untrusted?: boolean; thirdParty?: boolean; compose?: string; healthHost?: string };
+// `image`: the main service's. `run`: the compose file's settings for every service (the others' images, built or pulled and
+// pinned, among them), resolved at the commit and kept with the generation.
 export type AppImage = { image: string; sha: string; run?: ComposeRun };
 export type Building = { building: true; sha: string };
 type BuildState = { state: z.infer<typeof AppBuildView>["state"] };
@@ -66,6 +68,11 @@ export function launcherBuilds(o: { url: string; key(): string; fetchImpl?: type
       return AppBuildView.parse(await call("PUT", `/app-builds/${id}?${q}`, tar, 30 * 60_000));
     },
     prune: async (app: string, keep: string[]) => void (await call("DELETE", `/app-images/${app}?${keep.map((k) => `keep=${encodeURIComponent(k)}`).join("&")}`)),
+    // An image a compose service pulls, pinned by its registry digest (a pull may take a while: legacy's own bound).
+    pull: async (ref: string) => z.object({ image: z.string() }).parse(await (o.fetchImpl ?? fetch)(`${base}/app-pulls`, { method: "POST", headers: { authorization: `Bearer ${o.key()}`, "content-type": "application/json" }, body: JSON.stringify({ ref }), signal: AbortSignal.timeout(15 * 60_000) }).then(async (res) => {
+      if (!res.ok) throw new HostRefused(`pulling ${ref}: the launcher answered ${res.status}: ${(await res.text()).slice(0, 300)}`);
+      return res.json();
+    })).image,
   };
 }
 type LauncherBuilds = ReturnType<typeof launcherBuilds>;
@@ -117,8 +124,9 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
     return full;
   }
 
-  // What a commit builds and runs: its compose file's build context, options and container settings (a folder with no compose
-  // file builds its Dockerfile with none), and the build's id.
+  // What a commit builds and runs: its compose file's services, each built from a folder (its context, options and build id)
+  // or pulled by its image reference, with their container settings. A folder with no compose file builds its Dockerfile
+  // with none.
   async function planOf(app: AppSource & { repo: string; path: string }, full: string) {
     const named = app.compose ?? "compose.yaml";
     const file = app.path === "." ? named : `${app.path}/${named}`;
@@ -132,12 +140,18 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
     // No compose file at the default name: the folder's Dockerfile, with no settings. One the app names must be there.
     const text = await read(file);
     if (text === undefined && app.compose !== undefined) throw new HostRefused(`app ${app.name}'s ${file} is not in ${app.repo} at ${full.slice(0, 12)}`);
-    const c = text === undefined ? { run: { env: {} } } : await parseCompose(text, app.path, read);
-    const context = c.build?.context ?? app.path;
-    const checked = AppBuildOptions.safeParse({ ...(c.build?.dockerfile ? { dockerfile: c.build.dockerfile } : {}), ...(c.build?.target ? { target: c.build.target } : {}), args: c.build?.args ?? {} });
-    if (!checked.success) throw new HostRefused(`app ${app.name}'s build: ${checked.error.issues[0]?.message ?? "options not allowed"}`);
-    const opts = checked.data;
-    return { context, opts, run: c.run, id: buildId(d.ws, app, context, full, opts) };
+    const c = text === undefined ? { main: { name: "", build: { context: app.path, args: {} }, run: { env: {} } }, others: [] } : await parseCompose(text, app.path, read, app.healthHost ? { healthHost: app.healthHost } : {});
+    const builds = new Map<string, { id: string; context: string; opts: AppBuildOptions }>();
+    const part = (p: ComposePart) => {
+      if (!p.build) return { part: p };
+      const checked = AppBuildOptions.safeParse({ ...(p.build.dockerfile ? { dockerfile: p.build.dockerfile } : {}), ...(p.build.target ? { target: p.build.target } : {}), args: p.build.args });
+      if (!checked.success) throw new HostRefused(`app ${app.name}'s build${p.name ? ` of ${p.name}` : ""}: ${checked.error.issues[0]?.message ?? "options not allowed"}`);
+      // Services built from the same folder with the same options share one build.
+      const b = { id: buildId(d.ws, app, p.build.context, full, checked.data), context: p.build.context, opts: checked.data };
+      builds.set(b.id, b);
+      return { part: p, build: b.id };
+    };
+    return { main: part(c.main), others: c.others.map(part), builds: [...builds.values()] };
   }
 
   const uploads = new Map<string, Promise<z.infer<typeof AppBuildView>>>();
@@ -152,6 +166,15 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
       ctx.done();
     }
   }
+  // A pull in flight per reference: a second caller joins it.
+  const pulls = new Map<string, Promise<string>>();
+  const pull = (ref: string) => {
+    const now = pulls.get(ref);
+    if (now) return now;
+    const p = d.builds.pull(ref).finally(() => pulls.delete(ref));
+    pulls.set(ref, p);
+    return p;
+  };
 
   // The log's last lines, at most 4,000 characters: the reply stays small, the whole log stays on the launcher.
   const failed = (app: AppSource, sha: string, log: string) =>
@@ -170,39 +193,57 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
       const app = sourceOf(raw);
       const full = await commitOf(app, sha);
       const plan = await planOf(app, full);
-      const { id, run } = plan;
-      // `sent`: this call sent the context; `joined`: it saw the build running. Either way the build's failure is its answer.
-      let sent = false, joined = false;
-      for (;;) {
-        // An upload this kernel is still sending is the current attempt, whatever an earlier one left on the launcher.
-        const sending = uploads.get(id);
-        const s = sending ? ({ state: "building" } as const) : await d.builds.status(app.name, id);
-        if (s.state === "ready") return { image: s.image, sha: full, run };
-        if (s.state === "building") joined = true;
-        // A failure seen before this call sent or joined anything is an earlier attempt's: this call builds again (legacy rebuilt
-        // on every deploy).
-        if (s.state === "failed" && (sent || joined || o.retry === false)) throw failed(app, full, s.log);
-        if (s.state === "missing" || s.state === "failed") {
-          // Sent once per call: a launcher that restarts mid-build is joined again by the next call.
-          if (sent || joined) throw new HostRefused(`app ${app.name}'s build at ${full.slice(0, 12)} was interrupted (the launcher restarted): deploy again`);
-          // The context goes up in the background (one upload per build here, which a second caller joins): a slow fetch or
-          // upload still answers `building` at the deadline.
-          const up = upload(app, plan, full).finally(() => uploads.delete(id));
-          uploads.set(id, up);
-          sent = true;
-          const started = await Promise.race([up, Bun.sleep(Math.max(deadline - now(), 0)).then(() => undefined)]);
-          if (started === undefined) {
-            up.catch((e: unknown) => console.error(`apps: sending ${app.name}'s build context at ${full.slice(0, 12)} failed`, e));
-            return { building: true, sha: full };
+      // One build, waited for until the deadline: its image, or undefined while it still builds.
+      const built = async (b: (typeof plan.builds)[number]): Promise<string | undefined> => {
+        const { id } = b;
+        // `sent`: this call sent the context; `joined`: it saw the build running. Either way the build's failure is its answer.
+        let sent = false, joined = false;
+        for (;;) {
+          // An upload this kernel is still sending is the current attempt, whatever an earlier one left on the launcher.
+          const sending = uploads.get(id);
+          const s = sending ? ({ state: "building" } as const) : await d.builds.status(app.name, id);
+          if (s.state === "ready") return s.image;
+          if (s.state === "building") joined = true;
+          // A failure seen before this call sent or joined anything is an earlier attempt's: this call builds again (legacy rebuilt
+          // on every deploy).
+          if (s.state === "failed" && (sent || joined || o.retry === false)) throw failed(app, full, s.log);
+          if (s.state === "missing" || s.state === "failed") {
+            // Sent once per call: a launcher that restarts mid-build is joined again by the next call.
+            if (sent || joined) throw new HostRefused(`app ${app.name}'s build at ${full.slice(0, 12)} was interrupted (the launcher restarted): deploy again`);
+            // The context goes up in the background (one upload per build here, which a second caller joins): a slow fetch or
+            // upload still answers `building` at the deadline.
+            const up = upload(app, b, full).finally(() => uploads.delete(id));
+            uploads.set(id, up);
+            sent = true;
+            const started = await Promise.race([up, Bun.sleep(Math.max(deadline - now(), 0)).then(() => undefined)]);
+            if (started === undefined) {
+              up.catch((e: unknown) => console.error(`apps: sending ${app.name}'s build context at ${full.slice(0, 12)} failed`, e));
+              return undefined;
+            }
+            if (started.state === "ready") return started.image;
+            continue;
           }
-          if (started.state === "ready") return { image: started.image, sha: full, run };
-          continue;
+          if (now() >= deadline) return undefined;
+          // Joined to an upload in flight: its end (or the poll) comes first, and its refusal is this call's answer too.
+          const wait = Bun.sleep(Math.min(POLL_MS, Math.max(deadline - now(), 0) + 10));
+          await (sending ? Promise.race([sending, wait]) : wait);
         }
-        if (now() >= deadline) return { building: true, sha: full };
-        // Joined to an upload in flight: its end (or the poll) comes first, and its refusal is this call's answer too.
-        const wait = Bun.sleep(Math.min(POLL_MS, Math.max(deadline - now(), 0) + 10));
-        await (sending ? Promise.race([sending, wait]) : wait);
-      }
+      };
+      // Every build at once, and every pulled image (pinned by its digest): the app is ready when all of them are.
+      const refs = [...new Set([plan.main, ...plan.others].flatMap((x) => (x.part.image !== undefined && !x.build ? [x.part.image] : [])))];
+      const pending = Promise.all(refs.map(async (r) => [r, await pull(r)] as const));
+      const [images, pinned] = await Promise.all([
+        Promise.all(plan.builds.map(async (b) => [b.id, await built(b)] as const)),
+        Promise.race([pending, Bun.sleep(Math.max(deadline - now(), 0)).then(() => undefined)]),
+      ]);
+      if (pinned === undefined) pending.catch((e: unknown) => console.error(`apps: pulling ${app.name}'s images failed`, e));
+      const byBuild = new Map(images);
+      const byRef = new Map(pinned ?? []);
+      if (pinned === undefined || images.some(([, i]) => i === undefined)) return { building: true, sha: full };
+      const imageOf = (x: (typeof plan.others)[number]) => (x.build ? byBuild.get(x.build) : byRef.get(x.part.image ?? "")) ?? "";
+      const services = plan.others.map((x) => ({ name: x.part.name, image: imageOf(x), ...x.part.run, ...(x.part.restart ? { restart: x.part.restart } : {}), ...(x.part.late ? { late: x.part.late } : {}), ...(x.part.needs ? { needs: x.part.needs } : {}), ...(x.part.health ? { health: x.part.health } : {}) }));
+      const run: ComposeRun = { ...plan.main.part.run, ...(services.length ? { service: plan.main.part.name, services, ...(plan.main.part.needs ? { needs: plan.main.part.needs } : {}) } : {}) };
+      return { image: imageOf(plan.main), sha: full, run };
     },
     commit: async (raw, sha) => commitOf(sourceOf(raw), sha),
     async noAutoRollback(raw, sha) {
@@ -215,8 +256,11 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
     async state(raw, sha) {
       const app = sourceOf(raw);
       if (!/^[0-9a-f]{40}$/.test(sha)) throw new HostRefused("sha is a full commit sha");
-      const { id } = await planOf(app, sha);
-      return { state: uploads.has(id) ? "building" : (await d.builds.status(app.name, id)).state };
+      const plan = await planOf(app, sha);
+      // The app's builds together: building while any builds (or an image is still being pulled), failed if any failed.
+      const states = await Promise.all(plan.builds.map(async ({ id }) => (uploads.has(id) ? "building" : (await d.builds.status(app.name, id)).state)));
+      if ([plan.main, ...plan.others].some((x) => x.part.image !== undefined && pulls.has(x.part.image))) states.push("building");
+      return { state: (["building", "failed", "missing"] as const).find((x) => states.includes(x)) ?? "ready" };
     },
     async keep(name, keep) {
       // The tag grammar checks the name before the launcher sees it.
