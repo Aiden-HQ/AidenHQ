@@ -11,6 +11,7 @@ import { LINE, postOf, unplacedOf } from "./post.ts";
 import { headOf, isCall, statusCall, type CallEffect } from "./status.ts";
 import { startQueued, statusFor } from "./runs.ts";
 import { toldAsks, type Comment } from "./asks.ts";
+import { answer, answerOf } from "./findings.ts";
 import { setupOutcome } from "./setup.ts";
 import { pushRounds, reservedRounds, runHead, runId, settlePost, type Tx } from "./state.ts";
 
@@ -43,16 +44,18 @@ async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
   for (let offset = 0; offset <= TOO_MANY_FILES; ) {
     const page = await readTool(ctx, "github", "github_pr_files", { repo: p.repo, number: p.number, offset });
     const files = isMap(page) && Array.isArray(page.files) ? page.files : [];
-    for (const f of files) if (isMap(f) && typeof f.filename === "string") out.push({ path: f.filename, additions: Number(f.additions) || 0, deletions: Number(f.deletions) || 0 });
+    // A rename names its old path too, so a rule on either path sees the change.
+    for (const f of files) if (isMap(f) && typeof f.filename === "string") out.push({ path: f.filename, ...(typeof f.previous_filename === "string" ? { previous: f.previous_filename } : {}), additions: Number(f.additions) || 0, deletions: Number(f.deletions) || 0 });
     if (!isMap(page) || typeof page.more !== "string" || !files.length) break;
     offset += files.length;
   }
   return out.length > TOO_MANY_FILES ? null : out;
 }
 
-async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr): Promise<void> {
+/** The head's tier, read again unless it was read at this head under these rules and, `retargeted` false, against this base. */
+async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargeted: boolean): Promise<void> {
   const row = (await tx.query("select tier_head, tier_config from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
-  if (row?.tier_head === p.head && row.tier_config === entry.hash) return;
+  if (!retargeted && row?.tier_head === p.head && row.tier_config === entry.hash) return;
   const files = await filesOf(ctx, p);
   const c = files ? classify(factsOf(files, { author: authorKind(p.author, p.association, p.own, p.fork), base: p.base_ref, repo_class: entry.repo_class }), entry.rules) : tooMany(TOO_MANY_FILES + 1);
   await tx.query("update prs set tier = $3, tier_rule = $4, tier_why = $5, tier_head = $6, tier_config = $7 where repo = $1 and number = $2", [p.repo, p.number, c.tier, c.rule, c.why.slice(0, 500), p.head, entry.hash]);
@@ -141,7 +144,10 @@ const intentOf = (e: Delivered): string | null => (e.kind === "pull_request.open
 async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<Effect[]> {
   const p = prOf(e.body, e.kind);
   if (!p || !entry) return [];
-  const was = (await tx.query("select head from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0]?.head;
+  const before = (await tx.query("select head, base_ref from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
+  const was = before?.head;
+  // A retarget at the same head: the tier's `base` rules may read differently (legacy reads the head again on a base change).
+  const retargeted = before !== undefined && was === p.head && typeof before.base_ref === "string" && before.base_ref !== "" && before.base_ref !== p.base_ref;
   await tx.query(
     `insert into prs (repo, number, head, base_ref, draft, fork, author, association, own, open, merged, base_sha, intent) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      on conflict (repo, number) do update set head = excluded.head, base_ref = excluded.base_ref, draft = excluded.draft, fork = excluded.fork, author = excluded.author,
@@ -152,7 +158,7 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
   if (e.kind === "pull_request.closed" || !p.open) return [];
   // A head the batch's later event has already replaced is neither classified nor reviewed (and takes no push round): the later event is the PR's head.
   if (overtaken) return [];
-  await classifyHead(ctx, tx, entry, p);
+  await classifyHead(ctx, tx, entry, p, retargeted);
   const tier = (await tx.query("select tier from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0]?.tier;
   const found = tierOf(entry, typeof tier === "string" ? tier : "");
   // Only a new head supersedes: an edit or a draft toggle at the same head leaves its reviews running.
@@ -162,7 +168,11 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
   if (!found) return [];
   // Only a new head or an opening asks for a review; an edit or a draft toggle changes the row and nothing else.
   const moment: Moment | undefined = e.kind === "pull_request.synchronize" ? "push" : OPENS.has(e.kind) ? "open" : undefined;
-  if (!moment) return [];
+  // A retarget keeps the reviews the PR had and adds only a mandatory opening review its new tier names that it never had (legacy).
+  if (!moment) {
+    if (retargeted) await queueOwedOpening(tx, entry, p);
+    return [];
+  }
   // A push whose own change is the earlier head's (a rebase, a base merge, a deploy commit) is not re-reviewed and spends no push round.
   const print = await patchPrint(ctx, p);
   const prev = (await tx.query("select patch_head, patch_id from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
@@ -196,13 +206,17 @@ const WHY = /^ {0,3}aiden why\b/i;
  * reviews run again, once for this comment. It is what a fork PR under `forks: manual` waits for and how a failed or unposted
  * review is tried again; the new run replaces the old one in the gate.
  */
-async function onComment(tx: Tx, entry: Entry | undefined, e: Delivered): Promise<(Effect | CallEffect)[]> {
+async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered): Promise<(Effect | CallEffect)[]> {
   const b = isMap(e.body) ? e.body : {};
   const d = isMap(b.data) ? b.data : {};
   const repo = text(b.resource).toLowerCase();
   const first = text(b.text).split("\n")[0] ?? "";
   // A review-thread comment is always on a pull request; a conversation comment says so.
   const onPr = e.kind === "pull_request_review_comment.created" || d.pr === true;
+  if (entry && entry.repo === repo && typeof d.number === "number" && typeof d.in_reply_to === "number" && e.kind === "pull_request_review_comment.created") {
+    const answered = await onReply(ctx, tx, entry, { repo, number: d.number, root: d.in_reply_to, author: text(b.author), body: text(b.text) }, e.position);
+    if (answered) return answered;
+  }
   if (!entry || entry.repo !== repo || !onPr || d.author_kind !== "owner" || typeof d.number !== "number") return [];
   if (WHY.test(first)) return [{ position: e.position, kind: "create_task", agent: AGENT, markers: [`why:${e.position}`], title: `Code review question: ${repo}#${d.number}`.slice(0, 200), body: `A member asked about a review on ${repo}#${d.number} (${text(b.url)}). Read the question with github_pr_threads or github_issue_read, answer it in one short comment as your handbook says, and finish.` }];
   if (!COMMAND.test(first)) return [];
@@ -221,6 +235,47 @@ async function onComment(tx: Tx, entry: Entry | undefined, e: Delivered): Promis
   return statusCall(tx, entry, at, e.position);
 }
 
+
+/** Whether a login has write access to the repo, as GitHub's collaborator record says (legacy's WRITERS read). */
+async function writer(ctx: HostApi, repo: string, login: string): Promise<boolean> {
+  if (login.endsWith("[bot]")) return false;
+  // A read GitHub refuses (a credential that can't see collaborators) or that fails is no proof of access: the reply is not an answer.
+  const got = await readTool(ctx, "github", "repo_permission", { repo, login }).catch(() => undefined);
+  return isMap(got) && got.member === true;
+}
+
+const RUN_MARK = /<!-- aidenhq-review-run: ([\w-]{1,80}) -->/;
+
+/**
+ * A reply in one of code review's own finding threads that answers it (`fixed: …`, `disputed: …`, `by design: …`, `won't fix: …`
+ * with a reason), from the PR's author (not a fork's) or someone with write access: the finding closes at once and the head's status follows
+ * (legacy `claims`). The thread counts only when its first comment names a review this module posted on this PR. Undefined when
+ * the comment is no such answer, so the other comment handling goes on.
+ */
+async function onReply(ctx: HostApi, tx: Tx, entry: Entry, r: { repo: string; number: number; root: number; author: string; body: string }, position: string): Promise<CallEffect[] | undefined> {
+  const said = answerOf(r.body);
+  if (!said || !r.author) return undefined;
+  const pr = (await tx.query("select head, open, author, fork from prs where repo = $1 and number = $2", [r.repo, r.number])).rows[0];
+  if (pr?.open !== true || typeof pr.head !== "string") return undefined;
+  // Only a PR with an open finding costs a read of its threads.
+  if (!(await tx.query("select 1 from findings where repo = $1 and number = $2 and outcome is null limit 1", [r.repo, r.number])).rowCount) return undefined;
+  const author = pr.fork !== true && text(pr.author).toLowerCase() === r.author.toLowerCase();
+  if (!author && !(await writer(ctx, r.repo, r.author))) return undefined;
+  let thread: Record<string, unknown> | undefined;
+  for (let offset = 0, page = 0; !thread && page < 20; page++) {
+    const got = await readTool(ctx, "github", "github_pr_threads", { repo: r.repo, number: r.number, include_resolved: true, offset });
+    const list = isMap(got) && Array.isArray(got.threads) ? got.threads.filter(isMap) : [];
+    thread = list.find((t) => t.comment === r.root);
+    if (!isMap(got) || typeof got.more !== "string" || !list.length) break;
+    offset += list.length;
+  }
+  const finding = typeof thread?.finding === "string" ? thread.finding : "";
+  const run = RUN_MARK.exec(text(thread?.first))?.[1];
+  if (!finding || !run) return undefined;
+  if (!(await tx.query("select 1 from runs where id = $1 and repo = $2 and number = $3 and posted = 'posted'", [run, r.repo, r.number])).rowCount) return undefined;
+  const closed = await answer(tx, { repo: r.repo, number: r.number, id: finding }, { word: said.word, reason: said.reason.slice(0, 1400) }, `reply:${r.author}`).catch(() => false);
+  return closed ? statusCall(tx, entry, { repo: r.repo, number: r.number, head: pr.head }, position) : [];
+}
 
 const asEffect = (x: unknown): (Effect | CallEffect)[] =>
   isCall(x) ? [x] : asWork(x);
@@ -246,18 +301,58 @@ function overtaken(events: Delivered[], e: Delivered): boolean {
   });
 }
 
+/**
+ * A resync (the feed read the repo afresh: after a cutover, a lost state or a repo's first look) names the PRs open now, none of
+ * them announced. Each one the module's rows don't match is handled as the event it missed: a PR it never saw as opened, a closed
+ * one as reopened, a moved head as a push, a draft marked ready or made a draft again, a retarget (legacy's reconcile). At a repo's first look only the newest PR is reviewed (legacy's
+ * backlog rule); the others are recorded unclassified, so no later resync reviews them, and wait for their next push.
+ */
+async function onResync(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered): Promise<(Effect | CallEffect)[]> {
+  const b = isMap(e.body) ? e.body : {};
+  const repo = text(b.resource).toLowerCase();
+  const open = isMap(b.data) && Array.isArray(b.data.open) ? b.data.open.filter(isMap) : [];
+  if (!entry || !open.length) return [];
+  const rows = new Map((await tx.query("select number, head, open, draft, base_ref from prs where repo = $1", [repo])).rows.map((r) => [Number(r.number), r]));
+  const newest = Math.max(...open.map((p) => (typeof p.number === "number" ? p.number : 0)));
+  const out: (Effect | CallEffect)[] = [];
+  for (const p of open) {
+    if (typeof p.number !== "number" || typeof p.head !== "string") continue;
+    const row = rows.get(p.number);
+    if (!row && rows.size === 0 && p.number !== newest) {
+      await tx.query("insert into prs (repo, number, head, base_ref, draft, fork, author) values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing", [repo, p.number, p.head, text(p.base_ref), p.draft === true, p.fork === true, text(p.author)]);
+      continue;
+    }
+    const kind = !row ? "pull_request.opened"
+      : row.open !== true ? "pull_request.reopened"
+      : row.head !== p.head ? "pull_request.synchronize"
+      : row.draft === true && p.draft !== true ? "pull_request.ready_for_review"
+      : row.draft !== true && p.draft === true ? "pull_request.converted_to_draft"
+      : row.base_ref !== text(p.base_ref) ? "pull_request.edited"
+      : undefined;
+    if (!kind) continue;
+    // A PR never seen opened gets its title and description as its opening event would carry them: the review reads them as the PR's intent.
+    // A read that fails leaves the review without them rather than holding up the whole resync.
+    const said = kind === "pull_request.opened" ? await readTool(ctx, "github", "github_issue_read", { repo, number: p.number }).catch(() => undefined) : undefined;
+    const words = isMap(said) && typeof said.title === "string" ? { text: `${said.title}\n\n${text(said.body)}`.slice(0, 2000) } : {};
+    out.push(...(await onEvent(ctx, tx, entry, { position: e.position, kind, body: { resource: repo, author: text(p.author), data: p, ...words } }, false)));
+  }
+  return out;
+}
+
 export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect | Comment)[]> {
   const delivered = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
-  const events = delivered.filter((e) => KINDS.has(e.kind));
+  const events = delivered.filter((e) => KINDS.has(e.kind) || e.kind === "github.resync");
   const cfg = await loadConfig(ctx);
   const out = await ctx.db.tx(async (tx) => {
     const out: (Effect | CallEffect)[] = [];
     for (const e of events) {
       const stored = (effects: unknown) => (Array.isArray(effects) ? effects.flatMap(asEffect) : []);
       const mine = await deliverOnce(tx.query, e.position, stored, async () => {
-        const repo = COMMENTS.has(e.kind) ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
+        const byResource = COMMENTS.has(e.kind) || e.kind === "github.resync";
+        const repo = byResource ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
         const entry = entryOf(cfg, repo ?? "");
-        return COMMENTS.has(e.kind) ? onComment(tx, entry, e) : onEvent(ctx, tx, entry, e, overtaken(events, e));
+        if (e.kind === "github.resync") return onResync(ctx, tx, entry, e);
+        return COMMENTS.has(e.kind) ? onComment(ctx, tx, entry, e) : onEvent(ctx, tx, entry, e, overtaken(events, e));
       });
       out.push(...mine);
     }

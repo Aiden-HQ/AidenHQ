@@ -16,7 +16,7 @@ type Doc = { services: Record<string, Svc>; volumes?: Record<string, unknown>; n
 
 const pins = JSON.parse(readFileSync(new URL("../../release-pins.json", import.meta.url), "utf8")) as Pins;
 // The images the release workflow builds itself (aidenhq-distro's release-core.yml), which the pins may not name.
-const BUILT = new Set(["telegram-adapter", "whatsapp-adapter", "gate", "computer", "monitoring-prometheus", "monitoring-alertmanager", "monitoring-grafana", "server-manager-ssh"]);
+const BUILT = new Set(["telegram-adapter", "whatsapp-adapter", "gate", "computer", "monitoring-prometheus", "monitoring-alertmanager", "monitoring-grafana", "server-manager-ssh", "primer-server"]);
 const DIGEST = `sha256:${"9".repeat(64)}`;
 // The release as the workflow writes it: the pins, plus a digest for each image it builds.
 const release: CoreManifest = manifest({ images: { ...manifest().images, ...pins.images, ...Object.fromEntries([...BUILT].map((b) => [b, `ghcr.io/aiden-hq/${b}@${DIGEST}`])) }, foreign: pins.foreign });
@@ -41,7 +41,7 @@ const declaring = readdirSync(modulesDir)
     })();
     return y?.services ? [{ module: m, services: y.services }] : [];
   });
-const SELF_HOST = { primer: { primer_mode: "self-host", owner_email: "ada@example.com", owner_name: "Ada", primer_host: "primer.example.com" }, monitoring: { grafana_root_url: "https://host.tailnet.ts.net:8444" }, voice: { connected_telegram_bot: "true" } };
+const SELF_HOST = { primer: { primer_mode: "self-host", owner_email: "ada@example.com", owner_name: "Ada" }, monitoring: { grafana_root_url: "https://host.tailnet.ts.net:8444" }, voice: { connected_telegram_bot: "true" } };
 
 test("the release pins every service of every official module that declares one, with the manifest's image and settings", () => {
   expect(declaring.map((d) => d.module).sort()).toEqual(["monitoring", "primer", "server-manager", "voice"]);
@@ -77,6 +77,11 @@ test("with every such module on, each service is placed on its module's network 
   const kernelNets = (t: string) => (doc(t).services.kernel as unknown as { networks: string[] }).networks;
   expect(kernelNets(text)).toEqual(["internal", "mod-monitoring", "mod-primer", "mod-server-manager", "mod-voice"]);
   expect(kernelNets(renderCompose(release, local, { launcher: false }, Paths))).toEqual(kernelNets(text));
+  // A LAN board has no door; Primer still gets a valid base URL (the board's own), so it starts and the agents' connector works.
+  const lan = doc(renderCompose(release, { mode: "local", lan: true, ip: "192.168.1.20" }, { launcher: false, foreignEnabled: enabled, foreignEnv: SELF_HOST }, Paths)).services["primer-primer-server"] as unknown as { environment: Record<string, string> };
+  expect(lan.environment.AIDENHQ_APP_URL).toBe("http://192.168.1.20:3121");
+  // The gate is on them too, to reach the module door's service (Primer's server).
+  if (release.images.gate) expect((doc(text).services.gate as unknown as { networks: string[] }).networks).toEqual(kernelNets(text));
   expect(Object.keys(volumes ?? {})).toContain("primer-db");
   // Grafana publishes on loopback only, reads its admin password from the vault, and its root URL is the owner's setting.
   const grafana = services["monitoring-grafana"];
@@ -95,7 +100,7 @@ test("with every such module on, each service is placed on its module's network 
   expect(services["monitoring-cadvisor"]?.volumes).toEqual(["/sys:/sys:ro", "/proc:/rootfs/proc:ro"]);
   // Primer's server seeds its owner by email and waits for its database; its MCP address is the one the Primer setting may name.
   const primer = services["primer-primer-server"];
-  expect(primer?.environment).toMatchObject({ OWNER_EMAIL: "ada@example.com", OWNER_NAME: "Ada", AIDENHQ_APP_URL: "https://primer.example.com" });
+  expect(primer?.environment).toMatchObject({ OWNER_EMAIL: "ada@example.com", OWNER_NAME: "Ada", AIDENHQ_APP_URL: "http://localhost:3130" });
   expect(primer?.volumes).toContain(`${Paths.secrets}/identity/keys.json:/run/secrets/AIDENHQ_IDENTITY_KEYS:ro`);
   expect(primer?.depends_on).toEqual({ "primer-primer-db": { condition: "service_healthy" } });
   expect(primer?.ports).toEqual(["127.0.0.1:3141:3000"]);

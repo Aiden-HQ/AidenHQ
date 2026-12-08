@@ -27,6 +27,9 @@ export type AppImages = {
   image(app: AppSource, sha?: string, o?: { waitMs?: number; retry?: boolean }): Promise<AppImage | Building>;
   // The full commit `image` would build, checked the same way, building nothing.
   commit(app: AppSource, sha?: string): Promise<string>;
+  // What deploying `sha` changes against the commit that runs now (`from`; none: the whole folder): the diff of the app's own folder as
+  // text, cut past 60,000 characters (`truncated`; also when the diff could not be read), and the commit's subject line.
+  change?(app: AppSource, from: string | undefined, sha: string): Promise<{ diff: string; truncated: boolean; subject: string }>;
   // Whether the commit's message carries a `No-Auto-Rollback:` trailer (a security fix): the post-deploy watch only raises it.
   noAutoRollback?(app: AppSource, sha: string): Promise<boolean>;
   // The build of `sha` as it stands, without starting one.
@@ -79,6 +82,8 @@ type LauncherBuilds = ReturnType<typeof launcherBuilds>;
 const buildId = (ws: WorkspaceId, app: AppSource & { repo: string }, context: string, sha: string, opts: AppBuildOptions) =>
   `ab-${createHash("sha256").update([ws, app.name, app.repo, context, sha, JSON.stringify(opts)].join("\n")).digest("hex").slice(0, 40)}`;
 const COMPOSE_MAX = 256 * 1024;
+// The most of a deploy's diff the reviewer reads (legacy's card cap); a larger change is deployed in smaller steps.
+const CHANGE_MAX = 60_000;
 
 export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherBuilds; buildable(repo: string): boolean; never?(repo: string): boolean; now?: () => number }): AppImages {
   const now = d.now ?? Date.now;
@@ -176,6 +181,13 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
     new BuildFailed(`app ${app.name}'s image didn't build at ${sha.slice(0, 12)}:\n${log.trim().split("\n").slice(-30).join("\n").slice(-4000)}`);
 
   return {
+    async change(raw, from, sha) {
+      const app = sourceOf(raw);
+      const folder = app.path === "." ? ":(top)" : `:(top,literal)${app.path}`;
+      const subject = ((await d.git.message(app.repo, sha).catch(() => undefined)) ?? "").split("\n")[0] ?? "";
+      const got = await d.git.diffOf(app.repo, sha, from ?? null, [folder], CHANGE_MAX).catch((e: unknown) => (console.error(`apps: reading ${app.name}'s change at ${sha.slice(0, 12)} failed`, e), undefined));
+      return { diff: got?.diff ?? "", truncated: got === undefined || got.cut, subject };
+    },
     async image(raw, sha, o = {}) {
       const deadline = now() + (o.waitMs ?? 0);
       const app = sourceOf(raw);

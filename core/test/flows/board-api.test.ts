@@ -688,6 +688,7 @@ test("every route's output parses with its contract", async () => {
     ["/api/skills", {}],
     ["/api/settings/updates/status", {}],
     ["/api/search", { input: { q: "note" } }],
+    ["/api/refs", { input: { ids: "T-1" } }],
     ["/api/home/needs", { input: {} }],
     ["/api/models", {}],
     ["/api/marketplaces", {}],

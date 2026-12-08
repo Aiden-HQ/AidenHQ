@@ -162,11 +162,14 @@ async function servicesWorld(host: { runsc: boolean }) {
   const declared = {
     voice: { whisper: { image: `ghcr.io/aiden-hq/voice-whisper@sha256:${"f".repeat(64)}`, port: 9000, limits: { memory: "2g", cpus: 2 } } },
     svc: { echo: { image: `registry.example/echo@sha256:${"1".repeat(64)}`, port: 8080, env: { GREETING: "${settings.svc_greeting}", TZ: "${settings.timezone}" }, volume: true, limits: { memory: "256m", cpus: 0.5 } } },
+    // An official module whose server is the module door while it self-hosts (Primer's shape).
+    pr: { server: { image: `ghcr.io/aiden-hq/pr-server@sha256:${"e".repeat(64)}`, port: 3000, share: true, when: { pr_mode: "self-host" }, limits: { memory: "1g", cpus: 1 } } },
     svc3: { worker: { image: `registry.example/tool@sha256:${"3".repeat(64)}`, port: 9000, limits: { memory: "512m", cpus: 1 } } },
   };
   await x.addModule(moduleFacts("voice", { foreign: true }));
   await x.addModule(moduleFacts("mon", { foreign: true, settings: { mon_url: { title: "URL", type: "string", max: 100, default: "" }, mon_mode: { title: "Mode", type: "string", max: 20, default: "off" } }, serviceSettings: ["mon_mode", "mon_url", "owner_email", "timezone"] }));
   await x.addModule(moduleFacts("svc", { tier: "local", foreign: true, settings: { svc_greeting: { title: "Greeting", type: "string", max: 100, default: "hello" } }, serviceSettings: ["svc_greeting", "timezone"] }));
+  await x.addModule(moduleFacts("pr", { foreign: true, settings: { pr_mode: { title: "Mode", type: "string", max: 20, default: "connect" } }, serviceSettings: ["pr_mode"] }));
   await x.addModule(moduleFacts("svc3", { tier: "third-party", foreign: true }));
   for (const [name, s] of Object.entries(declared)) await x.q("update core.modules set services = $3 where workspace_id = $1 and name = $2", [x.ws, name, JSON.stringify(s)]);
   const turn = async (module: string, on: boolean) => {
@@ -204,6 +207,19 @@ test("official services stay on foreign_enabled; enable names the image digest a
   expect(u.pushes.at(-1)?.module_services[0]?.env).toEqual({ GREETING: "hey $& $$ $1", TZ: "" });
   await turn("svc", false);
   expect(u.pushes.at(-1)).toMatchObject({ foreign_enabled: ["voice"], module_services: [] });
+}, 60_000);
+
+test("the updater is told a module door exists only while an enabled official module's share service runs", async () => {
+  const { u, turn, set } = await servicesWorld({ runsc: true });
+  await turn("voice", true);
+  expect(u.pushes.at(-1)).toMatchObject({ module_door: false });
+  // Enabled but not self-hosting: its `when` does not hold, so there is no door (and 8447 stays closed).
+  await turn("pr", true);
+  expect(u.pushes.at(-1)).toMatchObject({ foreign_enabled: ["pr", "voice"], module_door: false });
+  await set("pr_mode", "self-host");
+  expect(u.pushes.at(-1)).toMatchObject({ module_door: true });
+  await turn("pr", false);
+  expect(u.pushes.at(-1)).toMatchObject({ module_door: false });
 }, 60_000);
 
 test("a third-party service without runsc stays disabled with the fix, and a local service without runsc runs on runc", async () => {

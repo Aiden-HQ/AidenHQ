@@ -40,6 +40,17 @@ const CUTOVER_S = 45;
 // runs); under CHECK_MIN_S they are not started and the record says so.
 const CHECK_MAX_S = 75;
 const CHECK_MIN_S = 20;
+// What the health wait leaves for the checks when they run: CHECK_MIN_S, postCheck's own 5 s margin and a poll's overshoot.
+const CHECK_ROOM_S = CHECK_MIN_S + 5 + POLL_MS / 1000 + 3;
+
+/**
+ * The health wait: the app's grace (or a caller's shorter one), ending early enough to leave `reserveS`. An app with no health URL
+ * (`liveness`) spends the whole wait proving itself, so its wait also leaves the checks their room; one with a health URL ends
+ * its wait once healthy, and keeps its whole grace.
+ */
+export function graceFor(o: { grace: number; shorter?: number | undefined; leftS: number; reserveS: number; checks: Checks; liveness: boolean }): number {
+  return Math.max(Math.min(o.grace, o.shorter ?? Infinity, o.leftS - o.reserveS - (o.liveness && o.checks !== "none" ? CHECK_ROOM_S : 0)), 1);
+}
 // How long a deploy waits for its image to build before it answers `building`: its own budget fits in the rest of the call.
 const BUILD_WAIT_S = 100;
 // An image built from source on this server: its local id.
@@ -54,6 +65,13 @@ function nameOf(input: unknown): string {
   if (typeof name !== "string" || !name) throw new Error("pass { name }: the app's name, as app_list shows it");
   return name;
 }
+/** Whether the app's declaration says it keeps data (`stateful`). It throws when that can't be read: the caller refuses, never guesses. */
+async function statefulApp(ctx: HostApi, name: string): Promise<boolean> {
+  const facts = await ctx.host("apps.facts", { name });
+  if (!isMap(facts) || typeof facts.stateful !== "boolean") throw new Error(`could not read whether ${name} keeps data`);
+  return facts.stateful;
+}
+const unknownStateful = (name: string, err: unknown) => ({ ok: false, app: name, detail: `${message(err)}: nothing was started` });
 // A caller may shorten the wait (never lengthen it past the app's own grace).
 const shorterGrace = (input: unknown) => {
   const g = isMap(input) ? input.grace_sec : undefined;
@@ -139,6 +157,8 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
   }
   // The running generation may be ahead of this table (a start whose record was lost): never reuse a generation.
   const gen = Math.max(num(rows[0]?.gen ?? 1), (running?.gen ?? 0) + 1);
+  // Under the app's claim no other operation runs: a generation still `starting` was cut off by a kernel restart.
+  await ctx.db.query("update deploys set state = 'failed', detail = 'cut off before it was routed (the kernel restarted)' where app = $1 and state = 'starting'", [name]);
   await ctx.db.query("insert into deploys (app, gen, image, sha, kind, state, auto_token, run) values ($1, $2, $3, $4, $5, 'starting', $6, $7)", [name, gen, image, sha, kind, autoAsk, runJson(settings)]);
   const fail = async (detail: string, started = true, hold?: Outcome["hold"]): Promise<Outcome> => {
     await ctx.db.query("update deploys set state = 'failed', detail = $3, started = $4 where app = $1 and gen = $2", [name, gen, detail.slice(0, 2000), started]);
@@ -153,8 +173,7 @@ async function run(ctx: HostApi, name: string, { image, sha, kind, checks, short
   if (!isMap(started) || !statusOf(started)) return fail("the launcher answered no status");
   const liveness = started.liveness === true;
   const first = statusOf(started);
-  const left = Math.floor((endsAt - Date.now()) / 1000);
-  const graceS = Math.max(Math.min(num(started.grace_sec) || 60, shorter ?? Infinity, left - reserveS), 1);
+  const graceS = graceFor({ grace: num(started.grace_sec) || 60, shorter, leftS: Math.floor((endsAt - Date.now()) / 1000), reserveS, checks, liveness });
   const deadline = Date.now() + graceS * 1000;
   // Judged by its health path, or (no health.url) by staying up, without a restart, through the whole grace.
   const proven = (s: Status | null) => s?.gen === gen && (liveness ? s.state === "running" && s.restarts === first?.restarts && Date.now() >= deadline : s.healthy);
@@ -202,7 +221,10 @@ type Verdict = { ok: true; note: string } | { ok: false; why: string; unsafe?: t
 // apps-mcp's verify). One attempt. Record text is generated (`summary`), never the page's or the app's own words.
 async function postCheck(ctx: HostApi, name: string, gen: number, mode: "full" | "identity", until: number): Promise<Verdict> {
   const seconds = Math.min(CHECK_MAX_S, Math.floor((until - Date.now()) / 1000) - 5);
-  if (seconds < CHECK_MIN_S) return { ok: true, note: "checks not run: no time left in this call" };
+  // A deploy is never routed unchecked: one whose start or health wait left the checks no time fails and rolls back; a rollback
+  // target, checked when it was deployed, goes back as before.
+  if (seconds < CHECK_MIN_S)
+    return mode === "full" ? { ok: false, why: "the post-deploy checks had no time left in this call (a slow start, or health late in its grace): deploy again, or shorten its start" } : { ok: true, note: "checks not run: no time left in this call" };
   let result: Awaited<ReturnType<typeof checkApp>>;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -301,7 +323,7 @@ async function exclusive(ctx: HostApi, name: string, op: (endsAt: number) => Pro
 // build finished late never deploys over a newer one: it acts only while its row is the app's, and takes the row under the
 // app's claim. An ask whose build outlasts its call is handed to the kernel (`apps.deploy_when_built`), which files it again
 // as `waited` once the build has ended; the tick re-arms handed asks after a kernel restart (pending.ts).
-export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
+export async function deploy(input: unknown, ctx: HostApi, o: { reviewed?: boolean } = {}): Promise<unknown> {
   const name = nameOf(input);
   const given = isMap(input) ? input.image : undefined;
   const sha = isMap(input) && typeof input.sha === "string" ? input.sha : undefined;
@@ -318,7 +340,16 @@ export async function deploy(input: unknown, ctx: HostApi): Promise<unknown> {
   } catch (err) {
     // A waited ask goes on: the next minute's tick files it again (a new attempt), until it runs or is given up.
     if (waited) await ctx.db.query("update pending_deploys set tries = tries + 1 where app = $1 and req = $2", [name, req]);
+    // The pass's own ask counts this as a failed try (the next tick files it again; its incident comes after 3).
+    else if (isMap(input) && typeof input.auto === "string") await failedTry(ctx.db.query, name, input.auto);
     return { ok: false, app: name, detail: message(err) };
+  }
+  // A stateful app's deploy by an agent is the reviewed one (`app_deploy_stateful`: the AI reviewer reads the change first, as legacy's
+  // executor raised it). A waited ask is that deploy carried on after its build, the Board's owner is its own approval.
+  if (!o.reviewed && !waited && ctx.call.ref) {
+    const stateful = await statefulApp(ctx, name).catch((err: unknown) => unknownStateful(name, err));
+    if (typeof stateful !== "boolean") return stateful;
+    if (stateful) return { ok: false, app: name, detail: `${name} is stateful: its deploy is reviewed first, with the change since the running commit: use app_deploy_stateful` };
   }
   // The reconcile pass's own ask (its token, carried through any build hand-off): what the post-deploy watch may roll back.
   let autoAsk: string | null = null;
@@ -429,6 +460,12 @@ export async function restart(input: unknown, ctx: HostApi): Promise<unknown> {
 
 export async function rollback(input: unknown, ctx: HostApi): Promise<unknown> {
   const name = nameOf(input);
+  // A stateful app's data may not fit the earlier image: an agent never rolls it back (legacy), the owner does, from the Board.
+  if (ctx.call.ref) {
+    const stateful = await statefulApp(ctx, name).catch((err: unknown) => unknownStateful(name, err));
+    if (typeof stateful !== "boolean") return stateful;
+    if (stateful) return { ok: false, app: name, detail: `${name} is stateful: rollback needs the owner's approval` };
+  }
   const shorter = shorterGrace(input);
   const expected = isMap(input) && typeof input.gen === "number" ? input.gen : undefined;
   const byWatch = isMap(input) && input.watch === true;

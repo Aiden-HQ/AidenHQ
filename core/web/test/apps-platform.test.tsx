@@ -162,3 +162,27 @@ describe("the sharing controls", () => {
     expect(Array.from(el.querySelectorAll("button")).find((b) => b.textContent === "Change who can open it")?.disabled).toBe(true);
   });
 });
+
+describe("the Studio's Plan pane", () => {
+  it("frames a Primer at the board's own host name on any port (the module door), and opens any other host in its own tab", async () => {
+    const { PlanPane } = await import("../src/modules/apps-platform/Studio");
+    const host = "board.example.test";
+    const was = Object.getOwnPropertyDescriptor(globalThis, "location");
+    Object.defineProperty(globalThis, "location", { configurable: true, value: { hostname: host, origin: `https://${host}`, protocol: "https:" } });
+    const show = async (url: string) => {
+      const el = document.createElement("div");
+      document.body.append(el);
+      root = createRoot(el);
+      await act(async () => root?.render(createElement(PlanPane, { build: { name: "dash", title: "Dash", plan_url: url } as never, kind: "app" })));
+      await flush();
+      const frame = el.querySelector("iframe")?.getAttribute("src") ?? null;
+      act(() => root?.unmount());
+      root = undefined;
+      el.remove();
+      return frame;
+    };
+    expect(await show(`https://${host}:8447/docs/1`)).toBe(`https://${host}:8447/docs/1`);
+    expect(await show("https://primer.example.org/docs/1")).toBeNull();
+    if (was) Object.defineProperty(globalThis, "location", was);
+  });
+});

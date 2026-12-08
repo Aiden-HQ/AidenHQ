@@ -94,7 +94,7 @@ worker:
 # review reads its PR's head and base with github_issue_read (code takes those fields alone).
 calls:
   as: review-status
-  github: [github_pr_files, github_issue_read, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, setup_pending, pr_setup]
+  github: [github_pr_files, github_pr_threads, repo_permission, github_issue_read, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, setup_pending, pr_setup]
 # The commit status is written only by this module's own subscriber (the `calls` grant above), never by an agent that reads
 # untrusted pull request text.
 # The module's own event: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts).
@@ -145,8 +145,9 @@ checks:
     timeout_min: 180
     title: the code review
     # target: pr, or tree (the whole repo at head); the spec carries the merge base, the repo's ignore globs and max_nits, and the
-    # PR's still-open findings (previous*) for a recheck. `result` is the Review JSON.
-    spec: { base: merge_base, run: text, incremental_from: merge_base, pr: text, target: text, option: text, lens: text, setup_files: json, combo: json, focus: text, previous: json, previous_b: json, previous_c: json, previous_d: json, previous_e: json, previous_f: json, intent: text, threads: text, area: json, area_map: json, unseen: json }
+    # PR's still-open findings (previous*) for a recheck, and for a deepsec run its earlier records (`deepsec_data`, an uploaded input of base64
+    # text of the gzip; the records the run changed come back as its kept file). `result` is the Review JSON.
+    spec: { base: merge_base, run: text, incremental_from: merge_base, pr: text, target: text, option: text, lens: text, setup_files: json, combo: json, focus: text, previous: json, previous_b: json, previous_c: json, previous_d: json, previous_e: json, previous_f: json, intent: text, threads: text, deepsec_data: input, area: json, area_map: json, unseen: json }
     model: true
     result: true
     keep: true
@@ -193,6 +194,10 @@ agents:
     connections:
       github:
         - github_pr_files
+        # A finding thread's first comment, to tie a reply that answers it to the review this module posted (src/subscriber.ts onReply).
+        - github_pr_threads
+        # Whether a reply's author has write access, when they are not the PR's author.
+        - repo_permission
         - github_issue_read
         - github_commit_status
         - github_pr_review

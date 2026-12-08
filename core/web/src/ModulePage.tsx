@@ -8,6 +8,7 @@ import { modulesApi, type ModuleContents } from "./kernel-modules";
 import { cronText } from "./settings-format";
 import { useEvents } from "./events";
 import { ModuleSettings } from "./module-settings";
+import { ModuleShare } from "./ModuleShare";
 import { AdvisoryBanner, ModuleStatus, moduleState, pinned, publisher, useModuleSwitch } from "./ModuleParts";
 import { SavedReceipt, type useLiveSave } from "./live-save";
 import { QUERIES, useQuery } from "./queries";
@@ -131,7 +132,7 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
           </div>
         </div>
       )}
-      {tab === "contents" && <Contents name={m.name} live={sw.live} onSignIn={onSignIn} />}
+      {tab === "contents" && <Contents name={m.name} live={sw.live} onSignIn={onSignIn} share={m.tier === "local" ? <Section title="Share"><ModuleShare m={m} onSignIn={onSignIn} /></Section> : undefined} />}
       {tab === "settings" && <ModuleSettings scope={m.name} onSignIn={onSignIn} />}
       {tab === "changes" && <ModuleChanges name={m.name} title={m.title} onSignIn={onSignIn} />}
     </main>
@@ -179,7 +180,7 @@ function ModuleChanges({ name, title, onSignIn }: { name: string; title: string;
 const CONN: Record<ModuleContents["connections"][number]["status"], [StatusTone, string]> = { connected: ["ok", "Connected"], needs_connect: ["needs", "Needs connecting"], problem: ["failed", "Problem"], disabled: ["idle", "Off"] };
 
 /** What the module brings: its connections (each opens the Connections door), its routines (Pause and Resume save at once) and its README. */
-function Contents({ name, live, onSignIn }: { name: string; live: ReturnType<typeof useLiveSave>; onSignIn: () => void }) {
+function Contents({ name, live, onSignIn, share }: { name: string; live: ReturnType<typeof useLiveSave>; onSignIn: () => void; share?: ReactNode }) {
   const [c, setC] = useState<ModuleContents | null>(null);
   const [error, setError] = useState("");
   const load = useCallback(() => modulesApi.contents(name).then((r) => (setC(r), setError("")), (e) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e)))), [name, onSignIn]);
@@ -220,6 +221,7 @@ function Contents({ name, live, onSignIn }: { name: string; live: ReturnType<typ
             </div>
           )}
         </Section>
+        {share}
         {c.readme && <Section title="README"><div className="mod-card"><pre className="mod-readme">{c.readme}</pre></div></Section>}
       </div>
     </div>

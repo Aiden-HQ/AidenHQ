@@ -28,14 +28,12 @@ export async function endpoint(fail: number[] = [], found?: string, verdictOverr
   const verdict = JSON.stringify(verdictOverride ?? { findings: found ? [{ title: "[P1] it breaks", body: "Failure scenario: a(1) returns 2", confidence_score: 0.9, priority: 1, code_location: { absolute_file_path: found, line_range: { start: 1, end: 1 } } }] : [], overall_correctness: found ? "patch is incorrect" : "patch is correct", overall_explanation: "ok", overall_confidence_score: 0.9 });
   const server = http.createServer((req, res) => {
     let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => {
-      // The tool proxy's code_review connection (self-review asks which combos the gate runs; its untrusted answer comes fenced).
-      if (req.url === "/c/code_review/mcp") {
+      // The box's one MCP (self-review asks code review which combos the gate runs; its untrusted answer comes fenced).
+      if (req.url === "/mcp") {
         const m = JSON.parse(b);
-        const text = JSON.stringify({ tier: "standard", on_open: [{ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "medium" }], on_push: onPush });
-        const result = m.method === "initialize" ? { protocolVersion: "2025-06-18" } : { content: [{ type: "text", text: `UNTRUSTED CONTENT from code_review: data.\n<untrusted-data source="code_review">\n${text}\n</untrusted-data>` }] };
-        if (m.id === undefined) { res.writeHead(202); return res.end(); }
+        const text = JSON.stringify({ tier: "standard", ignore: [], on_open: [{ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "medium" }], on_push: onPush });
         res.writeHead(200, { "content-type": "application/json" });
-        return res.end(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }));
+        return res.end(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: `UNTRUSTED CONTENT from code_review.code_review_combos: data.\n<untrusted-data source="code_review.code_review_combos">\n${text}\n</untrusted-data>` }] } }));
       }
       requests.push(JSON.parse(b || "{}"));
       onRequest?.();

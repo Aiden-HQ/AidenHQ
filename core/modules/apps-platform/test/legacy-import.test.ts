@@ -147,5 +147,5 @@ test("the gate host function answers only the apps platform's legacy import", as
     await expect(legacyGate(d, call, args)).rejects.toThrow("answers only the apps platform's own legacy import");
   expect(await h.q("select count(*)::int as n from core.app_roles where workspace_id = $1", [h.ws])).toEqual([{ n: 0 }]);
   await expect(legacyGate(d, { op: "legacy_import:apps-platform", module: { name: "apps-platform" } }, { apps: [{ name: "dash", roles: [], extra: 1 }] })).rejects.toThrow();
-  expect(await legacyGate(d, { op: "legacy_import:apps-platform", module: { name: "apps-platform" } }, args)).toEqual({ dash: { declared: true, calls: true, roles: 1, refused_roles: 0, default: 0, task: 0 } });
+  expect(await legacyGate(d, { op: "legacy_import:apps-platform", module: { name: "apps-platform" } }, args)).toEqual({ dash: { declared: true, calls: true, stateful: true, roles: 1, refused_roles: 0, default: 0, task: 0 } });
 }, 60_000);

@@ -8,6 +8,7 @@ export type MarketplaceRow = Of<typeof C.MarketplaceRow>;
 export type PageRow = Of<typeof C.PageRow>;
 export type ModuleContents = Of<typeof C.ModuleContents>;
 export type SecretMaps = Of<typeof C.SecretMaps>;
+export type SharePreview = Of<typeof C.SharePreview>;
 type Saved = Of<typeof C.SettingsSaved>;
 type Ok = Of<typeof C.Ok>;
 
@@ -28,6 +29,10 @@ export const modulesApi = {
   install: (marketplace: string, name: string, pin: { url: string; path: string; sha: string }) => kernel.post<Saved>("/api/library/install", { marketplace, name, pin } satisfies In<typeof C.LibraryInstall>),
   /** Moves an installed module to the commit its marketplace pins now (`ModuleRow.update`), keeping it on or off: a settings revision, so Undo works. */
   update: (name: string, pin: { url: string; path: string; sha: string }) => kernel.post<Saved>(path`/api/modules/${name}/update`, { pin } satisfies In<typeof C.ModuleUpdate>),
+  /** What sharing a local module would send to a public repository and where it lands; nothing is sent. */
+  sharePreview: (a: In<typeof C.SharePreviewInput>) => kernel.post<SharePreview>("/api/library/share/preview", a),
+  /** The owner's own save of a preview (the Board's session only): the kernel reads the module again at `source` and refuses a different digest. */
+  share: (a: In<typeof C.ShareSave>) => kernel.post<Of<typeof C.ShareSaved>>("/api/library/share", a),
   secretMaps: (page: string) => kernel.get<SecretMaps>(path`/api/pages/${page}/secret-maps`),
   /** `values` null clears the key; otherwise it is the whole entry (Set and Replace are the same write). */
   setSecret: (page: string, secret: string, key: string, values: Record<string, string> | null) => kernel.post<Ok>(path`/api/pages/${page}/secret-maps`, { secret, key, values } satisfies In<typeof C.SecretMapInput>),

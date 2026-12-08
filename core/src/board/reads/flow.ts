@@ -254,7 +254,16 @@ export async function flow(tx: Tx, ws: WorkspaceId, o: { since: Date; limit: num
      where l.workspace_id = $1 and l.at >= $2 group by t.id, t.number, t.title, t.status, g.key, g.name, t.workspace_id order by max(l.position) desc limit $3`,
     [ws, o.since, o.limit],
   );
+  const counted = await tx.query(
+    `select (select count(distinct l.task_id) from events.log l where l.workspace_id = $1 and l.at >= $2 and l.kind = 'task.created') as started,
+       (select count(distinct l.task_id) from events.log l where l.workspace_id = $1 and l.at >= $2 and l.kind = 'task.done') as finished,
+       (select count(*) from core.tasks t where t.workspace_id = $1 and t.status in ('open', 'waiting_owner') and exists (select 1 from events.log l where l.workspace_id = t.workspace_id and l.task_id = t.id and l.at >= $2)) as open,
+       (select count(*) from core.attempts a where a.workspace_id = $1 and a.ended_at >= $2 and a.state = 'failed') as failed`,
+    [ws, o.since],
+  );
+  const totals = z.object({ started: z.coerce.number(), finished: z.coerce.number(), open: z.coerce.number(), failed: z.coerce.number() }).parse(counted.rows[0]);
   return {
+    totals,
     lifecycles: await lifecycles(tx, ws, o.declared ?? [], o.since),
     churn: await churn(tx, ws, o.now ?? new Date()),
     journeys: rows.map((x) => {

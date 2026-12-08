@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { startHttp, type Http } from "../../src/http/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { createGate, GATE_HEADER, gateSecret, gateTable, identityKeys, type GateDeps } from "../../src/modhost/index.ts";
+import { serviceName } from "../../src/kinds/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 
 // Phase 3b Task 9, the kernel's half of the apps gate: the route table, who a visitor is and their role, the Board's one-time
@@ -337,4 +338,37 @@ test("every app verifies people and agents with the gate's and the platform's pu
   expect(keys.keys.map((k: { iss: string; kid: string }) => [k.iss, k.kid.length])).toEqual([["aidenhq-gate", 16], ["aidenhq-apps", 16]]);
   // Stable: the same keys on the next read, so a running app's copy stays good.
   expect(identityKeys(g.vault.vault)).toBe(identityKeys(g.vault.vault));
+});
+
+test("the module door: an official module's `share` service gets one door host, owner-only, and no agent app takes its name", async () => {
+  const g = await gateWorld();
+  const mod = (name: string, tier: string, services: unknown) =>
+    g.q("insert into core.modules (workspace_id, name, tier, digest, state, why, later, services, enabled) values ($1, $2, $3, 'd', 'loaded', null, '{}', $4, true)", [g.ws, name, tier, JSON.stringify(services)]);
+  const svc = (when?: Record<string, string>) => ({ "primer-server": { image: "x@sha256:" + "a".repeat(64), port: 3000, share: true, ...(when ? { when } : {}), limits: { memory: "1g", cpus: 1 } } });
+  await mod("primer", "official", svc({ primer_mode: "self-host" }));
+  // No door origin (a LAN board, or tailscale before the origin is known): nothing is served.
+  expect((await gateTable(g.deps)).hosts.localhost).toBeUndefined();
+  const deps = { ...g.deps, doorOrigin: "http://localhost:3130" };
+  // The service's `when` must hold.
+  expect((await gateTable(deps)).hosts.localhost).toBeUndefined();
+  g.settings.primer_mode = "self-host";
+  const t = await gateTable(deps);
+  // The board is at another host name (board.example.com): nothing frames the door.
+  expect(t.hosts.localhost).toEqual({ app: "primer", origin: "http://localhost:3130", door: true, module: true });
+  // At the board's own host name (any port) the board frames it: the Studio's Plan pane.
+  const same = await gateTable({ ...deps, signin: () => "http://localhost:3121" });
+  expect(same.hosts.localhost).toEqual({ app: "primer", origin: "http://localhost:3130", door: true, module: true, frame: ["http://localhost:3121"] });
+  expect(t.apps.primer?.address).toBe(`${serviceName("primer", "primer-server")}:3000`);
+  // No agent app takes the module's name (alpha is renamed to it): the module's door entry is the only one.
+  await g.q("delete from core.app_tokens where workspace_id = $1 and app = 'alpha'", [g.ws]);
+  await g.q("update core.apps set name = 'primer' where workspace_id = $1 and name = 'alpha'", [g.ws]);
+  await g.q(`update core.apps set decl = decl || '{"expose": true}' where workspace_id = $1 and name = 'primer'`, [g.ws]);
+  const named = await gateTable({ ...deps, appOrigin: "https://{app}.apps.example.com" });
+  expect(Object.keys(named.hosts).filter((h) => named.hosts[h]?.app === "primer")).toEqual(["localhost"]);
+  // The name stays reserved with no door origin (a LAN board): an agent app of that name is still dropped.
+  const none = await gateTable({ ...g.deps, appOrigin: "https://{app}.apps.example.com" });
+  expect(Object.values(none.hosts).filter((h) => h.app === "primer")).toEqual([]);
+  // Another tier's `share` is never a door.
+  await g.q("update core.modules set tier = 'local' where workspace_id = $1 and name = 'primer'", [g.ws]);
+  expect((await gateTable(deps)).hosts.localhost).toBeUndefined();
 });

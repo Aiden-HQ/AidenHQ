@@ -30,10 +30,9 @@ third-party module). Only the sha runs. Entering or moving a fork is the owner's
      remove only forks whose fix that pin contains, and leave the others in place, but only when each retained fork's own base still descends from the base that pin resolves to
      (else the whole apply is refused): the same check applies to `product:` and any fork left in place.
    - None yet: note "merged, waiting for a release".
-3. On `fleet/fork-switchback-<date>`, for each ready fork delete `product_fork:`, or the entry's `fork:` and `upstream_pr:`
-   (keep the module's full id, e.g. `twin@acme`), and change only the pin from step 2, to a revision you verified in
-   step 2 (never an unchecked M). Leave every other pin as it is. Commit and `aidenhq apply <instance repo> <branch>`
-   (the "fork → official" card, the AI reviewer's); its reply names any other module whose revision a marketplace `sha:`
-   change moves.
-4. Keep the task open while the apply card is pending and report "switched back" only after the apply succeeded; close with
-   one line per fork: switched back, card pending, waiting on the PR, or waiting for a release.
+3. For each ready fork, name the change: delete `product_fork:`, or the entry's `fork:` and `upstream_pr:` (keep the
+   module's full id, e.g. `twin@acme`), and change only the pin from step 2, to a revision you verified in step 2 (never an
+   unchecked M); leave every other pin as it is, and name any other module whose revision a marketplace `sha:` change moves.
+   An Engineer has no write onto the instance repository or the pins (`change_settings` takes no fork or pin subject), so the
+   change is the owner's: put it on the task.
+4. Close with one line per fork: ready (with the change and the verified revision), waiting on the PR, or waiting for a release.

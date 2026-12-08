@@ -45,6 +45,11 @@ agents:
         - pr_open
         - pr_update
         - pr_state
+        # Its own PRs' lifecycle (legacy's `aidenhq merge`, `close` and `publish --hold`): a merge at the head it names (the merge rule and
+        # the AI reviewer decide it), a superseded or duplicate PR closed, and its own PR held from every automatic merge.
+        - pr_merge
+        - pr_close
+        - pr_hold
         # A new app's repository (a private repo with a README; the app's own code is its first change).
         - repo_create
       # Repos of org `local` (no GitHub): its own change requests, merged once their check passed (the merge is AI-reviewed).
@@ -53,6 +58,10 @@ agents:
         - change_open
         - change_state
         - change_merge
+      # The fleet's own setup (legacy's `aidenhq apply` of an instance change, tiered the same: the AI reviewer decides it, the owner what widens authority).
+      core?:
+        - change_settings
+        - change_authority
       # Logs, metrics and traces when Grafana Cloud is connected (legacy: the runner's grafana-read job capability).
       grafana?: read
       # Its branches, from its computer's clones (`aidenhq publish` uploads one and calls these): pushed under code.push's rules.
