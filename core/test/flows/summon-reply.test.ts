@@ -3,7 +3,7 @@ import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { comment } from "../../src/work/index.ts";
-import { isSummonReply, type SourceCalls } from "../../src/sources/index.ts";
+import { isSummonReply, summonReplyTo, type SourceCalls } from "../../src/sources/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -271,6 +271,86 @@ test("Slack: the owner's own `cc Ada` chat is answered in that thread from their
     await s.lw.core.pass();
     return (await s.lw.q("select 1 from core.dispositions where outcome = 'echo'")).length === 3 || undefined;
   });
+});
+
+const ownerWrites = async (s: Awaited<ReturnType<typeof setup>>) => (await s.writes("summon_reply")).filter((r) => r["connection"] === "slack_user");
+
+test("Slack: owner summons in two DMs share the agent's timeline chat and each is answered in its own DM, from their account", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("One answered.") }, { events: answer("Two answered.") });
+  await s.post({ connection: "slack", id: "D0ONE:300.1", resource: "D0ONE", text: "cc Ada one", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  await s.post({ connection: "slack", id: "D0TWO:310.1", resource: "D0TWO", text: "cc Ada two", owner: true });
+  expect(await s.filed(2)).toBe(task);
+  await s.lw.settled(task, 2);
+  // Each answer goes top-level into the DM its summons came from, never the other DM on the shared timeline.
+  const rows = await ownerWrites(s);
+  expect(rows.map((r) => replyOf([r]))).toEqual([
+    { conversation: "slack|acct|D0ONE|", message: "D0ONE:300.1", text: signed("One answered.") },
+    { conversation: "slack|acct|D0TWO|", message: "D0TWO:310.1", text: signed("Two answered.") },
+  ]);
+  expect(rows.every((r) => r["state"] === "delivered")).toBe(true);
+  expect(await notices(s.lw)).toEqual([]);
+});
+
+test("Slack: an attempt answers in the DM of the words it had read, not one that came in since", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("One.") }, { events: answer("Two.") });
+  await s.post({ connection: "slack", id: "D0ONE:300.1", resource: "D0ONE", text: "cc Ada one", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  await s.post({ connection: "slack", id: "D0TWO:310.1", resource: "D0TWO", text: "cc Ada two", owner: true });
+  await s.filed(2);
+  await s.lw.settled(task, 2);
+  const summonOf = () => ({ src: { module: "slack", connection: "slack", chats: true, summon: SOURCES[0]!.summon } as never, react: undefined });
+  const attempts = await s.lw.q("select id from core.attempts where task_id = $1 order by started_at", [task]);
+  expect(attempts).toHaveLength(2);
+  const at = (attempt?: string) => s.lw.tx((x) => summonReplyTo(x.tx, x.ws, task, s.ada, summonOf, attempt));
+  // With no attempt in view the owner's newest word decides; an attempt that had read only the first DM's line answers there even
+  // though the second DM has written since.
+  expect((await at())?.conversation).toBe("slack|acct|D0TWO|");
+  expect((await at(z.string().parse(attempts[0]?.["id"])))?.conversation).toBe("slack|acct|D0ONE|");
+  expect((await at(z.string().parse(attempts[1]?.["id"])))?.conversation).toBe("slack|acct|D0TWO|");
+});
+
+test("Slack: a follow-up in the first DM is answered there, not in the DM summoned since", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("One.") }, { events: answer("Two.") }, { events: answer("One again.") });
+  await s.post({ connection: "slack", id: "D0ONE:300.1", resource: "D0ONE", text: "cc Ada one", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  await s.post({ connection: "slack", id: "D0TWO:310.1", resource: "D0TWO", text: "cc Ada two", owner: true });
+  await s.filed(2);
+  await s.lw.settled(task, 2);
+  await s.post({ connection: "slack", id: "D0ONE:300.2", resource: "D0ONE", text: "one more thing here", owner: true });
+  await s.lw.settled(task, 3);
+  const rows = await ownerWrites(s);
+  expect(rows.map((r) => replyOf([r]).conversation)).toEqual(["slack|acct|D0ONE|", "slack|acct|D0TWO|", "slack|acct|D0ONE|"]);
+  expect(await notices(s.lw)).toEqual([]);
+});
+
+test("Slack: the owner's reply in a thread under a DM summons is answered in that thread, never in a sibling DM", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("Top-level.") }, { events: answer("Other DM.") }, { events: answer("In the thread.") });
+  await s.post({ connection: "slack", id: "D0ONE:300.1", resource: "D0ONE", text: "cc Ada one", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  await s.post({ connection: "slack", id: "D0TWO:310.1", resource: "D0TWO", text: "cc Ada two", owner: true });
+  await s.filed(2);
+  await s.lw.settled(task, 2);
+  // The owner continues under the first DM's top-level message: that thread is a chat of its own, parented on the first DM's claim.
+  await s.post({ connection: "slack", id: "D0ONE:300.2", resource: "D0ONE", thread: "300.1", text: "and in the thread", owner: true });
+  const thread = z.string().parse(await until("the thread chat", async () => {
+    await s.lw.core.pass();
+    return (await s.lw.q("select id from core.tasks where conversation_thread = '300.1' and chat_agent is not null"))[0]?.["id"];
+  }));
+  await s.lw.settled(thread as TaskId);
+  const rows = await ownerWrites(s);
+  expect(rows).toHaveLength(3);
+  expect(replyOf([rows[2]!])).toEqual({ conversation: "slack|acct|D0ONE|300.1", message: "D0ONE:300.1", text: signed("In the thread.") });
+  expect(rows[2]).toMatchObject({ state: "delivered" });
+  expect(await notices(s.lw)).toEqual([]);
 });
 
 test("Slack: an owner-account reply the reviewer rejects leaves the chat's notice to answer", async () => {

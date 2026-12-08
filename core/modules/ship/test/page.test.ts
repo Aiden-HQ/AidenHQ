@@ -11,6 +11,8 @@ const browser: Browser | undefined = await chromium.launch().catch((e: unknown) 
   console.warn(`ship page test: no Chromium playwright-core can launch (${String(e).split("\n")[0]}); run \`bunx playwright-core install chromium-headless-shell\``);
   return undefined;
 });
+// CI provisions the browser (ci.yml core-pg), so there a missing one fails instead of skipping: a skipped page test proves nothing.
+if (!browser && process.env.CI) throw new Error("ship page test: no Chromium on CI");
 afterAll(() => browser?.close());
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
@@ -61,7 +63,7 @@ test("the Ship page offers the approval of each risk tier, as Ship resolves it",
     expect(await picked(page, tier)).toBe(on);
   }
   // `skip` has no review to approve on: no control for it.
-  expect(await page.getByText("Skip PRs").count()).toBe(0);
+  expect(await row(page, "skip").count()).toBe(0);
   // The Limits line states what the preset sets, never a cap Ship no longer has.
   expect(await page.locator("body").innerText()).not.toContain("undefined");
   await host.close();
@@ -72,7 +74,7 @@ test("choosing the Full preset previews the tiers it sets, keeping the repo's ow
   const { page, host } = await open();
   await page.locator("[data-f=\"acme/api|preset:Full\"]").click();
   // Standard follows the preset (report only to on); sensitive has its own override and stays off.
-  expect(await picked(page, "standard")).toBe("On");
+  await until("the preview is drawn", async () => ((await picked(page, "standard")) === "On" ? true : undefined));
   expect(await picked(page, "sensitive")).toBe("Off");
   await host.close();
 });
@@ -86,5 +88,35 @@ test("changing two tiers proposes both, and only their approval", async () => {
   expect(proposals.at(-1)).toEqual({ repo: REPO, change: { by_tier: { standard: { approve: "on" }, trivial: { approve: "observe" } } } });
   // The tiers not touched keep their resolved value on the page.
   expect(await picked(page, "sensitive")).toBe("Off");
+  await host.close();
+});
+
+const mergeRow = (page: Frame, kind: string) => page.getByRole("radiogroup", { name: `Merge of ${kind} PRs (${REPO})` });
+
+test("the Ship page offers merging per risk tier, for skip and for repos code review doesn't watch too", async () => {
+  if (!browser) return;
+  const { page, host } = await open();
+  for (const kind of ["skip", "trivial", "standard", "sensitive", "unwatched"]) {
+    expect(await mergeRow(page, kind).getByRole("radio", { checked: true }).textContent()).toBe("When ready");
+  }
+  expect(await page.locator("body").innerText()).not.toContain("undefined");
+  await host.close();
+});
+
+test("changing a tier's merge and the unwatched merge proposes only those fields, beside an approval change", async () => {
+  if (!browser) return;
+  const { page, host, proposals } = await open();
+  await row(page, "standard").getByRole("radio", { name: "On", exact: true }).click();
+  await mergeRow(page, "standard").getByRole("radio", { name: "Off" }).click();
+  await mergeRow(page, "skip").getByRole("radio", { name: "Off" }).click();
+  await until("three edits are proposed", async () => (proposals.length >= 3 ? true : undefined));
+  expect(proposals.at(-1)).toEqual({ repo: REPO, change: { by_tier: { standard: { approve: "on", merge: "off" }, skip: { merge: "off" } } } });
+  // The approval and the merge of one tier are shown together, each as saving would resolve it.
+  expect(await picked(page, "standard")).toBe("On");
+  expect(await mergeRow(page, "trivial").getByRole("radio", { checked: true }).textContent()).toBe("When ready");
+  await mergeRow(page, "unwatched").getByRole("radio", { name: "Off" }).click();
+  await until("the unwatched edit is proposed", async () => (proposals.length >= 4 ? true : undefined));
+  expect(proposals.at(-1)).toMatchObject({ change: { unwatched: { merge: "off" } } });
+  await until("the unwatched merge is drawn off", async () => ((await mergeRow(page, "unwatched").getByRole("radio", { checked: true }).textContent()) === "Off" ? true : undefined));
   await host.close();
 });
