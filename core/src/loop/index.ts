@@ -10,7 +10,7 @@ export { installWebTools, WEB } from "./web.ts";
 export { createLoop, type HostPorts } from "./loop.ts";
 export { myChat, ownerWords } from "./task-tools.ts";
 export { PAUSE_MS, resultText, startOfDay, TOOL_RESULT_MAX } from "./body.ts";
-export { ACK, FAILED_REPLY, failedReply } from "./chat.ts";
+export { ACK, FAILED_REPLY, failedReply, FOLLOW_UP } from "./chat.ts";
 export { next } from "./decide.ts";
 export { NO_REPLY, parse, type Parsed, type Planned } from "./parse.ts";
 export { createStream, type StreamBus, type StreamEvent } from "./stream.ts";

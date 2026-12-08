@@ -72,7 +72,7 @@ export function madeNoChange(end: Pick<AgentRunEnd, "exit" | "final" | "steps">,
 
 /** What a finished Codex run posts, as legacy's `outcome()` decides it; a notice says how a run that did not finish stopped. */
 // `failed`: the notice says the run did not finish; in a chat it is the reply (the lane's failure reply), never a silent note.
-// `scheduled`: a schedule started the run, so a close note it posts with nothing changed lists the reads behind it.
+// `scheduled`: a schedule started the run, so its record, when it closed its task and changed nothing else, lists the reads behind it.
 export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: true; close?: "done" | "cancelled" } {
   const close = state.close ? { close: state.close } : {};
   if (end.stopReason && QUIET_STOPS.has(end.stopReason)) return {};
@@ -84,8 +84,9 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
     const words = final === NO_REPLY || silent ? undefined : final || undefined;
     const said = [state.reported, words].filter((x): x is string => Boolean(x)).join("\n\n");
     // One post per close: the close note is posted only by a run that says nothing else.
-    const closeNote = state.closeNote !== undefined && scheduled && !state.wrote ? checkedNote(state.closeNote, state.reads ?? []) : state.closeNote;
-    const reply = said || (note ? "" : (closeNote ?? ""));
+    // The record of a scheduled run that closed its task and changed nothing else names the reads behind it.
+    const quiet = (text: string) => (state.close && scheduled && !state.wrote ? checkedNote(text, state.reads ?? []) : text);
+    const reply = state.reported ? said : words ? quiet(words) : note ? "" : quiet(state.closeNote ?? "");
     return { ...(reply ? { reply } : {}), ...(note ? { notice: note } : {}), ...close };
   }
   // Legacy's progress judge: the run was stopped for making none, and the notice says what it last did.

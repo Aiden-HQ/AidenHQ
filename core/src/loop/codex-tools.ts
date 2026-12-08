@@ -127,7 +127,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         if (r.reply) s.reported = s.reported ? `${s.reported}\n\n${r.reply}` : r.reply;
         if (r.moved && !(tool.connection === "core" && coreToolOf(tool.tool)?.status)) s.worked = true;
         if (r.moved) {
-          const did = callKind(tool, parsed.data);
+          const did = callKind(tool, parsed.data, r.close !== undefined);
           if (did.read) s.reads = [...new Set([...(s.reads ?? []), did.read])].slice(-50);
           if (did.wrote) s.wrote = true;
         }

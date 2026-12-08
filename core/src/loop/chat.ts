@@ -22,22 +22,32 @@ export async function failedReply(tx: Tx, ref: AttemptRef): Promise<string | und
 }
 
 /**
- * A final that says the run will follow something up (a hold to lift, a watch, a check again, a report to come), which only a
- * wait armed keeps. A hold that stands with no event to lift it, and an offer to flag something if it ever happens, are status.
+ * A final that promises a follow-up, which only a wait armed keeps. The rule, as one list of forms:
+ * - the agent commits to a later check or report: "I'll" or "I will" with a verb of checking (check, watch, monitor, verify, confirm,
+ *   look or read again) or of telling (report, post, ping, tell, let you know, update you, follow up, lift a hold); "will" alone
+ *   with the checking verbs;
+ * - a watch in progress ("holding", "watching", "armed", a "follow-up", a "recheck");
+ * - an outcome awaited ("once the PR merges", "once it is live");
+ * - a hold kept until an event ("the hold stands until …", "still held until …"), since something has to see the event to lift it;
+ * - a check, reminder or wait said to stand ("my wait on its merge stands").
+ * A hold or state reported with no event to end it, someone else's future action ("CI will post its results") and an offer to flag
+ * something should it ever happen are status, not promises.
  */
+const CHECKING = String.raw`check|recheck|re-check|watch|monitor|verify|confirm|keep an eye|look again|read\b[^.\n]{0,30}\bagain`;
+const TELLING = String.raw`report|post|ping|tell you|let you know|update you|follow up|lift`;
+const EVENT = String.raw`merges|is merged|lands|deploys|is deployed|is live|is in|is up|posts`;
 export const FOLLOW_UP = new RegExp(
   String.raw`\b(?:` +
-  [
-    String.raw`(?:I'll|I will|will) (?:check|recheck|re-check|watch|follow up|confirm|report|look again|keep an eye|post|ping|lift|let you know|tell you|read\b[^.\n]{0,30}\bagain)`,
-    String.raw`holding|watching|armed|follow[- ]up|recheck|re-check`,
-    String.raw`once (?:it|the PR|your (?:fix|PR)|#\d+)[^.\n]{0,20}? (?:merges|lands|deploys|is live|is in|is up|posts)`,
-    // A hold kept until an event: something has to notice the event to lift it.
-    String.raw`(?:hold (?:still )?(?:stands|stays)|stays? held|still held|I'll (?:keep the )?hold)\b[^.\n]{0,80}?\buntil`,
-    // A check, reminder or wait said to stand: it must be armed for it to.
-    String.raw`(?:the|my|a|its|that) [^.\n]{0,30}?\b(?:check|reminder|wait)\b(?: on [^.\n]{0,30}?)? (?:still )?stands`,
-  ]
-    .map((p) => `(?:${p})`)
-    .join("|") +
+    [
+      String.raw`I(?:'ll| will) (?:${CHECKING}|${TELLING})`,
+      String.raw`will (?:${CHECKING}|follow up|report back)`,
+      String.raw`holding|watching|armed|follow[- ]up|recheck|re-check`,
+      String.raw`once [^.\n]{0,30}? (?:${EVENT})`,
+      String.raw`(?:hold (?:still )?(?:stands|stays)|stays? held|still held|I'll (?:keep the )?hold)\b[^.\n]{0,80}?\buntil`,
+      String.raw`(?:the|my|a|its|that) [^.\n]{0,30}?\b(?:check|reminder|wait)\b(?: on [^.\n]{0,30}?)? (?:still )?stands`,
+    ]
+      .map((p) => `(?:${p})`)
+      .join("|") +
     String.raw`)\b`,
   "i",
 );

@@ -129,13 +129,19 @@ test("a scheduled run that changed nothing closes on a note that lists what it r
   w.or.reply({ events: calls(fnCall("r1", "slack__read", '{"channel":"C1","mine":true,"limit":5}'), fnCall("r2", "slack__read", '{"channel":"C1","mine":true}')) }, { events: calls(close("c1")) }, { events: answer("NO_REPLY") });
   const quiet = await w.task(agent, { title: "check in", by });
   await w.settled(quiet);
-  expect(await said(quiet)).toEqual(["Nothing to catch up.\n\nChecked: read (channel C1, mine)."]);
+  expect(await said(quiet)).toEqual(["Nothing to catch up.\n\nChecked: read (mine)."]);
 
   // A note it saved is a change: the close note stays as the agent wrote it.
   w.or.reply({ events: calls(fnCall("r3", "slack__read", "{}"), fnCall("n1", "core__memory_note", '{"fact":"The check-in found nothing.","src":"https://example.test/run"}')) }, { events: calls(close("c2")) }, { events: answer("NO_REPLY") });
   const moved = await w.task(agent, { title: "check in again", by });
   await w.settled(moved);
   expect(await said(moved)).toEqual(["Nothing to catch up."]);
+
+  // Its final words, when it says them, are the record that carries the reads.
+  w.or.reply({ events: calls(fnCall("r5", "slack__read", "{}")) }, { events: calls(close("c4")) }, { events: answer("Checked in: nothing moved.") });
+  const worded = await w.task(agent, { title: "check in, worded", by });
+  await w.settled(worded);
+  expect(await said(worded)).toEqual(["Checked in: nothing moved.\n\nChecked: read."]);
 
   // A task no schedule filed keeps its note as written.
   w.or.reply({ events: calls(fnCall("r4", "slack__read", "{}")) }, { events: calls(close("c3")) }, { events: answer("NO_REPLY") });

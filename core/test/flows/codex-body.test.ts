@@ -182,6 +182,8 @@ test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a no
   expect(codexOutcome(end("done", "NO_REPLY"), quiet, true)).toEqual({ reply: "Nothing to catch up.\n\nChecked: task_list (mine), server_manager_status.", close: "done" });
   expect(codexOutcome(end("done", "NO_REPLY"), { ...quiet, wrote: true }, true)).toEqual({ reply: "Nothing to catch up.", close: "done" });
   expect(codexOutcome(end("done", "NO_REPLY"), quiet)).toEqual({ reply: "Nothing to catch up.", close: "done" });
+  // Its final words, when it says them, are the record that carries the reads.
+  expect(codexOutcome(end("done", "Checked in: nothing moved."), quiet, true)).toEqual({ reply: "Checked in: nothing moved.\n\nChecked: task_list (mine), server_manager_status.", close: "done" });
   expect(codexOutcome(end("done", "", null), s).notice).toStartWith("**Stopped before finishing:**");
   expect(codexOutcome(end("harness_failed", "", "codex app-server exited (1)\nmore"), s).notice).toBe("**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped.");
   // A stop another actor made (the owner's Stop, a reassignment) is said where it happened.

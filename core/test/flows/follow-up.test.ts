@@ -1,35 +1,46 @@
 import { expect, test } from "bun:test";
-import { FOLLOW_UP } from "../../src/loop/chat.ts";
+import { FOLLOW_UP } from "../../src/loop/index.ts";
 
-// The follow-up check reads the final only: these are real finals from the 12-08 Codex replay, each a promise that needs a wait
-// armed, or a status report that needs none.
+// The follow-up check reads the final only. Each form of a promise the rule names, and the status reports it must leave alone.
 
-test("a final that promises a follow-up is caught, in the phrasings agents use", () => {
+test("a final that promises a follow-up is caught, in each form the rule names", () => {
   for (const final of [
-    "Hold recorded on Ship. If the timeouts outlive it, I'll read the state again and report the residue upstream.",
-    "No duplicate issue filed while your fix is under way; I'll add the timeout evidence there once the PR is in.",
-    "**Core hold stands** until #2942 merges — it's open (Postgres 18 skeleton, migrations, gate ladder).",
-    "**Ship hold still stands** until #2941 merges; no fleet branch or task is on it.",
-    "**Still held:** kernel write-outcome notes and Ship's enqueue handling until your PR merges.",
-    "the `modules/github` enqueue hold stays until its PR merges — no merge has come through for it.",
-    "I'll keep the hold until you post the models PR.",
-    "Core hold stands: `core/` remains with the rebuild lanes.\n\nThe 10:30 PM Dubai check on the next core batch still stands.",
-    "No action needed from you — I'll report the apply when it lands.",
-    "I'll lift the holds when you post the merged PRs.",
-    "Holding the merge; I'll check again at 3:00 PM Dubai.",
+    // The agent commits to a later check or report.
+    "The draft is filed. I'll check the review once it posts.",
+    "Nothing moved yet; I will verify the fix when the build finishes.",
+    "If the error comes back, I'll read the logs again and open an issue.",
+    "I'll let you know when the vendor answers.",
+    "I'll lift the freeze when your change is out.",
+    "The scan will recheck the image tomorrow.",
+    // A watch in progress.
+    "Holding the release; nothing else changed.",
+    // An outcome awaited.
+    "The note goes on the ticket once the change is merged.",
+    // A hold kept until an event.
+    "**Release hold stands** until #12 merges — nothing else is open.",
+    "Still held: the billing area, until your fix lands.",
+    // A check, reminder or wait said to stand.
+    "The morning check on the import still stands.",
+    "My wait on its deploy stands.",
   ])
     expect([final, FOLLOW_UP.test(final)]).toEqual([final, true]);
 });
 
 test("a final that only reports where things stand is not a follow-up", () => {
   for (const final of [
-    "**Core hold stands:** `core/` stays with the rebuild lanes; no fleet work there.",
-    "Nothing to catch up: generation 1022 unchanged and healthy, no operator note on WOR-17982, no new input on WOR-21440.",
-    "Retry: a failure whose backoff cannot fit the soft deadline gets one immediate attempt when no rate-limit admission wait stands.",
-    "- **A:** deploy the pin now.\n- **B:** hold until the applied pin includes WOR-20279.",
-    "**Held:** `core/` stays with the rebuild lanes; I'll flag only if a fleet task ever needs something inside it.",
-    "Check-in: nothing to catch up — no open mockups, audits or reviews on my task list.",
-    "All five merged; #2979 is already live, and the rest land on the next apply.",
+    // A hold reported with no event to end it.
+    "**Release hold stands:** the billing area stays with its owners; no work there.",
+    // Someone else's future action.
+    "CI will post its results on the pull request.",
+    "The vendor will report the outage on their status page.",
+    // An offer to flag something should it ever happen.
+    "I'll flag only if a new request touches that area.",
+    // Options put to the owner.
+    "- **A:** ship the build now.\n- **B:** hold until the next release includes the fix.",
+    // A description of code that mentions a wait.
+    "A retry runs at once when no rate-limit wait stands.",
+    "Nothing to catch up: no open tasks besides this check-in, and no reminders due.",
+    "All three merged; the first is live and the others land with the next deploy.",
   ])
     expect([final, FOLLOW_UP.test(final)]).toEqual([final, false]);
 });
