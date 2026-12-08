@@ -217,9 +217,9 @@ describe("on the real modules' boot", () => {
     expect(start).toMatchObject({ ok: true, value: { kind: "token", token: expect.stringContaining(encodeURIComponent(at)) } });
   }, 120_000);
 
-  test("the Gmail source declares a summon with no reaction, so mail to an agent's address opens a task", () => {
+  test("the Gmail source declares a summon with no reaction but its own reply, so mail to an agent's address opens a task", () => {
     const sources = shared().host.registry.modules.get("google")?.manifest.sources;
-    expect(sources?.gmail?.summon).toEqual({});
+    expect(sources?.gmail?.summon).toEqual({ reply: "gmail_summon_reply" });
     expect(sources?.docs?.summon).toBeUndefined();
   });
 
@@ -295,8 +295,8 @@ describe("on the real modules' boot", () => {
     expect(published.map((r) => String(r.t)).sort()).toEqual(want);
     // The agent signature goes on the declared field of every message a connection sends.
     const signed = Object.fromEntries(published.filter((r) => r.signs).map((r) => [String(r.t).split(":")[0], String(r.signs)]));
-    expect(signed).toEqual({ "google_workspace.gmail_send": "body", "google_workspace.calendar_create_event": "description", "google_workspace.calendar_update_event": "description", "linear.save_comment": "body", "slack.slack_send_message": "message", "slack.slack_schedule_message": "message", "slack_bot.slack_post": "text",
-      "slack_bot.summon_reply": "text", "slack_app.post": "text",
+    expect(signed).toEqual({ "google_workspace.gmail_send": "body", "google_workspace.gmail_summon_reply": "text", "google_workspace.calendar_create_event": "description", "google_workspace.calendar_update_event": "description", "linear.save_comment": "body", "slack.slack_send_message": "message", "slack.slack_schedule_message": "message", "slack_bot.slack_post": "text",
+      "slack_bot.summon_reply": "text", "slack_user.summon_reply": "text", "slack_app.post": "text",
       "slack_app.summon_reply": "text",
       "jira.addOrEditJiraIssueComment": "commentBody", "jira.createConfluenceComment": "body.value", "jira.updateConfluenceComment": "body.value",
       "primer.primer_create_document": "content", "primer.primer_add_version": "content", "primer.primer_reply_to_thread": "body", "primer.primer_create_thread": "body",
