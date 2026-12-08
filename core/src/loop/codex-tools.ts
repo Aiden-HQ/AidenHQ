@@ -123,7 +123,8 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         }
         if (r.reply) s.reported = s.reported ? `${s.reported}\n\n${r.reply}` : r.reply;
         if (r.moved && !(tool.connection === "core" && coreToolOf(tool.tool)?.status)) s.worked = true;
-        if (r.armed) s.armed = true;
+        // A Codex turn's question ends the turn and its answer wakes the task: it is armed.
+        if (r.armed || (isAsk(tool) && r.moved)) s.armed = true;
         s.created = env.counters.created;
         s.advice = env.counters.advice;
         await tx.query("update core.sandboxes set run_state = $3 where workspace_id = $1 and id = $2", [caller.ws, caller.sandbox, JSON.stringify(s)]);

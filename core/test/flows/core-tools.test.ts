@@ -434,7 +434,7 @@ test("task_search finds a task by the words of a request, open ones unless asked
   expect(out[3]).toContain("not both");
 });
 
-test("a comment with reopen takes up a closed task the agent delegated, refuses one it didn't, and a plain one says the task stays closed", async () => {
+test("a comment with reopen takes up a closed task the agent asked for, refuses one it didn't, and a plain one says the task stays closed", async () => {
   w = await loopWorld();
   const lead = await w.agent("lead");
   const worker = await w.agent("worker");
@@ -458,7 +458,7 @@ test("a comment with reopen takes up a closed task the agent delegated, refuses 
   await w.settled(task);
   const out = outputs(w.bodies(lead).at(-1));
   expect(out[0]).toContain("is open again");
-  expect(out[1]).toContain("not one you delegated");
+  expect(out[1]).toContain("not one you asked for");
   expect(out[2]).toContain("stays closed");
   // The reopened task woke its agent with the comment; the other stays done.
   await w.settled(child, 2);

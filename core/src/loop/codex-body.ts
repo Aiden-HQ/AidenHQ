@@ -147,7 +147,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       let turn = 1;
       let nudged = 0;
       // What a turn sent back for its markup asked for (a close, its note, a report): the next turn's state carries it.
-      let markup: Pick<RunState, "close" | "closeNote" | "reported"> | undefined;
+      // What the turns sent back (for markup or an unarmed follow-up) asked for: a close, its note, a report. The next turn's state carries it.
+      let carried: Pick<RunState, "close" | "closeNote" | "reported"> | undefined;
+      let markup = false;
       // Whether a final promising a follow-up was sent back once (the loop's rule), and whether an earlier turn armed a wake.
       let followUp = false;
       let armedBefore = false;
@@ -161,10 +163,12 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           return {};
         }
         const own = RunState.parse(end.runState ?? {});
-        const state = markup ? { ...own, ...(own.close ? {} : { close: markup.close, closeNote: markup.closeNote }), reported: [markup.reported, own.reported].filter(Boolean).join("\n\n") || undefined } : own;
+        const state = carried ? { ...own, ...(own.close ? {} : { close: carried.close, closeNote: carried.closeNote }), reported: [carried.reported, own.reported].filter(Boolean).join("\n\n") || undefined } : own;
+        const carry = () => (carried = { close: state.close, closeNote: state.closeNote, reported: state.reported });
         if (end.exit === "done" && leaksMarkup(end.final)) {
           if (!markup) {
-            markup = { close: state.close, closeNote: state.closeNote, reported: state.reported };
+            markup = true;
+            carry();
             turn++;
             prompt = { prompt: MARKUP_CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${MARKUP_CONTINUE}` };
             continue;
@@ -172,7 +176,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           const close = state.close ? { close: state.close } : {};
           if (chat) return { reply: `${MARKUP_STOPPED} ${AGAIN}`, ...close };
           await a.notice(`outcome:${turn}`, `${MARKUP_STOPPED} ${AGAIN}`);
-          return { ...(state.reported ? { reply: state.reported } : {}), ...close };
+          // The run's own record stands: its report, else its close note.
+          const record = state.reported ?? state.closeNote;
+          return { ...(record ? { reply: record } : {}), ...close };
         }
         // A chat answer that only promises the answer goes back once or twice on the same thread, unless the work was filed.
         if (chat && end.exit === "done" && PROMISE.test(end.final) && state.created === 0 && turn <= CONTINUE_TRIES) {
@@ -187,6 +193,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         armedBefore ||= state.armed === true;
         if (!followUp && !chat && end.exit === "done" && !armedBefore && !state.close && FOLLOW_UP.test(end.final) && z.boolean().parse(await a.step(`codex:${turn}:followup`, () => heldUnarmed(store, a)))) {
           followUp = true;
+          carry();
           turn++;
           prompt = { prompt: FOLLOW_UP_CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${FOLLOW_UP_CONTINUE}` };
           continue;

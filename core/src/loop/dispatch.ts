@@ -21,12 +21,12 @@ export type CallOutcome = {
   closeNote?: string;
   reply?: string;
   images?: string[];
-  // The call armed a wake of this task: a reminder, a blocker, a question, or a tool whose answer says `armed: true` (a module's wait).
+  // The call armed a wake of this task: a reminder, a blocker, a Codex turn's question, or a tool whose answer says `armed: true` (a module's wait).
   armed?: true;
 };
 
-// The core tools that arm a wake of the run's task when they go through.
-const ARMS = new Set(["remind_at", "task_block", "ask"]);
+// The core tools that arm a wake of the run's task when they go through (the loop's `ask` returns its answer: nothing is left armed).
+const ARMS = new Set(["remind_at", "task_block"]);
 const Armed = z.looseObject({ armed: z.literal(true) });
 const armedBy = (result: unknown) => Armed.safeParse(result).success;
 
