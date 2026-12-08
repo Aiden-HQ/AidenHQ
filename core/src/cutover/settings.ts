@@ -281,14 +281,18 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   }
   // Forks are dropped (owner, 2026-12-08): the core runs official code only, so a legacy `product_fork:` or a module's `fork:`
   // is not carried and is listed with the commit it ran.
-  const forkAt = (f: unknown) => { const p = z.object({ sha: z.string().optional(), upstream_pr: z.string().optional() }).loose().safeParse(f).data; return `${p?.sha ? ` at ${p.sha.slice(0, 12)}` : ""}${p?.upstream_pr ? ` (upstream ${p.upstream_pr})` : ""}`; };
-  const forks: [string, unknown][] = [
-    ...(instance?.product_fork != null ? [["product", instance.product_fork] as [string, unknown]] : []),
-    ...(instance?.modules ?? []).flatMap((m): [string, unknown][] => { const e = z.object({ id: z.string(), fork: z.unknown() }).loose().safeParse(m).data; return e && e.fork != null ? [[e.id, e.fork]] : []; }),
-  ];
-  for (const [ref, f] of forks) {
+  const Fork = z.object({ sha: z.string().catch(""), upstream_pr: z.string().nullish().catch(null) }).loose();
+  const forks: { ref: string; fork: unknown; pr?: unknown }[] = [];
+  if (instance?.product_fork != null) forks.push({ ref: "product", fork: instance.product_fork });
+  for (const m of instance?.modules ?? []) {
+    const e = z.object({ id: z.string(), fork: z.unknown(), upstream_pr: z.unknown() }).loose().safeParse(m).data;
+    if (e && e.fork != null) forks.push({ ref: e.id, fork: e.fork, pr: e.upstream_pr });
+  }
+  for (const { ref, fork, pr } of forks) {
     counts.legacy++;
-    list("fork", ref, `ran a fork${forkAt(f)}: forks are dropped in the new core, which runs the official code`, "fork");
+    const f = Fork.catch({ sha: "", upstream_pr: null }).parse(fork);
+    const upstream = f.upstream_pr ?? z.string().nullish().catch(null).parse(pr);
+    list("fork", ref, `ran a fork${f.sha ? ` at ${f.sha.slice(0, 12)}` : ""}${upstream ? ` (upstream ${upstream})` : ""}: forks are dropped in the new core, which runs the official code`, "fork");
   }
   // Legacy's CI runners: not an instance setting but the runner units the host had enabled, counted per org by the cutover verb.
   if (ctx.ciRunners) {

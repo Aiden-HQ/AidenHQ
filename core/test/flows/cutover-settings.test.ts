@@ -404,12 +404,13 @@ test("instance.yaml's product_repo wins over .env's, and a repo name the setting
 
 test("a legacy product fork and a module fork are listed as dropped, never carried", async () => {
   const x = await open({
-    instance: "product: " + "a".repeat(40) + "\nproduct_fork: { source: github, repo: acme-bot/AidenHQ, sha: " + "c".repeat(40) + ", upstream_pr: https://github.com/Aiden-HQ/AidenHQ/pull/412 }\nmodules:\n  - slack\n  - { id: meetings, fork: { source: github, repo: acme-bot/AidenHQ, sha: " + "d".repeat(40) + " } }\nsettings: {}\n",
+    instance: "product: " + "a".repeat(40) + "\nproduct_fork: { source: github, repo: acme-bot/AidenHQ, sha: " + "c".repeat(40) + ", upstream_pr: https://github.com/Aiden-HQ/AidenHQ/pull/412 }\nmodules:\n  - slack\n  - { id: meetings, fork: { source: github, repo: acme-bot/AidenHQ, sha: " + "d".repeat(40) + " }, upstream_pr: https://github.com/Aiden-HQ/AidenHQ/pull/413 }\nsettings: {}\n",
   });
   const report = await x.run();
   const forks = report.listed.filter((l) => l.kind === "fork");
   expect(forks.map((l) => l.ref).sort()).toEqual(["meetings", "product"]);
   expect(forks.find((l) => l.ref === "product")?.why).toContain(`at ${"c".repeat(12)} (upstream https://github.com/Aiden-HQ/AidenHQ/pull/412)`);
+  expect(forks.find((l) => l.ref === "meetings")?.why).toContain(`at ${"d".repeat(12)} (upstream https://github.com/Aiden-HQ/AidenHQ/pull/413)`);
   expect(forks.every((l) => l.why.includes("forks are dropped"))).toBe(true);
 });
 
