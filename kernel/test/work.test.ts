@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBackplane } from "../src/backplane.ts";
@@ -121,6 +121,24 @@ test("a failed generation carries the bounded tail of its log; a missing log is 
   writeFileSync(join(dir, "apply-3.log"), "x".repeat(20 * 1024));
   g = fleetGenerations(file).generations[0];
   assert.ok(Buffer.byteLength(g.log_tail) <= 8 * 1024);
+  // A hosted apply's row names its unit log under the state dir (scripts/hosted-apply.ts records <state>/units/<unit>.log): that
+  // file's tail is read, not the apply-<n>.log that hosted applies never write.
+  mkdirSync(join(dir, "units"), { recursive: true });
+  writeFileSync(join(dir, "units", "u.log"), "hosted one\nhosted two\n");
+  writeFileSync(file, JSON.stringify({ n: 3, product: "aaa", health: "failed", log: join(dir, "units", "u.log") }) + "\n");
+  assert.equal(fleetGenerations(file).generations[0].log_tail, "hosted one\nhosted two");
+  // The same row naming it relative to the state dir.
+  writeFileSync(file, JSON.stringify({ n: 3, product: "aaa", health: "failed", log: "units/u.log" }) + "\n");
+  assert.equal(fleetGenerations(file).generations[0].log_tail, "hosted one\nhosted two");
+  // A row naming a path outside the state dir is never followed, even when that file exists and no apply-<n>.log does: null.
+  const outside = join(mkdtempSync(join(tmpdir(), "gens-outside-")), "generations.jsonl");
+  writeFileSync(join(tmpdir(), "outside-generation.log"), "secret\n");
+  writeFileSync(outside, JSON.stringify({ n: 3, product: "aaa", health: "failed", log: join(tmpdir(), "outside-generation.log") }) + "\n");
+  assert.equal(fleetGenerations(outside).generations[0].log_tail, null);
+  // A named log that is missing falls back to apply-<n>.log beside the ledger.
+  writeFileSync(join(dir, "apply-3.log"), lines);
+  writeFileSync(file, JSON.stringify({ n: 3, product: "aaa", health: "failed", log: join(dir, "units", "gone.log") }) + "\n");
+  assert.equal(fleetGenerations(file).generations[0].log_tail, Array.from({ length: 100 }, (_, i) => `line ${i + 51}`).join("\n"));
   // A missing log is null, and nothing throws.
   writeFileSync(file, JSON.stringify({ n: 4, product: "bbb", health: "failed", reason: "the apply died mid-run" }) + "\n");
   g = fleetGenerations(file).generations[0];
