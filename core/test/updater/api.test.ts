@@ -166,8 +166,8 @@ function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: s
       calls.push(`routes ${e.mode === "cloudflare" ? (e.hosts ?? []).join(",") : ""}`);
       if (o.routesOk === false) throw new Error("cloudflared did not restart");
     },
-    foreign: async (names, env, services, door) => {
-      calls.push(`foreign ${names.join(",")}${door ? " door" : ""}${Object.keys(env).length ? ` ${JSON.stringify(env)}` : ""}${services.length ? ` svc:${services.map((x) => `${x.module}/${x.service}`).join(",")}` : ""}`);
+    foreign: async (names, env, services, door, opt) => {
+      calls.push(`foreign ${names.join(",")}${door ? " door" : ""}${Object.keys(env).length ? ` ${JSON.stringify(env)}` : ""}${services.length ? ` svc:${services.map((x) => `${x.module}/${x.service}`).join(",")}` : ""}${opt?.removeOrphans === false ? " keep-orphans" : ""}`);
       if (o.foreignFails?.(services)) throw new Error("docker compose up failed");
     },
     front: async (f) => {
@@ -217,6 +217,18 @@ test("foreign modules re-render only when the set changes, gateway is refused an
   expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", 'foreign voice {"voice":{"A":"1"}}']);
   expect((await a.push({ exposure: "gateway" })).detail).toContain("hosted platform");
   expect((await a.push({ exposure: "cloudflare" })).detail).toBe("cloudflare needs a domain");
+});
+
+test("a reapply renders and starts the same foreign set again, without a settings change", async () => {
+  const a = applier();
+  await a.push({ foreign_enabled: ["voice"] });
+  expect(await a.push({ revision: "r2", foreign_enabled: ["voice"], reapply: true })).toEqual({ revision: "r2", state: "applied" });
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign voice keep-orphans"]);
+  // A plain same-value push still does no work (and a settings change still removes orphans).
+  await a.push({ revision: "r3", foreign_enabled: ["voice"] });
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toHaveLength(2);
+  await a.push({ revision: "r4", foreign_enabled: [] });
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign voice keep-orphans", "foreign "]);
 });
 
 test("a front door address re-renders only when it changes, is a tailnet address, and a failed bring-up puts the old one back", async () => {

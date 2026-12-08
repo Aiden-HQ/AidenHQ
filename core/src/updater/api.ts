@@ -15,6 +15,8 @@ export type Available = { release: string; kernel: string; manifest_sha256: stri
 /** What the owner's settings ask of the host (`HostConfig` in core/src/settings, as the kernel pushes it). */
 export const Config = z.strictObject({
   revision: z.string(),
+  // Re-render and start this state even when config.json already matches (a kernel start or module convergence, never a settings save).
+  reapply: z.boolean().optional(),
   auto_update: z.unknown(),
   timezone: z.unknown(),
   exposure: z.unknown(),

@@ -4,7 +4,7 @@ export { CoreManifest, FORMAT, NIGHT_RETRIES, Phase, RETRY_BACKOFF_MS, Retries, 
 export { Refused, fetchPublished, github, verifyManifest, type ReleaseRun, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
 export { EXIT_RESTART, Restart, archKey, repair, replaceBinary, resume, runUpgrade, type Host, type RunOpts } from "./run.ts";
 export { Busy, STATE_DIR, cutoverStore, fileStore, withLock, type Alert, type Fs } from "./state.ts";
-export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, adaptersOf, originOf, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
+export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, adaptersOf, foreignServiceEntries, originOf, provisionPlan, renderCompose, type Exposure, type ForeignService, type Front } from "./compose.ts";
 export { renderFrontCaddy } from "./caddy.ts";
 export { adapterLine, adapterPlans, type AdapterFacts, type AdapterPlan } from "./adapters-plan.ts";
 export { CI_NET_ENV, CommandFailed, dockerHost, exec, failure, outputTail, reason, type DockerHostOpts, type Exec, type Result } from "./host.ts";
@@ -15,6 +15,7 @@ export { verifyRoute, type Probe, type Reply } from "./route.ts";
 export { Config, createApi, RestartUnknown, serveSocket, type Available, type ApiDeps } from "./api.ts";
 export { applyConfig, configStore, DEFAULTS } from "./config.ts";
 export { composeServices, createHealth, publicPing, startHealth, type HealthDeps } from "./health.ts";
+export { verifyForeignServices } from "./verify.ts";
 export { HOST_METRICS_MS, TEXTFILE_VOLUME, renderContainers, renderUnits, startHostMetrics, textfileDir, writeAtomic, writeHostMetrics, type HostMetricsDeps } from "./host-metrics.ts";
 export { Connections, CutoverPhase, CutoverState, KEPT_UNITS, LEGACY_UNITS, checkedProblems, checkpointRefusal, cutoverResume, cutoverSettled, cutoverStep, isLegacyUnit, unknownUnits, ciRunnerCounts, ciRunnersValue, type CutoverResult, type LegacyContainer, type LegacyUnit, type Resume } from "./decide-cutover.ts";
 export { CLAIMED_MS, DRAIN_MS, cutover, cutoverCli, cutoverDryRun, type CutoverDeps, type CutoverOpts } from "./cutover.ts";

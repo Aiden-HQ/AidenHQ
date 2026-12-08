@@ -60,8 +60,9 @@ type ApplyDeps = {
   verify(e: Exposure): Promise<{ ok: true; url: string; notes: string[] } | { ok: false; hop: string }>;
   /** The Exposure for a mode the owner picked (public: this host's public address; tailscale: its tailnet name); throws with the reason. */
   resolve(mode: string, domain: string | undefined): Promise<Exposure>;
-  /** Re-renders compose for these foreign-runtime modules and the local and third-party modules' own services, starting or stopping only theirs. */
-  foreign(enabled: string[], env: Record<string, Record<string, string>>, services: ModuleServiceSpec[], door: boolean): Promise<void>;
+  /** Re-renders compose for these foreign-runtime modules and the local and third-party modules' own services, starting or stopping only theirs.
+   * `removeOrphans: false` (a reapply) only adds and starts what is missing: it never prunes a service the render no longer names. */
+  foreign(enabled: string[], env: Record<string, Record<string, string>>, services: ModuleServiceSpec[], door: boolean, o?: { removeOrphans?: boolean }): Promise<void>;
   /** Re-renders compose for this front door (null: none) and recreates Caddy; throws when it doesn't come up. */
   front(f: Front | null): Promise<void>;
   /** The tunnel's routes only (the same exposure, other app hostnames): its config again and cloudflared recreated, nothing else. */
@@ -131,6 +132,9 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       const enabled = [...c.foreign_enabled].sort();
       const env = c.foreign_env ?? cur.foreign_env;
       const door = c.module_door ?? cur.module_door;
+      // A kernel start or module convergence replays the complete state: render and start it even when config.json already matches,
+      // so an apply that once left compose without its module services is repaired without a same-value settings save.
+      const reapply = c.reapply === true;
       const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort()) || JSON.stringify(env) !== JSON.stringify(cur.foreign_env) || sortedServices(services) !== sortedServices(cur.module_services) || door !== cur.module_door;
       const changedFront = !isDeepStrictEqual(front, cur.front);
       const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, module_door: door, front, revision: c.revision };
@@ -141,15 +145,17 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       const undo = async (): Promise<string> => {
         const failures: string[] = [];
         if (changedFront) await d.front(cur.front).catch((e: unknown) => void failures.push(`the old front door did not come back either (${errText(e)})`));
-        if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services, cur.module_door).catch(() => undefined);
+        if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services, cur.module_door, { removeOrphans: true }).catch(() => undefined);
         return failures.length ? `; ${failures.join("; ")}` : "";
       };
-      if (changedForeign) {
+      if (changedForeign || reapply) {
         try {
-          await d.foreign(enabled, env, services, door);
+          // A reapply restores what an earlier apply pruned; it never prunes itself, so a transiently empty or partial set
+          // cannot remove a service the complete enabled set (pushed by a fixed kernel) still names.
+          await d.foreign(enabled, env, services, door, { removeOrphans: !reapply });
         } catch (e) {
           // A half-applied set (compose written, `up` cut short) goes back to the old one before the revision is reported failed.
-          await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services, cur.module_door).catch(() => undefined);
+          if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services, cur.module_door, { removeOrphans: true }).catch(() => undefined);
           return failed(errText(e));
         }
       }

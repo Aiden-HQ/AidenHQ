@@ -3,7 +3,7 @@
 // YAML, so the output has one stable shape and the updater needs no YAML library.
 import { z } from "zod";
 import type { CoreManifest } from "./decide.ts";
-import type { ModuleServiceSpec } from "../kinds/index.ts";
+import { serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
 import { isModuleServices, moduleNetwork, placeModuleServices, renderModuleServices, vaultFiles } from "./module-services.ts";
 
 export type Paths = { opt: string; data: string; secrets: string; dumps: string; run: string };
@@ -163,6 +163,25 @@ export function provisionPlan(m: CoreManifest, foreignEnabled: string[]): { gate
   generated.delete("identity/keys.json");
   empty.delete("identity/keys.json");
   return { gate: Boolean(m.images.gate) || identity, adapters: adapters.sort(), generated: [...generated].sort(), empty: [...empty].sort(), shared: [...shared].sort(), identity };
+}
+
+/** One compose service an enabled foreign module must render, and the address it answers to on the kernel's network. */
+export type ForeignService = { compose: string; address: string; network: string };
+
+/** The compose services `foreignEnabled` must put in the file, and the network each answers on (the kernel's joined network). */
+export function foreignServiceEntries(m: CoreManifest, foreignEnabled: string[], foreignEnv: Record<string, Record<string, string>>, paths: Pick<Paths, "secrets">): ForeignService[] {
+  const out: ForeignService[] = [];
+  for (const name of foreignEnabled) {
+    if (isModuleServices(m.foreign[name])) {
+      const rendered = renderModuleServices(m, name, foreignEnv[name] ?? {}, paths, null);
+      for (const service of Object.keys(rendered.services)) out.push({ compose: service, address: serviceName(name, service.slice(name.length + 1)), network: rendered.network });
+      continue;
+    }
+    const f = Foreign.safeParse(m.foreign[name]);
+    if (!f.success || !f.data.adapter) throw new Error(`foreign module ${name} has no valid service in ${m.release}: ${f.success ? "it is neither services nor an adapter" : f.error.issues[0]?.message ?? "unknown shape"}`);
+    out.push({ compose: name, address: f.data.adapter.service, network: "internal" });
+  }
+  return out.sort((a, b) => a.compose.localeCompare(b.compose));
 }
 
 function foreignService(m: CoreManifest, name: string, paths: Paths, workspace: string | undefined, pushed: Record<string, string> = {}): { service: Service; volumes: string[] } {

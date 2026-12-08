@@ -7,7 +7,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import type { ModuleServiceSpec } from "../kinds/index.ts";
-import { type Exposure, type Front, PROJECT, Paths, RESERVED } from "./compose.ts";
+import { type Exposure, type Front, PROJECT, Paths, RESERVED, foreignServiceEntries } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
 import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
@@ -23,6 +23,7 @@ import { hostSetup } from "./setup.ts";
 import { Busy, STATE_DIR, fileStore, withLock } from "./state.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
 import { RestartUnknown, type ApiDeps, type Available, type Config, type ConfigResult } from "./api.ts";
+import { verifyForeignServices } from "./verify.ts";
 
 const RESTART_MS = 5 * 60_000;
 
@@ -220,12 +221,18 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       verify: verifyExposure,
       resolve,
       routes: (e) => applyRoutes(ops, e),
-      foreign: async (enabled, env, services, door) => {
+      foreign: async (enabled, env, services, door, o) => {
         const was = staged?.door ?? cfg.read().module_door;
         staged = { enabled, env, services, door };
         await host.rerender(expo.read(), enabled, env, services);
-        const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
+        // A reapply adds and starts what is missing but never prunes: only a settings change (which knows its set is the owner's
+        // complete desired state) removes orphans. This keeps a transiently partial restore from deleting a running module service.
+        const r = await exec([...compose, "up", "-d", ...(o?.removeOrphans === false ? [] : ["--remove-orphans"])]);
         if (r.code !== 0) throw new Error(`starting the foreign modules failed: ${(r.err || r.out).trim().slice(0, 300)}`);
+        // The complete enabled set was rendered: a service it names must be in the file and running on its module network, or the
+        // revision fails (and rolls back) instead of reporting a stripped install as applied.
+        const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
+        await verifyForeignServices({ exec, compose, expected: foreignServiceEntries(running, enabled, env, paths) });
         // 8447 opens and closes with the door: compose republished Caddy's ports above, and the host firewall follows.
         if (door !== was) await syncFirewall(ops, expo.read());
       },
