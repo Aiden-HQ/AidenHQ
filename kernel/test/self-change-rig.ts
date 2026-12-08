@@ -25,7 +25,16 @@ function instanceRepo() {
   const write = (p: string, t: string) => (mkdirSync(dirname(join(src, p)), { recursive: true }), writeFileSync(join(src, p), t));
   write("instance.yaml", YAML.stringify({ product: "0".repeat(40), modules: BUNDLE, settings: { timezone: "UTC", owner_name: "Sam", owner_email: "o@example.com", product_repo: "acme/aidenhq" } }));
   const agent = (name: string) => ({ name, description: `${name} for acme.`, reports_to: "chief-of-staff", model: "~deepseek/deepseek-flash-latest", skills: ["tasks.delegate-work"] });
-  write("modules/acme/module.yaml", YAML.stringify({ name: "acme", description: "Acme's agents.", agents: { "review-chaser": agent("Review Chaser"), daily: agent("Daily") } }));
+  write("modules/acme/module.yaml", YAML.stringify({
+    name: "acme", description: "Acme's agents.",
+    agents: { "review-chaser": agent("Review Chaser"), daily: agent("Daily") },
+    routines: {
+      // The seeded "Improve <name>" routine: a joined key with `_` lives in the agent's own module, not the library.
+      "review-chaser-improve_acme": { title: "Polish Review Chaser", agent: "review-chaser", description: "Polish, then close this task.", schedules: [{ schedule: "0 9 * * 1", label: "Monday" }] },
+      // A joined `_` key that names review-chaser but runs as daily: it is daily's, whatever its key says.
+      "review-chaser-held_local": { title: "Daily's held routine", agent: "daily", description: "Read it, then close this task.", schedules: [{ schedule: "0 9 * * 1", label: "Monday" }] },
+    },
+  }));
   write("modules/acme/agents/review-chaser/AGENTS.md", "# Review Chaser\n\nYou chase reviews.\n");
   write("modules/acme/agents/daily/AGENTS.md", "# Daily\n\nYou write the daily note.\n");
   write("modules/library/skills/brand/SKILL.md", "---\nname: brand\ndescription: Use when writing anything someone outside the company reads.\n---\n\nUse the acme brand voice.\n");

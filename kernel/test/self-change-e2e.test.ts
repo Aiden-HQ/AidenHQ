@@ -109,8 +109,21 @@ test("V2: memory and self changes, each filed once as the agent's own Tier 1 app
   // A routine key with `_` is the seed compile's shape (an "Improve <name>" routine): accepted for the caller's own routine,
   // and the file it writes compiles and joins the key onto the agent's.
   const dotted = await self("chaser", [{ kind: "routine_def", key: "improve_note", routine: { title: "Improve Review Chaser", description: "Read the nudge skill, then close this task.", schedules: [{ schedule: "0 9 * * 1", label: "Monday" }] } }]);
-  assert.deepEqual([dotted.status, dotted.body.tier], [200, 1]);
+  assert.deepEqual([dotted.status, dotted.body.tier], [200, 1], JSON.stringify(dotted.body));
   assert.equal(applies().length, 4);
   const dottedManifest = YAML.parse(git(bare, "show", `${dotted.body.sha}:modules/library/module.yaml`));
   assert.deepEqual(dottedManifest.routines["review-chaser-improve_note"], { title: "Improve Review Chaser", description: "Read the nudge skill, then close this task.", schedules: [{ schedule: "0 9 * * 1", label: "Monday" }], agent: "review-chaser" });
+
+  // A routine the agent's own module declares (the seeded "Improve <name>" key `review-chaser-improve_acme`) is edited there,
+  // never duplicated in the library: the file it writes is the declaring module's, and the library's is untouched.
+  const local = await self("chaser", [{ kind: "routine_def", key: "improve_acme", routine: { title: "Polish Review Chaser", description: "Review, improve, then close this task.", schedules: [{ schedule: "0 20 * * 1", label: "Monday evening" }] } }]);
+  assert.deepEqual([local.status, local.body.tier], [200, 1]);
+  const localRec = applies().find((r: any) => r.args.sha === local.body.sha);
+  assert.deepEqual(localRec.args.files, ["modules/acme/module.yaml"]);
+  const acme = YAML.parse(git(bare, "show", `${local.body.sha}:modules/acme/module.yaml`));
+  assert.deepEqual(acme.routines["review-chaser-improve_acme"], { title: "Polish Review Chaser", description: "Review, improve, then close this task.", schedules: [{ schedule: "0 20 * * 1", label: "Monday evening" }], agent: "review-chaser" });
+  // The library's own routine from the earlier change is still exactly one, and none was added for this key.
+  const libAfter = YAML.parse(git(bare, "show", `${local.body.sha}:modules/library/module.yaml`));
+  assert.equal(libAfter.routines["review-chaser-improve_acme"], undefined);
+  assert.equal(applies().length, 5);
 });
