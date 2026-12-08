@@ -53,6 +53,10 @@ export function sandbox() {
   const sigkill = engine("sigkill.mjs", `process.exit(137);`);
   // An engine that answers, waits to be let go, then is killed at 137: what a run killed after its own task_finish looks like.
   const killAfter = engine("kill-after.mjs", `while (!existsSync(join(dir, "..", "..", "..", "state", "logs", "release"))) await new Promise((r) => setTimeout(r, 25));\nprocess.exit(137);`);
+  // The same, but it wrote its answer first: the kill's line follows that answer, never standing in for it.
+  const killAfterAnswer = engine("kill-after-answer.mjs", `emit({ t: "final", text: "the work is done" });\nwhile (!existsSync(join(dir, "..", "..", "..", "state", "logs", "release"))) await new Promise((r) => setTimeout(r, 25));\nprocess.exit(137);`);
+  // An engine whose JSON output (its stdout) quotes the exec's WaitPID line, then exits 128 for its own unrelated error: no kill.
+  const quotedWaitPid = engine("quoted-waitpid.mjs", `console.log(JSON.stringify({ type: "item.completed", text: 'urpc method "containerManager.WaitPID" failed: EOF' }));\nconsole.error("the engine failed with status 128");\nprocess.exit(128);`);
   // The same, but its answer was NO_REPLY: the kill's diagnosis must not turn its deliberate silence into words.
   const quietKillAfter = engine("quiet-kill-after.mjs", `emit({ t: "final", text: "NO_REPLY" });\nwhile (!existsSync(join(dir, "..", "..", "..", "state", "logs", "release"))) await new Promise((r) => setTimeout(r, 25));\nprocess.exit(137);`);
   // A SIGKILL after the run spoke (as a Claude run's text, no tool call, and no step): it acted, so the kill is a failure.
@@ -94,6 +98,8 @@ export function sandbox() {
     sigkill: { module: "test", dir: join(dir, "engines"), bin: sigkill, kind: "sigkill", box: true },
     killAfter: { module: "test", dir: join(dir, "engines"), bin: killAfter, kind: "killAfter", box: true },
     quietKillAfter: { module: "test", dir: join(dir, "engines"), bin: quietKillAfter, kind: "quietKillAfter", box: true },
+    killAfterAnswer: { module: "test", dir: join(dir, "engines"), bin: killAfterAnswer, kind: "killAfterAnswer", box: true },
+    quotedWaitPid: { module: "test", dir: join(dir, "engines"), bin: quotedWaitPid, kind: "quotedWaitPid", box: true },
     sigkillSaid: { module: "test", dir: join(dir, "engines"), bin: sigkillSaid, kind: "sigkill-said", box: true },
     sigkillPlan: { module: "test", dir: join(dir, "engines"), bin: sigkillPlan, kind: "sigkill-plan", box: true },
     echo: { module: "engine-echo", dir: "fixtures/engine-echo", bin: "fixtures/engine-echo/bin/engine", kind: "echo", live_input: true, box: true },

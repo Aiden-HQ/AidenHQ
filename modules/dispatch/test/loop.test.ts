@@ -560,6 +560,21 @@ test("a self-finished run the sandbox then killed posts its reply, not a failed 
   assert.equal(k.jobs.get("j1").acked, true);
 });
 
+// The kill cut the run after its own task_finish but before it wrote any answer: the kernel keeps the diagnosis in the log, so its final
+// is empty. Dispatch posts nothing (no synthesized reply, no notice) on the task its own run closed.
+test("a self-finished run the kill cut before it answered posts nothing", async () => {
+  const task = { id: "t1", identifier: "WOR-18b", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
+  const k = fake({ task });
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await k.dispatch.tick();
+  Object.assign(k.jobs.get("j1"), { selfFinished: true });
+  Object.assign(task, { status: "done" });
+  Object.assign(k.jobs.get("j1"), { state: "done", exit: 137, machinery: "sandbox-kill", final: "", ended: Date.now() });
+  await k.dispatch.tick();
+  assert.deepEqual(k.posts, [], "the diagnosis is the log's, never the agent's reply");
+  assert.equal(k.jobs.get("j1").acked, true);
+});
+
 test("a self-finished run that ends without a reply posts no notice on its done task", async () => {
   const task = { id: "t1", identifier: "WOR-17", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
   const k = fake({ task });

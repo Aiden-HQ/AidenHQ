@@ -584,12 +584,15 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       // An engine's own last words are never replaced by the box's diagnosis: the final is the run's reply.
       const logError = !lastMessage && failed ? firstError(logPath) : "";
       // The exec's bare wait EOF is read from the whole log, never only the line a silent run would quote: a run that emitted a final and was
-      // then killed at exit 128 leaves the EOF in its log too, and the kill must still be recognised (`killed` below).
+      // then killed at exit 128 leaves the EOF in its log too, and the kill must still be recognised (`killed` below). It is matched on the
+      // log's diagnostic lines alone (the engine's stderr), never its JSON output: a run that merely wrote the words `containerManager.WaitPID`
+      // in its answer, and then returned 128 for an unrelated error, is not a kill.
       // A hosted attempt whose Job went writes `.gone` and returns 137 as the marker's status: it is lost, not a kill, so its synthetic
       // exit is never read as one. Exit 137 (128 + SIGKILL) else is a kill however the box surfaced it: an engine killed inside its box
       // writes no stderr line. Exit 128 is the exec's bare wait EOF only; an engine that simply returned 128 keeps its log's error.
       const attemptGone = existsSync(`${logPath}.gone`);
-      const killed = !attemptGone && (code === 137 || (code === 128 && WAIT_EOF.test(`${logError}\n${logEdges(logPath).join("\n")}`)));
+      const waitEof = logEdges(logPath).some((t) => diagnostics(t).some((l) => WAIT_EOF.test(l)));
+      const killed = !attemptGone && (code === 137 || (code === 128 && waitEof));
       // Every failed run asks the box, whatever the engine last said: a kill leaves no signature in the engine's own line.
       const box = failed ? await boxState() : undefined;
       // A memory kill's record: the run's last steps, then the in-box sampler's top processes at the kill (the only record of a process that OOM-killed itself).
@@ -610,12 +613,20 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       // A run that answered NO_REPLY is deliberately silent (model-text.ts): the kill's diagnosis must not turn that silence into words, so its
       // final stays the sentinel alone and dispatch posts nothing for it, as for any other silent reply. The diagnosis still goes to the log.
       const quietAnswer = silentReply(stripSentinels(String(final ?? ""))).silent;
-      if (error && !quietAnswer) {
+      // A self-finished run that never wrote a final answer before the kill has no agent reply to post: the diagnosis alone is the kernel's
+      // record, not the agent's words, so it goes to the log and the final stays empty (its task was already closed by its own `task_finish`).
+      // Synthesizing a reply from the diagnosis would post it on the closed task and relay it to the owner as the agent's answer.
+      const noAnswerKill = selfFinishedKill && !lastMessage;
+      if (error && !quietAnswer && !noAnswerKill) {
         const record = `${error}${evidence ? ` (${evidence})` : ""}`;
         const line = selfFinishedKill ? `The job was ended by the sandbox after it finished: ${record}` : `The job failed: ${record}`;
         lastMessage = lastMessage ? `${lastMessage}\n\n${line}` : line;
       }
-      if (error && quietAnswer) appendFileSync(logPath, `# ${selfFinishedKill ? "The job was ended by the sandbox after it finished" : "The job failed"}: ${error}${evidence ? ` (${evidence})` : ""}\n`);
+      if (error && (quietAnswer || noAnswerKill)) {
+        const record = `${error}${evidence ? ` (${evidence})` : ""}`;
+        const line = selfFinishedKill ? "The job was ended by the sandbox after it finished" : "The job failed";
+        appendFileSync(logPath, `# ${line}: ${record}\n`);
+      }
       if (lastMessage) writeLastMessage(logPath, lastMessage, log);
       // No status: the run died without its shell, by its own stop or timeout (killed), else by hand (a failure).
       const exit = code === null && !killed ? 1 : code;
