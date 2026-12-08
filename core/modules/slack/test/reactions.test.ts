@@ -247,6 +247,13 @@ describe("continuations", () => {
     feed = pins.slice(1);
     const second = await scanMyReactions({ emoji: "pushpin", limit: 2, cursor: first.nextCursor }, { slack, userId: ME });
     expect(second.ok ? second.messages.map((m) => m.ts) : second.detail).toEqual(["1.3", "1.4"]);
+    // The last message returned is the one un-pinned: nothing after it is skipped.
+    feed = pins;
+    const again = await scanMyReactions({ emoji: "pushpin", limit: 2 }, { slack, userId: ME });
+    if (!again.ok || !again.nextCursor) throw new Error("no continuation");
+    feed = pins.filter((m) => m.message.ts !== "1.2");
+    const after = await scanMyReactions({ emoji: "pushpin", limit: 2, cursor: again.nextCursor }, { slack, userId: ME });
+    expect(after.ok ? after.messages.map((m) => m.ts) : after.detail).toEqual(["1.3", "1.4"]);
   });
 
   it("a Slack read still in flight at the deadline gives up, and the verified matches come back with a continuation", async () => {

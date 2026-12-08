@@ -332,11 +332,12 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
     }
     const items: unknown[] = json.items;
     const found = items.map((x) => (isMap(x) ? messageOf(x, plan.emoji, signIn.userId, plan.noBots === true) : undefined));
-    // A resumed page starts right after the last message returned, found by its key; at its index when it is gone.
+    // A resumed page starts right after the last message returned, found by its key. When it is gone (its reaction removed, or
+    // shifted off the page's top), what followed it moved up into its place: the walk goes on from that index.
     let from = 0;
     if (page === 0 && position) {
       const last = position.k === undefined ? -1 : found.findIndex((m) => m !== undefined && keyOf(m) === position.k);
-      from = last >= 0 ? last + 1 : Math.min(position.i, items.length);
+      from = last >= 0 ? last + 1 : Math.min(Math.max(0, position.i - 1), items.length);
     }
     for (let i = from; i < items.length; i++) {
       const message = found[i];
