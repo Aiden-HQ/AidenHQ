@@ -68,7 +68,7 @@ export function isSummonReply(to: ReplyTarget | undefined, c: { connection: stri
   return args.success && args.data.conversation === to.conversation && args.data.message === to.message;
 }
 
-export async function summonReplyTo(tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId, summonOf: RouterDeps["summonOf"]): Promise<ReplyTarget | undefined> {
+export async function summonReplyTo(tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId, summonOf: RouterDeps["summonOf"], attempt?: string): Promise<ReplyTarget | undefined> {
   const at = await tx.query("select chat_agent is not null as chat, conversation, conversation_channel as channel, conversation_thread as thread from core.tasks where workspace_id = $1 and id = $2", [ws, task]);
   const t = z.object({ chat: z.boolean(), conversation: z.string().nullable(), channel: z.string().nullable(), thread: z.string().nullable() }).safeParse(at.rows[0]);
   if (!t.success) return undefined;
@@ -77,17 +77,23 @@ export async function summonReplyTo(tx: Tx, ws: WorkspaceId, task: TaskId, agent
   const parts = t.data.conversation?.split("|");
   const parent = parts && t.data.thread ? [...parts.slice(0, 3), "", ...parts.slice(4)].join("|") : null;
   // The claims a task answers for: an ordinary task's own; a chat's own, which for the one chat of the agent's timeline are one per
-  // DM it was summoned in (the one the owner last wrote in answers: their newest line routed to this chat), and for a thread chat its
-  // own claim, else its parent's.
+  // DM it was summoned in (the one the owner last wrote in, among the words the attempt had read when it started, answers: a line
+  // that came in since is the next attempt's), and for a thread chat its own claim, else its parent's.
   const { rows } = await tx.query(
-    `select c.connection, c.conversation, c.message, c.account from core.summon_claims c
+    `with bound as (
+       select coalesce(max(n.at), 'infinity'::timestamptz) as at from core.inputs n
+       where n.workspace_id = $1 and n.task_id = $2 and n.agent_id = $3
+         and n.revision <= (select a.handled from core.attempts a where a.workspace_id = $1 and a.id = $7::text)
+     )
+     select c.connection, c.conversation, c.message, c.account from core.summon_claims c, bound
      where c.workspace_id = $1 and c.agent_id = $3 and c.state = 'filed'
        and ((c.task_id = $2 and (not $4::boolean or $5::text is null or c.conversation = $5::text)) or ($4::boolean and c.conversation = $6::text))
      order by (c.conversation = $5::text) desc nulls last,
-       (select max(p) from unnest(c.events) p join core.event_routes r on r.workspace_id = c.workspace_id and r.position = p and r.task_id = $2
-          join events.log l on l.workspace_id = c.workspace_id and l.position = p and l.actor->>'attestedOwner' = 'true') desc nulls last,
+       (select max(cm.at) from unnest(c.events) p
+          join core.effects e on e.workspace_id = c.workspace_id and e.effect_key = 'summon:' || c.id || ':' || p
+          join core.comments cm on cm.workspace_id = c.workspace_id and cm.task_id = $2 and cm.id::text = e.ref_id and cm.authority = 'owner' and cm.at <= bound.at) desc nulls last,
        c.opened_at desc limit 1`,
-    [ws, task, agent, t.data.chat, t.data.conversation, parent],
+    [ws, task, agent, t.data.chat, t.data.conversation, parent, attempt ?? null],
   );
   const c = rows[0] ? ClaimTo.parse({ ...rows[0], chat: t.data.chat }) : undefined;
   const summon = c ? summonOf(c.connection)?.src.summon : undefined;

@@ -484,7 +484,7 @@ export async function startCore(
         systemTools,
         // A summoned task's reply into its own conversation is granted by the task itself (the claim the router filed it from).
         authorize: async (tx, ref, call) => authorize(tx, ref, call, await limits(tx, ref.ws), async (t, r, c) => {
-          return isSummonReply(await summonReplyTo(t, r.ws, r.task, r.agent, summonOf), c);
+          return isSummonReply(await summonReplyTo(t, r.ws, r.task, r.agent, summonOf, r.attempt), c);
         }),
         authorizeAgent: async (tx, ws, by, call, authority) => authorizeAgent(tx, ws, by, call, authority, await limits(tx, ws)),
         signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE),
@@ -500,7 +500,7 @@ export async function startCore(
         ...(deps.replyExpiryMs ? { replyExpiryMs: deps.replyExpiryMs } : {}),
         model: (a: Parameters<typeof modelStep>[1]) => modelStep(store, a, { limits, ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }),
         tool: (a: Parameters<typeof w.toolStep>[0]) => w.toolStep(a),
-        replyTo: (tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId) => summonReplyTo(tx, ws, task, agent, summonOf),
+        replyTo: (tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId, attempt?: string) => summonReplyTo(tx, ws, task, agent, summonOf, attempt),
       };
       const attempt = attemptHandler(attemptDeps, body);
       forBox = boxAttempt(attemptDeps);

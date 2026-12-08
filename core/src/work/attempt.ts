@@ -100,7 +100,7 @@ type AttemptDeps = WorkDeps & {
   model(a: ModelAttempt): ModelStep;
   tool(a: ToolAttempt): ToolStep;
   // Where a summoned task answers (the sources' claim and reply tool), read in the caller's transaction.
-  replyTo?(tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId): Promise<ReplyTarget | undefined>;
+  replyTo?(tx: Tx, ws: WorkspaceId, task: TaskId, agent: AgentId, attempt?: string): Promise<ReplyTarget | undefined>;
 };
 /** The conversation a summoned task answers in, and the source's tool that posts there. */
 // `chat`: the task is the owner's chat with the agent, answered from the owner's own account (an entry-less summons); it names
@@ -287,7 +287,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               const seen = (await w.tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [w.ws, i.item])).rows.map((r) => Input.parse(r));
               // A chat the owner summoned in their own account was answered there as the owner (the run's reply write): no notice too.
               const asked = await askedBy(w, { task: i.task, origKey: ctx.origKey }, seen);
-              const posted = deps.replyTo ? await deps.replyTo(w.tx, w.ws, i.task, i.agent) : undefined;
+              const posted = deps.replyTo ? await deps.replyTo(w.tx, w.ws, i.task, i.agent, ref.attempt) : undefined;
               if (!(answeredInConversation.has(a) && posted?.chat && asked?.kind === "connector" && asked.connection === posted.chat)) await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt, origKey: ctx.origKey }, seen, out.reply, actor, asked);
             }
             if (out.note) await notice(w, i.task, { body: out.note, by: actor, effectKey: effectKey(i.item, "finish:note"), item: i.item });
@@ -361,7 +361,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       if (!replyTo) return undefined;
       // A plain read, not a journal step (every run's final would carry one): a replay that finds another target records a
       // different write under the same step, which the write record refuses as a conflict.
-      const to = await tx((w) => replyTo(w.tx, w.ws, i.task, i.agent));
+      const to = await tx((w) => replyTo(w.tx, w.ws, i.task, i.agent, ref.attempt));
       if (!to) return undefined;
       // An owner's chat answers from their account only where they wrote (a chat they continue on the Board, or answer an `ask` on it,
       // answers there): the same word the finish step's notice follows.
