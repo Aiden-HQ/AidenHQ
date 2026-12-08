@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { buildCases, createdBy, parsePrompt, profileOf, readStore, tapeTasks, taskAt, taskRefs, vocabulary, type EvalCase } from "../../evals/cases.ts";
 import { textFree } from "../../evals/report.ts";
 import { answers, callSubjects, latestObject, latestSearch, recordedRead, shellSubjects } from "../../evals/github.ts";
-import { agentGrants, checkIns, defaultGrants, moduleTools } from "../../evals/schemas.ts";
+import { agentGrants, checkIns, defaultGrants, fleetShape, moduleTools } from "../../evals/schemas.ts";
 import { beyond, evalModels, offered, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
 import { byOperator, deployOf, evalDatabases, latestWarehouse, tablesOf, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
@@ -1032,6 +1032,12 @@ test("the Codex runtime's shell: a recorded line or a skill read is answered, th
   // White space inside quotes is part of an argument; outside, it is not.
   expect(same("rg  -F 'error  code'   log.txt ")).toBe("rg -F 'error  code' log.txt");
   expect(same('echo "a  \\"b  c"')).toBe('echo "a  \\"b  c"');
+});
+
+test("the replay world has the fleet's shape the modules declare: whom each agent reports to, and the settler", () => {
+  const shape = fleetShape(join(import.meta.dirname, "../../modules"));
+  expect(shape.reportsTo.get("fleet-steward")).toBe("chief-of-staff");
+  expect(shape.settler).toBe("fleet-steward");
 });
 
 test("Codex's time per tool call is read from its session log, each call's begin to its end", () => {

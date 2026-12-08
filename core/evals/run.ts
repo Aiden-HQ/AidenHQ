@@ -11,7 +11,7 @@ import { action, effectful, writes } from "./tool-map.ts";
 import { agentOf, buildCases, coreUsed, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
 import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
-import { agentGrants, checkIns, connectionTools, defaultGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
+import { agentGrants, checkIns, fleetShape, connectionTools, defaultGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
 import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type CaseRun, type OpenTask, type ShellCounts } from "./tape.ts";
 import { codexEval } from "./codex.ts";
 
@@ -321,6 +321,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
     github: store.github,
     shells: store.shells,
     team: [...store.team].sort(),
+    fleet: fleetShape(modulesDir),
     tools: offered({ grants, defaults: defaults.filter((t) => !t.startsWith("core.")), own: vocabulary(store, agent), seen: store.seen, declared, tagged: connectionTools(modulesDir) }),
     wrote: store.wrote,
     tasks: store.tasks,

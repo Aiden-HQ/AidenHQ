@@ -136,6 +136,8 @@ type ReplayDeps = {
   skills: SkillIndex;
   // Agent keys seeded as the team (`core.team`).
   team: readonly string[];
+  // The team's shape as the modules declare it: who reports to whom, and the settler. The core reads it for whose comments start work.
+  fleet?: { reportsTo: ReadonlyMap<string, string>; settler?: string };
   // Every read the store recorded, with its time: a read the case's own tape lacks is served the same read as recorded last
   // at or before the case (a chat's info, Intake's rules, a thread another batch read).
   reads?: ReadonlyMap<string, readonly StoreRead[]>;
@@ -537,6 +539,11 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const q = async (sql: string, params: unknown[] = []) => (await core.store.pool.query(sql, params)).rows;
   const agents = new Map<string, AgentId>();
   for (const key of new Set([...d.team, agentKey])) agents.set(key, await tx((w) => createAgent(w, { key, name: key, model: "eval" })));
+  for (const [key, id] of agents) {
+    const lead = agents.get(d.fleet?.reportsTo.get(key) ?? "");
+    if (lead && lead !== id) await q("update core.agents set reports_to = $2 where id = $1", [id, lead]);
+    if (d.fleet?.settler === key) await q("update core.agents set settler = true where id = $1", [id]);
+  }
   const agent = agents.get(agentKey);
   if (!agent) throw new Error(`replay: no agent ${agentKey}`);
   replayed.id = agent;
@@ -898,11 +905,14 @@ export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenRepl
     const blocked = z.array(z.object({ blockers: z.array(z.number()) })).parse(await w.q("select coalesce(body->'blockers', '[]'::jsonb) as blockers from events.log where kind = 'task.blocked' and actor->>'agent' = $1 order by position", [w.agent]));
     const reminders = z.array(z.object({ due_at: z.date(), note: z.string() })).parse(await w.q("select due_at, note from public.eval_wakes order by due_at"));
     const closed = (await w.q("select status from core.tasks where id = $1", [task]))[0]?.status;
+    // What it said on other tasks (a teammate's, the operator chat), as legacy's comments are counted.
+    const said = await w.q("select t.number, c.body from core.comments c join core.tasks t on t.id = c.task_id where c.task_id <> $1 and c.kind = 'comment' and c.author->>'attempt' = any($2) order by c.at", [task, run.attempts]);
     const effects = [
       ...filed.map((r) => action(`filed a task for ${String(r.assignee)} (${String(r.status)})`, String(r.title))),
       ...told.map((r) => action(`told the owner (${String(r.kind)})`, String(r.text ?? ""))),
       ...reminders.map((r) => action("core.remind_at", { at: r.due_at.toISOString(), note: r.note })),
       ...blocked.map((b) => action("core.task_block", { blocked_by: b.blockers })),
+      ...said.map((r) => action("core.task_comment", { task: Number(r.number), body: String(r.body) })),
       ...(closed === "done" || closed === "cancelled" ? [`closed this task as ${String(closed)}`] : []),
     ];
     return { ...run, delegated, effects };
