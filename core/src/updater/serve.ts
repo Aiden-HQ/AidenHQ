@@ -7,6 +7,7 @@ import { UID } from "./compose.ts";
 import { createApi, serveSocket } from "./api.ts";
 import { recoverExposure } from "./exposure.ts";
 import { startHealth } from "./health.ts";
+import { startGrafanaToken } from "./grafana-token.ts";
 import { startHostMetrics } from "./host-metrics.ts";
 import { EXIT_RESTART, Restart, resume } from "./run.ts";
 import { Busy, withLock } from "./state.ts";
@@ -53,9 +54,11 @@ export async function serve(): Promise<void> {
   const server = serveSocket(socket, (req) => api.fetch(req), { gid: UID });
   const health = startHealth(w.health.tick);
   const metrics = startHostMetrics(w.hostMetrics);
+  const grafana = startGrafanaToken({ paths: w.paths, alert: (id, text) => w.store.alert(id, text) });
   const stop = () => {
     health.stop();
     metrics.stop();
+    grafana.stop();
     server.stop();
     process.exit(0);
   };
