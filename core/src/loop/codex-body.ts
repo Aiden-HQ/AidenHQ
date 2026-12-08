@@ -144,9 +144,11 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
 
     await contextStep(a, store, d);
     const ctx = await store.tx((tx) => readContext(tx, a));
+    // The provider is read with the pick it resolves on: a launch never sends one provider's model to another.
+    const provider = models.provider();
     const own = models.resolveAgent(AgentModels.parse(row.models ?? {}), chat ? "chat" : "default");
     // A model or effort the owner set on this task wins over its agent's pick, on the provider it was picked for.
-    const ex = row.executor && (!row.executor.provider || row.executor.provider === models.provider()) ? row.executor : undefined;
+    const ex = row.executor && (!row.executor.provider || row.executor.provider === provider) ? row.executor : undefined;
     const pick = { model: ex?.model ?? own.model, effort: ex?.effort ?? own.effort };
     const p = Prompt.parse(
       await a.step("codex:prompt", () =>
@@ -161,7 +163,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // An Engineer (one that codes and publishes) gets the repos its task names, as legacy's engineer profile did.
     const engineer = ctx.tools.some((t) => suspends(t) || fromComputer(t));
     const named = engineer ? Named.parse(await a.step("codex:repos", () => d.runs.named(a))) : { repos: [], notes: [] };
-    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider"> = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, web: searchesWeb(ctx.tools), agentName: p.name, ...(taskSince ? { since: taskSince } : {}) };
+    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, web: searchesWeb(ctx.tools), agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
 
     // The lane's acknowledgement: a chat answer still owed after 8 s gets "On it", once, whatever restarts in between.
     let suspended = false;
@@ -292,17 +294,16 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
   }
 
   // Launch, the durable wait on the box (and on its late stop past the deadline), then how it ended: each a step.
-  async function run(a: AttemptCtx, name: string, ask: Omit<AgentRunAsk, "provider">): Promise<z.infer<typeof End>> {
-    // A computer's model calls go through the box gateway, on the provider the run launched on: one that serves no Codex turn
-    // (the provider changed since this attempt started) refuses the launch. Inside the step, so a run already launched is
+  async function run(a: AttemptCtx, name: string, ask: Omit<AgentRunAsk, "provider"> & { provider: ProviderId }): Promise<z.infer<typeof End>> {
+    // A computer's model calls go through the box gateway, on the provider its model was picked on: one that serves no Codex
+    // turn (the provider changed since this attempt started) refuses the launch. Inside the step, so a run already launched is
     // collected whatever the provider is now.
     let launched: z.infer<typeof Launched>;
     for (let held = 0; ; held++) {
       launched = Launched.parse(
-        await a.step(held ? `${name}:launch:${held}` : `${name}:launch`, () => {
-          const provider = models.provider();
-          return codexProvider(provider) ? d.runs.launch(a, { ...ask, provider }, name) : Promise.resolve(refuse("provider", `agent computers can't run Codex on ${provider}`));
-        }),
+        await a.step(held ? `${name}:launch:${held}` : `${name}:launch`, () =>
+          codexProvider(ask.provider) ? d.runs.launch(a, { ...ask, provider: ask.provider }, name) : Promise.resolve(refuse("provider", `agent computers can't run Codex on ${ask.provider}`)),
+        ),
       );
       if (!("kind" in launched) || launched.code !== "spend_held") break;
       // Open reservations hold the rest of the limit (a burst of launches): the launch waits for them to settle and tries

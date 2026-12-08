@@ -271,13 +271,13 @@ async function agentMain(spec: AgentSessionSpec, deadline: Date) {
   const sink = lineSink((s) => appendFileSync(join(OUT, "harness.log"), s));
   try {
     if (!token) throw new Failed("AIDENHQ_SANDBOX_TOKEN is not set");
-    writeResult(
-      await runAgent(spec, {
-        ws: WS, in: IN, out: OUT, token, harness: await loadHarness(spec, env.AIDENHQ_HARNESS_MODULE), deadline, abort: ABORT.signal, progress, step,
-        log: (chunk) => sink.write(chunk), bundle: (repo, to, have) => download(spec, repo, to, have), inbox: kernelInbox(spec.kernelUrl, token),
-        delta: kernelStream(spec.kernelUrl, token).delta,
-      }),
-    );
+    const preview = kernelStream(spec.kernelUrl, token);
+    const result = await runAgent(spec, {
+      ws: WS, in: IN, out: OUT, token, harness: await loadHarness(spec, env.AIDENHQ_HARNESS_MODULE), deadline, abort: ABORT.signal, progress, step,
+      log: (chunk) => sink.write(chunk), bundle: (repo, to, have) => download(spec, repo, to, have), inbox: kernelInbox(spec.kernelUrl, token), delta: preview.delta,
+    });
+    await preview.end();
+    writeResult(result);
   } finally {
     sink.end();
   }

@@ -170,8 +170,9 @@ test("streamed text goes to the kernel's preview in order, gathered into few pos
     const s = kernelStream(`http://127.0.0.1:${kernel.port}`, "box-token");
     for (const t of ["Check", "ing ", "the ", "deploy"]) s.delta(t);
     await new Promise((ok) => setTimeout(ok, 700));
+    // What the run streamed last goes before it ends, without waiting out the gathering pause.
     s.delta(".");
-    await new Promise((ok) => setTimeout(ok, 700));
+    await s.end();
     expect(posts.map((p) => p.text).join("")).toBe("Checking the deploy.");
     expect(posts.length).toBeLessThanOrEqual(2);
     expect(posts.every((p) => p.auth === "Bearer box-token")).toBe(true);

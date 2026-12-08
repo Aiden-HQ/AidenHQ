@@ -752,13 +752,15 @@ test("an agent run on the ChatGPT plan calls the Codex backend through the gatew
     provider: "chatgpt",
     chatgpt: (body) => (sent.push(body), new Response(`data: ${JSON.stringify({ type: "response.output_text.delta", delta: "hi" })}\n\ndata: ${JSON.stringify(done)}\n\n`, { headers: { "content-type": "text/event-stream" } })),
   });
-  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, provider: { order: ["x"] }, tools: [{ type: "web_search" }] });
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, provider: { order: ["x"] }, tools: [{ type: "web_search" }], max_output_tokens: 10 });
   expect(r.status).toBe(200);
   expect(await r.text()).toContain("response.completed");
   // The plan's provider gets the call: no OpenRouter routing or ZDR field, the search as Codex sent it; OpenRouter gets nothing.
   expect(sent).toHaveLength(1);
   expect(sent[0]?.["provider"]).toBeUndefined();
   expect(sent[0]?.["tools"]).toEqual([{ type: "web_search" }]);
+  // The backend takes no output bound, so the call holds the model's whole ceiling whatever the harness asked.
+  expect(sent[0]?.["max_output_tokens"]).toBe(PRICE.output);
   expect(w.or.requests).toHaveLength(0);
   // Settled from its usage at the plan's estimate.
   await until("settled", async () => (await w.children())[0]?.status === "settled");

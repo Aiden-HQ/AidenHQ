@@ -147,7 +147,8 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
   // A bound the harness set must be one the upstream accepts; absent, the model's listed ceiling is written.
   if (given !== undefined && positive(given) === undefined) return error(400, "bad_request", `${field} must be a positive whole number`);
   delete body["max_completion_tokens"];
-  const out = Math.min(positive(given) ?? p.output, p.output);
+  // The ChatGPT backend takes no output bound (its provider strips it), so its whole ceiling is reserved.
+  const out = provider === "chatgpt" ? p.output : Math.min(positive(given) ?? p.output, p.output);
   body[field] = out;
   if (route === "responses") body["store"] = false;
   // The plan's own search is the plan's; OpenRouter's is billed per search beside the tokens.

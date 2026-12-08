@@ -51,14 +51,15 @@ const STREAM_CHARS = 16_000;
  * The kernel's live preview of this run (`POST /stream`): text gathers for a moment and goes in order, one post at a time. A post
  * that fails is dropped: the preview is never the record (the run's final words are).
  */
-export function kernelStream(url: string, token: string): { delta(text: string): void } {
+export function kernelStream(url: string, token: string): { delta(text: string): void; end(): Promise<void> } {
   let held = "";
-  let sending = false;
+  let sending: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const send = async () => {
     timer = undefined;
     if (sending || !held) return;
-    sending = true;
+    let done!: () => void;
+    sending = new Promise((ok) => (done = ok));
     const text = held.slice(0, STREAM_CHARS);
     held = held.slice(text.length);
     try {
@@ -67,7 +68,8 @@ export function kernelStream(url: string, token: string): { delta(text: string):
     } catch {
       // ignore: a lost preview post is only a gap in the preview
     } finally {
-      sending = false;
+      sending = undefined;
+      done();
       if (held) timer ??= setTimeout(() => void send(), STREAM_MS);
     }
   };
@@ -75,6 +77,15 @@ export function kernelStream(url: string, token: string): { delta(text: string):
     delta(text) {
       held += text;
       timer ??= setTimeout(() => void send(), STREAM_MS);
+    },
+    // What is still held goes now, before the run's result is written (the runner exits right after); a few seconds at most.
+    async end() {
+      const until = Date.now() + 3_000;
+      while ((held || sending) && Date.now() < until) {
+        clearTimeout(timer);
+        timer = undefined;
+        await (sending ?? send());
+      }
     },
   };
 }
