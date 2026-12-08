@@ -754,9 +754,9 @@ function NewTask({ board, onClose, onCreated }: { board: Board; onClose: () => v
       title="New task"
       actions={
         <>
-          <span className="muted small new-where">{agent ? `${shortName(agent)} starts on it` : "Lands in New"}</span>
+          <span className="muted small new-where">{agent ? (text.trim() ? `${shortName(agent)} starts on it` : `${shortName(agent)} asks you for instructions`) : "Lands in New"}</span>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={!title.trim() || busy} onClick={() => void create()}>{agent ? `Create and start ${shortName(agent)}` : "Create"}</Button>
+          <Button variant="primary" disabled={!title.trim() || busy} onClick={() => void create()}>{agent ? (text.trim() ? `Create and start ${shortName(agent)}` : `Create for ${shortName(agent)}`) : "Create"}</Button>
         </>
       }
     >
@@ -768,7 +768,7 @@ function NewTask({ board, onClose, onCreated }: { board: Board; onClose: () => v
           </select>
           <Icon name="chevron" size={12} />
         </label>
-        {agent && <textarea value={text} placeholder={`Instructions for ${shortName(agent)}: links, what to report back. Leave empty to use the title.`} aria-label="Instructions" onChange={(e) => setText(e.target.value)} />}
+        {agent && <textarea value={text} placeholder={`Instructions for ${shortName(agent)}: links, what to report back. Without instructions the task waits for you to add them.`} aria-label="Instructions" onChange={(e) => setText(e.target.value)} />}
         {error && <p className="alert" role="alert">{error}</p>}
       </form>
     </Dialog>

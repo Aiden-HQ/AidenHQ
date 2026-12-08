@@ -215,10 +215,10 @@ const retryIn = (q: RQuery<any, any, any, any>) => {
  * The response for `key`, cached: renders what's cached immediately, fetches on mount (and when `key` changes), and
  * re-renders when any loader of the same key lands. `onSignIn` is called on a 401.
  */
-export function useCached<T>(key: string, fetcher: () => Promise<T>, opts: { persist?: Persist; onSignIn?: () => void } = {}): Cached<T> {
+export function useCached<T>(key: string, fetcher: () => Promise<T>, opts: { persist?: Persist; onSignIn?: () => void; gcTime?: number } = {}): Cached<T> {
   const onSignIn = useRef(opts.onSignIn);
   onSignIn.current = opts.onSignIn;
-  const q = useQuery({ queryKey: [key], queryFn: fetcher, meta: { persist: opts.persist ?? true }, refetchInterval: retryIn }, queryClient);
+  const q = useQuery({ queryKey: [key], queryFn: fetcher, meta: { persist: opts.persist ?? true }, refetchInterval: retryIn, ...(opts.gcTime === undefined ? {} : { gcTime: opts.gcTime }) }, queryClient);
   useEffect(() => void (q.error && signedOut(q.error) && (onSignIn.current ? onSignIn.current() : clearCache())), [q.error]);
   // Stale: loaded before this view opened (an earlier visit, or storage), until a load that lands after.
   // The observer's own refetch: after the account changed (the cache cleared) it fills the emptied query again.
