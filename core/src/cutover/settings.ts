@@ -11,6 +11,7 @@ import { listed } from "./idmap.ts";
 import { withSqlite } from "./legacy.ts";
 import { TOOL_RENAMES } from "./map.ts";
 import type { Counts, StepCtx } from "./step.ts";
+import type { Manifest } from "@aidenhq/core-sdk";
 
 // Plan Decision 8: only what differs from the new manifests' defaults is saved (`via: "import"`). Saving every value
 // would mark every subject `overridden`, and no later manifest change would ever reach it again. Everything dropped or
@@ -345,6 +346,27 @@ const key = (connection: string, tool: string) => `${connection}.${tool}`;
  * A legacy tool as the new core names it: the rename table first, else the same name when the connection has it. A tool
  * neither finds is dropped (and listed by the caller).
  */
+/** The report kind of a tool kept beyond an agent's legacy grants because its module's own code calls it as that agent. */
+export const GRANT_KEPT = "grant_kept";
+
+/**
+ * The tools each agent's module calls as it (`calls.as`, `<connection>.<tool>` by agent key). Module code makes those calls, not
+ * the agent's run, so legacy (which made them in code with no grant) never listed them: narrowing to legacy's grants would refuse
+ * every one of them.
+ */
+export function moduleCalls(manifests: Iterable<Manifest>): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const m of manifests) {
+    const as = m.calls?.["as"];
+    if (typeof as !== "string") continue;
+    for (const [c, ts] of Object.entries(m.calls ?? {})) {
+      if (c === "as" || c === "paused_by" || !Array.isArray(ts)) continue;
+      for (const t of ts) (out.get(as) ?? out.set(as, new Set()).get(as))?.add(`${c}.${t}`);
+    }
+  }
+  return out;
+}
+
 export function renamed(connection: string, tool: string, known: Map<string, Set<string>>): { connection: string; tool: string } | undefined {
   const to = TOOL_RENAMES[key(connection, tool)];
   if (to) {
@@ -384,6 +406,7 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
   // Legacy's installed connections (compiled `mcp_servers`): the compiler drops an agent's empty tool list, so the grants
   // alone cannot tell a connection with no grants from one legacy never had.
   const legacyConns = legacyConnections(ctx.src.root, legacy);
+  const calls = moduleCalls(ctx.credentials?.manifests().values() ?? []);
   for (const g of Object.values(legacy.agents)) {
     const found = agents.get(g.key);
     if (!found) {
@@ -420,6 +443,12 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
       const has = held.get(`${agent}\0${connection}`) ?? new Set<string>();
       // Never wider than the new manifests give: a legacy tool beyond them is listed and not carried.
       const tools = new Set([...all].filter((t) => has.has(t)));
+      // The module's own calls as this agent stay, as the manifest gives them.
+      for (const t of has) {
+        if (tools.has(t) || !calls.get(g.key)?.has(`${connection}.${t}`)) continue;
+        tools.add(t);
+        issues.push({ kind: GRANT_KEPT, ref: `${g.key}:${connection}.${t}`, why: "kept beyond the legacy grants: the agent's module calls it as this agent" });
+      }
       for (const t of all) {
         if (has.has(t)) continue;
         dropped(counts, "beyond_manifest");
@@ -448,7 +477,7 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
 
 const PcRoutine = z.object({ id: z.string(), status: z.string(), last_fired: z.date().nullable() });
 // A routine with no cron (an event or after-connect routine) has no slot to carry.
-const SchedRow = z.object({ id: z.uuid(), cron: z.string().nullable(), tz: z.string().nullable() });
+const SchedRow = z.object({ id: z.uuid(), cron: z.string().nullable(), tz: z.string().nullable() }).loose();
 
 /**
  * The loader seeds `core.schedules`; this carries only what the owner changed (`paused`) and where each routine stood, so a
@@ -475,34 +504,41 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
     const routineKey = legacy.routine_keys[r.id];
     if (!routineKey) continue;
     counts.legacy++;
+    // Legacy keyed a routine bare (`brief`); the new core keys it `<module>.<key>`, a second schedule line `<module>.<key>#2`.
     // Legacy compiled an agent's `heartbeat` as `heartbeat-<agent>`; the new core declares it as `<module>.<agent>-check-in`.
     const heartbeat = /(?:^|\.)heartbeat-([a-z0-9][a-z0-9_-]*)$/.exec(routineKey)?.[1];
-    const sched = await owner.tx(async (tx) => {
-      const exact = (await tx.query("select id, cron, tz from core.schedules where workspace_id = $1 and key = $2", [ws, routineKey])).rows[0];
-      if (exact || !heartbeat) return exact;
+    const lines = await owner.tx(async (tx) => {
+      const declared = (await tx.query(
+        `select id, cron, tz, module from core.schedules where workspace_id = $1 and module is not null
+          and (key = module || '.' || $2 or starts_with(key, module || '.' || $2 || '#'))`,
+        [ws, routineKey],
+      )).rows;
+      if (declared.length || !heartbeat) return declared;
       // The one check-in of that agent (an agent key holds no regex character but - and _, which are literal here).
-      const found = await tx.query(
-        `select s.id, s.cron, s.tz from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
+      return (await tx.query(
+        `select s.id, s.cron, s.tz, s.module from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
           where s.workspace_id = $1 and a.key = $2 and s.key ~ ('^[a-z0-9_-]+\\.' || $2 || '-check-in$')`,
         [ws, heartbeat],
-      );
-      return found.rows.length === 1 ? found.rows[0] : undefined;
+      )).rows;
     });
-    if (!sched) {
+    const modules = new Set(lines.map((l) => String(l.module)));
+    if (!lines.length || modules.size !== 1) {
       dropped(counts, "no_schedule");
-      issues.push({ kind: "schedule", ref: routineKey, why: "no schedule of this key in the new core: not carried" });
+      issues.push({ kind: "schedule", ref: routineKey, why: lines.length ? `routines of this key in modules ${[...modules].sort().join(", ")}: not carried` : "no schedule of this key in the new core: not carried" });
       continue;
     }
-    const s = SchedRow.parse(sched);
-    // Only the owner's pause carries: legacy also disabled triggers while a needed connection was missing, which the new
-    // scheduler decides by itself.
-    if (r.status === "paused") {
-      const out = await saveIfDiffers(ctx, { kind: "schedule", schedule: s.id, field: "paused" }, true);
-      if (typeof out === "object" && "refused" in out) issues.push({ kind: "schedule", ref: routineKey, why: out.refused });
-    }
-    if (r.last_fired && s.cron && s.tz) {
-      const next = nextSlot(s.cron, s.tz, r.last_fired);
-      await ctx.store.tx((tx) => tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [ws, s.id, r.last_fired, next]));
+    for (const line of lines) {
+      const s = SchedRow.parse(line);
+      // Only the owner's pause carries: legacy also disabled triggers while a needed connection was missing, which the new
+      // scheduler decides by itself.
+      if (r.status === "paused") {
+        const out = await saveIfDiffers(ctx, { kind: "schedule", schedule: s.id, field: "paused" }, true);
+        if (typeof out === "object" && "refused" in out) issues.push({ kind: "schedule", ref: routineKey, why: out.refused });
+      }
+      if (r.last_fired && s.cron && s.tz) {
+        const next = nextSlot(s.cron, s.tz, r.last_fired);
+        await ctx.store.tx((tx) => tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [ws, s.id, r.last_fired, next]));
+      }
     }
     counts.imported++;
   }

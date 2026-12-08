@@ -410,12 +410,20 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
     counts.imported++;
     await carried(ctx, `${f.file}#${f.account}`, ref);
     const cause = out.find((o) => o.connection === f.legacy && (o.account === "" || o.account === f.legacyAccount))?.cause;
-    if (cause) await list("connection", ref, `legacy itself had it signed out (${cause}): carried as it was; connect it again`);
+    if (cause) await list("connection", ref, `${LEGACY_SIGNED_OUT} (${cause}): carried as it was; connect it again`);
   }
   return counts;
 }
 
 // ---- verification
+
+/** The import report's words for a sign-in legacy itself had signed out (its row: kind `connection`, ref `<connection>/<account>`). */
+export const LEGACY_SIGNED_OUT = "legacy itself had it signed out";
+/** The `<connection>/<account>` refs the import named as signed out in legacy: probing them only asks the vendor what legacy knew. */
+export async function legacySignedOut(store: StepCtx["store"], ws: StepCtx["ws"]): Promise<Set<string>> {
+  const { rows } = await store.pool.query("select ref from cutover.report where workspace_id = $1 and kind = 'connection' and starts_with(why, $2)", [ws, LEGACY_SIGNED_OUT]);
+  return new Set(rows.map((r) => String(r.ref)));
+}
 
 const Stored = StoredToken.pick({ access_token: true, expires_at: true, endpoint: true, resource: true, tenant: true, auth: true });
 /** A carried token due within this long is not probed: the probe's own read would refresh it, and a vendor that rotates would sign legacy out. */
@@ -433,6 +441,7 @@ export const CarriedStates = z.object({ carried: z.array(CarriedState) });
 export async function carriedStates(d: { store: StepCtx["store"]; ws: StepCtx["ws"]; vault: { get(name: string): string | undefined }; port: CredentialsPort; tokenPath(connection: string, account: string): string; now(): Date }): Promise<CarriedState[]> {
   const { rows } = await d.store.pool.query("select new_id from cutover.idmap where workspace_id = $1 and kind = $2 order by new_id", [d.ws, KIND.credential]);
   const out: CarriedState[] = [];
+  const signedOut = await legacySignedOut(d.store, d.ws);
   for (const ref of new Set(rows.map((r) => String(r.new_id)))) {
     const [connection = "", account = ""] = ref.split("/");
     const state = (problem: string | undefined, probe: CarriedState["probe"]): CarriedState => ({ connection, account, ...(problem ? { problem } : {}), probe });
@@ -461,7 +470,7 @@ export async function carriedStates(d: { store: StepCtx["store"]; ws: StepCtx["w
     const health = d.port.decl(connection)?.health;
     const fresh = stored.expires_at === undefined || stored.expires_at - PROBE_AHEAD_MS > d.now().getTime();
     // Only the default account is what a call naming no account reads.
-    if (!health || !fresh || row.rows[0]?.is_default !== true) {
+    if (!health || !fresh || row.rows[0]?.is_default !== true || signedOut.has(ref)) {
       out.push(state(undefined, "skipped"));
       continue;
     }

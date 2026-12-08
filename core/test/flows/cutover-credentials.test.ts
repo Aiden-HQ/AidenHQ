@@ -359,6 +359,15 @@ describe("verifying the carried sign-ins", () => {
     expect(failed?.detail).toContain("slack_bot/default: no account row");
   });
 
+  test("a sign-in legacy itself had signed out is not probed", async () => {
+    const { i, port, run } = await carry();
+    await run();
+    await i.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'connection', 'notion/default', 'legacy itself had it signed out (expired): carried as it was; connect it again', 'tail')", [i.w.ws]);
+    const states = await credentialsCheck({ ws: i.w.ws, store: i.w.core.store, vault: i.vault, credentials: port, now: () => new Date() });
+    expect(states.find((s) => s.connection === "notion")).toEqual({ connection: "notion", account: "default", probe: "skipped" });
+    expect(port.probes).toEqual([]);
+  });
+
   test("a probe that fails fails verification, unless the import already named the connection to connect again", async () => {
     const { i, port, run } = await carry({ probe: (c) => (c === "notion" || c === "google_workspace" ? { kind: "failed" as const, why: "401 unauthorized" } : { kind: "ok" as const }) });
     await run();

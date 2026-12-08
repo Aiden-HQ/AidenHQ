@@ -8,11 +8,11 @@ import type { Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
-import { connectionDir } from "../modhost/index.ts";
+import { connectionDir, reportStatus } from "../modhost/index.ts";
 import { connectionsFor, legacyRelease } from "./check.ts";
 import { readConnections } from "./connections.ts";
 import { AppHost, appsPlan, legacyApps, loadedApps, type AppPlan } from "./apps.ts";
-import { carriedStates, type CarriedState } from "./credentials.ts";
+import { carriedStates, legacySignedOut, type CarriedState } from "./credentials.ts";
 import { checkRelease } from "./decide.ts";
 import { importLegacy } from "./import.ts";
 import { CI_RUNNERS } from "./settings.ts";
@@ -138,7 +138,16 @@ const OWN_WAIT_MS = 5 * 60_000;
 export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin">, o: { ownWaitMs?: number; pollMs?: number } = {}): Promise<{ connection: string; problem: string }[]> {
   const { rows } = await d.store.pool.query("select name from core.connections where workspace_id = $1 order by name", [d.ws]);
   const failed: { connection: string; problem: string }[] = [];
+  // A connection whose main account legacy itself had signed out is not asked again: it needs connecting, as the report says.
+  const signedOut = await legacySignedOut(d.store, d.ws);
+  const mains = new Set((await d.store.pool.query("select connection, account from core.connection_accounts where workspace_id = $1 and is_default", [d.ws])).rows.map((r) => `${String(r.connection)}/${String(r.account)}`));
   for (const name of rows.map((r) => String(r.name)).filter((n) => d.signin.serves(n))) {
+    if ([...signedOut].some((ref) => ref.startsWith(`${name}/`) && mains.has(ref))) {
+      const problem = "legacy itself had it signed out: connect it again";
+      await d.store.tx((tx) => reportStatus(tx, d.ws, name, { status: "needs_connect", problem }));
+      failed.push({ connection: name, problem });
+      continue;
+    }
     let r = await d.signin.check(name);
     // A connection to its module's own service is checked once that service has started (the updater places it after open): it is
     // asked again until it answers or the wait ends, and only then named.

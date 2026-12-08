@@ -97,6 +97,20 @@ describe("the cutover's kernel verbs", () => {
     expect(told?.body).toMatchObject({ kind: "alert", text: expect.stringContaining("chat") });
   });
 
+  test("a connection whose main account legacy itself had signed out is not asked again, and is named to connect again", async () => {
+    open = await importedWorld();
+    const [main] = await open.q("select connection, account from core.connection_accounts where is_default limit 1");
+    expect(main).toBeDefined();
+    const ws = (await open.q("select id from core.workspaces"))[0].id;
+    await open.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'connection', $2, 'legacy itself had it signed out (expired): carried as it was; connect it again', 'tail')", [ws, `${main.connection}/${main.account}`]);
+    const asked: string[] = [];
+    const base = control(open);
+    const deps = { ...base, signin: { ...base.signin, serves: () => true, check: async (c: string) => (asked.push(c), { ok: true as const }) } };
+    expect((await signinCheck(deps)).map((f) => f.connection)).toEqual([main.connection]);
+    expect(asked).not.toContain(main.connection);
+    expect((await open.q("select status from core.connections where name = $1", [main.connection]))[0].status).toBe("needs_connect");
+  });
+
   test("a connection to its module's own service is asked again until that service has started, and named only if it never answers", async () => {
     open = await importedWorld();
     const base = control(open);

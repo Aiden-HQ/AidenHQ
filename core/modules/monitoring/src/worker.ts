@@ -96,7 +96,7 @@ async function onAlert(input: unknown, ctx: HostApi) {
         if (!claimed.rowCount) return [];
         const t = taskFor(a);
         const owed: Record<string, unknown>[] = [{ position: e.position, kind: "create_task", agent: AGENT, prefer: "fleet_ops", title: t.title, body: t.body, markers: [`alert:${key}`] }];
-        if (isCritical(a)) owed.push({ position: e.position, kind: "call", connection: "core", tool: "notify", args: { text: noticeFor(a), urgency: "high" } });
+        if (isCritical(a)) owed.push({ position: e.position, kind: "notify", notice: { kind: "alert", text: noticeFor(a) } });
         return owed;
       });
       out.push(...mine);

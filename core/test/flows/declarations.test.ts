@@ -362,6 +362,16 @@ test("a skill naming an unreachable tool refuses its agent", async () => {
   expect(await grantsOf(h, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_note", "kit.kit_points"]);
 }, 60_000);
 
+test("a module's calls.as agent must be its own and hold every tool its calls list", async () => {
+  h = await world({ local: root({ kit }) });
+  const m = mod(h, "kit");
+  const kitBot = m.manifest.agents?.["kit-bot"] ?? fail("no agent");
+  const withCalls = (calls: Record<string, string | string[]>) => h?.host.publish({ ...m, manifest: { ...m.manifest, calls, agents: { "kit-bot": { ...kitBot, connections: { kit: ["kit_list"] } } } } });
+  expect(await withCalls({ as: "kit-bot", kit: ["kit_list", "kit_note"] })).toEqual({ refused: "calls.kit lists kit_note, which agent kit-bot (calls.as) is not granted: grant it under the agent's connections" });
+  expect(await withCalls({ as: "someone-else", kit: ["kit_list"] })).toEqual({ refused: "calls.as names someone-else, which is not one of this module's own agents" });
+  expect(await withCalls({ as: "kit-bot", kit: ["kit_list"] })).toEqual({ ok: true });
+}, 60_000);
+
 test("a routine's event block may name one resource bare, as legacy manifests did", async () => {
   const dir = root({ kit });
   const file = join(dir, "kit", "manifest.yaml");

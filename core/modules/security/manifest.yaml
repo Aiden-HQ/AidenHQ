@@ -17,7 +17,7 @@ connections:
       read:
         - scan_status
       write:
-        # The scan recipe's one way in. No agent is granted it: a check's result reaches it as the module's own work.
+        # The scan recipe's one way in: a check's result reaches it as the module's own work, made as Security Watch (its `calls.as`).
         - security_record_scan
         # Security Watch's verdict on a finding; the Red Teamer's report of what it broke (a finding and its proof, never a patch).
         - finding_verdict
@@ -139,6 +139,7 @@ agents:
         - source_ack
       security:
         - scan_status
+        - security_record_scan
         - finding_verdict
         - security_app_audit
         - security_audit_started

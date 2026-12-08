@@ -6,6 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { fileVault } from "../../src/modhost/index.ts";
 import { computersOpts, repoSettings } from "../../src/runtime/index.ts";
 import { importLegacy, type ImportReport } from "../../src/cutover/index.ts";
+import type { CredentialsPort } from "../../src/cutover/step.ts";
 import { AgentId, TaskId, type AgentId as AgentIdT } from "../../src/kinds/index.ts";
 import { reserveKeyed } from "../../src/policy/index.ts";
 import { pendingStep, startScheduler, type PendingState } from "../../src/work/index.ts";
@@ -39,7 +40,7 @@ async function open(o: { env?: string; modules?: { name: string; enabled: boolea
   if (o.grants) write(join(root, "config/grants/grants.json"), JSON.stringify(o.grants));
   await w.db.owner.tx((tx) => paperclipSnapshot(tx, "cutover_pc"));
   const world = w;
-  const run = (extra: { ciRunners?: string } = {}): Promise<ImportReport> => importLegacy(world.core.store, world.db.owner, { root, pcSchema: "cutover_pc", warehouseUrl: world.db.url }, "final", { now: () => new Date(), settings: world.s, only: ["settings", "grants", "pauses", "schedules", "spend"], ...extra });
+  const run = (extra: { ciRunners?: string; credentials?: CredentialsPort } = {}): Promise<ImportReport> => importLegacy(world.core.store, world.db.owner, { root, pcSchema: "cutover_pc", warehouseUrl: world.db.url }, "final", { now: () => new Date(), settings: world.s, only: ["settings", "grants", "pauses", "schedules", "spend"], ...extra });
   return { w: world, mini, root, run };
 }
 
@@ -183,6 +184,23 @@ test("imported grants never widen: a tool beyond the manifest is listed, not car
   expect(await x.w.q("select 1 from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'orphan'")).toEqual([]);
 });
 
+test("a tool the agent's module calls as it stays granted beyond the legacy grants, and is listed", async () => {
+  const x = await open();
+  await x.w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'scouting', 'official', '', 'loaded')", [x.w.ws]);
+  const a: AgentIdT = await x.w.agent("scout", false, "scouting");
+  await x.w.tool("conn", "read1", "read");
+  await x.w.tool("conn", "write1", "write");
+  await x.w.tool("conn", "write2", "write");
+  await x.w.grantTools(a, "conn", ["read1", "write1", "write2"]);
+  // Legacy's module made the call in code with no grant: its agent held only read1.
+  write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: { [randomUUID()]: { key: "scout", tools: { conn: ["read1"] } } } }));
+  const manifests = new Map([["scouting", { calls: { as: "scout", conn: ["write1"] } }]]);
+  const credentials = { manifests: () => manifests } as unknown as CredentialsPort;
+  const report = await x.run({ credentials });
+  expect((await x.w.q("select tool from core.grants where agent_id = $1 order by tool", [a])).map((r) => r.tool)).toEqual(["read1", "write1"]);
+  expect(report.listed.find((l) => l.kind === "grant_kept")?.ref).toBe("scout:conn.write1");
+});
+
 test("slots across the freeze fire exactly once", async () => {
   const x = await open();
   const a = await x.w.agent("cron");
@@ -193,8 +211,10 @@ test("slots across the freeze fire exactly once", async () => {
   const far = new Date("3000-01-01T00:00:00Z");
   const sched = async (key: string) =>
     (await x.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, key, module) values ($1, $2, $3, '*/30 * * * *', 'UTC', $4, $5, 'kit') returning id", [x.w.ws, a, JSON.stringify({ title: key }), far, key]))[0].id as string;
-  const brief = await sched("brief");
-  const slow = await sched("slow");
+  // Legacy keys a routine bare; the core keys it `<module>.<key>`, and a second schedule line `<module>.<key>#2`.
+  const brief = await sched("kit.brief");
+  const slow = await sched("kit.slow");
+  const slow2 = await sched("kit.slow#2");
   // Legacy's `heartbeat-<agent>` routine is the agent's `<module>.<agent>-check-in` now: its pause carries there.
   const checkIn = await sched("kit.cron-check-in");
   const [rBrief, rSlow, rBeat] = [randomUUID(), randomUUID(), randomUUID()];
@@ -205,16 +225,17 @@ test("slots across the freeze fire exactly once", async () => {
   write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: {}, routine_keys: { [rBrief]: "brief", [rSlow]: "slow", [rBeat]: "heartbeat-cron" } }));
   await x.run();
   expect((await x.w.q("select paused from core.schedules where id = $1", [slow]))[0].paused).toBe(true);
+  expect((await x.w.q("select paused from core.schedules where id = $1", [slow2]))[0].paused).toBe(true);
   expect((await x.w.q("select paused from core.schedules where id = $1", [checkIn]))[0].paused).toBe(true);
   expect((await x.w.q("select paused from core.schedules where id = $1", [brief]))[0].paused).toBe(false);
-  await until("the owed slot files", async () => (await x.w.q("select 1 from core.tasks where title = 'brief'")).length === 1);
+  await until("the owed slot files", async () => (await x.w.q("select 1 from core.tasks where title = 'kit.brief'")).length === 1);
   await Bun.sleep(2500);
   const keys = (await x.w.q("select key from core.inputs where key like $1 order by key", [`schedule:${brief}:%`])).map((r) => r.key);
   // The owed slot once, plus any slot the clock reached since (a run that crosses a half-hour boundary files that one live).
   const slots: string[] = [];
   for (let t = boundary; t <= Date.now(); t += half) slots.push(`schedule:${brief}:${new Date(t).toISOString()}`);
   expect(keys).toEqual(slots);
-  expect((await x.w.q("select 1 from core.tasks where title = 'slow'")).length).toBe(0);
+  expect((await x.w.q("select 1 from core.tasks where title like 'kit.slow%'")).length).toBe(0);
 });
 
 test("spend limits carry over", async () => {

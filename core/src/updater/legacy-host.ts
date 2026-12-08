@@ -700,14 +700,25 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       };
     },
     async delete(rec) {
-      const home = join("/home", await userName());
+      const userHome = await home();
       for (const scope of scopes) {
         const c = await ctl(scope);
         const names = unitsBy(rec, scope);
         if (names.length) await run([...c, "disable", "--now", ...names]);
-        const dir = scope === "user" ? join(home, ".config", "systemd", "user") : "/etc/systemd/system";
-        // A template's instances share its one file.
-        for (const n of new Set(names.map((n) => n.replace(/@[^.]+\./, "@.")))) rmSync(join(dir, n), { force: true });
+        const dir = scope === "user" ? join(userHome, ".config", "systemd", "user") : "/etc/systemd/system";
+        // A template's instances share its one file. The record names only instances that ran (a template is not a unit that
+        // runs), so the legacy templates still on the host are found again: a template with no recorded instance keeps its file otherwise.
+        const found = (await listNames(scope)).filter((n) => isLegacyUnit(n) && n.includes("@."));
+        const templates = new Set([...names.filter((n) => n.includes("@")).map((n) => n.replace(/@[^.]*\./, "@.")), ...found]);
+        for (const t of templates) {
+          rmSync(join(dir, t), { force: true });
+          // An enabled instance's link in a `.wants` folder would dangle once its template is gone.
+          const [stem = "", type = ""] = t.split("@.");
+          for (const wants of existsSync(dir) ? readdirSync(dir).filter((d) => d.endsWith(".wants")) : []) {
+            for (const link of readdirSync(join(dir, wants))) if (link.startsWith(`${stem}@`) && link.endsWith(`.${type}`)) rmSync(join(dir, wants, link), { force: true });
+          }
+        }
+        for (const n of names.filter((n) => !n.includes("@"))) rmSync(join(dir, n), { force: true });
         await ok([...c, "daemon-reload"], `reloading ${scope} units`);
       }
       await onPresent(["docker", "rm", "-f"], (await containers()).map((c) => c.id), "removing legacy containers");
