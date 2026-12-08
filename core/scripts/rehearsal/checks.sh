@@ -149,10 +149,10 @@ gvisor() {
 }
 
 # Agents run on Codex (ADR 0024). Run it right after the reopen, beside the scenario (its routine's agent job is the Codex turn): it
-# waits up to REHEARSAL_CODEX_WAIT seconds (default 900) for an attempt finished on the `codex` runtime since the reopen, and while it
+# waits up to REHEARSAL_CODEX_WAIT seconds (default 900) for an attempt finished with an agent box since the reopen, and while it
 # waits inspects each agent-mode sandbox's own container (aidenhq-sbx-<id>-g<gen>) for its runtime before the box is collected.
 codex() {
-  local since end ids rt seen="" done_=0 loop boxes
+  local since end ids rt seen="" done_=0 boxes
   since="$(sqlq "select min(at) from core_meta.reopened")" || return
   [ -n "$since" ] || { bad "no reopened row: the new core never opened"; return; }
   end=$(( $(date +%s) + ${REHEARSAL_CODEX_WAIT:-900} ))
@@ -162,15 +162,17 @@ codex() {
       case " $seen " in *" $c="*) continue ;; esac
       rt="$(docker inspect -f '{{.HostConfig.Runtime}}' "aidenhq-sbx-$c" 2>/dev/null)" && seen="$seen $c=$rt"
     done
-    done_="$(sqlq "select count(*) from core.attempts where runtime = 'codex' and state = 'done' and started_at >= timestamptz '$since'")" || return
-    [ "${done_:-0}" -ge 1 ] && [ -n "$seen" ] && break
+    # A post-reopen agent box whose turn finished, seen running under gVisor: the same box generation proves both.
+    done_=0
+    for c in $(sqlq "select id||'-g'||gen from core.sandboxes where spec->>'mode' = 'agent' and queued_at >= timestamptz '$since' and result->>'exit' = 'done'"); do
+      case " $seen " in *" $c=runsc "*) done_=$((done_ + 1)) ;; esac
+    done
+    [ "${done_:-0}" -ge 1 ] && break
     [ "$(date +%s)" -ge "$end" ] && break
     sleep 2
   done
-  [ "${done_:-0}" -ge 1 ] && pass "$done_ attempts finished on the Codex runtime since the reopen" || bad "no attempt finished on the Codex runtime within ${REHEARSAL_CODEX_WAIT:-900} s of the check"
-  info "attempts since the reopen (runtime, state, count): $(sqlq "select coalesce(runtime,'-')||' '||state||' '||count(*) from core.attempts where started_at >= timestamptz '$since' group by runtime, state order by 1" | tr '\n' ';')"
-  loop="$(sqlq "select count(*) from core.attempts where runtime = 'loop' and started_at >= timestamptz '$since'")"
-  [ "$loop" = 0 ] && pass "no new attempt on the owned loop" || bad "$loop attempts started on the owned loop since the reopen"
+  [ "${done_:-0}" -ge 1 ] && pass "$done_ agent boxes finished their turn under gVisor since the reopen" || bad "no agent box finished its turn under gVisor within ${REHEARSAL_CODEX_WAIT:-900} s of the check"
+  info "attempts since the reopen (state, count): $(sqlq "select state||' '||count(*) from core.attempts where started_at >= timestamptz '$since' group by state order by 1" | tr '\n' ';')"
   boxes="$(sqlq "select state||' '||coalesce(status,'-')||' '||count(*) from core.sandboxes where spec->>'mode' = 'agent' and queued_at >= timestamptz '$since' group by state, status order by 1" | tr '\n' ';')"
   info "agent sandboxes since the reopen (state, status, count): ${boxes:-none}"
   if [ -z "$seen" ]; then bad "no agent sandbox's container was seen running, so its runtime is unproven"

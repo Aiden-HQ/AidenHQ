@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
-import { chatTask, comment, conversationChat, createTask, settleChat, sideChat, startChat, type Conversation } from "../../src/work/index.ts";
-import { answer, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { comment, conversationChat, createTask, resumeWait, settleChat, sideChat, startChat, type Conversation } from "../../src/work/index.ts";
+import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
 // An agent has many chats: each is its own task with its own run and thread, treated as owner chat; one can be settled
@@ -19,6 +19,18 @@ const chatWith = async (l: LoopWorld, agent: AgentId, first: string) => {
   if ("code" in made) throw new Error(made.why);
   return made.task;
 };
+// A chat's box the test ends itself (`manualBoxes`): its row, once its attempt waits on it.
+async function box(l: LoopWorld, task: TaskId) {
+  await until("the box waits", async () => (await l.q("select s.id, s.wait from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]))[0]);
+  const r = (await l.q("select id, wait from core.sandboxes where task_id = $1 order by created_at desc limit 1", [task]))[0];
+  return { id: String(r?.id), wait: String(r?.wait) };
+}
+async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Record<string, unknown>) {
+  await l.tx(async (t) => {
+    await t.tx.query("update core.sandboxes set state = 'exited', result = $2, ended_at = now() where id = $1", [b.id, JSON.stringify(result)]);
+    await resumeWait(t, b.wait, { exited: true });
+  });
+}
 const say = (l: LoopWorld, task: TaskId, body: string) => l.tx((x) => comment(x, task, { body, by: l.owner }));
 const replies = async (l: LoopWorld, task: TaskId) => (await l.comments(task)).filter((c) => c.author.kind === "agent" && c.kind === "comment").map((c) => c.body);
 const chatModel = "~z-ai/glm-flash-latest";
@@ -37,11 +49,13 @@ test("two chats with one agent stay separate, and each run answers in its own ch
   expect(await replies(w, a)).toEqual(["Budget answer."]);
   expect(await replies(w, b)).toEqual(["Offsite answer."]);
   // The second chat's run never saw the first chat's words.
-  const seen = JSON.stringify(inputOf(w.bodies().at(-1)));
+  const specs = await w.specs(agent);
+  const seen = JSON.stringify(specs.at(-1));
   expect(seen).toContain("where is the offsite?");
   expect(seen).not.toContain("what is the budget?");
+  expect(specs.at(-1)?.fresh).toBe(true);
   // Both are owner chat: the chat model pick, and a standing task that the stall check leaves alone.
-  expect(w.bodies().slice(-2).map((x) => x["model"])).toEqual([chatModel, chatModel]);
+  expect(specs.slice(-2).map((x) => x.model)).toEqual([chatModel, chatModel]);
   expect((await w.q("select count(*)::int as n from core.tasks where chat_agent = $1 and aside_of is null", [agent]))[0]?.n).toBe(2);
   // Neither is the channel chat: that one is made on its own first message.
   expect((await w.q("select chat_task from core.agents where id = $1", [agent]))[0]?.chat_task).toBeNull();
@@ -71,12 +85,12 @@ test("a settled chat is out of the active list until something is said on it", a
 });
 
 test("a chat is settled only at rest, and only a chat", async () => {
-  w = await loopWorld();
+  w = await loopWorld({ manualBoxes: true });
   const agent = await w.agent("aiden");
-  w.replyAs(agent, { headersMs: 1_500, events: answer("Slow answer.") });
   const chat = await chatWith(w, agent, "think about it");
-  await until("the run is in flight", async () => w?.bodies().length === 1 || undefined);
+  const running = await box(w, chat);
   expect(await w.tx((x) => settleChat(x, chat, true, w!.owner))).toMatchObject({ code: "chat_busy" });
+  await ends(w, running, { exit: "done", final: "Slow answer.", harnessSession: "t" });
   await w.settled(chat, 1);
   expect(await w.tx((x) => settleChat(x, chat, true, w!.owner))).toEqual({ settled: true });
 
@@ -85,11 +99,10 @@ test("a chat is settled only at rest, and only a chat", async () => {
 });
 
 test("a chat settles once its last turn has failed for good and its handed-out work is finished", async () => {
-  w = await loopWorld({ attempts: 1 });
+  w = await loopWorld({ manualBoxes: true });
   const agent = await w.agent("aiden");
-  w.replyAs(agent, { status: 500, body: "down" });
   const chat = await chatWith(w, agent, "hello");
-  await until("the turn fails", async () => (await w?.attempts(chat))?.at(-1)?.state === "failed" || undefined);
+  await ends(w, await box(w, chat), { exit: "harness_failed", final: "", why: "codex app-server exited (1)", harnessSession: null });
   await until("the failure reply", async () => (await replies(w as LoopWorld, chat)).length || undefined);
   // The input that failed for good waits for a retry or a new message: the chat is at rest.
   expect(await w.tx((x) => settleChat(x, chat, true, w!.owner))).toEqual({ settled: true });
@@ -134,7 +147,7 @@ test("a thread chat answers in its thread, the DM's chat without; each keeps its
   expect(await noticeOf(inThread!)).toMatchObject({ channel: "C0TEAM123", thread: "100.1" });
   expect((await noticeOf(dm!)).thread).toBeUndefined();
   // Each chat's run saw only its own words.
-  const seen = w.bodies().map((b) => JSON.stringify(inputOf(b)));
+  const seen = (await w.specs(agent)).map((x) => JSON.stringify(x));
   expect(seen.some((t) => t.includes("in the thread") && !t.includes("in the DM"))).toBe(true);
   expect(seen.some((t) => t.includes("in the DM") && !t.includes("in the thread"))).toBe(true);
 });
@@ -159,7 +172,7 @@ test("a side chat is linked to its task, shows the task as data, and never wakes
   expect((await w.tx((x) => sideChat(x, task, w!.owner, "and the numbers?", lead)) as { task: string }).task).toBe(side);
   expect(await w.q("select aside_of, chat_agent, assignee_agent_id from core.tasks where id = $1", [side])).toEqual([{ aside_of: task, chat_agent: lead, assignee_agent_id: lead }]);
 
-  const seen = JSON.stringify(inputOf(w.bodies(lead)[0]));
+  const seen = JSON.stringify((await w.specs(lead))[0]);
   expect(seen).toContain("The task the owner is asking about");
   expect(seen).toContain("Ship the report");
   expect(seen).toContain("Done: shipped it.");

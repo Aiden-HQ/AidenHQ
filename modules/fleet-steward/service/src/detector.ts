@@ -266,6 +266,35 @@ export function unheardFlags(open: Record<string, { at: string; fired: boolean; 
   return Object.entries(open).filter(([, o]) => !o.fired && !o.told && t - Date.parse(o.at) > max).map(([key]) => key);
 }
 
+/** The detector's keys, safe to quote: each is the detector's own (a group and a slug or id), never agent text, so everything
+ * outside the key set becomes a space, and a key is capped per key and the joined backticked list per `listCap`, with
+ * ", and N more" for the rest so none is silently left out. */
+export function namedKeys(keys: string[], keyCap = 120, listCap = 160): string {
+  const cleaned = keys.map((k) => k.replace(/[^\w.:#/@-]+/g, " ").trim().slice(0, keyCap));
+  const shown: string[] = [];
+  for (const k of cleaned) if ([...shown, k].join("`, `").length <= listCap) shown.push(k); else break;
+  const more = cleaned.length - shown.length;
+  return `${shown.map((k) => `\`${k}\``).join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+}
+
+/** A check task's body gets a task-sized list cap rather than the owner notice's phone-sized one: the description is read on the
+ * board, not clipped at a notification's 300 characters, and 2000 per list still fits the control plane's task body. */
+const CHECK_LIST_CAP = 2000;
+
+/** The "Fleet Ops: check" task's description: fixed text plus the batch's cleaned keys, never an incident's `reason` (it can
+ * quote ingest and alert text) and never agent-written text. A `quality:` key carries a deployed app's health-check name, so the
+ * key list is fenced as data of its own: an app names its checks, and a name shaped like an instruction must not read as one from
+ * the task. */
+export function checkDescription(body: { incidents: { key: string; critical?: boolean }[]; recovered: { key: string }[] }): string {
+  const critical = body.incidents.filter((i) => i.critical).length;
+  const counts = `${body.incidents.length} new incident${body.incidents.length === 1 ? "" : "s"}${critical ? ` (${critical} critical)` : ""} and ${body.recovered.length} recovered`;
+  const keys = [
+    ...(body.incidents.length ? [`incidents: ${namedKeys(body.incidents.map((i) => i.key), 120, CHECK_LIST_CAP)}.`] : []),
+    ...(body.recovered.length ? [`recovered: ${namedKeys(body.recovered.map((r) => r.key), 120, CHECK_LIST_CAP)}.`] : []),
+  ].join("\n");
+  return `The fleet detector tripped or recovered: ${counts}.${keys ? `\n\n${fence(keys, "fleet-detector.keys")}` : ""}\n\nFollow your fleet-check skill: \`fleet_detector\` lists what is open and what recovered. Close this task with one line.`;
+}
+
 /** `live` is false once the pass has stopped waiting on this check: work it does after that is discarded, never committed. */
 type Check = (live?: () => boolean) => Promise<Incident[] | undefined>;
 /** The last filing, and the gap before a filing with nothing critical in it (60 check runs a day, most one line). */
@@ -357,11 +386,7 @@ export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: {
     // The keys are the detector's own (a group and a slug or id), never an agent's text: backticks and line breaks stripped.
     // Named keys are capped so the line fits a phone notification's 300-character body: a long list would be clipped there, and the
     // flags past the cut were still marked told. The count says how many there were, so none is silently left out.
-    const cleaned = unheard.map((k) => k.replace(/[^\w.:#/@-]+/g, " ").trim().slice(0, 120));
-    const shown: string[] = [];
-    for (const k of cleaned) if ([...shown, k].join("`, `").length <= 160) shown.push(k); else break;
-    const more = cleaned.length - shown.length;
-    const named = `${shown.map((k) => `\`${k}\``).join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+    const named = namedKeys(unheard);
     const text = `The Fleet Steward's health flags have not reached it for a day (${named}).`;
     if (await notify(text).then(() => true, () => false)) for (const key of unheard) s.open[key]!.told = true;
   }

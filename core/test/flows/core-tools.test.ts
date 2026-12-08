@@ -11,7 +11,7 @@ import { DECISIONS_MAX, ownerDecisionsBlock } from "../../src/kinds/index.ts";
 import { close, comment, createTask, enqueue } from "../../src/work/index.ts";
 import { markUntrusted } from "../../src/sandbox/index.ts";
 import { external } from "../fixture.ts";
-import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 import { channelChat } from "../chat-fixture.ts";
 
@@ -24,7 +24,10 @@ afterEach(async () => {
 });
 
 const call = (id: string, name: string, args: unknown) => fnCall(id, name, JSON.stringify(args));
-const outputs = (body: Record<string, unknown> | undefined) => inputOf(body).filter((i) => i["type"] === "function_call_output").map((i) => String(i["output"]));
+// What the boxes' tool calls answered, in order (an agent's only, from its n-th call on).
+const outputs = (l: LoopWorld, agent?: AgentId, from = 0) => l.calls(agent).slice(from).map((c) => c.text);
+// What each box was launched with, from its n-th launch on.
+const launched = async (l: LoopWorld, agent: AgentId, from = 0) => (await l.specs(agent)).slice(from).map((s) => `${s.prompt}\n${s.fullPrompt ?? ""}`);
 const childrenOf = async (l: LoopWorld, parent: TaskId) => l.q("select id, number, tools, status, assignee_agent_id, assignee_user_id from core.tasks where parent_id = $1 order by number", [parent]);
 
 // An agent with a chat task: created, its first run silent, then named its chat.
@@ -50,7 +53,7 @@ test("a second reminder for the same minute is not armed twice, and another time
   await say(w, chat, "remind me twice");
   await w.settled(chat, 2);
   expect(await w.q("select note from core.wakes where workspace_id = $1 order by due_at", [w.ws])).toEqual([{ note: "first" }, { note: "later" }]);
-  expect(outputs(w.bodies(agent).at(-1)).join("\n")).toContain("a reminder is already armed");
+  expect(outputs(w).join("\n")).toContain("a reminder is already armed");
 });
 
 test("a reminder never blocks chat, and at its time wakes the task it was set on with its note", async () => {
@@ -65,19 +68,19 @@ test("a reminder never blocks chat, and at its time wakes the task it was set on
 
   // The owner keeps chatting before the reminder is due: answered at once, the reminder stays set and is listed as due.
   w.replyAs(agent, { events: calls(call("l1", "core__task_list", { due: true })) }, { events: answer("Hi again.") });
-  const listed = w.bodies(agent).length;
+  const listed = w.calls(agent).length;
   await say(w, chat, "hello?");
   await w.settled(chat, 3);
   expect((await w.q("select 1 from core.wakes where workspace_id = $1", [w.ws])).length).toBe(1);
-  expect(outputs(w.bodies(agent)[listed + 1]).join("\n")).toMatch(new RegExp(`due ${at.toISOString().slice(0, 16)}`));
+  expect(outputs(w, agent, listed).join("\n")).toMatch(new RegExp(`due ${at.toISOString().slice(0, 16)}`));
 
   // At its time the chat task runs again with the note as its input, once.
   w.replyAs(agent, { events: answer("Time to call the bank.") });
-  const before = w.bodies(agent).length;
+  const before = (await w.specs(agent)).length;
   w.clock.offsetMs = 3_601_000;
   await w.core.pass();
   await w.settled(chat, 4);
-  const seen = w.bodies(agent).slice(before).map((r) => JSON.stringify(inputOf(r)));
+  const seen = await launched(w, agent, before);
   expect(seen.some((t) => t.includes("call the bank") && t.includes("reminder"))).toBe(true);
   expect(await w.q("select 1 from core.wakes where workspace_id = $1", [w.ws])).toEqual([]);
   await w.core.pass();
@@ -98,11 +101,11 @@ test("a reminder set in the chat reaches the chat after a rollover", async () =>
   await channelChat(w.q, agent, next);
   await w.tx((x) => close(x, chat, "done", w?.owner ?? external));
   w.replyAs(agent, { events: answer("Time to call the bank.") });
-  const before = w.bodies(agent).length;
+  const before = (await w.specs(agent)).length;
   w.clock.offsetMs = 3_601_000;
   await w.core.pass();
   await w.settled(next, 2);
-  const seen = w.bodies(agent).slice(before).map((r) => JSON.stringify(inputOf(r)));
+  const seen = await launched(w, agent, before);
   expect(seen.some((t) => t.includes("call the bank") && t.includes("reminder"))).toBe(true);
 }, 20_000);
 
@@ -194,9 +197,8 @@ test("a recipe run's core tools are its uses", async () => {
   w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "child", body: "Do it.", assignee: { agent: "recipe" } })) }, { events: answer("NO_REPLY") });
   const narrow = TaskId.parse(await scoped("narrow", ["core.report"]));
   await w.settled(narrow);
-  expect(outputs(w.bodies().at(-1))[0]).toStartWith("error: unknown_tool");
+  expect(outputs(w)[0]).toStartWith("error: unknown_tool");
   expect(await childrenOf(w, narrow)).toEqual([]);
-  expect(JSON.stringify(w.bodies()[0]?.["tools"])).toContain("core__task_close");
 
   w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "child", body: "Do it.", assignee: { agent: "recipe" } })) }, { events: answer("NO_REPLY") });
   const wide = TaskId.parse(await scoped("wide", ["core.task_create", "slack.read"]));
@@ -226,7 +228,7 @@ test("task_create files under this task, or under another task of the agent's ow
   w.replyAs(agent, { events: calls(call("c1", "core__task_create", make({ parent: await numberOf(theirs) }))) }, { events: answer("NO_REPLY") });
   const again = await w.task(agent, { title: "again" });
   await w.settled(again);
-  expect(w.bodies().flatMap((b) => outputs(b))).toContain("error: parent_not_yours: parent must be this task or a task assigned to you");
+  expect(outputs(w)).toContain("error: parent_not_yours: parent must be this task or a task assigned to you");
   expect(await childrenOf(w, theirs)).toEqual([]);
 });
 
@@ -295,17 +297,17 @@ test("recipe scope reaches work on an existing task", async () => {
   const other = await w.task(reader, { title: "other", by: { kind: "agent", agent, attempt: AttemptId.parse("earlier") } });
   await w.settled(other);
   const otherNumber = Number((await w.q("select number from core.tasks where id = $1", [other]))[0]?.number);
-  w.replyAs(agent, { events: calls(call("c1", "core__task_comment", { task: otherNumber, body: "look" })) }, { events: answer("NO_REPLY") });
+  w.replyAs(agent, { events: calls(call("c0", "slack__slack_history", { q: "x" }), call("c1", "slack__slack_post", { q: "x" }), call("c2", "core__task_create", { title: "t", body: "b", assignee: { agent: "reader" } }), call("c3", "core__task_comment", { task: otherNumber, body: "look" })) }, { events: answer("NO_REPLY") });
   w.replyAs(reader, { events: answer("NO_REPLY") });
   await w.tx(async (x) => {
     await enqueue(x, { agent, task: standing, key: "ev1", input: { sender: external, authority: "external", body: { kind: "event", text: "new message" } } });
     await x.tx.query("update core.inputs set tools = $2 where task_id = $1 and key = 'ev1'", [standing, ["slack.slack_history", "core.task_comment"]]);
   });
   await w.settled(standing, 2);
-  const offered = JSON.stringify(w.bodies(agent).at(-2)?.["tools"] ?? []);
-  expect(offered).toContain("slack__slack_history");
-  expect(offered).not.toContain("slack__slack_post");
-  expect(offered).not.toContain("core__task_create");
+  const [history, post, create] = outputs(w, agent);
+  expect(history).not.toStartWith("error:");
+  expect(post).toStartWith("error: unknown_tool");
+  expect(create).toStartWith("error: unknown_tool");
   const woke = await w.q("select tools from core.inputs where task_id = $1 and comment_id is not null", [other]);
   expect(woke[0]?.tools).toEqual(["slack.slack_history", "core.task_comment"]);
 });
@@ -324,7 +326,7 @@ test("skill_read serves only the agent's skills, and those every agent gets", as
     await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'agent_skills_all', '[\"kit.style\"]')", [w.ws]);
     w.replyAs(agent, { events: calls(call("c1", "core__skill_read", { id: "kit.brief" }), call("c2", "core__skill_read", { id: "kit.other" }), call("c3", "core__skill_read", { id: "kit.style" })) }, { events: answer("NO_REPLY") });
     await w.settled(await w.task(agent));
-    const [mine, theirs, everyone] = outputs(w.bodies().at(-1));
+    const [mine, theirs, everyone] = outputs(w);
     expect(mine).toContain("BODY OF BRIEF");
     expect(theirs).toStartWith("error: not_your_skill");
     expect(everyone).toContain("BODY OF STYLE");
@@ -339,7 +341,7 @@ test("a malformed every-agent skills value never stops an agent's run", async ()
   await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'agent_skills_all', '[1, true]')", [w.ws]);
   w.replyAs(agent, { events: answer("Done.") });
   await w.settled(await w.task(agent));
-  expect(w.bodies().length).toBeGreaterThan(0);
+  expect((await w.specs(agent)).length).toBeGreaterThan(0);
 });
 
 test("every run carries the owner's decisions from their profile, and nothing else of it", async () => {
@@ -349,9 +351,9 @@ test("every run carries the owner's decisions from their profile, and nothing el
   await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'owner_profile', $2::jsonb)", [w.ws, JSON.stringify(profile)]);
   w.replyAs(agent, { events: answer("Done.") });
   await w.settled(await w.task(agent));
-  const said = inputOf(w.bodies().at(-1)).map((i) => String(i["content"] ?? ""));
-  expect(said.find((t) => t.startsWith("## Owner decisions"))).toBe(ownerDecisionsBlock(profile));
-  expect(said.join("\n")).not.toContain("Short messages, please.");
+  const said = (await launched(w, agent)).join("\n");
+  expect(said).toContain(ownerDecisionsBlock(profile));
+  expect(said).not.toContain("Short messages, please.");
 });
 
 test("the decisions block keeps the newest decisions past its size, and points to the profile for the rest", () => {
@@ -373,14 +375,14 @@ test("the advisor answers up to five real briefs a run, each billed and saying h
   w.replyAs(agent, { events: calls(...asks) }, ...Array.from({ length: 5 }, (_, i) => ({ events: answer(`advice ${i}`) })), { events: answer("NO_REPLY") });
   const task = await w.task(agent);
   await w.settled(task);
-  const outs = outputs(w.bodies().at(-1));
+  const outs = outputs(w);
   expect(outs[0]).toStartWith("error: brief_too_short");
   expect(outs.slice(1, 6)).toEqual([4, 3, 2, 1, 0].map((left, i) => `advice ${i}\n\n(advisor calls left this run: ${left})`));
   expect(outs[6]).toStartWith("error: advisor_limit");
   const run = String((await w.attempts(task))[0]?.id);
   expect((await w.q("select 1 from core.spend where attempt_id = $1 and step like '%:advice'", [run])).length).toBe(5);
   // The advisor model gets its own instruction, never the agent-facing "when to consult" text.
-  const advice = w.bodies().filter((b) => !b["tools"] || (Array.isArray(b["tools"]) && b["tools"].length === 0));
+  const advice = w.bodies();
   expect(advice.length).toBe(5);
   for (const b of advice) {
     expect(String(b["instructions"])).toStartWith("You advise an AI agent");
@@ -389,7 +391,7 @@ test("the advisor answers up to five real briefs a run, each billed and saying h
 });
 
 test("fan-out covers each item once and marks failures", async () => {
-  w = await loopWorld({ attempts: 2 });
+  w = await loopWorld();
   const agent = await w.agent("a");
   w.replyAs(
     agent,
@@ -397,8 +399,6 @@ test("fan-out covers each item once and marks failures", async () => {
     { events: answer("A") },
     { status: 500, body: "down" },
     { events: answer("C") },
-    // The next model call fails once: the engine reruns the attempt, which replays the fan-out from its steps.
-    { status: 500, body: "down" },
     { events: answer("NO_REPLY") },
   );
   const task = await w.task(agent);
@@ -406,7 +406,7 @@ test("fan-out covers each item once and marks failures", async () => {
   const fanned = w.bodies().filter((b) => JSON.stringify(b["input"]).includes("summarise") && !b["tools"]);
   expect(fanned.length).toBe(3);
   for (const b of fanned) expect(String(b["instructions"])).toStartWith("You process one item for an AI agent");
-  const out = outputs(w.bodies().at(-1))[0] ?? "";
+  const out = outputs(w)[0] ?? "";
   expect(out.match(/not_covered/g)?.length).toBe(1);
   expect((await w.attempts(task))[0]?.state).toBe("done");
 });
@@ -433,7 +433,7 @@ test("Intake files once per conversation and closes on evidence", async () => {
   );
   await batch("b2", "thanks, the date works");
   await w.settled(standing, 3);
-  expect(outputs(w.bodies().at(-2)).at(-1)).toContain(`#${number}`);
+  expect(w.calls(intake).find((c) => c.name === "core__task_search")?.text).toContain(`#${number}`);
   const filed = await w.q("select t.status, t.assignee_user_id from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'source:C'");
   expect(filed.length).toBe(1);
   expect(filed[0]?.status).toBe("done");
@@ -462,7 +462,7 @@ test("task_search finds a task by the words of a request, open ones unless asked
   );
   const task = await w.task(intake, { title: "look" });
   await w.settled(task);
-  const out = outputs(w.bodies().at(-1));
+  const out = outputs(w);
   expect(out[0]).toContain("Weekly invoice reconciliation");
   expect(out[0]).not.toContain("Old invoice cleanup");
   expect(out[1]).toContain("Old invoice cleanup");
@@ -493,7 +493,7 @@ test("a comment with reopen takes up a closed task the agent asked for, refuses 
   w.replyAs(worker, { events: answer("Done again.") });
   const task = await w.task(lead, { title: "follow up", by: byAgent(boss) });
   await w.settled(task);
-  const out = outputs(w.bodies(lead).at(-1));
+  const out = outputs(w, lead);
   expect(out[0]).toContain("is open again");
   expect(out[1]).toContain("not one you asked for");
   expect(out[2]).toContain("stays closed");
@@ -508,7 +508,7 @@ test("a comment with reopen takes up a closed task the agent asked for, refuses 
   w.replyAs(worker, { events: calls(call("c4", "core__task_comment", { task: await num(theirs), body: "me again", reopen: true })) }, { events: answer("NO_REPLY") });
   const mine = await w.task(worker, { title: "tidy", by: byAgent(boss) });
   await w.settled(mine);
-  expect(w.bodies(worker).flatMap(outputs).join("\n")).toContain("not one you asked for");
+  expect(outputs(w, worker).join("\n")).toContain("not one you asked for");
   expect((await w.q("select status from core.tasks where id = $1", [theirs]))[0]?.status).toBe("done");
 });
 
@@ -518,7 +518,7 @@ test("a standing task only ends the turn", async () => {
   w.replyAs(agent, { events: calls(call("c1", "core__task_close", { status: "done" })) }, { events: answer("Here you go.") });
   await say(w, chat, "close this");
   await w.settled(chat, 2);
-  expect(outputs(w.bodies().at(-1))[0]).toStartWith("error: standing_task");
+  expect(outputs(w)[0]).toStartWith("error: standing_task");
   expect((await w.comments(chat)).map((c) => c.body)).toContain("Here you go.");
   expect((await w.q("select status from core.tasks where id = $1", [chat]))[0]?.status).toBe("open");
 
@@ -534,7 +534,7 @@ test("a report on a task that is part of none is the run's reply there", async (
   w.replyAs(agent, { events: calls(call("r1", "core__report", { body: "Generation 5 is live and healthy." })) }, { events: answer("NO_REPLY") });
   await say(w, chat, "tell me when it is live");
   await w.settled(chat, 2);
-  expect(outputs(w.bodies().at(-1))[0]).not.toStartWith("error:");
+  expect(outputs(w)[0]).not.toStartWith("error:");
   expect((await w.comments(chat)).filter((c) => c.author.kind === "agent").map((c) => c.body)).toContain("Generation 5 is live and healthy.");
   // A final of its own follows the report; neither is lost.
   w.replyAs(agent, { events: calls(call("r2", "core__report", { body: "Generation 6 is live." })) }, { events: answer("Nothing else moved.") });
@@ -552,19 +552,19 @@ test("a run woken by its reminder that would end silent with nothing armed goes 
   await w.settled(chat, 2);
   // The reminder comes due: the first silent end goes back with what is missing, the second ends the run.
   w.replyAs(agent, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") });
-  const before = w.bodies(agent).length;
+  const before = (await w.specs(agent)).length;
   w.clock.offsetMs = 3_601_000;
   await w.core.pass();
   await w.settled(chat, 3);
-  const after = w.bodies(agent).slice(before);
+  const after = (await w.specs(agent)).slice(before);
   expect(after).toHaveLength(2);
-  expect(JSON.stringify(inputOf(after[1]))).toContain("nothing armed to wake you");
+  expect(after[1]?.prompt).toContain("nothing armed to wake you");
   // The owner's "thanks" needs no answer: one silent end, no second turn.
   w.replyAs(agent, { events: answer("NO_REPLY") });
-  const thanked = w.bodies(agent).length;
+  const thanked = (await w.specs(agent)).length;
   await say(w, chat, "thanks");
   await w.settled(chat, 4);
-  expect(w.bodies(agent).length - thanked).toBe(1);
+  expect((await w.specs(agent)).length - thanked).toBe(1);
 }, 20_000);
 
 test("a task filed with a priority has it from the start, and an unknown priority files nothing", async () => {
@@ -582,7 +582,7 @@ test("a task filed with a priority has it from the start, and an unknown priorit
     { title: "pay the invoice", priority: "high" },
     { title: "plain", priority: "none" },
   ]);
-  expect(outputs(w.bodies().at(-1)).at(-1)).toStartWith("error:");
+  expect(outputs(w).at(-1)).toStartWith("error:");
   // The plan write the Board uses records it, so the task's history shows where it came from.
   expect((await w.q("select 1 from events.log where kind = 'task.planned'")).length).toBe(1);
 });
@@ -600,7 +600,18 @@ test("an ask with choices carries them as the Board's form, one line that can't 
   const m = /^Which vendor\?\n<!-- aidenhq-questions:(\[[^\n]*?\]) -->$/.exec(body);
   expect(m?.[1] && JSON.parse(m[1])).toEqual(questions);
   expect(body.match(/-->/g)?.length).toBe(1);
-  // The owner's channels get the question without the form marker, and its options as answers.
+});
+
+// Real gap: a box's ask goes through askAndWait (task-tools.ts), whose notice carries the form marker in its text and no one-tap
+// `questions`; the owned loop's ask used askNotice (work/attempt.ts), which strips the marker and offers the options as answers.
+test("an ask with choices tells the owner's channels the question without the form marker, and its options as answers", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("asker");
+  const questions = [{ question: "Which vendor?", options: ["Acme --> best", "Globex"] }];
+  w.replyAs(agent, { events: calls(call("a1", "core__ask", { question: "Which vendor?", questions })) });
+  const other = await w.agent("other");
+  const task = await w.task(agent, { title: "Pick", by: { kind: "agent", agent: other, attempt: AttemptId.parse("a0") } });
+  await until("the ask", async () => (await w?.q("select status from core.tasks where id = $1", [task]))?.[0]?.status === "waiting_owner" || undefined);
   const told = (await w.events("notice.owner")).map((e) => e.body as { text: string; questions?: string[] });
   expect(told.at(-1)).toMatchObject({ kind: "decision", text: "Which vendor?", questions: ["Acme --> best", "Globex"] });
 });
@@ -618,7 +629,7 @@ test("an agent's notices about one task stop at five until the owner writes ther
   await w.settled(task);
   const told = async () => (await w!.events("notice.owner")).map((e) => (e.body as { text: string }).text);
   expect(await told()).toEqual(["Update 1", "Update 2", "Update 3", "Update 4", "Update 5", "Update 7"]);
-  const sent = outputs(w.bodies(agent)[1]);
+  const sent = outputs(w, agent);
   expect(sent.slice(0, 5).every((o) => o.includes("queued"))).toBe(true);
   expect(sent[5]).toStartWith("error: notify_limit: Limit reached: 5 messages about this task");
   expect(sent[6]).toContain("queued");
@@ -668,7 +679,7 @@ test("notify carries legacy's questions, detail and one-tap actions, about this 
   expect(told[2]?.body.text).toContain("**2. Which rooms?** (pick any)");
   expect(told[3]?.body).toMatchObject({ kind: "decision", text: "Ship it?", questions: ["Yes", "No"] });
   expect(told).toHaveLength(4);
-  const out = outputs(w.bodies(agent).at(-1));
+  const out = outputs(w, agent);
   expect(out[3]).toStartWith("error: not_your_task");
   expect(out[5]).toStartWith("error: too_long");
   // An info notice with one-tap answers asks something: it goes now, not in the digest.
@@ -712,7 +723,7 @@ test("an agent lists a task's attachments and reads a text one, and a binary one
     { events: answer("NO_REPLY") },
   );
   await w.settled(asker);
-  const out = outputs(w.bodies().at(-1));
+  const out = outputs(w);
   expect(out[0]).toContain("notes.md (text/markdown, 17 bytes");
   expect(out[0]).toContain("photo.png (image/png, 4 bytes");
   expect(out[1]).toContain("the plan: ship it");
@@ -743,10 +754,10 @@ test("task_get reads one comment in full by its id, and every comment since an i
   const [num] = await w.q("select number from core.tasks where id = $1", [t]);
   const n = Number(num?.["number"]);
   w.replyAs(agent, { events: calls(call("g1", "core__task_get", { task: n, comment: String(row?.["id"]) }), call("g2", "core__task_get", { task: n, since: new Date(at.getTime() - 1).toISOString() }), call("g3", "core__task_get", { task: n })) }, { events: answer("Read.") });
-  const before = w.bodies(agent).length;
+  const before = w.calls(agent).length;
   await say(w, chat, "read the long thread");
   await w.settled(chat, 2);
-  const out = outputs(w.bodies(agent)[before + 1]);
+  const out = outputs(w, agent, before);
   expect(out[0]).toContain("end-of-long");
   expect(out[1]).toContain("start ");
   expect(out[1]).not.toContain("end-of-long");
@@ -756,10 +767,10 @@ test("task_get reads one comment in full by its id, and every comment since an i
   const after = /with after ([0-9a-f-]{36})/.exec(out[1] ?? "")?.[1];
   expect(after).toBeDefined();
   w.replyAs(agent, { events: calls(call("g4", "core__task_get", { task: n, after }), call("g5", "core__task_get", { task: n, comment: String(row?.["id"]), offset: 3_000 }), call("g6", "core__task_get", { task: n, after: "00000000-0000-4000-8000-000000000000" })) }, { events: answer("Read.") });
-  const next = w.bodies(agent).length;
+  const next = w.calls(agent).length;
   await say(w, chat, "read on");
   await w.settled(chat, 3);
-  const more = outputs(w.bodies(agent)[next + 1]);
+  const more = outputs(w, agent, next);
   expect(more[0]).not.toContain("after two");
   expect(more[1]).toContain("end-of-long");
   expect(more[1]).not.toContain("start ");
@@ -785,8 +796,7 @@ test("task_create is idempotent per marker: a task carrying it (or a related mar
   const kids = await childrenOf(w, t);
   expect(kids).toHaveLength(2);
   const first = kids[0];
-  // The run's last model call carries every tool result of the run.
-  const out = outputs(w.bodies(agent).at(-1));
+  const out = outputs(w, agent);
   expect(out.filter((o) => o.startsWith(`deduplicated: task #${String(first?.number)} `))).toHaveLength(2);
   // The related marker's match recorded this call's marker on the task the filer made; its labels came with it.
   expect((await w.q("select marker from core.task_markers where task_id = $1 order by marker", [first?.id])).map((r) => r.marker)).toEqual(["source:slack:C1:1.0", "source:slack:C1:2.0"]);
@@ -796,7 +806,7 @@ test("task_create is idempotent per marker: a task carrying it (or a related mar
   w.replyAs(agent, { events: calls(call("d1", "core__task_create", make({ marker: "source:slack:C1:1.0", dedupe_closed: true }))) }, { events: calls(call("d2", "core__task_create", make({ marker: "source:slack:C1:1.0" }))) }, { events: answer("NO_REPLY") });
   const t2 = await w.task(agent, { title: "scan again" });
   await w.settled(t2);
-  const later = outputs(w.bodies(agent).at(-1));
+  const later = outputs(w, agent, 4);
   // The newest task carrying the marker comes back (the one `markers` filed).
   expect(later[0]).toStartWith(`deduplicated: task #${String(kids[1]?.number)} (done)`);
   expect(later[1]).toStartWith("created task #");
@@ -814,5 +824,5 @@ test("task_create takes an assignee by key or display name, goes to the owner wi
   await w.settled(t);
   const kids = await childrenOf(w, t);
   expect(kids.map((k) => [k.assignee_agent_id, k.assignee_user_id])).toEqual([[other, null], [null, w.ownerId]]);
-  expect(w.bodies().flatMap((b) => outputs(b)).some((o) => o.startsWith('error: unknown_agent: "nobody" is not an agent here'))).toBe(true);
+  expect(w.calls(agent).some((c) => c.text.startsWith('error: unknown_agent: "nobody" is not an agent here'))).toBe(true);
 });

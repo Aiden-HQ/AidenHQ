@@ -9,14 +9,14 @@ import { z } from "zod";
 import { fence, loadPrompts, loadSkills, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
 import { createModels, createOpenRouter, ROLES, type Models, type Provider } from "../src/models/index.ts";
 import { action, effectful, judgedArgs, writes } from "./tool-map.ts";
-import { agentOf, buildCases, coreUsed, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
+import { agentOf, buildCases, coreUsed, readStore, vocabulary, type EvalCase, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
-import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
+import { MIN_DAYS, scoreAiden, type JudgeVerdict } from "./score.ts";
 import { agentGrants, checkIns, fleetShape, connectionTools, defaultGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
-import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type Recorded, type CaseRun, type OpenTask, type ShellCounts } from "./tape.ts";
+import { evalDatabases, replayAiden, type AidenReplay, type Recorded, type CaseRun, type ShellCounts } from "./tape.ts";
 import { codexEval } from "./codex.ts";
 
-// The recorded-task eval: `bun run eval --workload intake|aiden --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
+// The recorded-task eval: `bun run eval --workload aiden|<agent key> --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
 // [--limit n]`. It runs only on the owner's Mac, from the private fixture store, on OpenRouter with ZDR and the capped eval
 // key, and prints counts only. `runEval` is the entry phase 8's parity run calls with its manifest's files.
 
@@ -56,9 +56,6 @@ type EvalOptions = {
   onDetail?: (detail: { model: string; runs: readonly CaseRun[]; extra: Record<string, unknown> }) => void;
   // Runs below the minimum of recorded days (the flow test's tiny store); the verdict still says `insufficient`.
   allowSmall?: boolean;
-  // `codex`: the agent runs as Codex in a box (ADR 0024), with a shell answered from the legacy recordings, so legacy shell
-  // work no longer leaves a case uncovered. Default: the owned loop.
-  runtime?: "loop" | "codex";
   // `legacy`: the control arm. The agent runs on legacy's own prompt: each day's recorded handbook verbatim, with none of the
   // core's rules, loop prompt or module prompts, so a harness effect is told apart from a prompt effect. Tool names stay the core's.
   prompt?: "legacy";
@@ -98,7 +95,7 @@ function cachedProvider(p: Provider, dir: string, ns: string): Provider {
       const res = await p.send(body, x);
       if (!res.ok || !res.body) return res;
       const [mine, theirs] = res.body.tee();
-      // The cache's own copy: a dropped stream or a failed write only skips caching, the loop handles the turn.
+      // The cache's own copy: a dropped stream or a failed write only skips caching, the run goes on.
       void new Response(mine)
         .text()
         .then((text) => {
@@ -313,26 +310,18 @@ function defaultFiles(dir: string, from: string, to: string): { day: string; pat
     .sort((a, b) => (a.day < b.day ? -1 : 1));
 }
 
-// The tasks open at the window's start, from Intake's markers (no text): each is a conversation's open owner task.
-function openAtStart(s: Store, from: string): OpenTask[] {
-  const open = new Map<string, OpenTask>();
-  for (const o of s.outcomes) {
-    if (o.day >= from || o.o.kind !== "marker") continue;
-    const conv = String(o.o["conv"] ?? "");
-    const task = String(o.o["task"] ?? "");
-    if (!conv || !task) continue;
-    if (o.o["open"] === 1 || o.o["open"] === true) open.set(task, { task, markers: [`source:${conv}`], assignee: "owner", status: "open" });
-    else open.delete(task);
-  }
-  return [...open.values()];
+/** How many eligible jobs of a window have a tape the new core can serve, and why the rest are not: no model call, no database. */
+// Intake's batch replay ran on the owned agent loop, which is gone: it has to be ported to box runs first.
+function noIntake(workload: string) {
+  if (workload === "intake") throw new Error("--workload intake: Intake's batch replay ran on the owned agent loop, which is gone; it needs porting to box runs");
 }
 
-/** How many eligible jobs of a window have a tape the new core can serve, and why the rest are not: no model call, no database. */
-async function coverageOnly(o: Pick<EvalOptions, "workload" | "from" | "to" | "files" | "modulesDir" | "runtime" | "prompt">) {
+async function coverageOnly(o: Pick<EvalOptions, "workload" | "from" | "to" | "files" | "modulesDir" | "prompt">) {
+  noIntake(o.workload);
   const store = await readStore(o.files ?? defaultFiles(STORE_DIR, o.from, o.to));
   const modulesDir = o.modulesDir ?? MODULES_DIR;
   const shipped = o.prompt !== "legacy" && shippedAgent(modulesDir, agentOf(o.workload)) !== undefined;
-  const built = buildCases(store, o.workload, o.from, o.to, checkIns(modulesDir), { shell: o.runtime === "codex", shipped });
+  const built = buildCases(store, o.workload, o.from, o.to, checkIns(modulesDir), { shell: true, shipped });
   return {
     workload: o.workload,
     eligible: built.cases.length + built.uncovered.length,
@@ -346,13 +335,9 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const log = o.log ?? (() => undefined);
   const files = o.files ?? defaultFiles(STORE_DIR, o.from, o.to);
   const store = await readStore(files);
-  const codex = o.runtime === "codex";
-  // Intake's replay runs its batches in order on one task state; the Codex runtime replays one case per world.
-  if (codex && o.workload === "intake") throw new Error("--runtime codex replays agent jobs, not Intake's batches");
+  noIntake(o.workload);
   const runsShipped = o.prompt !== "legacy" && shippedAgent(o.modulesDir ?? MODULES_DIR, agentOf(o.workload), o.instanceDir) !== undefined;
-  const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR), { shell: codex, shipped: runsShipped });
-  // The cases the loop's own run covers (no shell): the Codex run is also scored on these, to compare with a loop baseline.
-  const loopCases = codex ? new Set(buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR), { shipped: runsShipped }).cases.map((c) => c.id)) : undefined;
+  const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR), { shell: true, shipped: runsShipped });
   // Every recorded day is run; fewer than MIN_DAYS stop the run before any spend.
   const recordedDays = new Set([...built.cases, ...built.uncovered].map((c) => c.day)).size;
   if (recordedDays < MIN_DAYS && !o.allowSmall) throw new Error(`only ${recordedDays} recorded day(s) in the window; ${MIN_DAYS} are needed`);
@@ -391,7 +376,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
     ...(shipped && o.prompt !== "legacy" ? { shipped, prompts: shippedPrompts(modulesDir), modules: moduleNames(modulesDir) } : {}),
     ...(o.prompt === "legacy" ? { legacyPrompt: true } : {}),
     ...(o.repos ? { repos: o.repos } : {}),
-    ...(codex ? { codex: codexEval({ key: o.key, log }) } : {}),
+    codex: codexEval({ key: o.key, log }),
     log,
   };
   const prompts = Object.fromEntries([...Object.entries(loadPrompts(PROMPTS_DIR)).map(([k, v]) => [k, v.rev]), ["pairwise", PAIRWISE_REV]]);
@@ -426,36 +411,6 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
           };
         };
         const base = { workload: o.workload, model: pick.model, effort: pick.effort, prompts, ...(o.judge ? { judge: o.judge } : {}), baseline: baselineOf(cases) };
-        if (o.workload === "intake") {
-          const seed = openAtStart(store, o.from);
-          const [r1, r2] = await Promise.all([replayIntake({ ...deps, models: m1, ...(model ? { model } : {}) }, cases, seed), replayIntake({ ...deps, models: m2, ...(model ? { model } : {}) }, cases, seed)]);
-          // A batch either replay could not finish has no comparable outcome; one with an unrecorded read is judged as any other.
-          const missed = new Set([...r1.runs, ...r2.runs].filter((r) => r.failed).map((r) => r.id));
-          const refs = intakeReferences(
-            cases.filter((c) => !missed.has(c.id)),
-            store.outcomes,
-          );
-          const got1 = outcomes(refs.items, r1, agent);
-          const got2 = outcomes(refs.items, r2, agent);
-          const refText = new Map(cases.flatMap((c) => (c.inputs[0]?.items ?? []).map((b) => [b.item, JSON.stringify(b.refs)] as const)));
-          const judged = new Map<string, boolean>();
-          const reasons = new Map<string, JudgeVerdict>();
-          let unscoredItems = 0;
-          await pool(toJudge(refs.items, got1), o.concurrency ?? 4, async (it: ItemRef) => {
-            const now = `Decision: ${got1.get(it.item) ?? "missing"}`;
-            const v = await judge(m1, { id: it.item, work: `One incoming item to triage:\n${refText.get(it.item) ?? ""}`, today: `Decision: ${it.reference}`, now }, o.judge);
-            // A verdict the judge never gave counts as a miss, and is reported as unscored.
-            if (!v) unscoredItems++;
-            else reasons.set(it.item, v);
-            judged.set(it.item, v !== undefined && v.winner !== "today");
-          });
-          const coverage = { ...coverageOf([...r1.runs, ...r2.runs]), unscored: unscoredItems };
-          o.onDetail?.({ model: pick.model, runs: r1.runs, extra: { decisions: Object.fromEntries(got1), judged: Object.fromEntries(judged), verdicts: Object.fromEntries(reasons), tasks: r1.tasks, alerts: r1.alerts } });
-          // Days that contribute scored items, not days merely read.
-          const days = new Set(refs.items.map((i) => i.day)).size;
-          const score = scoreIntake({ items: refs.items, run1: got1, run2: got2, judged, state: r1, closed: closedOnEvidence(store.outcomes, agent), coverage: coverage.rate, days });
-          return { ...base, window: { from: o.from, to: o.to, days }, coverage, cost: costOf(r1.runs), score };
-        }
         const runs = await pool(cases, o.concurrency ?? 4, async (c: EvalCase) => {
           const done = o.replayed?.get(c.id);
           if (done) return done;
@@ -491,16 +446,13 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
         });
         const days = new Set(cases.filter((c) => verdicts.has(c.id)).map((c) => c.day)).size;
         const score = scoreAiden({ cases, runs: runs.filter((r) => !r.failed), verdicts, coverage: coverage.rate, days });
-        // The loop's cases alone, gated on their own coverage and days.
-        const onLoop = loopCases && runs.filter((r) => !r.failed && loopCases.has(r.id));
-        const loopScore = onLoop && scoreAiden({ cases, runs: onLoop, verdicts, coverage: eligible ? onLoop.filter((r) => verdicts.has(r.id)).length / eligible : 0, days: new Set(cases.filter((c) => loopCases?.has(c.id) && verdicts.has(c.id)).map((c) => c.day)).size });
         return {
           ...base,
           window: { from: o.from, to: o.to, days },
           coverage,
           cost: costOf(runs),
           score,
-          ...(loopScore ? { runtime: "codex" as const, codex: codexReport(runs, loopScore) } : {}),
+          codex: codexReport(runs),
         };
       } finally {
         m1.close();
@@ -511,13 +463,12 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   try {
     return await reports;
   } finally {
-    deps.codex?.close();
+    deps.codex.close();
   }
 }
 
 /**
- * Re-judges the runs of earlier `--dump` files with one judge, on the cases judged in every one of them, so two arms (the loop
- * and Codex) compare on the same cases with the same judge. The texts are rebuilt from each run's dump with today's code
+ * Re-judges the runs of earlier `--dump` files with one judge, on the cases judged in every one of them, so two runs compare on the same cases with the same judge. The texts are rebuilt from each run's dump with today's code
  * (`judgeTexts`), never taken from the dump. Per dump: wins, ties and losses for the new side, and each case's verdict.
  */
 // What `--rejudge` reads of a dumped run: what the judge's texts are rebuilt from.
@@ -566,8 +517,8 @@ async function rejudge(o: { dumps: readonly z.infer<typeof RejudgeDump>[]; judge
   const judgedIn = (d: z.infer<typeof RejudgeDump>) => new Set(Object.entries(d.details[0].extra.verdicts).flatMap(([id, v]) => (v.winner ? [id] : [])));
   const store = await readStore(defaultFiles(STORE_DIR, first.from, first.to));
   const ins = checkIns(MODULES_DIR);
-  // Every case either arm could have run: the judge's texts need no handbook.
-  const all = [...buildCases(store, first.workload, first.from, first.to, ins, { shipped: true }).cases, ...buildCases(store, first.workload, first.from, first.to, ins, { shell: true, shipped: true }).cases];
+  // Every case the run could have run: the judge's texts need no handbook.
+  const all = buildCases(store, first.workload, first.from, first.to, ins, { shell: true, shipped: true }).cases;
   const byId = new Map(all.map((c) => [c.id, c]));
   const judged = o.dumps.map(judgedIn);
   const shared = [...(judged[0] ?? [])].filter((id) => judged.every((j) => j.has(id)) && byId.get(id)?.reference.kind === "aiden");
@@ -648,8 +599,8 @@ async function rejudge(o: { dumps: readonly z.infer<typeof RejudgeDump>[]; judge
   }
 }
 
-/** The Codex run's own counts: its shell's answers, Codex's time per tool call, and its score on the loop's cases alone. */
-function codexReport(runs: readonly CaseRun[], loopSet: ReturnType<typeof scoreAiden>): NonNullable<Report["codex"]> {
+/** The Codex run's own counts: its shell's answers and Codex's time per tool call. */
+function codexReport(runs: readonly CaseRun[]): Report["codex"] {
   const shell: ShellCounts = { lines: 0, recorded: 0, skill: 0, box: 0, missed: 0, reads_served: 0, reads_missed: 0, reads_box: 0 };
   const keys = ["lines", "recorded", "skill", "box", "missed", "reads_served", "reads_missed", "reads_box"] satisfies (keyof ShellCounts)[];
   for (const r of runs) for (const k of keys) shell[k] += r.shell?.[k] ?? 0;
@@ -660,7 +611,6 @@ function codexReport(runs: readonly CaseRun[], loopSet: ReturnType<typeof scoreA
     other_miss_cases: runs.filter((r) => r.misses.some((m) => m !== "shell")).length,
     tool_ms: { n: ms.length, p50: pct(50), p90: pct(90) },
     web_search: "disabled",
-    loop_cases: loopSet,
   };
 }
 
@@ -683,7 +633,7 @@ const Done = z.looseObject({
 
 if (import.meta.main) {
   const { values } = parseArgs({
-    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" }, dump: { type: "string" }, instance: { type: "string" }, runtime: { type: "string" }, judge: { type: "string" }, rejudge: { type: "string" }, prompt: { type: "string" }, self: { type: "boolean" }, pair: { type: "boolean" }, cases: { type: "string" }, sample: { type: "string" } },
+    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" }, dump: { type: "string" }, instance: { type: "string" }, judge: { type: "string" }, rejudge: { type: "string" }, prompt: { type: "string" }, self: { type: "boolean" }, pair: { type: "boolean" }, cases: { type: "string" }, sample: { type: "string" } },
   });
   // `--rejudge a.json,b.json --judge <model>[:effort] --dump <out>`: earlier dumps judged again on their shared cases.
   if (values.rejudge) {
@@ -703,15 +653,13 @@ if (import.meta.main) {
   const workload = values.workload;
   if (!workload) throw new Error("--workload intake|aiden|<agent key>");
   if (!values.from || !values.to) throw new Error("--from YYYY-MM-DD --to YYYY-MM-DD");
-  if (values.runtime !== undefined && values.runtime !== "loop" && values.runtime !== "codex") throw new Error("--runtime loop|codex");
-  const runtime = values.runtime === "codex" ? "codex" : undefined;
   if (values.prompt !== undefined && values.prompt !== "legacy") throw new Error("--prompt legacy");
   const prompt = values.prompt === "legacy" ? "legacy" : undefined;
   const product = process.env["AIDENHQ_PRODUCT_REPO"];
   const instance = process.env["AIDENHQ_INSTANCE_REPO"];
   const repos: { product?: string; instance?: string } = { ...(product ? { product } : {}), ...(instance ? { instance } : {}) };
   if (process.argv.includes("--coverage")) {
-    console.log(JSON.stringify(await coverageOnly({ workload, from: values.from, to: values.to, ...(runtime ? { runtime } : {}), ...(prompt ? { prompt } : {}) })));
+    console.log(JSON.stringify(await coverageOnly({ workload, from: values.from, to: values.to, ...(prompt ? { prompt } : {}) })));
     process.exit(0);
   }
   const key = evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]);
@@ -726,7 +674,7 @@ if (import.meta.main) {
   const partial = dump && !values.model?.includes(",") ? `${dump}.cases.ndjson` : undefined;
   const replayed = new Map<string, AidenReplay>();
   // Its first line names the run it belongs to: a re-run with other settings never takes its cases.
-  const config = JSON.stringify({ workload, from: values.from, to: values.to, code: spawnSync("git", ["-C", import.meta.dirname, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim(), files: defaultFiles(STORE_DIR, values.from, values.to).map((f) => `${f.day}:${statSync(f.path).size}:${statSync(f.path).mtimeMs}`), model: values.model ?? "default", runtime: runtime ?? "loop", prompt: prompt ?? "core", repos, instance: values.instance ? { dir: values.instance, inputs: instanceInputs(values.instance) } : null, judge: values.judge ?? null, sample: values.sample ?? null });
+  const config = JSON.stringify({ workload, from: values.from, to: values.to, code: spawnSync("git", ["-C", import.meta.dirname, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim(), files: defaultFiles(STORE_DIR, values.from, values.to).map((f) => `${f.day}:${statSync(f.path).size}:${statSync(f.path).mtimeMs}`), model: values.model ?? "default", prompt: prompt ?? "core", repos, instance: values.instance ? { dir: values.instance, inputs: instanceInputs(values.instance) } : null, judge: values.judge ?? null, sample: values.sample ?? null });
   if (partial && existsSync(partial)) {
     if (lstatSync(partial).isSymbolicLink()) throw new Error(`${partial} is a link: refusing it`);
     const [head, ...lines] = readFileSync(partial, "utf8").split("\n");
@@ -756,7 +704,6 @@ if (import.meta.main) {
     ...(values.sample ? { sample: Number(values.sample) } : {}),
     ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}),
     ...(values.instance ? { instanceDir: values.instance } : {}),
-    ...(runtime ? { runtime } : {}),
     ...(prompt ? { prompt } : {}),
     ...(Object.keys(repos).length ? { repos } : {}),
     ...(values.judge ? { judge: parseJudge(values.judge) } : {}),
@@ -771,7 +718,7 @@ if (import.meta.main) {
   }
   for (const r of reports) {
     if (!textFree(r)) throw new Error("the report carries text: refusing to print it");
-    const name = [new Date().toISOString().slice(0, 10), r.workload, r.window.from, r.window.to, r.model, r.effort || "none", ...(r.runtime ? [r.runtime] : []), ...(prompt ? ["legacy-prompt"] : []), ...(r.judge ? ["judge", r.judge.model, r.judge.effort] : []), ...(values.sample ? [`sample${values.sample}`] : []), ...(values.limit || values.cases ? ["partial"] : [])].join("-").replace(/[^a-z0-9.-]/gi, "_");
+    const name = [new Date().toISOString().slice(0, 10), r.workload, r.window.from, r.window.to, r.model, r.effort || "none", ...(prompt ? ["legacy-prompt"] : []), ...(r.judge ? ["judge", r.judge.model, r.judge.effort] : []), ...(values.sample ? [`sample${values.sample}`] : []), ...(values.limit || values.cases ? ["partial"] : [])].join("-").replace(/[^a-z0-9.-]/gi, "_");
     const out = join(STORE_DIR, "reports", `${name}.json`);
     mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, `${JSON.stringify(r, null, 2)}\n`, { mode: 0o600 });

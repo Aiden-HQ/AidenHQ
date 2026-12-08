@@ -17,21 +17,21 @@ test("an agent's declared model and effort run its tasks; its own pick and the t
   await w.q("update core.agents set model = 'role:advisor' where id = $1", [reviewer]);
   w.replyAs(reviewer, { events: answer("Reviewed.") });
   await w.settled(await w.task(reviewer, { title: "review" }));
-  expect(w.bodies(reviewer).at(-1)?.["model"]).toBe(OPENROUTER_PICKS.advisor.model);
+  expect((await w.specs(reviewer)).at(-1)?.model).toBe(OPENROUTER_PICKS.advisor.model);
 
   const careful = await w.agent("careful");
   await w.q("update core.agents set model = 'role:default', effort = 'low' where id = $1", [careful]);
   w.replyAs(careful, { events: answer("Done.") });
   await w.settled(await w.task(careful, { title: "think" }));
-  const body = w.bodies(careful).at(-1);
-  expect(body?.["model"]).toBe(OPENROUTER_PICKS.default.model);
-  expect(body?.["reasoning"]).toMatchObject({ effort: "low" });
+  const spec = (await w.specs(careful)).at(-1);
+  expect(spec?.model).toBe(OPENROUTER_PICKS.default.model);
+  expect(spec?.effort).toBe("low");
 
   // The agent's own pick on the provider stands over its declaration.
   await w.q("update core.agents set models = $2 where id = $1", [reviewer, JSON.stringify({ openrouter: { model: OPENROUTER_PICKS.checker.model, effort: "low" } })]);
   w.replyAs(reviewer, { events: answer("Reviewed again.") });
   await w.settled(await w.task(reviewer, { title: "review again" }));
-  expect(w.bodies(reviewer).at(-1)?.["model"]).toBe(OPENROUTER_PICKS.checker.model);
+  expect((await w.specs(reviewer)).at(-1)?.model).toBe(OPENROUTER_PICKS.checker.model);
 });
 
 test("a routine's own model runs its tasks", async () => {
@@ -41,5 +41,5 @@ test("a routine's own model runs its tasks", async () => {
   await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, '0 0 1 1 *', 'UTC', now() - interval '1 minute')", [w.ws, agent, JSON.stringify({ title: "sweep", model: "role:checker" })]);
   const task = await until("the routine's run", async () => (await w!.q("select id from core.tasks where title = 'sweep'"))[0]?.id);
   await w.settled(task);
-  expect(w.bodies(agent).at(-1)?.["model"]).toBe(OPENROUTER_PICKS.checker.model);
+  expect((await w.specs(agent)).at(-1)?.model).toBe(OPENROUTER_PICKS.checker.model);
 });

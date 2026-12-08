@@ -8,7 +8,7 @@ import { AttemptId, TaskId, type Actor, type AgentId, type Authority } from "../
 import { isolatedRunner } from "../../src/modhost/index.ts";
 import { block, close, comment, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
-import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import type { SetupGuidePort } from "../../src/loop/index.ts";
 import { until } from "../until.ts";
 
@@ -22,17 +22,14 @@ afterEach(async () => {
 });
 
 const call = (id: string, name: string, args: unknown) => fnCall(id, name, JSON.stringify(args));
-const outputs = (body: Record<string, unknown> | undefined) => inputOf(body).filter((i) => i["type"] === "function_call_output").map((i) => String(i["output"]));
-const offered = (body: Record<string, unknown> | undefined) => (Array.isArray(body?.["tools"]) ? body["tools"].map((t) => String(z.object({ name: z.string() }).loose().parse(t).name)) : []);
-
 // One run of `agent` that calls the given tools in order, then ends: each tool's output, in order.
 async function run(l: LoopWorld, agent: AgentId, start: () => Promise<TaskId>, ...tools: [string, unknown][]): Promise<{ task: TaskId; out: string[] }> {
-  const before = l.bodies(agent).length;
+  const before = l.calls(agent).length;
   l.replyAs(agent, { events: calls(...tools.map(([n, args], k) => call(`c${k}`, `core__${n}`, args))) }, { events: answer("Done.") });
   const task = await start();
-  await until("the run calls its tools", async () => l.bodies(agent).length >= before + 2, 30_000);
+  await until("the run calls its tools", async () => {  return l.calls(agent).length >= before + tools.length; }, 8_000);
   await l.settled(task, (await l.attempts(task)).length);
-  return { task, out: outputs(l.bodies(agent)[before + 1]) };
+  return { task, out: l.calls(agent).slice(before).map((c) => c.text) };
 }
 const ownerTask = (l: LoopWorld, title: string, b: { by?: Actor } = {}) => l.tx((x) => createTask(x, { title, assignee: { user: l.ownerId }, by: b.by ?? l.owner, authority: "owner" }));
 const agentTask = (l: LoopWorld, agent: AgentId, b: { title?: string; parent?: TaskId; by?: Actor; authority?: Authority } = {}) =>
@@ -104,7 +101,7 @@ test("files: an agent attaches a deliverable to its task, lists and reads it, an
   expect(await l.q("select count(*)::int as n from core.attachments where task_id = $1", [theirs])).toEqual([{ n: 0 }]);
 }, 30_000);
 
-test("task_file_read shows an image to the model as an image part, and refuses an oversized or other-typed file with legacy's words", async () => {
+test("task_file_read names an image without inlining its bytes, and refuses an oversized or other-typed file with legacy's words", async () => {
   w = await loopWorld();
   const l = w;
   const eng = await l.agent("eng");
@@ -118,9 +115,6 @@ test("task_file_read shows an image to the model as an image part, and refuses a
   expect(r.out[0]).toContain("Image shot.png");
   expect(r.out[1]).toContain("huge.jpg is too large to view (over 5 MB)");
   expect(r.out[2]).toContain("a.zip (application/zip) can't be read here: ask the user for a PDF, text or image version");
-  const body = l.bodies(eng).at(-1);
-  const parts = inputOf(body).flatMap((i) => (Array.isArray(i["content"]) ? i["content"] : []));
-  expect(parts.filter((p) => p.type === "input_image")).toEqual([{ type: "input_image", image_url: `data:image/png;base64,${png.toString("base64")}` }]);
   expect(JSON.stringify(r.out)).not.toContain(png.toString("base64"));
 }, 30_000);
 
@@ -193,7 +187,7 @@ test("task_block waits on tasks and resumes by itself once the last one closes; 
   l.replyAs(eng, { events: answer("Both are done; carrying on.") });
   await l.tx((x) => close(x, b, "cancelled", l.owner));
   await l.settled(task, runs + 1);
-  expect(JSON.stringify(inputOf(l.bodies(eng).at(-1)))).toContain("unblocked");
+  expect((await l.specs(eng)).at(-1)?.prompt).toContain("A task this one was blocked on has closed");
   expect(await l.q("select count(*)::int as n from core.task_blockers where task_id = $1", [task])).toEqual([{ n: 0 }]);
 }, 30_000);
 
@@ -262,7 +256,7 @@ test("task_approvals lists the writes filed on a task with their decision", asyn
   expect(again.out[0]).toContain("decision: pending");
 }, 30_000);
 
-test("granted tools: task_stale, task_recurring and task_merge are offered only by grant, and act on the owner's tasks", async () => {
+test("granted tools: task_stale, task_recurring and task_merge work only by grant, and act on the owner's tasks", async () => {
   w = await loopWorld();
   const l = w;
   const rhea = await l.agent("rhea");
@@ -294,9 +288,7 @@ test("granted tools: task_stale, task_recurring and task_merge are offered only 
   expect(await l.q("select status, merged_into from core.tasks where id = $1", [dup])).toEqual([{ status: "cancelled", merged_into: weekly }]);
 
   const p = await run(l, plain, () => agentTask(l, plain), ["task_stale", {}]);
-  expect(offered(l.bodies(plain)[0])).not.toContain("core__task_stale");
-  expect(offered(l.bodies(rhea)[0])).toContain("core__task_stale");
-  expect(p.out[0]).toContain("no tool named core__task_stale is offered here");
+  expect(p.out[0]).toContain("unknown_tool");
 }, 30_000);
 
 test("owner-only tools: a run on outside input cannot snooze, schedule or merge the owner's tasks", async () => {
@@ -369,6 +361,8 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
     const runs = (await l.attempts(chat)).length;
     const id = await l.tx((x) => comment(x, chat, { body, by: l.owner }));
     await l.settled(chat, runs + 1);
+    // A scripted box settles no spend; its reserved envelope would otherwise count toward the standing chat's cap.
+    await l.q("update core.spend set status = 'settled', cost_usd = 0 where status = 'reserved' and component = 'sandbox'");
     return id;
   };
   const brief = await say("run the daily brief now please");

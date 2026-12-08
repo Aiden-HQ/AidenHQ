@@ -1,6 +1,6 @@
 # Recorded-task evals
 
-Replays recorded Intake batches and any agent's recorded jobs on the new loop and scores them against today (ADR 0020,
+Replays any agent's recorded jobs as Codex runs in a box (ADR 0024) and scores them against today (ADR 0020,
 `[R:core.evals-on-recorded-tasks]`), and replays recorded GitHub events into code review's and the Maintainer's own code. It
 runs only on the owner's Mac, by hand: no CI job runs it.
 
@@ -9,22 +9,22 @@ runs only on the owner's Mac, by hand: no CI job runs it.
 ```sh
 bun run db                                    # Postgres 18 for the throwaway replay databases
 export OPENROUTER_EVAL_KEY_FILE=…/openrouter_eval_key   # the capped eval key, chmod 600; never openrouter_key
-bun run eval --workload intake --from 2026-12-05 --to 2026-12-09
 bun run eval --workload aiden --from 2026-12-05 --to 2026-12-09 --model role:default,~z-ai/glm-flash-latest,~openai/gpt-luna-latest
 bun run eval --workload fleet-steward --from 2026-12-06 --to 2026-12-07 --limit 60   # any agent key
 ```
 
-`--workload` is `intake` (Intake's batches), `aiden` (the chief of staff) or any agent's key: one replay and one judge for every
-agent, from its own jobs, handbook and memory in the store.
+`--workload` is `aiden` (the chief of staff) or any agent's key: one replay and one judge for every agent, from its own jobs,
+handbook and memory in the store. `--workload intake` is refused: Intake's batch replay ran on the owned agent loop, which is
+gone, and needs porting to box runs.
 
-### On the Codex runtime
+### The runtime
 
-`--runtime codex` runs the agent as ADR 0024 does: a Codex turn (0.166.0) in a box on the real launcher, its tool calls over
-the box's MCP back to the replay's own tools, so reads and writes are served and recorded exactly as on the loop.
+The agent runs as ADR 0024 does, the only arm: a Codex turn (0.166.0) in a box on the real launcher, its tool calls over the
+box's MCP back to the replay's own tools, so reads and writes are served and recorded as the core serves them.
 
 ```sh
 docker build -f core/evals/codex/Dockerfile -t aidenhq-codex-eval:dev .   # from the repository root, once
-bun run eval --workload aiden --from 2026-12-05 --to 2026-12-07 --runtime codex --concurrency 2
+bun run eval --workload aiden --from 2026-12-05 --to 2026-12-07 --concurrency 2
 ```
 
 - Each case's world starts a launcher of its own (a launcher serves one kernel) on one box network the run makes and removes;
@@ -42,14 +42,13 @@ bun run eval --workload aiden --from 2026-12-05 --to 2026-12-07 --runtime codex 
   `not_recorded` and counts as a tape miss. What the box's own `gh` answers without a login (`gh auth status`, a call naming no
   repository, a refused write) is answered as the box does; `git` in a checkout the box holds runs for real. Other network
   access from a box (a script's own HTTP call) is not intercepted: a limit of the replay. Legacy shell work no longer leaves a
-  case uncovered (a `gh` write still does). Intake's batches stay on the loop.
+  case uncovered (a `gh` write still does).
 - A Docker that runs AidenHQ CI runners is refused: a launcher retires runner containers that are not its own.
 - The image's `/etc/codex/managed_config.toml` turns off Codex's hosted `web_search` (no tape serves it) and its shell
   snapshot, above the runner's flags.
-- The report adds `runtime: "codex"` and `codex`: the shell's lines by how each was answered (`recorded`, `skill`, `box`;
+- The report carries `codex`: the shell's lines by how each was answered (`recorded`, `skill`, `box`;
   `missed`: lines with an outside read no recording answered), its outside reads (`reads_served`, `reads_missed`, `reads_box`),
-  the cases with a shell miss and with a non-shell miss, Codex's own time per tool call (from its session log), and the score on
-  the cases the loop's run covers alone, to compare with a loop baseline.
+  the cases with a shell miss and with a non-shell miss, and Codex's own time per tool call (from its session log).
 - With `--dump <file>` (one model), each agent case's replay is also appended to `<file>.cases.ndjson` as it ends; a re-run with
   the same `--dump` takes those cases as they are and replays the rest (the file goes when the dump is written). Every Docker
   call the eval makes is bounded (2 minutes): a wedged Docker fails one call, not the run.
@@ -58,7 +57,7 @@ bun run eval --workload aiden --from 2026-12-05 --to 2026-12-07 --runtime codex 
   legacy's do.
 - `--judge <model>[:effort]` sets the pairwise judge (default: the checker role). `--rejudge a.json,b.json --judge … --dump
   <out>` judges earlier single-model `--dump` files again with that judge, on the cases judged in all of them, rebuilding what the judge
-  reads from each run with today's code: two arms (the loop and Codex) compare on the same cases with the same judge.
+  reads from each run with today's code: two runs compare on the same cases with the same judge.
   With `--self`, each of those cases' legacy outcome is judged against itself, whose share shows the judge's position bias
   (about 0.5 when it has none).
 - The replay ceiling (the noise floor): run one arm twice on the same cases, the second with `--sample 2` (its model answers

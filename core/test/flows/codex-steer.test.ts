@@ -65,7 +65,7 @@ async function codexWorld(o: { stallMs?: number; running?: boolean } = {}) {
   // Without `running` the stub answers 503 to a launch (busy): the box stays launching, its attempt waiting on it.
   const launcher = stubLauncher(o.running === true);
   w = await loopWorld({
-    runtime: "codex",
+    manualBoxes: true,
     sandbox: {
       launcher: { url: launcher.url, key: () => "launcher-key", boxUrl: "http://10.231.10.1:8200" },
       codeHost: codeHostFor({ local: localCodeHost(join(dir, "local")) }),

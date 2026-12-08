@@ -2,8 +2,8 @@
 // and the Fleet Steward's `fleet_generation_status`: the current product pin and the last generations, so a fix that rolled back is
 // visible without the host. Read-only, and never a guess: a missing or unreadable file is an explicit error, not an empty list.
 import { execFile, execFileSync } from "node:child_process";
-import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { hostOf } from "./codehost.ts";
 import { openFacts } from "./facts.ts";
@@ -17,24 +17,35 @@ export interface Generation {
   revert_of: number | null; lkg: number | null; data_versions: Record<string, number> | null; reclaimed_bytes: number | null;
 }
 
-/** The bounded tail of a failed generation's log (`apply-<n>.log` beside the generations file, named from `n` so a ledger row's own
- * path is never followed): the last 100 lines or 8 KiB. Null for a missing file or a row without a usable `n`. */
-function logTail(dir: string, n: number | null): string | null {
+/** The bounded tail of a failed generation's log: the last 100 lines or 8 KiB. The row's own `log` (a hosted apply records
+ * `<state>/units/<unit>.log`) when it resolves inside `dir`, else `apply-<n>.log` beside the ledger. Null when neither is readable;
+ * a path outside `dir` is never followed, so a ledger row cannot make the kernel read an arbitrary host path. */
+function logTail(dir: string, n: number | null, log: string | null): string | null {
   if (n === null || !Number.isInteger(n) || n < 0) return null;
-  let fd: number | undefined;
-  try {
-    fd = openSync(join(dir, `apply-${n}.log`), "r");
-    const size = fstatSync(fd).size, start = Math.max(0, size - 8 * 1024);
-    const buf = Buffer.alloc(size - start);
-    const got = readSync(fd, buf, 0, buf.length, start);
-    const lines = buf.subarray(0, got).toString("utf8").split("\n");
-    if (lines.at(-1) === "") lines.pop();
-    return lines.slice(-100).join("\n");
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore: already closed */ } }
+  const candidates: string[] = [];
+  if (log !== null) {
+    try {
+      const root = realpathSync(dir), named = realpathSync(isAbsolute(log) ? log : resolve(root, log)), rel = relative(root, named);
+      if (rel !== "" && !rel.startsWith("..") && !isAbsolute(rel) && statSync(named).isFile()) candidates.push(named);
+    } catch { /* ignore: a missing or unreadable named path falls back to the ledger's own name */ }
   }
+  candidates.push(join(dir, `apply-${n}.log`));
+  for (const file of candidates) {
+    let fd: number | undefined;
+    try {
+      fd = openSync(file, "r");
+      const size = fstatSync(fd).size, start = Math.max(0, size - 8 * 1024);
+      const buf = Buffer.alloc(size - start);
+      const got = readSync(fd, buf, 0, buf.length, start);
+      const lines = buf.subarray(0, got).toString("utf8").split("\n");
+      if (lines.at(-1) === "") lines.pop();
+      return lines.slice(-100).join("\n");
+    // ignore: an unreadable candidate falls through to the next one, then to null
+    } catch { /* next candidate */ } finally {
+      if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore: already closed */ } }
+    }
+  }
+  return null;
 }
 
 const num = (v: unknown) => (typeof v === "number" ? v : null);
@@ -44,7 +55,7 @@ const one = (r: Record<string, unknown>, dir?: string): Generation => {
   const n = num(r.n), health = str(r.health);
   return {
     n, at: str(r.at), product: str(r.product), health, reason: str(r.reason), log: str(r.log),
-    log_tail: health === "failed" && dir !== undefined ? logTail(dir, n) : null,
+    log_tail: health === "failed" && dir !== undefined ? logTail(dir, n, str(r.log)) : null,
     revert_of: num(r.revert_of), lkg: num(r.lkg), data_versions: r.data_versions && typeof r.data_versions === "object" ? (r.data_versions as Record<string, number>) : null,
     reclaimed_bytes: num(r.reclaimed_bytes),
   };

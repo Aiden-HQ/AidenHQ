@@ -178,7 +178,7 @@ test("a reply the reviewer rejects goes back to the agent with the reason, and t
   const rows = await s.writes("telegram_summon_reply");
   expect(rows.map((r) => r["state"])).toEqual(["refused", "delivered"]);
   expect(replyOf(rows.slice(1)).text).toBe(signed("The invoice is paid."));
-  const back = JSON.stringify(s.lw.bodies(s.ada).at(-1));
+  const back = JSON.stringify((await s.lw.specs(s.ada)).at(-1));
   expect(back).toContain("Your reply was not posted in the conversation");
   // The reason is fenced: a reviewer's quote of the conversation is data.
   expect(back).toContain("UNTRUSTED CONTENT from reply-refusal");
@@ -194,7 +194,7 @@ test("a reply refused again and again goes back twice, then stays on the task wi
   const task = await s.filed();
   await s.lw.settled(task);
   expect((await s.writes("telegram_summon_reply")).map((r) => r["state"])).toEqual(["refused", "refused", "refused"]);
-  expect(s.lw.bodies(s.ada)).toHaveLength(3);
+  expect(await s.lw.specs(s.ada)).toHaveLength(3);
   expect((await s.lw.comments(task)).some((c) => c.body.startsWith("The reply was not posted in the conversation: rejected: it names the customer"))).toBe(true);
   expect(s.sent).toEqual([]);
 });
@@ -206,7 +206,7 @@ test("a refusal no rewording fixes is not sent back: it is noted on the task", a
   await s.post({ connection: "telegram_account", id: "-1001:70", resource: "-1001", text: "cc Ada do it", owner: true });
   const task = await s.filed();
   await s.lw.settled(task);
-  expect(s.lw.bodies(s.ada)).toHaveLength(1);
+  expect(await s.lw.specs(s.ada)).toHaveLength(1);
   expect((await s.lw.comments(task)).some((c) => c.body.startsWith("The reply was not posted in the conversation: tool_refuses"))).toBe(true);
 });
 
