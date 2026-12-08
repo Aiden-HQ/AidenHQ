@@ -86,7 +86,8 @@ export async function appView(input: unknown, ctx: HostApi): Promise<unknown> {
     // An app awaiting its first deploy has no address to look at: answer unconfirmed, never the kernel's "isn't running" as a
     // fault. An app that has deployed before is a real refusal (its route went away): keep it.
     const why = err instanceof Error ? err.message : String(err);
-    if (!isNotRunning(why) || (await deployed(ctx, name))) throw err;
+    // A preview's failed build is a failed preview, not an app awaiting its first deploy: only the app's own history decides.
+    if (!isNotRunning(why) || why.includes("(a preview)") || (await deployed(ctx, name))) throw err;
     return { app: name, path, unconfirmed: true, error: awaitingDetail(name) };
   }
 }

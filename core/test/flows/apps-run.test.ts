@@ -1028,11 +1028,22 @@ test("an app with no deploy on this core yet reads pending, and app_check/app_re
 test("a first deploy that never lands past the window raises an incident, and the first deploy that then lands closes it", async () => {
   const a = await runWorld();
   h = a;
-  // `pad` becomes a stateless app with a repository: one the reconcile pass is due to deploy first. An ask already waits on it
-  // (as if its build were under way), so the pass files nothing and the test drives the health look alone.
+  // `pad` becomes a stateless app with a repository: one the reconcile pass is due to deploy first. An ask already waits on it,
+  // so the pass files nothing and the test drives the health look alone.
   await a.q(`update core.apps set decl = decl || '{"own_repo":"example-org/pad","stateful":false}'::jsonb where workspace_id = $1 and name = 'pad'`, [a.ws]);
   await mod(a, "insert into <m>.pending_deploys (app, req) values ('pad', 'waiting')");
   const incidents = async () => (await mod(a, "select kind, closed_at is not null as closed from <m>.incidents order by id")) as { kind: string; closed: boolean }[];
+  // A first deploy still building (its ask waits, or a deploy claim is fresh) has no deploys row yet and is not stalled: a slow
+  // build is the launcher's own 30-minute limit to report. Inside the window none of the three looks starts one.
+  for (const position of ["p1", "p2"]) {
+    const busy = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position, kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
+    if (!("ok" in busy)) throw new Error(JSON.stringify(busy));
+  }
+  expect(await mod(a, "select app from <m>.pending_first_deploy where app = 'pad'")).toEqual([]);
+  // The build finishes with nothing to show (its ask goes and nothing was recorded) and the pass's own auto-deploy ask is under
+  // way, so it files nothing new: the app has no deploy row and nothing in progress, and the stall is real from now on.
+  await mod(a, "delete from <m>.pending_deploys where app = 'pad'");
+  await mod(a, "insert into <m>.auto_deploys (app, sha, token, filed_at) values ('pad', null, 'stalled', now())");
   // The first look marks the app pending, inside the window: no incident yet, and the app still reads pending.
   const look = (position: string) => a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position, kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
   const r = await look("h1");

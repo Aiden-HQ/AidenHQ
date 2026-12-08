@@ -55,6 +55,14 @@ describe("reading the platform's answers", () => {
     expect(byName("eps")).toEqual({ tone: "idle", word: "Not ready yet" });
   });
 
+  it("shows an open incident, preferring the app's current readiness over a last deploy that failed", () => {
+    const { apps } = readApps([{ name: "zeta", module: "apps-platform", owner: "app-maintainer", state: "unknown", detail: "its module is not loaded", status: { state: "unknown", detail: "its module is not loaded" }, last: { gen: 2, state: "failed", at: "2026-12-06T09:00:00Z" }, incident: { kind: "first_deploy_stalled", detail: "no first deploy landed", opened_at: "2026-12-08T10:00:00Z" } }]);
+    // The incident's own field is `opened_at`, and it survives (a bare `at` used to drop it).
+    expect(apps[0]?.incident).toEqual({ kind: "first_deploy_stalled", detail: "no first deploy landed", opened_at: "2026-12-08T10:00:00Z" });
+    // Not loaded now beats a failed deploy in history: the platform's current word, not "Its last deploy failed".
+    expect(appStatus(apps[0]!)).toEqual({ tone: "idle", word: "Not ready yet" });
+  });
+
   it("takes the build records from the rows' `build` (a build-only row is no app), and drops a malformed one", () => {
     const build = { name: "tracker", title: "Tracker", task: "T-9", builder: "claude", stage: "design", updated_at: 5, designs: [{ name: "A", does: "Dense", image: "/x.png" }, { name: 1 }], checks: { code: true } };
     const rows = [{ name: "alpha", status: null, last: null, build }, { name: "bad", status: null, last: null, build_only: true, build: { name: "bad", stage: "plan" } }, { name: "hire", status: null, last: null, build_only: true, build: { ...build, name: "hire", kind: "teammate" } }];

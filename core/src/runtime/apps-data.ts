@@ -71,11 +71,14 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     );
     const r = rows[0];
     if (!r) throw new HostRefused(`no enabled app ${name}`);
-    // An app whose module is not loaded yet is unknown, not missing: name that, so a caller can tell it from a typo.
-    const unready = notReady(name, { module: String(r.module), enabled: r.loaded_enabled === true, state: String(r.module_state) });
-    if (unready) throw new HostRefused(unready);
     const decl = Declared.parse(r.decl);
-    return { name: String(r.name), owner: String(r.owner), address: typeof r.address === "string" ? r.address : null, gen: r.gen === null ? null : Number(r.gen), ...(decl.api ? { api: decl.api } : {}), ...(decl.checks ? { checks: decl.checks } : {}) };
+    // The module's readiness travels with the row; `appOf` answers it only once the caller is authorized (`unready`).
+    const unready = notReady(name, { module: String(r.module), enabled: r.loaded_enabled === true, state: String(r.module_state) });
+    return { name: String(r.name), owner: String(r.owner), address: typeof r.address === "string" ? r.address : null, gen: r.gen === null ? null : Number(r.gen), ...(unready ? { unready } : {}), ...(decl.api ? { api: decl.api } : {}), ...(decl.checks ? { checks: decl.checks } : {}) };
+  };
+  /** Refuses a row whose module is not ready: after the caller's own checks, so its reason (which names the module) never leaks. */
+  const requireReady = (app: { name: string; unready?: string }) => {
+    if (app.unready) throw new HostRefused(app.unready);
   };
   // The app's owner, or the apps platform's own agents (the apps platform's rule for everything an app's people touch).
   const maintains = (call: LiveCall, who: { key: string; module: string; app?: string }, app: { name: string; owner: string }) => {
@@ -139,6 +142,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     } catch (e) {
       throw new HostRefused(errText(e));
     }
+    requireReady(app);
     return deliver(app, who.key, { method: "GET", path: a.path, deadline: call.deadline }, "member");
   });
 
@@ -151,6 +155,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     const who = await whoOf(call);
     if (who.app !== undefined && who.app !== a.name) throw new HostRefused(`app ${who.app} looks only at itself, not at app ${a.name}`);
     let app = await appOf(a.name);
+    requireReady(app);
     if (a.gen !== undefined) {
       let lookup: string | undefined;
       const now = await d.port.status(a.name).catch((e: unknown) => ((lookup = `the launcher's status could not be read (${errText(e).slice(0, 120)})`), null));
@@ -217,6 +222,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
       } catch (e) {
         throw new HostRefused(errText(e));
       }
+      requireReady(app);
       return deliver(app, who.key, { method: a.method, path: a.path, deadline: call.deadline, ...(a.body !== undefined ? { body: a.body } : {}) }, a.role ?? "admin");
     }),
   );
@@ -240,6 +246,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     const who = await whoOf(call);
     const app = await appOf(a.name);
     if (who.app !== undefined || who.key !== app.owner) throw new HostRefused(`only ${app.name}'s owner (${app.owner}) can run commands in it`);
+    requireReady(app);
     if (!SCRIPT.test(a.script)) throw new HostRefused(`bad script name "${a.script}" (lowercase letters, digits, ':', '_', '-')`);
     const run = d.port.run;
     if (!run) throw new HostRefused("this install's deploy port cannot run commands inside an app yet");
@@ -261,6 +268,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     const who = await whoOf(call);
     const app = await appOf(a.name);
     if (who.app !== undefined || who.key !== app.owner) throw new HostRefused(`only ${app.name}'s owner (${app.owner}) can read a command's result in it`);
+    requireReady(app);
     const r = runs.get(a.handle);
     if (!r || r.app !== app.name) throw new HostRefused(`no run ${a.handle} of ${app.name} is known (the kernel restarted since, or it ended over an hour ago): check the app's logs and state before running it again`);
     return answer(a.handle, r);
@@ -283,6 +291,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     const who = await whoOf(call);
     const app = await appOf(name);
     if (!maintains(call, who, app)) throw new HostRefused(`only ${app.owner} (its owner) or the apps platform's own agents handle ${name}'s people roles`);
+    requireReady(app);
     const { rows } = await d.store.pool.query("select host, default_role from core.app_access where workspace_id = $1 and app = $2", [d.ws, name]);
     if (!rows[0]?.host) throw new HostRefused(`${name} isn't a shared app: it has no people roles`);
     return { who, app, host: String(rows[0].host), defaultRole: String(rows[0].default_role) };

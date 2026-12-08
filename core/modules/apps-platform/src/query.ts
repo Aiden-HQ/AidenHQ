@@ -58,6 +58,9 @@ export async function appApi(input: unknown, ctx: HostApi): Promise<unknown> {
     if (!said) throw err;
     return { ok: false, error: said };
   }
+  // The kernel answers a refused write as `{ refused }` (its `before()` wrapper), never by throwing: the same not-ready state
+  // read from the app's history applies to it.
   const no = Refused.safeParse(r);
-  return no.success ? { ok: false, error: no.data.refused } : Reply.parse(r);
+  if (no.success) return { ok: false, error: (await whyNotServing(ctx, a.name, no.data.refused)) ?? no.data.refused };
+  return Reply.parse(r);
 }

@@ -120,12 +120,12 @@ export async function list(ctx: HostApi): Promise<unknown> {
       const name = String(a.name);
       const build = builds.get(name);
       builds.delete(name);
-      const open = (await ctx.db.query("select kind, detail, opened_at::text as at from incidents where app = $1 and closed_at is null", [name])).rows[0];
+      const open = (await ctx.db.query("select kind, detail, opened_at::text as opened_at from incidents where app = $1 and closed_at is null", [name])).rows[0];
       const past = await history(ctx, name);
       // No generation on this core yet (a cutover starts a fresh deploy history): say pending, never `status: null`. An app
       // whose module is not loaded is listed with its reason (the kernel's `state`/`detail`), unknown rather than missing.
       const now = isMap(a) && a.state === "unknown" ? { state: "unknown", detail: String(a.detail ?? "") } : past.length ? await status(ctx, name) : awaiting(name);
-      return { ...a, status: now, last: past[0] ?? null, ...(open ? { incident: { kind: String(open.kind), detail: String(open.detail), at: String(open.at) } } : {}), ...(build ? { build } : {}) };
+      return { ...a, status: now, last: past[0] ?? null, ...(open ? { incident: { kind: String(open.kind), detail: String(open.detail), opened_at: String(open.opened_at) } } : {}), ...(build ? { build } : {}) };
     }),
   );
   return [...listed, ...[...builds.values()].map((build) => ({ name: isMap(build) ? build.name : "", status: null, last: null, build_only: true, build }))];

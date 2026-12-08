@@ -503,12 +503,17 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       [d.ws, name],
     );
     if (!rows[0]) throw new HostRefused(`no enabled app ${name}: app_list names them`);
-    const unready = notReady(name, { module: String(rows[0].module), enabled: rows[0].loaded_enabled === true, state: String(rows[0].module_state) });
-    if (unready) throw new HostRefused(unready);
+    // A preview is not one of core.apps: it has no module of its own and its address is its parent's preview route. Only the
+    // declared app's own readiness is named here, never a preview answered as "awaiting its first deploy".
+    const preview = name !== String(rows[0].name);
+    if (!preview) {
+      const unready = notReady(name, { module: String(rows[0].module), enabled: rows[0].loaded_enabled === true, state: String(rows[0].module_state) });
+      if (unready) throw new HostRefused(unready);
+    }
     const candidate = gen === undefined ? undefined : await d.port.status(name);
     const mine = candidate && candidate.gen === gen && candidate.state === "running" ? candidate : undefined;
     const address = gen === undefined ? z.string().nullable().parse(rows[0].address) : (mine?.address ?? null);
-    return { app: String(rows[0].name), status: gen === undefined ? undefined : (mine ?? null), key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address };
+    return { app: String(rows[0].name), preview, status: gen === undefined ? undefined : (mine ?? null), key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address };
   };
   // What a page check plans from: whether the app runs healthy, where its health answers, whether people open it, its agent API's paths.
   add("apps.facts", z.strictObject({ name: SEEN, gen: z.number().int().positive().optional() }), async (call, a) => {
@@ -580,7 +585,9 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
         }
       })();
       const v = await viewer(call, a.target.app, a.target.gen);
-      if (!v.address) throw new HostRefused(`app ${a.target.app} isn't running: deploy or restart it first`);
+      // A preview's own build that never got running is a failed preview, not an app awaiting its first deploy: the module tells
+      // them apart from the deploy history (`app_view`).
+      if (!v.address) throw new HostRefused(`app ${a.target.app}${v.preview ? " (a preview)" : ""} isn't running: deploy or restart it first`);
       const origin = `http://${v.address}`;
       at = { url: `${origin}${path}`, origin, network: { app: a.target.app }, as: { app: a.target.app, key: v.key } };
     } else {

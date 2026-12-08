@@ -85,6 +85,14 @@ async function look(ctx: HostApi, position: string, now: number): Promise<{ call
     if (!last) {
       // Only an app due an automatic first deploy can stall one; a launcher that cannot answer is the platform's fault, never it.
       if (l.first !== true || l.fault !== undefined) continue;
+      // A first deploy whose image is still building, or whose deploy a claim holds, has no deploys row yet and is not stalled:
+      // a slow build is the launcher's to finish, and its own BUILD limit (30 min) reports the failure. Counting it as stalled
+      // would wake the incident routine for a deploy that is progressing normally.
+      const progress = await ctx.db.query(
+        "select exists (select 1 from pending_deploys p where p.app = $1) or exists (select 1 from ops o where o.app = $1 and o.since > now() - make_interval(secs => $2)) as working",
+        [l.name, CLAIM_STALE_S],
+      );
+      if (progress.rows[0]?.working === true) continue;
       const key = await firstDeployStalled(ctx, l.name, now);
       if (!key) continue;
       filed.push(key);
