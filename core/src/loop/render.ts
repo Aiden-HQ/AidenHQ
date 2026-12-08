@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { TOOL_NAME } from "../kinds/index.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
+import { cutComment, leftOut } from "./thread.ts";
 
 // Pure: context → request. Everything stable per (agent, prompts, handbook, module prompts, skills, tools) goes in the
 // prefix, in a fixed order with byte-order sorts, so the provider's prompt cache holds across work items; everything
@@ -84,6 +85,8 @@ export type Context = {
   sources: { connection: string; guide: string }[];
   down: Down[];
   thread: Line[];
+  // How many older comments the thread left out for length (thread.ts).
+  threadLeftOut?: number;
   inputs: Line[];
 };
 
@@ -126,7 +129,8 @@ export function render(c: Context, o: { chat: boolean }): { instructions: string
       }
     }
   };
-  const input = [...contextBlocks(c).map(user), ...c.thread.map(line), ...c.inputs.map(line)];
+  const note = leftOut(c.threadLeftOut ?? 0);
+  const input = [...contextBlocks(c).map(user), ...(note ? [user(note)] : []), ...c.thread.map((l) => line({ ...l, text: cutComment(l.text) })), ...c.inputs.map(line)];
   return { instructions, input, tools };
 }
 

@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
 import { fileDeploySettled } from "../../../src/events/index.ts";
+import { TaskId } from "../../../src/kinds/index.ts";
+import { moduleWaits } from "../../../src/runtime/task-waits.ts";
 import { Selector, syncModuleSubscriptions } from "../../../src/work/index.ts";
 import { until } from "../../../test/until.ts";
 import { githubWorld, type GithubWorld } from "../../../test/github-world.ts";
@@ -37,6 +39,20 @@ test("an open PR arms the wait, its merge comments on the waiting task once, and
   const waits = (await w.h.db.owner.pool.query('select task, repo, number from "mod_github".task_waits')).rows;
   expect(waits).toHaveLength(1);
   const task = String(waits[0]?.task);
+  // The kernel's follow-up check asks the module (`hook:waits`), since the wait lives in the module's own tables.
+  const holds = async (t: string) => {
+    const r = await w.h.host.workers.invoke("github", "hook:waits", { task: t }, 20_000, {});
+    if (!("ok" in r)) throw new Error(`hook:waits: ${r.why}`);
+    return r.value;
+  };
+  expect(await holds(task)).toEqual({ armed: true });
+  expect(await holds("00000000-0000-0000-0000-000000000000")).toEqual({ armed: false });
+  // The kernel's port asks every loaded module with code; those without the hook hold none.
+  const logs: string[] = [];
+  const port = moduleWaits(w.h.host, (m) => void logs.push(m));
+  expect(await port(TaskId.parse(task))).toBe(true);
+  expect(await port(TaskId.parse("00000000-0000-0000-0000-000000000000"))).toBe(false);
+  expect(logs).toEqual([]);
 
   // Another PR, a comment, or a non-close changes nothing.
   expect(await deliver(w, [closed("1", "pull_request.closed", { number: 8, merged: true }), closed("2", "pull_request.synchronize", { number: 7 })])).toEqual([]);
@@ -45,6 +61,7 @@ test("an open PR arms the wait, its merge comments on the waiting task once, and
   // A re-delivery returns what the first one owed, and the wait is gone.
   expect(await deliver(w, [closed("3", "pull_request.closed", { number: 7, merged: true })])).toEqual(first);
   expect(await deliver(w, [closed("4", "pull_request.closed", { number: 7, merged: true })])).toEqual([]);
+  expect(await holds(task)).toEqual({ armed: false });
 
   state = "closed";
   expect(await w.call("github_wait", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { armed: false, now: "GitHub: acme/api#7 merged." } });
