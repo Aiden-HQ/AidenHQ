@@ -97,7 +97,7 @@ version); each target to fix gets one task for the whole briefing, marker `secur
    fixes arrive by upgrading) and leave a closed one as it is. Any other row with `out_of_scope_reason` set is
    **not** resolved and never closes a fix task as fixed, whatever its other findings say: find the task by the same markers
    (`task_search` for `security:finding:<finding_id>`, then `security:target:<target>` and `security:private:<target>`). If it
-   is open, yours and lists this finding, comment "the image is no longer scanned (left scope on <date>)" and leave it open.
+   is open, yours and lists this finding, comment "no longer inspected: <out_of_scope_reason> (left scope on <date>)" and leave it open.
    If it is closed but lists this finding and was closed as fixed, `task_comment` with `reopen: true` saying the finding is
    back as out of scope — a retirement the old rules recorded as a fix is undone here, while a task closed on other evidence
    of the fix (a release bump, a comment naming the change) stays closed. The finding and its change rows re-deliver
