@@ -965,4 +965,4 @@ function computersMaxOf(v: unknown): number {
 }
 export { publishAppCode, type OwnerWrite } from "./app-publish.ts";
 export { sharePort } from "./share-port.ts";
-export { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, type SandboxOpts } from "./computers.ts";
+export { computersOpts, githubRepoOf, installApps, listedRepos, moduleFetchRemote, moduleFetchToken, provisionInstanceRepo, repoSettings, type SandboxOpts } from "./computers.ts";

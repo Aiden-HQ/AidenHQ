@@ -70,6 +70,30 @@ export function repoSettings(get: (key: string) => unknown): { agentsOrgs(): str
   return { agentsOrgs: () => [text("github_fleet_org"), "local"].filter((o): o is string => Boolean(o)), instanceRepo: () => text("instance_repo"), productRepo: () => text("github_product_repo") };
 }
 
+// A GitHub repository URL as the owner writes it: an optional `.git` and a trailing slash.
+const GITHUB_URL = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/;
+
+/** The `owner/name` a GitHub repository URL names, with or without `.git` and a trailing slash; undefined for another host. */
+export function githubRepoOf(url: string): string | undefined {
+  const repo = GITHUB_URL.exec(url);
+  return repo ? `${repo[1]}/${repo[2]}` : undefined;
+}
+
+/** How a module pin's own repository (`owner/name`) becomes the clone URL its fetch uses: the local arm for `local/…`, GitHub otherwise. */
+export function moduleFetchRemote(vault: ReturnType<typeof fileVault>, o: { dataDir: string; owner?: () => Promise<string | undefined> }): (repo: string) => string {
+  const host = codeHostFor({ local: localCodeHost(join(o.dataDir, "codehost-local")), github: githubCodeHost((name) => vault.get(name), o.owner ? { owner: o.owner } : {}) });
+  return (repo) => host.remote(repo);
+}
+
+/** The kernel's one GitHub credential for a module fetch from an owned URL: the App where installed, else the owner's sign-in. */
+export function moduleFetchToken(vault: ReturnType<typeof fileVault>, owner: () => Promise<string | undefined>): (url: string) => Promise<string | undefined> {
+  const github = githubCodeHost((name) => vault.get(name), { owner });
+  return async (url) => {
+    const repo = githubRepoOf(url);
+    return repo ? (await github.as(repo, "read")).token || undefined : undefined;
+  };
+}
+
 /**
  * The repositories the loaded official modules list (legacy's `listed_repos`, the Maintainer's and Ship's): each setting that declares
  * `repos`, a JSON pointer into its value, where an array holds `owner/name` strings or `{ repo }` objects and an object is keyed by

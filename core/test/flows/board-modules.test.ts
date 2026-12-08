@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isRefusal, moduleRoutes, refusalBody, statusOf, type LibraryPort, type Route } from "../../src/board/index.ts";
 import { InputError } from "../../src/board/index.ts";
-import { catalogue, fetchLocal, fetchThirdParty, libraryListings, listedAt, loadModules, marketplacesOf, pinnedRoots, suggestions, type FetchOpts, type ModuleDirs, type Registry, type Run } from "../../src/modhost/index.ts";
+import { catalogue, fetchLocal, fetchThirdParty, libraryListings, listedAt, loadModules, marketplacesOf, pinnedRoots, resolveRef, suggestions, type FetchOpts, type ModuleDirs, type Registry, type Run } from "../../src/modhost/index.ts";
 import { seedDefault, type ModuleFacts, type SettingsPorts } from "../../src/settings/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
@@ -479,6 +479,62 @@ test("the credential helper and local paths reach only a repository the owner na
   const otherSha = other.commit({ "manifest.yaml": manifest("other") });
   expect(await fetchThirdParty(f, w.root, "other", { url: other.dir, path: "", sha: otherSha })).toMatchObject({ refused: expect.any(String) });
   expect(existsSync(join(w.root, "third-party", "other"))).toBe(false);
+});
+
+test("a local module pin fetch carries the owner's credential helper", async () => {
+  const repo = fakeRepo();
+  const sha = repo.commit(kitFiles("Pinned handbook."));
+  const seen: { argv: string[]; env: Record<string, string> }[] = [];
+  const recording: Run = async (argv, o) => {
+    seen.push({ argv, env: o.env });
+    const p = Bun.spawnSync(argv, { env: o.env, stdin: "ignore" });
+    if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    return Buffer.from(p.stdout);
+  };
+  const got = await fetchLocal({ cacheDir: temp("ahq-cache-"), credentialHelper: "!owner-helper", token: async () => "token-123", run: recording }, temp("ahq-root-"), { url: repo.dir }, "kit", sha);
+  if ("refused" in got) throw new Error(got.refused);
+  const fetches = seen.filter((s) => s.argv.includes("fetch"));
+  expect(fetches.length).toBeGreaterThan(0);
+  for (const { argv, env } of fetches) {
+    expect(argv).toContain("credential.helper=!owner-helper");
+    expect(argv).toContain("credential.useHttpPath=true");
+    expect(env.AIDENHQ_GIT_TOKEN).toBe("token-123");
+  }
+});
+
+test("a marketplace ref still resolves when no credential can be minted", async () => {
+  const repo = fakeRepo();
+  repo.commit(kitFiles("Handbook."), 8);
+  let asked = 0;
+  const seen: { argv: string[]; env: Record<string, string> }[] = [];
+  const recording: Run = async (argv, o) => {
+    seen.push({ argv, env: o.env ?? {} });
+    const p = Bun.spawnSync(argv, { env: o.env, stdin: "ignore" });
+    if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    return Buffer.from(p.stdout);
+  };
+  const f: FetchOpts = { cacheDir: temp("ahq-cache-"), credentialHelper: "!owner-helper", token: async () => { asked += 1; throw new Error("the GitHub App is not set up"); }, run: recording };
+  // An owner-named (owned) marketplace whose credential lookup fails is still read, anonymously, not refused: a public
+  // repository must not depend on the App's answer.
+  const got = await resolveRef(f, repo.dir, "main");
+  if ("refused" in got) throw new Error(got.refused);
+  expect(got.sha).toMatch(/^[0-9a-f]{40}$/);
+  expect(asked).toBe(1);
+  const fetches = seen.filter((x) => x.argv.includes("fetch"));
+  expect(fetches.length).toBe(1);
+  expect(fetches[0]!.env.AIDENHQ_GIT_TOKEN).toBeUndefined();
+});
+
+test("a public third-party fetch never asks for a credential", async () => {
+  const repo = fakeRepo();
+  const sha = repo.commit({ "modules/pub/manifest.yaml": manifest("pub") });
+  let asked = 0;
+  const f: FetchOpts = { cacheDir: temp("ahq-cache-"), credentialHelper: "!owner-helper", token: async () => { asked += 1; return "token-123"; } };
+  // `owned` absent is the third-party path: a public source is read without the install's credential.
+  const got = await fetchThirdParty(f, temp("ahq-root-"), "pub", { url: `file://${repo.dir}`, path: "modules/pub", sha }).catch((e: unknown) => ({ refused: String(e) }));
+  // The file protocol is refused for a source the owner did not name, and no credential was minted for it either.
+  expect("refused" in got).toBe(true);
+  expect(asked).toBe(0);
 });
 
 test("an agent turning on an installed third-party module waits for the owner, before the host has loaded it", async () => {

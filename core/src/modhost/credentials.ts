@@ -399,3 +399,30 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     },
   };
 }
+
+/**
+ * The owner's saved GitHub sign-in read directly from the vault, before a module host exists: the local module pins load
+ * ahead of `startCore` (a cold boot with a saved pin and an empty cache), so `CredentialStore.get` is not available yet.
+ * The default account's access token, as saved: undefined when it is no longer good (due to expire within
+ * `REFRESH_AHEAD_MS`), because no refresh runs here and an expired token must not be handed to git.
+ */
+export function savedGitHubToken(d: { store: Store; ws: WorkspaceId; vault: Vault }): Promise<string | undefined> {
+  return (async () => {
+    const { rows } = await d.store.pool.query("select account from core.connection_accounts where workspace_id = $1 and connection = 'github' and is_default limit 1", [d.ws]);
+    const account = z.string().safeParse(rows[0]?.account).data;
+    if (!account) return undefined;
+    const raw = d.vault.get(`${connectionDir(d.ws, "github")}/${account}.json`);
+    if (!raw) return undefined;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+    const token = StoredToken.safeParse(parsed);
+    if (!token.success) return undefined;
+    const t = token.data;
+    if (t.expires_at !== undefined && t.expires_at - REFRESH_AHEAD_MS <= Date.now()) return undefined;
+    return t.access_token;
+  })();
+}

@@ -1,16 +1,17 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { loadConfig, type Config } from "../config/index.ts";
 import { firstRunRoutes, search } from "../board/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { kernelFacts } from "./facts.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
-import { adapterClient, detectSandbox, fileVault, isolatedRunner, netPolicy, ownServiceUrl, placeLocal, type Registry } from "../modhost/index.ts";
+import { adapterClient, detectSandbox, fileVault, isolatedRunner, netPolicy, ownServiceUrl, placeLocal, savedGitHubToken, type Registry } from "../modhost/index.ts";
 import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
+import { computersOpts, installApps, listedRepos, moduleFetchRemote, moduleFetchToken, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
@@ -66,6 +67,18 @@ async function openRouterAccepts(key: string): Promise<boolean> {
   } catch {
     return true;
   }
+}
+
+/** The module library's git fetch: an owned repository gets the kernel's one GitHub credential (the App where installed, else the owner's sign-in) through a helper. */
+type ModuleLibrary = { root: string; fetch: { cacheDir: string; credentialHelper: string; token?: (url: string) => Promise<string | undefined> }; instance?: { url: string }; remote?: (repo: string) => string };
+/**
+ * The module library: fetched third-party and local modules land under `<data>/modules`, fetched with the install's one
+ * GitHub credential. `instance`: the instance repository as its URL, for a host that already resolved it. `remote`: how a
+ * saved local pin's own `repo` becomes its clone URL, for a cold start that loads pins before the settings view exists.
+ */
+export function moduleLibrary(dataDir: string, o: { token?: (url: string) => Promise<string | undefined>; instance?: { url: string }; remote?: (repo: string) => string } = {}): ModuleLibrary {
+  const helper = fileURLToPath(new URL("../../bin/git-credential-token.ts", import.meta.url));
+  return { root: join(dataDir, "modules"), fetch: { cacheDir: join(dataDir, "modules-cache"), credentialHelper: `!bun ${helper}`, ...(o.token ? { token: o.token } : {}) }, ...(o.instance ? { instance: o.instance } : {}), ...(o.remote ? { remote: o.remote } : {}) };
 }
 
 /** `aidenhq kernel`: a held kernel that reports `prepared`, opens when its release has a reopen row, and drains on SIGTERM. */
@@ -165,7 +178,11 @@ export async function runKernel(env: Env): Promise<void> {
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
   const computers = computersOpts(env, { vault, models, chatgpt, ...(claude ? { claude } : {}), classify: (p, status, text) => (p === "chatgpt" ? chatgpt : p === "claude" && claude ? claude : openrouter).classify(status, text), dataDir, ...repos, owner: async () => (await startedCore?.modules?.credentials.get("github"))?.value, listed: () => (startedCore?.modules && startedCore.view ? listedRepos(startedCore.modules, (k) => startedCore?.view?.get(ws, k)) : []) });
   // Fetched third-party modules land in `<data>/modules` (its git cache beside it): the Library lists and installs from it and the module host loads each pin from it.
-  const library = { root: join(dataDir, "modules"), fetch: { cacheDir: join(dataDir, "modules-cache") } };
+  // A cold start loads saved pins before the core exists, so until then the owner's GitHub sign-in is read from the vault.
+  const ownerGithub = async (): Promise<string | undefined> =>
+    startedCore ? (await startedCore.modules?.credentials.get("github"))?.value : savedGitHubToken({ store: lcStore, ws, vault });
+  // The same code host that serves GitHub remotes (the local arm, for `local/<name>`) resolves a saved pin's repository.
+  const library = moduleLibrary(dataDir, { token: moduleFetchToken(vault, ownerGithub), remote: moduleFetchRemote(vault, { dataDir, owner: ownerGithub }) });
   // The owner's Update now and Retry go through the same loop the hourly check does (a fresh one per call: it bills its own review).
   // The loop reads the billing and settings view from the core once it exists; the Board starts inside startCore.
   let startedCore: Awaited<ReturnType<typeof startCore>> | undefined;

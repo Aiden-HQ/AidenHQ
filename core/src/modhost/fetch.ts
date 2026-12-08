@@ -15,7 +15,7 @@ import { treeDigest, type PinnedDir } from "./registry.ts";
 export type Where = { url: string; path: string; sha: string; owned?: boolean };
 /** Runs one command; it throws on a non-zero exit. Injected only to watch the commands. */
 export type Run = (argv: string[], o: { timeoutMs: number; env: Record<string, string> }) => Promise<Buffer>;
-export type FetchOpts = { cacheDir: string; credentialHelper?: string; run?: Run };
+export type FetchOpts = { cacheDir: string; credentialHelper?: string; /** The credential for an owned repository's URL, handed to git in its environment; absent, git runs without one. */ token?: (url: string) => Promise<string | undefined>; run?: Run };
 export type Marketplace = { name: string; at: Where };
 type Refused = { refused: string };
 
@@ -45,11 +45,11 @@ function gitEnv(): Record<string, string> {
 }
 
 /** Git on a cache repository, bounded in time: every config that could reach a credential or another protocol is reset per command, and the helper and the file protocol come back only for a repository the owner named. */
-function git(f: FetchOpts, repo: string, args: string[], o: { owned?: boolean; timeoutMs?: number } = {}): Promise<Buffer> {
+function git(f: FetchOpts, repo: string, args: string[], o: { owned?: boolean; timeoutMs?: number; token?: string } = {}): Promise<Buffer> {
   const owned = o.owned === true;
   const cred = owned && f.credentialHelper ? ["-c", `credential.helper=${f.credentialHelper}`, "-c", "credential.useHttpPath=true"] : [];
   const argv = ["git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", `protocol.file.allow=${owned ? "always" : "never"}`, "-c", "credential.helper=", ...cred, "--git-dir", repo, ...args];
-  return (f.run ?? spawnRun)(argv, { timeoutMs: o.timeoutMs ?? 30_000, env: gitEnv() });
+  return (f.run ?? spawnRun)(argv, { timeoutMs: o.timeoutMs ?? 30_000, env: { ...gitEnv(), ...(o.token ? { AIDENHQ_GIT_TOKEN: o.token } : {}) } });
 }
 async function has(f: FetchOpts, repo: string, sha: string): Promise<boolean> {
   try {
@@ -139,6 +139,22 @@ export function marketplaceEntries(json: unknown, where: string): { name: string
 
 const cacheRepo = (url: string, f: FetchOpts) => join(f.cacheDir, "git", `${short(url)}.git`);
 
+// The credential for an owned URL, minted per fetch: a failure to mint (an App lookup GitHub answered badly, say) leaves
+// the fetch anonymous instead of refusing it, so a public marketplace still reads and a private one fails at git itself.
+// The mint's own error rides along, so a private fetch's refusal names the credential it could not build.
+type Cred = { token?: string; error?: string };
+async function ownedToken(f: FetchOpts, url: string): Promise<Cred> {
+  if (!f.token) return {};
+  try {
+    const token = await f.token(url);
+    return token ? { token } : {};
+  } catch (e) {
+    console.error(`modhost: no credential for ${url}; fetching without one`, errText(e));
+    return { error: errText(e) };
+  }
+}
+const whyCred = (e: unknown, cred: Cred) => (cred.error ? new Error(`${errText(e)} (the module fetch built no GitHub credential: ${cred.error})`) : e);
+
 // The bare cache repository of `url`; one cut off mid-init has no HEAD and is initialised again.
 async function bareRepo(url: string, f: FetchOpts): Promise<string> {
   const repo = cacheRepo(url, f);
@@ -154,11 +170,16 @@ async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string
   if (!SHA.test(w.sha)) throw new Error(`${w.url}: ${JSON.stringify(w.sha)} is not a 40-character sha (a ref is refused)`);
   const repo = await bareRepo(w.url, f);
   if (!(await has(f, repo, w.sha))) {
-    const net = () => ({ owned: w.owned === true, timeoutMs: netMs(deadline) });
+    const cred = w.owned ? await ownedToken(f, w.url) : {};
+    const net = () => ({ owned: w.owned === true, timeoutMs: netMs(deadline), ...(cred.token ? { token: cred.token } : {}) });
     try {
       await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", w.url, w.sha], net());
     } catch {
-      await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", w.url, "+refs/heads/*:refs/remotes/source/*"], net());
+      try {
+        await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", w.url, "+refs/heads/*:refs/remotes/source/*"], net());
+      } catch (e) {
+        throw whyCred(e, cred);
+      }
     }
   }
   if (!(await has(f, repo, w.sha)) || (await git(f, repo, ["rev-parse", "--verify", `${w.sha}^{commit}`])).toString().trim() !== w.sha) throw new Error(`${w.url} has no commit ${w.sha}`);
@@ -174,12 +195,13 @@ const MIN_PIN_AGE_MS = 7 * 24 * 3600_000;
  * comes here (their credential helper applies).
  */
 export async function resolveRef(f: FetchOpts, url: string, ref: string, now: () => number = Date.now): Promise<{ sha: string; date: string } | Refused> {
+  const cred = await ownedToken(f, url);
   try {
     const repo = await bareRepo(url, f);
     // Into a ref of its own: FETCH_HEAD is shared by every fetch into this cache.
     const tmp = `refs/resolve/${randomBytes(8).toString("hex")}`;
     try {
-      await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", url, `${ref}:${tmp}`], { owned: true, timeoutMs: NET_MS });
+      await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", url, `${ref}:${tmp}`], { owned: true, timeoutMs: NET_MS, ...(cred.token ? { token: cred.token } : {}) });
       let sha = (await git(f, repo, ["rev-parse", "--verify", `${tmp}^{commit}`])).toString().trim();
       if (!SHA.test(ref)) {
         const old = (await git(f, repo, ["log", "-1", "--format=%H", `--before=${new Date(now() - MIN_PIN_AGE_MS).toISOString()}`, tmp])).toString().trim();
@@ -192,7 +214,7 @@ export async function resolveRef(f: FetchOpts, url: string, ref: string, now: ()
       await git(f, repo, ["update-ref", "-d", tmp]).catch(() => undefined);
     }
   } catch (e) {
-    return { refused: errText(e) };
+    return { refused: errText(whyCred(e, cred)) };
   }
 }
 
@@ -452,7 +474,7 @@ const PinRow = z.object({ name: z.string().regex(NAME), tier: z.enum(["official"
  * (recomputed, never trusted from the folder name), a third-party one at its sha. `loadModules` reads the result as
  * `pinned`; a source that can't be had is refused there, so the module stays off with the reason on its row.
  */
-export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: string; fetch: FetchOpts; instance?: Instance; marketplaces: Marketplace[] }): Promise<PinnedDir[]> {
+export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: string; fetch: FetchOpts; instance?: Instance; /** Where a pin's own repository is fetched from, when the install passed no `instance` (a cold start: the saved pin names it). */ remote?: (repo: string) => string; marketplaces: Marketplace[] }): Promise<PinnedDir[]> {
   const { rows } = await store.pool.query("select name, tier, source from core.modules where workspace_id = $1 and enabled and source is not null order by name", [ws]);
   const out: PinnedDir[] = [];
   for (const raw of rows) {
@@ -469,8 +491,11 @@ export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: stri
         if (s.path !== `modules/${name}`) return { refused: `${name}: its pin names ${s.path}, not modules/${name}` };
         const at = join(o.root, "local", name, s.digest.slice("sha256:".length));
         if (!existsSync(at)) {
-          if (!o.instance) return { refused: `${name}: no instance repository to fetch it from` };
-          const fetched = await fetchLocal(o.fetch, o.root, o.instance, name, s.sha);
+          // The saved pin names the repository it came from, so a cold start (a restored database, an empty pin store)
+          // recovers it even before the kernel has a settings view to read the instance repo.
+          const url = o.instance?.url ?? o.remote?.(s.repo);
+          if (!url) return { refused: `${name}: no instance repository to fetch it from` };
+          const fetched = await fetchLocal(o.fetch, o.root, { url }, name, s.sha);
           if ("refused" in fetched) return fetched;
         }
         const have = existsSync(at) ? (() => { try { return digestOf(at); } catch (e) { return errText(e); } })() : "missing";

@@ -47,7 +47,7 @@ export { appLogin, appSchema, appSources, appTokenSecret, mountAppCalls, type Ap
 export { accessView, knownRoles, log as logRole, lockRole, setRole } from "./app-roles.ts";
 export { canaryApp, checkTestSession, endTestSession, mintTestSession, TestUser } from "./test-sessions.ts";
 export { AppIdentity, MyApps, appUrl, appUrls, createGate, doorService, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type Gate, type GateDeps } from "./gate.ts";
-export { connectionDir, credentialStore, type Credential } from "./credentials.ts";
+export { connectionDir, credentialStore, savedGitHubToken, type Credential } from "./credentials.ts";
 export { createExecutor } from "./executor.ts";
 export type { AppMint, AppMints, GithubAppId } from "./app-account.ts";
 export { planNeed } from "./app-account.ts";
@@ -101,7 +101,7 @@ export type ModuleHostOpts = {
   instance?: { agentRules: Record<string, string> };
   // Where pinned modules are fetched to (`data/modules`) and how: each enabled module with a saved source loads from its
   // pin, or is refused, never from an unpinned folder of the same name. Absent, saved pins are not resolved here.
-  pins?: { root: string; fetch: FetchOpts; instance?: Instance };
+  pins?: { root: string; fetch: FetchOpts; instance?: Instance; /** Where a saved pin's own repository is fetched from, absent `instance` (a cold start: the pin names it). */ remote?: (repo: string) => string };
   now?(): Date;
   // Where the kernel reaches a module's own service; default its container on the module's network (phase 7 joins it).
   serviceUrl?(module: string, service: string, port: number): string;
