@@ -9,7 +9,9 @@ set -uo pipefail
 U="${REHEARSAL_USER:-$(ls -d /home/*/aidenhq 2>/dev/null | head -1 | cut -d/ -f3)}"; [ -n "$U" ] || { echo "no /home/<user>/aidenhq: set REHEARSAL_USER" >&2; exit 1; }
 CAP="${1:-60}"; H=/home/$U; LOG=/srv/rehearsal/spend.log; BASEF=/srv/rehearsal/spend.since; LEGF=/srv/rehearsal/spend.legacy
 # The baseline (an ISO time) is the rehearsal's, kept across restarts (a reboot must not reset the cap); `reset` starts a new one.
-[ "${2:-}" = reset ] && rm -f "$BASEF" "$LEGF"
+[ "${2:-}" = reset ] && rm -f "$BASEF" "$LEGF" /srv/rehearsal/spend.baseline
+# A guard of the old format (spend.baseline, an account usage) keeps its rehearsal's start: the file's own time.
+[ -s "$BASEF" ] || [ ! -s /srv/rehearsal/spend.baseline ] || date -u -r /srv/rehearsal/spend.baseline +%Y-%m-%dT%H:%M:%SZ >"$BASEF"
 [ -s "$BASEF" ] || { date -u +%Y-%m-%dT%H:%M:%SZ >"$BASEF"; echo "$(date -u +%T) baseline $(cat "$BASEF") cap +$CAP (this VM's ledgers)" >>"$LOG"; }
 since="$(cat "$BASEF")"
 # Legacy's part, remembered: the cutover retires legacy's ledger, and its spend still counts.
@@ -20,8 +22,9 @@ legacy() {
   fi
   cat "$LEGF" 2>/dev/null || echo 0
 }
+# Billed spend as the board's ledger counts it: no open reservation, and no sandbox envelope (its calls are counted themselves).
 core() {
-  docker exec aidenhq-postgres-1 sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -c "select coalesce(sum(coalesce(cost_usd, reserved_usd)), 0) from core.spend where at >= timestamptz '"'$since'"'"' 2>/dev/null || echo 0
+  docker exec aidenhq-postgres-1 sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -c "select coalesce(sum(s.cost_usd), 0) from core.spend s where s.at >= timestamptz '"'$since'"' and s.status <> '"'reserved'"' and not (s.parent_id is null and s.component is not distinct from '"'sandbox'"' and s.effect_key not like '"'%:call'"')"' 2>/dev/null || echo 0
 }
 while :; do
   l="$(legacy)"; c="$(core)"

@@ -20,7 +20,9 @@ echo "files holding an OpenRouter key outside the vault (must be none):"
 # A real key's shape (the prefix alone is in docs and tests): one match stops the backup, and so does a scan that cannot run.
 # Read through a container, as backup.sh reads them: agent boxes leave root-owned files in the runner state the service user cannot open.
 # --mount (unlike -v) refuses a missing source instead of creating it as root; an absent runner state is simply not scanned.
-runner=~/.local/state/aidenhq-runner; mounts=(--mount "type=bind,src=$PWD/data,dst=/scan/data,readonly"); dirs=(/scan/data)
+# The runner state backup.sh archives: config/runner.yaml's state_dir, else the default.
+runner=; [ ! -f config/runner.yaml ] || runner="$(sed -n 's/^state_dir:[[:space:]]*//p' config/runner.yaml | tr -d "\"'" | head -1)"
+runner="${runner:-~/.local/state/aidenhq-runner}"; runner="${runner/#\~/$HOME}"; mounts=(--mount "type=bind,src=$PWD/data,dst=/scan/data,readonly"); dirs=(/scan/data)
 [ ! -d "$runner" ] || { mounts+=(--mount "type=bind,src=$runner,dst=/scan/runner,readonly"); dirs+=(/scan/runner); }
 hits="$(docker run --rm --network none "${mounts[@]}" --entrypoint grep "$PG18" \
   -rIlE 'sk-or-v1-[0-9a-f]{32,}' "${dirs[@]}" --exclude-dir=node_modules --exclude-dir=.git </dev/null 2>"$out/.scan.err")" && rc=0 || rc=$?
