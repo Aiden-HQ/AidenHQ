@@ -331,7 +331,8 @@ async function onResync(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deliv
       : undefined;
     if (!kind) continue;
     // A PR never seen opened gets its title and description as its opening event would carry them: the review reads them as the PR's intent.
-    const said = kind === "pull_request.opened" ? await readTool(ctx, "github", "github_issue_read", { repo, number: p.number }) : undefined;
+    // A read that fails leaves the review without them rather than holding up the whole resync.
+    const said = kind === "pull_request.opened" ? await readTool(ctx, "github", "github_issue_read", { repo, number: p.number }).catch(() => undefined) : undefined;
     const words = isMap(said) && typeof said.title === "string" ? { text: `${said.title}\n\n${text(said.body)}`.slice(0, 2000) } : {};
     out.push(...(await onEvent(ctx, tx, entry, { position: e.position, kind, body: { resource: repo, author: text(p.author), data: p, ...words } }, false)));
   }
