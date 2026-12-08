@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFile } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NODE_DIR } from "./node-dir.ts";
@@ -60,6 +60,8 @@ case "$url" in
   */v1/health/reach)
     mod="$(printf '%s' "$data" | sed -n 's/.*"module":"\\([^"]*\\)".*/\\1/p')"
     service="$(printf '%s' "$data" | sed -n 's/.*"service":"\\([^"]*\\)".*/\\1/p')"
+    hosts="$(printf '%s' "$data" | sed -n 's/.*"hosts":\\[\\(.*\\)\\].*/\\1/p')"
+    [ -n "$HOSTS" ] && printf '%s|%s\\n' "$mod/$service" "$hosts" >> "$HOSTS"
     verdict=""; [ -f "$REACH" ] && verdict="$(sed -n "s|^$mod/$service=||p" "$REACH" | head -1)"
     case "$verdict" in
       fail*) body="{\"ok\":false,\"error\":\"\${verdict#fail:}\"}";;
@@ -129,7 +131,7 @@ function run(dir) {
   return new Promise((resolve) => {
     execFile("bash", [join(dir, "scripts/healthcheck.sh")], {
       cwd: dir,
-      env: { ...process.env, PATH: `${join(dir, "bin")}:${NODE_DIR}:/usr/bin:/bin`, HOME: join(dir, "home"), EXECSTART: join(dir, "execstart"), AIDENHQ_SECRETS_DIR: join(dir, "secrets"), HEALTHZ: join(dir, "healthz"), MODULES: join(dir, "modules.json"), STATE: join(dir, "state"), CONNECTOR: join(dir, "connector"), SIGNIN: join(dir, "signin"), REACH: join(dir, "reach") },
+      env: { ...process.env, PATH: `${join(dir, "bin")}:${NODE_DIR}:/usr/bin:/bin`, HOME: join(dir, "home"), EXECSTART: join(dir, "execstart"), AIDENHQ_SECRETS_DIR: join(dir, "secrets"), HEALTHZ: join(dir, "healthz"), MODULES: join(dir, "modules.json"), STATE: join(dir, "state"), CONNECTOR: join(dir, "connector"), SIGNIN: join(dir, "signin"), REACH: join(dir, "reach"), HOSTS: join(dir, "hosts") },
     }, (error, stdout, stderr) => resolve({ status: error ? error.code : 0, out: `${stdout}${stderr}` }));
   });
 }
@@ -224,6 +226,17 @@ test("a module service whose container is running and healthy passes", async () 
   const r = await run(dir);
   assert.match(r.out, /^  ok    module service server-manager\/ssh$/m, r.out);
   assert.doesNotMatch(r.out, /^  FAIL  module service/m, r.out);
+});
+
+test("a module service is proven at the hostname its connection caches", async () => {
+  const dir = checkout();
+  // The compiled connection's URL hostname is the resolver key a call caches; the compose key is a separate entry.
+  writeFileSync(join(dir, "config/kernel/connections.json"), JSON.stringify({ paperclip_tasks: { url: "http://tasks-mcp:8080/mcp" } }) + "\n");
+  writeFileSync(join(dir, "modules.json"), moduleModel([["tasks-mcp", "tasks"]]));
+  writeFileSync(join(dir, "state"), "tasks/tasks-mcp=running healthy\n");
+  const r = await run(dir);
+  assert.match(r.out, /^  ok    module service tasks\/tasks-mcp$/m, r.out);
+  assert.match(readFileSync(join(dir, "hosts"), "utf8"), /^tasks\/tasks-mcp\|"tasks-mcp"$/m, "the probe names the connection's hostname, not the compose key");
 });
 
 test("two modules that each declare a service named api are two checks, never one", async () => {

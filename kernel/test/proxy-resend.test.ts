@@ -46,6 +46,21 @@ test("the resolver forgets a cached address when the project's containers change
   assert.equal((await resolver.resolve(url)).host, "127.0.0.2", "the container event resolves the replacement");
 });
 
+test("a lookup in flight when the containers change does not put the old address back", async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => { release = r; });
+  let address = "127.0.0.1";
+  let changed = () => {};
+  const resolver = createResolver({ inspect: async () => { const ip = address; await gate; return ip; }, watch: (reset) => { changed = reset; } });
+  const url = "http://apps:8090/mcp";
+  const first = resolver.resolve(url); // looks up the container before the replacement
+  address = "127.0.0.2";
+  changed();
+  release();
+  assert.equal((await first).host, "127.0.0.1", "the waiter gets the answer its lookup started for");
+  assert.equal((await resolver.resolve(url)).host, "127.0.0.2", "the stale answer is not cached: the next resolve asks again");
+});
+
 test("a call at a stale address is re-sent once, at the address the resolver gives after the forget", async (t) => {
   // A port nothing listens on now, as the old container's address is once the new container holds a different one.
   const gone = http.createServer();

@@ -74,10 +74,16 @@ export function createHealthReach({ resolver, timeoutMs = 4000 }: { resolver: Re
     const port = Number(b.port);
     if (!/^[a-z0-9][a-z0-9-]*$/.test(service)) throw fail(400, "bad_request", "service must be a compose service name");
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw fail(400, "bad_request", "port must be 1-65535");
-    // Two modules may declare the same service name: the compose key is module-qualified, which the resolver finds by container name.
-    const host = !moduleName ? service : service.startsWith(`${moduleName}-`) ? service : `${moduleName}-${service}`;
-    const { status } = await readHealth({ resolver, url: `http://${host}:${port}`, timeoutMs });
-    return status === 0 ? { ok: false, error: `${moduleName || service}/${service} isn't addressable through the kernel` } : { ok: true, status };
+    // A call caches the hostname in its connection's URL, so that is the address to prove; the compose key is module-qualified
+    // because two modules may declare the same service name. The host's check passes the connection names, else the key is used.
+    const qualified = !moduleName ? service : service.startsWith(`${moduleName}-`) ? service : `${moduleName}-${service}`;
+    const named = Array.isArray(b.hosts) ? b.hosts.filter((h): h is string => typeof h === "string" && /^[a-z0-9][a-z0-9-]*$/.test(h)) : [];
+    let status = 0;
+    for (const host of named.length ? named : [qualified]) {
+      ({ status } = await readHealth({ resolver, url: `http://${host}:${port}`, timeoutMs }));
+      if (status === 0) return { ok: false, error: `${moduleName || service}/${service} isn't addressable through the kernel` };
+    }
+    return { ok: true, status };
   };
 }
 

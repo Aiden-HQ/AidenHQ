@@ -73,6 +73,20 @@ test("the reach check qualifies a service two modules can share with its module"
   assert.deepEqual(hosts, ["beta-api"]);
 });
 
+test("the reach check proves the connection's resolver key, not a parallel compose name", async (t) => {
+  const { createHealthReach } = await import("../src/health.ts");
+  const { createServer } = await import("node:http");
+  const listen = async (fn) => { const s = createServer(fn).listen(0, "127.0.0.1"); await new Promise((r) => s.once("listening", r)); t.after(() => { s.closeAllConnections?.(); s.close(); }); return s.address().port; };
+  const dead = await listen(() => {});
+  const live = await listen((req, res) => res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}'));
+  const asked = [];
+  // A call caches `tasks-mcp` (the connection's URL hostname): it is stale, while the compose key would answer.
+  const resolver = { resolve: async (url) => { const host = new URL(url).hostname; asked.push(host); return { host: "127.0.0.1", port: host === "tasks-mcp" ? dead : live, path: "/healthz" }; }, forget() {} };
+  const reach = createHealthReach({ resolver, timeoutMs: 300 });
+  assert.deepEqual(await reach({ module: "tasks", service: "tasks-mcp", port: 8080, hosts: ["tasks-mcp"] }), { ok: false, error: "tasks/tasks-mcp isn't addressable through the kernel" });
+  assert.deepEqual(asked, ["tasks-mcp"], "the connection's key is what a call caches, so it is what is probed");
+});
+
 test("the reach route is on the health key alone and answers whether the service is addressable", async (t) => {
   const { createServer } = await import("node:http");
   const s = createServer((req, res) => res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}')).listen(0, "127.0.0.1");

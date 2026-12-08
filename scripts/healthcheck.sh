@@ -66,8 +66,8 @@ probe_check() { # check name, probe name
   esac
 }
 
-# Every module service answers /healthz: reads the compiled compose's services carrying `aidenhq.module` and no `profiles` (on_demand ones start by `compose run`). The verdict is Docker's HEALTHCHECK; reachability is proven through the kernel's resolver. A service's port comes from its `expose`, else from a connection that names it; a service with neither is listed, never failed.
-module_services() { # one "<module> <service> <port>" line per module service the compiled compose runs
+# Every module service answers /healthz: reads the compiled compose's services carrying `aidenhq.module` and no `profiles` (on_demand ones start by `compose run`). The verdict is Docker's HEALTHCHECK; reachability is proven through the kernel's resolver, at the hostname a connection actually caches. A service's port comes from its `expose`, else from a connection that names it; a service with neither is listed, never failed.
+module_services() { # one "<module> <service> <port> <hosts>" line per module service the compiled compose runs
   dc config --format json 2>/dev/null | node -e '
 let d = "";
 process.stdin.on("data", (c) => (d += c)).on("end", () => {
@@ -83,8 +83,11 @@ process.stdin.on("data", (c) => (d += c)).on("end", () => {
     const l = s.labels ?? {};
     if (!l["aidenhq.module"] || [s.profiles ?? []].flat().length) continue;
     const service = l["aidenhq.service"] ?? "?";
-    const port = [s.expose ?? []].flat().map((p) => String(p).split("/")[0])[0] ?? [service, `${l["aidenhq.module"]}-${service}`].map((n) => ports[n]).find(Boolean) ?? "";
-    console.log(`${l["aidenhq.module"]} ${service} ${port}`);
+    const key = `${l["aidenhq.module"]}-${service}`;
+    const port = [s.expose ?? []].flat().map((p) => String(p).split("/")[0])[0] ?? [service, key].map((n) => ports[n]).find(Boolean) ?? "";
+    // The hostnames a connection URL uses for this service are the resolver cache keys a call reads; fall back to the compose key.
+    const hosts = [service, key].filter((n, i, a) => ports[n] && a.indexOf(n) === i).join(",") || key;
+    console.log(`${l["aidenhq.module"]} ${service} ${port || "-"} ${hosts}`);
   }
 });'
 }
@@ -101,11 +104,13 @@ module_service_state() { # module, service -> "<running> <health>"; "absent none
 }
 # A module service answers through the kernel's resolver (POST /v1/health/reach): docker inspect cannot see a replaced
 # container whose old address still accepts connections but no longer belongs to the service.
-reach() { # module, service, port
-  local out code
+reach() { # module, service, port, hosts (comma-separated resolver hostnames; empty: the module-qualified service)
+  local out code hosts_json
+  hosts_json="[]"
+  [ -n "${4:-}" ] && hosts_json="[\"${4//,/\",\"}\"]"
   out="$(printf 'x-health-key: %s\n' "$(cat "$secrets/health_probe_key" 2>/dev/null)" \
     | curl -sS -m 10 -w '\n%{http_code}' -X POST -H @- -H 'content-type: application/json' \
-      -d "{\"module\":\"$1\",\"service\":\"$2\",\"port\":$3}" http://10.231.0.1:3130/v1/health/reach 2>&1)" || { printf '%s\n' "$out" | tail -1; return 1; }
+      -d "{\"module\":\"$1\",\"service\":\"$2\",\"port\":$3,\"hosts\":$hosts_json}" http://10.231.0.1:3130/v1/health/reach 2>&1)" || { printf '%s\n' "$out" | tail -1; return 1; }
   code="${out##*$'\n'}"; out="${out%$'\n'*}"
   # The kernel before this check existed answers 404: an apply's baseline runs this script against it, so fall back to
   # Docker's verdict rather than recording every service as already failing and losing the post-switch regression check.
@@ -114,20 +119,21 @@ reach() { # module, service, port
   printf '%s' "$out" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const r=JSON.parse(d);if(!r.ok)console.log(r.error||"not addressable through the kernel");process.exit(r.ok?0:1)})'
 }
 module_services_check() {
-  local model mod svc port state why rc
+  local model mod svc port hosts state why rc
   model="$(module_services)"
   if [ -z "$model" ] || [ "$model" = "__unreadable__" ]; then
     skip "module services (the compiled compose could not be read)"
     return
   fi
-  while read -r mod svc port; do
+  while read -r mod svc port hosts; do
     [ -n "$mod" ] || continue
+    [ "$port" = "-" ] && port=""
     state="$(module_service_state "$mod" "$svc")"
     # Named `<module>/<service>`: two modules can each declare `api`, and a baseline line for one must not excuse the other.
     case "$state" in
       "running healthy"|"running none")
         if [ -n "$port" ]; then
-          if why="$(reach "$mod" "$svc" "$port")"; then printf '  ok    module service %s/%s\n' "$mod" "$svc"
+          if why="$(reach "$mod" "$svc" "$port" "$hosts")"; then printf '  ok    module service %s/%s\n' "$mod" "$svc"
           else
             rc=$?
             if [ "$rc" = 3 ]; then

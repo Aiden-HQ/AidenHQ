@@ -9,18 +9,29 @@ export type Target = { host: string; port: number; path: string };
 const TTL_MS = 10 * 60_000;
 type Inspect = (name: string) => Promise<string>;
 type Watch = (reset: () => void) => void;
+const EVENTS_RETRY_MS = 5_000;
 
 /** Forget every cached address when a container of the project is created, started, renamed or removed: a replaced service has a new address. */
 function dockerEvents(project: string): Watch {
   return (reset) => {
-    const events = ["create", "start", "die", "destroy", "rename", "restart"].flatMap((event) => ["--filter", `event=${event}`]);
-    const child = spawn("docker", ["events", "--filter", "type=container", ...events, "--filter", `label=com.docker.compose.project=${project}`, "--format", "{{.Action}}"], { stdio: ["ignore", "pipe", "ignore"] });
-    child.stdout?.setEncoding("utf8").on("data", reset);
-    // unref() drops the child's handle but not its stdout pipe; a short-lived caller (reconcile, a script) must still exit.
-    const unref = child.stdout && Reflect.get(child.stdout, "unref");
-    if (typeof unref === "function") unref.call(child.stdout);
-    child.on("error", () => {});
-    child.unref();
+    const start = () => {
+      const events = ["create", "start", "die", "destroy", "rename", "restart"].flatMap((event) => ["--filter", `event=${event}`]);
+      const child = spawn("docker", ["events", "--filter", "type=container", ...events, "--filter", `label=com.docker.compose.project=${project}`, "--format", "{{.Action}}"], { stdio: ["ignore", "pipe", "ignore"] });
+      child.stdout?.setEncoding("utf8").on("data", reset);
+      // unref() drops the child's handle but not its stdout pipe; a short-lived caller (reconcile, a script) must still exit.
+      const unref = child.stdout && Reflect.get(child.stdout, "unref");
+      if (typeof unref === "function") unref.call(child.stdout);
+      child.on("error", () => {});
+      // A lost stream means no event can invalidate an address: drop the cache and reconnect, or a replaced container stays
+      // cached for the TTL. Until Docker returns, each resolve inspects the container instead of trusting the cache.
+      child.on("exit", () => {
+        reset();
+        const retry = setTimeout(start, EVENTS_RETRY_MS);
+        retry.unref?.();
+      });
+      child.unref();
+    };
+    start();
   };
 }
 
@@ -28,7 +39,9 @@ export function createResolver({ project = "aidenhq", inspect, watch }: { projec
   const ips = new Map<string, { ip: string; at: number }>();
   const pending = new Map<string, Promise<string>>();
   const inspectAddress = inspect ?? dockerAddress(project);
-  const reset = () => { ips.clear(); pending.clear(); };
+  /** Every container change returns a new generation: a lookup started before it must not put the old address back. */
+  let generation = 0;
+  const reset = () => { generation++; ips.clear(); pending.clear(); };
   (watch ?? (inspect ? () => {} : dockerEvents(project)))(reset);
   async function resolve(urlStr: string): Promise<Target> {
     const u = new URL(urlStr);
@@ -38,12 +51,14 @@ export function createResolver({ project = "aidenhq", inspect, watch }: { projec
     if (hit && Date.now() - hit.at < TTL_MS) return { host: hit.ip, port, path };
     let lookup = pending.get(u.hostname);
     if (!lookup) {
+      const started = generation;
       lookup = (async () => {
         const ip = (await inspectAddress(u.hostname)).trim();
         if (!/^[\d.]+$/.test(ip)) throw new Error(`the service ${u.hostname} isn't running`);
-        ips.set(u.hostname, { ip, at: Date.now() });
+        // A container event landed while this looked up: the answer is the replaced container's, so it is not cached.
+        if (started === generation) ips.set(u.hostname, { ip, at: Date.now() });
         return ip;
-      })().finally(() => pending.delete(u.hostname));
+      })().finally(() => { if (pending.get(u.hostname) === lookup) pending.delete(u.hostname); });
       pending.set(u.hostname, lookup);
     }
     return { host: await lookup, port, path };
