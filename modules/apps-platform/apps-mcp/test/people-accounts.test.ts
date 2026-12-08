@@ -67,7 +67,7 @@ it("a confirm that writes returns success and the approved row, whatever a later
 });
 
 it("a decision that writes nothing names the row's real status, and never invents a collision", async () => {
-  const { d, link } = await setup();
+  const { d, link, scripts } = await setup();
   await link("jira", "J1", 1, "proposed", "ada@example.com");
   // Settle the row out from under the call, as a racing decision would: nothing is written, and the message says what the
   // row is now. No approved sibling exists, so it must not claim one.
@@ -82,6 +82,8 @@ it("a decision that writes nothing names the row's real status, and never invent
   expect(err).toContain("nothing was written");
   expect(err).toContain("rejected");
   expect(err).not.toMatch(/another jira|approved at the same time|stays proposed|can't be confirmed/);
+  // The current status comes from a following statement, whose snapshot is fresh after a wait on a competing update.
+  expect(scripts.at(-1)).toMatch(/RETURNING status\)[\s\S]*SELECT 'AHQ_IDENTITY=[\s\S]*SELECT 'AHQ_IDENTITY_NOW=/);
 
   // A reject that writes nothing reports the state it actually found, never "can't be confirmed … stays proposed".
   await d.pool.query("UPDATE src_meta.person_identity SET status = 'proposed', decision_reason = NULL WHERE source = 'jira' AND source_user_id = 'J1'");
