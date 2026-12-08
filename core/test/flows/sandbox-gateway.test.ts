@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { generateKeyPairSync, createVerify } from "node:crypto";
+import { createHash, generateKeyPairSync, createVerify } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -856,9 +856,11 @@ test("an agent run's `aidenhq publish` uploads its branch through the box listen
   await sh(join(ws, "app"), "git", "add", "-A");
   await sh(join(ws, "app"), "git", "commit", "-q", "-m", "fix");
   const sha = await sh(join(ws, "app"), "git", "rev-parse", "HEAD");
+  // The record self-review.ts leaves beside the clone's git data for a branch's head: `aidenhq publish` takes only a head with one.
+  const reviewed = (dir: string, branch: string, head: string) => Bun.write(join(dir, ".git", `self-review-${createHash("sha256").update(branch).digest("hex")}.json`), JSON.stringify({ base: head, head, open: 0, runs: 1 }));
   // Run alongside the kernel in this process, so never a blocking spawn.
-  const cli = async (repo: string, branch: string) => {
-    const p = Bun.spawn(["sh", join(import.meta.dir, "../../image/bin/aidenhq"), "publish", repo, branch], {
+  const cli = async (repo: string, branch: string, verb = "publish") => {
+    const p = Bun.spawn(["sh", join(import.meta.dir, "../../image/bin/aidenhq"), verb, repo, branch], {
       stdout: "pipe",
       stderr: "pipe",
       env: { PATH: process.env.PATH ?? "", HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", AIDENHQ_SANDBOX_TOKEN: w.token, AIDENHQ_GATEWAY_URL: gateway, AIDENHQ_WORKSPACE: ws },
@@ -867,6 +869,15 @@ test("an agent run's `aidenhq publish` uploads its branch through the box listen
     return { code, out, err };
   };
 
+  // A head no self-review ran on is not sent: exit 2, nothing uploaded and no call made, until the record names exactly that head.
+  const unreviewed = await cli("acme/app", "agent/1/fix");
+  expect(unreviewed.code).toBe(2);
+  expect(unreviewed.err).toContain(`acme/app agent/1/fix at ${sha.slice(0, 12)} has no self-review`);
+  expect(unreviewed.err).toContain("nothing was published");
+  expect(called).toEqual([]);
+  await reviewed(join(ws, "app"), "agent/1/fix", "0".repeat(40));
+  expect((await cli("acme/app", "agent/1/fix")).code).toBe(2);
+  await reviewed(join(ws, "app"), "agent/1/fix", sha);
   // An agent that may not publish code stages nothing.
   const refused = await cli("acme/app", "agent/1/fix");
   expect(refused.code).toBe(1);
@@ -876,6 +887,8 @@ test("an agent run's `aidenhq publish` uploads its branch through the box listen
   expect(r.err).toBe("");
   expect(r.code).toBe(0);
   expect(r.out).toContain(`acme/app agent/1/fix at ${sha.slice(0, 12)}`);
+  // The branch is on the code host now: the clone's origin/<branch> says so (self-review reads it to tell a push onto an open PR).
+  expect(await sh(join(ws, "app"), "git", "rev-parse", "refs/remotes/origin/agent/1/fix")).toBe(sha);
   // The push needs review: the command asks code.publish, then code.publish_reviewed, for the repo and branch it uploaded.
   expect(called).toEqual([
     { name: "code__publish", args: { repo: "acme/app", branch: "agent/1/fix", head: sha } },
@@ -888,6 +901,7 @@ test("an agent run's `aidenhq publish` uploads its branch through the box listen
   await sh(dir, "git", "clone", "-q", join(dir, "acme", "secret.git"), join(ws, "secret"));
   await sh(join(ws, "secret"), "git", "remote", "set-url", "origin", "aidenhq://acme/secret");
   await sh(join(ws, "secret"), "git", "commit", "-q", "--allow-empty", "-m", "x");
+  await reviewed(join(ws, "secret"), "main", await sh(join(ws, "secret"), "git", "rev-parse", "HEAD"));
   const out = await cli("acme/secret", "main");
   expect(out.code).toBe(1);
   expect(out.err).toContain("not a repository this run may publish to");
@@ -898,3 +912,119 @@ test("an agent run's `aidenhq publish` uploads its branch through the box listen
   expect((await post("not a bundle")).status).toBe(403);
   expect(called).toHaveLength(2);
 });
+
+test("an agent run's `aidenhq clone` makes or refreshes a clone from the kernel's bundle, and `ship checkout` puts a PR's head on ship-pr-<n>", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "p6b-clone-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const [first] = await makeRepo(join(dir, "acme", "app.git"), 1);
+  if (!first) throw new Error("no commit made");
+  await makeRepo(join(dir, "acme", "secret.git"), 1);
+  const fake: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
+  const w = await world({ agent: { repos: ["acme/app"] }, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), listed: (r) => r === "acme/app" });
+  const fwd = boxServer({ kernelUrl: w.http.url, key: LAUNCHER_KEY });
+  await new Promise<void>((r) => fwd.listen(0, "127.0.0.1", r));
+  cleanup.push(() => void fwd.close());
+  const gateway = `http://127.0.0.1:${(fwd.address() as AddressInfo).port}`;
+  const ws = join(dir, "workspace");
+  await sh(dir, "mkdir", "-p", ws);
+  // GitHub's address for the repo is the bare repo here (a PR's head is fetched from github.com with the box's read token).
+  const gitconfig = join(dir, "gitconfig");
+  await Bun.write(gitconfig, `[url "file://${join(dir, "acme", "app.git")}"]\n\tinsteadOf = https://github.com/acme/app\n`);
+  // The box's `gh` answers the PR's head repository: the repo itself, or the fork the test names.
+  const bin = join(dir, "bin");
+  await sh(dir, "mkdir", "-p", bin);
+  await Bun.write(join(bin, "gh"), '#!/bin/sh\nprintf "%s\\n" "${FAKE_PR_HEAD_REPO:-acme/app}"\n');
+  await sh(dir, "chmod", "755", join(bin, "gh"));
+  let headRepo = "acme/app";
+  const aidenhqIn = async (workspace: string, ...args: string[]) => {
+    const p = Bun.spawn(["sh", join(import.meta.dir, "../../image/bin/aidenhq"), ...args], { stdout: "pipe", stderr: "pipe", env: { PATH: `${bin}:${process.env.PATH ?? ""}`, FAKE_PR_HEAD_REPO: headRepo, HOME: dir, GIT_CONFIG_GLOBAL: gitconfig, AIDENHQ_SANDBOX_TOKEN: w.token, AIDENHQ_GATEWAY_URL: gateway, AIDENHQ_WORKSPACE: workspace } });
+    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    return { code, out, err };
+  };
+  const aidenhq = (...args: string[]) => aidenhqIn(ws, ...args);
+
+  // A folder of the repo's name taken by another repository: the clone goes to <org>--<name>, as the run's start does.
+  const crowded = join(dir, "crowded");
+  await sh(dir, "mkdir", "-p", join(crowded, "app"));
+  await sh(join(crowded, "app"), "git", "init", "-q", "-b", "main");
+  expect((await aidenhqIn(crowded, "clone", "acme/app")).out).toContain(`acme/app: cloned into ${join(crowded, "acme--app")}`);
+  await sh(dir, "rm", "-rf", join(crowded, "acme--app"));
+  expect((await aidenhqIn(crowded, "clone", "acme/app")).out).toContain(`cloned into ${join(crowded, "acme--app")}`);
+
+  // No clone yet: one is made at /workspace/<name>, its origin the kernel's address.
+  const made = await aidenhq("clone", "acme/app");
+  expect(made.err).toBe("");
+  expect(made.out).toContain(`acme/app: cloned into ${join(ws, "app")}`);
+  expect(await sh(join(ws, "app"), "git", "config", "--get", "remote.origin.url")).toBe("aidenhq://acme/app");
+  expect(await sh(join(ws, "app"), "git", "rev-parse", "refs/remotes/origin/main")).toBe(first);
+  // The remote moves on: a refresh brings origin/main, never touching the agent's own branch or files.
+  const upstream = mkdtempSync(join(tmpdir(), "p6b-up-"));
+  cleanup.push(() => rmSync(upstream, { recursive: true, force: true }));
+  await sh(upstream, "git", "clone", "-q", join(dir, "acme", "app.git"), "w");
+  const up = join(upstream, "w");
+  await Bun.write(join(up, "g.txt"), "g\n");
+  await sh(up, "git", "add", "-A");
+  await sh(up, "git", "commit", "-q", "-m", "second");
+  await sh(up, "git", "push", "-q", "origin", "main");
+  const second = await sh(up, "git", "rev-parse", "HEAD");
+  await sh(join(ws, "app"), "git", "checkout", "-q", "-b", "mine");
+  const refreshed = await aidenhq("clone", "acme/app");
+  expect(refreshed.out).toContain(`acme/app: origin/main is at ${second.slice(0, 12)} in ${join(ws, "app")}`);
+  expect(await sh(join(ws, "app"), "git", "rev-parse", "refs/remotes/origin/main")).toBe(second);
+  expect(await sh(join(ws, "app"), "git", "rev-parse", "--abbrev-ref", "HEAD")).toBe("mine");
+  expect((await aidenhq("clone", "--keep", "acme/app")).out).toContain("kept as it is");
+  // A repo outside the run's own is refused, and a bad name never reaches the kernel.
+  const out = await aidenhq("clone", "acme/secret");
+  expect(out.code).toBe(1);
+  expect(out.err).toContain("was refused (403)");
+  expect((await aidenhq("clone", "not-a-repo")).code).toBe(2);
+
+  // A PR's head: `refs/pull/5/head` of the repo, fetched with the box's read token and put on ship-pr-5.
+  await sh(up, "git", "checkout", "-q", "-b", "pr");
+  await Bun.write(join(up, "pr.txt"), "pr\n");
+  await sh(up, "git", "add", "-A");
+  await sh(up, "git", "commit", "-q", "-m", "pr work");
+  const head = await sh(up, "git", "rev-parse", "HEAD");
+  await sh(up, "git", "push", "-q", "origin", "HEAD:refs/pull/5/head");
+  const link = "https://github.com/acme/app/pull/5";
+  expect((await aidenhq("ship", "checkout", link, "b".repeat(40))).err).toContain("is at");
+  // A fork's PR is outside code: never checked out in this box. A malformed argument is refused before anything is asked.
+  headRepo = "evil/app";
+  expect((await aidenhq("ship", "checkout", link, head)).err).toContain("a fork's code is outside code");
+  headRepo = "acme/app";
+  expect((await aidenhq("ship", "checkout", `${link}\nhttps://github.com/acme/app/pull/6`, head)).code).toBe(2);
+  expect((await aidenhq("ship", "checkout", "https://githubxcom/acme/app/pull/5", head)).code).toBe(2);
+  expect((await aidenhq("ship", "checkout", link, `${head}\n${head}`)).code).toBe(2);
+  // Uncommitted work is never dropped.
+  await Bun.write(join(ws, "app", "scratch.txt"), "x\n");
+  expect((await aidenhq("ship", "checkout", link, head)).err).toContain("uncommitted changes");
+  await sh(join(ws, "app"), "rm", "scratch.txt");
+  // An ignored file the PR tracks would be overwritten without a word: refused as well.
+  await Bun.write(join(ws, "app", ".git", "info", "exclude"), "pr.txt\n");
+  await Bun.write(join(ws, "app", "pr.txt"), "mine\n");
+  const clash = await aidenhq("ship", "checkout", link, head);
+  expect(clash.code).toBe(2);
+  expect(clash.err).toContain("an ignored file the PR tracks (pr.txt)");
+  await sh(join(ws, "app"), "rm", "pr.txt");
+  const got = await aidenhq("ship", "checkout", link, head);
+  expect(got.err).toBe("");
+  expect(got.out).toContain(`${link}: ship-pr-5 is checked out at ${head.slice(0, 12)}`);
+  expect(await sh(join(ws, "app"), "git", "rev-parse", "HEAD")).toBe(head);
+  expect(await sh(join(ws, "app"), "git", "rev-parse", "--abbrev-ref", "HEAD")).toBe("ship-pr-5");
+  expect(await sh(join(ws, "app"), "git", "rev-parse", "refs/ship/base/pr-5")).toBe(head);
+  // The PR moves on (a head the clone doesn't hold yet): the branch moves with it, no work of the agent's is lost.
+  await sh(join(ws, "app"), "git", "checkout", "-q", "mine");
+  await Bun.write(join(up, "pr2.txt"), "pr2\n");
+  await sh(up, "git", "add", "-A");
+  await sh(up, "git", "commit", "-q", "-m", "pr work 2");
+  const head2 = await sh(up, "git", "rev-parse", "HEAD");
+  await sh(up, "git", "push", "-q", "-f", "origin", "HEAD:refs/pull/5/head");
+  expect((await aidenhq("ship", "checkout", link, head2)).out).toContain(`ship-pr-5 is checked out at ${head2.slice(0, 12)}`);
+  // Commits on ship-pr-5 the head lacks are kept: a second checkout refuses until they are published from a branch of their own.
+  await Bun.write(join(ws, "app", "mine.txt"), "m\n");
+  await sh(join(ws, "app"), "git", "add", "-A");
+  await sh(join(ws, "app"), "git", "commit", "-q", "-m", "mine");
+  await sh(join(ws, "app"), "git", "checkout", "-q", "mine");
+  expect((await aidenhq("ship", "checkout", link, head2)).err).toContain("has commits beyond");
+  expect((await aidenhq("ship", "checkout", "https://github.com/acme/app/issues/5", head)).code).toBe(2);
+}, 60_000);

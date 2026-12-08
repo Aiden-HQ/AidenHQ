@@ -13,7 +13,7 @@ const LEGACY_GATE_OP = "legacy_import:apps-platform";
 const ROLE = /^[a-z][a-z0-9-]{1,30}$/;
 const EMAIL = /^[^@\s]+@[^@\s]+$/;
 
-const Decl = z.object({ calls: z.record(z.string(), z.array(z.string())).optional() });
+const Decl = z.object({ calls: z.record(z.string(), z.array(z.string())).optional(), stateful: z.boolean().optional() });
 const Args = z.strictObject({
   apps: z
     .array(
@@ -29,7 +29,7 @@ const Args = z.strictObject({
 });
 
 /** What each named app became: declared by an enabled app of a loaded module (else nothing is written for it), its `calls`, and the rows now live. */
-type LegacyGate = Record<string, { declared: boolean; calls: boolean; roles: number; refused_roles: number; default: number; task: number }>;
+type LegacyGate = Record<string, { declared: boolean; calls: boolean; stateful: boolean; roles: number; refused_roles: number; default: number; task: number }>;
 
 /** What the import writes for each named app; refused for any call but the apps platform's own legacy import. */
 export async function legacyGate(d: { ws: WorkspaceId; store: Store }, call: Pick<LiveCall, "op"> & { module: Pick<LiveCall["module"], "name"> }, raw: unknown): Promise<LegacyGate> {
@@ -45,7 +45,7 @@ export async function legacyGate(d: { ws: WorkspaceId; store: Store }, call: Pic
         [d.ws, a.name],
       );
       const decl = Decl.parse(rows[0]?.decl ?? {});
-      const r = { declared: Boolean(rows[0]), calls: Object.keys(decl.calls ?? {}).length > 0, roles: 0, refused_roles: 0, default: 0, task: 0 };
+      const r = { declared: Boolean(rows[0]), calls: Object.keys(decl.calls ?? {}).length > 0, stateful: decl.stateful === true, roles: 0, refused_roles: 0, default: 0, task: 0 };
       out[a.name] = r;
       if (!rows[0]) continue;
       // Rows already on the new core (an owner's change since a first run) are never overwritten.

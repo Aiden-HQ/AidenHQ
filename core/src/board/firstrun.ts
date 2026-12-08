@@ -200,6 +200,8 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
     path: "/v1/firstrun/finish",
     auth: "none",
     raw: async (req) => {
+      // It sets the session cookies, so a cross-site form post (text/plain JSON) must not reach it.
+      if ((req.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase() !== "application/json") return json(403, { code: "cross_site", why: "this request didn't come from the board's own page" });
       const b = await bodyOf(req, Finish);
       if (!b) return json(400, { code: "invalid_input", why: "the input doesn't match" });
       let cookie = "";

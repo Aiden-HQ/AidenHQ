@@ -6,6 +6,7 @@ import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
 import { GATE_HEADER, gateSecret } from "../../src/modhost/index.ts";
 import type { AppImages } from "../../src/runtime/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
+import { until } from "../until.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 
 // app_page_canary (legacy apps-mcp canary.ts, kernel test-session.ts): the kernel mints a test-user session for the calling
@@ -189,6 +190,8 @@ test("the test user's email is never an account's, and the visitor door, My apps
   await w.setting("test_user", { email: EMAIL, apps: ["site"] });
   await w.q("update core.app_access set default_role = 'member' where app = 'site'");
   // Even where everyone verified by the front door is a member by default, the test user's verified email is nobody.
+  // The setting reaches the gate's view a moment after its save: asked until it does.
+  await until("the gate reads the test user", async () => (await w.gate("/v1/gate/who", { host: HOST, email: EMAIL })).status === 403);
   expect(await w.gate("/v1/gate/who", { host: HOST, email: EMAIL })).toMatchObject({ status: 403, body: { why: expect.stringContaining("app_page_canary") } });
   expect(await w.gate("/v1/gate/who", { host: HOST, email: "someone@example.test" })).toMatchObject({ status: 200, body: { role: "member" } });
 }, 60_000);

@@ -2,11 +2,11 @@
 // once, with Undo); an install fetches the listed module at its pinned sha first. The module host starts or stops a
 // module from the `module.changed` event, never from here.
 import { z } from "zod";
-import { errText, PIN_URL, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { errText, PIN_URL, refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { browse, fetchListed, KERNEL_DIGEST, listedAt, marketplacesOf, resolveRef, suggestions, type Facts, type FetchOpts, type Marketplace, type Registry } from "../modhost/index.ts";
 import { urlProblem, type Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
-import { LibraryInstall, LibrarySuggestions, MarketplaceResolve, MarketplaceResolved, ModuleRow, ModulesList, ModuleToggle, ModuleUpdate, SettingsSaved } from "./contract.ts";
+import { LibraryInstall, LibrarySuggestions, MarketplaceResolve, MarketplaceResolved, ModuleRow, ModulesList, ModuleToggle, ModuleUpdate, SettingsSaved, SharePreview, SharePreviewInput, ShareSave, ShareSaved } from "./contract.ts";
 import { NoInput, route, type Route } from "./route.ts";
 
 /** The module host as these routes read it, and the owner's marketplace list as their settings hold it (phase 3b's `marketplace` kind). */
@@ -18,10 +18,18 @@ export type LibraryPort = {
   /** The open advisories against installed modules (the module library's last check); none when it isn't running. */
   advisories?(ws: WorkspaceId): Promise<unknown>;
 };
+/** A local module's Share (docs/design/sharing.md), wired by the runtime where the library and the code host are named. */
+export type SharePort = {
+  /** What would leave and where it lands, or why it can't be read. */
+  preview(ws: WorkspaceId, a: { module: string; repo: string; ref: string }): Promise<z.infer<typeof SharePreview> | Refusal>;
+  /** The owner's own save of that preview: the files are read again at `source` and a different digest is refused. */
+  publish(ws: WorkspaceId, user: UserId, a: z.infer<typeof ShareSave>): Promise<{ commit: string | null } | Refusal>;
+};
 type ModulesDeps = {
   store: Store;
   settings: Pick<Settings, "ownerSave" | "read">;
   modules: LibraryPort;
+  share?: SharePort;
   fetch: FetchOpts;
   // `data/modules`: fetched modules land in its `third-party/` and `local/`.
   root: string;
@@ -201,6 +209,38 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
         const cur = await current(ctx.ws, ctx.input.name);
         if (!cur) return refuse("unknown_module", `there is no module ${ctx.input.name}`);
         return save(ctx.ws, ctx.user, ctx.input.name, { on: true, source: got }, cur.rev, ctx.via);
+      },
+    }),
+    ...(d.share ? shareRoutes(d.share, noOwner) : []),
+  ];
+}
+
+function shareRoutes(share: SharePort, noOwner: Refusal): Route[] {
+  return [
+    route({
+      method: "POST",
+      path: "/api/library/share/preview",
+      auth: "session",
+      input: SharePreviewInput,
+      output: SharePreview,
+      // What would leave this instance and where it lands; nothing is sent.
+      async handle(ctx): Promise<unknown> {
+        if (!ctx.user) return noOwner;
+        return share.preview(ctx.ws, ctx.input);
+      },
+    }),
+    route({
+      method: "POST",
+      path: "/api/library/share",
+      auth: "session",
+      input: ShareSave,
+      output: ShareSaved,
+      // The owner's own save, from the Board's session only: it publishes the instance's files to a public repository.
+      async handle(ctx): Promise<unknown> {
+        if (!ctx.user) return noOwner;
+        if (ctx.via !== "board") return refuse("board_only", "a share is saved from the Board, where its preview is shown");
+        const done = await share.publish(ctx.ws, ctx.user, ctx.input);
+        return "kind" in done ? done : { ok: true, commit: done.commit };
       },
     }),
   ];

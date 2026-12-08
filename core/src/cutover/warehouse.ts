@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import pg from "pg";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
+import { appLogin } from "../modhost/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { listed } from "./idmap.ts";
 import { readOnlyPg, type ReadOnlyPg } from "./legacy.ts";
@@ -25,8 +26,9 @@ const SESSION = { timezone: "UTC", datestyle: "ISO", intervalstyle: "postgres", 
 // Legacy rows the new tables cannot hold: a pass's start marker (`status = 'running'`); its finished row is carried.
 const ROW_FILTER: Record<string, string> = { "src_meta.ingest_run": "status is distinct from 'running'" };
 
-// `json`: the columns of type json or jsonb, whose JSON `null` must stay apart from SQL NULL in the row encoding.
-type Table = { schema: string; name: string; key: string[]; cols: string[]; json: string[]; seq: boolean };
+// `json`: the columns of type json or jsonb, whose JSON `null` must stay apart from SQL NULL in the row encoding; `plain`: those
+// of type json, carried as their text (through jsonb a document would lose its spacing and duplicate keys, and its hash).
+type Table = { schema: string; name: string; key: string[]; cols: string[]; json: string[]; plain: string[]; seq: boolean };
 // `ws`: a core-scoped table (a `src_*` one), whose `workspace_id` and `baseline` the copy fills; an app's own columns of
 // those names are its data.
 type Target = { cols: Set<string>; key: string[]; ws: boolean; baseline: boolean };
@@ -39,17 +41,17 @@ const APP = /^app_[a-z0-9_]+$/;
 const filterOf = (t: Table) => ROW_FILTER[`${t.schema}.${t.name}`] ?? "true";
 const jsonArray = (items: string[]) => `[${items.join(",")}]`;
 const lit = (s: string) => `'${s.replaceAll("'", "''")}'`;
-// A legacy row as JSON text; each json/jsonb value is boxed as `{"v": value}`, so a JSON `null` is not SQL NULL.
-// Boxes go in groups of 40 columns: a function takes at most 100 arguments.
+// A legacy row as JSON text; each json/jsonb value is boxed as `{"v": value}` (a json one as `{"v": its text}`), so a JSON
+// `null` is not SQL NULL. Boxes go in groups of 40 columns: a function takes at most 100 arguments.
 const rowJson = (t: Table, alias: string) => {
-  const box = (c: string) => `${lit(c)}, case when ${alias}.${ident(c)} is null then null else jsonb_build_object('v', ${alias}.${ident(c)}) end`;
+  const box = (c: string) => `${lit(c)}, case when ${alias}.${ident(c)} is null then null else jsonb_build_object('v', ${alias}.${ident(c)}${t.plain.includes(c) ? "::text" : ""}) end`;
   const groups = Array.from({ length: Math.ceil(t.json.length / 40) }, (_, i) => `jsonb_build_object(${t.json.slice(i * 40, i * 40 + 40).map(box).join(", ")})`);
   return `(${[`to_jsonb(${alias})`, ...groups].join(" || ")})::text`;
 };
 // The value to insert for a column of a decoded row: a boxed json/jsonb value is unboxed.
-const valueOf = (t: Table, c: string) => (t.json.includes(c) ? `(r.${ident(c)} -> 'v')` : `r.${ident(c)}`);
+const valueOf = (t: Table, c: string) => (t.plain.includes(c) ? `((r.${ident(c)} ->> 'v')::json)` : t.json.includes(c) ? `(r.${ident(c)} -> 'v')` : `r.${ident(c)}`);
 
-const TableRow = z.object({ schema: z.string(), name: z.string(), key: z.array(z.string()).nullable(), cols: z.array(z.string()), json: z.array(z.string()) });
+const TableRow = z.object({ schema: z.string(), name: z.string(), key: z.array(z.string()).nullable(), cols: z.array(z.string()), json: z.array(z.string()), plain: z.array(z.string()) });
 async function legacyTables(wh: ReadOnlyPg): Promise<Table[]> {
   const rows = await wh.rows(
     TableRow,
@@ -59,12 +61,14 @@ async function legacyTables(wh: ReadOnlyPg): Promise<Table[]> {
             array(select a.attname::text from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''
                   order by a.attnum)::text[] as cols,
             array(select a.attname::text from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''
-                  and a.atttypid in ('json'::regtype, 'jsonb'::regtype))::text[] as json
+                  and a.atttypid in ('json'::regtype, 'jsonb'::regtype))::text[] as json,
+            array(select a.attname::text from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''
+                  and a.atttypid = 'json'::regtype)::text[] as plain
      from pg_class c join pg_namespace n on n.oid = c.relnamespace
      where c.relkind in ('r', 'p') and (n.nspname ~ '^src_[a-z0-9_]+$' or (n.nspname ~ '^app_[a-z0-9_]+$' and n.nspname !~ '_pr_[0-9]+$'))
      order by 1, 2`,
   );
-  return rows.map((r) => ({ schema: r.schema, name: r.name, key: r.key ?? [], cols: r.cols, json: r.json, seq: r.cols.includes("seq") }));
+  return rows.map((r) => ({ schema: r.schema, name: r.name, key: r.key ?? [], cols: r.cols, json: r.json, plain: r.plain, seq: r.cols.includes("seq") }));
 }
 
 const Col = z.object({ name: z.string(), key: z.boolean() });
@@ -89,6 +93,9 @@ const sharedCols = (t: Table, n: Target) => t.cols.filter((c) => n.cols.has(c) &
 
 async function session(tx: Tx) {
   for (const [k, v] of Object.entries(SESSION)) await tx.query("select set_config($1, $2, true)", [k, v]);
+  // Carried rows are legacy's as they are: an app's own triggers (an `updated_at`, an audit row) and rules do not fire on the
+  // copy. The kernel's database user is the superuser; `src_*` schemas hold none (sources/schema.ts).
+  await tx.query("select set_config('session_replication_role', 'replica', true)");
 }
 
 /** Upserts legacy rows (JSON object texts) into the new table, conflict on its primary key. */
@@ -138,27 +145,34 @@ async function watermark(wh: ReadOnlyPg): Promise<bigint> {
 }
 
 const Fk = z.object({ tbl: z.string(), name: z.string(), def: z.string() });
-/** Brings each legacy `app_*` schema into the new database once, with its DDL, created by its own role. */
+// Set on an app schema in the transaction that carried its DDL: the schema itself may be older (the app's provisioning makes it, empty).
+const CARRIED = "aidenhq: carried from legacy";
+/** Brings each legacy `app_*` schema into the new database once, with its DDL, created by the app's own login. */
 async function ensureAppSchemas(owner: Store, ws: WorkspaceId, legacyUrl: string, schemas: string[], dump: DumpSchema) {
+  const db = String((await owner.pool.query("select current_database() as db")).rows[0]?.db);
   for (const schema of schemas) {
-    const exists = await owner.pool.query("select 1 from pg_namespace where nspname = $1", [schema]);
-    if (exists.rowCount) continue;
+    const carried = await owner.pool.query("select 1 from pg_namespace where nspname = $1 and obj_description(oid, 'pg_namespace') = $2", [schema, CARRIED]);
+    if (carried.rowCount) continue;
+    const role = appLogin(db, schema.slice("app_".length));
     // `pg_dump` 17.6+ writes psql meta-commands (`\restrict`); they are not SQL.
     const ddl = (await dump(legacyUrl, schema))
       .split("\n")
       .filter((l) => !l.startsWith("\\"))
       .join("\n");
     await owner.tx(async (tx) => {
-      // Every app object is created by the app's own role, so nothing in it (a security definer function) runs with
-      // more than the app has. The schema is made first, owned by that role; the dump's own `CREATE SCHEMA` is left out.
-      await tx.query(`do $$ begin if not exists (select 1 from pg_roles where rolname = ${pg.escapeLiteral(schema)}) then create role ${ident(schema)} nologin; end if; end $$`);
-      await tx.query(`grant ${ident(schema)} to current_user`);
-      await tx.query(`create schema ${ident(schema)} authorization ${ident(schema)}`);
-      await tx.query(`set local role ${ident(schema)}`);
+      // Every app object is created by the app's own login (modhost/apps.ts: made without login here when the cutover comes
+      // before the app's provisioning, which then gives it its login), so the app owns its tables and nothing in them (a
+      // security definer function) runs with more than the app has. The schema is that login's (the provisioning may have
+      // made it already, empty); the dump's own `CREATE SCHEMA` is left out.
+      await tx.query(`do $$ begin if not exists (select 1 from pg_roles where rolname = ${pg.escapeLiteral(role)}) then create role ${ident(role)} nologin; end if; end $$`);
+      await tx.query(`grant ${ident(role)} to current_user`);
+      await tx.query(`create schema if not exists ${ident(schema)} authorization ${ident(role)}`);
+      await tx.query(`set local role ${ident(role)}`);
       await tx.query(ddl.replace(new RegExp(`^CREATE SCHEMA ${schema};$`, "m"), ""));
       await tx.query("reset role");
       // pg_dump's `set_config('search_path', '', false)` outlives the statement; put it back for the rest of this session.
       await tx.query("reset search_path");
+      await tx.query(`comment on schema ${ident(schema)} is ${pg.escapeLiteral(CARRIED)}`);
       // A schema made again (after drift) starts with no foreign keys set aside from its earlier copy.
       await tx.query("delete from cutover.deferred_fks where workspace_id = $1 and schema = $2", [ws, schema]);
     });
@@ -253,6 +267,8 @@ async function reconcile(owner: Store, wh: ReadOnlyPg, ws: WorkspaceId, t: Table
       n.ws ? [ws] : [],
     );
     const keys = stale.rows.map((r) => z.object({ k: z.string() }).parse(r).k);
+    // Rows legacy no longer has go first: a unique value one of them held may now be a new row's.
+    await tx.query(`delete from ${qual(t)} n where ${scope} and not exists (select 1 from cutover_keys l where l.k = ${keyOf(t.key, "n.")})`, n.ws ? [ws] : []);
     const key = t.key.map(ident).join(", ");
     for (let i = 0; i < keys.length; i += BATCH) {
       const rows = await wh.rows(
@@ -263,7 +279,6 @@ async function reconcile(owner: Store, wh: ReadOnlyPg, ws: WorkspaceId, t: Table
       );
       await upsert(tx, ws, t, n, rows.map((r) => r.row));
     }
-    await tx.query(`delete from ${qual(t)} n where ${scope} and not exists (select 1 from cutover_keys l where l.k = ${keyOf(t.key, "n.")})`, n.ws ? [ws] : []);
     return d.missing + d.changed + d.extra;
   });
 }

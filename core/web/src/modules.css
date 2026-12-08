@@ -107,3 +107,10 @@
 .mod-changes li + li { border-top: 1px solid var(--border); }
 .mod-change-what { overflow-wrap: anywhere; }
 .mod-change-who { color: var(--muted); font-size: var(--text-sm); }
+
+/* A local module's Share (ModuleShare.tsx): the form, then exactly what leaves. */
+.mod-share-form { display: flex; flex-wrap: wrap; gap: var(--sp-3); align-items: flex-end; }
+.mod-share-form .ui-field { flex: 1 1 200px; min-width: 0; }
+.mod-share-list { margin: 0; padding-left: 18px; overflow-wrap: anywhere; }
+.mod-share-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.mod-share .mod-readme { max-height: 320px; overflow-wrap: anywhere; }

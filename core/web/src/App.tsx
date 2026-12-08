@@ -282,7 +282,7 @@ function NotOwner({ name }: { name: string }) {
   return (
     <div className="splash">
       <EmptyState action={<Button variant="primary" onClick={signOut}>Sign out</Button>}>
-        This Board is for the owner. You're signed in as {name}.
+        This Board is for the owner. {name ? `You're signed in as ${name}.` : "You're signed in with a member account."}
         {error && <><br />{error}</>}
       </EmptyState>
     </div>
