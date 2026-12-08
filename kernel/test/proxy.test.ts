@@ -3,7 +3,8 @@ import { test } from "node:test";
 import http from "node:http";
 import assert from "node:assert/strict";
 import { verifyCaller } from "../sdk/src/caller.ts";
-import { kernel, moduleServer } from "./helpers.ts";
+import { needsOwner } from "../sdk/src/vendor/needs.ts";
+import { kernel, moduleServer, serve } from "./helpers.ts";
 import { ROUTES } from "../src/backplane.ts";
 
 const conn = (url, module, tools, extra = {}) => ({ url: `${url}/mcp`, auth_secret: `${module}_service_key`, module, returns: "untrusted", tools: { read: [], write: [], destructive: [], ...tools }, ...extra });
@@ -314,3 +315,270 @@ test("tools/list: a tool left with a dangling $ref is still listed, and the owne
   assert.equal(told.length, 1);
   assert.match(told[0].text, /docs tool "dangling" .*"#\/properties\/a\/items\/0/);
 });
+
+test("a granted, tagged tool the module omits is still listed with the kernel's why, and its call is refused there", async (t) => {
+  // Jira's shape: `createJiraIssue` is tagged destructive (so it can be granted) but the sign-in's scopes don't offer it.
+  const jira = await moduleServer(t, { key: "jira-key", tools: ["searchJiraIssuesUsingJql", "getJiraIssue"] });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { jira: ["searchJiraIssuesUsingJql", "createJiraIssue"] } } },
+    secrets: { jira_service_key: "jira-key" },
+    connections: { jira: conn(jira.url, "jira", { read: ["searchJiraIssuesUsingJql", "getJiraIssue"], destructive: ["createJiraIssue"] }) },
+  });
+  const list = async () => (await (await k.call("jira", "ada", { method: "tools/list" })).json()).result.tools;
+  // The first listing is the module's: createJiraIssue is omitted by it, so the kernel adds it with the why.
+  const tools = await list();
+  const added = tools.find((x) => x.name === "createJiraIssue");
+  assert.ok(added, "the granted destructive tool is listed, not silently dropped");
+  assert.match(added.description, /is a real tool, but this connection's sign-in doesn't offer it/);
+  assert.match(added.description, /Reconnect on the board \(Settings, Connections\)/);
+  assert.equal(added.annotations.destructiveHint, true);
+  assert.deepEqual(tools.map((x) => x.name).sort(), ["createJiraIssue", "searchJiraIssuesUsingJql"], "only granted tools are listed; the omitted one is among them");
+  // It is listed, not offered: a call is the kernel's own clear error, and the module never sees it.
+  const seenBefore = jira.seen.length;
+  const r = await (await k.call("jira", "ada", { method: "tools/call", params: { name: "createJiraIssue", arguments: {} } })).json();
+  assert.equal(r.result.isError, true);
+  assert.match(r.result.content[0].text, /createJiraIssue is a real tool, but this connection's sign-in doesn't offer it/);
+  assert.equal(r.error, undefined, "not tool-unlisted and not upstream text");
+  assert.equal(jira.seen.length, seenBefore, "the module is never asked");
+  // A tool the module does offer is unchanged, and a granted tool the manifest never tags stays unlisted and uncallable.
+  const searched = (await list()).find((x) => x.name === "searchJiraIssuesUsingJql");
+  assert.equal(searched.description, undefined, "an offered tool keeps the module's own (absent) description");
+  const untagged = await (await k.call("jira", "ada", { method: "tools/call", params: { name: "getJiraIssue", arguments: {} } })).json();
+  assert.deepEqual(untagged.error, { code: -32602, message: "no-grant" }, "offered but not granted stays no-grant");
+});
+
+test("a new sign-in drops the kept tools/list, so the wider tool list is served next", async (t) => {
+  const docs = await moduleServer(t, { key: "docs-key", tools: ["doc_read"] });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { docs: ["doc_read", "doc_write"] } } },
+    secrets, connections: { docs: conn(docs.url, "docs", { read: ["doc_read"], write: ["doc_write"] }) },
+  });
+  const listed = async () => (await (await k.call("docs", "ada", { id: 9, method: "tools/list" })).json()).result.tools;
+  const why = /connection's sign-in doesn't offer it/;
+  // The old sign-in offers doc_read only: doc_write is granted but omitted, so it is listed with the kernel's why, not hidden.
+  const before = await listed();
+  assert.deepEqual(before.map((x) => x.name), ["doc_read", "doc_write"]);
+  assert.match(before.find((x) => x.name === "doc_write").description, why);
+  assert.equal(docs.seen.filter((s) => s.method === "tools/list").length, 1);
+  // The owner reconnects with write access: the module now offers doc_write too.
+  docs.offer(["doc_read", "doc_write"]);
+  k.signedIn("docs");
+  const after = await listed();
+  assert.deepEqual(after.map((x) => x.name), ["doc_read", "doc_write"]);
+  assert.equal(after.find((x) => x.name === "doc_write").description, undefined, "the module now offers it, so it is no longer a kernel-authored one");
+  assert.equal(docs.seen.filter((s) => s.method === "tools/list").length, 2, "the kept answer was dropped, so the module was asked again");
+  // A repeat is the kernel's kept answer again, with the new list: no third ask.
+  assert.deepEqual((await listed()).map((x) => x.name), ["doc_read", "doc_write"]);
+  assert.equal(docs.seen.filter((s) => s.method === "tools/list").length, 2, "the wider list is now what the cache serves");
+  // And the tool the wider sign-in offers is now callable, not the kernel's "doesn't offer it" answer.
+  const r = await (await k.call("docs", "ada", { method: "tools/call", params: { name: "doc_write", arguments: {} } })).json();
+  assert.equal(r.error, undefined);
+  assert.match(r.result.content[0].text, /done/);
+});
+
+test("an empty listing is a vendor not connected, not a missing scope: its call reaches the module and its need", async (t) => {
+  // Before a sign-in the connector answers an empty list: the granted tool must reach the module, whose need says why.
+  const google = await moduleServer(t, { key: "google-key", tools: [], answer: () => needsOwner({ cause: "not_connected", detail: "no account" }) });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { google_workspace: ["gmail_search"] } } },
+    secrets: { google_service_key: "google-key" },
+    connections: { google_workspace: conn(google.url, "google", { read: ["gmail_search"] }) },
+  });
+  assert.deepEqual((await (await k.call("google_workspace", "ada", { method: "tools/list" })).json()).result.tools, []);
+  const r = await (await k.call("google_workspace", "ada", { method: "tools/call", params: { name: "gmail_search", arguments: {} } })).json();
+  assert.equal(r.result.isError, true);
+  assert.doesNotMatch(r.result.content[0].text, /connection's sign-in doesn't offer it/, "the kernel never claims a scope gap it can't know");
+  assert.equal(google.seen.filter((s) => s.method === "tools/call").length, 1, "the module is asked, so a need can be routed");
+});
+
+test("a listing in flight when a sign-in lands is never kept: the next session asks the module again", async (t) => {
+  // Each tools/list is held until the test releases it, so a listing read under the old sign-in can land after the new one's.
+  const pending = [];
+  let lists = 0, offering = ["doc_read"];
+  const docs = await serve(async (req, res) => {
+    let raw = ""; for await (const c of req) raw += c;
+    const msg = JSON.parse(raw);
+    if (msg.method === "tools/list") { lists += 1; await new Promise((r) => pending.push(r)); }
+    const result = msg.method === "tools/list" ? { tools: offering.map((n) => ({ name: n, inputSchema: { type: "object" } })) } : {};
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+  });
+  t.after(() => { docs.s.closeAllConnections(); docs.s.close(); });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { docs: ["doc_read", "doc_write"] } } },
+    secrets, connections: { docs: conn(docs.url, "docs", { read: ["doc_read"], write: ["doc_write"] }) },
+  });
+  const until = async (n) => { for (let i = 0; i < 200 && lists < n; i++) await new Promise((r) => setTimeout(r, 5)); assert.equal(lists, n); };
+  // A: the old sign-in's listing starts and stalls; the owner reconnects while it is in flight.
+  const a = k.call("docs", "ada", { id: 5, method: "tools/list" });
+  await until(1);
+  k.signedIn("docs");
+  offering = ["doc_read", "doc_write"];
+  // B: the first request after the sign-in re-derives the deployment and asks the module (it stalls too).
+  const b = k.call("docs", "ada", { id: 6, method: "tools/list" });
+  await until(2);
+  // A answers now: its stored listing is the old sign-in's and must never be served.
+  pending.shift()();
+  await (await a).text();
+  // C: with A's store in place, a session must still ask the module (the new sign-in's list), never take A's.
+  const c = k.call("docs", "ada", { id: 7, method: "tools/list" });
+  await until(3);
+  pending.shift()();
+  pending.shift()();
+  const names = (await (await c).json()).result.tools.map((x) => x.name);
+  await (await b).text();
+  assert.deepEqual(names, ["doc_read", "doc_write"]);
+  // And the kept answer from the new sign-in is what the next session is served.
+  const d = await (await k.call("docs", "ada", { id: 8, method: "tools/list" })).json();
+  assert.deepEqual(d.result.tools.map((x) => x.name), ["doc_read", "doc_write"]);
+  assert.equal(lists, 3, "A's in-flight listing was not kept, and the new one now serves the cache");
+});
+
+
+test("a paginated listing's page from the old sign-in never merges into the new one's", async (t) => {
+  // Two interleaved listings: the old sign-in's first page is held past the reconnect while the new sign-in's first page commits; the
+  // old page then lands, and the new listing's last page follows. The old page offered doc_write, which the new sign-in does not: merged
+  // into the new listing it would make a vanished tool look offered (its call forwarded) instead of listed with the kernel's why.
+  const waiting = new Map<number, () => void>();
+  const calls: object[] = [];
+  let asked = 0;
+  const docs = await serve(async (req, res) => {
+    let raw = ""; for await (const c of req) raw += c;
+    const msg = JSON.parse(raw);
+    calls.push(msg);
+    if (msg.method !== "tools/list") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
+    const n = ++asked;
+    await new Promise<void>((r) => waiting.set(n, r));
+    // The old sign-in (its first page ends on o2) offered doc_write; the new one offers doc_read, then doc_other.
+    const result = !msg.params?.cursor
+      ? { tools: [{ name: n === 1 ? "doc_write" : "doc_read", inputSchema: { type: "object" } }], nextCursor: n === 1 ? "o2" : "n2" }
+      : { tools: [{ name: "doc_other", inputSchema: { type: "object" } }] };
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+  });
+  t.after(() => { docs.s.closeAllConnections(); docs.s.close(); });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { docs: ["doc_read", "doc_write", "doc_other"] } } },
+    secrets, connections: { docs: conn(docs.url, "docs", { read: ["doc_read", "doc_other"], write: ["doc_write"] }) },
+  });
+  const arrived = async (n: number) => { for (let i = 0; i < 400 && !waiting.has(n); i++) await new Promise((r) => setTimeout(r, 5)); assert.ok(waiting.has(n), `request ${n} reached the module`); };
+  const answer = async (n: number) => { await arrived(n); waiting.get(n)!(); waiting.delete(n); };
+  // A: the old sign-in's first page (doc_write, more to come) reaches the module and is held.
+  const a = k.call("docs", "ada", { id: 1, method: "tools/list" });
+  await arrived(1);
+  k.signedIn("docs");
+  // B: the new sign-in's first page (doc_read, more to come) reaches the module too.
+  const b = k.call("docs", "ada", { id: 2, method: "tools/list" });
+  await arrived(2);
+  // The new sign-in's first page lands first and starts the new listing; the stale old page lands after it, last.
+  await answer(2);
+  await (await b).text();
+  await answer(1);
+  await (await a).text();
+  // C: the new listing's last page, asked by its cursor: the committed set is doc_read + doc_other, never doc_write.
+  const c = k.call("docs", "ada", { id: 3, method: "tools/list", params: { cursor: "n2" } });
+  await answer(3);
+  await (await c).text();
+  // The kept answer, stitched from its pages: doc_write is listed with the kernel's why (the new sign-in doesn't offer it).
+  const first = (await (await k.call("docs", "ada", { id: 4, method: "tools/list" })).json()).result;
+  const now = first.nextCursor ? [...first.tools, ...(await (await k.call("docs", "ada", { id: 5, method: "tools/list", params: { cursor: first.nextCursor } })).json()).result.tools] : first.tools;
+  assert.deepEqual(now.map((x) => x.name).sort(), ["doc_other", "doc_read", "doc_write"]);
+  assert.match(now.find((x) => x.name === "doc_write").description, /connection's sign-in doesn't offer it/, "the stale page never made a vanished tool look offered");
+  assert.equal(now.find((x) => x.name === "doc_read").description, undefined);
+  assert.equal(now.find((x) => x.name === "doc_other").description, undefined);
+  // And its call is the kernel's refusal, not forwarded to the module (which would answer as if it were offered).
+  const before = calls.filter((m) => (m as { method?: string }).method === "tools/call").length;
+  const r = await (await k.call("docs", "ada", { method: "tools/call", params: { name: "doc_write", arguments: {} } })).json();
+  assert.equal(r.result.isError, true);
+  assert.match(r.result.content[0].text, /connection's sign-in doesn't offer it/);
+  assert.equal(calls.filter((m) => (m as { method?: string }).method === "tools/call").length, before, "the module is never asked");
+});
+
+test("a paged listing is stitched from its pages: each cursor page joins the listing that handed it out", async (t) => {
+  // The fix for a stale page must not cost a normal paged listing. Pages are cached per cursor, so a fresh session asks each one again.
+  const seen: unknown[] = [];
+  const docs = await serve(async (req, res) => {
+    let raw = ""; for await (const c of req) raw += c;
+    const msg = JSON.parse(raw);
+    seen.push(msg);
+    const result = msg.method !== "tools/list" ? {} : !msg.params?.cursor
+      ? { tools: [{ name: "doc_read", inputSchema: { type: "object" } }], nextCursor: "p2" }
+      : { tools: [{ name: "doc_write", inputSchema: { type: "object" } }] };
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+  });
+  t.after(() => { docs.s.closeAllConnections(); docs.s.close(); });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { docs: ["doc_read", "doc_write"] } } },
+    secrets, connections: { docs: conn(docs.url, "docs", { read: ["doc_read"], write: ["doc_write"] }) },
+  });
+  const first = (await (await k.call("docs", "ada", { id: 1, method: "tools/list" })).json()).result;
+  assert.deepEqual(first.tools.map((x: { name: string }) => x.name), ["doc_read"]);
+  assert.equal(first.nextCursor, "p2");
+  const second = (await (await k.call("docs", "ada", { id: 2, method: "tools/list", params: { cursor: "p2" } })).json()).result;
+  assert.deepEqual(second.tools.map((x: { name: string }) => x.name), ["doc_write"]);
+  // Both pages joined the one listing: doc_write is offered, so its call is forwarded to the module, not refused as a scope gap.
+  const r = await (await k.call("docs", "ada", { method: "tools/call", params: { name: "doc_write", arguments: {} } })).json();
+  assert.equal(r.error, undefined);
+  assert.equal(seen.filter((m) => (m as { method?: string }).method === "tools/call").length, 1, "the module is asked: doc_write is in its offered set");
+});
+
+test("the board's connect clears the kept tools/list for a device sign-in too, which never posts /auth/finish", async (t) => {
+  // A device flow (GitHub's) saves its token asynchronously and reports success through the board's /ok route, not POST /auth/finish:
+  // that route must drop the kept list as well, or a wider reconnect is served the old tools until the cache's five minutes end.
+  const docs = await moduleServer(t, { key: "docs-key", tools: ["doc_read"] });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { docs: ["doc_read", "doc_write"] } } },
+    secrets, connections: { docs: conn(docs.url, "docs", { read: ["doc_read"], write: ["doc_write"] }) },
+    connect: true,
+  });
+  const listed = async () => (await (await k.call("docs", "ada", { id: 9, method: "tools/list" })).json()).result.tools;
+  assert.match((await listed()).find((x) => x.name === "doc_write").description, /doesn't offer it/);
+  assert.equal(docs.seen.filter((s) => s.method === "tools/list").length, 1);
+  // The owner reconnects through the device flow with write access; the board reports it at the connection's /ok route.
+  docs.offer(["doc_read", "doc_write"]);
+  const ok = await k.v1("POST", "/v1/connections/docs/ok", {});
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal((await listed()).find((x) => x.name === "doc_write").description, undefined, "the sign-in's wider tool list applies at once");
+  assert.equal(docs.seen.filter((s) => s.method === "tools/list").length, 2, "the kept answer was dropped, so the module was asked again");
+});
+
+test("a served connection lists and refuses a granted tool its confirmed schemas lack, without asking the module", async (t) => {
+  const acme = await moduleServer(t, { key: "conn-key", tools: [] });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { acme: ["search", "create"] } } },
+    secrets: { connections_service_key: "conn-key" },
+    connections: { acme: { url: `${acme.url}/mcp`, auth_secret: "connections_service_key", module: "connections", returns: "untrusted", tools: { read: ["search"], write: ["create"], destructive: [] }, revision: 1 } },
+    served: (c) => (c === "acme" ? { tools: [{ name: "search", description: "Find things.", inputSchema: { type: "object" } }] } : undefined),
+  });
+  const tools = await (await k.call("acme", "ada", { method: "tools/list" })).json();
+  assert.deepEqual(tools.result.tools.map((x) => x.name), ["create", "search"], "the write the confirmed list lacks is still listed");
+  assert.match(tools.result.tools.find((x) => x.name === "create").description, /connection's sign-in doesn't offer it/);
+  const r = await (await k.call("acme", "ada", { method: "tools/call", params: { name: "create", arguments: {} } })).json();
+  assert.match(r.result.content[0].text, /doesn't offer it/);
+  assert.equal(acme.seen.length, 0, "the vendor is never asked");
+});
+
+test("a sign-in for a module drops every connection of it, whose name differs from the module", async (t) => {
+  const docs = await moduleServer(t, { key: "docs-key", tools: ["doc_read"] });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { docs_workspace: ["doc_read", "doc_write"] } } },
+    secrets, connections: { docs_workspace: conn(docs.url, "docs", { read: ["doc_read"], write: ["doc_write"] }) },
+  });
+  const listed = async () => (await (await k.call("docs_workspace", "ada", { id: 9, method: "tools/list" })).json()).result.tools;
+  assert.match((await listed()).find((x) => x.name === "doc_write").description, /doesn't offer it/);
+  docs.offer(["doc_read", "doc_write"]);
+  // The board's sign-in names its board.signins id, the module `docs`, never the connection `docs_workspace`.
+  k.signedIn("docs");
+  assert.equal((await listed()).find((x) => x.name === "doc_write").description, undefined);
+  assert.equal(docs.seen.filter((s) => s.method === "tools/list").length, 2, "the kept list was dropped, so the module was asked again");
+});
+
+
+
