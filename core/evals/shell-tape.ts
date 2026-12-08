@@ -104,6 +104,9 @@ const normUrl = (u: string) => {
 function githubUrl(u: string): string[] | undefined {
   const api = /^https?:\/\/api\.github\.com\/(.+)$/i.exec(u);
   if (api) return ["api", api[1] ?? ""];
+  // A raw file is the file at that ref.
+  const raw = /^https?:\/\/raw\.githubusercontent\.com\/([^/]+\/[^/]+)\/([^/]+)\/([^?#]+)/i.exec(u);
+  if (raw) return ["api", `repos/${raw[1] ?? ""}/contents/${raw[3] ?? ""}?ref=${raw[2] ?? ""}`];
   const web = /^https?:\/\/(?:www\.)?github\.com\/([^/]+\/[^/]+)\/(pull|issues|commit)\/([^/?#]+)/i.exec(u);
   if (!web) return undefined;
   const [, repo = "", what, id = ""] = web;

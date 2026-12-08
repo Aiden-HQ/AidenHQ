@@ -1012,6 +1012,7 @@ test("the Codex runtime's shell: a recorded line or a skill read is answered, th
   for (const cmd of ["curl --output=/tmp/b https://x.test/b", "wget https://x.test/b", "curl -s https://x.test/b > /tmp/b"]) expect(lineKeys(cmd)).toEqual([]);
   expect(lineKeys("wget -qO- https://x.test/b 2>&1")).toEqual(["url:https://x.test/b"]);
   expect((await sh.read(["wget", "https://example.test/a/"])).file?.path).toBe("index.html");
+  expect(lineKeys("curl -s https://raw.githubusercontent.com/O/R/main/a/b.md")).toContain("sub:file:o/r:a/b.md?ref=main");
   expect(lineKeys("git ls-remote https://gitlab.test/A/b.git HEAD")).toEqual(["git:ls-remote:https://gitlab.test/A/b:HEAD"]);
   expect(missed).toHaveLength(4);
   // A new case's tape starts with every recording unused.

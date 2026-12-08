@@ -454,7 +454,8 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     stored: () => ({ at: o.clock.at, github: d.github ?? [], shells: d.shells ?? [] }),
     miss: async (cmd) => {
       current.misses.push("shell");
-      await unanswered(`shell ${cmd.replace(/\s+/g, " ").slice(0, 60)}`, "not_recorded");
+      // A credential the agent typed (its box's own token) stays out of what the judge reads.
+      await unanswered(`shell ${cmd.replace(/(Bearer|token)\s+\S+|ahqs_\S+/gi, "$1 <redacted>").replace(/\s+/g, " ").slice(0, 60)}`, "not_recorded");
     },
   });
   // The box's MCP calls as the loop answers them, each recorded as the agent asked it; the shell's tool is answered here.
