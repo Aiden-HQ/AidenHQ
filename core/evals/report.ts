@@ -16,10 +16,9 @@ export type Report = {
   cost: { calls_per_case: number; usd_per_case: number; cached_share: number; fix_share: number; failed: number };
   baseline: { calls_per_case: number; usd_per_case: number; cached_share: number };
   score: IntakeScore | AidenScore;
-  // `--runtime codex`: the shell's lines and outside reads by how each was answered (tape-shell.ts), the cases with a shell
-  // miss and with a non-shell miss, Codex's time per tool call, and the score on the cases the loop's run covers.
-  runtime?: "codex";
-  codex?: { shell: ShellCounts & { cases_missed: number }; other_miss_cases: number; tool_ms: { n: number; p50: number; p90: number }; web_search: "disabled"; loop_cases: AidenScore };
+  // The shell's lines and outside reads by how each was answered (tape-shell.ts), the cases with a shell miss and with a
+  // non-shell miss, and Codex's time per tool call.
+  codex: { shell: ShellCounts & { cases_missed: number }; other_miss_cases: number; tool_ms: { n: number; p50: number; p90: number }; web_search: "disabled" };
 };
 
 const median = (xs: readonly number[]) => {

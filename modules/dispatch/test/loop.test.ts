@@ -405,6 +405,18 @@ test("a run the progress judge stopped is retried, not skipped for its recorded 
   assert.deepEqual(k.posts, [], "the kernel posts its own STOPPED_NOTE");
 });
 
+// The box's OOM can surface as the exec's exit 128, which `exit > 128` alone would not retry: the kernel's machinery classification
+// carries it, so a killed run is retried even at 128 rather than silently dropped from a task still open.
+test("a machinery kill that surfaced as exit 128 is retried like any other signal kill", async () => {
+  const task = { id: "t1", identifier: "WOR-19", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
+  const k = fake({ task });
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await k.dispatch.tick();
+  Object.assign(k.jobs.get("j1"), { state: "failed", exit: 128, machinery: "oom", final: "The job failed: the sandbox (OOM-killed) ran out of memory", ended: Date.now() });
+  await k.dispatch.tick();
+  assert.deepEqual(k.scheduled.map((s) => [s.id, s.cause]), [["retry.j1", "retry"]], "a 128 OOM kill is retried, where a plain 128 engine error is not");
+});
+
 test("a machinery-stopped run past its retry bound posts the Stopped notice", async () => {
   const comments = [{ id: "a1", authorType: "agent", authorAgentId: "eng", body: "On it.", createdAt: "2026-11-18T10:00:00Z" }];
   const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" }, comments });
@@ -528,6 +540,39 @@ test("a task its own run closed `done` is not stopped: the run ends by itself an
   assert.equal(k.jobs.get("j1").acked, true, "the ended job is acknowledged");
   assert.deepEqual(k.notified, [], "and nobody is paged");
   assert.deepEqual(k.scheduled, [], "no retry for a run that finished");
+});
+
+// The sandbox killed it at its memory limit after its own task_finish closed the task: the kernel records it `done` with the kill on the
+// row, and its reply is still the answer it was finishing toward. The exit and the kernel's kill line never turn it into a `**Failed**`.
+test("a self-finished run the sandbox then killed posts its reply, not a failed notice", async () => {
+  const task = { id: "t1", identifier: "WOR-18", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
+  const k = fake({ task });
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await k.dispatch.tick();
+  Object.assign(k.jobs.get("j1"), { selfFinished: true });
+  Object.assign(task, { status: "done" });
+  Object.assign(k.jobs.get("j1"), { state: "done", exit: 137, machinery: "sandbox-kill", final: "Done: the report is attached.\n\nThe job was ended by the sandbox after it finished: the sandbox killed the run's process (exit 137)", ended: Date.now() });
+  await k.dispatch.tick();
+  const reply = k.posts.find((p) => p.job === "j1" && p.kind === "reply");
+  assert.ok(reply, "the finished run's reply is posted");
+  assert.match(reply.body, /^Done: the report is attached\./);
+  assert.doesNotMatch(reply.body, /\*\*Failed\*\*/);
+  assert.equal(k.jobs.get("j1").acked, true);
+});
+
+// The kill cut the run after its own task_finish but before it wrote any answer: the kernel keeps the diagnosis in the log, so its final
+// is empty. Dispatch posts nothing (no synthesized reply, no notice) on the task its own run closed.
+test("a self-finished run the kill cut before it answered posts nothing", async () => {
+  const task = { id: "t1", identifier: "WOR-18b", title: "Fix", description: "Do it", status: "in_progress", assigneeAgentId: "eng", createdByUserId: "u1" };
+  const k = fake({ task });
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  await k.dispatch.tick();
+  Object.assign(k.jobs.get("j1"), { selfFinished: true });
+  Object.assign(task, { status: "done" });
+  Object.assign(k.jobs.get("j1"), { state: "done", exit: 137, machinery: "sandbox-kill", final: "", ended: Date.now() });
+  await k.dispatch.tick();
+  assert.deepEqual(k.posts, [], "the diagnosis is the log's, never the agent's reply");
+  assert.equal(k.jobs.get("j1").acked, true);
 });
 
 test("a self-finished run that ends without a reply posts no notice on its done task", async () => {

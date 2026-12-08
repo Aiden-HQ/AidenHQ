@@ -52,7 +52,7 @@ const merge = (n: number, head: string) => expect.objectContaining({ kind: "call
 // The re-run asked at a head, moved past its grace so the head's red is judged again.
 const pastGrace = (x: ShipWorld) => x.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes' where kind = 'rerun'");
 
-test("an adopted PR's red checks are re-run once, then fixed through code_session, and it merges once green", async () => {
+test("an adopted PR's red checks are re-run once, then fixed through `aidenhq publish`, and it merges once green", async () => {
   h = await shipWorld();
   await h.setting("ship", ship);
   // A member's `ship` label adopts the PR; red checks are re-run once at the head before the Engineer is woken.
@@ -65,7 +65,7 @@ test("an adopted PR's red checks are re-run once, then fixed through code_sessio
   await pastGrace(h);
   const fix = await feed(h, event("check_run.completed", { head: "h1", prs: [7] }));
   expect(calls(fix, "pr_rerun")).toEqual([]);
-  expect(tasks(fix)).toEqual([expect.objectContaining({ agent: "engineer", title: expect.stringContaining("fix ci"), markers: [`ship:fix:${REPO}#7:h1:g1:ci`], body: expect.stringContaining("code_session") })]);
+  expect(tasks(fix)).toEqual([expect.objectContaining({ agent: "engineer", title: expect.stringContaining("fix ci"), markers: [`ship:fix:${REPO}#7:h1:g1:ci`], body: expect.stringContaining("aidenhq publish") })]);
   expect(await feed(h, event("check_run.completed", { head: "h1", prs: [7] }))).toEqual([]);
   // The Engineer pushed h2 and its checks went green: Ship asks for the merge at that head, once.
   await h.facts({ head: "h2" });

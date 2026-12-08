@@ -84,6 +84,11 @@ summon path). slack-live is the Slack side of the contract:
   `/internal/add-reaction`: two fixed shapes, so the token never leaves slack-mcp). `reply` threads under the conversation's
   root in a channel, renders `[label](url)` as `<url|label>`, and a repeated `key` posts once. Ids are the event ids
   (`<channel>:<ts>`).
+- The owner's own summons are answered by the instance bot (the Aiden app) wherever it can post: under the agent's name
+  (`username`, `chat:write.customize`), signed, in a public channel (`chat:write.public`) or a private channel or group DM the bot
+  is in. Where Slack turns the bot away (`channel_not_found`, `not_in_channel`: a DM, a conversation the bot is not in), `reply`
+  posts from the owner's account through the relay instead. Without a bot token the owner's account always answers. The reply is
+  tried on the bot first, so the owner's account is the fallback, never the first choice.
 - Every call refuses (409) unless slack-mcp's sign-in is the account that paired the bot: attestation is the paired owner's,
   the token is the sign-in's, and they must be one person. Connect Slack as the paired account.
 - The sign-in needs the user scopes `chat:write` and `reactions:write`: the advanced manifest adds them; an app connected

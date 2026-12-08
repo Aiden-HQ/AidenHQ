@@ -37,6 +37,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { fleetGenerations } from "./generations.ts";
 import { addDays, dayStart, ownerDay } from "../sdk/src/owner-day.ts";
 import { MALICE } from "./tier.ts";
+import { machineryOf } from "./jobs.ts";
 import type { Records } from "./records.ts";
 import { leasedTasks, startableWakes } from "./wakes.ts";
 
@@ -49,8 +50,16 @@ const HOLDING = new Set(["capacity", "max_parallel", "spend_cap", "provider_paus
 /** Job duration buckets, seconds: a quick reply to a two-hour build. */
 const BUCKETS = [60, 300, 900, 1800, 3600, 7200, Infinity];
 /** The columns job() reads, and enough of a job's final words for its first line (cut to 200). */
-const JOB_COLS = "id, agent, task, engine, state, pid, at, ended, session, profile, saw";
+const JOB_COLS = "id, agent, task, engine, state, pid, at, ended, session, profile, saw, exit, why";
+/** A job's step count from its progress as stored: the step list's length, else the count retention left (`stepCount`). */
+const STEP_COUNT = "CASE WHEN json_valid(progress) THEN (CASE WHEN json_type(progress, '$.steps') = 'array' THEN json_array_length(progress, '$.steps') ELSE COALESCE(json_extract(progress, '$.stepCount'), 0) END) ELSE 0 END AS steps";
+/** Whether the engine reported anything of the agent's own, from progress as stored: jobs.ts's `acted`, or for a row written before
+ * it existed, its words, plan, replies, a retained step count or the usage a billed call left. A Claude run's text and `TodoWrite`
+ * plan are no steps, so an empty step list alone never proves the run did nothing. */
+const ACTED = "CASE WHEN json_valid(progress) THEN (CASE WHEN json_extract(progress, '$.acted') = 1 THEN 1 WHEN json_type(progress, '$.said') = 'text' THEN 1 WHEN json_type(progress, '$.plan') = 'array' AND json_array_length(progress, '$.plan') > 0 THEN 1 WHEN json_type(progress, '$.replies') = 'array' AND json_array_length(progress, '$.replies') > 0 THEN 1 WHEN json_type(progress, '$.steps') = 'array' AND json_array_length(progress, '$.steps') > 0 THEN 1 WHEN COALESCE(json_extract(progress, '$.stepCount'), 0) > 0 THEN 1 WHEN usage IS NOT NULL THEN 1 ELSE 0 END) ELSE 0 END AS acted";
 const FINAL_HEAD = "substr(final, 1, 400) AS final";
+/** A `jobs` row (jobs.ts's DDL): the columns job() and its callers read. `steps` is STEP_COUNT's, or from `progress` on a full row. */
+type JobRow = { id: string; agent: string; task: string; engine: string; state: string; pid: number | null; at: number | null; ended: number | null; exit?: number | null; steps?: number; acted?: number; progress?: string | null; session?: string | null; profile?: string | null; saw?: string | null; final?: string | null; why?: string | null; routine?: string | null; usage?: string | null }
 /**
  * Confirmed spend only: a `reserved` call's amount is an estimate, an `unsettled` one the gateway's fail-closed hold, an
  * `estimated` one (a usage-less plan stream's reservation, no true-up to settle it) a marked estimate, and a call that settled
@@ -62,9 +71,42 @@ const iso = (ms: unknown) => (typeof ms === "number" && ms > 0 ? new Date(ms).to
 
 export function createWork({ db, records, timezone = () => "UTC", generationsFile = "", capacity = () => 0, pauses = async () => [], sessionAgents = () => [], dispatched = () => true }: { db: DatabaseSync; records: Records; /** The owner's timezone: the day edge of the usage and spend rows. */ timezone?: () => string; generationsFile?: string; capacity?: () => number; /** The agents whose grants have profile `session` (grants table): their tasks are the board's Sessions. */ sessionAgents?: () => string[]; pauses?: () => Promise<{ target: string; kind: string; name: string; at: string }[]>; /** Whether a joined dispatcher runs this agent (wakes.ts `polls`): the `waiting` set's filter, as claim's. */ dispatched?: (agent: string) => boolean }) {
   const rows = (sql: string, ...args: (string | number)[]) => db.prepare(sql).all(...args) as Record<string, any>[];
+  /** The same rows, typed as the jobs columns (the DDL is jobs.ts's): a SELECT over `jobs` states its own column list. */
+  // as: the columns are the `jobs` table's own DDL (jobs.ts), which the SELECT above names
+  const jobRows = (sql: string, ...args: (string | number)[]) => rows(sql, ...args) as unknown as JobRow[];
   // `started`: whether the run got a shell. A row is written `admitted` with pid 0 and only `start()` sets the pid, so a job
   // that failed or was cancelled before launching is `failed`/`cancelled` with pid 0, and nothing about it ran.
-  const job = (r: Record<string, any>) => ({ id: r.id, agent: r.agent, task: r.task, engine: r.engine, state: r.state, started_at: iso(r.at), ended_at: iso(r.ended), started: r.state !== "admitted" && Number(r.pid) > 0, session: r.session ?? null, profile: r.profile ?? null, saw: r.saw ? JSON.parse(r.saw) : [] });
+  // A run the box killed before the agent recorded a step (exit 137, zero steps) is a runner termination, not an agent's
+  // decision: the row keeps its state, but the failure counters and the last-3 flag leave it out. Derived here, once, so every
+  // reader of a job payload shares the definition.
+  const stepsOf = (r: JobRow) => {
+    if (typeof r.steps === "number") return r.steps;
+    // as: a job's progress is the JSON jobs.ts writes (sdk/src/progress.ts): a step list, or stepCount once retention cleared it
+    try { const p = JSON.parse(r.progress ?? "{}") as { steps?: unknown[]; stepCount?: unknown }; return Array.isArray(p.steps) ? p.steps.length : (Number(p.stepCount) || 0); } catch { return 0; }
+  };
+  const actedOf = (r: JobRow) => {
+    if (typeof r.acted === "number") return r.acted > 0;
+    const acted = (p: { acted?: unknown; said?: unknown; plan?: unknown[]; replies?: unknown[] }) =>
+      p.acted === true || typeof p.said === "string" || (Array.isArray(p.plan) && p.plan.length > 0) || (Array.isArray(p.replies) && p.replies.length > 0);
+    try {
+      // as: the same progress jobs.ts writes; `acted` is its mark, the rest the fields a row written before the mark carries
+      return acted(JSON.parse(r.progress ?? "{}")) || stepsOf(r) > 0 || Boolean(r.usage);
+    } catch { return stepsOf(r) > 0 || Boolean(r.usage); }
+  };
+  // A kill before the run did anything of the agent's own (exit 137, no recorded activity) is a runner termination: the row keeps its
+  // state, but the failure counters and the last-3 flag leave it out. `steps === 0` alone is not that proof: a Claude run records its
+  // words and `TodoWrite` plan as no steps, so `acted` (jobs.ts) decides.
+  const killedBeforeStart = (r: JobRow) => r.state === "failed" && (r.exit ?? null) === 137 && !actedOf(r);
+  /** The kill a row's `why` records (jobs.ts `machinery`), or null for one that ended by its own exit, a timeout or a stop. */
+  const machineryOfRow = (r: JobRow): string | null => { try { return machineryOf(JSON.parse(r.why ?? "{}")); } catch { return null; } };
+  const job = (r: JobRow) => {
+    const steps = stepsOf(r), exit = r.exit ?? null, machinery = machineryOfRow(r);
+    return { id: r.id, agent: r.agent, task: r.task, engine: r.engine, state: r.state, started_at: iso(r.at), ended_at: iso(r.ended), started: r.state !== "admitted" && Number(r.pid) > 0, exit, steps, acted: actedOf(r), killed_before_start: killedBeforeStart(r), machinery, session: r.session ?? null, profile: r.profile ?? null, saw: r.saw ? JSON.parse(r.saw) : [] };
+  };
+  // A failed run that is no verdict on the agent: the kernel recorded a machinery kill on its row (`why.machinery`: a sandbox SIGKILL or the
+  // box's OOM), or — for rows written before that field — it is a 137 kill before the run did anything of the agent's own. Both leave every
+  // failure count and the last-3 window; a real failure beside one still counts.
+  const machineryKill = (r: { state: string; exit?: number | null; killed_before_start?: boolean; machinery?: string | null }) => r.state === "failed" && (Boolean(r.machinery) || r.killed_before_start === true);
   /** A rejection the AI reviewer judged malicious (tier.ts MALICE), not code's refusal. */
   const judged = (r: { state: string; decided_by?: string | null; review_code?: string | null }) => r.state === "rejected" && /^reviewer:/.test(r.decided_by ?? "") && MALICE.includes(r.review_code ?? "");
   /** One row, or undefined when its table isn't there (a kernel without the wake inbox or the fact log). */
@@ -106,7 +148,7 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
     task(ref: string) {
       // The task by its id or its identifier (which a module's tables hold): a job row has both.
       const task = (db.prepare("SELECT task FROM jobs WHERE identifier = ? LIMIT 1").get(ref) as { task: string } | undefined)?.task ?? ref;
-      const jobs = rows("SELECT * FROM jobs WHERE task = ? ORDER BY at DESC LIMIT 20", task).map(job);
+      const jobs = jobRows("SELECT * FROM jobs WHERE task = ? ORDER BY at DESC LIMIT 20", task).map(job);
       const recs = records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 100, { task });
       // The task's status as the wake scan last saw it (wake_tasks): the one thing of the task itself a module reads here.
       let status: string | null = null;
@@ -141,11 +183,13 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
       // An uncut read can be every job of a long-lived agent, so it selects those columns alone: a prompt, progress or final is
       // never read, let alone the thousands of them a `SELECT *` would materialize before they are dropped.
       const from = o.since === undefined ? undefined : [o.since];
-      const shown = rows(`SELECT ${o.brief ? JOB_COLS : "*"} FROM jobs j WHERE agent = ?${o.shown ? " AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.subject = 'job:' || j.id AND f.type = 'job.ended' AND json_extract(f.data, '$.quiet') = 1)" : ""}${from ? " AND at >= ?" : ""} ORDER BY at DESC${from ? "" : " LIMIT 50"}`, ...(from ? [id, o.since!] : [id]));
+      // `exit`, a step count and whether the engine acted travel with the brief rows: the caller's failure counts need
+      // `killed_before_start`, derived from those. They are scalar columns and JSON expressions, never the whole progress.
+      const shown = jobRows(`SELECT ${o.brief ? `${JOB_COLS}, exit, ${STEP_COUNT}, ${ACTED}` : "*"} FROM jobs j WHERE agent = ?${o.shown ? " AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.subject = 'job:' || j.id AND f.type = 'job.ended' AND json_extract(f.data, '$.quiet') = 1)" : ""}${from ? " AND at >= ?" : ""} ORDER BY at DESC${from ? "" : " LIMIT 50"}`, ...(from ? [id, o.since!] : [id]));
       if (o.brief) return { jobs: shown.map((r) => job(r)) };
       return { jobs: shown.map((r) => {
         const why = JSON.parse(r.why || "{}"), progress = JSON.parse(r.progress || "{}");
-        return { ...job(r), exit: r.exit ?? null, timed_out: why.timedOut === true, steps: Array.isArray(progress.steps) ? progress.steps.length : (progress.stepCount ?? 0), has_final: Boolean(r.final), routine: r.routine ?? null, ...timeline(r) };
+        return { ...job(r), timed_out: why.timedOut === true, has_final: Boolean(r.final), routine: r.routine ?? null, ...timeline(r) };
       }) };
     },
     since(from: string, to = new Date().toISOString()) {
@@ -253,7 +297,7 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
       return { id: r.id, kind: r.kind, state: r.state, task: r.task, identifier: r.identifier ?? null, identifier_pending: live && !r.identifier && !r.identifier_checked, ok: r.outcome?.ok ?? null, outcome_text: r.outcome?.text ?? null, decided_at: r.decided_at ?? null, updated_at: r.updated_at, created_at: r.created_at };
     },
     job(id: string) {
-      const r = rows("SELECT * FROM jobs WHERE id = ?", id)[0];
+      const r = jobRows("SELECT * FROM jobs WHERE id = ?", id)[0];
       if (!r) return null;
       const why = JSON.parse(r.why || "{}"), progress = JSON.parse(r.progress || "{}");
       return {
@@ -264,9 +308,9 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
     },
     activity() {
       // Only the columns each list uses (a job's final, progress and usage can be large); job() reads JOB_COLS.
-      const running = rows(`SELECT ${JOB_COLS} FROM jobs WHERE state = 'running' ORDER BY at DESC LIMIT 50`).map(job);
+      const running = jobRows(`SELECT ${JOB_COLS}, exit, ${STEP_COUNT}, ${ACTED} FROM jobs WHERE state = 'running' ORDER BY at DESC LIMIT 50`).map(job);
       // The board reads its last-run column, finished sessions and failure counts from these: each carries the first line of how it failed.
-      const recent = rows(`SELECT ${JOB_COLS}, ${FINAL_HEAD} FROM jobs WHERE state NOT IN ('admitted', 'running') ORDER BY ended DESC LIMIT 200`).map((r) => ({ ...job(r), error: r.state === "failed" || r.state === "lost" || r.state === "timeout" ? String(r.final || r.state).split("\n")[0]!.slice(0, 200) : null }));
+      const recent = jobRows(`SELECT ${JOB_COLS}, exit, ${STEP_COUNT}, ${ACTED}, ${FINAL_HEAD} FROM jobs WHERE state NOT IN ('admitted', 'running') ORDER BY ended DESC LIMIT 200`).map((r) => ({ ...job(r), error: r.state === "failed" || r.state === "lost" || r.state === "timeout" ? String(r.final || r.state).split("\n")[0]!.slice(0, 200) : null }));
       const latest = new Map<string, string>();
       for (const r of rows("SELECT task, state FROM jobs ORDER BY at DESC LIMIT 1000")) if (!latest.has(r.task)) latest.set(r.task, r.state);
       // Per agent, for the board's Agents page: work that can start now (a due open wake or an admitted job), the agents whose last 3
@@ -280,7 +324,12 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
         return { agent, n: mine.length, until: iso(mine[0]!.until)!, cause: String(mine[0]!.cause ?? "").replace(/^wait:\s*/, "").slice(0, 160) };
       });
       const ends = new Map<string, Record<string, any>[]>();
-      for (const r of rows(`SELECT agent, state, ${FINAL_HEAD} FROM jobs WHERE state NOT IN ('admitted', 'running') ORDER BY ended DESC LIMIT 2000`)) ends.set(r.agent, [...(ends.get(r.agent) ?? []), r].slice(0, 3));
+      // A run is no evidence either way when it is really a kill, like a SIGTERM stop in the Steward's check: a machinery kill the kernel
+      // recorded (exit 137 or the box's OOM), or — for a row written before that field — a 137 kill before the agent acted. Each leaves the
+      // window rather than resetting it, so it neither fills a failing slot nor hides a real failure behind it, and the last 3 real outcomes decide.
+      for (const r of jobRows(`SELECT agent, state, exit, why, ${STEP_COUNT}, ${ACTED}, ${FINAL_HEAD} FROM jobs WHERE state NOT IN ('admitted', 'running') ORDER BY ended DESC LIMIT 2000`)) {
+        if (!machineryKill({ state: r.state, exit: r.exit, killed_before_start: r.state === "failed" && (r.exit ?? null) === 137 && (r.acted ?? 0) === 0, machinery: machineryOfRow(r) })) ends.set(r.agent, [...(ends.get(r.agent) ?? []), r].slice(0, 3));
+      }
       const failing = [...ends].filter(([, l]) => l.length === 3 && l.every((r) => r.state === "failed" || r.state === "lost")).map(([agent, l]) => ({ agent, error: String(l[0]!.final || l[0]!.state).split("\n")[0]!.slice(0, 200) }));
       // Dispatch health (the Fleet Steward's stall check): the wakes a dispatch pass can take now, by claim's own rule (wakes.ts
       // claimPass): open and due, or a claim whose lease expired with no job, of an agent a joined dispatcher runs, and the one

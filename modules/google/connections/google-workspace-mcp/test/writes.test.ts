@@ -73,7 +73,7 @@ describe("calendar writes", () => {
     const post = g.calls.find((c) => c.method === "POST")!;
     expect(post.url.searchParams.get("sendUpdates")).toBe("all");
     expect(post.url.searchParams.get("conferenceDataVersion")).toBe("1");
-    expect(post.body).toMatchObject({ summary: "Plan", start: { dateTime: "2026-11-25T15:00:00+04:00" }, end: { date: "2026-11-25" }, attendees: [{ email: "dana@example.com" }] });
+    expect(post.body).toMatchObject({ summary: "Plan", start: { dateTime: "2026-11-25T15:00:00+04:00" }, end: { date: "2026-11-25" }, attendees: [{ email: "me@work.com", responseStatus: "accepted" }, { email: "dana@example.com" }] });
 
     g.calls.length = 0;
     await ws.updateEvent("ev1", { start: "2026-11-24T12:00:00Z", end: "2026-11-24T12:30:00Z", add_attendees: ["kim@example.com", "DANA@example.com"], remove_attendees: ["Lee@example.com"] }, "none");
@@ -90,6 +90,26 @@ describe("calendar writes", () => {
 
     expect(await ws.deleteEvent("ev1", "all")).toEqual({ id: "ev1", deleted: true, account: "me@work.com" });
     expect(g.calls.at(-1)).toMatchObject({ method: "DELETE" });
+  });
+
+  it("puts the account's own email on the guest list, accepted, once, whatever its case", async () => {
+    const empty = { id: "ev2", etag: '"e2"', summary: "Sync", start: { dateTime: "2026-11-24T10:00:00Z" }, end: { dateTime: "2026-11-24T10:30:00Z" } };
+    const g = google({ [`GET ${EV}`]: { items: [] }, [`POST ${EV}`]: { ...empty, id: "new" }, [`GET ${EV}/ev2`]: empty, [`PATCH ${EV}/ev2`]: empty });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+    await ws.createEvent({ title: "Plan", start: "2026-11-25T15:00:00+04:00", end: "2026-11-25T15:30:00+04:00", attendees: ["dana@example.com"], request_key: "own1" }, "all");
+    expect(g.calls.find((c) => c.method === "POST")!.body!.attendees).toEqual([{ email: "me@work.com", responseStatus: "accepted" }, { email: "dana@example.com" }]);
+    g.calls.length = 0;
+    await ws.createEvent({ title: "Plan", start: "2026-11-25T15:00:00+04:00", end: "2026-11-25T15:30:00+04:00", attendees: ["ME@Work.com", "dana@example.com"], request_key: "own2" }, "all");
+    expect(g.calls.find((c) => c.method === "POST")!.body!.attendees).toEqual([{ email: "ME@Work.com" }, { email: "dana@example.com" }]);
+    g.calls.length = 0;
+    await ws.updateEvent("ev2", { add_attendees: ["dana@example.com"] }, "none");
+    expect(g.calls.find((c) => c.method === "PATCH")!.body!.attendees).toEqual([{ email: "me@work.com", responseStatus: "accepted" }, { email: "dana@example.com" }]);
+  });
+
+  it("a delegated calendar gets no automatic guest", async () => {
+    const g = google({ [`GET /calendar/v3/calendars/team%40work.com/events`]: { items: [] }, [`POST /calendar/v3/calendars/team%40work.com/events`]: { id: "new" } });
+    await new MultiWorkspace(creds(), "team@work.com", g.impl).createEvent({ title: "Plan", start: "2026-11-25T15:00:00+04:00", end: "2026-11-25T15:30:00+04:00", attendees: ["dana@example.com"], request_key: "d1" }, "all");
+    expect(g.calls.find((c) => c.method === "POST")!.body!.attendees).toEqual([{ email: "dana@example.com" }]);
   });
 
   it("an account signed in before Google writes answers needs_owner scope, without calling Google", async () => {

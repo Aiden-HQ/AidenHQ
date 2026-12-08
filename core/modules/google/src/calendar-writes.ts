@@ -22,6 +22,9 @@ const guests = z.array(z.union([z.email().max(320), z.object({ email: z.email().
 type Guest = z.infer<typeof guests>[number];
 const guest = (a: Guest) => (typeof a === "string" ? { email: a } : { email: a.email, ...(a.optional ? { optional: true } : {}) });
 const emailOf = (a: Guest) => (typeof a === "string" ? a : a.email);
+/** The calendar's own account leads the guest list, accepted, so guests see who hosts (Google marks `organizer` read-only: it is not sent). Already listed (any case): left as given. */
+type Invitee = { email: string; optional?: boolean; responseStatus?: string };
+const withOwner = (list: Invitee[], owner: string): Invitee[] => (list.some((x) => x.email.toLowerCase() === owner.toLowerCase()) ? list : [{ email: owner, responseStatus: "accepted" }, ...list]);
 
 // Required, so every record the reviewer reads says who Google emails.
 const sendUpdates = z.enum(["all", "externalOnly", "none"]).describe("Who Google emails about the change: all (the guests, as when you do it by hand), externalOnly, or none");
@@ -85,7 +88,7 @@ const Create = z.object({
   title: z.string().min(1).max(500),
   start: time,
   end: time,
-  attendees: guests.optional(),
+  attendees: guests.optional().describe("Guests; you are always on the guest list"),
   meet: z.boolean().optional(),
   description: z.string().min(1).max(SIGNED_DESCRIPTION_CHARS).optional().describe("The event's agenda or notes; when given, the agent signature is added to it by code"),
   location,
@@ -104,7 +107,7 @@ const Update = z.object({
   title: z.string().min(1).max(500).optional(),
   start: time.optional(),
   end: time.optional(),
-  add_attendees: guests.optional(),
+  add_attendees: guests.optional().describe("Guests to add; you are always on the guest list"),
   remove_attendees: emails.optional(),
   description: z.string().max(SIGNED_DESCRIPTION_CHARS).optional().describe("Replaces the whole existing description (the agent signature is added by code); left out, the event's current one is kept"),
   location,
@@ -116,7 +119,7 @@ const Update = z.object({
 
 export const calendarWrites: Record<string, Write> = {
   calendar_create_event: write(
-    "Create an event on your calendar and invite attendees (Google emails them per send_updates). description (optional) is the event's agenda or notes; when given, code appends the agent signature to it. meet: add a Google Meet link. recurrence (an RRULE and the like) makes it a recurring series; start and end are its first occurrence, and a timed series needs timezone. A time another event holds is refused (nothing is created) unless allow_conflict: for a series this checks the first occurrence, not later ones. request_key makes a retried call create one event: the same key names the same event. Reviewed before it runs. With attendees and send_updates other than none, description is required (it carries the signature).",
+    "Create an event on your calendar and invite attendees (Google emails them per send_updates; you are always on the guest list). description (optional) is the event's agenda or notes; when given, code appends the agent signature to it. meet: add a Google Meet link. recurrence (an RRULE and the like) makes it a recurring series; start and end are its first occurrence, and a timed series needs timezone. A time another event holds is refused (nothing is created) unless allow_conflict: for a series this checks the first occurrence, not later ones. request_key makes a retried call create one event: the same key names the same event. Reviewed before it runs. With attendees and send_updates other than none, description is required (it carries the signature).",
     Create,
     async (a, c) => {
       const id = eventIdFor("primary", a.request_key);
@@ -131,7 +134,7 @@ export const calendarWrites: Record<string, Write> = {
       const body = {
         id,
         ...eventFields(a),
-        ...(a.attendees?.length ? { attendees: a.attendees.map(guest) } : {}),
+        ...(a.attendees?.length ? { attendees: withOwner(a.attendees.map(guest), await c.owner()) } : {}),
         ...(a.meet ? { conferenceData: { createRequest: { requestId: id, conferenceSolutionKey: { type: "hangoutsMeet" } } } } : {}),
       };
       return { requests: [request("POST", eventsUrl(c.g), { query: { sendUpdates: a.send_updates, ...(a.meet ? { conferenceDataVersion: 1 } : {}) }, body })] };
@@ -139,7 +142,7 @@ export const calendarWrites: Record<string, Write> = {
   ),
 
   calendar_update_event: write(
-    "Change an event: move it (start and end), rename it, change its description, location or recurrence, add or remove attendees. A `description` passed replaces the whole existing one (read it first with calendar_get_event to keep it); left out, the description is not touched (and nothing is signed); when passed, code appends the agent signature to it. An id from calendar_list_events (one occurrence) changes only that occurrence, so passing a series master's id (recurringEventId, or the id calendar_get_event of the master returned) with recurrence changes the rule for the series. A new time another event holds is refused unless allow_conflict. Pass the `etag` you read the event with and the change is refused if the event changed since. Reviewed before it runs. With send_updates other than none, changing title, location or add_attendees needs a description (it carries the signature).",
+    "Change an event: move it (start and end), rename it, change its description, location or recurrence, add or remove attendees (you are always on the guest list of an event that gets guests). A `description` passed replaces the whole existing one (read it first with calendar_get_event to keep it); left out, the description is not touched (and nothing is signed); when passed, code appends the agent signature to it. An id from calendar_list_events (one occurrence) changes only that occurrence, so passing a series master's id (recurringEventId, or the id calendar_get_event of the master returned) with recurrence changes the rule for the series. A new time another event holds is refused unless allow_conflict. Pass the `etag` you read the event with and the change is refused if the event changed since. Reviewed before it runs. With send_updates other than none, changing title, location or add_attendees needs a description (it carries the signature).",
     Update,
     async (a, c) => {
       const other = [a.title, a.start, a.end, a.add_attendees, a.remove_attendees, a.location, a.recurrence, a.description].some((v) => v !== undefined);
@@ -171,7 +174,9 @@ export const calendarWrites: Record<string, Write> = {
         const gone = new Set((a.remove_attendees ?? []).map((x) => x.toLowerCase()));
         const kept = (held.attendees ?? []).filter((x) => !gone.has(String(x.email).toLowerCase()));
         const have = new Set(kept.map((x) => String(x.email).toLowerCase()));
-        body.attendees = [...kept, ...(a.add_attendees ?? []).filter((x) => !have.has(emailOf(x).toLowerCase())).map(guest)];
+        const added = (a.add_attendees ?? []).filter((x) => !have.has(emailOf(x).toLowerCase())).map(guest);
+        // An event with no guests that gets some: the owner joins the list too.
+        body.attendees = [...kept, ...(held.attendees?.length || !added.length ? added : withOwner(added, await c.owner()))];
       }
       // The change applies only to the version it was checked against: Google answers 412 when the event moved on before the send.
       return { requests: [request("PATCH", eventsUrl(c.g, a.id), { query: { sendUpdates: a.send_updates }, body, ...(held.etag ? { headers: { "if-match": held.etag } } : {}) })] };

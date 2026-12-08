@@ -44,7 +44,8 @@ const kernel = await listen(async (req, res) => {
   const moduleKey = req.headers.authorization === `Bearer ${SERVICE_KEY}`;
   if (u === "/v1/agents") {
     if (!moduleKey) return send(401, {});
-    const agents = Object.fromEntries(Object.entries(current.directory.agents).map(([id, g]) => [id, Object.fromEntries(DIRECTORY.filter((k) => g[k] !== undefined && k !== "delegates").map((k) => [k, g[k]]))]));
+    // A grants row is keyed by the caller's agent id (its `id`, else its table key), with `key` the agent's directory key.
+    const agents = Object.fromEntries(Object.entries(current.directory.agents).map(([id, g]) => [String(g.id ?? id), Object.fromEntries(DIRECTORY.filter((k) => g[k] !== undefined && k !== "delegates").map((k) => [k, g[k]]))]));
     return send(200, { agents, ...(current.repos ? { repos: current.repos } : {}), ...(current.boardOrigin ? { board_origin: current.boardOrigin } : {}) });
   }
   if (u === "/v1/delegates") {

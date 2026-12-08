@@ -60,7 +60,7 @@ export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { KIT_KINDS, kitFiles, type KitKind } from "./kits.ts";
 export { ownerAction } from "./setup.ts";
 export { readOrganisations } from "./organisations.ts";
-export { ceilingOf, readSkillTools, syncTeams, type Seed, type Subject } from "./declarations.ts";
+export { ceilingOf, readRoutineEvent, readSkillTools, syncTeams, type Seed, type Subject } from "./declarations.ts";
 export { type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
 export { KERNEL_DIGEST, loadModules, notReadOnly, seedKernelModule } from "./registry.ts";

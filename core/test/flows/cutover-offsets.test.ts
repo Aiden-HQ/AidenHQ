@@ -144,12 +144,15 @@ describe("cutover offsets", () => {
     expect((await s.w.q("select position from core.subscriptions where routine = 'inbox-zero.triage_mail'"))[0].position).toBe("2");
   });
 
-  test("a reader with no subscription stops the import by name", async () => {
+  test("a reader no subscription reads (a retired consumer, a module off) is listed and not carried; the import goes on", async () => {
     const s = await setup();
     evt(s, { seq: 1, id: "m" });
     s.mini.insert(EVENTS, "readers", { reader: "routine:nobody.here", sel: "{}", acked: 1, at: Date.now() });
+    s.mini.insert(EVENTS, "readers", { reader: "module:retired:github", sel: "{}", acked: 1, at: Date.now() });
     await eventsTail(s.ctx);
-    await expect(readerPositions(s.ctx)).rejects.toThrow("routine:nobody.here");
+    const counts = await readerPositions(s.ctx);
+    expect(counts.dropped).toEqual({ no_consumer: 2 });
+    expect((await s.w.q("select ref from cutover.report where kind = 'reader' order by ref")).map((r) => r.ref)).toEqual(["module:retired:github", "routine:nobody.here"]);
   });
 
   test("events keep identity, time and account, and a rerun adds nothing", async () => {

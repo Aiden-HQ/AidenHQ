@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
-import { ACK, FAILED_REPLY, type StreamEvent } from "../../src/loop/index.ts";
-import { comment } from "../../src/work/index.ts";
+import { ACK } from "../../src/loop/index.ts";
+import { comment, resumeWait, startChat } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
-import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 import { channelChat } from "../chat-fixture.ts";
 
@@ -17,7 +17,7 @@ afterEach(async () => {
 });
 
 const call = (id: string, name: string, args: unknown) => fnCall(id, name, JSON.stringify(args));
-const outputs = (body: Record<string, unknown> | undefined) => inputOf(body).filter((i) => i["type"] === "function_call_output").map((i) => String(i["output"]));
+const textOf = (l: LoopWorld, name: string) => l.calls().find((c) => c.name === name)?.text;
 
 async function chatAgent(l: LoopWorld, key = "aiden"): Promise<{ agent: AgentId; chat: TaskId }> {
   const agent = await l.agent(key);
@@ -27,6 +27,21 @@ async function chatAgent(l: LoopWorld, key = "aiden"): Promise<{ agent: AgentId;
   await channelChat(l.q, agent, chat);
   return { agent, chat };
 }
+// A chat's box the test ends itself (`manualBoxes`): its row, once its attempt waits on it.
+async function box(l: LoopWorld, task: TaskId) {
+  await until("the box waits", async () => {
+    const r = (await l.q("select s.id, s.wait from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]))[0];
+    return r ? { id: String(r["id"]), wait: String(r["wait"]) } : undefined;
+  });
+  const r = (await l.q("select id, wait from core.sandboxes where task_id = $1 order by created_at desc limit 1", [task]))[0];
+  return { id: String(r?.id), wait: String(r?.wait) };
+}
+async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Record<string, unknown>) {
+  await l.tx(async (t) => {
+    await t.tx.query("update core.sandboxes set state = 'exited', result = $2, ended_at = now() where id = $1", [b.id, JSON.stringify(result)]);
+    await resumeWait(t, b.wait, { exited: true });
+  });
+}
 const say = (l: LoopWorld, task: TaskId, body: string) => {
   const by = l.owner;
   return l.tx((x) => comment(x, task, { body, by }));
@@ -34,51 +49,45 @@ const say = (l: LoopWorld, task: TaskId, body: string) => {
 const replies = async (l: LoopWorld, task: TaskId) => (await l.comments(task)).filter((c) => c.author.kind === "agent" && c.kind === "comment").map((c) => c.body);
 const childOf = async (l: LoopWorld, parent: TaskId, title: string) => TaskId.parse((await l.q("select id from core.tasks where parent_id = $1 and title = $2", [parent, title]))[0]?.id);
 
-test("owner chat streams and replies on the same loop", async () => {
+test("owner chat replies on the chat's own model pick", async () => {
   w = await loopWorld();
   const { agent, chat } = await chatAgent(w);
-  const seen: StreamEvent[] = [];
-  const off = w.stream.subscribe(w.ws, chat, (e) => seen.push(e));
   w.replyAs(agent, { events: answer("Morning! Two meetings today.") });
   await say(w, chat, "what's on today?");
   await w.settled(chat, 2);
-  off();
-  expect(seen.some((e) => "delta" in e && e.delta.includes("Two meetings"))).toBe(true);
-  expect(seen.at(-1)).toMatchObject({ done: true });
   expect(await replies(w, chat)).toEqual(["Morning! Two meetings today."]);
-  const run = String((await w.attempts(chat)).at(-1)?.id);
-  expect(await w.steps(run)).toEqual(["admitted", "inputs", "context", "m1", "finish"]);
   // The chat runs on the agent's chat pick.
-  expect(w.bodies().at(-1)?.["model"]).toBe("~z-ai/glm-flash-latest");
+  expect((await w.specs(agent)).at(-1)?.model).toBe("~z-ai/glm-flash-latest");
 });
 
-test("owner message during a chat turn is answered next", async () => {
+test("owner messages one after the other are each answered by their own run, the second on the first's thread", async () => {
   w = await loopWorld();
   const { agent, chat } = await chatAgent(w);
-  w.replyAs(agent, { headersMs: 1_200, events: answer("First answer.") }, { events: answer("Second answer.") });
+  w.replyAs(agent, { events: answer("First answer.") }, { events: answer("Second answer.") });
   await say(w, chat, "first question");
-  await until("the first call is in flight", async () => w?.bodies().length === 2 || undefined);
+  await w.settled(chat, 2);
   await say(w, chat, "second question");
   await w.settled(chat, 3);
   expect(await replies(w, chat)).toEqual(["First answer.", "Second answer."]);
-  const input = inputOf(w.bodies().at(-1)).map((i) => String(i["content"] ?? ""));
-  const first = input.indexOf("First answer.");
-  expect(first).toBeGreaterThan(-1);
-  expect(input.indexOf("second question")).toBeGreaterThan(first);
+  const second = (await w.specs(agent)).at(-1);
+  expect(second?.fresh).toBe(false);
+  expect(second?.prompt).toContain("second question");
 });
 
-test("slow first call posts the acknowledgement once", async () => {
-  w = await loopWorld({ ackAfterMs: 500, attempts: 2 });
-  const { agent, chat } = await chatAgent(w);
-  // The first try is slow and fails, so the engine reruns the item; its acknowledgement is not posted again.
-  w.replyAs(agent, { headersMs: 1_000, status: 500, body: "down" }, { headersMs: 1_000, events: answer("Here it is.") });
-  await say(w, chat, "dig into last quarter");
-  await w.settled(chat, 2);
-  const said = await w.comments(chat);
+test("slow first run posts the acknowledgement once, before the reply", async () => {
+  w = await loopWorld({ ackAfterMs: 300, manualBoxes: true });
+  const l = w;
+  const agent = await l.agent("aiden");
+  const made = await l.tx((x) => startChat(x, agent, l.owner, "dig into last quarter"));
+  if ("code" in made) throw new Error(made.why);
+  const chat = made.task;
+  const b = await box(l, chat);
+  await until("the acknowledgement", async () => (await l.comments(chat)).some((c) => c.body === ACK) || undefined);
+  await ends(l, b, { exit: "done", final: "Here it is.", harnessSession: "t" });
+  await l.settled(chat, 1);
+  const said = await l.comments(chat);
   expect(said.filter((c) => c.body === ACK).map((c) => c.kind)).toEqual(["notice"]);
   expect(said.findIndex((c) => c.body === ACK)).toBeLessThan(said.findIndex((c) => c.body === "Here it is."));
-  expect((await w.attempts(chat)).length).toBe(2);
-  expect((await w.q("select count(*)::int as n from core.inputs where task_id = $1", [chat]))[0]?.n).toBe(2);
 });
 
 test("deferred promise continues the same attempt", async () => {
@@ -88,24 +97,10 @@ test("deferred promise continues the same attempt", async () => {
   await say(w, chat, "how did revenue do?");
   await w.settled(chat, 2);
   expect(await replies(w, chat)).toEqual(["Revenue was up 12%."]);
-  expect(String(inputOf(w.bodies().at(-1)).at(-1)?.["content"])).toContain("Answer now, or file the work with task_create");
-});
-
-test("failed chat turn still replies", async () => {
-  w = await loopWorld({ attempts: 3 });
-  const { agent, chat } = await chatAgent(w);
-  const down = { status: 500, body: "down" };
-  w.replyAs(agent, down, down, down);
-  await say(w, chat, "hello");
-  await until("the turn fails", async () => (await w?.attempts(chat))?.at(-1)?.state === "failed" || undefined);
-  await until("the failure reply", async () => (await replies(w as LoopWorld, chat)).length || undefined);
-  expect(await replies(w, chat)).toEqual([FAILED_REPLY]);
-
-  const other = await chatAgent(w, "other");
-  w.replyAs(other.agent, down, down, { events: answer("Back now.") });
-  await say(w, other.chat, "hello");
-  await w.settled(other.chat, 2);
-  expect(await replies(w, other.chat)).toEqual(["Back now."]);
+  const last = (await w.specs(agent)).at(-1);
+  expect(last?.fresh).toBe(false);
+  expect(last?.prompt).toContain("Answer now, or file the work with task_create");
+  expect((await w.attempts(chat)).length).toBe(2);
 });
 
 test("destructive work from chat goes to a self-task", async () => {
@@ -113,17 +108,21 @@ test("destructive work from chat goes to a self-task", async () => {
   const { agent, chat } = await chatAgent(w);
   await w.tool(agent, "mail", "delete_all", { access: "destructive" });
   await w.tool(agent, "mail", "read");
-  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "delete the old mail", body: "Delete it.", assignee: { agent: "aiden" } })) }, { events: answer("Started on it.") });
+  // The chat's own run is offered the read tool and not the destructive one; it files the work as a self-task.
+  w.replyAs(agent, { events: calls(call("r1", "mail__read", {}), call("x1", "mail__delete_all", {}), call("c1", "core__task_create", { title: "delete the old mail", body: "Delete it.", assignee: { agent: "aiden" } })) }, { events: answer("Started on it.") });
   // The filed task's own run asks for the destructive write; the reviewer sends it to the owner, and it waits there.
   const escalate = JSON.stringify({ decision: "escalate", reason_code: "private_disclosure", reason: "the owner should see this", findings: [] });
-  w.replyAs(agent, { events: calls(call("d1", "mail__delete_all", {})) }, { events: answer(escalate) });
+  w.replyAs(agent, { events: calls(call("d1", "mail__delete_all", {})) }, { events: answer(escalate) }, { events: answer("Waiting on the owner.") });
   await say(w, chat, "delete all my old mail");
   await w.settled(chat, 2);
-  const tools = JSON.stringify(w.bodies().find((b) => JSON.stringify(b["input"]).includes("delete all my old mail"))?.["tools"]);
-  expect(tools).toContain("mail__read");
-  expect(tools).not.toContain("mail__delete_all");
-  const child = await childOf(w, chat, "delete the old mail");
-  await until("the self-task waits on the owner", async () => (await w?.q("select status from core.tasks where id = $1", [child]))?.[0]?.status === "waiting_owner" || undefined);
+  const mine = w.calls(agent).filter((c) => c.box === w!.calls(agent)[0]?.box);
+  expect(mine.find((c) => c.name === "mail__read")?.isError).toBe(false);
+  expect(mine.find((c) => c.name === "mail__delete_all")?.text).toContain("unknown_tool");
+  await childOf(w, chat, "delete the old mail");
+  // The write is held for the owner on its own follow-up task, which waits there while the chat goes on.
+  const held = await until("the write waits on the owner", async () => (await w?.q("select task_id from core.decisions where workspace_id = $1", [w.ws]))?.[0]?.task_id);
+  await until("its task waits on the owner", async () => (await w?.q("select status from core.tasks where id = $1", [held]))?.[0]?.status === "waiting_owner" || undefined);
+  expect(String(held)).not.toBe(chat);
   w.replyAs(agent, { events: answer("Still here.") });
   await say(w, chat, "anything else?");
   await w.settled(chat, 3);
@@ -191,8 +190,8 @@ test("unknown delivery never parks chat", async () => {
   w.replyAs(agent, { events: calls(call("s1", "slack__post", { q: "hello team" })) }, { events: answer("I sent it, but its delivery is unconfirmed.") });
   await say(w, chat, "post hello to the team");
   await w.settled(chat, 2);
-  expect(outputs(w.bodies().at(-1))[0]).toStartWith("error: delivery_unknown:");
-  expect(outputs(w.bodies().at(-1))[0]).toContain("slack.post; followed up on task");
+  expect(textOf(w, "slack__post")).toStartWith("error: delivery_unknown:");
+  expect(textOf(w, "slack__post")).toContain("slack.post; followed up on task");
   w.replyAs(agent, { events: answer("Yes?") });
   await say(w, chat, "and now?");
   await w.settled(chat, 3);
@@ -219,8 +218,8 @@ test("a held chat write the owner approves is sent by its self-task", async () =
   w.replyAs(agent, { events: calls(call("s1", "slack__post", { q: "hello" })) }, { events: answer("That post waits on your approval.") });
   await say(w, chat, "post hello");
   await w.settled(chat, 2);
-  expect(outputs(w.bodies().at(-1))[0]).toStartWith("error: awaiting_owner:");
-  expect(outputs(w.bodies().at(-1))[0]).toContain("slack.post; followed up on task");
+  expect(textOf(w, "slack__post")).toStartWith("error: awaiting_owner:");
+  expect(textOf(w, "slack__post")).toContain("slack.post; followed up on task");
   expect(vendor).toBe(0);
   const dec = (await w.q("select id, digest, task_id from core.decisions where workspace_id = $1", [w.ws]))[0];
   const self = TaskId.parse(dec?.task_id);
@@ -229,10 +228,14 @@ test("a held chat write the owner approves is sent by its self-task", async () =
   await w.tx((x) => w?.core.writes.decide(x.tx, x.ws, String(dec?.id), { digest: String(dec?.digest), decision: "approve", by: { user }, via: "board" }) ?? Promise.resolve(undefined));
   await w.settled(self);
   expect(vendor).toBe(1);
-  expect(String(inputOf(w.bodies().at(-2)).find((i) => String(i["content"] ?? "").includes("The owner approved the held write"))?.["content"])).toContain('"ok":true');
+  const resumed = (await w.specs(agent)).find((x) => x.task === self);
+  expect(resumed?.fullPrompt).toContain("The owner approved the held write");
+  expect(resumed?.fullPrompt).toContain('"ok":true');
   expect((await w.comments(chat)).filter((c) => c.kind === "notice" && c.body.includes("Posted after")).length).toBe(1);
 });
 
+// Gap: a box run counts only the box's own work, so the owner-approved write the self-task sends first does not count as work
+// and the Engineer's final words go back as a no-work run (codex-body.ts createCodexBody held-write resume / madeNoChange).
 test("an engineer's self-task that sends the owner-approved write may report it without another call", async () => {
   const executor: Executor = { execute: async () => ({ outcome: "delivered", result: { ok: true } }) };
   w = await loopWorld({ executor, gate: async () => "escalate" });

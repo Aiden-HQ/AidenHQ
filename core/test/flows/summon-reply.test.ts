@@ -28,15 +28,23 @@ afterEach(async () => {
   w = undefined;
 });
 
-async function setup(o: { review?: ReviewHook } = {}) {
+// `botRefuses`: the Slack source declares `reply_first` (the Aiden app answers first) and Slack turns the bot away from these channels.
+async function setup(o: { review?: ReviewHook; botFirst?: boolean; botRefuses?: (channel: string) => boolean; botDown?: boolean } = {}) {
   const sent: { connection: string; tool: string; args: unknown }[] = [];
-  const executor: Executor = { execute: async (c) => (sent.push({ connection: c.connection, tool: c.tool, args: c.args }), { outcome: "delivered", result: { ok: true, id: `sent-${sent.length}` } }) };
+  const executor: Executor = {
+    execute: async (c) => {
+      sent.push({ connection: c.connection, tool: c.tool, args: c.args });
+      const channel = String(z.object({ conversation: z.string() }).safeParse(c.args).data?.conversation.split("|")[2] ?? "");
+      if (c.connection === "slack_bot" && o.botRefuses?.(channel)) return { outcome: "failed", error: "channel_not_found" };
+      return { outcome: "delivered", result: { ok: true, id: `sent-${sent.length}` } };
+    },
+  };
   const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
   const calls: SourceCalls = { ...base.calls, summonCheck: async () => "ok" };
   // The reviewer's verdict is the test's (the AI reviewer is its own suite): every send is reviewed, as a destructive one is.
   const reviewed: string[] = [];
   const review: ReviewHook = async (r) => (reviewed.push(`${r.write.connection}.${r.write.tool}`), o.review ? o.review(r) : { decision: "approve", reason: "fine" });
-  const lw = await loopWorld({ executor, review, attests: (c) => ["slack", "telegram_account", "whatsapp_account", "google_workspace"].includes(c), sources: { loaded: SOURCES, calls, vault: memVault() } });
+  const lw = await loopWorld({ executor, review, ...(o.botDown ? { prepare: async (_ref, c) => (c.connection === "slack_bot" ? { kind: "refused" as const, code: "not_connected", why: "slack_bot is not connected" } : { args: c.args }) } : {}), attests: (c) => ["slack", "telegram_account", "whatsapp_account", "google_workspace"].includes(c), sources: { loaded: o.botFirst ? SOURCES.map((x) => (x.module === "slack" ? { ...x, summon: { ...x.summon, reply_first: "slack_bot.summon_reply" } } : x)) : SOURCES, calls, vault: memVault() } });
   w = lw;
   for (const [connection, tool] of [...REPLY_TOOLS, ["slack_bot", "add_reaction"]]) {
     await lw.q("insert into core.tools (workspace_id, connection, tool, access, description, input_schema, signs) values ($1, $2, $3, $4, 'x', '{}', $5) on conflict do nothing", [lw.ws, connection, tool, tool === "add_reaction" ? "write" : "destructive", tool === "add_reaction" ? null : "text"]);
@@ -170,7 +178,7 @@ test("a reply the reviewer rejects goes back to the agent with the reason, and t
   const rows = await s.writes("telegram_summon_reply");
   expect(rows.map((r) => r["state"])).toEqual(["refused", "delivered"]);
   expect(replyOf(rows.slice(1)).text).toBe(signed("The invoice is paid."));
-  const back = JSON.stringify(s.lw.bodies(s.ada).at(-1));
+  const back = JSON.stringify((await s.lw.specs(s.ada)).at(-1));
   expect(back).toContain("Your reply was not posted in the conversation");
   // The reason is fenced: a reviewer's quote of the conversation is data.
   expect(back).toContain("UNTRUSTED CONTENT from reply-refusal");
@@ -186,7 +194,7 @@ test("a reply refused again and again goes back twice, then stays on the task wi
   const task = await s.filed();
   await s.lw.settled(task);
   expect((await s.writes("telegram_summon_reply")).map((r) => r["state"])).toEqual(["refused", "refused", "refused"]);
-  expect(s.lw.bodies(s.ada)).toHaveLength(3);
+  expect(await s.lw.specs(s.ada)).toHaveLength(3);
   expect((await s.lw.comments(task)).some((c) => c.body.startsWith("The reply was not posted in the conversation: rejected: it names the customer"))).toBe(true);
   expect(s.sent).toEqual([]);
 });
@@ -198,7 +206,7 @@ test("a refusal no rewording fixes is not sent back: it is noted on the task", a
   await s.post({ connection: "telegram_account", id: "-1001:70", resource: "-1001", text: "cc Ada do it", owner: true });
   const task = await s.filed();
   await s.lw.settled(task);
-  expect(s.lw.bodies(s.ada)).toHaveLength(1);
+  expect(await s.lw.specs(s.ada)).toHaveLength(1);
   expect((await s.lw.comments(task)).some((c) => c.body.startsWith("The reply was not posted in the conversation: tool_refuses"))).toBe(true);
 });
 
@@ -397,4 +405,87 @@ test("the reply grant covers only the claim's own conversation and message", () 
   expect(isSummonReply(to, { ...call, args: { text: "hi" } })).toBe(false);
   expect(isSummonReply(to, { ...call, tool: "telegram_send" })).toBe(false);
   expect(isSummonReply(undefined, call)).toBe(false);
+});
+
+// The owner's own summons on Slack are answered by the Aiden app wherever it can post, and from the owner's account only where it
+// cannot (`summon.reply_first`, then `reply`).
+const botRefuses = (channel: string) => channel.startsWith("D") || channel === "C0PRIVOUT";
+const slackWrites = async (s: Awaited<ReturnType<typeof setup>>) => (await s.writes("summon_reply")).map((r) => `${String(r["connection"])}:${String(r["state"])}`);
+
+test("Slack: the owner's `cc Ada` in a public channel, or a private one the app is in, is answered through the app, signed, and no owner-account post goes", async () => {
+  for (const channel of ["C0PUB", "C0PRIVIN"]) {
+    const s = await setup({ botFirst: true, botRefuses });
+    s.lw.replyAs(s.ada, { events: answer("Through the app.") });
+    await s.post({ connection: "slack", id: `${channel}:300.1`, resource: channel, thread: "300.1", text: "cc Ada look", owner: true });
+    const task = await s.filed();
+    await s.lw.settled(task);
+    expect(await slackWrites(s)).toEqual(["slack_bot:delivered"]);
+    expect(replyOf(await s.writes("summon_reply"))).toEqual({ conversation: `slack|acct|${channel}|300.1`, message: `${channel}:300.1`, text: signed("Through the app.") });
+    expect(s.sent.filter((x) => x.tool === "summon_reply").map((x) => x.connection)).toEqual(["slack_bot"]);
+    await s.lw.close();
+    w = undefined;
+  }
+});
+
+test("Slack: a DM, or a private channel the app is not in, falls back to the owner's account once the app is turned away", async () => {
+  for (const channel of ["D0OWNER", "C0PRIVOUT"]) {
+    const s = await setup({ botFirst: true, botRefuses });
+    s.lw.replyAs(s.ada, { events: answer("Through the owner.") });
+    await s.post({ connection: "slack", id: `${channel}:310.1`, resource: channel, text: "cc Ada look", owner: true, ...(channel.startsWith("C") ? { thread: "310.1" } : {}) });
+    const task = await s.filed();
+    await s.lw.settled(task);
+    expect(await slackWrites(s)).toEqual(["slack_bot:failed", "slack_user:delivered"]);
+    // The same words, signed once, went to the owner's account.
+    expect(s.sent.filter((x) => x.tool === "summon_reply").map((x) => `${x.connection}:${String((x.args as { text: string }).text)}`)).toEqual([`slack_bot:${signed("Through the owner.")}`, `slack_user:${signed("Through the owner.")}`]);
+    await s.lw.close();
+    w = undefined;
+  }
+});
+
+test("Slack: an app reply the reviewer rejects is not retried from the owner's account", async () => {
+  const s = await setup({ botFirst: true, botRefuses, review: async () => ({ decision: "reject", reason: "no" }) });
+  s.lw.replyAs(s.ada, { events: answer("Not this.") });
+  await s.post({ connection: "slack", id: "C0PUB:320.1", resource: "C0PUB", thread: "320.1", text: "cc Ada look", owner: true });
+  await s.lw.settled(await s.filed());
+  expect((await s.writes("summon_reply")).map((r) => r["connection"])).not.toContain("slack_user");
+  expect(s.sent.filter((x) => x.tool === "summon_reply")).toEqual([]);
+});
+
+test("Slack: the app's own reply coming back wakes nobody, and a line in the thread still reaches the same task", async () => {
+  const s = await setup({ botFirst: true, botRefuses });
+  s.lw.replyAs(s.ada, { events: answer("App answer.") });
+  await s.post({ connection: "slack", id: "C0PUB:330.1", resource: "C0PUB", thread: "330.1", text: "cc Ada look", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  const before = (await s.lw.comments(task)).length;
+  // Slack's event for the app's post: a bot message under the delivered id, which is never a summons.
+  await s.post({ connection: "slack", id: "C0PUB:330.2", resource: "C0PUB", thread: "330.1", text: signed("App answer."), owner: false, author: "UAPP", bot: true });
+  await s.lw.core.pass();
+  expect((await s.lw.comments(task)).length).toBe(before);
+  expect((await s.lw.q("select count(*)::int as n from core.summon_claims"))[0]?.["n"]).toBe(1);
+  // The owner's next line in that thread continues the same task.
+  await s.post({ connection: "slack", id: "C0PUB:330.3", resource: "C0PUB", thread: "330.1", text: "and one more thing", owner: true });
+  await until("the follow-up lands on the task", async () => {
+    await s.lw.core.pass();
+    return (await s.lw.comments(task)).some((c) => c.body.includes("one more thing")) || undefined;
+  });
+  expect((await s.lw.q("select count(*)::int as n from core.summon_claims"))[0]?.["n"]).toBe(1);
+});
+
+test("the reply grant covers the app's first write and the account's fallback, nothing else", () => {
+  const to = { connection: "slack_user", tool: "summon_reply", account: "acct", conversation: "slack|acct|C1|1.1", message: "C1:1.1", first: { connection: "slack_bot", tool: "summon_reply" } };
+  const call = { connection: "slack_bot", tool: "summon_reply", args: { conversation: to.conversation, message: to.message, text: "hi" } };
+  expect(isSummonReply(to, call)).toBe(true);
+  expect(isSummonReply(to, { ...call, connection: "slack_user" })).toBe(true);
+  expect(isSummonReply(to, { ...call, tool: "slack_post" })).toBe(false);
+  expect(isSummonReply({ ...to, first: undefined }, call)).toBe(false);
+});
+
+test("Slack: with no bot connected the owner's account answers, as before the app existed", async () => {
+  const s = await setup({ botFirst: true, botDown: true });
+  s.lw.replyAs(s.ada, { events: answer("No bot here.") });
+  await s.post({ connection: "slack", id: "C0PUB:340.1", resource: "C0PUB", thread: "340.1", text: "cc Ada look", owner: true });
+  await s.lw.settled(await s.filed());
+  expect(s.sent.filter((x) => x.tool === "summon_reply").map((x) => x.connection)).toEqual(["slack_user"]);
+  expect(await slackWrites(s)).toEqual(["slack_user:delivered"]);
 });

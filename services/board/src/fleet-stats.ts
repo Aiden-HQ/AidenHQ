@@ -23,6 +23,9 @@ export interface Facts {
 
 const doneAt = (i: Issue) => Date.parse(i.completedAt ?? i.updatedAt);
 const FAILED_RUN = ["failed", "timeout", "lost"];
+/** A machinery kill keeps its failed row and exit but is never the agent's failure (the kernel's `why.machinery`); nor is a 137 kill before the
+ * run did anything of the agent's own (`killed_before_start`, for a row written before the field). Neither is a failed run. */
+const machineryKill = (r: PastRun) => Boolean(r.machinery) || r.killedBeforeStart;
 
 /** One agent's 7 days against the prior 7, plus a daily trend of tasks done and billed cost. */
 export function scorecard(f: Facts, agentId: string, now = Date.now(), tz = "UTC") {
@@ -45,7 +48,7 @@ export function scorecard(f: Facts, agentId: string, now = Date.now(), tz = "UTC
     window: { from: new Date(week).toISOString(), days: 7 },
     done: { count: done.length, prior: mine.filter((i) => inPrior(doneAt(i))).length, tasks: done.slice(0, 20).map((i) => ({ identifier: i.identifier, title: i.title })) },
     approvals: { filed: apIn(inWeek).length, rejected: apIn(inWeek).filter((a) => a.state === "rejected").length, priorRejected: apIn(inPrior).filter((a) => a.state === "rejected").length },
-    runsFailed: runs.filter((r) => FAILED_RUN.includes(r.status)).length,
+    runsFailed: runs.filter((r) => FAILED_RUN.includes(r.status) && !machineryKill(r)).length,
     cost: { usd: costUsd, prior: spend((d) => d >= priorDay && d < weekDay), perDone: done.length ? costUsd / done.length : null, billed: rows.length > 0 && rows.every((c) => c.priced === c.rows) },
     daily: Array.from({ length: 7 }, (_, k) => {
       const d = addDays(weekDay, k);
@@ -106,7 +109,7 @@ export function fleetSummary(f: Facts, o: { window: "24h" | "7d"; blocked: Issue
     },
     failed: {
       outcomes: recent.filter((a) => a.outcome === "failed").map((a) => ({ ...card(a), text: (a.outcomeText ?? "").slice(0, 200) })),
-      runs: f.runs.filter((r) => r.startedAt && Date.parse(r.startedAt) >= since && FAILED_RUN.includes(r.status)).length,
+      runs: f.runs.filter((r) => r.startedAt && Date.parse(r.startedAt) >= since && FAILED_RUN.includes(r.status) && !machineryKill(r)).length,
     },
     waiting: {
       cards: f.approvals.filter((a) => a.state === "pending" && a.tier === 2).map((a) => ({ ...card(a), ageHours: Math.round((now - Date.parse(a.createdAt)) / 36e5) })),

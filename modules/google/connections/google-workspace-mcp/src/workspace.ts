@@ -144,6 +144,9 @@ export type Attendee = string | { email: string; optional?: boolean };
 export type SuggestionsViewMode = "DEFAULT_FOR_CURRENT_ACCESS" | "SUGGESTIONS_INLINE" | "PREVIEW_SUGGESTIONS_ACCEPTED" | "PREVIEW_WITHOUT_SUGGESTIONS";
 const guest = (a: Attendee) => (typeof a === "string" ? { email: a } : { email: a.email, ...(a.optional ? { optional: true } : {}) });
 const emailOf = (a: Attendee) => (typeof a === "string" ? a : a.email);
+/** The calendar's own account leads the guest list, accepted, so guests see who hosts (Google marks `organizer` read-only: it is not sent). Already listed (any case): left as given. */
+type Invitee = { email: string; optional?: boolean; responseStatus?: string };
+const withOwner = (list: Invitee[], owner?: string): Invitee[] => (!owner || list.some((x) => x.email.toLowerCase() === owner.toLowerCase()) ? list : [{ email: owner, responseStatus: "accepted" }, ...list]);
 
 /** base32hex only: the same key always names the same event. */
 export function eventIdFor(calendar: string, key: string): string {
@@ -176,6 +179,8 @@ export class Workspace {
   constructor(
     private readonly g: GoogleClient,
     private readonly calendarId = "primary",
+    /** The account's own email: the guest list of an event it creates always carries it. */
+    private readonly ownerEmail?: string,
   ) {}
 
   async listEvents(start: string, end: string, query?: string, max = 100): Promise<NormalizedEvent[]> {
@@ -346,7 +351,7 @@ export class Workspace {
     const body = {
       id,
       ...eventFields(e),
-      ...(e.attendees?.length ? { attendees: e.attendees.map(guest) } : {}),
+      ...(e.attendees?.length ? { attendees: withOwner(e.attendees.map(guest), this.ownerEmail) } : {}),
       ...(e.meet ? { conferenceData: { createRequest: { requestId: id, conferenceSolutionKey: { type: "hangoutsMeet" } } } } : {}),
     };
     try {
@@ -390,7 +395,9 @@ export class Workspace {
       if (held.attendeesOmitted) throw new Error("Google didn't return this event's full guest list, so attendees can't be changed safely here");
       const kept = (held.attendees ?? []).filter((a) => !gone.has(String(a.email).toLowerCase()));
       const have = new Set(kept.map((a) => String(a.email).toLowerCase()));
-      body.attendees = [...kept, ...(e.add_attendees ?? []).filter((a) => !have.has(emailOf(a).toLowerCase())).map(guest)];
+      const added = (e.add_attendees ?? []).filter((a) => !have.has(emailOf(a).toLowerCase())).map(guest);
+      // An event with no guests that gets some: the owner joins the list too.
+      body.attendees = [...kept, ...(held.attendees?.length || !added.length ? added : withOwner(added, this.ownerEmail))];
     }
     try {
       return normalizeEvent(await this.g.request<GEvent>("PATCH", this.eventUrl(id), { sendUpdates }, body, held.etag));

@@ -274,7 +274,8 @@ export const importStop = (module: string): string => `legacy_import:${module}${
  * The reasons a row-for-row import step (identity, agents, tasks, events, routing, readers, scopes, warehouse) may drop a
  * legacy row. Each is a decision; verification fails any other, so a new reason is reviewed here first.
  */
-export const DROP_REASONS: readonly string[] = ["archived company", "not carried", "backfill", "outside approved scope", "no_table"];
+// no_consumer: a reader no subscription of the new core reads; module_off: a scope whose source's module is not loaded.
+export const DROP_REASONS: readonly string[] = ["archived company", "not carried", "backfill", "outside approved scope", "no_table", "no_consumer", "module_off"];
 
 /** The modules a legacy store's tables go to: per module the tables it owns, or `all` for a store a module owns whole. */
 export function moduleOwners(store: string): { module: string; tables: string[] | "all" }[] {

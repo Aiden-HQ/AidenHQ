@@ -18,13 +18,22 @@ export function pluginVersion(pluginDir: string) {
 }
 
 /** Installs the plugin unless Paperclip has it at `version` without error and with the directory hash `stateFile` records (kept across applies; Paperclip can't report it; its directory may not exist yet). */
-export async function ensureEventsPlugin({ api, step, pluginDir, stateFile }: { api: Api; step: (msg: string) => void; pluginDir: string; stateFile: string }) {
+export async function ensureEventsPlugin({ api, step, pluginDir, stateFile, skipIfLocked }: { api: Api; step: (msg: string) => void; pluginDir: string; stateFile: string; skipIfLocked?: () => boolean }) {
+  if (skipIfLocked?.()) {
+    step("Skipped the Paperclip plugin check: an apply holds the host lock");
+    return;
+  }
   const version = pluginVersion(pluginDir);
   const hash = dirHash(pluginDir);
   const installed = existsSync(stateFile) ? readFileSync(stateFile, "utf8").trim() : "";
   const plugins = (await api("GET", "/api/plugins")).json;
   const mine = (Array.isArray(plugins) ? plugins : plugins.plugins ?? []).find((p: { pluginKey: string }) => p.pluginKey === PLUGIN_KEY);
   if (mine && mine.version === version && mine.status !== "error" && installed === hash) return;
+  // A caller racing an apply (the kernel's periodic pass) probes again here: an apply that started during the read holds setup's own install.
+  if (skipIfLocked?.()) {
+    step("Skipped reinstalling the kernel's Paperclip plugin: an apply holds the host lock");
+    return;
+  }
   // Dropped before Paperclip is touched: a reinstall that dies midway leaves no stamp to trust, so the next setup installs.
   rmSync(stateFile, { force: true });
   if (mine) await api("DELETE", `/api/plugins/${mine.id}`);
@@ -53,3 +62,4 @@ export async function ensureAgentKeys({ api, agents, secretsDir, baseUrl, step }
     step(`Minted the kernel's Paperclip key for ${key}`);
   });
 }
+

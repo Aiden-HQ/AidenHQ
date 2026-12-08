@@ -35,8 +35,16 @@ them), `conventions-safety-delivery.md` follows.
   - Handbooks state the mission and link skills; how-to lives in skills. Fix a rule at its source.
 - **[R:design.security-review-new-path]** Every new path gets a security review before it switches on, each finding is
   fixed, and one end-to-end test proves it where it is reachable in normal use. The reviewer eval gates `REVIEWER_CODE`.
-- **[R:design.generic-core]** The core knows nothing about specific workflows. New behaviour is an agent definition,
-  handbook text or a tool, never a special-case branch. Code finds an agent by its role (grants `roles`), never its key.
+- **[R:design.generic-core]** The core knows nothing about specific workflows. New behaviour is an agent definition, a
+  tool or module code, never a special-case branch. Code finds an agent by its role (grants `roles`), never its key.
+- **[R:design.code-over-prompt]** Everything that can be deterministic code is code (owner, 2026-12-08).
+  - Code owns routing, matching, dedupe, waits and wakes, retries, argument validation, limits, signatures and checks
+    that a claimed action happened. A tool's shape, defaults and errors steer the model, not handbook sentences.
+  - The model keeps only judgment: what to say, what matters, what to do next.
+  - A misbehaving agent is fixed with a code check, a tool change or a test, never a new prompt rule. Touching a
+    handbook deletes rules that code now enforces or that never worked.
+  - Fixes are generic and at the root cause. No change keyed to specific eval case ids, phrasings, agents or dates; a
+    check derived from real data is stated as a general rule and tested on examples it wasn't built from.
 - **[R:design.every-owner]** Design each feature for any owner, not only the instance you test on. State what a fresh
   install sees first (empty states, the default bundle alone, optional modules missing, routines waiting for their
   connections) and how another owner's own modules plug in: a design note has a "New installs" section.

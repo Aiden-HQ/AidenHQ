@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBackplane } from "../src/backplane.ts";
@@ -10,6 +10,7 @@ import { createJobs } from "../src/jobs.ts";
 import { openRecords } from "../src/records.ts";
 import { createWork } from "../src/work.ts";
 import { openFacts } from "../src/facts.ts";
+import { keptProgress } from "../src/retention.ts";
 
 function setup() {
   const records = openRecords(join(mkdtempSync(join(tmpdir(), "kernel-work-")), "kernel.db"));
@@ -94,6 +95,80 @@ test("activity: what waits, and the agents whose last 3 ended jobs all failed or
   assert.deepEqual(a.recent.filter((r) => r.agent === "bad").map((r) => [r.id, r.error]), [["f2", "The job failed: boom 2"], ["f1", "lost"], ["f0", "The job failed: boom 0"]]);
 });
 
+// A machinery kill (a sandbox SIGKILL or the box's OOM) is no evidence against the agent: it leaves the last-three window like a 143
+// stop, so three kills raise nothing and a kill does not hide a real failure behind it. A kill before its own finish keeps its failed row.
+test("activity: the failing list excludes a machinery kill, and three kills raise no flag", () => {
+  const { work, records } = setup();
+  records.db.exec("CREATE TABLE wakes (key TEXT PRIMARY KEY, task TEXT, agent TEXT, state TEXT, cause TEXT, at INTEGER, until INTEGER, job TEXT)");
+  const add = (id, agent, state, ended, why, exit) => records.db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, ended, why, exit) VALUES (?, 'dispatch', ?, 't', 'codex', 1, '', '', 1, '[]', 0, 0, ?, ?, ?, ?)").run(id, agent, state, ended, why, exit);
+  for (let i = 0; i < 3; i++) add(`k${i}`, "killed", "failed", 10 + i, JSON.stringify({ machinery: "sandbox-kill" }), 137);
+  add("k3", "killed", "failed", 13, JSON.stringify({ machinery: "oom" }), 137);
+  // A kill behind three real failures leaves those three in the window, so the flag still raises.
+  for (let i = 0; i < 3; i++) add(`r${i}`, "real", "failed", 10 + i, "{}", 1);
+  add("r3", "real", "failed", 14, JSON.stringify({ machinery: "sandbox-kill" }), 137);
+  const a = work.activity();
+  assert.deepEqual(a.failing.map((f) => f.agent), ["real"], "three kills raise no flag; the three real failures behind a kill still do");
+  assert.deepEqual(a.recent.filter((r) => r.agent === "real").map((r) => r.id), ["r3", "r2", "r1", "r0"], "the kill row keeps its state and the real failures stay");
+});
+
+test("a run the box killed before its first step (failed, exit 137, zero steps) is marked `killed_before_start`, on every read a failure count takes", () => {
+  const { records, work } = setup();
+  const ins = records.db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, exit, progress, ended, final) VALUES (?, 'dispatch', 'a7', ?, 'codex', 1, '', '', ?, '[]', 0, 0, ?, ?, ?, ?, 'The job failed: the sandbox killed the run')");
+  // The pre-step kill, a 137 kill with steps, a stop (143), a lost run, and a plain failure with steps.
+  ins.run("k-zero", "t1", 5_000_000, "failed", 137, "{}", 5_000_100);
+  ins.run("k-steps", "t2", 5_000_200, "failed", 137, JSON.stringify({ steps: [1, 2, 3] }), 5_000_300);
+  ins.run("k-term", "t3", 5_000_400, "failed", 143, "{}", 5_000_500);
+  ins.run("k-lost", "t4", 5_000_600, "lost", null, "{}", 5_000_700);
+  ins.run("k-fail", "t5", 5_000_800, "failed", 1, JSON.stringify({ steps: [1] }), 5_000_900);
+  // A job whose step list retention cleared keeps its count (`stepCount`), so a zero-step kill is still zero after expiry.
+  ins.run("k-expired", "t6", 5_001_000, "failed", 137, JSON.stringify({ stepCount: 0, expired: true }), 5_001_100);
+  // A Claude run that spoke (or wrote a plan) then was killed: no steps, but the agent acted, so it is a failure, not a pre-start kill.
+  ins.run("k-said", "t7", 5_001_200, "failed", 137, JSON.stringify({ said: "Looking at the failing test", acted: true }), 5_001_300);
+  ins.run("k-plan", "t8", 5_001_400, "failed", 137, JSON.stringify({ plan: [{ step: "read the test", done: false }] }), 5_001_500);
+  records.db.exec("CREATE TABLE wakes (key TEXT PRIMARY KEY, task TEXT, agent TEXT, state TEXT, cause TEXT, at INTEGER, until INTEGER, job TEXT)");
+  const brief = work.agent("a7", { since: 0, brief: true }).jobs;
+  const full = work.agent("a7", { since: 0 }).jobs;
+  const recent = work.activity().recent.filter((r) => r.agent === "a7");
+  assert.deepEqual(brief.map((j) => [j.id, j.exit, j.steps, j.acted, j.killed_before_start]), [["k-plan", 137, 0, true, false], ["k-said", 137, 0, true, false], ["k-expired", 137, 0, false, true], ["k-fail", 1, 1, true, false], ["k-lost", null, 0, false, false], ["k-term", 143, 0, false, false], ["k-steps", 137, 3, true, false], ["k-zero", 137, 0, false, true]]);
+  assert.deepEqual(full.map((j) => [j.id, j.exit, j.steps, j.acted, j.killed_before_start]), brief.map((j) => [j.id, j.exit, j.steps, j.acted, j.killed_before_start]), "the full read agrees with the brief one");
+  assert.deepEqual(recent.map((r) => [r.id, r.exit, r.steps, r.acted, r.killed_before_start]), brief.map((j) => [j.id, j.exit, j.steps, j.acted, j.killed_before_start]), "and activity's recent list carries the same fields");
+  // The row itself is kept whole: its state, exit and task are never rewritten.
+  assert.deepEqual({ ...records.db.prepare("SELECT state, exit, task FROM jobs WHERE id = 'k-zero'").get() }, { state: "failed", exit: 137, task: "t1" });
+});
+
+test("a legacy row trimmed by retention keeps the evidence it acted: a plan-only or reply-only 137 kill is not pre-start", () => {
+  const { records, work } = setup();
+  records.db.exec("CREATE TABLE wakes (key TEXT PRIMARY KEY, task TEXT, agent TEXT, state TEXT, cause TEXT, at INTEGER, until INTEGER, job TEXT)");
+  const ins = records.db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, exit, progress, ended) VALUES (?, 'dispatch', 'a7', ?, 'claude', 1, '', '', 1, '[]', 0, 0, 'failed', 137, ?, 2)");
+  // Rows written before `acted` existed, with only a plan or only replies and no said and no step, then trimmed by retention.
+  ins.run("legacy-plan", "t1", keptProgress(JSON.stringify({ plan: [{ step: "read the test", done: false }] })));
+  ins.run("legacy-replies", "t2", keptProgress(JSON.stringify({ replies: [{ id: "prt_1", text: "turn" }] })));
+  // A trimmed row with nothing of the agent's stays a pre-start kill, and an untrimmed legacy plan row is acted already.
+  ins.run("legacy-none", "t3", keptProgress(JSON.stringify({ plan: [] })));
+  ins.run("legacy-raw-plan", "t4", JSON.stringify({ plan: [{ step: "read the test", done: false }] }));
+  const got = new Map(work.agent("a7", { since: 0, brief: true }).jobs.map((j) => [j.id, j.killed_before_start]));
+  assert.deepEqual(Object.fromEntries(got), { "legacy-plan": false, "legacy-replies": false, "legacy-none": true, "legacy-raw-plan": false });
+});
+
+test("the last-3 failing flag leaves a zero-step exit 137 kill out of the window, while a 137 run with steps still fills a slot", () => {
+  const { records, work } = setup();
+  records.db.exec("CREATE TABLE wakes (key TEXT PRIMARY KEY, task TEXT, agent TEXT, state TEXT, cause TEXT, at INTEGER, until INTEGER, job TEXT)");
+  const ins = records.db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, exit, progress, ended) VALUES (?, 'dispatch', ?, 't', 'codex', 1, '', '', 1, '[]', 0, 0, ?, ?, ?, ?)");
+  // Two real failures behind one pre-step kill: the kill leaves the window, so it neither makes three nor hides them.
+  ins.run("b0", "bad", "failed", 1, JSON.stringify({ steps: [1] }), 30);
+  ins.run("b1", "bad", "failed", 137, "{}", 20);
+  ins.run("b2", "bad", "failed", 1, JSON.stringify({ steps: [1] }), 10);
+  // Three pre-step kills are no evidence: no flag.
+  for (const [i, id] of ["c0", "c1", "c2"].entries()) ins.run(id, "killed", "failed", 137, "{}", 30 - i);
+  // A 137 kill with steps is a real failure and fills a slot: three of them raise the flag.
+  for (const [i, id] of ["d0", "d1", "d2"].entries()) ins.run(id, "steps", "failed", 137, JSON.stringify({ steps: [1, 2, 3] }), 30 - i);
+  // A 137 kill after the run spoke (no steps, but it acted) is a real failure too, and fills a slot.
+  for (const [i, id] of ["e0", "e1", "e2"].entries()) ins.run(id, "spoke", "failed", 137, JSON.stringify({ said: "checking the test", acted: true }), 30 - i);
+  const a = work.activity();
+  assert.deepEqual(a.failing.map((f) => (f.agent)), ["spoke", "steps"], "the kill-only agent and the two-real-failures agent raise nothing");
+  assert.deepEqual(a.recent.filter((r) => r.agent === "bad").map((r) => [r.id, r.killed_before_start]), [["b0", false], ["b1", true], ["b2", false]], "the kill row still ends the list with its state and its own flag");
+});
+
 test("the host's apply generations: the pin skips a refused apply, and a missing file is an error", async () => {
   const { fleetGenerations } = await import("../src/generations.ts");
   const dir = mkdtempSync(join(tmpdir(), "gens-"));
@@ -121,6 +196,24 @@ test("a failed generation carries the bounded tail of its log; a missing log is 
   writeFileSync(join(dir, "apply-3.log"), "x".repeat(20 * 1024));
   g = fleetGenerations(file).generations[0];
   assert.ok(Buffer.byteLength(g.log_tail) <= 8 * 1024);
+  // A hosted apply's row names its unit log under the state dir (scripts/hosted-apply.ts records <state>/units/<unit>.log): that
+  // file's tail is read, not the apply-<n>.log that hosted applies never write.
+  mkdirSync(join(dir, "units"), { recursive: true });
+  writeFileSync(join(dir, "units", "u.log"), "hosted one\nhosted two\n");
+  writeFileSync(file, JSON.stringify({ n: 3, product: "aaa", health: "failed", log: join(dir, "units", "u.log") }) + "\n");
+  assert.equal(fleetGenerations(file).generations[0].log_tail, "hosted one\nhosted two");
+  // The same row naming it relative to the state dir.
+  writeFileSync(file, JSON.stringify({ n: 3, product: "aaa", health: "failed", log: "units/u.log" }) + "\n");
+  assert.equal(fleetGenerations(file).generations[0].log_tail, "hosted one\nhosted two");
+  // A row naming a path outside the state dir is never followed, even when that file exists and no apply-<n>.log does: null.
+  const outside = join(mkdtempSync(join(tmpdir(), "gens-outside-")), "generations.jsonl");
+  writeFileSync(join(tmpdir(), "outside-generation.log"), "secret\n");
+  writeFileSync(outside, JSON.stringify({ n: 3, product: "aaa", health: "failed", log: join(tmpdir(), "outside-generation.log") }) + "\n");
+  assert.equal(fleetGenerations(outside).generations[0].log_tail, null);
+  // A named log that is missing falls back to apply-<n>.log beside the ledger.
+  writeFileSync(join(dir, "apply-3.log"), lines);
+  writeFileSync(file, JSON.stringify({ n: 3, product: "aaa", health: "failed", log: join(dir, "units", "gone.log") }) + "\n");
+  assert.equal(fleetGenerations(file).generations[0].log_tail, Array.from({ length: 100 }, (_, i) => `line ${i + 51}`).join("\n"));
   // A missing log is null, and nothing throws.
   writeFileSync(file, JSON.stringify({ n: 4, product: "bbb", health: "failed", reason: "the apply died mid-run" }) + "\n");
   g = fleetGenerations(file).generations[0];
@@ -293,7 +386,7 @@ test("an agent's history leaves quiet routine runs out before its limit of 50", 
   // `brief`: the same window and rows, one query's worth of fields, no per-job timeline (three reads each).
   const brief = work.agent("a9", { since: 0, brief: true }).jobs;
   assert.equal(brief.length, 61);
-  assert.deepEqual(Object.keys(brief[0]).sort(), ["agent", "ended_at", "engine", "id", "profile", "saw", "session", "started", "started_at", "state", "task"]);
+  assert.deepEqual(Object.keys(brief[0]).sort(), ["acted", "agent", "ended_at", "engine", "exit", "id", "killed_before_start", "machinery", "profile", "saw", "session", "started", "started_at", "state", "steps", "task"]);
 });
 
 test("GET /v1/facts: a module holding kernel.flow-read reads the log after a seq; without since, only its tail", async (t) => {

@@ -87,6 +87,28 @@ test("a run exiting 137 with no engine stderr ends naming the sandbox kill and t
   assert.doesNotMatch(v.final, /^Failed \(exit code 137\)\.?$/, "never the bare exit");
 });
 
+// A SIGKILL with no tool call is still the run's work when the engine reported words or a plan: an empty step list never proves the
+// run did nothing (a Claude run records text and `TodoWrite` as no steps), so the kernel marks that it acted.
+test("a run SIGKILLed after it spoke or wrote a plan records that it acted, even with no step", async () => {
+  const box = async () => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 12884901888 });
+  for (const [kind, said] of [["sigkillSaid", /Looking at the failing test/], ["sigkillPlan", null]] as const) {
+    const sb = sandbox();
+    const jobs = inProcess(sb.cfg, {}, undefined, box);
+    const v = await finished(jobs, jobs.run(sb, kind).id);
+    assert.equal(v.state, "failed");
+    assert.equal(v.exit, 137);
+    assert.equal(v.progress.acted, true, `${kind}: the engine reported something of the agent's own`);
+    assert.equal((v.progress.steps ?? []).length, 0, `${kind}: no step was reported, the mark is the proof`);
+    if (said) assert.match(String(v.progress.said), said);
+  }
+  // A kill with no event at all leaves the mark unset: the pre-start termination the counters exclude.
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, box);
+  const v = await finished(jobs, jobs.run(sb, "sigkill").id);
+  assert.equal(v.state, "failed");
+  assert.notEqual(v.progress.acted, true, "nothing of the agent's was reported");
+});
+
 // An engine that returns 128 itself keeps its own error: the kill rule needs the exec's wait EOF for 128, so it is not a sandbox kill.
 test("a plain exit 128 without the exec's WaitPID EOF still ends failed with the engine's own error", async () => {
   const sb = sandbox();
@@ -198,6 +220,90 @@ test("a job's own finish is recorded on its row and read back on JobView", async
   assert.equal(jobs.selfFinishedOf("no-such-job"), false, "a job it has never seen is not marked");
   writeFileSync(join(sb.cfg.workDir, "..", "state", "logs", "release"), "");
   await finished(jobs, j.id);
+});
+
+// A run that closed its own task and was then killed at the sandbox's memory limit did its work: the kill is `done`, not a failure
+// against the agent, and its finished reply still posts (outcomes.ts reads the job's own mark). Its exit and the kill's final line stay.
+test("a self-finished job killed at exit 137 ends done, with its exit and the kill after its reply", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 6442450944 }));
+  const j = jobs.run(sb, "killAfterAnswer");
+  jobs.selfFinished(j.id);
+  writeFileSync(join(sb.cfg.workDir, "..", "state", "logs", "release"), "");
+  const v = await finished(jobs, j.id);
+  assert.equal(v.state, "done", "the kill is not a failure for a run that finished itself");
+  assert.equal(v.exit, 137, "its exit is kept");
+  assert.equal(v.machinery, "sandbox-kill", "the machinery that killed it is on the row's why");
+  assert.match(v.final, /^the work is done\n\nThe job was ended by the sandbox after it finished: the sandbox killed the run's process \(exit 137\) \(the container's configured memory limit is 6 GB\)/);
+  assert.doesNotMatch(v.final, /^The job failed:/);
+});
+
+// A self-finished run whose own answer was NO_REPLY is deliberately silent: the kill's diagnosis goes to the log, never into its final,
+// so its dispatcher still posts nothing for it and does not surface the sentinel as a reply.
+test("a self-finished job killed at 137 that answered NO_REPLY ends done and keeps its silence", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 6442450944 }));
+  const j = jobs.run(sb, "quietKillAfter");
+  jobs.selfFinished(j.id);
+  writeFileSync(join(sb.cfg.workDir, "..", "state", "logs", "release"), "");
+  const v = await finished(jobs, j.id);
+  assert.equal(v.state, "done");
+  assert.equal(v.exit, 137);
+  assert.equal(v.machinery, "sandbox-kill");
+  assert.equal(v.final, "NO_REPLY", "its deliberate silence is untouched by the kill's diagnosis");
+});
+
+// The exec's WaitPID EOF is read from the whole log, not only the line a silent run quotes: a run that emitted its final and was then
+// killed at 128 is still a machinery kill, so a self-finished one ends done with its reply kept, and its kill is on the row.
+test("a self-finished job whose final was followed by the exec's WaitPID EOF at 128 ends done with the machinery", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 6442450944 }));
+  const j = jobs.run(sb, "oomAfter");
+  jobs.selfFinished(j.id);
+  const v = await finished(jobs, j.id);
+  assert.equal(v.state, "done");
+  assert.equal(v.exit, 128);
+  assert.equal(v.machinery, "sandbox-kill");
+  assert.match(v.final, /^the answer was said\n\nThe job was ended by the sandbox after it finished:/);
+});
+
+// A self-finished run the kill cut before it wrote any answer: the diagnosis is the kernel's record in the log, never the agent's reply,
+// so the final stays empty and dispatch posts nothing on the already-closed task (no reply the agent never said, and no failed notice).
+test("a self-finished job killed at 137 before it answered records no reply", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 6442450944 }));
+  const j = jobs.run(sb, "killAfter");
+  jobs.selfFinished(j.id);
+  writeFileSync(join(sb.cfg.workDir, "..", "state", "logs", "release"), "");
+  const v = await finished(jobs, j.id);
+  assert.equal(v.state, "done", "its own finish stands");
+  assert.equal(v.exit, 137);
+  assert.equal(v.machinery, "sandbox-kill");
+  assert.equal(v.final, "", "the diagnosis is the kernel's, not the agent's words");
+  assert.match(readFileSync(v.log, "utf8"), /ended by the sandbox after it finished: the sandbox killed the run's process \(exit 137\)/);
+});
+
+// The exec's WaitPID line quoted in the run's own JSON output (its stdout, text it read) is not the exec's wait failure: an engine that
+// returns 128 for an unrelated error keeps its own error and its failed row, never a machinery kill.
+test("a 128 whose log only quotes the WaitPID line in the run's output is not a kill", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 6442450944 }));
+  const v = await finished(jobs, jobs.run(sb, "quotedWaitPid").id);
+  assert.equal(v.state, "failed");
+  assert.equal(v.exit, 128);
+  assert.equal(v.machinery, null, "the JSON output's phrase is not the exec's diagnostic line");
+  assert.doesNotMatch(v.final, /ended by the sandbox|sandbox killed the run's process/);
+});
+
+// A kill before its own finish keeps the failed row and its exit, but the row carries the machinery, so a counter can exclude it.
+test("a job killed at exit 137 before its own finish stays failed and records the machinery", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 6442450944 }));
+  const v = await finished(jobs, jobs.run(sb, "sigkill").id);
+  assert.equal(v.state, "failed");
+  assert.equal(v.exit, 137);
+  assert.equal(v.machinery, "sandbox-kill");
+  assert.match(v.final, /^The job failed: the sandbox killed the run's process \(exit 137\)/);
 });
 
 // A model can return a tokenizer's control tokens as literal text: they are stripped from the recorded final message, and a final

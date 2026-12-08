@@ -217,6 +217,13 @@ async function assigneeOf(i: Json) {
   return { assignee: i.assigneeUserId ? "user" : null };
 }
 
+/** The agent holding kernel.fleet-admin in the directory (found by role, never by key), with the id the directory keys its row by: its
+ * delegation set is every agent, so a marker a caller cannot record on another filer's survivor reaches its filer through it. */
+const fleetAdmin = () => {
+  const found = Object.entries(dirAgents()).find(([, g]: [string, Json]) => g.status !== "terminated" && Array.isArray(g.roles) && g.roles.includes("kernel.fleet-admin"));
+  return found ? { id: found[0], key: String(found[1].key ?? found[1].name ?? "") } : undefined;
+};
+
 /** Who filed the task: agent key, `user` or null. Trusted provenance for a re-triage pass. */
 async function filerOf(i: Json): Promise<{ filed_by?: string; filed_by_name?: string }> {
   if (i.createdByAgentId && !i.createdByUserId) {
@@ -1333,8 +1340,25 @@ const TOOLS: Record<string, Tool> = {
             if (existing.createdByAgentId === g.id) await appendSource(existing, m);
             else {
               const { filed_by } = await filerOf(existing);
+              // Name only an agent the caller may assign work to (the kernel's one delegation rule): telling a caller to ask someone
+              // it cannot task is a dead end. A filer outside that set is reached through the chief of staff (kernel.fleet-admin, which
+              // may delegate to any agent), itself only when the caller can task it; otherwise the warning names the caller's own options.
               const who = filed_by ?? "another agent";
-              warning = [warning, `source ${m} was not recorded on ${existing.identifier ?? existing.id}: ${who} filed it, so ask ${who} to record it (task_update) before this thread's answer needs it`].filter(Boolean).join(" ");
+              const on = existing.identifier ?? existing.id;
+              const filerId = String(existing.createdByAgentId ?? "");
+              const chief = fleetAdmin();
+              const chiefId = String(chief?.id ?? "");
+              const chiefKey = String(chief?.key ?? "");
+              let allow: Set<string> | undefined;
+              // ignore: a refused delegation read only means the safer wording below is used
+              try { allow = await delegatable((await api("GET", "/api/agents/me")).id); } catch {}
+              const filerReachable = Boolean(allow && filerId && allow.has(filerId));
+              const chiefReachable = Boolean(allow && chiefId && chiefKey && chiefKey !== g.key && allow.has(chiefId) && chiefKey !== who);
+              warning = [warning, filerReachable
+                ? `source ${m} was not recorded on ${on}: ${who} filed it, so ask ${who} to record it (task_update) before this thread's answer needs it`
+                : chiefReachable
+                  ? `source ${m} was not recorded on ${on}: its filer is not one you can assign work to, so ask ${chiefKey} to have it recorded (task_update) before this thread's answer needs it`
+                  : `source ${m} was not recorded on ${on}: its filer is not one you can assign work to, so record it yourself with task_update on the task if you hold it, or ask your delegator, before this thread's answer needs it`].filter(Boolean).join(" ");
             }
           }
           return done({ ...(await brief(existing)), deduplicated: true, ...(warning ? { warning } : {}), ...(grade && k === m && OPEN_STATUSES.split(",").includes(existing.status) ? await fileGrade(existing.id, grade) : {}) });
@@ -1525,7 +1549,7 @@ const TOOLS: Record<string, Tool> = {
     },
   }),
   task_update: tool({
-    description: "Update a Paperclip task's title, description, priority, project or labels (e.g. refresh today's brief). The source markers are preserved.",
+    description: "Update a Paperclip task's title, description, priority, project or labels (e.g. refresh today's brief). The source markers are preserved; `add_source` records a source marker that is missing.",
     props: {
       issue: { type: "string" },
       title: { type: "string" },
@@ -1533,10 +1557,11 @@ const TOOLS: Record<string, Tool> = {
       priority: { type: "string", enum: PRIORITIES },
       project: PROJECT_INPUT,
       labels: { type: "array", items: { type: "string" }, description: "replace the task's labels with these label names" },
+      add_source: { type: "array", items: { type: "string" }, description: "source markers to record on the task (e.g. a thread a deduplicated task_create left for its filer); each must be a marker, never free text" },
     },
     required: ["issue"],
     hint: WRITE,
-    run: async ({ issue, title, description, priority, project, labels }: Args) => {
+    run: async ({ issue, title, description, priority, project, labels, add_source }: Args) => {
       const body: Args = {};
       let current;
       if (title) body.title = String(title).slice(0, 200);
@@ -1544,13 +1569,25 @@ const TOOLS: Record<string, Tool> = {
       if (priority && PRIORITIES.includes(priority)) body.priority = priority;
       // A replace, not a merge: an empty array clears every label, and an omitted `labels` leaves them alone.
       if (labels !== undefined) body.labelIds = await labelIds([...new Set((labels as Json[]).map(String))]);
+      const asked = Array.isArray(add_source) ? [...new Set((add_source as unknown[]).map((r) => String(r).trim().replace(/^(source:)+/, "")))] : []; // as: the schema above types add_source as an array of strings
+      if (asked.some((r) => !/^[A-Za-z0-9:._\/-]{3,200}$/.test(r))) throw new Error("invalid source marker");
+      if (description !== undefined || asked.length) current = await api("GET", `/api/issues/${issueRef(issue)}`);
+      // A marker on an owner-written task another agent is working on makes task_handoff and review-loop read it as agent-filed
+      // (provenance is the absence of a source marker there), so that task keeps its own path: only the owner's own filer adds one.
+      if (asked.length && current?.createdByUserId && !current.createdByAgentId && !/<!--\s*source:/.test(String(current.description ?? "")))
+        throw new Error(`Refused: ${current.identifier ?? current.id} is the owner's own task, and a source marker there would make it read as agent-filed; comment the source on it with task_comment instead`);
+      const recorded = new Set((String(current?.description ?? "").match(SOURCE_MARKER) ?? []).map((m: string) => m.replace("<!-- merged-source:", "<!-- source:")));
+      // Only a marker is appended, validated like task_create's: free text could forge one, a marker is the record itself.
+      const added = asked.map((r) => `<!-- source:${r} -->`).filter((m) => !recorded.has(m));
       if (description !== undefined) {
-        current = await api("GET", `/api/issues/${issueRef(issue)}`);
-        const markers = String(current.description ?? "").match(/<!-- (?:merged-)?source:[^>]*-->/g) ?? [];
+        const markers = String(current.description ?? "").match(SOURCE_MARKER) ?? [];
         // The requester a delegation recorded survives the edit (requested-parent.ts: it routes the delegator, notices and siblings), written first as the plugin does;
         // only the one the task already records counts, since a marker in the agent's own text is stripped above.
         body.description = withRequester(current.description, String(description).replace(/<!--|-->/g, "").slice(0, 60_000) + (markers.length ? `\n\n${markers.join("\n")}` : ""));
       }
+      if (added.length) body.description = `${String(body.description ?? current.description ?? "").trimEnd()}\n\n${added.join("\n")}`;
+      // Every asked marker is already recorded (and nothing else changed): an idempotent success, not a no-op edit.
+      if (asked.length && !added.length && !Object.keys(body).length) return brief(current);
       if (!Object.keys(body).length) throw new Error("nothing to update");
       const i = await brief(await api("PATCH", `/api/issues/${issueRef(issue)}`, body));
       return i;

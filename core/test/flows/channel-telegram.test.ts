@@ -25,6 +25,14 @@ afterEach(async () => {
   h = vendor = undefined;
 }, 30_000);
 
+// The kernel's accounts sync connects the account (live from now) when the sign-in's event reaches the router, on its own
+// clock. The recorded updates are dated before that, so they would be history: the account's start moves back only once
+// the sync has made the row, else its later connect restarts it.
+async function liveSinceLongAgo(w: HostWorld) {
+  await until("the accounts sync connected the bot", async () => (await w.q("select 1 from core.source_accounts where workspace_id = $1 and source = 'telegram_bot' and account = 'default' and disconnected_at is null", [w.ws])).length === 1, 20_000);
+  await w.q("update core.source_accounts set live_since = '2020-01-01' where workspace_id = $1 and source = 'telegram_bot' and account = 'default'", [w.ws]);
+}
+
 test("a notice goes to the paired chat, as plain text with its questions numbered; with no chat paired nothing is sent", async () => {
   const v = (vendor = await fakeHttp());
   const root = mkdtempSync(join(tmpdir(), "ahq-tgbot-"));
@@ -52,7 +60,7 @@ test("a notice goes to the paired chat, as plain text with its questions numbere
   // The owner pairs: a Board-minted code sent as `/start <code>` from their private chat, through the bot's own updates.
   const code = await w.host.pairing.mint("telegram_bot");
   if ("kind" in code) throw new Error(`no code: ${code.why}`);
-  await w.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'telegram_bot', 'default', '2020-01-01') on conflict (workspace_id, source, account) do update set live_since = excluded.live_since", [w.ws]);
+  await liveSinceLongAgo(w);
   const update = { update_id: 1, message: { message_id: 1, date: 1765000000, chat: { id: 4242, type: "private" }, from: { id: 4242 }, text: `/start ${code.code}` } };
   expect(await w.core.sources?.push(w.ws, { source: "telegram_bot", account: "default" }, { type: "update", payload: { account: "default", update } }, { via: "replay" })).toEqual({ committed: true });
   expect(await w.q("select identity from core.connection_owners where connection = 'telegram_bot'")).toEqual([{ identity: "4242" }]);
@@ -86,7 +94,7 @@ test("the owner's Telegram message reaches the agent's chat, the answer goes bac
   const answers = ["The build is green.", `${"x".repeat(5_000)}TAIL`, "Seen on the Board."];
   w.bodies.set(aiden, async () => ({ reply: answers.shift() ?? "" }));
   v.state.answer = () => ({ status: 200, body: { ok: true, result: { message_id: 9 } } });
-  await w.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'telegram_bot', 'default', '2020-01-01') on conflict (workspace_id, source, account) do update set live_since = excluded.live_since", [w.ws]);
+  await liveSinceLongAgo(w);
   let id = 0;
   const say = (text: string) => w.core.sources?.push(w.ws, { source: "telegram_bot", account: "default" }, { type: "update", payload: { account: "default", update: { update_id: ++id, message: { message_id: id, date: 1765000000, chat: { id: 4242, type: "private" }, from: { id: 4242 }, text } } } }, { via: "replay" });
   const sent = () => v.seen.filter((r) => r.path.endsWith("/sendMessage")).map((r) => JSON.parse(r.body.toString("utf8")) as { chat_id: string; text: string; disable_web_page_preview?: boolean });
@@ -167,7 +175,7 @@ test("a reply to one of the bot's notices goes to that notice's task and answers
   await w.agent("chief-of-staff");
   let mid = 100;
   v.state.answer = (r) => (r.path.endsWith("/sendMessage") ? { status: 200, body: { ok: true, result: { message_id: ++mid, chat: { id: 4242, type: "private" } } } } : { status: 200, body: { ok: true, result: [] } });
-  await w.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'telegram_bot', 'default', '2020-01-01') on conflict (workspace_id, source, account) do update set live_since = excluded.live_since", [w.ws]);
+  await liveSinceLongAgo(w);
   let id = 0;
   const say = (text: string, replyTo?: { message_id: number; is_bot: boolean }) =>
     w.core.sources?.push(w.ws, { source: "telegram_bot", account: "default" }, { type: "update", payload: { account: "default", update: { update_id: ++id, message: { message_id: id, date: 1765000000, chat: { id: 4242, type: "private" }, from: { id: 4242 }, text, ...(replyTo ? { reply_to_message: { message_id: replyTo.message_id, from: { id: replyTo.is_bot ? 777 : 4242, is_bot: replyTo.is_bot }, chat: { id: 4242, type: "private" }, text: "anything" } } : {}) } } } }, { via: "replay" });

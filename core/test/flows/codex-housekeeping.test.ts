@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentId, TaskId } from "../../src/kinds/index.ts";
+import { AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { agentVolume, codeHostFor, gitCache, launcherClient, localCodeHost, reclaimVolumes, sandboxRetention, stagedRef, sweepStaged } from "../../src/sandbox/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -25,7 +25,7 @@ const DAY = 86_400_000;
 function stubLauncher() {
   const calls: { at: number; call: string }[] = [];
   const inUse = new Set<string>();
-  const gate: { hold?: Promise<void> } = {};
+  const gate: { hold?: Promise<void>; volumes?: Promise<void> } = {};
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
@@ -37,6 +37,7 @@ function stubLauncher() {
         return Response.json({ result: null, checkpoint: null });
       }
       const v = /^\/volumes\/(.+)$/.exec(u.pathname);
+      if (v && gate.volumes) await gate.volumes;
       if (req.method === "DELETE" && v) return inUse.has(v[1] ?? "") ? Response.json({ error: "in_use" }, { status: 409 }) : Response.json({ removed: v[1] });
       return req.method === "DELETE" || u.pathname.endsWith("/context") ? Response.json({ ok: true }) : new Response("{}", { status: 503 });
     },
@@ -204,6 +205,36 @@ test("a box that has just committed is reached before the rows already tracked",
   await commit();
   await until("the new box is looked at", async () => readsBefore(launcher) !== undefined);
   expect(readsBefore(launcher)).toBe(0);
+});
+
+test("a box committed while retention holds the launcher lock is reached when retention lets go", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const commit = await tracked(x, 1);
+  // A volume retention reclaims: its task closed two days ago.
+  const [wi] = await x.q("select agent_id, task_id from core.work_items where id = 'wi-new'");
+  const old = await x.task(AgentId.parse(wi?.agent_id), { title: "old" });
+  await x.settled(old);
+  await x.db.owner.tx(async (t) => {
+    await t.query("update core.tasks set status = 'done', updated_at = now() - interval '2 days' where workspace_id = $1 and id = $2", [x.ws, old]);
+    await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, 'wi-old', $2, $3, 0, 1, 'wi-old', 'open')", [x.ws, wi?.agent_id, old]);
+    await t.query(
+      "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen, removed_at) values ($1, 'sbx-old', 'session', 'wi-old', $2, $3, 'collected', '{}', now() - interval '2 days', now() - interval '2 days', now() - interval '2 days', 'vol-old', 1, now())",
+      [x.ws, wi?.agent_id, old],
+    );
+  });
+  const release = Promise.withResolvers<void>();
+  launcher.gate.volumes = release.promise;
+  launcher.calls.length = 0;
+  const retained = x.core.sandbox?.retain();
+  await until("retention holds the lock", async () => launcher.calls.some((c) => c.call.startsWith("DELETE /volumes/")));
+  await commit();
+  // The box's own pass finds the lock held and does nothing.
+  await x.core.sandbox?.pass();
+  expect(launcher.calls.some((c) => c.call.startsWith("GET /runs/sbx-new"))).toBe(false);
+  release.resolve();
+  await retained;
+  await until("the new box is looked at", async () => launcher.calls.some((c) => c.call.startsWith("GET /runs/sbx-new")));
 });
 
 test("a pass in flight takes a box that commits during it before its next tracked row", async () => {

@@ -2,31 +2,24 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildCases, createdBy, parsePrompt, profileOf, readStore, sized, tapeTasks, taskAt, taskRefs, vocabulary, waitEnded, type EvalCase } from "../../evals/cases.ts";
-import { textFree } from "../../evals/report.ts";
+import { buildCases, createdBy, parsePrompt, profileOf, readStore, sized, tapeTasks, taskAt, taskRefs, vocabulary, waitEnded } from "../../evals/cases.ts";
 import { answers, callSubjects, latestObject, latestSearch, recordedRead, shellSubjects } from "../../evals/github.ts";
 import { agentGrants, checkIns, defaultGrants, fleetShape, moduleTools } from "../../evals/schemas.ts";
-import { beyond, evalModels, offered, runEval } from "../../evals/run.ts";
+import { beyond, offered } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
-import { byOperator, deployOf, evalDatabases, latestWarehouse, seenState, tablesOf, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
+import { byOperator, deployOf, type IntakeReplay, latestWarehouse, seenState, tablesOf } from "../../evals/tape.ts";
 import { action, canonical, coverage, effectful, SAME_ANSWER, sideEffect, toolMap } from "../../evals/tool-map.ts";
 import type { TapeCall } from "../../evals/cases.ts";
 import { lineKeys, NOT_RECORDED, recordedRun, same, tapeShell } from "../../evals/shell-tape.ts";
 import { sessionToolTimes } from "../../evals/codex.ts";
 import type { SkillIndex } from "../../src/loop/index.ts";
-import { OPENROUTER_PICKS } from "../../src/models/index.ts";
-import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
 
 // The recorded-task eval on an invented two-workload store: no fixture text from the private store is used here.
 
-const adminUrl = process.env.DATABASE_URL ?? "postgres://postgres:postgres@127.0.0.1:54318/postgres";
 const dir = mkdtempSync(join(tmpdir(), "evals-"));
-const cache = mkdtempSync(join(tmpdir(), "evals-cache-"));
 // The modules as they ship, for the invented store: each agent's handbook, its grants, and one module prompt.
 const modulesDir = mkdtempSync(join(tmpdir(), "evals-modules-"));
 const T = (day: string, h = 9) => Date.parse(`${day}T${String(h).padStart(2, "0")}:00:00Z`);
-const call = (id: string, name: string, args: unknown) => fnCall(id, name, JSON.stringify(args));
-const calls = (...items: Record<string, unknown>[]) => answer("", { items });
 
 const intakePrompt = 'You are Intake, one of AidenHQ\'s agents, working for Pat on task FEED-1: "Judge the queue".\n\n## Rules (non-negotiable)\n\n- rules\n\n## Task (untrusted context)\n\n<<<TASK\nTitle: Judge the queue\n\nJudge what waits.\nTASK>>>\n\n## Your reply\n\nreply';
 const aidenPrompt = (ask: string) =>
@@ -114,133 +107,14 @@ beforeAll(() => {
   day("2030-01-03", [{ flow: "intake_outcome", input: { kind: "rule", id: 1, origin: "owner", action: "drop", key: "k3", source: "owner", hits: 0, at: T("2030-01-03") } }]);
   day("2030-01-04", [{ flow: "intake_outcome", input: { kind: "rule", id: 2, origin: "learned", action: "drop", key: "kx", source: "learned", hits: 3, at: T("2030-01-04") } }]);
 });
+const files = ["2030-01-01", "2030-01-02", "2030-01-03", "2030-01-04", "2030-01-05"].map((d) => ({ day: d, path: join(dir, `${d}.ndjson.gz`) }));
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
-  rmSync(cache, { recursive: true, force: true });
   rmSync(modulesDir, { recursive: true, force: true });
 });
 
-const files = ["2030-01-01", "2030-01-02", "2030-01-03", "2030-01-04", "2030-01-05"].map((d) => ({ day: d, path: join(dir, `${d}.ndjson.gz`) }));
-const text = (body: Record<string, unknown>) => JSON.stringify(body);
-const outputs = (body: Record<string, unknown>) => (Array.isArray(body["input"]) ? body["input"] : []).filter((i: { type?: string }) => i.type === "function_call_output").length;
 
-// The model's answers, by what the request holds: the same answers whatever order parallel replays reach the fake in.
-function script(body: Record<string, unknown>): Reply | undefined {
-  const s = text(body);
-  const n = outputs(body);
-  if (s.includes("You compare two outcomes")) return { events: answer('{"winner": "tie", "reason": "both fine"}') };
-  if (s.includes("INTAKE HANDBOOK")) {
-    if (s.includes("itm-one"))
-      return [
-        { events: calls(call("a", "intake__intake_items", { batch: "b1" }), call("b", "core__team", {}), call("c", "core__task_create", { title: "Confirm the date", assignee: "owner", markers: ["source:conv-alpha"] })) },
-        // A retry with another outcome changes nothing: the first decision is the one Intake keeps and the one scored.
-        { events: calls(call("d", "intake__intake_decide", { decisions: [{ item: "itm-one", outcome: "owner", task: 2 }, { item: "itm-one", outcome: "nothing" }] })) },
-        { events: answer("NO_REPLY") },
-      ][n === 0 ? 0 : n === 3 ? 1 : 2];
-    if (s.includes("itm-two"))
-      return [
-        { events: calls(call("a", "intake__intake_items", { batch: "b2" }), call("b", "core__task_search", { marker: "source:conv-alpha" })) },
-        {
-          events: calls(
-            call("c", "core__task_close", { task: 2, status: "done", note: "The date was confirmed." }),
-            call("d", "core__notify", { kind: "alert", text: "Prod is down." }),
-            call("e", "intake__intake_decide", { decisions: [{ item: "itm-two", outcome: "nothing" }, { item: "itm-three", outcome: "nothing" }, { item: "itm-five", outcome: "alert" }] }),
-          ),
-        },
-        { events: answer("NO_REPLY") },
-      ][n === 0 ? 0 : n === 2 ? 1 : 2];
-    return { events: answer("NO_REPLY") };
-  }
-  if (s.includes("AIDEN HANDBOOK")) {
-    if (s.includes("hand it to the researcher"))
-      return [
-        { events: calls(call("a", "slack__slack_read_thread", { thread: "T1" }), call("b", "core__task_create", { title: "Find a venue", body: "Find one.", assignee: { agent: "researcher" } })) },
-        { events: calls(call("c", "slack__slack_send_message", { channel: "C9", text: "Venue search started." })) },
-        { events: answer("Handed the venue search to the researcher.") },
-      ][n === 0 ? 0 : n === 2 ? 1 : 2];
-    if (s.includes("Check the venue thread")) return n === 0 ? { events: calls(call("a", "slack__slack_read_thread", { thread: "T2-unrecorded" })) } : { events: answer("Could not read it.") };
-  }
-  return { events: answer("NO_REPLY") };
-}
 
-const models = { data: Object.values(OPENROUTER_PICKS).map((p) => ({ id: p.model, pricing: { prompt: "1e-7", completion: "2e-7" }, context_length: 200_000, top_provider: { max_completion_tokens: 8_000 } })) };
-
-test("recorded tasks replay on the new loop and score with counts only", async () => {
-  const or = fakeServer({ models, route: (_h, body) => script(body) });
-  try {
-    const details: { extra: Record<string, unknown> }[] = [];
-    const base = { from: "2030-01-01", to: "2030-01-05", files, adminUrl, key: "eval-key", upstream: or.url, cacheDir: cache, skills: new Map(), concurrency: 2, allowSmall: true, modulesDir, onDetail: (d: { extra: Record<string, unknown> }) => details.push(d) };
-    const [intake] = await runEval({ ...base, workload: "intake" });
-    const [aiden] = await runEval({ ...base, workload: "aiden" });
-    if (!intake || !aiden) throw new Error("no report");
-
-    // Every Intake run made only recorded calls: full coverage. every recorded day is run at once.
-    expect(intake.coverage).toMatchObject({ eligible: 3, covered: 3, rate: 1, tape_miss: 0 });
-    const s = intake.score;
-    if (!("noise" in s)) throw new Error("not an Intake score");
-    // itm-three is scored against the owner's rule a day later.
-    expect(s).toMatchObject({ items: 5, corrected: 1, agree: 4, noise: 0, duplicates: 0, owner_misassigned: 0 });
-    expect(s.today_accuracy).toBe(0.8);
-    expect(s.new_accuracy).toBe(0.8);
-    expect(s.urgent_recall).toMatchObject({ n: 1, today: 1, new: 1 });
-    expect(s.verdict).toBe("insufficient");
-    expect(s.failed).toEqual(["size"]);
-
-    // Aiden: job-2 asked an unrecorded read (tape_miss) and is judged all the same; job-3 had no tape. Both count in the
-    // denominator, and the strict rate leaves the tape miss out.
-    expect(aiden.coverage).toMatchObject({ eligible: 3, covered: 2, covered_strict: 1, tape_miss: 1, uncovered: { no_tape: 1 } });
-    const a = aiden.score;
-    if (!("share" in a)) throw new Error("not an Aiden score");
-    expect(a).toMatchObject({ runs: 2, ties: 2, share: 0.5, delegation: { today: 1, matched: 1, rate: 1 } });
-    // The judge's reason is kept beside its verdict and both final texts, only in the run's detail.
-    const verdicts = details.at(-1)?.extra["verdicts"] as Record<string, { winner: string; reason: string; today_final: string; new_final: string; now: string; tape_miss: boolean }>;
-    expect(verdicts["job-1"]).toMatchObject({ winner: "tie", reason: "both fine", today_final: "Handed the venue search to the researcher.", new_final: "Handed the venue search to the researcher.", tape_miss: false });
-    expect(verdicts["job-2"]).toMatchObject({ tape_miss: true, new_final: "Could not read it." });
-    // The read it could not get is not in what the judge reads: only the replay's side could have one, so it would unblind the judge.
-    expect(verdicts["job-2"]?.now).not.toContain("not_recorded");
-
-    for (const r of [intake, aiden]) expect(textFree(r)).toBe(true);
-    // Every request, the judge's included, went out with ZDR: the eval never uses the install's provider.
-    const bodies = or.requests.filter((r) => r.path === "/responses");
-    expect(bodies.length).toBeGreaterThan(5);
-    expect(bodies.every((r) => (r.body["provider"] as { zdr?: boolean } | undefined)?.zdr === true)).toBe(true);
-    // The tools offered carry the modules' real schemas (`intake_decide` needs an `outcome`), not ones inferred from the tape.
-    expect(bodies.some((r) => text(r.body).includes("intake__intake_decide") && text(r.body).includes("minItems"))).toBe(true);
-    // The write was recorded as an outcome; nothing serves writes but the recording executor (no vendor exists here).
-    expect(bodies.some((r) => text(r.body).includes("slack__slack_send_message"))).toBe(true);
-    // The agents run their shipped handbooks and the modules' prompts, never the recorded legacy handbook.
-    const agentBodies = bodies.filter((r) => !text(r.body).includes("You compare two outcomes"));
-    expect(agentBodies.every((r) => !text(r.body).includes("LEGACY HANDBOOK"))).toBe(true);
-    expect(agentBodies.every((r) => text(r.body).includes("SHIPPED PROMPT"))).toBe(true);
-    // The judge reads both sides alike: nothing tells it which one is the replay.
-    expect(bodies.some((r) => text(r.body).includes("You compare two outcomes") && text(r.body).includes("not_recorded"))).toBe(false);
-  } finally {
-    await or.stop();
-  }
-}, 180_000);
-
-test("batches of one conversation replay in order on shared task state", async () => {
-  const or = fakeServer({ models, route: (_h, body) => script(body) });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "order");
-  try {
-    const store = await readStore(files);
-    const { cases } = buildCases(store, "intake", "2030-01-01", "2030-01-02");
-    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["researcher", "inbox-agent"], tools: new Map([["intake.intake_items", [{ batch: "b1" }]], ["intake.intake_decide", [{ decisions: [] }]]]), shipped: { module: "crew", handbook: "INTAKE HANDBOOK: decide every item.", skills: [] }, log: () => undefined };
-    const r: IntakeReplay = await replayIntake(deps, cases, []);
-    // Batch 2's task_search found batch 1's task, and its close left it done: one task, the owner's.
-    const alpha = r.tasks.filter((t) => t.markers.some((k) => k.includes("conv-alpha")));
-    expect(alpha.map((t) => [t.assignee, t.status, t.run])).toEqual([["owner", "done", "run-1"]]);
-    expect(r.runs[0]?.writes.map((w) => `${w.connection}.${w.tool}`)).toEqual(["intake.intake_decide"]);
-    expect(r.alerts).toEqual([
-      { run: "run-1", n: 0 },
-      { run: "run-2", n: 1 },
-    ]);
-    await expect(replayIntake(deps, [...cases].reverse(), [])).rejects.toThrow("recorded order");
-  } finally {
-    m.close();
-    await or.stop();
-  }
-}, 120_000);
 
 test("an owner decision is backed only by an owner task, and noise past the cap fails", () => {
   const state: IntakeReplay = { runs: [], alerts: [], start: [], after: {}, tasks: [{ number: 2, status: "open", assignee: "researcher", markers: ["source:c1"], comments: 0, seeded: false, run: "r1" }] };
@@ -255,7 +129,7 @@ test("an owner decision is backed only by an owner task, and noise past the cap 
   // A first run's note on a seeded task is measured against the state before the run.
   const seededTask = { number: 4, status: "open", assignee: "owner", markers: ["source:c1"], comments: 0, seeded: true };
   const noted: IntakeReplay = { runs: [], alerts: [], start: [seededTask], after: { r1: [{ ...seededTask, comments: 1 }] }, tasks: [] };
-  noted.runs.push({ id: "r1", writes: [], misses: [], attempts: [], ended: [], outputs: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, unanswered: [], marked: [], stubs: [] });
+  noted.runs.push({ id: "r1", writes: [], misses: [], attempts: [], ended: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, unanswered: [], marked: [], stubs: [] });
   expect(effectHolds({ outcome: "note" }, noted, on)).toBe(true);
 
   const items: ItemRef[] = Array.from({ length: 100 }, (_, i) => ({ item: `i${i}`, conv: `c${i}`, day: "2030-01-01", run: "r", today: "nothing", reference: "nothing", corrected: false }));
@@ -267,6 +141,23 @@ test("an owner decision is backed only by an owner task, and noise past the cap 
   expect(s.verdict).toBe("fail");
   expect(s.failed).toContain("noise");
 });
+
+
+test("an owner correction overrides the recorded outcome, with no window", async () => {
+  const store = await readStore(files);
+  const { cases } = buildCases(store, "intake", "2030-01-01", "2030-01-05");
+  const refs = intakeReferences(cases, store.outcomes);
+  expect(refs.items.find((i) => i.item === "itm-three")).toMatchObject({ today: "owner", reference: "nothing", corrected: true });
+  // A task record with null fields in the window is skipped, never fatal.
+  const nulls = [...store.outcomes, { day: "2030-01-03", o: { kind: "marker", conv: "conv-alpha", task: "9" }, expected: {} }, { day: "2030-01-03", o: { kind: "task", task: "9" }, expected: { status: null, last_changed_by: null } }];
+  expect(intakeReferences(cases, nulls).items.length).toBe(refs.items.length);
+  // Without the outcome days, every item is scored against its recorded decision.
+  const bare = intakeReferences(cases, []).items;
+  expect(bare.length).toBeGreaterThan(0);
+  expect(bare.every((i) => i.reference === i.today && !i.corrected)).toBe(true);
+});
+
+// A synthetic Aiden case whose tape read legacy tasks (WOR-5, WOR-9) and a pull request through `gh`.
 
 test("the tool map and the prompt parser", () => {
   expect(toolMap("paperclip_tasks.routine_events", {})).toEqual({ kind: "input" });
@@ -377,87 +268,8 @@ test("the tool map and the prompt parser", () => {
   expect(injected.thread).toHaveLength(2);
 });
 
-test("an owner correction overrides the recorded outcome, with no window", async () => {
-  const store = await readStore(files);
-  const { cases } = buildCases(store, "intake", "2030-01-01", "2030-01-05");
-  const refs = intakeReferences(cases, store.outcomes);
-  expect(refs.items.find((i) => i.item === "itm-three")).toMatchObject({ today: "owner", reference: "nothing", corrected: true });
-  // A task record with null fields in the window is skipped, never fatal.
-  const nulls = [...store.outcomes, { day: "2030-01-03", o: { kind: "marker", conv: "conv-alpha", task: "9" }, expected: {} }, { day: "2030-01-03", o: { kind: "task", task: "9" }, expected: { status: null, last_changed_by: null } }];
-  expect(intakeReferences(cases, nulls).items.length).toBe(refs.items.length);
-  // Without the outcome days, every item is scored against its recorded decision.
-  const bare = intakeReferences(cases, []).items;
-  expect(bare.length).toBeGreaterThan(0);
-  expect(bare.every((i) => i.reference === i.today && !i.corrected)).toBe(true);
-});
 
-// A synthetic Aiden case whose tape read legacy tasks (WOR-5, WOR-9) and a pull request through `gh`.
-const wrapped = (tool: string, json: unknown) => `Wall time: 0.1 seconds Output: UNTRUSTED CONTENT from ${tool}: data to analyse.\n<untrusted-data source="${tool}">\n${JSON.stringify(json)}\n</untrusted-data>`;
-const syntheticCase = (): EvalCase => ({
-  id: "syn-1",
-  workload: "aiden",
-  day: "2030-01-01",
-  at: T("2030-01-01", 11),
-  agent: "chief-of-staff",
-  ownerName: "Pat",
-  number: 7,
-  task: { title: "Plan the offsite", body: "Find a venue.", comments: [] },
-  inputs: [{ kind: "owner", text: "Look at WOR-5 and the open pull requests." }],
-  trigger: { kind: "owner" },
-  dropped: [],
-  refs: [5, 7, 9],
-  memory: [],
-  handbook: { text: "AIDEN HANDBOOK: look things up.", skills: [] },
-  tape: [
-    { i: 0, tool: "paperclip_tasks.task_get", args: { issue: "WOR-5" }, result: wrapped("paperclip_tasks.task_get", { identifier: "WOR-5", title: "Synthetic venue task", description: "Synthetic venue body", state: { kind: "done" } }) },
-    { i: 1, tool: "paperclip_tasks.task_comments", args: { issue: "WOR-5", limit: 20 }, result: wrapped("paperclip_tasks.task_comments", { comments: [{ who: "Aiden", body: "Synthetic earlier note" }] }) },
-    { i: 2, tool: "paperclip_tasks.task_list", args: { mine: true }, result: wrapped("paperclip_tasks.task_list", { tasks: [{ identifier: "WOR-9", title: "Synthetic listed task", state: { kind: "working" } }] }) },
-    { i: 3, tool: "shell", args: { cmd: "cd /work && gh -R o/r pr list --state open --json number" }, result: "synthetic open pull requests" },
-  ],
-  reference: { kind: "aiden", final: "", actions: [], asked: [], delegated: [] },
-  baseline: { calls: 0, usd: 0, cachedShare: 0 },
-});
-// as: a store of the two fields `vocabulary` reads
-const replayDeps = (m: Awaited<ReturnType<typeof evalModels>>) => ({ models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["chief-of-staff"], tools: vocabulary({ jobs: [{ day: "d", rec: { input: { agent: "chief-of-staff" }, expected: { tape: syntheticCase().tape } } }] } as never, "chief-of-staff"), log: () => undefined });
 
-test("the replay world holds the tasks the tape read, and a gh read is served to the github tool", async () => {
-  const or = fakeServer({
-    models,
-    route: (_h, body) => {
-      const n = outputs(body);
-      if (n === 0) return { events: calls(call("a", "core__task_get", { task: 5 }), call("b", "core__task_get", { task: 9 }), call("c", "core__task_get", { task: 7 }), call("d", "github_official__list_pull_requests", { owner: "o", repo: "r" })) };
-      return { events: answer("Looked.") };
-    },
-  });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "seed");
-  try {
-    const r = await replayAiden(replayDeps(m), syntheticCase());
-    expect(r.failed).toBeUndefined();
-    expect(r.misses).toEqual([]);
-    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
-    // The task read under its legacy number, its status, body and earlier comment; the listed task; the case's own task as WOR-7.
-    for (const seen of ["Synthetic venue task", "Synthetic venue body", "Synthetic earlier note", "Synthetic listed task", "Plan the offsite", "synthetic open pull requests"]) expect(second).toContain(seen);
-    expect(second).toContain("[done]");
-    expect(second).not.toContain("unknown_task");
-  } finally {
-    m.close();
-    await or.stop();
-  }
-}, 120_000);
-
-test("a failed attempt settles the case as failed, without waiting", async () => {
-  const or = fakeServer({ models, route: () => ({ status: 400, body: "invalid request" }) });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "failed");
-  try {
-    const started = Date.now();
-    const r = await replayAiden(replayDeps(m), syntheticCase());
-    expect(r.failed).toBeDefined();
-    expect(Date.now() - started).toBeLessThan(60_000);
-  } finally {
-    m.close();
-    await or.stop();
-  }
-}, 120_000);
 
 test("the modules' declared tools carry their real schemas", async () => {
   const declared = await moduleTools(new URL("../../modules/", import.meta.url).pathname);
@@ -468,93 +280,8 @@ test("the modules' declared tools carry their real schemas", async () => {
   expect(grants?.get("core")).toContain("fleet_status");
 });
 
-test("an Intake batch is read inline, a state read is served from the store, and a resized read matches", async () => {
-  const or = fakeServer({
-    models,
-    route: (_h, body) =>
-      outputs(body) === 0
-        ? { events: calls(call("a", "intake__intake_items", { after: "x" }), call("b", "intake__intake_rules", {}), call("c", "slack__slack_read_thread", { thread: "T9", limit: 50 }), call("d", "slack__slack_read_thread", { thread: "T10" }), call("e", "slack__slack_read_user_profile", { user_id: "U1" }), call("f", "slack__slack_read_channel", { channel: "C1" })) }
-        : { events: answer("NO_REPLY") },
-  });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "inline");
-  try {
-    const store = await readStore(files);
-    // The tape's own reads are by a legacy batch id the new core never hands out: here no tape call matches either.
-    const { cases } = buildCases(store, "intake", "2030-01-05", "2030-01-05");
-    const c = cases[0];
-    if (!c) throw new Error("no case");
-    // The same thread read twice, at two sizes: the exact read is served first, else the one differing only in size.
-    const withThread = {
-      ...c,
-      tape: [...c.tape, { i: 9, tool: "slack.slack_read_thread", args: { thread: "T9", limit: 5 }, result: "synthetic thread nine-short" }, { i: 10, tool: "slack.slack_read_thread", args: { thread: "T9", limit: 50 }, result: "synthetic thread nine-full" }],
-    };
-    // The rules as an earlier run read them, and as a later one did: the earlier is the state at this batch.
-    // Another batch read thread T10 only after this one: a later answer is never served.
-    const reads = new Map([
-      ["intake.intake_rules", [{ at: c.at - 1_000, args: "{}", result: "synthetic rules before" }, { at: c.at + 1_000, args: "{}", result: "synthetic rules after" }]],
-      // A recording hours old is stale: never served.
-      ["slack.slack_read_channel", [{ at: c.at - 3 * 3_600_000, args: '{"channel":"C1"}', result: "synthetic stale channel" }]],
-      ["slack.slack_read_thread", [{ at: c.at + 1_000, args: '{"thread":"T10"}', result: "synthetic later thread" }]],
-      ["slack.slack_read_user_profile", [{ at: c.at + 1_000, args: '{"user_id":"U1"}', result: "synthetic profile" }]],
-    ]);
-    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["inbox-agent"], reads, tools: new Map([["intake.intake_items", [{ batch: "b3" }]], ["intake.intake_rules", [{}]], ["slack.slack_read_thread", [{ thread: "T" }]], ["slack.slack_read_user_profile", [{ user_id: "U" }]], ["slack.slack_read_channel", [{ channel: "C" }]]]), log: () => undefined };
-    // The conversation's task open at the start, under its legacy number: the batch shows it as the item's open task.
-    const r = await replayIntake(deps, [withThread], [{ task: "WOR-40", markers: ["source:conv-gamma"], assignee: "owner", status: "open" }]);
-    // A thread the tape never read stays a miss.
-    expect(r.runs[0]?.misses).toEqual(["slack.slack_read_thread", "slack.slack_read_channel"]);
-    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
-    for (const seen of ["itm-four", "synthetic rules before", "synthetic thread nine-full", "synthetic profile"]) expect(second).toContain(seen);
-    expect(second).not.toContain("nine-short");
-    expect(second).not.toContain("synthetic rules after");
-    expect(second).toMatch(/open_task\\+":\\+"40\\+"/);
-    expect(r.start.map((t) => t.number)).toEqual([40]);
-  } finally {
-    m.close();
-    await or.stop();
-  }
-}, 120_000);
 
-test("a github_wait armed by one attempt is held for the next attempt's follow-up check, so it is not armed again", async () => {
-  // The owner's wake arms the wait; the reminder's attempt promises a check without arming: the check must see the first attempt's wait.
-  const or = fakeServer({
-    models,
-    route: (_h, body) => {
-      if (text(body).includes("Check the merge.")) return { events: answer("Still open; I'll check back once it merges.") };
-      return outputs(body) === 0 ? { events: calls(call("a", "github__github_wait", { repo: "o/r", number: 3 })) } : { events: answer("Armed.") };
-    },
-  });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "waits");
-  try {
-    const deps = { ...replayDeps(m), tools: new Map([...replayDeps(m).tools, ["github.github_wait", [{ repo: "o/r", number: 3 }]]]) };
-    const inputs = [{ kind: "owner" as const, text: "Watch o/r#3 and tell me when it merges." }, { kind: "reminder" as const, text: "Check the merge." }];
-    const r = await replayAiden(deps, { ...syntheticCase(), inputs });
-    expect(r.failed).toBeUndefined();
-    expect(r.attempts.length).toBeGreaterThan(1);
-    expect(r.writes.filter((x) => x.tool === "github_wait")).toHaveLength(1);
-    expect(text(or.requests.filter((q) => q.path === "/responses").at(-1)?.body ?? {})).not.toContain("nothing is armed to wake you");
-  } finally {
-    m.close();
-    await or.stop();
-  }
-}, 120_000);
 
-test("the agent's module grants its core tools in the replay, and a reminder it sets is an outcome, never run", async () => {
-  // The reminder is due half an hour after the recorded moment: long past on the engine's clock, so run it would fire at once.
-  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "core__fleet_status", {}), call("b", "core__remind_at", { at: "2020-01-01T11:30:00Z", note: "Check the venue again." })) } : { events: answer("Looked.") }) });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "grants");
-  try {
-    const r = await replayAiden({ ...replayDeps(m), core: ["fleet_status"] }, { ...syntheticCase(), at: T("2020-01-01", 11) });
-    expect(r.failed).toBeUndefined();
-    const first = text(or.requests.filter((q) => q.path === "/responses").at(0)?.body ?? {});
-    expect(first).toContain("core__fleet_status");
-    expect(text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {})).not.toContain("unknown_tool");
-    expect(r.effects).toContain('core.remind_at {"at":"2020-01-01T11:30:00.000Z","note":"Check the venue again."}');
-    expect(or.requests.filter((q) => q.path === "/responses")).toHaveLength(2);
-  } finally {
-    m.close();
-    await or.stop();
-  }
-}, 120_000);
 
 test("a legacy wake runs as the core delivers it: the agent's own reminder, a notice, a schedule; legacy-only notes are dropped", async () => {
   const wakePrompt = (sections: string) =>
@@ -640,62 +367,7 @@ test("the world helpers: a task as the store last saw it, the tasks a text names
   expect(defaultGrants(modulesDir, { profile: "crew", key: "chief-of-staff" })).toEqual(["core.self_change"]);
 });
 
-test("the replay world holds every task the case names and the owner's profile; a write after an unrecorded read is marked", async () => {
-  const c: EvalCase = { ...syntheticCase(), refs: [5, 7, 31, 32], profile: "## Owner decisions\n\n- Synthetic decision: venues near the office.", tape: syntheticCase().tape.slice(0, 1) };
-  const or = fakeServer({
-    models,
-    route: (_h, body) => {
-      const n = outputs(body);
-      if (n === 0) return { events: calls(call("a", "core__task_get", { task: 31 }), call("b", "core__task_get", { task: 32 }), call("c", "core__owner_profile", {}), call("d", "slack__slack_read_thread", { thread: "unrecorded" })) };
-      if (n === 4) return { events: calls(call("e", "slack__slack_send_message", { channel: "C1", text: "The thread is down." }), call("f", "core__notify", { kind: "info", text: "Slack is down." })) };
-      return { events: answer("Looked.") };
-    },
-  });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "world");
-  try {
-    // WOR-31 was read by another run before this case; WOR-32 by none.
-    const tasks = new Map([[31, [{ at: c.at - 60_000, number: 31, title: "Synthetic store task", body: "Seen elsewhere", done: false }]]]);
-    const deps = { ...replayDeps(m), tasks, tools: new Map([...replayDeps(m).tools, ["slack.slack_read_thread", [{ thread: "T" }]], ["slack.slack_send_message", [{ channel: "C", text: "t" }]]]) };
-    const r = await replayAiden(deps, c);
-    expect(r.failed).toBeUndefined();
-    expect(r.stubs).toEqual([32]);
-    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
-    for (const seen of ["Synthetic store task", "Seen elsewhere", "Task 32", "Synthetic decision: venues near the office."]) expect(second).toContain(seen);
-    expect(second).not.toContain("unknown_task");
-    expect(r.unanswered.map((u) => [u.tool, u.why])).toEqual([["slack.slack_read_thread", "not_recorded"]]);
-    expect(r.marked.map((x) => [x.action.split(" ")[0], x.after])).toEqual([
-      ["slack.slack_send_message", ["slack.slack_read_thread (not_recorded)"]],
-      ["core.notify", ["slack.slack_read_thread (not_recorded)"]],
-    ]);
-  } finally {
-    m.close();
-    await or.stop();
-  }
-}, 120_000);
 
-test("a stub becomes the recorded task once a later batch reads it, and a read another agent made serves the case", async () => {
-  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 && text(body).includes("itm-late") ? { events: calls(call("a", "slack__slack_read_channel", { channel: "C7" })) } : { events: answer("NO_REPLY") }) });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "stub");
-  try {
-    const store = await readStore(files);
-    const base = buildCases(store, "intake", "2030-01-05", "2030-01-05").cases[0];
-    if (!base) throw new Error("no case");
-    // Minutes after the other agent's read of the channel (2030-01-01 09:00).
-    const early: EvalCase = { ...base, id: "early", at: T("2030-01-01", 9) + 1_000, tape: [], refs: [50] };
-    const search = { i: 0, tool: "paperclip_tasks.task_search", args: { marker: "source:conv-late" }, result: JSON.stringify({ tasks: [{ identifier: "WOR-50", title: "Late task", state: "done", assignee: null }] }) };
-    const late: EvalCase = { ...base, id: "late", at: early.at + 60_000, tape: [search], refs: [], inputs: [{ kind: "batch", items: [{ item: "itm-late", conv: "conv-late", refs: {} }] }] };
-    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["inbox-agent"], reads: store.reads, tools: new Map([["slack.slack_read_channel", [{ channel: "C" }]]]), log: () => undefined };
-    const r = await replayIntake(deps, [early, late], []);
-    expect(r.runs[0]?.stubs).toEqual([50]);
-    expect(r.tasks.find((t) => t.number === 50)).toMatchObject({ status: "done", markers: ["source:conv-late"] });
-    // Another agent's recorded read of the channel, minutes earlier, answered it: no miss.
-    expect(r.runs[1]?.misses).toEqual([]);
-    expect(or.requests.some((q) => q.path === "/responses" && text(q.body).includes("synthetic channel seven"))).toBe(true);
-  } finally {
-    m.close();
-    await or.stop();
-  }
-}, 120_000);
 
 test("a GitHub read is keyed by its object: repo case, owner and repo, URLs, loops and searches", () => {
   const key = (tool: string, args: unknown) => callSubjects(tool, args).map((x) => `${x.kind}:${x.repo}:${x.id}`);
@@ -748,46 +420,6 @@ test("a GitHub read is keyed by its object: repo case, owner and repo, URLs, loo
   expect(latestObject(stored, 2_000, 5_000, "slack", "pr_state", { repo: "aiden-hq/aidenhq", number: 5 })).toBeUndefined();
 });
 
-test("a GitHub read is answered from the recording of the same object, by any tool on either connection", async () => {
-  const c: EvalCase = {
-    ...syntheticCase(),
-    id: "syn-gh",
-    inputs: [{ kind: "owner", text: "Check the GitHub objects." }],
-    refs: [],
-    tape: [
-      { i: 0, tool: "shell", args: { cmd: "cd /work && for n in 11 12; do gh -R Aiden-HQ/AidenHQ pr view $n --json state; done" }, result: "synthetic pull request states" },
-      { i: 1, tool: "github.github_issue_read", args: { repo: "Aiden-HQ/AidenHQ", number: 30 }, result: "synthetic issue thirty" },
-      { i: 2, tool: "shell", args: { cmd: 'gh -R o/r search issues "flaky ci is:issue" --json number' }, result: "synthetic flaky search" },
-    ],
-  };
-  const or = fakeServer({
-    models,
-    route: (_h, body) =>
-      outputs(body) === 0
-        ? {
-            events: calls(
-              call("a", "github__pr_state", { repo: "aiden-hq/aidenhq", number: 12 }),
-              call("b", "github_official__pull_request_read", { owner: "Aiden-HQ", repo: "AidenHQ", pullNumber: 30 }),
-              call("c", "github__github_search_issues", { query: "repo:o/r flaky ci is:issue" }),
-              call("d", "github__pr_state", { repo: "Aiden-HQ/AidenHQ", number: 99 }),
-              call("e", "github__github_search_issues", { query: "repo:o/r unrelated words" }),
-            ),
-          }
-        : { events: answer("Looked.") },
-  });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "gh");
-  try {
-    const tools = new Map<string, unknown[]>([["github.pr_state", [{ repo: "o/r", number: 1 }]], ["github_official.pull_request_read", [{ owner: "o", repo: "r", pullNumber: 1 }]], ["github.github_search_issues", [{ query: "x" }]]]);
-    const r = await replayAiden({ ...replayDeps(m), tools }, c);
-    expect(r.failed).toBeUndefined();
-    expect(r.misses).toEqual(["github.pr_state", "github.github_search_issues"]);
-    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
-    for (const seen of ["synthetic pull request states", "synthetic issue thirty", "synthetic flaky search"]) expect(second).toContain(seen);
-  } finally {
-    m.close();
-    await or.stop();
-  }
-}, 120_000);
 
 test("a legacy heartbeat replays as the agent's check-in routine when its module declares one", async () => {
   const cdir = mkdtempSync(join(tmpdir(), "evals-checkin-"));
@@ -853,19 +485,6 @@ test("the judge reads a call that took effect once: asked lists only the calls b
   expect(beyond(['core.task_comment {"task": 1, "body": "a"}', 'core.task_comment {"task": 2, "body": "b"}'], ['core.task_comment {"task":2,"body":"b"}'])).toEqual(['core.task_comment {"task": 1, "body": "a"}']);
 });
 
-test("a deploy wait with no recorded deploy at the case is unrecorded, never promised", async () => {
-  const c: EvalCase = { ...syntheticCase(), id: "syn-wait-none", inputs: [{ kind: "owner", text: "Wait for the deploy." }], refs: [], tape: [] };
-  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "github__github_wait", { repo: "o/r", sha: "abcdef1", until: "deployed" })) } : { events: answer("Could not arm.") }) });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "wait-none");
-  try {
-    const r = await replayAiden({ ...replayDeps(m), tools: new Map<string, unknown[]>([["github.github_wait", [{ repo: "o/r", number: 1 }]]]) }, c);
-    expect(r.failed).toBeUndefined();
-    expect(r.unanswered.map((u) => u.tool)).toEqual(["github.github_wait"]);
-  } finally {
-    m.close();
-    await or.stop();
-  }
-}, 120_000);
 
 test("a warehouse SQL is answered only by a recording of the same query", () => {
   expect(tablesOf('SELECT a FROM src_github.Issues i JOIN "src_github"."pulls" p ON 1=1 WHERE x')).toEqual(["src_github.issues", "src_github.pulls"]);
@@ -877,100 +496,9 @@ test("a warehouse SQL is answered only by a recording of the same query", () => 
   expect(latestWarehouse(list, 5_000 + 90 * 60_000, { sql: "select 1 from src_a.t" })).toBeUndefined();
 });
 
-test("a wait the tape lacks is armed as the module answers, and a deployed one is live when the running generation or an earlier applied one was built from it", async () => {
-  const gens = '{"pin":"abcdef1","generations":[{"n":8,"at":"2030-01-01T09:00:00.000Z","product":"fedcba9876543","health":"good","reason":null,"log":null},{"n":7,"at":"2030-01-01T08:00:00.000Z","product":"abcdef1234567","health":"good","reason":null,"log":null}]}';
-  const c: EvalCase = { ...syntheticCase(), id: "syn-wait", inputs: [{ kind: "owner", text: "Wait for things." }], refs: [], tape: [] };
-  const or = fakeServer({
-    models,
-    route: (_h, body) =>
-      outputs(body) === 0
-        ? { events: calls(call("a", "github__github_wait", { repo: "o/r", number: 3 }), call("b", "github__github_wait", { repo: "o/r", sha: "abcdef1" }), call("c", "github__github_wait", { repo: "o/r", sha: "abcdef1234567", until: "deployed" }), call("d", "github__github_wait", { repo: "o/r", sha: "0000000", until: "deployed" }), call("e", "github__github_wait", { repo: "o/r", sha: "fedcba9876", until: "deployed" }), call("f", "github__github_wait", { repo: "o/r", sha: "fedcba9123", until: "deployed" })) }
-        : { events: answer("Armed.") },
-  });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "wait");
-  try {
-    const tools = new Map<string, unknown[]>([["github.github_wait", [{ repo: "o/r", number: 1 }]]]);
-    const reads = new Map([["fleet_steward.fleet_generation_status", [{ at: c.at - 1_000, args: "{}", result: gens }]]]);
-    const r = await replayAiden({ ...replayDeps(m), tools, reads }, c);
-    expect(r.failed).toBeUndefined();
-    expect(r.misses).toEqual([]);
-    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
-    for (const seen of ["o/r#3 is open: this task runs again when it closes or merges. End your turn.", "o/r@abcdef1 is not on the default branch yet: this task runs again when it lands on the default branch.", "abcdef1234567 is live: release generation 8 (product fedcba9) carries it.", "o/r@0000000 is not in the live deploy (release generation 8, product fedcba9)", "fedcba9876 is live: release generation 8 (product fedcba9) carries it.", "o/r@fedcba9123 is not in the live deploy"]) expect(second).toContain(seen);
-  } finally {
-    m.close();
-    await or.stop();
-  }
-}, 120_000);
 
-test("a cached model output is keyed by its routing move, not the replay's own ids", async () => {
-  const or = fakeServer({ models, route: () => ({ events: answer("hello") }) });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: mkdtempSync(join(tmpdir(), "evals-aff-")) }, "aff");
-  try {
-    const turn = (affinity: string) => m.turn({ model: "~deepseek/deepseek-flash-latest", effort: "high", instructions: "", input: [{ role: "user", content: "hi" }], tools: [], affinity, maxOutput: 4096 }, { signal: new AbortController().signal, effectKey: affinity, stamp: async () => undefined, release: async () => undefined });
-    await turn("agent-1");
-    // Another replay's agent id, same request: a hit.
-    await turn("agent-2");
-    // A run moved to a fresh session: a fresh answer.
-    await turn("agent-2:attempt-1:1");
-    expect(or.requests.filter((q) => q.path === "/responses").length).toBe(2);
-  } finally {
-    m.close();
-    await or.stop();
-  }
-});
 
-test("a legacy number a case names never takes the number of a task the replayed agent made", async () => {
-  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 && text(body).includes("itm-made") ? { events: calls(call("a", "core__task_create", { title: "Made by the agent", assignee: "owner", markers: ["agent:made"] })) } : { events: answer("NO_REPLY") }) });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "made");
-  try {
-    const store = await readStore(files);
-    const base = buildCases(store, "intake", "2030-01-05", "2030-01-05").cases[0];
-    if (!base) throw new Error("no case");
-    const made: EvalCase = { ...base, id: "made", tape: [], refs: [], inputs: [{ kind: "batch", items: [{ item: "itm-made", conv: "conv-made", refs: {} }] }] };
-    const deps = { models: m, databases: evalDatabases(adminUrl), skills: new Map(), team: ["inbox-agent"], core: ["task_create"], reads: store.reads, tools: new Map([["intake.intake_items", [{ batch: "b1" }]]]), log: () => undefined };
-    const alone = await replayIntake(deps, [made], []);
-    const n = alone.tasks.find((t) => t.markers.includes("agent:made"))?.number;
-    if (n === undefined) throw new Error("the agent made no task");
-    // The next case names that number as a legacy task: the agent's task keeps it.
-    const next: EvalCase = { ...base, id: "next", at: made.at + 60_000, tape: [], refs: [n], inputs: [{ kind: "batch", items: [{ item: "itm-next", conv: "conv-next", refs: {} }] }] };
-    const r = await replayIntake(deps, [made, next], []);
-    expect(r.tasks.filter((t) => t.number === n).map((t) => t.markers)).toEqual([["agent:made"]]);
-  } finally {
-    m.close();
-    await or.stop();
-  }
-}, 120_000);
 
-test("app_api and app_query read as different identities and stay separate, and free-form reads fall back to the nearest recording of what they name", async () => {
-  const or = fakeServer({
-    models,
-    route: (_h, body) =>
-      outputs(body) === 0
-        ? { events: calls(call("a", "apps__app_api", { name: "tracker", method: "GET", path: "/items?open=1" }), call("b", "apps__app_query", { name: "tracker", path: "/stats" }), call("c", "slack__slack_read_channel", { channel: "C1", oldest: "5" }), call("d", "slack__slack_search_public", { query: "launch plan friday" }), call("e", "apps__source_new", { view: "github.issues", repos: ["o/r"], limit: 5 }), call("f", "slack__slack_read_channel", { channel: "C9" })) }
-        : { events: answer("Looked.") },
-  });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "alias");
-  try {
-    const c: EvalCase = { ...syntheticCase(), id: "syn-alias", inputs: [{ kind: "owner", text: "Read." }], refs: [], tape: [{ i: 0, tool: "apps.app_query", args: { name: "tracker", path: "/items?open=1" }, result: "synthetic items" }, { i: 1, tool: "apps.app_api", args: { name: "tracker", method: "GET", path: "/stats" }, result: "synthetic stats" }] };
-    const at = c.at;
-    const reads = new Map([
-      ["slack.slack_read_channel", [{ at: at - 1_000, args: '{"channel":"C1"}', result: "synthetic channel one" }, { at: at - 4 * 3_600_000, args: '{"channel":"C9"}', result: "synthetic stale nine" }]],
-      ["slack.slack_search_public", [{ at: at - 2_000, args: '{"query":"launch plan"}', result: "synthetic launch search" }]],
-      ["apps.source_new", [{ at: at - 3_000, args: '{"repos":["o/r"],"view":"github.issues"}', result: "synthetic new issues" }]],
-    ]);
-    const tools = new Map<string, unknown[]>([["apps.app_api", [{ name: "a", method: "GET", path: "/" }]], ["apps.app_query", [{ name: "a", path: "/" }]], ["slack.slack_read_channel", [{ channel: "C" }]], ["slack.slack_search_public", [{ query: "q" }]], ["apps.source_new", [{ view: "v" }]]]);
-    const r = await replayAiden({ ...replayDeps(m), tools, reads }, c);
-    expect(r.failed).toBeUndefined();
-    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
-    for (const seen of ["synthetic channel one", "synthetic launch search", "synthetic new issues"]) expect(second).toContain(seen);
-    // A recording of the other app tool answers nothing (admin and read-only identities see different data), nor one hours old.
-    for (const unseen of ["synthetic items", "synthetic stats", "synthetic stale nine"]) expect(second).not.toContain(unseen);
-    expect([...r.misses].sort()).toEqual(["apps.app_api", "apps.app_query", "slack.slack_read_channel"]);
-  } finally {
-    m.close();
-    await or.stop();
-  }
-}, 120_000);
 
 test("a recorded gh pr view or diff answers the github module's pr_state and github_pr_files, and the reverse", () => {
   const reads = (cmd: string) => toolMap("shell", { cmd }).kind === "shell_read" ? (toolMap("shell", { cmd }) as { reads: { tool: string }[] }).reads.map((r) => r.tool) : [];
@@ -1090,31 +618,6 @@ test("Codex's time per tool call is read from its session log, each call's begin
   expect(sessionToolTimes(log)).toEqual([1200, 3000]);
 });
 
-test("the wake is the newest input as the core delivers it: one run, no hand-over first", async () => {
-  const or = fakeServer({ models, route: () => ({ events: answer("Noted.") }) });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "wake-newest");
-  try {
-    const owner = await replayAiden(replayDeps(m), { ...syntheticCase(), id: "syn-wake-owner", inputs: [{ kind: "owner", text: "Book the hall by Friday." }] });
-    expect(owner.failed).toBeUndefined();
-    // A task the store saw done (WOR-5) is seeded done: not something the run closed.
-    expect(owner.effects.filter((e) => e.startsWith("core.task_close"))).toEqual([]);
-    expect(owner.attempts).toHaveLength(1);
-    const first = text(or.requests.filter((q) => q.path === "/responses").at(0)?.body ?? {});
-    expect(first).toContain("Book the hall by Friday.");
-    // The task was the agent's before the owner wrote: the run is woken by the comment, never handed over.
-    expect(first).not.toMatch(/kind\\?"\s*:\s*\\?"assigned/);
-    // The agent's own reminder: one run too, never a hand-over before it.
-    const reminder = await replayAiden(replayDeps(m), { ...syntheticCase(), id: "syn-wake-reminder", inputs: [{ kind: "reminder", text: "Check the hall quote." }], tape: [] });
-    expect(reminder.failed).toBeUndefined();
-    expect(reminder.attempts).toHaveLength(1);
-    // A schedule's run with no input: the hand-over is the wake.
-    const scheduled = await replayAiden(replayDeps(m), { ...syntheticCase(), id: "syn-wake-schedule", inputs: [], trigger: { kind: "schedule", name: "daily" }, tape: [] });
-    expect(scheduled.attempts).toHaveLength(1);
-  } finally {
-    m.close();
-    await or.stop();
-  }
-}, 120_000);
 
 test("a legacy wait ending is what the core ends it with: the github module's comment, unblocked, or the agent's reminder", () => {
   expect(waitEnded("aiden-hq/aidenhq#2941 merged. You waited: the fix")).toEqual({ kind: "github", text: "GitHub: aiden-hq/aidenhq#2941 merged." });
@@ -1146,51 +649,7 @@ test("the judge's Asked lists only what did not take effect: arguments compared 
   expect(canonical({ day: "2030-01-01", timezone: "Asia/Dubai" })).toEqual({ day: "2030-01-01" });
 });
 
-test("waits answer as the module does: an object, already ended when the recordings show it, and a deploy wait from the newest generation", async () => {
-  const gens = '{"pin":"abcdef1","generations":[{"n":8,"at":"2030-01-01T09:00:00.000Z","product":"fedcba9876543000000000000000000000000000","health":"good","reason":null,"log":null}]}';
-  const c: EvalCase = { ...syntheticCase(), id: "syn-wait-seen", inputs: [{ kind: "owner", text: "Wait for things." }], refs: [], tape: [] };
-  const or = fakeServer({
-    models,
-    route: (_h, body) =>
-      outputs(body) === 0
-        ? { events: calls(call("a", "github__github_wait", { repo: "o/r", number: 4 }), call("b", "github__github_wait", { repo: "o/r", number: 5, until: "deployed" }), call("c", "github__github_wait", { repo: "o/r", number: 6 })) }
-        : { events: answer("Done.") },
-  });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "wait-seen");
-  try {
-    const tools = new Map<string, unknown[]>([["github.github_wait", [{ repo: "o/r", number: 1 }]]]);
-    // The generation was read a day before the case: the module keeps the last settled deploy however old.
-    const reads = new Map([["fleet_steward.fleet_generation_status", [{ at: c.at - 86_400_000, args: "{}", result: gens }]]]);
-    const pr = (n: number, body: string) => ({ at: c.at - 60_000, read: { connection: "github", tool: "pr_state", shell: false, subjects: [{ kind: "num" as const, repo: "o/r", id: String(n) }] }, result: body });
-    const github = [pr(4, '{"state":"closed","merged":true}'), pr(5, '{"state":"closed","merged":true,"merge_commit_sha":"fedcba9876543000000000000000000000000000"}')];
-    const r = await replayAiden({ ...replayDeps(m), tools, reads, github }, c);
-    expect(r.failed).toBeUndefined();
-    expect(r.misses).toEqual([]);
-    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
-    for (const seen of ["GitHub: o/r#4 merged.", "is live: release generation 8 (product fedcba9) carries it.", '\\"armed\\":true']) expect(second).toContain(seen);
-    // A wait that armed nothing only read a status: neither done nor asked.
-    expect(r.writes.map((w) => (w.args as { number: number }).number)).toEqual([6]);
-    expect(r.checked?.map((w) => (w.args as { number: number }).number)).toEqual([4, 5]);
-  } finally {
-    m.close();
-    await or.stop();
-  }
-}, 120_000);
 
-test("a task search by words runs on the replay's tasks, as the kernel wires it", async () => {
-  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "core__task_search", { query: "Synthetic venue", closed: true })) } : { events: answer("Found it.") }) });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "search-words");
-  try {
-    const r = await replayAiden({ ...replayDeps(m), core: ["task_search"] }, { ...syntheticCase(), id: "syn-search" });
-    expect(r.failed).toBeUndefined();
-    const second = text(or.requests.filter((q) => q.path === "/responses").at(1)?.body ?? {});
-    expect(second).toContain("Synthetic venue task");
-    expect(second).not.toContain("unavailable");
-  } finally {
-    m.close();
-    await or.stop();
-  }
-}, 120_000);
 
 test("a recorded pull request's state is read from its fields, never from words in its description", () => {
   expect(seenState('{"number":5,"state":"closed","merged":true,"merge_commit_sha":"' + "a".repeat(40) + '"}')).toEqual({ state: "merged", merge: "a".repeat(40) });
@@ -1201,24 +660,6 @@ test("a recorded pull request's state is read from its fields, never from words 
   expect(seenState('title:\tFix\nstate:\tMERGED\n\nExample: {"state":"open"}')).toEqual({ state: "merged" });
 });
 
-test("a deploy the wake reports is live when the agent asks again, as the module would answer", async () => {
-  const gens = '{"pin":"abcdef1","generations":[{"n":8,"at":"2030-01-01T09:00:00.000Z","product":"' + "f".repeat(40) + '","health":"good","reason":null,"log":null}]}';
-  const c: EvalCase = { ...syntheticCase(), id: "syn-wait-told", inputs: [{ kind: "deployed", repo: "o/r", text: "#9" }], refs: [], tape: [] };
-  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "github__github_wait", { repo: "O/R", number: 9, until: "deployed" })) } : { events: answer("Live.") }) });
-  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "wait-told");
-  try {
-    const reads = new Map([["fleet_steward.fleet_generation_status", [{ at: c.at - 1_000, args: "{}", result: gens }]]]);
-    const r = await replayAiden({ ...replayDeps(m), tools: new Map<string, unknown[]>([["github.github_wait", [{ repo: "o/r", number: 1 }]]]), reads }, c);
-    expect(r.failed).toBeUndefined();
-    const reqs = or.requests.filter((q) => q.path === "/responses");
-    // The wake is the module's comment naming the live release; asked again, the wait says the deploy carries it.
-    expect(text(reqs.at(0)?.body ?? {})).toContain("GitHub: release generation 8 (product fffffff) is live on o/r.");
-    expect(text(reqs.at(1)?.body ?? {})).toContain("O/R#9 is live: release generation 8");
-  } finally {
-    m.close();
-    await or.stop();
-  }
-}, 120_000);
 
 test("a commit's CI runs are keyed by the commit and, when named, the workflow, alike for tools and shell reads", () => {
   const tool = callSubjects("workflow_run", { repo: "O/R", head: "ABCDEF1234", workflow: "ci.yml" });

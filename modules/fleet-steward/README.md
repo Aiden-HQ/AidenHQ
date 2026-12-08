@@ -46,7 +46,8 @@ schedule, its routine was already active, so the schedule starts at once. Withou
 
 The service (`modules/fleet-steward/service/src`) runs the detector every
 10 minutes: from the kernel's job ledger (`/v1/work`) a run stuck past twice its timeout, an agent's last 3
-runs failed, or 3 runs in a day with no steps and no output; a task held for grading over a day; from apps-mcp (a module token
+runs failed (a SIGTERM stop, exit 143, and a machinery kill, `why.machinery`: a sandbox SIGKILL or the box's OOM, are no evidence
+either way and leave that window), or 3 runs in a day with no steps and no output; a task held for grading over a day; from apps-mcp (a module token
 holding `apps.read`) an app incident open over 15 minutes (or apps-mcp not answering for 15 minutes), a source with no good
 pass in an hour or failing 30 minutes past its last good pass (an hour for slack), a scope whose every pass for a day has failed
 (at least two, since its last good pass: one failure with nothing after it is a scope quietly renamed away, not an outage), an

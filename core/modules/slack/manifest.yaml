@@ -196,8 +196,8 @@ connections:
       write:
         - add_reaction
       destructive:
-        # The owner's own summons answered where they wrote, from their account (`sources.slack.summon.reply`): an agent's words
-        # as the owner, so the AI reviewer reads each and the signature is added in code. Needs the optional user scope `chat:write`.
+        # The owner's own summons answered where they wrote, from their account where the bot cannot post (`sources.slack.summon.reply`,
+        # after `reply_first`): an agent's words as the owner, so the AI reviewer reads each and the signature is added in code. Needs the optional user scope `chat:write`.
         - summon_reply
     sends:
       add_reaction:
@@ -341,7 +341,8 @@ connections:
       # Every agent post is read by the AI reviewer before it goes, as today.
       destructive:
         - slack_post
-        # The kernel's summoned reply in a conversation that came in through the bot (`sources.slack.summon.reply_by_entry`).
+        # The kernel's summoned reply: in a conversation that came in through the bot (`sources.slack.summon.reply_by_entry`) and,
+        # first, in the owner's own (`sources.slack.summon.reply_first`).
         - summon_reply
       app:
         - slack_post
@@ -477,8 +478,11 @@ sources:
     # a conversation that came in through the instance's bot by the bot (it may be one the owner is not in).
     summon:
       react: slack_user.add_reaction
-      # The owner's own summons (no entry) are chats answered where they wrote, from their account and signed; a reply is posted
-      # only where the owner's own words started the run.
+      # The owner's own summons (no entry) are chats answered where they wrote, signed; a reply is posted only where the owner's
+      # own words started the run. The instance's bot answers first, as the agent, wherever it can post (a public channel through
+      # chat:write.public, a private channel or group DM it is in); where Slack turns it away (a DM, a conversation it is not in:
+      # channel_not_found, not_in_channel), the owner's account answers, as itself.
+      reply_first: slack_bot.summon_reply
       reply: slack_user.summon_reply
       by_entry:
         "slack:bot": slack_bot.add_reaction

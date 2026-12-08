@@ -9,7 +9,7 @@ import { kernelClient } from "@aidenhq/sdk/kernel-client";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { alertIncidents, firing, parseAlerts, receiveAlerts } from "./alerts.ts";
 import { coachReads } from "./coach.ts";
-import { checks, detectorState, gateActivity, goneTasks, ownerRecheck, QUIET_MS, snoozeFollowup, staleFollowups, tick, type Kv } from "./detector.ts";
+import { checkDescription, checks, detectorState, gateActivity, goneTasks, ownerRecheck, QUIET_MS, snoozeFollowup, staleFollowups, tick, type Kv } from "./detector.ts";
 import { fleetMcp } from "./mcp.ts";
 import { ownerDay, ownerZone } from "@aidenhq/sdk/owner-day";
 import { isModule } from "./module-caller.ts";
@@ -66,9 +66,7 @@ const toSteward = async (text: string, key = hashOf(text), at = new Date()) => {
 /** The check task: fixed text, never an incident's own words (the Steward reads those with fleet_detector, fenced). Its source
  * says whether something new tripped (fleet-incident:, Flow's DORA incidents) or only recovered (fleet-check:). */
 async function fileCheck(body: { incidents: { key: string; critical?: boolean }[]; recovered: { key: string }[] }, at = new Date()): Promise<boolean> {
-  const critical = body.incidents.filter((i) => i.critical).length;
-  const description = `The fleet detector tripped or recovered: ${body.incidents.length} new incident${body.incidents.length === 1 ? "" : "s"}${critical ? ` (${critical} critical)` : ""} and ${body.recovered.length} recovered. Follow your fleet-check skill: \`fleet_detector\` lists what is open and what recovered. Close this task with one line.`;
-  await kernel.call("POST", "/v1/tasks", { title: "Fleet Ops: check", description, role: "kernel.fleet-audit", source: `${body.incidents.length ? "fleet-incident" : "fleet-check"}:${at.toISOString()}` });
+  await kernel.call("POST", "/v1/tasks", { title: "Fleet Ops: check", description: checkDescription(body), role: "kernel.fleet-audit", source: `${body.incidents.length ? "fleet-incident" : "fleet-check"}:${at.toISOString()}` });
   return true;
 }
 

@@ -6,7 +6,7 @@ import { z } from "zod";
 import { loadConfig } from "../src/config/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WorkspaceId, type Actor } from "../src/kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR, type Deploy, type Prompts, type SkillIndex } from "../src/loop/index.ts";
-import { EMBEDDING_MODEL, Turn, type Models } from "../src/models/index.ts";
+import { EMBEDDING_MODEL, type Models } from "../src/models/index.ts";
 import { startCore } from "../src/runtime/index.ts";
 import { indexTask, search } from "../src/board/index.ts";
 import { migrate, openStore } from "../src/store/index.ts";
@@ -24,9 +24,8 @@ import { tapeShell, type StoredShell } from "./shell-tape.ts";
 // recorded tape and connection writes recorded as outcomes, never sent. Core tools run for real on the replay's tasks.
 
 const migrations = new URL("../migrations/", import.meta.url);
-const QUIET_MS = 15 * 60_000;
-// A Codex run boots a box and Codex before its first model call.
-const CODEX_QUIET_MS = 30 * 60_000;
+// A run boots a box and Codex before its first model call.
+const QUIET_MS = 30 * 60_000;
 // The tool the eval's box shell sends Codex's commands to (codex/tape-shell.ts): answered here, never listed to Codex.
 const EVAL_SHELL = "eval_shell";
 // A whole line (`cmd`), or one outside read inside a line the box runs (`argv`, with the line's id, `GH_REPO`, and whether `git` is in a checkout).
@@ -113,9 +112,8 @@ export type CaseRun = {
   checked?: Recorded[];
   misses: string[];
   attempts: string[];
-  // Each attempt's end, and every model output it made (a failed attempt's too): what a `malformed_output` is diagnosed from.
+  // Each attempt's end.
   ended: { state: string; why: string | null }[];
-  outputs: unknown[];
   actions: string[];
   calls: number;
   usd: number;
@@ -169,8 +167,8 @@ type ReplayDeps = {
   modules?: readonly string[];
   // Every legacy task the store's runs read: the world as of each case.
   tasks?: Store["tasks"];
-  // The Codex runtime (ADR 0024): the agent runs as Codex in a box, its shell answered from the tape.
-  codex?: CodexEval;
+  // The agent runs as Codex in a box (ADR 0024), its shell answered from the tape.
+  codex: CodexEval;
   log(msg: string, fields?: Record<string, unknown>): void;
 };
 
@@ -392,14 +390,10 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   await owner.close();
   // The case being replayed: its tape serves reads, and its writes are recorded against it.
   // A recorded call serves once, in tape order: a repeated read gets the next recording, then is a miss.
-  // `turnsBefore`: for each unanswered read, the model turns that existed when it was answered (the turn that asked for it
-  // among them), so a later turn is told from one decided in the same step.
-  // On the Codex runtime, its calls as the box made them (`calls`, with what was unanswered before each) and its shell's answers.
-  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; checked: Recorded[]; carried: Set<string>; misses: string[]; unanswered: Unanswered[]; turnsBefore: Set<string>[]; started: Date; batch: Batch; calls: string[]; marked: Marked[]; shell: ShellCounts; missedLines: Set<string>; skills: Set<string>; held: number } = { tape: [], uses: new Map(), writes: [], checked: [], carried: new Set(), misses: [], unanswered: [], turnsBefore: [], started: new Date(), batch: [], calls: [], marked: [], shell: noShell(), missedLines: new Set(), skills: new Set(), held: 0 };
-  const unanswered = async (tool: string, why: string) => {
+  // The agent's calls as the box made them (`calls`, with what was unanswered before each) and its shell's answers.
+  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; checked: Recorded[]; carried: Set<string>; misses: string[]; unanswered: Unanswered[]; batch: Batch; calls: string[]; marked: Marked[]; shell: ShellCounts; missedLines: Set<string>; skills: Set<string>; held: number } = { tape: [], uses: new Map(), writes: [], checked: [], carried: new Set(), misses: [], unanswered: [], batch: [], calls: [], marked: [], shell: noShell(), missedLines: new Set(), skills: new Set(), held: 0 };
+  const unanswered = (tool: string, why: string) => {
     current.unanswered.push({ at: Date.now(), tool, why });
-    // Only this case's turns: those since it started.
-    current.turnsBefore.push(new Set((await q("select work_item || '/' || step as k from core.model_outputs where at >= $1", [current.started])).map((r) => String(r.k))));
   };
   const served = (connection: string, tool: string, args: unknown, read: boolean) => {
     const want = canonicalJson(sized(args));
@@ -459,10 +453,10 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     const name = `${c.connection}.${c.tool}`;
     if (!hit) {
       current.misses.push(name);
-      await unanswered(name, "not_recorded");
+      unanswered(name, "not_recorded");
       return { kind: "failed", error: "not_recorded" };
     }
-    if (hit.error) await unanswered(name, "failed");
+    if (hit.error) unanswered(name, "failed");
     return hit.error ? { kind: "failed", error: hit.error } : { kind: "ok", result: hit.result ?? "" };
   };
   // The generation running at the case: the newest legacy generation read at or before it (its own tape's first), never a later one.
@@ -546,7 +540,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
         const answer = waited(w.args);
         if (!answer) {
           current.misses.push(`${w.connection}.${w.tool}`);
-          await unanswered(`${w.connection}.${w.tool}`, "not_recorded");
+          unanswered(`${w.connection}.${w.tool}`, "not_recorded");
           return { outcome: "failed", error: "not_recorded" };
         }
         (answer.armed ? current.writes : current.checked).push({ connection: w.connection, tool: w.tool, args: w.args });
@@ -559,7 +553,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     },
   };
   // A world that fails to start leaves nothing behind: its database, then its launcher and boxes.
-  const box = d.codex ? await d.codex.world(d.models).catch(async (e: unknown) => Promise.reject(await db.drop().then(() => e))) : undefined;
+  const box = await d.codex.world(d.models).catch(async (e: unknown) => Promise.reject(await db.drop().then(() => e)));
   const shell = tapeShell({
     tape: () => current.tape,
     skills: () => new Map([...d.skills].filter(([id]) => current.skills.has(id))),
@@ -567,7 +561,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     miss: async (cmd) => {
       current.misses.push("shell");
       // A credential the agent typed (its box's own token) stays out of what the judge reads.
-      await unanswered(`shell ${cmd.replace(/(Bearer|token)\s+\S+|ahqs_\S+/gi, "$1 <redacted>").replace(/\s+/g, " ").slice(0, 60)}`, "not_recorded");
+      unanswered(`shell ${cmd.replace(/(Bearer|token)\s+\S+|ahqs_\S+/gi, "$1 <redacted>").replace(/\s+/g, " ").slice(0, 60)}`, "not_recorded");
     },
   });
   // The box's MCP calls as the loop answers them, each recorded as the agent asked it; the shell's tool is answered here.
@@ -612,7 +606,6 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     // The render's clock is the recorded run's, so "now" in the context is the moment the case happened.
     now: () => new Date(o.clock.at),
     log: d.log,
-    heartbeatMs: 20_000,
     ackAfterMs: 3_600_000,
     // Task search by words as the kernel wires it (kernel.ts), on the replay's tasks: each search first indexes them as they
     // stand, as the kernel's indexer keeps them.
@@ -625,10 +618,9 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     // No recording holds a web page: a read is the replay's miss, counted as any other.
     fetchPage: async (url) => {
       current.misses.push("web.fetch");
-      await unanswered(`web.fetch ${url.hostname}`, "not_recorded");
+      unanswered(`web.fetch ${url.hostname}`, "not_recorded");
       throw new Error("not_recorded");
     },
-    ...(box ? { runtime: "codex" as const } : {}),
   });
   // Only the replayed agent runs the loop, and only inside a case: a teammate handed work, or a wake while the world is
   // set up, ends at once, so nothing outside a case spends or acts.
@@ -644,7 +636,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
         deploy: async () => {
           const deploy = running();
           if (deploy) return deploy;
-          await unanswered("core.fleet_status.deploy", "not_recorded");
+          unanswered("core.fleet_status.deploy", "not_recorded");
           throw new Error("not_recorded");
         },
       });
@@ -656,9 +648,10 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     tools: ports,
     trueUp: (gen) => d.models.trueUp(gen),
     leaseSeconds: 60,
-    ...(box ? { http: box.http, sandbox: box.sandbox(d.skills) } : {}),
+    http: box.http,
+    sandbox: box.sandbox(d.skills),
   }).catch(async (e: unknown) => {
-    await box?.close([]);
+    await box.close([]);
     await db.drop();
     throw e;
   });
@@ -693,7 +686,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   // `settled`: nothing owed or running. `failed`: the last attempt failed and core parked its input (owed, never retried by
   // itself: the board shows it failed). `unsettled`: still running after QUIET_MS.
   const quiet = async (task: TaskId): Promise<"settled" | "failed" | "unsettled"> => {
-    const deadline = Date.now() + (box ? CODEX_QUIET_MS : QUIET_MS);
+    const deadline = Date.now() + QUIET_MS;
     for (;;) {
       const rows = z
         .array(z.object({ live: z.boolean(), owed: z.boolean(), parked: z.boolean() }))
@@ -793,13 +786,13 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       } catch (e) {
         d.log("replay: the case broke", { case: c.id, err: String(e instanceof Error ? e.message : e).slice(0, 200) });
         replayed.armed = false;
-        return { id: c.id, writes: [], misses: [], attempts: [], ended: [], outputs: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, failed: "replay_error", unanswered: [], marked: [], stubs: [] };
+        return { id: c.id, writes: [], misses: [], attempts: [], ended: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, failed: "replay_error", unanswered: [], marked: [], stubs: [] };
       }
     },
     async close() {
-      const boxes = box ? z.array(z.object({ id: z.string(), volume: z.string().nullable() })).parse(await q("select id, volume from core.sandboxes")) : [];
+      const boxes = z.array(z.object({ id: z.string(), volume: z.string().nullable() })).parse(await q("select id, volume from core.sandboxes"));
       await core.close();
-      await box?.close(boxes);
+      await box.close(boxes);
       await db.drop();
     },
   };
@@ -811,8 +804,6 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     current.carried = new Set();
     current.misses = [];
     current.unanswered = [];
-    current.turnsBefore = [];
-    current.started = new Date();
     current.batch = c.inputs[0]?.items ?? [];
     current.calls = [];
     current.marked = [];
@@ -830,33 +821,15 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     const settled = await quiet(task);
     const attempts = (await q("select id, state, why from core.attempts where task_id = $1 order by started_at", [task])).filter((r) => !before.has(String(r.id)));
     const ids = attempts.map((r) => String(r.id));
-    // A Codex run's spend is its model calls under the box's envelope, never the envelope itself.
-    const spend = z.array(SpendRow).parse(await q(`select step, cost_usd::float8 as cost, tokens from core.spend where attempt_id = any($1)${box ? " and not (component = 'sandbox' and parent_id is null)" : ""}`, [ids]));
+    // The run's spend is its model calls under the box's envelope, never the envelope itself.
+    const spend = z.array(SpendRow).parse(await q("select step, cost_usd::float8 as cost, tokens from core.spend where attempt_id = any($1) and not (component = 'sandbox' and parent_id is null)", [ids]));
     const reply = (await q("select body from core.comments where task_id = $1 and author->>'attempt' = any($2) and kind = 'comment' order by at desc limit 1", [task, ids]))[0];
     const failed = attempts.find((r) => r.state === "failed");
-    // What the model asked for, from its stored turns: the judge compares like with like.
-    const turns = await q("select m.output, m.work_item || '/' || m.step as k from core.model_outputs m join core.attempts a on a.work_item = m.work_item where a.id = any($1) order by m.at", [ids]);
-    const marked: Marked[] = [];
-    const actions = turns.flatMap((t) => {
-      const turn = Turn.safeParse(t.output);
-      if (!turn.success || turn.data.kind !== "calls") return [];
-      // A turn decided after a read came back unanswered: its side effects may be only because of that read.
-      const after = [...new Set(current.unanswered.filter((_u, i) => !current.turnsBefore[i]?.has(String(t.k))).map((u) => `${u.tool} (${u.why})`))];
-      return turn.data.calls.map((k) => {
-        const name = k.name.replace("__", ".");
-        const a = action(name, k.arguments);
-        if (after.length && sideEffect(name, k.arguments)) marked.push({ action: a, after });
-        return a;
-      });
-    });
     // A box that did not finish its turn left a notice, not an answer: the case failed, never judged as having said nothing.
-    const boxes = box ? z.array(z.object({ exit: z.string().nullable(), volume: z.string().nullable() })).parse(await q("select result->>'exit' as exit, volume from core.sandboxes where task_id = $1 and work_item in (select work_item from core.attempts where id = any($2)) order by created_at", [task, ids])) : [];
+    const boxes = z.array(z.object({ exit: z.string().nullable(), volume: z.string().nullable() })).parse(await q("select result->>'exit' as exit, volume from core.sandboxes where task_id = $1 and work_item in (select work_item from core.attempts where id = any($2)) order by created_at", [task, ids]));
     // A launch refused before any box (no spend envelope, no OpenRouter) says so in a notice and settles: a failure too.
-    const refused = box && !boxes.length ? (await q("select 1 from core.comments where task_id = $1 and author->>'attempt' = any($2) and kind <> 'comment' and body like '**Couldn''t start:**%'", [task, ids])).length > 0 : false;
+    const refused = !boxes.length && (await q("select 1 from core.comments where task_id = $1 and author->>'attempt' = any($2) and kind <> 'comment' and body like '**Couldn''t start:**%'", [task, ids])).length > 0;
     const boxFailed = refused ? { exit: "refused" } : boxes.find((b) => b.exit !== "done");
-    const codexRun = box
-      ? { actions: current.calls, marked: current.marked, shell: { ...current.shell }, toolMs: [...new Set(boxes.flatMap((b) => (b.volume ? [b.volume] : [])))].flatMap((v) => box.toolTimes(v)) }
-      : undefined;
     return {
       id: c.id,
       ...(reply ? { final: String(reply.body) } : {}),
@@ -865,17 +838,17 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       misses: current.misses,
       attempts: ids,
       ended: attempts.map((r) => ({ state: String(r.state), why: r.why ? String(r.why) : null })),
-      outputs: turns.map((t) => t.output),
-      actions: codexRun?.actions ?? actions,
+      actions: current.calls,
       calls: spend.length,
       usd: spend.reduce((n, s) => n + (s.cost ?? 0), 0),
       input: spend.reduce((n, s) => n + (s.tokens?.input ?? 0), 0),
       cached: spend.reduce((n, s) => n + (s.tokens?.cached ?? 0), 0),
       fixed: spend.some((s) => s.step.startsWith("fix")),
       unanswered: current.unanswered,
-      marked: codexRun?.marked ?? marked,
+      marked: current.marked,
       stubs,
-      ...(codexRun ? { shell: codexRun.shell, toolMs: codexRun.toolMs } : {}),
+      shell: { ...current.shell },
+      toolMs: [...new Set(boxes.flatMap((b) => (b.volume ? [b.volume] : [])))].flatMap((v) => box.toolTimes(v)),
       ...(failed ? { failed: String(failed.why ?? "failed").slice(0, 60) } : settled !== "settled" ? { failed: "unsettled" } : boxFailed ? { failed: `box_${boxFailed.exit ?? "unended"}` } : {}),
     };
   }
@@ -946,12 +919,14 @@ export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], se
     // The state before the first batch: what the first run's effects are measured against.
     const start = await snapshot();
     const alerts: { run: string; n: number }[] = [];
+    // The standing task's boxes share one volume, so each box's timings include the earlier ones': each run keeps its own.
+    let timed = 0;
     let stopped = false;
     for (const c of cases) {
       // A batch still running after the quiet limit would read the next batch's tape: the rest of the window is not run.
       stopped ||= runs.at(-1)?.failed === "unsettled";
       if (stopped) {
-        runs.push({ id: c.id, writes: [], misses: [], attempts: [], ended: [], outputs: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, failed: "not_run", unanswered: [], marked: [], stubs: [] });
+        runs.push({ id: c.id, writes: [], misses: [], attempts: [], ended: [], actions: [], calls: 0, usd: 0, input: 0, cached: 0, fixed: false, failed: "not_run", unanswered: [], marked: [], stubs: [] });
         after[c.id] = [];
         alerts.push({ run: c.id, n: 0 });
         continue;
@@ -972,6 +947,12 @@ export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], se
           }),
         ),
       );
+      const last = runs.at(-1);
+      if (last?.toolMs) {
+        const all = last.toolMs;
+        last.toolMs = all.slice(timed);
+        timed = all.length;
+      }
       after[c.id] = await snapshot();
       alerts.push({ run: c.id, n: (await alerted()) - before });
     }

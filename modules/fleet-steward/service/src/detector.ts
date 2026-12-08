@@ -216,7 +216,10 @@ function failingRoutines(jobs: JobRow[], since: Record<string, string> = {}): { 
   for (const j of jobs) if (j.routine && j.ended_at && !["running", "admitted", "cancelled", "lost"].includes(j.state) && !(since[j.routine] && j.ended_at <= since[j.routine]!)) by.set(j.routine, [...(by.get(j.routine) ?? []), j]);
   const out: { routine: string; failures: number }[] = [];
   for (const [routine, list] of by) {
-    const mine = list.sort((a, b) => b.ended_at!.localeCompare(a.ended_at!));
+    // A machinery kill (the kernel's `why.machinery`), a SIGTERM stop (exit 143) and a 137 kill before the run did anything of the agent's
+    // own (`killed_before_start`) are no verdict on the agent: each leaves the routine's run window, exactly as checks() leaves it, so a
+    // real failure streak they sit inside still counts rather than being cut short by the kill.
+    const mine = list.filter((j) => !(j.state === "failed" && (j.exit === 143 || j.machinery || j.killed_before_start))).sort((a, b) => b.ended_at!.localeCompare(a.ended_at!));
     let n = 0;
     while (n < mine.length && HARD_FAIL.has(mine[n]!.state)) n++;
     if (n >= FAILS) out.push({ routine, failures: n });
@@ -264,6 +267,35 @@ export function dispatchDecision(o: { stalled: boolean; paged: boolean; healthyS
  * does not count. A flag that recovers leaves `open` (and its `told` with it), so a genuinely new incident is told again. */
 export function unheardFlags(open: Record<string, { at: string; fired: boolean; told?: boolean }>, t: number, max = DAY_MS): string[] {
   return Object.entries(open).filter(([, o]) => !o.fired && !o.told && t - Date.parse(o.at) > max).map(([key]) => key);
+}
+
+/** The detector's keys, safe to quote: each is the detector's own (a group and a slug or id), never agent text, so everything
+ * outside the key set becomes a space, and a key is capped per key and the joined backticked list per `listCap`, with
+ * ", and N more" for the rest so none is silently left out. */
+export function namedKeys(keys: string[], keyCap = 120, listCap = 160): string {
+  const cleaned = keys.map((k) => k.replace(/[^\w.:#/@-]+/g, " ").trim().slice(0, keyCap));
+  const shown: string[] = [];
+  for (const k of cleaned) if ([...shown, k].join("`, `").length <= listCap) shown.push(k); else break;
+  const more = cleaned.length - shown.length;
+  return `${shown.map((k) => `\`${k}\``).join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+}
+
+/** A check task's body gets a task-sized list cap rather than the owner notice's phone-sized one: the description is read on the
+ * board, not clipped at a notification's 300 characters, and 2000 per list still fits the control plane's task body. */
+const CHECK_LIST_CAP = 2000;
+
+/** The "Fleet Ops: check" task's description: fixed text plus the batch's cleaned keys, never an incident's `reason` (it can
+ * quote ingest and alert text) and never agent-written text. A `quality:` key carries a deployed app's health-check name, so the
+ * key list is fenced as data of its own: an app names its checks, and a name shaped like an instruction must not read as one from
+ * the task. */
+export function checkDescription(body: { incidents: { key: string; critical?: boolean }[]; recovered: { key: string }[] }): string {
+  const critical = body.incidents.filter((i) => i.critical).length;
+  const counts = `${body.incidents.length} new incident${body.incidents.length === 1 ? "" : "s"}${critical ? ` (${critical} critical)` : ""} and ${body.recovered.length} recovered`;
+  const keys = [
+    ...(body.incidents.length ? [`incidents: ${namedKeys(body.incidents.map((i) => i.key), 120, CHECK_LIST_CAP)}.`] : []),
+    ...(body.recovered.length ? [`recovered: ${namedKeys(body.recovered.map((r) => r.key), 120, CHECK_LIST_CAP)}.`] : []),
+  ].join("\n");
+  return `The fleet detector tripped or recovered: ${counts}.${keys ? `\n\n${fence(keys, "fleet-detector.keys")}` : ""}\n\nFollow your fleet-check skill: \`fleet_detector\` lists what is open and what recovered. Close this task with one line.`;
 }
 
 /** `live` is false once the pass has stopped waiting on this check: work it does after that is discarded, never committed. */
@@ -357,11 +389,7 @@ export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: {
     // The keys are the detector's own (a group and a slug or id), never an agent's text: backticks and line breaks stripped.
     // Named keys are capped so the line fits a phone notification's 300-character body: a long list would be clipped there, and the
     // flags past the cut were still marked told. The count says how many there were, so none is silently left out.
-    const cleaned = unheard.map((k) => k.replace(/[^\w.:#/@-]+/g, " ").trim().slice(0, 120));
-    const shown: string[] = [];
-    for (const k of cleaned) if ([...shown, k].join("`, `").length <= 160) shown.push(k); else break;
-    const more = cleaned.length - shown.length;
-    const named = `${shown.map((k) => `\`${k}\``).join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+    const named = namedKeys(unheard);
     const text = `The Fleet Steward's health flags have not reached it for a day (${named}).`;
     if (await notify(text).then(() => true, () => false)) for (const key of unheard) s.open[key]!.told = true;
   }
@@ -413,7 +441,7 @@ interface Company { id: string }
 export const everyCompany = async <T>(kernel: KernelClient, path: string): Promise<T[]> =>
   (await Promise.all(((await kernel.read("/api/companies")) as Company[]).map(async (c) => (await kernel.read(`/api/companies/${c.id}/${path}`)) as T[]))).flat();
 interface AgentRow { id: string; name: string; status: string; lifecycleState?: string; adapterConfig?: { timeoutSec?: number } }
-interface JobRow { id: string; agent: string; task?: string; routine?: string | null; state: string; profile?: string | null; started_at: string | null; ended_at: string | null; exit?: number | null; timed_out?: boolean; steps?: number; has_final?: boolean }
+interface JobRow { id: string; agent: string; task?: string; routine?: string | null; state: string; profile?: string | null; started_at: string | null; ended_at: string | null; exit?: number | null; /** The machinery that killed the run (kernel `why.machinery`: a sandbox SIGKILL or the box's OOM), the kernel's one record of a kill that is no verdict on the agent. */ machinery?: string | null; timed_out?: boolean; steps?: number; has_final?: boolean; /** A 137 kill before the run did anything of the agent's own, for a row written before `machinery`: a runner termination, no verdict either. */ killed_before_start?: boolean }
 interface IssueRow { id: string; identifier?: string; title?: string; status: string; createdAt?: string; parentId?: string | null; priority?: string; updatedAt: string; assigneeUserId?: string | null; assigneeAgentId?: string | null; createdByAgentId?: string | null; createdByUserId?: string | null; originKind?: string | null; labels?: ({ name?: string } | null)[] }
 interface CommentRow { authorType?: string; authorAgentId?: string | null; body?: string; createdAt: string; deletedAt?: string | null }
 /** The kernel's own job tag, which ends the note it wrote: `\n\n<!-- aidenhq:job=kernel kind=… -->`. An agent's own comment ends with its own `<!-- aidenhq:op=…` or `<!-- aidenhq:job=<id> kind=cp -->`, and quoting this tag mid-body keeps its own tag last. */
@@ -848,10 +876,12 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
         // A session job is deadline-free on purpose (`profile: "session"`, jobs.ts): an idle session alive for hours is not stuck.
         const stuck = mine.find((j) => j.state === "running" && j.profile !== "session" && age(j.started_at, t) > limit);
         if (stuck) out.push({ key: `${a.id}:stuck`, reason: `${a.name}: a run has been running ${mins(age(stuck.started_at, t))} (limit ${mins(limit)})` });
-        // A SIGTERM stop (exit 143: a stop, restart or box replaced) is no failure (work.ts), so it is not evidence either
-        // way: it leaves the window rather than resetting it, and the agent's last FAILS real outcomes decide. `admitted`
-        // (a job whose box is still cloning) has not finished either, so it fills no slot in that window.
-        const finished = mine.filter((j) => !["running", "admitted", "cancelled"].includes(j.state) && !(j.state === "failed" && j.exit === 143)).slice(0, FAILS);
+        // A SIGTERM stop (exit 143: a stop, restart or box replaced) is no failure (work.ts), and neither is a machinery kill
+        // (exit 137, or the box's OOM: the kernel's `why.machinery`) — nor, for a row written before that field, a 137 kill before the run
+        // did anything of the agent's own (`killed_before_start`). None is evidence either way, so each leaves the window rather than
+        // resetting it, and the agent's last FAILS real outcomes decide. `admitted` (a job whose box is still cloning) has not finished
+        // either, so it fills no slot in that window.
+        const finished = mine.filter((j) => !["running", "admitted", "cancelled"].includes(j.state) && !(j.state === "failed" && (j.exit === 143 || j.machinery || j.killed_before_start))).slice(0, FAILS);
         if (finished.length === FAILS && finished.every((j) => j.state !== "done")) out.push({ key: `${a.id}:failing`, reason: `${a.name}: its last ${FAILS} runs failed (${finished.map((j) => j.state).join(", ")})` });
         // The same ending three times on one task inside half an hour is a loop (what the last-three check can't tell from three tasks).
         for (const r of repeatedFailures(mine, t)) {

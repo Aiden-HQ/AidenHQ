@@ -137,7 +137,7 @@ ${REPLY(user)}
 }
 
 /** What a finished job posts: its reply, nothing (NO_REPLY; a run the owner stopped, whose note the kernel wrote), or a notice of how it stopped. */
-export function outcome(v: { state?: string; exit?: number | null; timedOut?: boolean; cancelled?: boolean; stopped?: string; stoppedBy?: string | null; final?: string; madeNoCalls?: boolean; madeNoChange?: boolean }): { kind: "reply" | "notice"; body: string } | undefined {
+export function outcome(v: { state?: string; exit?: number | null; timedOut?: boolean; cancelled?: boolean; stopped?: string; stoppedBy?: string | null; final?: string; madeNoCalls?: boolean; madeNoChange?: boolean; machinery?: string | null }): { kind: "reply" | "notice"; body: string } | undefined {
   // The owner's Stop: the kernel already posted its STOPPED_NOTE on the task, so nothing here repeats it.
   if (v.cancelled && v.stoppedBy) return undefined;
   const reply = String(v.final ?? "").trim();
@@ -151,6 +151,12 @@ export function outcome(v: { state?: string; exit?: number | null; timedOut?: bo
   if (v.madeNoCalls && !v.stopped) return { kind: "notice", body: `**Stopped before finishing:** the run did nothing — it made no tool call, only wrote a message. ${again}` };
   // An engineer run that only wrote messages (a status post) and made no code change: its final line is its plan, not its reply.
   if (v.madeNoChange && !v.stopped) return { kind: "notice", body: `**Stopped before finishing:** the run stopped after only writing a message — this run made no code change. ${again}` };
+  // A machinery kill (a sandbox SIGKILL or the box's OOM) is no verdict on the agent. Where the kernel recorded the kill done (the run's own
+  // `task_finish` closed its task) the run's last words are still its answer, so they post as the reply rather than a notice of the exit: a
+  // self-finished kill whose exit 137 would otherwise read `**Failed** (exit code 137)`. The kernel's kill line follows the answer in the
+  // body (jobs.ts end()), so the owner sees why it stopped. A self-finished kill that wrote no answer before it died posts nothing (the
+  // kernel keeps the diagnosis in the log, never as the agent's words), and a kill before the finish keeps its `failed` row and the notice.
+  if (v.machinery && v.state === "done") return reply && reply !== NO_REPLY ? { kind: "reply", body: reply } : undefined;
   if (!v.exit && !v.timedOut && !v.stopped && reply) return reply === NO_REPLY ? undefined : { kind: "reply", body: reply };
   const body = v.stopped ? `**Stopped:** ${v.stopped}. Rethink the approach, or ${again.toLowerCase()}`
     : v.timedOut ? `**Timed out.** ${again}`

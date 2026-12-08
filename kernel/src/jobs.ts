@@ -36,11 +36,15 @@ type Progress = { replies?: { id: string; text: string; start?: number; reads?: 
   /** A queued turn's hold a transient spend refusal delayed: kept across a restart, so an adopted session retries it (meter.ts due). */
   holdDue?: boolean;
   /** How long after the run started its first engine event arrived (ms): a hosted pod's start, files in and clones included. */
-  first_output_ms?: number };
+  first_output_ms?: number;
+  /** The engine reported something of the agent's own (words, a plan, a step, a reply, a final or a billed call), set on the first such
+   * event and kept through retention. A kill with it unset ran nothing of the agent's: its step list being empty is not the test,
+   * because a Claude run that spoke or wrote a plan records no step at all. */
+  acted?: boolean };
 export interface JobView {
   id: string; module: string; agent: string; task: string; state: string; pid: number; log: string; dir: string; at: number;
   jobcaps: string[]; observing: boolean; live_input: boolean; exit: number | null; final: string; session: string | null; /** Its profile, frozen at admission (null: a row from before admission kept one). */ profile: string | null;
-  timedOut: boolean; cancelled: boolean; /** The account that stopped it (the board's Stop), when the owner did. */ stoppedBy: string | null; /** This job's own `task_finish` closed its task `done` (cp.ts), so its dispatcher lets the run end by itself. */ selfFinished: boolean; usage: { input: number; cached: number; output: number } | null;
+  timedOut: boolean; cancelled: boolean; /** The account that stopped it (the board's Stop), when the owner did. */ stoppedBy: string | null; /** The machinery that killed the run (a sandbox SIGKILL or the box's OOM), null for a run that ended by its own exit; not the agent's verdict. */ machinery: Machinery | null; /** This job's own `task_finish` closed its task `done` (cp.ts), so its dispatcher lets the run end by itself. */ selfFinished: boolean; usage: { input: number; cached: number; output: number } | null;
   progress: Progress; version: number;
   /** When the run ended (ms), and whether its dispatcher acknowledged the end (outcome posted, whoever asked told). */
   ended: number | null; acked: boolean;
@@ -159,6 +163,20 @@ export function boxFailure(state: BoxState | undefined, code: number | null, kil
   return "";
 }
 const NOT_A_VERDICT = "the run's work is not a verdict on the task";
+
+/**
+ * A run the machinery ended: the sandbox's SIGKILL (exit 137, or the 128 its exec's bare wait EOF explains) or the box's `OOMKilled`.
+ * Recorded on the job's `why` at its end, so a reader that only has the ended row (`/v1/work`) classifies it without re-deriving the
+ * box. It is never the agent's verdict; dispatch retries it. Null/absent for a run that ended by its own exit, a timeout or a stop.
+ */
+type Machinery = "sandbox-kill" | "oom";
+
+/** Whether an ended job is the machinery's kill rather than the agent's failure: its `why.machinery` (jobs.ts `end()` writes it), the one
+ * rule every "did the agent fail" read shares. Text for a row from before the field is deliberately not parsed: an older kill keeps
+ * reading as the failure it was recorded as. */
+const MACHINERY: readonly Machinery[] = ["sandbox-kill", "oom"];
+/** The kill a job's `why` records, or null for one that ended by its own exit, a timeout or a stop. */
+export const machineryOf = (j: { machinery?: unknown }): Machinery | null => MACHINERY.find((m) => m === j.machinery) ?? null;
 
 /**
  * An engine's refusal to resume a session its home has no record of. A replaced standing box leaves the session home under /engine-state
@@ -384,7 +402,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       id: r.id, module: r.module, agent: r.agent, task: r.task, state: r.state, pid: r.pid, log: r.log, dir: r.dir, at: r.at,
       jobcaps: JSON.parse(r.jobcaps), observing: r.observing === 1, live_input: r.live_input === 1, exit: r.exit ?? null, final: r.final,
       session: r.session ?? null, profile: r.profile ?? null, timedOut: why.timedOut === true,
-      cancelled: why.cancelled === true, stoppedBy: why.by ?? null, selfFinished: r.self_finished === 1, usage: r.usage ? JSON.parse(r.usage) : null, progress: JSON.parse(r.progress || "{}"), version: versions.get(r.id) ?? 0, ended: r.ended ?? null, acked: r.acked != null, ...refusedFields(refused),
+      cancelled: why.cancelled === true, stoppedBy: why.by ?? null, machinery: machineryOf(why), selfFinished: r.self_finished === 1, usage: r.usage ? JSON.parse(r.usage) : null, progress: JSON.parse(r.progress || "{}"), version: versions.get(r.id) ?? 0, ended: r.ended ?? null, acked: r.acked != null, ...refusedFields(refused),
     };
   };
 
@@ -448,6 +466,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
           if (progress.replies.length > REPLIES_KEPT) log("session turn reply dropped: dispatch has not posted the backlog", { job: id, task: r.task, dropped: progress.replies.length - REPLIES_KEPT });
           progress.replies = progress.replies.slice(-REPLIES_KEPT);
         }
+        // The engine reported something of the agent's own: words, a plan, a step, a reply, a final or a billed call. Set on the
+        // event, so a kill after any of them is that run's work; `session`/`turn` are the engine's own lifecycle, not the agent's.
+        if (!progress.acted && ["progress", "reply", "final", "usage"].includes(e.t)) progress.acted = true;
         if (e.t === "usage") {
           for (const k of ["input", "cached", "output"] as const) usage[k] += Number.isFinite(e[k]) && e[k] > 0 ? e[k] : 0;
           usage.seen = true;
@@ -490,7 +511,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     let deadlineTimer: NodeJS.Timeout | undefined, soon: NodeJS.Timeout | undefined;
     let dirWatch: FSWatcher | undefined, offExit = () => {};
     const quiet = () => { clearInterval(timer); clearTimeout(deadlineTimer); clearTimeout(soon); dirWatch?.close(); offExit(); };
-    let ending: Promise<{ state: string; exit: number | null; lastMessage: string }> | undefined;
+    let ending: Promise<{ state: string; exit: number | null; lastMessage: string; machinery: Machinery | null }> | undefined;
     const jobBox = r.box ? (JSON.parse(r.box) as Box) : undefined;
     const boxState = async (): Promise<BoxState | undefined> => {
       if (!jobBox) return undefined;
@@ -527,14 +548,14 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         }
       }
       ending ??= end();
-      const { state, exit, lastMessage } = await ending;
+      const { state, exit, lastMessage, machinery } = await ending;
       if (detached) return;
       try { beforeEnd(id); } catch (e) { log("couldn't settle a job's hold at its end", { job: id, err: (e as Error).message }); }
       // The end and its fact in one transaction: if the fact can't be written the run stays running and the next tick tries again.
       try {
         inTx(db, "job_end", () => {
           db.prepare("UPDATE jobs SET state = ?, exit = ?, final = ?, why = ?, offset = ?, session = ?, ended = ? WHERE id = ?")
-            .run(state, exit, lastMessage, JSON.stringify({ timedOut, cancelled, ...(stoppedBy ? { by: stoppedBy } : {}) }), offset, session, Date.now(), id);
+            .run(state, exit, lastMessage, JSON.stringify({ timedOut, cancelled, ...(stoppedBy ? { by: stoppedBy } : {}), ...(machinery ? { machinery } : {}) }), offset, session, Date.now(), id);
           // `stopped_by`: the account that stopped it (the owner's Stop), null for one the machinery stopped, so a Stop is told apart from a run that never finished.
           jobFact(r, "job.ended", { state, exit, stopped_by: stoppedBy ?? null, why: state === "done" ? "" : state === "cancelled" ? `stopped${stoppedBy ? ` by ${stoppedBy}` : ""}` : state === "timeout" ? `ran past ${cfg.timeout_minutes} minutes` : exit === 143 && !lastMessage ? "stopped" : clip(lastMessage, 200) });
         });
@@ -562,11 +583,16 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       const failed = code !== 0 && code !== 143 && !timedOut && !cancelled;
       // An engine's own last words are never replaced by the box's diagnosis: the final is the run's reply.
       const logError = !lastMessage && failed ? firstError(logPath) : "";
+      // The exec's bare wait EOF is read from the whole log, never only the line a silent run would quote: a run that emitted a final and was
+      // then killed at exit 128 leaves the EOF in its log too, and the kill must still be recognised (`killed` below). It is matched on the
+      // log's diagnostic lines alone (the engine's stderr), never its JSON output: a run that merely wrote the words `containerManager.WaitPID`
+      // in its answer, and then returned 128 for an unrelated error, is not a kill.
       // A hosted attempt whose Job went writes `.gone` and returns 137 as the marker's status: it is lost, not a kill, so its synthetic
       // exit is never read as one. Exit 137 (128 + SIGKILL) else is a kill however the box surfaced it: an engine killed inside its box
       // writes no stderr line. Exit 128 is the exec's bare wait EOF only; an engine that simply returned 128 keeps its log's error.
       const attemptGone = existsSync(`${logPath}.gone`);
-      const killed = !attemptGone && (code === 137 || (code === 128 && WAIT_EOF.test(logError)));
+      const waitEof = logEdges(logPath).some((t) => diagnostics(t).some((l) => WAIT_EOF.test(l)));
+      const killed = !attemptGone && (code === 137 || (code === 128 && waitEof));
       // Every failed run asks the box, whatever the engine last said: a kill leaves no signature in the engine's own line.
       const box = failed ? await boxState() : undefined;
       // A memory kill's record: the run's last steps, then the in-box sampler's top processes at the kill (the only record of a process that OOM-killed itself).
@@ -582,9 +608,24 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       // A kill always has the box's diagnosis, so its log's bare WaitPID EOF is never quoted. An engine's own last words stay
       // the reply: only a kill's diagnosis follows them (a healthy box adds no line), and it never replaces them.
       const error = lastMessage ? (caused ? boxFailure(box, code, killed) : "") : boxFailure(box, code, killed) || logError;
-      if (error) {
+      // A run whose own `task_finish` closed its task and is then killed did its work: the kill is said after its answer, never as "the job failed".
+      const selfFinishedKill = caused && !cancelled && !timedOut && row(id)?.self_finished === 1;
+      // A run that answered NO_REPLY is deliberately silent (model-text.ts): the kill's diagnosis must not turn that silence into words, so its
+      // final stays the sentinel alone and dispatch posts nothing for it, as for any other silent reply. The diagnosis still goes to the log.
+      const quietAnswer = silentReply(stripSentinels(String(final ?? ""))).silent;
+      // A self-finished run that never wrote a final answer before the kill has no agent reply to post: the diagnosis alone is the kernel's
+      // record, not the agent's words, so it goes to the log and the final stays empty (its task was already closed by its own `task_finish`).
+      // Synthesizing a reply from the diagnosis would post it on the closed task and relay it to the owner as the agent's answer.
+      const noAnswerKill = selfFinishedKill && !lastMessage;
+      if (error && !quietAnswer && !noAnswerKill) {
         const record = `${error}${evidence ? ` (${evidence})` : ""}`;
-        lastMessage = lastMessage ? `${lastMessage}\n\nThe job failed: ${record}` : `The job failed: ${record}`;
+        const line = selfFinishedKill ? `The job was ended by the sandbox after it finished: ${record}` : `The job failed: ${record}`;
+        lastMessage = lastMessage ? `${lastMessage}\n\n${line}` : line;
+      }
+      if (error && (quietAnswer || noAnswerKill)) {
+        const record = `${error}${evidence ? ` (${evidence})` : ""}`;
+        const line = selfFinishedKill ? "The job was ended by the sandbox after it finished" : "The job failed";
+        appendFileSync(logPath, `# ${line}: ${record}\n`);
       }
       if (lastMessage) writeLastMessage(logPath, lastMessage, log);
       // No status: the run died without its shell, by its own stop or timeout (killed), else by hand (a failure).
@@ -592,8 +633,16 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       // A hosted run whose Job went, or a run whose exec lost the Docker daemon: lost, which dispatch retries, whatever the engine last said.
       // Read the same head and tail firstError does: a Docker client line at the head of a long log is as much a lost exec as one at its end.
       const gone = attemptGone || (failed && logEdges(logPath).some(daemonLost));
-      const state = cancelled ? "cancelled" : timedOut ? "timeout" : gone ? "lost" : exit ? "failed" : "done";
-      return { state, exit, lastMessage };
+      // The machinery's kill (a sandbox SIGKILL or the box's OOM), kept on the row's `why` so every "did the agent fail" read shares one
+      // rule. A run whose own `task_finish` already closed its task has done its work: the kill is recorded `done`, with its exit, the
+      // kill's final line and the reply still posted. A kill before its finish stays `failed` (its exit) but is still no agent verdict;
+      // the field lets each counter skip it. `lost`/`cancelled`/`timeout` win, as they already do.
+      // A stop or a timeout the kernel itself signalled (a SIGTERM, then this same SIGKILL) is not the sandbox's kill: only a run that ended
+      // by its own box's doing carries `machinery`.
+      const machinery: Machinery | null = caused && !cancelled && !timedOut ? (box?.OOMKilled && box.Status !== "running" ? "oom" : "sandbox-kill") : null;
+      const finished = machinery !== null && row(id)?.self_finished === 1 && !cancelled && !timedOut && !gone;
+      const state = cancelled ? "cancelled" : timedOut ? "timeout" : gone ? "lost" : finished ? "done" : exit ? "failed" : "done";
+      return { state, exit, lastMessage, machinery };
     };
     const tick = () => {
       read();

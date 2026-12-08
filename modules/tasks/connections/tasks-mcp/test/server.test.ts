@@ -259,13 +259,63 @@ test("task_create leaves another agent's survivor for its filer to record", asyn
     if (url.pathname === "/api/issues/s2" && req.method === "PATCH") { patches.push(JSON.parse(body)); return send(survivor); }
     return send({});
   };
-  const { call } = bridge({ handler, agents: { cos: { key: "chief-of-staff" } } });
+  const { call } = bridge({ handler, agents: { me: { key: "maintainer", delegates: ["me", "cos"] }, cos: { key: "chief-of-staff" } } });
   const out = parse(await call("task_create", { title: "Slack ask", description: "d", marker: "source:slack:C1:2", related_markers: ["source:meeting:m2"] }));
   assert.equal(out.out.deduplicated, true);
-  // Not dropped silently: the caller is told which filer records the incoming source.
+  // Not dropped silently: an assignable filer is still named, since the caller can hand it the recording.
   assert.match(out.out.warning, /source slack:C1:2 was not recorded on WOR-10/);
   assert.match(out.out.warning, /chief-of-staff filed it/);
   assert.deepEqual(patches, []);
+});
+
+test("task_create names the chief of staff when a survivor's filer is outside the caller's delegation set", async () => {
+  // Intake files it, but it reports to the chief of staff: the caller (the Maintainer) may assign only itself and the chief of staff.
+  const survivor = { id: "s3", identifier: "WOR-11", title: "Gmail action", status: "todo", assigneeUserId: "owner", createdByAgentId: "inbox", description: "Ask.\n\n<!-- source:gmail:t3x -->", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
+  const patches = [];
+  const handler = async (req, res) => {
+    let body = "";
+    for await (const c of req) body += c;
+    const send = (x) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(x));
+    const url = new URL(req.url ?? "", "http://x");
+    if (url.pathname === "/api/agents/me") return send({ id: "me", companyId: "co" });
+    // Only a survivor carrying the searched marker's token comes back, as Paperclip's marker search would.
+    if (url.pathname === "/api/companies/co/issues") return send(survivor.description.includes(String(url.searchParams.get("q") ?? "")) ? [survivor] : []);
+    if (url.pathname === "/api/companies/co/agents") return send([]);
+    if (url.pathname === "/api/companies/co") return send({ id: "co", defaultResponsibleUserId: "owner" });
+    if (url.pathname === "/api/issues/s3" && req.method === "GET") return send(survivor);
+    if (url.pathname === "/api/issues/s3" && req.method === "PATCH") { patches.push(JSON.parse(body)); return send(survivor); }
+    return send({});
+  };
+  const agents = { me: { key: "maintainer", delegates: ["me", "cos"] }, cos: { key: "chief-of-staff", roles: ["kernel.fleet-admin"] }, inbox: { key: "inbox-agent", roles: [] } };
+  const { call } = bridge({ handler, agents });
+  const out = parse(await call("task_create", { title: "Slack ask", description: "d", marker: "source:slack:C2:3", related_markers: ["source:gmail:t3x"] }));
+  assert.equal(out.out.deduplicated, true);
+  // The warning names an agent the caller can actually task, never the unassignable filer, and nothing is recorded for someone else.
+  // The incoming source (the Slack marker) is what the survivor still lacks, so that is the one the warning names.
+  assert.match(out.out.warning, /source slack:C2:3 was not recorded on WOR-11/);
+  assert.match(out.out.warning, /ask chief-of-staff/);
+  assert.doesNotMatch(out.out.warning, /ask inbox-agent|inbox-agent filed it/);
+  assert.deepEqual(patches, []);
+});
+
+test("task_create falls back to the caller's own options when no fleet-admin agent is in the directory", async () => {
+  const survivor = { id: "s4", identifier: "WOR-12", title: "Meeting action", status: "todo", assigneeUserId: "owner", createdByAgentId: "inbox", description: "Ask.\n\n<!-- source:meeting:m4 -->", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
+  const handler = async (req, res) => {
+    for await (const _ of req) void _;
+    const send = (x) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(x));
+    const url = new URL(req.url ?? "", "http://x");
+    if (url.pathname === "/api/agents/me") return send({ id: "me", companyId: "co" });
+    if (url.pathname === "/api/companies/co/issues") return send([survivor]);
+    if (url.pathname === "/api/companies/co/agents") return send([]);
+    if (url.pathname === "/api/companies/co") return send({ id: "co", defaultResponsibleUserId: "owner" });
+    if (url.pathname === "/api/issues/s4") return send(survivor);
+    return send({});
+  };
+  const agents = { me: { key: "maintainer", delegates: ["me"] }, inbox: { key: "inbox-agent", roles: [] } };
+  const { call } = bridge({ handler, agents });
+  const out = parse(await call("task_create", { title: "Slack ask", description: "d", marker: "source:slack:C4:5", related_markers: ["source:meeting:m4"] }));
+  assert.match(out.out.warning, /record it yourself with task_update/);
+  assert.doesNotMatch(out.out.warning, /inbox-agent/);
 });
 
 test("task_list returns no more than limit matches even when more pages hold matches", async () => {

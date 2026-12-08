@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
-import { codexOutcome, madeNoChange, runtimeFor } from "../../src/loop/index.ts";
+import { codexOutcome, madeNoChange } from "../../src/loop/index.ts";
 import type { ProviderId } from "../../src/models/index.ts";
 import { answer } from "../fake-openrouter.ts";
 import { codeHostFor, launcherClient, localCodeHost, markUntrusted, mentionedRepos, reclaimVolumes } from "../../src/sandbox/index.ts";
@@ -42,7 +42,7 @@ async function codexWorld(o: { local?: string[]; sandbox?: Partial<NonNullable<P
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   for (const name of o.local ?? []) Bun.spawnSync(["git", "init", "-q", "--bare", join(dir, "local", `${name}.git`)]);
   w = await loopWorld({
-    runtime: "codex",
+    manualBoxes: true,
     ...(o.provider ? { provider: o.provider } : {}),
     ...(o.pauseMs ? { pauseMs: o.pauseMs } : {}),
     sandbox: {
@@ -283,14 +283,6 @@ test("a chat's run carries the owner-day window, and a task whose volume was rec
   expect(second.spec.fresh).toBe(true);
   expect(second.volume).toBe(first.volume);
 }, 30_000);
-
-test("which runtime a new attempt starts on: its computer where computers run, whatever the provider", () => {
-  expect(runtimeFor("codex", true, "openrouter")).toBe("codex");
-  expect(runtimeFor("codex", true, "chatgpt")).toBe("codex");
-  expect(runtimeFor("codex", true, "claude")).toBe("codex");
-  expect(runtimeFor("codex", false, "openrouter")).toBe("loop");
-  expect(runtimeFor(undefined, true, "openrouter")).toBe("loop");
-});
 
 test("on the Claude plan a run is Claude Code in its box on the plan, a ChatGPT one is a Codex box, and a suspended box is collected after a switch", async () => {
   let provider: ProviderId = "claude";
