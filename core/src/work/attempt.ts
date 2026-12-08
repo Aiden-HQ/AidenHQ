@@ -447,9 +447,12 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         if (own.rows[0]?.created_authority === "external") authority = "external";
       }
       const markers = dedupe ? [...new Set([...(b.markers ?? []), filingKey(dedupe.marker)])] : b.markers;
-      const id = await createTask(w, { ...b, ...(markers ? { markers } : {}), parent: parent ?? i.task, by: actor, authority, effect: key(`createTask:${name}`), route: true });
+      const effect = key(`createTask:${name}`);
+      // A filing whose effect already made the task (a retried step) returns it as it stands: someone may have changed it since.
+      const made = (await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [i.ws, effect.key])).rowCount === 1;
+      const id = await createTask(w, { ...b, ...(markers ? { markers } : {}), parent: parent ?? i.task, by: actor, authority, effect, route: true });
       // Priority and labels commit with the task.
-      if (priority || labels?.length) {
+      if (!made && (priority || labels?.length)) {
         const r = await plan(w, id, { ...(priority ? { priority } : {}), ...(labels?.length ? { labels } : {}) }, actor);
         if ("code" in r) throw new Error(`task ${id}: ${r.why}`);
       }
