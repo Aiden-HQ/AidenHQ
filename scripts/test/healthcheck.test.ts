@@ -41,20 +41,31 @@ case "$*" in
 esac
 `);
   // /healthz serves HEALTHZ/<port>. /auth/sign-in serves SIGNIN's first line as its status and Location (`200`, or
-  // `303 <url>`), then the body; a `-w` format is appended after the body, as curl does, and `-f` exits 22 on a non-2xx.
+  // `303 <url>`), then the body; POST /v1/health/reach serves REACH's verdict for its module/service (ok unless named).
+  // A `-w` format is appended after the body, as curl does, and `-f` exits 22 on a non-2xx.
   writeFileSync(join(dir, "signin"), "200\n<html><h1>Sign in</h1></html>\n");
   writeFileSync(join(dir, "bin/curl"), `#!/usr/bin/env bash
-url=""; fmt=""; devnull=""; failon=""; port=""
+url=""; fmt=""; devnull=""; failon=""; port=""; data=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) [ "$2" = /dev/null ] && devnull=1; shift 2 ;;
     -w) fmt="$2"; shift 2 ;;
     -f) failon=1; shift ;;
+    -d) data="$2"; shift 2 ;;
     http://*) url="$1"; shift ;;
     *) shift ;;
   esac
 done
 case "$url" in
+  */v1/health/reach)
+    mod="$(printf '%s' "$data" | sed -n 's/.*"module":"\\([^"]*\\)".*/\\1/p')"
+    service="$(printf '%s' "$data" | sed -n 's/.*"service":"\\([^"]*\\)".*/\\1/p')"
+    verdict=""; [ -f "$REACH" ] && verdict="$(sed -n "s|^$mod/$service=||p" "$REACH" | head -1)"
+    case "$verdict" in
+      fail*) body="{\"ok\":false,\"error\":\"\${verdict#fail:}\"}";;
+      *) body='{"ok":true,"status":200}';;
+    esac
+    code=200 ;;
   */healthz) port="\${url#http://*:}"; port="\${port%%/*}"; [ -f "$HEALTHZ/$port" ] || exit 7; body="$(cat "$HEALTHZ/$port")"; code=200; loc="" ;;
   */auth/sign-in)
     [ -f "$SIGNIN" ] || exit 7
@@ -71,6 +82,7 @@ exit 0
   // container reports in STATE (`<service>=<running> <health>`), so the module-service probe can be exercised without Docker.
   writeFileSync(join(dir, "state"), "");
   writeFileSync(join(dir, "modules.json"), "");
+  writeFileSync(join(dir, "reach"), "");
   writeFileSync(join(dir, "bin/docker"), `#!/usr/bin/env bash
 if [ "$1" = compose ]; then
   [ -f "$MODULES" ] && { cat "$MODULES"; exit 0; }
@@ -116,7 +128,7 @@ function run(dir) {
   return new Promise((resolve) => {
     execFile("bash", [join(dir, "scripts/healthcheck.sh")], {
       cwd: dir,
-      env: { ...process.env, PATH: `${join(dir, "bin")}:${NODE_DIR}:/usr/bin:/bin`, HOME: join(dir, "home"), EXECSTART: join(dir, "execstart"), AIDENHQ_SECRETS_DIR: join(dir, "secrets"), HEALTHZ: join(dir, "healthz"), MODULES: join(dir, "modules.json"), STATE: join(dir, "state"), CONNECTOR: join(dir, "connector"), SIGNIN: join(dir, "signin") },
+      env: { ...process.env, PATH: `${join(dir, "bin")}:${NODE_DIR}:/usr/bin:/bin`, HOME: join(dir, "home"), EXECSTART: join(dir, "execstart"), AIDENHQ_SECRETS_DIR: join(dir, "secrets"), HEALTHZ: join(dir, "healthz"), MODULES: join(dir, "modules.json"), STATE: join(dir, "state"), CONNECTOR: join(dir, "connector"), SIGNIN: join(dir, "signin"), REACH: join(dir, "reach") },
     }, (error, stdout, stderr) => resolve({ status: error ? error.code : 0, out: `${stdout}${stderr}` }));
   });
 }
@@ -198,10 +210,10 @@ test("an ops-mcp vault that is not configured is skipped, never a failed check",
 });
 
 // The module-service probe: a module turned on must not land "container up, nobody knows if it answers". The
-// model is `docker compose config`'s (MODULES), the verdict Docker's own HEALTHCHECK (STATE), so a module whose image
-// declares none is listed, never failed, and an `on_demand` service (a profile) is not a service the host runs.
+// model is `docker compose config`'s (MODULES), reachability is the kernel resolver's, the verdict Docker's own
+// HEALTHCHECK (STATE), and an `on_demand` service (a profile) is not a service the host runs.
 const moduleModel = (entries) => JSON.stringify({ services: Object.fromEntries(entries.map(([label, mod, extra = {}]) => [
-  `${mod}-${label}`, { image: `${mod}-${label}:local`, labels: { "aidenhq.module": mod, "aidenhq.service": label }, healthcheck: { test: ["CMD", "node", "-e", "x"] }, ...extra },
+  `${mod}-${label}`, { image: `${mod}-${label}:local`, expose: ["8080"], labels: { "aidenhq.module": mod, "aidenhq.service": label }, healthcheck: { test: ["CMD", "node", "-e", "x"] }, ...extra },
 ])) }) + "\n";
 
 test("a module service whose container is running and healthy passes", async () => {
@@ -240,14 +252,31 @@ test("a module service with no container at all fails: an enabled module's servi
   assert.match(r.out, /^  FAIL  module service server-manager\/server-manager-ssh  no container$/m, r.out);
 });
 
-test("a module service whose image declares no health check is listed, never failed", async () => {
-  // It cannot be judged from here: the probe reports a service that answers nothing, it does not invent a contract for one
-  // whose image declares none (and failing those would roll back every apply that adds one).
+test("a module service whose image declares no health check is still proven addressable", async () => {
   const dir = checkout();
   writeFileSync(join(dir, "modules.json"), moduleModel([["db", "primer"]]));
   writeFileSync(join(dir, "state"), "db=running none\n");
   const r = await run(dir);
-  assert.match(r.out, /^  skip  module service primer\/db \(its image declares no health check\)$/m, r.out);
+  assert.match(r.out, /^  ok    module service primer\/db$/m, r.out);
+  assert.doesNotMatch(r.out, /^  FAIL  module service/m, r.out);
+});
+
+test("a running service that the resolver cannot reach fails, naming its module and service", async () => {
+  const dir = checkout();
+  writeFileSync(join(dir, "modules.json"), moduleModel([["api", "alpha"]]));
+  writeFileSync(join(dir, "state"), "api=running healthy\n");
+  writeFileSync(join(dir, "reach"), "alpha/api=fail:not addressable through the kernel\n");
+  const r = await run(dir);
+  assert.match(r.out, /^  FAIL  module service alpha\/api  running healthy: not addressable through the kernel$/m, r.out);
+  assert.match(r.out, /check\(s\) failed\.$/m, r.out);
+});
+
+test("a service with neither a port nor a health check is listed, never failed", async () => {
+  const dir = checkout();
+  writeFileSync(join(dir, "modules.json"), moduleModel([["db", "primer", { expose: [] }]]));
+  writeFileSync(join(dir, "state"), "db=running none\n");
+  const r = await run(dir);
+  assert.match(r.out, /^  skip  module service primer\/db \(its image declares no health check and no port\)$/m, r.out);
   assert.doesNotMatch(r.out, /^  FAIL  module service/m, r.out);
 });
 

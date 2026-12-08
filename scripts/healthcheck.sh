@@ -66,17 +66,25 @@ probe_check() { # check name, probe name
   esac
 }
 
-# Every module service answers /healthz: reads the compiled compose's services carrying `aidenhq.module` and no `profiles` (on_demand ones start by `compose run`). The verdict is Docker's HEALTHCHECK; a service whose image declares none is listed, never failed.
-module_services() { # one "<module> <service>" line per module service the compiled compose runs
+# Every module service answers /healthz: reads the compiled compose's services carrying `aidenhq.module` and no `profiles` (on_demand ones start by `compose run`). The verdict is Docker's HEALTHCHECK; reachability is proven through the kernel's resolver. A service's port comes from its `expose`, else from a connection that names it; a service with neither is listed, never failed.
+module_services() { # one "<module> <service> <port>" line per module service the compiled compose runs
   dc config --format json 2>/dev/null | node -e '
 let d = "";
 process.stdin.on("data", (c) => (d += c)).on("end", () => {
   let services;
   try { services = JSON.parse(d).services ?? {}; } catch { console.log("__unreadable__"); return; }
+  const ports = {};
+  try {
+    for (const c of Object.values(JSON.parse(require("fs").readFileSync("config/kernel/connections.json", "utf8")))) {
+      try { const u = new URL(c.url); ports[u.hostname] = u.port || "80"; } catch {}
+    }
+  } catch {}
   for (const s of Object.values(services)) {
     const l = s.labels ?? {};
     if (!l["aidenhq.module"] || [s.profiles ?? []].flat().length) continue;
-    console.log(`${l["aidenhq.module"]} ${l["aidenhq.service"] ?? "?"}`);
+    const service = l["aidenhq.service"] ?? "?";
+    const port = [s.expose ?? []].flat().map((p) => String(p).split("/")[0])[0] ?? [service, `${l["aidenhq.module"]}-${service}`].map((n) => ports[n]).find(Boolean) ?? "";
+    console.log(`${l["aidenhq.module"]} ${service} ${port}`);
   }
 });'
 }
@@ -91,20 +99,35 @@ module_service_state() { # module, service -> "<running> <health>"; "absent none
   [ -n "$id" ] || { printf 'absent none'; return; }
   docker inspect -f '{{if .State.Running}}running{{else}}stopped{{end}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$id" 2>/dev/null || printf 'absent none'
 }
+# A module service answers through the kernel's resolver (POST /v1/health/reach): docker inspect cannot see a replaced
+# container whose old address still accepts connections but no longer belongs to the service.
+reach() { # module, service, port
+  local out code
+  out="$(printf 'x-health-key: %s\n' "$(cat "$secrets/health_probe_key" 2>/dev/null)" \
+    | curl -sS -m 10 -w '\n%{http_code}' -X POST -H @- -H 'content-type: application/json' \
+      -d "{\"module\":\"$1\",\"service\":\"$2\",\"port\":$3}" http://10.231.0.1:3130/v1/health/reach 2>&1)" || { printf '%s\n' "$out" | tail -1; return 1; }
+  code="${out##*$'\n'}"; out="${out%$'\n'*}"
+  [ "$code" = 200 ] || { printf '%s\n' "$out" | tail -1; return 1; }
+  printf '%s' "$out" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const r=JSON.parse(d);if(!r.ok)console.log(r.error||"not addressable through the kernel");process.exit(r.ok?0:1)})'
+}
 module_services_check() {
-  local model mod svc state
+  local model mod svc port state why
   model="$(module_services)"
   if [ -z "$model" ] || [ "$model" = "__unreadable__" ]; then
     skip "module services (the compiled compose could not be read)"
     return
   fi
-  while read -r mod svc; do
+  while read -r mod svc port; do
     [ -n "$mod" ] || continue
     state="$(module_service_state "$mod" "$svc")"
     # Named `<module>/<service>`: two modules can each declare `api`, and a baseline line for one must not excuse the other.
     case "$state" in
-      "running healthy") printf '  ok    module service %s/%s\n' "$mod" "$svc" ;;
-      "running none") skip "module service $mod/$svc (its image declares no health check)" ;;
+      "running healthy"|"running none")
+        if [ -n "$port" ]; then
+          if why="$(reach "$mod" "$svc" "$port")"; then printf '  ok    module service %s/%s\n' "$mod" "$svc"
+          else printf '  FAIL  module service %s/%s  %s: %s\n' "$mod" "$svc" "$state" "${why:-not addressable through the kernel}"; fails=$((fails + 1)); fi
+        elif [ "$state" = "running none" ]; then skip "module service $mod/$svc (its image declares no health check and no port)"
+        else printf '  ok    module service %s/%s\n' "$mod" "$svc"; fi ;;
       "absent none") printf '  FAIL  module service %s/%s  no container\n' "$mod" "$svc"; fails=$((fails + 1)) ;;
       *) printf '  FAIL  module service %s/%s  %s\n' "$mod" "$svc" "$state"; fails=$((fails + 1)) ;;
     esac
