@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createIdentity } from "../../src/identity/index.ts";
-import { netPolicy, reportStatus, resolveRoute, SIGNIN_LOOPBACK, type RouteInput } from "../../src/modhost/index.ts";
+import { accountIdentityFns, netPolicy, reportStatus, resolveRoute, SIGNIN_LOOPBACK, type LiveCall, type RouteInput } from "../../src/modhost/index.ts";
 import { oauthServer } from "../fakes/oauth-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { z } from "zod";
@@ -538,4 +538,26 @@ test("access() says which optional groups the saved grant already holds, read as
   // A grant that records no scopes says nothing (the recommended set stands in).
   await credentials.put("sgn-dialect", "default", { access_token: "t".repeat(24) });
   expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false, defaultAccount: "default", accounts: ["default"] });
+});
+
+// The vendor's own name for an account (a GitHub login) is what the module reports with that account's credential: the account is
+// the kernel's record of the call, it is the calling module's own connection, and a new sign-in clears it until it reports again.
+test("account.identify records the login of the account the call is bound to, and a reconnect clears it", async () => {
+  const s = await setup();
+  await s.connect("sgn-glean");
+  const identify = accountIdentityFns({ store: s.w.core.store, ws: s.w.ws })["account.identify"];
+  if (!identify) throw new Error("no account.identify");
+  const call = (bound: { connection: string; account: string } | undefined) => ({ module: { name: "sgnvendor", manifest: { connections: { "sgn-glean": {} } } }, ...(bound ? { bound } : {}) }) as unknown as LiveCall;
+  const identity = async () => (await s.w.q("select identity from core.connection_accounts where workspace_id = $1 and connection = 'sgn-glean'", [s.w.ws]))[0]?.identity;
+  expect(await identity()).toBeNull();
+  expect(await identify.run(call({ connection: "sgn-glean", account: "default" }), { identity: "octo-owner" })).toEqual({ recorded: true });
+  expect(await identity()).toBe("octo-owner");
+  // A call with no account, or one bound to another module's connection, records nothing; neither may a name be longer than 200.
+  await expect(identify.run(call(undefined), { identity: "x" })).rejects.toThrow(/has none/);
+  await expect(identify.run(call({ connection: "sgn-dyn", account: "default" }), { identity: "x" })).rejects.toThrow(/not a connection of module/);
+  expect(() => identify.args.parse({ identity: "x".repeat(201) })).toThrow();
+  expect(await identity()).toBe("octo-owner");
+  // The account's name is the module's report: the one it reports for a reconnect replaces it, and signing in again clears it first.
+  await s.connect("sgn-glean");
+  expect(await identity()).toBeNull();
 });

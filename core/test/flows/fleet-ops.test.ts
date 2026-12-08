@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import { AttemptId, TaskId, UserId, type AgentId } from "../../src/kinds/index.ts";
@@ -640,23 +641,76 @@ test("closing the settler's question task releases the asking task's wait", asyn
   expect(JSON.stringify(inputOf(l.bodies(b).at(-1)))).toContain("No answer came before the question expired");
 }, 30_000);
 
-test("the settler moves no task assigned to the owner, even one an agent filed, and pages the owner's stale tasks", async () => {
+// Legacy task_route: the settler hands a task the owner holds to the agent that does the work, with the comment that says why.
+test("the settler hands an owner-held task to an agent with its comment; to and a comment are needed, a closed task and a chat stay, and another agent moves none", async () => {
   l = await loopWorld();
   const steward = await l.agent("steward", true);
   const b = await l.agent("b");
+  const c = await l.agent("c");
   const owner = UserId.parse(z.object({ user: z.string() }).parse(l.owner).user);
   const handed = await l.tx((t) => createTask(t, { title: "run the audit command", assignee: { user: owner }, by: { kind: "agent", agent: b, attempt: AttemptId.parse("x") }, authority: "owner" }));
   const own = await l.tx((t) => createTask(t, { title: "my own errand", assignee: { user: owner }, by: l?.owner ?? external, authority: "owner" }));
+  const waiting = await l.tx((t) => createTask(t, { title: "decide the vendor", assignee: { user: owner }, by: l?.owner ?? external, authority: "owner" }));
+  const closed = await l.tx((t) => createTask(t, { title: "an old errand", assignee: { user: owner }, by: l?.owner ?? external, authority: "owner" }));
+  await l.tx((t) => close(t, closed, "done", l?.owner ?? external));
+  await l.q("update core.tasks set status = 'waiting_owner', waiting_on = jsonb_build_object('kind', 'delivery', 'wait', 'w:delivery', 'write', $2::text) where id = $1", [waiting, randomUUID()]);
   await l.q("update core.tasks set updated_at = now() - interval '3 days' where id = any($1)", [[handed, own]]);
-  const [nh, no] = [await numberOf(l, handed), await numberOf(l, own)];
-  l.replyAs(steward, { events: calls(call("a1", "core__task_assign", { task: nh, to: "b" }), call("a2", "core__task_assign", { task: no, to: "b" })) }, { events: answer("Moved.") });
+  const [nh, no, nw, nc] = [await numberOf(l, handed), await numberOf(l, own), await numberOf(l, waiting), await numberOf(l, closed)];
+  l.replyAs(
+    steward,
+    {
+      events: calls(
+        call("a1", "core__task_assign", { task: nh, to: "b", comment: "Run it and report what it printed." }),
+        call("a2", "core__task_assign", { task: no, to: "b" }),
+        call("a3", "core__task_assign", { task: no, comment: "Back to you." }),
+        call("a4", "core__task_assign", { task: nw, to: "c", comment: "The vendor call is yours: compare and recommend." }),
+        call("a5", "core__task_assign", { task: nc, to: "b", comment: "Reopen it." }),
+        call("a6", "core__task_assign", { task: no, to: "b", unblock: true }),
+      ),
+    },
+    { events: answer("Moved.") },
+  );
   l.replyAs(b, { events: answer("On it.") });
+  l.replyAs(c, { events: answer("On it.") });
   const run = await l.task(steward, { title: "Fleet Ops: check" });
   await l.settled(run);
-  expect(outputs(l.bodies(steward)[1])).toEqual([expect.stringContaining("not_yours"), expect.stringContaining("not_yours")]);
+  expect(outputs(l.bodies(steward)[1])).toEqual([
+    `task #${nh} reassigned to b`,
+    expect.stringContaining("comment_needed"),
+    expect.stringContaining("no_agent"),
+    `task #${nw} reassigned to c`,
+    expect.stringContaining("closed_task"),
+    expect.stringContaining("comment_needed"),
+  ]);
+  const row = async (id: TaskId) => (await l?.q("select status, assignee_agent_id, assignee_user_id from core.tasks where id = $1", [id]))?.[0];
+  // The owner's task is the agent's now, open (a waiting-on-the-owner one too) and nobody's on the owner's board.
+  expect(await row(handed)).toEqual({ status: "open", assignee_agent_id: b, assignee_user_id: null });
+  expect(await row(waiting)).toEqual({ status: "open", assignee_agent_id: c, assignee_user_id: null });
+  // The tasks left alone stay the owner's, and a closed one stays closed.
+  expect(await row(own)).toEqual({ status: "open", assignee_agent_id: null, assignee_user_id: owner });
+  expect((await row(closed))?.status).toBe("done");
+  // The receiving agent started on it and read the comment.
+  await l.settled(handed);
+  await l.settled(waiting);
+  expect(JSON.stringify(inputOf(l.bodies(b).at(-1)))).toContain("Run it and report what it printed.");
+  expect(JSON.stringify(inputOf(l.bodies(c).at(-1)))).toContain("The vendor call is yours");
+
+  // A chat the owner holds with its agent stays with it, and another agent moves none of the owner's tasks.
+  const chat = await l.task(b, { title: "a chat" });
+  await l.q("update core.tasks set chat_agent = $2 where id = $1", [chat, b]);
+  const nchat = await numberOf(l, chat);
+  l.replyAs(steward, { events: calls(call("x1", "core__task_assign", { task: nchat, to: "c", comment: "Take this chat." })) }, { events: answer("Done.") });
+  const again = await l.task(steward, { title: "Fleet Ops: check" });
+  await l.settled(again);
+  expect(outputs(l.bodies(steward).at(-1))[0]).toContain("standing_task");
+  l.replyAs(b, { events: calls(call("o1", "core__task_assign", { task: no, to: "c", comment: "Take it." })) }, { events: answer("Done.") });
+  const other = await l.task(b, { title: "anything" });
+  await l.settled(other);
+  expect(outputs(l.bodies(b).at(-1))).toEqual([expect.stringContaining("not_yours")]);
+  expect((await row(own))?.assignee_user_id).toBe(owner);
+
   // The owner's stale tasks page by number: the first page's last number reads on.
   const first = await l.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
-  expect(first.owner_stale.items.map((t) => t.number)).toEqual([nh, no]);
-  const next = await l.tx((x) => fleetStatus(x.tx, x.ws, new Date(), nh));
-  expect(next.owner_stale.items.map((t) => t.number)).toEqual([no]);
-}, 30_000);
+  expect(first.owner_stale.items.map((t) => t.number)).toEqual([no]);
+  expect(nh).toBeLessThan(no);
+}, 60_000);

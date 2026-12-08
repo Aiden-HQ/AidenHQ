@@ -684,8 +684,9 @@ const laterShape = { teammate: Later, subscribes: Later, summon: Later };
 // the fleet's settler (the questions and failures nobody nearer answers, and the monitoring alerts); `ci_runners` is the op
 // `runners:plan`, the self-hosted CI runners each org asks for, which the kernel's runner reconciler reads; `pr_origin` is the op
 // `codehost:published` (the call speaks for the module's first connection), told the branch of each pull request the kernel opens for the owner's own app code, so the code host records
-// that a PR from it is the install's own (what Ship adopts).
-const Provides = z.array(z.enum(["publish_facts", "review_gate", "security_prs", "fleet_ops", "ci_runners", "pr_origin"])).min(1);
+// that a PR from it is the install's own (what Ship adopts); `linked_state` is the op `linked:state`, the state of the items a task
+// links to (a pull request's merge or close, the account's own reviews), asked with the module's first connection's credential.
+const Provides = z.array(z.enum(["publish_facts", "review_gate", "security_prs", "fleet_ops", "ci_runners", "pr_origin", "linked_state"])).min(1);
 // Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an
 // agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
 const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });

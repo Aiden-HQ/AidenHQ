@@ -15,7 +15,7 @@ import { fence } from "./fence.ts";
 import { bareCall, lostRepeat, parse, type ParseTurn } from "./parse.ts";
 import { fromComputer, suspends, type Item } from "./render.ts";
 import type { CodeSession } from "../sandbox/index.ts";
-import type { DeployPort, PageFetch, SetupGuidePort, TaskSearch, TaskWaits } from "./core-kit.ts";
+import type { DeployPort, LinkedState, PageFetch, SetupGuidePort, TaskSearch, TaskWaits } from "./core-kit.ts";
 import type { StreamBus } from "./stream.ts";
 import { billedTurn } from "./billing.ts";
 import { coreToolOf, refOf, sideCall, type BilledCall, type Status } from "./tools.ts";
@@ -70,6 +70,7 @@ type BodyDeps = ContextDeps & {
   searchTasks?: TaskSearch;
   deploy?: DeployPort;
   waits?: TaskWaits;
+  linkedState?: LinkedState;
 };
 
 const Called = z.union([z.object({ turn: Turn }), z.object({ paused: z.enum(["quota", "auth"]), message: z.string() })]);

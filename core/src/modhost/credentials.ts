@@ -317,7 +317,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         const isDefault = c.accounts === "one" || !all.some((r) => r.is_default && r.account !== account);
         await tx.query(
           `insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, $2, $3, $4)
-           on conflict (workspace_id, connection, account) do update set connected_at = now(), is_default = excluded.is_default`,
+           on conflict (workspace_id, connection, account) do update set connected_at = now(), is_default = excluded.is_default, identity = null`,
           [d.ws, connection, account, isDefault],
         );
         await setStatus(connection, "connected", tx);
