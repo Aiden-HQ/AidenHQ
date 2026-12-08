@@ -12,7 +12,7 @@ const ident = pg.escapeIdentifier;
 // One page transaction holds at most this many items; a larger page commits in chunks, and only its last chunk saves
 // the cursor.
 export const CHUNK = 200;
-const STATE_MAX = 8 * 1024 * 1024;
+export const STATE_MAX = 8 * 1024 * 1024;
 // Change-log values are cut to about 4 KB, as the legacy store did.
 const TEXT_CAP = 4096;
 
