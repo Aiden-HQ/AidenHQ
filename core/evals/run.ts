@@ -54,6 +54,11 @@ type EvalOptions = {
   // `codex`: the agent runs as Codex in a box (ADR 0024), with a shell answered from the legacy recordings, so legacy shell
   // work no longer leaves a case uncovered. Default: the owned loop.
   runtime?: "loop" | "codex";
+  // `legacy`: the control arm. The agent runs on legacy's own prompt: each day's recorded handbook verbatim, with none of the
+  // core's rules, loop prompt or module prompts, so a harness effect is told apart from a prompt effect. Tool names stay the core's.
+  prompt?: "legacy";
+  // The install's product and instance repositories, as the facts line names them (legacy's AIDENHQ_PRODUCT_REPO, AIDENHQ_INSTANCE_REPO).
+  repos?: { product?: string; instance?: string };
   // The pairwise judge; default the checker role.
   judge?: Judge;
   // Agent cases already replayed (by case id), taken as they are; `onCase` gets each new replay as it ends (`--dump`'s
@@ -325,7 +330,9 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
     tools: offered({ grants, defaults: defaults.filter((t) => !t.startsWith("core.")), own: vocabulary(store, agent), seen: store.seen, declared, tagged: connectionTools(modulesDir) }),
     wrote: store.wrote,
     tasks: store.tasks,
-    ...(shipped ? { shipped, prompts: shippedPrompts(modulesDir), modules: moduleNames(modulesDir) } : {}),
+    ...(shipped && o.prompt !== "legacy" ? { shipped, prompts: shippedPrompts(modulesDir), modules: moduleNames(modulesDir) } : {}),
+    ...(o.prompt === "legacy" ? { legacyPrompt: true } : {}),
+    ...(o.repos ? { repos: o.repos } : {}),
     ...(codex ? { codex: codexEval({ key: o.key, log }) } : {}),
     log,
   };
@@ -492,7 +499,9 @@ function instanceInputs(dir: string): string {
   return h.digest("hex");
 }
 
-async function rejudge(o: { dumps: readonly z.infer<typeof RejudgeDump>[]; judge: Judge; key: string; cacheDir: string; concurrency?: number }) {
+// `self`: the replay ceiling. Each case's legacy outcome is judged against itself, so the share shows the judge's own
+// position bias (about 0.5 when it has none).
+async function rejudge(o: { dumps: readonly z.infer<typeof RejudgeDump>[]; judge: Judge; key: string; cacheDir: string; concurrency?: number; self?: boolean }) {
   const [first] = o.dumps;
   if (!first || o.dumps.some((d) => d.workload !== first.workload || d.from !== first.from || d.to !== first.to)) throw new Error("--rejudge takes dumps of one workload and window");
   const judgedIn = (d: z.infer<typeof RejudgeDump>) => new Set(Object.entries(d.details[0].extra.verdicts).flatMap(([id, v]) => (v.winner ? [id] : [])));
@@ -512,7 +521,8 @@ async function rejudge(o: { dumps: readonly z.infer<typeof RejudgeDump>[]; judge
           const c = byId.get(id);
           const r = runs.get(id);
           if (!c || !r || c.reference.kind !== "aiden") return;
-          const t = judgeTexts({ ...c, reference: c.reference }, r, store.wrote);
+          const texts = judgeTexts({ ...c, reference: c.reference }, r, store.wrote);
+          const t = o.self ? { ...texts, now: texts.today } : texts;
           const v = await judge(models, { id, ...t, hint: c.reference.nextOwnerComment }, o.judge);
           if (v) verdicts.set(id, { ...v, now: t.now });
         });
@@ -566,7 +576,7 @@ const Done = z.looseObject({
 
 if (import.meta.main) {
   const { values } = parseArgs({
-    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" }, dump: { type: "string" }, instance: { type: "string" }, runtime: { type: "string" }, judge: { type: "string" }, rejudge: { type: "string" } },
+    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" }, dump: { type: "string" }, instance: { type: "string" }, runtime: { type: "string" }, judge: { type: "string" }, rejudge: { type: "string" }, prompt: { type: "string" }, self: { type: "boolean" } },
   });
   // `--rejudge a.json,b.json --judge <model>[:effort] --dump <out>`: earlier dumps judged again on their shared cases.
   if (values.rejudge) {
@@ -578,8 +588,8 @@ if (import.meta.main) {
       if (typeof raw === "object" && raw !== null && "workload" in raw && raw.workload === "intake") throw new Error("--rejudge judges agent jobs: an Intake dump holds item verdicts, not runs");
       return RejudgeDump.parse(raw);
     });
-    const out = await rejudge({ dumps, judge: parseJudge(values.judge), key: evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]), cacheDir: join(STORE_DIR, "eval-cache"), ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}) });
-    writeFileSync(values.dump, JSON.stringify({ judge: values.judge, dumps: values.rejudge.split(","), results: out }), { mode: 0o600, flag: "wx" });
+    const out = await rejudge({ dumps, judge: parseJudge(values.judge), key: evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]), cacheDir: join(STORE_DIR, "eval-cache"), ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}), ...(values.self ? { self: true } : {}) });
+    writeFileSync(values.dump, JSON.stringify({ judge: values.judge, self: values.self === true, dumps: values.rejudge.split(","), results: out }), { mode: 0o600, flag: "wx" });
     for (const r of out) console.log(JSON.stringify({ model: r.model, judge: values.judge, shared: r.shared, scored: r.scored, unscored: r.unscored, wins: r.wins, ties: r.ties, losses: r.losses, share: r.share }));
     process.exit(0);
   }
@@ -588,6 +598,10 @@ if (import.meta.main) {
   if (!values.from || !values.to) throw new Error("--from YYYY-MM-DD --to YYYY-MM-DD");
   if (values.runtime !== undefined && values.runtime !== "loop" && values.runtime !== "codex") throw new Error("--runtime loop|codex");
   const runtime = values.runtime === "codex" ? "codex" : undefined;
+  if (values.prompt !== undefined && values.prompt !== "legacy") throw new Error("--prompt legacy");
+  const prompt = values.prompt === "legacy" ? "legacy" : undefined;
+  const repoEnv = { product: process.env["AIDENHQ_PRODUCT_REPO"], instance: process.env["AIDENHQ_INSTANCE_REPO"] };
+  const repos = Object.fromEntries(Object.entries(repoEnv).filter(([, v]) => v)) as { product?: string; instance?: string };
   if (process.argv.includes("--coverage")) {
     console.log(JSON.stringify(await coverageOnly({ workload, from: values.from, to: values.to, ...(runtime ? { runtime } : {}) })));
     process.exit(0);
@@ -604,7 +618,7 @@ if (import.meta.main) {
   const partial = dump && !values.model?.includes(",") ? `${dump}.cases.ndjson` : undefined;
   const replayed = new Map<string, AidenReplay>();
   // Its first line names the run it belongs to: a re-run with other settings never takes its cases.
-  const config = JSON.stringify({ workload, from: values.from, to: values.to, code: spawnSync("git", ["-C", import.meta.dirname, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim(), files: defaultFiles(STORE_DIR, values.from, values.to).map((f) => `${f.day}:${statSync(f.path).size}:${statSync(f.path).mtimeMs}`), model: values.model ?? "default", runtime: runtime ?? "loop", instance: values.instance ? { dir: values.instance, inputs: instanceInputs(values.instance) } : null, judge: values.judge ?? null });
+  const config = JSON.stringify({ workload, from: values.from, to: values.to, code: spawnSync("git", ["-C", import.meta.dirname, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim(), files: defaultFiles(STORE_DIR, values.from, values.to).map((f) => `${f.day}:${statSync(f.path).size}:${statSync(f.path).mtimeMs}`), model: values.model ?? "default", runtime: runtime ?? "loop", prompt: prompt ?? "core", repos, instance: values.instance ? { dir: values.instance, inputs: instanceInputs(values.instance) } : null, judge: values.judge ?? null });
   if (partial && existsSync(partial)) {
     if (lstatSync(partial).isSymbolicLink()) throw new Error(`${partial} is a link: refusing it`);
     const [head, ...lines] = readFileSync(partial, "utf8").split("\n");
@@ -633,6 +647,8 @@ if (import.meta.main) {
     ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}),
     ...(values.instance ? { instanceDir: values.instance } : {}),
     ...(runtime ? { runtime } : {}),
+    ...(prompt ? { prompt } : {}),
+    ...(Object.keys(repos).length ? { repos } : {}),
     ...(values.judge ? { judge: parseJudge(values.judge) } : {}),
     adminUrl: ADMIN_URL,
     key,
@@ -645,7 +661,7 @@ if (import.meta.main) {
   }
   for (const r of reports) {
     if (!textFree(r)) throw new Error("the report carries text: refusing to print it");
-    const name = [new Date().toISOString().slice(0, 10), r.workload, r.window.from, r.window.to, r.model, r.effort || "none", ...(r.runtime ? [r.runtime] : []), ...(r.judge ? ["judge", r.judge.model, r.judge.effort] : [])].join("-").replace(/[^a-z0-9.-]/gi, "_");
+    const name = [new Date().toISOString().slice(0, 10), r.workload, r.window.from, r.window.to, r.model, r.effort || "none", ...(r.runtime ? [r.runtime] : []), ...(prompt ? ["legacy-prompt"] : []), ...(r.judge ? ["judge", r.judge.model, r.judge.effort] : [])].join("-").replace(/[^a-z0-9.-]/gi, "_");
     const out = join(STORE_DIR, "reports", `${name}.json`);
     mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, `${JSON.stringify(r, null, 2)}\n`, { mode: 0o600 });
