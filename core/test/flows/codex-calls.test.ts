@@ -3,7 +3,7 @@ import { AgentId, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/in
 import { RunState } from "../../src/loop/index.ts";
 import { itemOwner } from "../../src/work/index.ts";
 import type { AgentCalls } from "../../src/sandbox/index.ts";
-import { calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
 // An agent box's MCP calls (ADR 0024) act as the attempt that holds its work item while that attempt waits: the loop's own
@@ -15,36 +15,38 @@ afterEach(async () => {
   w = undefined;
 });
 
-const SBX = SandboxId.parse("sbx_0123456789abcdef01234567");
+// The agent box the run waits on (set by `waiting`).
+let SBX: SandboxId;
 
-// An agent whose attempt on a task is suspended (its run asked a question), with an agent box on that work item.
+// An agent whose attempt on a task waits on its agent box (no computer here: a stub launcher keeps the box launching).
 async function waiting(l: LoopWorld) {
   const agent = await l.agent("aiden");
   await l.tool(agent, "gh", "pr_read", { schema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] } });
   await l.tool(agent, "gh", "pr_comment", { access: "write", fenced: false });
-  l.replyAs(agent, { events: calls(fnCall("c1", "core__ask", JSON.stringify({ question: "Which one?" }))) });
   const task = await l.task(agent, { title: "Look into it" });
-  await until("the run waits", async () => (await l.q("select 1 from core.attempts where task_id = $1 and waiting is not null", [task])).length > 0);
-  const item = String((await l.q("select item from core.pending where task_id = $1", [task]))[0]?.item);
-  await l.q("insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, state, spec) values ($1, $2, 'session', $3, 'x', $4, $5, 'running', '{\"mode\":\"agent\"}')", [l.ws, SBX, item, agent, task]);
-  // The run asked a question, so it waits on a reply: it lends a box nothing until it waits on that box.
-  const origin = String((await l.q("select origin_key from core.work_items where id = $1", [item]))[0]?.origin_key);
-  const onBox = () => l.q("update core.attempts set waiting = jsonb_set(waiting, '{name}', to_jsonb($2::text)) where task_id = $1 and state = 'running'", [task, `${origin}:sandbox:${SBX}`]);
+  const row = await until("the run waits on its box", async () => (await l.q("select s.id, s.wait, s.work_item from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]))[0]);
+  SBX = SandboxId.parse(row.id);
+  const item = String(row.work_item);
+  // The attempt lends a box its calls only while it waits on that box: `offBox` moves its wait elsewhere (a reply), `onBox` back.
+  const setWait = (name: string) => l.q("update core.attempts set waiting = jsonb_set(waiting, '{name}', to_jsonb($2::text)) where task_id = $1 and state = 'running'", [task, name]);
+  const onBox = () => setWait(String(row.wait));
+  const offBox = () => setWait("reply");
   const owner = await l.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(l.ws), item));
   if (!owner.ref) throw new Error("no owner");
   const ac: AgentCalls | undefined = l.core.agentCalls;
   if (!ac) throw new Error("the loop serves no agent calls");
   const caller = (untrusted = false) => ({ ws: WorkspaceId.parse(l.ws), sandbox: SBX, gen: 1, kind: "session" as const, ref: owner.ref!, item, untrusted, envelope: null });
   const state = async () => RunState.parse((await l.q("select run_state from core.sandboxes where id = $1", [SBX]))[0]?.run_state ?? {});
-  return { agent, task, item, ac, caller, state, onBox };
+  return { agent, task, item, ac, caller, state, onBox, offBox };
 }
 
 test("a box's calls run the loop's tools as the attempt, detach writes, and keep the close for the finish", async () => {
   const sent: { tool: string; args: unknown }[] = [];
-  w = await loopWorld({ executor: { execute: async (x) => (sent.push({ tool: x.tool, args: x.args }), { outcome: "delivered", result: "ok" }) } });
+  w = await loopWorld({ manualBoxes: true, executor: { execute: async (x) => (sent.push({ tool: x.tool, args: x.args }), { outcome: "delivered", result: "ok" }) } });
   const l = w;
-  const { ac, caller, state, task, onBox } = await waiting(l);
+  const { ac, caller, state, task, onBox, offBox } = await waiting(l);
   // An attempt waiting on anything but this box (here, a reply) lends it nothing.
+  await offBox();
   expect(await ac.tools(caller())).toBeUndefined();
   expect((await ac.call(caller(), "core__task_comment", { body: "not yet" })).text).toContain("stale_authority");
   await onBox();
@@ -94,7 +96,7 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
 }, 30_000);
 
 test("a retried MCP request replays its first answer, not the handler against newer state", async () => {
-  w = await loopWorld({ executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
+  w = await loopWorld({ manualBoxes: true, executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
   const l = w;
   const { ac, caller, onBox } = await waiting(l);
   await onBox();
@@ -110,7 +112,7 @@ test("a retried MCP request replays its first answer, not the handler against ne
 }, 30_000);
 
 test("a retried MCP request is the same step: it files and says nothing a second time", async () => {
-  w = await loopWorld({ executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
+  w = await loopWorld({ manualBoxes: true, executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
   const l = w;
   const { ac, caller, task, onBox } = await waiting(l);
   await onBox();
@@ -125,7 +127,7 @@ test("a retried MCP request is the same step: it files and says nothing a second
 
 test("an untrusted run gets only the core's tools, and a run that lost its task acts on nothing", async () => {
   const sent: string[] = [];
-  w = await loopWorld({ executor: { execute: async (x) => (sent.push(x.tool), { outcome: "delivered", result: "ok" }) } });
+  w = await loopWorld({ manualBoxes: true, executor: { execute: async (x) => (sent.push(x.tool), { outcome: "delivered", result: "ok" }) } });
   const l = w;
   const { ac, caller, task, agent, onBox } = await waiting(l);
   await onBox();
@@ -156,7 +158,7 @@ test("an untrusted run gets only the core's tools, and a run that lost its task 
 }, 30_000);
 
 test("a handoff that gives the owner's task back is acknowledged, not refused", async () => {
-  w = await loopWorld();
+  w = await loopWorld({ manualBoxes: true });
   const l = w;
   const { ac, caller, task, onBox } = await waiting(l);
   await onBox();
@@ -168,7 +170,7 @@ test("a handoff that gives the owner's task back is acknowledged, not refused", 
 
 test("an input that joins the item while the box runs lowers what its calls may do, as the attempt handler lowers it", async () => {
   const sent: string[] = [];
-  w = await loopWorld({ executor: { execute: async (x) => (sent.push(x.tool), { outcome: "delivered", result: "ok" }) } });
+  w = await loopWorld({ manualBoxes: true, executor: { execute: async (x) => (sent.push(x.tool), { outcome: "delivered", result: "ok" }) } });
   const l = w;
   const { ac, caller, task, agent, item, onBox } = await waiting(l);
   await onBox();

@@ -619,7 +619,9 @@ export function createWrites(d: WriteDeps) {
             await lockTask(tx, ref.ws, ref.task);
             const w = await loadWrite(tx, a.ws, id);
             const imported = w.origin?.kind === "import";
-            if (w.wait_task !== ref.task || (!w.rules && !imported)) return refuse("not_held", "this task does not hold that write");
+            // Held by a self-task, or by this attempt itself (one the owned loop left suspended on the write's decision).
+            const own = w.wait_task === null && w.attempt_id === ref.attempt && w.task_id === ref.task;
+            if ((w.wait_task !== ref.task && !own) || (!w.rules && !imported)) return refuse("not_held", "this task does not hold that write");
             // An imported write the owner already settled (a resolved delivery) reports its result without any permission to send.
             if (imported && !["intent", "awaiting_decision", "sending", "unknown"].includes(w.state)) return { kind: "done", result: result(w) };
             if (imported && w.agent_id !== ref.agent) return refuse("stale_authority", "the self-task no longer belongs to the agent this write was approved for");
@@ -702,6 +704,9 @@ export function createWrites(d: WriteDeps) {
         if (out.kind === "decision") throw new Error(`write ${id} was escalated again after the owner approved it`);
       }
       if (out.kind !== "unknown") return out;
+      // An attempt's own write (no self-task holds it) hands its unknown delivery to a self-task, as a detached call does.
+      const own = z.boolean().parse(await a.step(`${name}:own`, async () => (await store.tx((tx) => loadWrite(tx, a.ws, id))).wait_task === null));
+      if (own) return detached(`${name}:own`, id);
       // Its delivery is unknown: this self-task now holds that, and the owner's word reopens it. A resolution that won the
       // race is the result instead.
       const held = Held.parse(

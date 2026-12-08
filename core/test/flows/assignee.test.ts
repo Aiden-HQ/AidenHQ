@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 
 let w: LoopWorld | undefined;
 afterEach(async () => {
@@ -8,7 +8,6 @@ afterEach(async () => {
 });
 
 const call = (id: string, args: unknown) => fnCall(id, "core__task_create", JSON.stringify({ title: id, body: "x", ...(args as object) }));
-const outputs = (body: Record<string, unknown> | undefined) => inputOf(body).filter((i) => i["type"] === "function_call_output").map((i) => String(i["output"]));
 
 // One resolver names who holds a task: key, display name, id, me, owner; case and space ignored; doubt fails loudly.
 test("an assignee is read by key, name, id, me or owner, and an unclear one is refused with the candidates", async () => {
@@ -54,7 +53,7 @@ test("an assignee is read by key, name, id, me or owner, and an unclear one is r
   expect(held("owner")?.assignee_user_id).toBe(w.ownerId);
   expect(held("none")?.assignee_user_id).toBe(w.ownerId);
   expect(held("keyed owner")?.assignee_agent_id).toBe(owl);
-  const out = w.bodies(filer).flatMap((b) => outputs(b));
+  const out = w.calls(filer).map((c) => c.text);
   expect(kids.map((k) => k.title).sort()).toEqual(["id", "key", "keyed owner", "me", "name", "none", "owner", "spaced"]);
   expect(out.some((o) => o.startsWith('error: ambiguous_agent: "the twin" fits several agents: use one of their keys: twin-a (The Twin), twin-b (The Twin)'))).toBe(true);
   expect(out.some((o) => o.startsWith('error: unknown_agent: "nobody" is not an agent here') && o.includes("ada-eng (Ada Lovelace)") && !o.includes("gone,"))).toBe(true);
