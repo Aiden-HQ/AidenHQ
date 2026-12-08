@@ -15,7 +15,10 @@
 set -uo pipefail
 ORG="${1:?usage: ci-runner-check.sh <throwaway github org> (the registration token on stdin)}"
 [[ "$ORG" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] || { echo "FAIL not an org name"; exit 2; }
+# This host holds no GitHub credential to read the group's settings, so the operator makes it fresh, as above; the org-wide Default group
+# reaches every repository and is refused.
 GROUP="${2:-}"; [[ "$GROUP" =~ ^[A-Za-z0-9._-]{0,80}$ ]] || { echo "FAIL not a runner group name"; exit 2; }
+[ "${GROUP,,}" != default ] || { echo "FAIL the Default group reaches every repository: make a selected-only group with none selected"; exit 2; }
 IFS= read -r TOKEN || true; [ -n "$TOKEN" ] || { echo "FAIL no registration token on stdin"; exit 2; }
 fail=0; pass() { echo "PASS $*"; }; bad() { echo "FAIL $*"; fail=1; }
 IMG="${REHEARSAL_CI_IMAGE:-$(docker images --format '{{.Repository}}@{{.Digest}}' | grep -E '/ci-runner@sha256' | head -1)}"

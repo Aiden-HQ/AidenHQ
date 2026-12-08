@@ -138,8 +138,9 @@ EOF
 persist() {
   locked || { echo "persist needs the LOCK table loaded (apply lock)" >&2; exit 1; }
   { echo "table inet $T"; echo "delete table inet $T"; nft list table inet $T; } >/etc/rehearsal-egress.nft.tmp && mv /etc/rehearsal-egress.nft.tmp /etc/rehearsal-egress.nft
+  # The refresh timer runs the installed copy: a newer script (more allowed names) replaces it every time, units or not.
+  [ "$(readlink -f "$0")" = /usr/local/sbin/nft-rehearsal.sh ] || install -m 0755 "$(readlink -f "$0")" /usr/local/sbin/nft-rehearsal.sh
   [ -f /etc/systemd/system/rehearsal-egress.service ] && return 0
-  install -m 0755 "$(readlink -f "$0")" /usr/local/sbin/nft-rehearsal.sh
   cat >/etc/systemd/system/rehearsal-egress.service <<'UNIT'
 [Unit]
 Description=Rehearsal egress lock (loaded before the network and Docker)
