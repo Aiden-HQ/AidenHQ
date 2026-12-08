@@ -177,6 +177,9 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
         const env = await reserveEnvelope(tx, { workItem: a.item, attempt: refOf(a), ...(ask.since ? { since: ask.since } : {}) }, step, envelopeUsd, limits);
         if ("kind" in env) return env;
         const thread = await threadOf(tx, a, ask.provider, ask.handbook);
+        // Claude Code is held to what the envelope could reserve (less than its size near a limit): the CLI's spend is never
+        // more than the hold it settles against.
+        const held = plan ? z.number().parse((await tx.query("select reserved_usd::float8 as usd from core.spend where workspace_id = $1 and id = $2", [a.ws, env.id])).rows[0]?.usd) : 0;
         const deadline = new Date(d.now().getTime() + RUN_MIN * 60_000);
         // Built through the runner's own schema, so a spec the box would refuse fails here, loudly. On the plan Claude Code calls
         // Anthropic itself; the gateway serves only its box tools' calls (the review models) on the plan.
@@ -184,7 +187,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
           mode: "agent", sandbox: id, agent: ask.agentName, harness: plan ? "claude" : "codex", model: ask.model, effort: ask.effort, models: [...new Set([ask.model, ...(untrusted ? [] : review)])], skills: ask.skills,
           // An untrusted task's box brings no repo its text names (ADR 0022: its code reaches nothing beyond what it holds).
           repos: untrusted ? [] : ask.repos, notes: untrusted ? [] : ask.notes, web: ask.web && !untrusted, handbook: thread.handbook, fresh: thread.fresh, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
-          ...(plan ? { plan: { budgetUsd: envelopeUsd, ...(!thread.fresh && thread.billedUsd > 0 ? { billedUsd: thread.billedUsd } : {}) } } : {}),
+          ...(plan ? { plan: { budgetUsd: Math.max(0.01, Math.min(envelopeUsd, held)), ...(!thread.fresh && thread.billedUsd > 0 ? { billedUsd: thread.billedUsd } : {}) } } : {}),
         });
         await tx.query(
           `insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, wait, spec, envelope, untrusted, deadline_at, provider, volume)

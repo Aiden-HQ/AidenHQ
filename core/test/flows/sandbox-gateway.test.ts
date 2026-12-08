@@ -800,6 +800,15 @@ test("an agent run on the Claude plan calls its box tools' models on the plan, b
   expect((await w.children())[0]?.cost).toBeCloseTo((10 * 2 + 2 * PRICE.out) / 1e6, 9);
   const code = await world({ provider: "claude", spec: { harness: "claude", model: "sonnet", plan: { budgetUsd: 5 } }, claude: () => new Response("{}") });
   expect((await code.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(403);
+  // A review model the plan doesn't list (an OpenRouter id) goes to OpenRouter, under the same envelope.
+  const mixed = await world({ agent: {}, provider: "claude", price: (m) => (m === "other/model" ? PRICE : "unlisted"), claude: () => new Response("{}") });
+  await mixed.db.owner.tx((tx) => tx.query("update core.sandboxes set spec = jsonb_set(spec, '{models}', $1::jsonb)", [JSON.stringify([MODEL, "other/model"])]));
+  mixed.or.reply({ status: 200, body: JSON.stringify({ id: "gen-c1", object: "response", usage: { input_tokens: 1, output_tokens: 1, cost: 0.001 } }), headers: { "content-type": "application/json" } });
+  expect((await mixed.post("/api/v1/responses", { model: "other/model", input: "a" })).status).toBe(200);
+  expect(mixed.or.requests).toHaveLength(1);
+  // A task that now holds outside code makes no more calls on the plan.
+  await mixed.db.owner.tx((tx) => tx.query("insert into core.code_untrusted (workspace_id, task_id, why) select workspace_id, task_id, 'fork' from core.sandboxes"));
+  expect((await mixed.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(403);
 });
 
 test("a revoked web.search grant turns an agent box's hosted search off on its next call", async () => {

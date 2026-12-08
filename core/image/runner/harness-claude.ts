@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { PLAN_LOGIN, type AgentSessionSpec, type CodeSessionSpec, type SessionSpec } from "../../launcher/protocol.ts";
-import { saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
+import { redact, saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
 import { clip, withArg } from "./steps.ts";
 
 // Claude Code's scheduling, worktree, messaging and remote tools stay off: the kernel owns those.
@@ -29,12 +29,12 @@ export function claudeArgv(spec: CodeSessionSpec, mcpConfig: string, resume: str
 /**
  * An agent's run on the owner's plan, as legacy engine-claude ran a job: the frozen handbook (AGENTS.md in its home) is the
  * system prompt, its tools are the kernel's MCP server, no setting source is read (the config folder is the shared login's), its
- * skills come as a plugin of only its skills folder, and it is held to the run's budget. A resumed thread's budget starts above
- * what it already reported (Claude Code's total runs on across a resume).
+ * skills come as a plugin of only its skills folder, and it is held to the run's budget (Claude Code counts it from this
+ * process, though its reported total includes a resumed conversation's).
  */
 export function claudeAgentArgv(spec: AgentSessionSpec, o: { home: string; mcpConfig: string; resume: string | null; plugin?: string | undefined }): string[] {
   const { home, mcpConfig, resume, plugin } = o;
-  const budget = (spec.plan?.budgetUsd ?? 0) + (resume ? (spec.plan?.billedUsd ?? 0) : 0);
+  const budget = spec.plan?.budgetUsd ?? 0;
   return ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--system-prompt-file", join(home, "AGENTS.md"),
     "--mcp-config", mcpConfig, "--strict-mcp-config", "--setting-sources", "", "--tools", [...TOOLS, ...(spec.web ? WEB : [])].join(","), "--permission-mode", "bypassPermissions",
     ...(plugin ? ["--plugin-dir", plugin] : []), "--model", spec.model, ...(EFFORTS.includes(spec.effort) ? ["--effort", spec.effort] : []),
@@ -175,7 +175,7 @@ async function runAgentTurn(spec: AgentSessionSpec, o: HarnessOpts): Promise<Har
       }
       if (e.type !== "assistant") return;
       for (const c of e.message?.content ?? []) {
-        if (c.type === "text" && c.text) o.delta?.(c.text);
+        if (c.type === "text" && c.text) o.delta?.(redact(c.text));
         if (c.type !== "tool_use" || !c.name) continue;
         if (WORK.has(c.name)) steps++;
         step(claudeStep(c.name, c.input));
