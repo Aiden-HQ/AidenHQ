@@ -119,7 +119,7 @@ type CoreDeps = {
   consumer?: Pick<ConsumerPorts, "subscribers" | "callsOf">;
   // The apps gate (core/modules/apps-platform/gate), with the module host: `appOrigin` is AIDENHQ_APP_ORIGIN (each exposed
   // app's door, `{app}` in an origin; absent, no doors) and `url` the gate's visitor door the app-session relay reaches.
-  appsGate?: { appOrigin?: string; url?: string };
+  appsGate?: { appOrigin?: string; doorOrigin?: string; url?: string };
   sandbox?: SandboxOpts;
   // Seconds.
   decisionExpiry?: number;
@@ -360,7 +360,7 @@ export async function startCore(
   if (host) registerSourceOps(host);
   // The apps gate's view of the install (its route table, who a visitor is): the deployed apps' keys and addresses come from it too.
   const gateDeps: GateDeps | undefined = host && deps.modules
-    ? { store, ws: host.registry.ws, vault: deps.modules.vault, ...(appSessions ? { boxSession: appSessions.check } : {}), signin: () => deps.board?.origin ?? http?.url ?? "", ...(deps.appsGate?.appOrigin ? { appOrigin: deps.appsGate.appOrigin } : {}), setting: (k) => view.get(host.registry.ws, k), session: (c) => identity.session(c) }
+    ? { store, ws: host.registry.ws, vault: deps.modules.vault, ...(appSessions ? { boxSession: appSessions.check } : {}), signin: () => deps.board?.origin ?? http?.url ?? "", ...(deps.appsGate?.appOrigin ? { appOrigin: deps.appsGate.appOrigin } : {}), ...(deps.appsGate?.doorOrigin ? { doorOrigin: deps.appsGate.doorOrigin } : {}), setting: (k) => view.get(host.registry.ws, k), session: (c) => identity.session(c) }
     : undefined;
   if (host && deps.apps && gateDeps) {
     const db = String((await store.pool.query("select current_database() as db")).rows[0]?.db);

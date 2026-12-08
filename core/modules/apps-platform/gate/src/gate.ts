@@ -51,7 +51,11 @@ export const inCanary = (ip: string, p: Pool) => {
   return isIPv4(v) && v.startsWith(`${p.a}.${p.b}.`) && Number(v.split(".")[2]) >= 240;
 };
 /** An app's address (`ip:port`) only when it lies inside the pool: the gate is never pointed at the host or a core service. */
-export function target(address: string | null, p: Pool): { host: string; port: number } | undefined {
+// The module door's service: its derived name on a module's network (`aidenhq-<module>-<service>-<hash>`), which the gate joins.
+const SERVICE_ADDRESS = /^(aidenhq-[a-z0-9_-]{1,60}):(\d{1,5})$/;
+export function target(address: string | null, p: Pool, o: { service?: boolean } = {}): { host: string; port: number } | undefined {
+  const svc = o.service && address ? SERVICE_ADDRESS.exec(address) : null;
+  if (svc?.[1]) return Number(svc[2]) >= 1 && Number(svc[2]) <= 65535 ? { host: svc[1], port: Number(svc[2]) } : undefined;
   const m = address ? /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(address) : null;
   if (!m?.[1] || !inPool(m[1], p)) return undefined;
   const port = Number(m[2]);
@@ -108,6 +112,18 @@ export function upstreamHeaders(req: IncomingMessage, token: string, o: { upgrad
   return { ...h, host: o.host, [IDENTITY_HEADER]: token, "x-forwarded-proto": o.proto, "x-forwarded-host": o.host };
 }
 
+/**
+ * A response's framing opened to `origins` as well as itself: its frame-ancestors gains them (one that says 'none' stays shut),
+ * or the page gets `frame-ancestors 'self' <origins>` when it set none. X-Frame-Options goes: it can't name another origin.
+ */
+export function framedBy(h: IncomingHttpHeaders, origins: string[]) {
+  const csp = [h["content-security-policy"] ?? []].flat().join(", ");
+  if (/(^|[;,])\s*frame-ancestors[^;,]*'none'/i.test(csp)) return;
+  const own = /((?:^|[;,])\s*frame-ancestors\b[^;,]*)/i;
+  h["content-security-policy"] = own.test(csp) ? csp.replace(own, `$1 ${origins.join(" ")}`) : `${csp ? `${csp}; ` : ""}frame-ancestors 'self' ${origins.join(" ")}`;
+  delete h["x-frame-options"];
+}
+
 /** The kernel's app caller namespace, as any server behind the gate would normalise the path (or a path that won't parse). */
 const callerPath = (url: string) => {
   try {
@@ -119,7 +135,7 @@ const callerPath = (url: string) => {
 };
 
 type Refusal = { status: number; msg: string; location?: string; cookies?: string[] };
-type Pass = { app: string; at: { host: string; port: number }; token: string; host: string; proto: string; strip?: string };
+type Pass = { app: string; at: { host: string; port: number }; token: string; host: string; proto: string; strip?: string; frame?: string[] };
 type Intake = { op: "new" | "one" | "mine"; id?: string; who: { host: string; session: string } | { host: string; email: string } };
 type Access = { who: { host: string; session: string } | { host: string; email: string }; write: boolean };
 type Decision = { refuse: Refusal } | { mine: Mine } | { access: Access } | { handoff: URLSearchParams } | { signOut: string } | { intake: Intake } | { pass: Pass };
@@ -297,15 +313,15 @@ export function createGate(d: GateDeps): Server {
     if (under(norm, raw, "aidenhq")) {
       // The gate's own paths on an app host: only the visitor's intake, and the kernel names the visitor, never the request's body.
       // The intake is the live app's, never a preview's (unreviewed code).
-      const i = ENCODED.test(raw) || site.parent ? undefined : intakeOf(req.method ?? "", norm.pathname);
+      const i = ENCODED.test(raw) || site.parent || site.module ? undefined : intakeOf(req.method ?? "", norm.pathname);
       if (!i || upgrade) return no(404, "not found");
       if (i.op === "new" && !sameOrigin(req, origin)) return no(403, "forbidden: cross-origin");
       return { intake: { ...i, who: sessions ? { host, session } : { host, email: fe?.email ?? "" } } };
     }
     if ((upgrade || !read) && !sameOrigin(req, origin)) return no(403, "forbidden: cross-origin");
-    const at = Object.hasOwn(t.apps, site.app) ? target(t.apps[site.app]?.address ?? null, d.pool) : undefined;
+    const at = Object.hasOwn(t.apps, site.app) ? target(t.apps[site.app]?.address ?? null, d.pool, { service: site.module === true }) : undefined;
     if (!at) return no(503, "unavailable: this app isn't running");
-    return { pass: { app: site.app, at, token: await signFor(site.app, who, idp), host, proto: new URL(origin).protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}) } };
+    return { pass: { app: site.app, at, token: await signFor(site.app, who, idp), host: new URL(origin).host, proto: new URL(origin).protocol.replace(":", ""), ...(t.identity ? { strip: t.identity.header } : {}), ...(site.frame?.length ? { frame: site.frame } : {}) } };
   }
 
   // <app>.app-session.internal: the owner's own Claude, relayed by the kernel; the session token names the person and role.
@@ -424,6 +440,7 @@ export function createGate(d: GateDeps): Server {
       delete h["cloudflare-cdn-cache-control"];
       // It would clear the cookies and storage of every host on the same site: the Board's and the sibling apps'.
       delete h["clear-site-data"];
+      if (p.frame) framedBy(h, p.frame);
       const kept = appCookies(h["set-cookie"]);
       if (kept.length) h["set-cookie"] = kept;
       else delete h["set-cookie"];

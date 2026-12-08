@@ -28,8 +28,9 @@ export async function setup() {
     sql: async (script: string, vars: Record<string, string>) => {
       scripts.push(script);
       const text = script.replace(/:'(\w+)'/g, (_m, k: string) => lit(vars[k] ?? ""));
-      await pg.exec(text);
-      return "";
+      // psql's stdout: every statement's rows, one per line (people.ts reads its own `AHQ_IDENTITY=` line from it).
+      const rs = await pg.exec(text);
+      return rs.flatMap((r) => r.rows.map((row: Record<string, unknown>) => Object.values(row).join(""))).join("\n");
     },
   };
   const link = (source: string, id: string, person: number, status: string, email: string) =>

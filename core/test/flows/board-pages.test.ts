@@ -3,9 +3,10 @@ import { boardHttp } from "../board-http.ts";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import type { z } from "zod";
-import { allowedKeysOf, pageRoutes, reachRoutes, type PageDecl, type PagesPort, type SecretsPort } from "../../src/board/index.ts";
+import { startHttp } from "../../src/http/index.ts";
+import { allowedKeysOf, boardListen, pageRoutes, reachRoutes, type PageDecl, type PagesPort, type SecretsPort } from "../../src/board/index.ts";
 import { fileVault, secretMaps } from "../../src/modhost/index.ts";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { InvokeResult } from "../../src/modhost/index.ts";
@@ -376,4 +377,19 @@ test("a JSON-map secret lists its keys and writes one entry at a time", () => {
   maps.put("kit", "kit_keys", "aria", null);
   expect([maps.keys("kit", "kit_keys"), JSON.parse(vault.get("secrets/kit/kit_keys") ?? "{}")]).toEqual([["bob"], { bob: { private_key: "b" } }]);
   expect(() => maps.put("kit", "kit_keys", "Bad Key", null)).toThrow();
+});
+
+test("the board's page may frame its own host name on any port (the module door), and no other", async () => {
+  const web = mkdtempSync(join(tmpdir(), "ahq-board-web-"));
+  writeFileSync(join(web, "index.html"), "<!doctype html><title>board</title>");
+  const http = startHttp(boardListen({ port: 0, hostname: "127.0.0.1", webDir: web }));
+  try {
+    const csp = async (host: string) => (await fetch(`http://${host}:${new URL(http.url).port}/`)).headers.get("content-security-policy") ?? "";
+    expect(await csp("localhost")).toContain("frame-src 'self' localhost:*;");
+    expect(await csp("127.0.0.1")).toContain("frame-src 'self' 127.0.0.1:*;");
+    expect(await csp("localhost")).toContain("frame-ancestors 'none'");
+  } finally {
+    await http.stop();
+    rmSync(web, { recursive: true, force: true });
+  }
 });

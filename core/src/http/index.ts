@@ -1,4 +1,4 @@
-import { normalize, resolve, sep } from "node:path";
+import { join, normalize, resolve, sep } from "node:path";
 
 // The kernel's one HTTP listener (one origin): modules register routes on it (sign-in, webhooks in phase 4, the
 // sandbox's box routes), then the web's static files answer, then the Board's handler takes everything else. It binds
@@ -22,6 +22,8 @@ export type HttpOptions = {
   slowPaths?: { path: RegExp; seconds: number }[];
   // Added to every static file's response (handlers set their own).
   headers?: Record<string, string>;
+  // Added to the web build's page (index.html) for the request that asked: what depends on the host the browser used.
+  pageHeaders?: (req: Request) => Record<string, string>;
 };
 export type Handler = (req: Request, params: Record<string, string>) => Response | Promise<Response>;
 export type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -104,7 +106,7 @@ export function startHttp(o: HttpOptions): Http {
     }
     if (!file.startsWith(root + sep)) return undefined;
     const f = Bun.file(file);
-    return (await f.exists()) ? new Response(f, { headers: o.headers ?? {} }) : undefined;
+    return (await f.exists()) ? new Response(f, { headers: { ...(o.headers ?? {}), ...(file === join(root, "index.html") ? (o.pageHeaders?.(req) ?? {}) : {}) } }) : undefined;
   };
   const small = o.maxBodyBytes ?? CATCH_ALL_BODY;
   const large = o.largeBodies ?? [];
