@@ -113,6 +113,16 @@ export function readOnlyScopes(supported: readonly string[]): string[] {
     return words.some((w) => READ_WORDS.has(w)) && !words.some((w) => w === "all" || w === "access" || w === "write" || w === "manage");
   });
 }
+
+/** Whether a scope changes things (a write, or one that can't be classified as a read). */
+const changingScope = (scope: string) => readOnlyScopes([scope]).length === 0;
+/**
+ * Whether a first connect must open the picker: the vendor names a recommended set narrower than what it offers, and that set
+ * includes a scope that changes things (Jira's writes by default), so the owner can untick it before signing in. Where the
+ * recommended set is everything the vendor offers, the read-only rule (`readOnlyScopes`) stands instead.
+ */
+const firstPicksScopes = (offer: { supported: string[]; recommended: string[] } | undefined) =>
+  Boolean(offer && offer.supported.length > 1 && offer.recommended.length < offer.supported.length && offer.recommended.some(changingScope));
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 export interface SignIn { id: string; label: string; connect: string; callback: string; mode?: "redirect" | "device" | "qr"; disconnect?: boolean; phone?: boolean; redirect: Redirect; namedHost?: boolean; alsoLoopback?: boolean; missing: string; stopped: string; fields: SetupField[]; auth: McpAuth }
 
@@ -2149,7 +2159,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // connector keeps the address, not the token).
     const lapsed = seen?.state === "missing" && seen.configured && x.fields.length && (x.mode ?? "redirect") === "redirect" && Boolean(store.meta(`signin_landed:${x.id}`));
     const status = lapsed ? { ...seen, state: "expired" as const, detail: "Sign in again so agents can use it." } : seen;
-    return { ...x, status: status?.lines ? { ...status, lines: undismissed(x.id, status.lines) } : status, offer: await x.auth.offers() };
+    const offer = await x.auth.offers();
+    return { ...x, status: status?.lines ? { ...status, lines: undismissed(x.id, status.lines) } : status, offer };
   }));
 
   /** What a Connect asks first: every field while values are missing, else its address fields (shown with the saved one, to change). */
@@ -2208,6 +2219,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           restarted: setup.restarted,
           fields,
           scopes: offer && offer.supported.length > 1 ? { ...offer, ...(granted.length ? { granted } : {}) } : null,
+          // A first connect opens the picker when its recommended set includes a scope that changes things, so it can be unticked.
+          ...(status?.state === "missing" && firstPicksScopes(offer) ? { firstPick: true } : {}),
           state: status?.state ?? "unknown",
           mode: s.mode ?? "redirect",
           ...(s.disconnect ? { disconnect: true } : {}),
@@ -4061,9 +4074,12 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         // The board's Connect asks for the sign-in's own values and offers its scopes before it comes here (owner, 2026-11-18);
         // a Connect from elsewhere (an old link) gets that dialog first: values missing, or a choice of scopes not yet made.
         const picked = url.searchParams.has("picked");
-        // The picker is "Change access" on a connection that has been connected; a first connect takes the recommended scopes.
+        // A normal Connect is "Change access" on a connection that has been connected; a first connect takes the recommended
+        // scopes. When that set includes a scope that changes things (Jira's writes by default), a first connect opens the
+        // picker too, so the owner can untick it before signing in: only the ticked set is then asked for.
         const first = status?.state === "missing";
-        if ((s.fields.length && asksValues(status)) || (!picked && !first && (await auth.offers()))) {
+        const offer = !picked && (await auth.offers()) ? await auth.scopes(which) : undefined;
+        if ((s.fields.length && asksValues(status)) || (!picked && (first ? firstPicksScopes(offer) : Boolean(offer)))) {
           res.writeHead(302, { ...SECURITY_HEADERS, location: dialogOf(s.id, undefined, kept), "cache-control": "no-store" }).end();
           return;
         }
@@ -4072,10 +4088,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         // offers), the read-only ones only. If nothing classifies as read-only, ask for none — never the full set — so a first
         // connect can't silently grant writes; the owner adds access with "Change access" afterwards.
         let scopes = picked ? url.searchParams.getAll("scope") : undefined;
-        if (!picked && (await auth.status())?.state === "missing") {
-          const offer = await auth.scopes(which);
-          if (offer && offer.supported.length > 1 && offer.recommended.length === offer.supported.length) scopes = readOnlyScopes(offer.supported);
-        }
+        if (!picked && first && offer && offer.supported.length > 1 && offer.recommended.length === offer.supported.length) scopes = readOnlyScopes(offer.supported);
         const { url: signIn } = await auth.start(`${origin}${callback}`, scopes, which);
         // Saved for every start, target or not: the callback files the landing under the key this Connect's app goes by (a later
         // landing under the sign-in's key would be read by no one once several apps are connected).

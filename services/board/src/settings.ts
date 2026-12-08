@@ -350,6 +350,8 @@ export interface SignIn {
   detail?: string;
   /** Connect offers a choice of scopes (the picker comes first; a Reconnect reads "Change access"). */
   offer?: boolean;
+  /** A first connect opens the picker too: its recommended set includes a scope that changes things, so the owner can untick it. */
+  firstPick?: boolean;
   /** Not configured yet: the per-install values Connect asks for first (board.signins `secrets`). */
   fields?: { secret: string; label: string; pattern: string; help?: string }[];
   /** A module with one app for the whole instance (Slack, slack_events: http): no second workspace's own app is offered. */

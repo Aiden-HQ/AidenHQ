@@ -19,7 +19,7 @@ import "./setup-flow.css";
 export interface Connectable {
   id: string;
   label: string;
-  signIn: Pick<SignIn, "state" | "offer" | "fields" | "mode"> | null;
+  signIn: Pick<SignIn, "state" | "offer" | "firstPick" | "fields" | "mode"> | null;
   /** Extra query parameters on its connect path (an account to reconnect, an app to sign a new one in with). */
   params?: Record<string, string>;
   /** Its connect path where it isn't /<id>/connect (a connection added from the form: /connections/<name>/connect). */
@@ -78,9 +78,9 @@ type Started = "tab" | "link";
 export function ConnectButton({ c, variant, size, word, open: startOpen, error, onClose }: { c: Connectable; variant?: ButtonVariant; size?: "sm"; word?: string; open?: boolean; error?: string | null; onClose?: () => void }) {
   const [open, setOpen] = useState(Boolean(startOpen));
   const [started, setStarted] = useState<Started | undefined>();
-  // Nothing to ask: straight to the vendor (a first connect takes the read-only scopes; the picker is "Change access" later),
-  // and the dialog waits for the address the sign-in ends on.
-  const direct = !c.signIn?.fields?.length && (!c.signIn?.offer || c.signIn.state === "missing") && !error && c.signIn?.mode !== "device" && c.signIn?.mode !== "qr";
+  // Nothing to ask: straight to the vendor (a first connect takes the read-only scopes, unless `firstPick` opens the picker to
+  // untick a write group), and the dialog waits for the address the sign-in ends on.
+  const direct = !c.signIn?.fields?.length && (!c.signIn?.offer || (c.signIn.state === "missing" && !c.signIn.firstPick)) && !error && c.signIn?.mode !== "device" && c.signIn?.mode !== "qr";
   const close = () => (setOpen(false), setStarted(undefined), onClose?.());
   const press = () => {
     if (direct) {
@@ -131,6 +131,8 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
         // A suggestion is a placeholder, never a value: an untouched guess is not saved (the owner types the address).
         setValues(Object.fromEntries(v.fields.map((f) => [f.secret, f.value ?? ""])));
         setView(v);
+        // The picker starts from what the grant holds (a Reconnect), else the recommended set (a first connect, which opens the
+        // picker when `firstPick`: its recommended set includes a scope that changes things, so the owner can untick it).
         setOn(v.scopes ? new Set((v.scopes.granted ?? v.scopes.recommended).filter((s) => v.scopes!.supported.includes(s))) : null);
       },
       (e) => setProblem(e instanceof SignInRequired ? "Your session ended. Sign in again, then press Connect." : `Couldn't load this connection: ${(e as Error).message}`),
@@ -336,7 +338,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
           </label>
         );
       })}
-      {phase === "ask" && view?.scopes && on && view.state !== "missing" && <Picker offer={view.scopes} on={on} setOn={setOn} />}
+      {phase === "ask" && view?.scopes && on && (view.state !== "missing" || view.firstPick) && <Picker offer={view.scopes} on={on} setOn={setOn} />}
       {phase === "ask" && view && !fields.length && !view.scopes && !problem && <p>{label} opens in a new tab. Sign in there and allow access.</p>}
     </Dialog>
   );

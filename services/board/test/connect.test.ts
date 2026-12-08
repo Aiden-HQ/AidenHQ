@@ -143,6 +143,43 @@ it("a first connect starts the sign-in with the recommended scopes: no picker; a
   expect(seen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/acme/callback", scopes: ["read:things", "write:things"] } });
 });
 
+it("a first connect whose recommended set includes a writing scope opens the picker, and unticking it starts the sign-in without it", async () => {
+  const jiraSeen: { path: string; body: unknown }[] = [];
+  const jira = new McpAuth("Jira", "http://jira", "t", undefined, (async (u: string | URL, init?: RequestInit) => {
+    const path = new URL(String(u)).pathname;
+    jiraSeen.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (path === "/auth/status") return Response.json({ state: "missing", configured: true, since: "2026-11-30T00:00:00Z" });
+    // Atlassian offers more than Connect recommends; the recommended set names the reads and both writes.
+    if (path === "/auth/scopes") return Response.json({ supported: ["read:me", "read:jira:agent-interface", "search:jira:agent-interface", "read:confluence:agent-interface", "write:jira:agent-interface", "write:confluence:agent-interface", "manage:jira-configuration"], recommended: ["read:me", "read:jira:agent-interface", "search:jira:agent-interface", "read:confluence:agent-interface", "write:jira:agent-interface", "write:confluence:agent-interface"] });
+    if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=j" });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch);
+  const app = createApp({ records, paperclip: {} as Paperclip, store: new Store(":memory:"), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", signIns: [signIn("jira", jira)], session: () => ({ accountId: "owner", role: "admin" as const }), allowedHosts: ["localhost:3121"], mode: "lan" });
+  await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+  const port = (app.address() as AddressInfo).port;
+  const base = `http://127.0.0.1:${port}`;
+  const go = (path: string) => new Promise<{ status: number; location?: string; body: string }>((resolve, reject) => {
+    const r = request(`${base}${path}`, { headers: { host: "localhost:3121" } }, (res) => { let b = ""; res.on("data", (c) => (b += c)); res.on("end", () => resolve({ status: res.statusCode!, location: res.headers.location, body: b })); });
+    r.on("error", reject);
+    r.end();
+  });
+  try {
+    // A first connect whose recommended set has writes does not start the vendor: it opens the picker (the dialog).
+    const first = await go("/jira/connect");
+    expect(first).toMatchObject({ status: 302, location: "/#/settings/connections?connect=jira" });
+    expect(jiraSeen.some((x) => x.path === "/auth/start")).toBe(false);
+    // The dialog reads the offer and opens the picker on it (writes ticked, so the owner can untick them).
+    const view = JSON.parse((await go("/api/sign-ins/jira")).body);
+    expect(view).toMatchObject({ state: "missing", firstPick: true, scopes: { recommended: ["read:me", "read:jira:agent-interface", "search:jira:agent-interface", "read:confluence:agent-interface", "write:jira:agent-interface", "write:confluence:agent-interface"] } });
+    // Continue with the writes unticked asks only the read scopes.
+    const readOnly = await go("/jira/connect?picked=1&scope=read%3Ame&scope=read%3Ajira%3Aagent-interface&scope=search%3Ajira%3Aagent-interface&scope=read%3Aconfluence%3Aagent-interface");
+    expect(readOnly).toMatchObject({ status: 302, location: "https://auth.example.com/authorize?state=j" });
+    expect(jiraSeen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/jira/callback", scopes: ["read:me", "read:jira:agent-interface", "search:jira:agent-interface", "read:confluence:agent-interface"] } });
+  } finally {
+    void app.close();
+  }
+});
+
 it("sends a failed sign-in back to its Connect dialog, the reason in the address", async () => {
   const denied = await get("/acme/callback?state=s&error=access_denied");
   expect(denied.status).toBe(302);

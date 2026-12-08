@@ -39,6 +39,8 @@ export interface SignIn {
   detail?: string;
   /** Connect offers a choice of scopes: the picker comes first, and a Reconnect reads "Change access". */
   offer?: boolean;
+  /** A first connect opens the picker too: its recommended set includes a scope that changes things, so the owner can untick it. */
+  firstPick?: boolean;
   /** A device sign-in (a code typed on the vendor's page): Connect opens its dialog, never a tab. */
   mode?: "device" | "qr";
   /** Its service can revoke the sign-in at the vendor: the connection's dialog offers Disconnect. */

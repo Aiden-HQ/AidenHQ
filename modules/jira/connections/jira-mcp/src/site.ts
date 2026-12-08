@@ -4,7 +4,9 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Logger } from "pino";
 import type { Hooks } from "@aidenhq/sdk/vendor/proxy";
 
-export const SCOPES = ["read:me", "read:account", "read:jira:agent-interface", "search:jira:agent-interface", "read:confluence:agent-interface", "search:confluence:agent-interface"];
+// Connect asks for Jira and Confluence writes by default (the owner unticks them to stay read-only); a write still needs an
+// agent's named grant and its review.
+export const SCOPES = ["read:me", "read:account", "read:jira:agent-interface", "search:jira:agent-interface", "read:confluence:agent-interface", "search:confluence:agent-interface", "write:jira:agent-interface", "write:confluence:agent-interface"];
 
 const SITE_ARG = "cloudId";
 const takesSite = (t: Tool) => Object.hasOwn((t.inputSchema.properties ?? {}) as object, SITE_ARG);
