@@ -33,6 +33,8 @@ test("V2: every self-change refusal comes before any branch; the live grants row
   await refused("chaser", [{ kind: "routine_def", key: "a".repeat(41), routine: { title: "Long", description: "Read it, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /isn't a routine key/);
   // A `_`-keyed routine another agent holds in a local module stays that agent's: the entry's `agent` (daily) decides, so chaser is refused.
   await refused("chaser", [{ kind: "routine_def", key: "held_local", routine: { title: "Mine", description: "Read it, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine review-chaser-held_local belongs to daily/);
+  // A dormant declaration (`when` names a module not run, so the compile leaves it out) is still daily's: chaser may not take it.
+  await refused("chaser", [{ kind: "routine_def", key: "dormant", routine: { title: "Mine", description: "Read it, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine review-chaser-dormant belongs to daily/);
   await refused("chaser", [{ kind: "profile", text: "# Owner\n" }], /only kernel.fleet-admin \(Aiden\) changes the owner profile: ask Aiden/);
   await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "---\nname: Review Chaser\n---\n# Review Chaser\n" }], /a handbook has no frontmatter/);
   // A rules change replaces the whole handbook: a section-only payload is refused at the instance main, before any branch.

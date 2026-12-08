@@ -59,14 +59,13 @@ test("a routine the caller's own module declares is edited there, not duplicated
   // The seeded "Improve <name>": the agent's local module `design` declares `<key>-improve_note`, so the change targets it.
   const caller = { key: "ui-reviewer", module: "design" };
   const designManifest = "protocol: 2\nname: design\ntitle: Design\ndescription: Design module\nagents:\n  ui-reviewer: { name: UI Reviewer, description: d }\nroutines:\n  ui-reviewer-improve_note: { title: Improve UI Reviewer, agent: ui-reviewer, description: d, schedules: [{ schedule: '0 9 * * 1' }] }\n";
-  const design = { "manifest.yaml": designManifest };
-  expect(routineModule(caller, "improve_note", design)).toBe("design");
+  expect(routineModule(caller, "improve_note", designManifest)).toBe("design");
   // A key the module does not declare is a new library routine.
-  expect(routineModule(caller, "improve", design)).toBe("library");
+  expect(routineModule(caller, "improve", designManifest)).toBe("library");
   // A caller with no local module, or the library module itself, always lands in the library.
-  expect(routineModule({ key: "ui-reviewer", module: null }, "improve_note", design)).toBe("library");
-  expect(routineModule({ key: "ui-reviewer", module: "library" }, "improve_note", design)).toBe("library");
-  const built = applyLibrary(design, caller, args([{ kind: "routine_def", key: "improve_note", routine: { title: "Improve UI Reviewer", description: "Read the taste skill.", schedules: [{ schedule: "0 20 * * 1" }] } }]), "design");
+  expect(routineModule({ key: "ui-reviewer", module: null }, "improve_note", designManifest)).toBe("library");
+  expect(routineModule({ key: "ui-reviewer", module: "library" }, "improve_note", designManifest)).toBe("library");
+  const built = applyLibrary({ "manifest.yaml": designManifest }, caller, args([{ kind: "routine_def", key: "improve_note", routine: { title: "Improve UI Reviewer", description: "Read the taste skill.", schedules: [{ schedule: "0 20 * * 1" }] } }]), "design");
   if ("kind" in built) throw new Error(built.why);
   const manifest = Bun.YAML.parse(built.files["manifest.yaml"] ?? "") as Record<string, unknown>;
   expect(manifest).toMatchObject({ name: "design", routines: { "ui-reviewer-improve_note": { agent: "ui-reviewer", description: "Read the taste skill." } } });
@@ -74,8 +73,11 @@ test("a routine the caller's own module declares is edited there, not duplicated
   expect(manifest).not.toHaveProperty("agent_skills");
   expect(proposalRefusal({ name: "design", base: "a".repeat(40), files: built.files, plan: built.plan })).toBeUndefined();
   // A skill change still belongs to the library: it is refused against `design`.
-  const wrongModule = applyLibrary(design, caller, args([{ kind: "skill", name: "owner-taste", text: SKILL }]), "design");
+  const wrongModule = applyLibrary({ "manifest.yaml": designManifest }, caller, args([{ kind: "skill", name: "owner-taste", text: SKILL }]), "design");
   expect("kind" in wrongModule && wrongModule.code).toBe("bad_module");
   // A module with no manifest yet (no folder) declares nothing: a routine keyed for the caller is a new library routine.
   expect(routineModule(caller, "improve_note", undefined)).toBe("library");
+  // A manifest that is not YAML is refused, never sent to the library (a duplicate there, and the original left behind).
+  const broken = routineModule(caller, "improve_note", "name: [unclosed");
+  expect(typeof broken !== "string" && broken.code).toBe("bad_module");
 });

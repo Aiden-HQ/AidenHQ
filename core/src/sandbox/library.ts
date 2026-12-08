@@ -117,17 +117,18 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
 }
 
 /** The module a `routine_def` key resolves to: the caller's own local module when its manifest already declares
- * `<caller key>-<key>` (a seeded "Improve <name>" routine lives there), else the library for a new one. */
-export function routineModule(caller: { key: string; module: string | null }, key: string, callerManifest: Record<string, string> | undefined): string {
+ * `<caller key>-<key>` (a seeded "Improve <name>" routine lives there), else the library for a new one. A manifest that
+ * is not YAML is refused rather than sent to the library, where a routine it declares would be duplicated. */
+export function routineModule(caller: { key: string; module: string | null }, key: string, callerManifest: string | undefined): string | Refusal {
   if (!caller.module || caller.module === LIBRARY) return LIBRARY;
-  const text = callerManifest?.["manifest.yaml"];
-  if (text === undefined) return LIBRARY;
+  // No manifest, no local module: nothing declares the routine, so it is a new library routine.
+  if (callerManifest === undefined) return LIBRARY;
+  let parsed: unknown;
   try {
-    const parsed: unknown = Bun.YAML.parse(text);
-    const routines = isMap(parsed) && isMap(parsed.routines) ? parsed.routines : undefined;
-    return routines && Object.hasOwn(routines, `${caller.key}-${key}`) ? caller.module : LIBRARY;
+    parsed = Bun.YAML.parse(callerManifest);
   } catch {
-    // Not YAML: the proposal's own check refuses it; the library is the default target here.
-    return LIBRARY;
+    return refuse("bad_module", `modules/${caller.module}/manifest.yaml is not YAML: fix it in the instance repository first`);
   }
+  const routines = isMap(parsed) && isMap(parsed.routines) ? parsed.routines : undefined;
+  return routines && Object.hasOwn(routines, `${caller.key}-${key}`) ? caller.module : LIBRARY;
 }

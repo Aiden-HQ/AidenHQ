@@ -33,6 +33,8 @@ function instanceRepo() {
       "review-chaser-improve_acme": { title: "Polish Review Chaser", agent: "review-chaser", description: "Polish, then close this task.", schedules: [{ schedule: "0 9 * * 1", label: "Monday" }] },
       // A joined `_` key that names review-chaser but runs as daily: it is daily's, whatever its key says.
       "review-chaser-held_local": { title: "Daily's held routine", agent: "daily", description: "Read it, then close this task.", schedules: [{ schedule: "0 9 * * 1", label: "Monday" }] },
+      // A dormant routine (`when` names a module the instance does not run): the compile leaves it out, the declaration stays.
+      "review-chaser-dormant": { title: "Dormant routine", agent: "daily", when: { module: "primer" }, description: "Read it, then close this task.", schedules: [{ schedule: "0 9 * * 1", label: "Monday" }] },
     },
   }));
   write("modules/acme/agents/review-chaser/AGENTS.md", "# Review Chaser\n\nYou chase reviews.\n");

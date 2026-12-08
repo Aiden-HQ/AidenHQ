@@ -321,14 +321,13 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     }
   }
 
-  /** The module a routine_def change belongs to, read from the caller's own module manifest at the instance's head. A folder
-   * it cannot read whole is refused, never sent to the library, where a routine it declares would be duplicated. */
+  /** The module a routine_def change belongs to: the caller's own manifest at the instance's head decides, and nothing else of
+   * that folder is read (a large or non-text file elsewhere in it is no reason to refuse a library change). A manifest that
+   * is not YAML is refused rather than sent to the library, where a routine it declares would be duplicated. */
   async function routineDefModule(caller: { key: string; module: string | null }, ch: { kind: "routine_def"; key: string }, repo: string, head: string): Promise<string | Refusal> {
     if (!caller.module || caller.module === LIBRARY) return LIBRARY;
-    const had = filesOf(await git.tree(repo, head, `modules/${caller.module}`, 2_000_000), `modules/${caller.module}`);
-    if (had === undefined) return routineModule(caller, ch.key, undefined);
-    if (refused(had)) return had;
-    return routineModule(caller, ch.key, had);
+    const text = await git.blob(repo, head, `modules/${caller.module}/manifest.yaml`, 400_000).catch(() => "absent" as const);
+    return routineModule(caller, ch.key, text === "absent" ? undefined : text.toString("utf8"));
   }
 
   // Legacy's `aidenhq apply` of an instance-repository branch, for what core keeps there (a local module's files): the branch the run's

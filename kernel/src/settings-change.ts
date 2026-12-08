@@ -315,7 +315,22 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, 
       if ((c.delete === true) === isMap(c.routine) || (c.delete != null && c.delete !== true)) refuse("routine_def: a routine, or delete: true");
       const full = `${self!.key}-${c.key}`, had = has(compiled?.routines, full) ? compiled.routines[full] : undefined;
       if (had && had.tier !== "local") refuse(`routine key ${full} is a product routine`);
-      if (had && had.agent !== self!.key) refuse(`routine ${full} belongs to ${had.agent}`);
+      // The declaration the write lands on, even a dormant one (`when: { module }` off) the compiled set leaves out: its
+      // `agent` says whose it is, and an official module's is a product routine whatever its `when`.
+      const declared = catalog.find((x) => !x.browse && Array.isArray(x.routines) && x.routines.includes(full));
+      if (declared?.tier === "official") refuse(`routine key ${full} is a product routine`);
+      const entry = ((): Dict | undefined => {
+        if (!declared) return undefined;
+        const text = current?.(`modules/${String(declared.name)}/module.yaml`);
+        if (text === undefined) return undefined;
+        try {
+          const doc: unknown = YAML.parse(text);
+          const r = isMap(doc) && isMap(doc.routines) ? doc.routines[full] : undefined;
+          return isMap(r) ? r : undefined;
+        } catch { return undefined; }
+      })();
+      const owner = (isMap(had) && had.agent) || entry?.agent;
+      if (owner && owner !== self!.key) refuse(`routine ${full} belongs to ${owner}`);
       return;
     }
     case "profile": {
@@ -421,7 +436,8 @@ const PATHS: Record<string, (ch: Change, localOf: LocalOf, routineOf: RoutineOf)
 /** The local module an agent's key belongs to (its handbook is its module's file), else undefined (a module agent's instance rules). */
 const localOfIn = (compiled: Dict) => (key: string) => (has(compiled.agents, key) && compiled.agents[key].tier === "local" ? String(compiled.agents[key].module) : undefined);
 /** The local module whose module.yaml declares a joined routine key, else undefined (a routine no local module declares: a new
- * library routine). Only a local module is writable here: an official module's routine is refused as a product routine. */
+ * library routine). The catalog lists every declared key, a dormant one included (`when: { module }` off): routing by it
+ * keeps an inactive declaration reachable, so its ownership is checked against the declaration itself, not the compiled set. */
 const routineOfIn = (catalog: Dict[]) => (full: string) => {
   const m = catalog.find((x) => !x.browse && Array.isArray(x.routines) && x.routines.includes(full));
   return m && m.tier === "local" ? String(m.name) : undefined;
