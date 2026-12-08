@@ -278,6 +278,41 @@ test("a kernel that starts with nothing pending tells the updater the current st
   expect(u.pushes.map((p) => [p.revision, p.foreign_enabled, p.foreign_env])).toEqual([["startup", ["chat"], { chat: { CHAT_EXCLUDE_CHATS: "" } }]]);
 });
 
+test("an unloaded adapter is deferred until its manifest can name its environment", async () => {
+  const x = (w = await settingsWorld());
+  await x.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'telegram', 'official', 'd', 'loaded', true)", [x.ws]);
+  await x.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'telegram_account', 'telegram', '{\"kind\":\"adapter\"}', 'needs_connect')", [x.ws]);
+  await x.s.ownerSave(x.ws, x.ownerId, [set("owner_email", "owner@example.test", 0)], "board");
+  const u = fakeUpdater();
+  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
+  cleanups.push(() => host.close());
+  await host.kick();
+  // No manifest facts: its adapter_env cannot be resolved, so it is not restarted with an empty exclusion list.
+  expect(u.pushes.map((p) => [p.foreign_enabled, p.reapply])).toEqual([[[], true]]);
+  x.facts.push(moduleFacts("telegram", { foreign: true, adapterEnv: { OWNER_EMAIL: "${settings.owner_email}" } }));
+  await host.kick();
+  expect(u.pushes.map((p) => [p.foreign_enabled, p.foreign_env, p.reapply])).toEqual([
+    [[], {}, true],
+    [["telegram"], { telegram: { OWNER_EMAIL: "owner@example.test" } }, undefined],
+  ]);
+});
+
+test("a reapply that fails is retried although its signature did not change", async () => {
+  const x = (w = await settingsWorld());
+  await x.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'monitoring', 'official', 'd', 'loaded', true)", [x.ws]);
+  const u = fakeUpdater();
+  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
+  cleanups.push(() => host.close());
+  await host.kick();
+  const sent = u.pushes.length;
+  u.box.down = true;
+  await host.reconcile();
+  u.box.down = false;
+  await host.kick();
+  expect(u.pushes.length).toBe(sent + 1);
+  expect(u.pushes.at(-1)?.reapply).toBe(true);
+});
+
 test("a module change replays the complete host state even when its signature is unchanged", async () => {
   const x = (w = await settingsWorld());
   await x.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled, services) values ($1, 'monitoring', 'official', 'd', 'loaded', true, $2)", [
@@ -299,11 +334,12 @@ test("a startup push names an enabled module from core.modules even before the m
     x.ws,
     JSON.stringify({ prometheus: { image: "prometheus", port: 9090, env: { OWNER: "${settings.owner_email}" }, limits: { memory: "128m", cpus: 1 } } }),
   ]);
+  await x.s.ownerSave(x.ws, x.ownerId, [set("owner_email", "owner@example.test", 0)], "board");
   const u = fakeUpdater();
   const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
   cleanups.push(() => host.close());
   await host.kick();
-  expect(u.pushes.map((p) => [p.revision, p.foreign_enabled, p.foreign_env, p.reapply])).toEqual([["startup", ["monitoring"], { monitoring: { owner_email: "" } }, true]]);
+  expect(u.pushes.filter((p) => p.revision === "startup").map((p) => [p.revision, p.foreign_enabled, p.foreign_env, p.reapply])).toEqual([["startup", ["monitoring"], { monitoring: { owner_email: "owner@example.test" } }, true]]);
 });
 
 test("disabling the last enabled module still removes its services before it loads", async () => {

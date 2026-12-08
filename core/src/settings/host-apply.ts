@@ -37,6 +37,8 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   // What the host state that follows no settings revision (app hostnames, the foreign modules and their derived values) was when the updater last took
   // it (null: not yet since this kernel started, so the startup push carries it).
   let lastSent: string | null = null;
+  // A forced full push (a reapply) has not reached the updater yet: it is retried on the next pass rather than lost with its signature.
+  let forced = false;
   const signature = (b: HostConfig) => JSON.stringify([b.app_hosts ?? [], b.foreign_enabled, b.foreign_env, b.module_services, b.module_door]);
 
   const changesOf = async (tx: Tx, ws: WorkspaceId, id: string) => {
@@ -85,6 +87,9 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       // whether this enabled module owns a compose service; a non-service module is never sent as foreign.
       const capable = fact ? fact.foreign : official ? hasServices(row?.services) || adapters.has(name) : hasServices(row?.services);
       if (!capable) continue;
+      // An unloaded adapter's variables are named only by its manifest (`adapter_env`): pushing it with none would restart it without
+      // the owner's exclusions. Defer it; the updater's reapply prunes nothing, so it keeps running, and the next sync places it.
+      if (!fact && official && !hasServices(row?.services) && adapters.has(name)) continue;
       const key = `module:${name}`;
       const asOf = await tx.query(
         `select c.after from core.revision_changes c join core.revisions v on v.workspace_id = c.workspace_id and v.id = c.revision_id
@@ -128,6 +133,8 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
         else {
           const served = await connectedValue(tx, ws, k);
           if (served !== undefined) values[k] = served;
+          // A key from an unloaded module's persisted service declarations is still its own setting, even though the catalog has no manifest.
+          else if (!m) values[k] = asEnv(await asOf(k));
         }
       }
       foreignEnv[name] = values;
@@ -230,7 +237,10 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const b = await store.tx((tx) => body(tx, Pending.parse({ workspace_id: row.workspace_id, id: "startup", seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null })));
     const res = HostResult.safeParse(await updater.config({ ...b, reapply: true }));
     started = res.success && res.data.state === "applied";
-    if (started) lastSent = signature(b);
+    if (started) {
+      lastSent = signature(b);
+      forced = false;
+    }
     if (!started) console.error("settings: the updater did not take the startup state; it is pushed again at the next pass");
   }
 
@@ -283,14 +293,18 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const row = (await store.pool.query("select w.id as workspace_id, coalesce((select max(seq) from core.revisions v where v.workspace_id = w.id), 0) as seq from core.workspaces w order by w.created_at limit 1")).rows[0];
     if (!row) return;
     const b = await store.tx((tx) => body(tx, Pending.parse({ workspace_id: row.workspace_id, id: `hosts:${Date.now()}`, seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null })));
-    if (!force && signature(b) === lastSent) return;
-    const res = HostResult.safeParse(await updater.config(force ? { ...b, reapply: true } : b));
-    if (res.success && res.data.state === "applied") lastSent = signature(b);
-    else console.error(`settings: the updater did not take the host state (${res.success ? (res.data.detail ?? "failed") : "malformed"}); it is pushed again at the next pass`);
+    const replay = force || forced;
+    if (!replay && signature(b) === lastSent) return;
+    const res = HostResult.safeParse(await updater.config(replay ? { ...b, reapply: true } : b));
+    if (res.success && res.data.state === "applied") {
+      lastSent = signature(b);
+      forced = false;
+    } else console.error(`settings: the updater did not take the host state (${res.success ? (res.data.detail ?? "failed") : "malformed"}); it is pushed again at the next pass`);
   }
 
   // One pass at a time; an unreachable updater leaves revisions pending for the next pass.
   const kick = (force = false): Promise<void> => {
+    if (force) forced = true;
     running = running.then(() => pass(force)).catch((err: unknown) => console.error("settings: host apply waits for the updater:", err instanceof Error ? err.message : err));
     return running;
   };
