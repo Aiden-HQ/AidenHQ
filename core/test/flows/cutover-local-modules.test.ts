@@ -245,6 +245,7 @@ test("an apps.yaml app a hand-ported manifest doesn't declare makes the module n
 
 test("the local modules' task is filed after the tasks step, which keeps legacy task numbers", () => {
   const final = STEPS.filter((s) => s.stage === "final").map((s) => s.name);
+  for (const n of ["local_modules", "agents", "tasks", "local_modules_task"]) expect(final).toContain(n);
   expect(final.indexOf("local_modules")).toBeLessThan(final.indexOf("agents"));
   expect(final.indexOf("local_modules_task")).toBeGreaterThan(final.indexOf("tasks"));
 });
