@@ -1142,6 +1142,33 @@ test("a skipped or cancelled aggregate is no verdict: ship reads the run that ju
     "a later skip never replaces a suite's failure");
 });
 
+test("PR #3481's head: a cancelled aggregate under its raw name and a skip over an older cancel are no verdicts, and the head merges", () => {
+  const H = "8219d6c5d4421bdff196b191fba3508a7b589081";
+  const data = (runs) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
+    number: 3481, state: "OPEN", headRefOid: H, baseRefName: "main", mergeStateStatus: "CLEAN", reviewDecision: null, isDraft: false, isInMergeQueue: false,
+    labels: { nodes: [] }, latestOpinionatedReviews: { nodes: [] }, files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "lib/x.mjs" }] },
+    commits: { nodes: [{ commit: { statusCheckRollup: rollup("SUCCESS", { runs }) } }] },
+    baseRef: { target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS", { names: ["ci-required"] }) } },
+  } } });
+  // The superseded run's cancelled contexts (08:03:51Z) sit beside the replacement run's skip and real pass (08:05:36Z).
+  const replay = [
+    { name: "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'", state: "CANCELLED", rank: 147305283140 },
+    { name: "nightly-alert", state: "CANCELLED", rank: 147305284413 },
+    { name: "nightly-alert", state: "SKIPPED", rank: 147306161550 },
+    { name: "ci-required", state: "SUCCESS", rank: 147306119723 },
+  ];
+  assert.deepEqual(decide(data(replay), H), { do: "merge" }, "the cancelled raw-named aggregate and the skip over the older cancel hold nothing");
+  // Ship's path, told the branch's required checks, merges the same head.
+  assert.deepEqual(decide(data(replay), H, { queue: false, approve: false, required: ["ci-required"], checks: replay.map((r) => ({ ...r, kind: "run", status: r.state, ok: ["SUCCESS", "SKIPPED", "NEUTRAL"].includes(r.state), success: r.state === "SUCCESS", pending: false, skipped: r.state === "SKIPPED" })) }).do, "merge");
+  // A required name whose only run is cancelled is still red, never a wait.
+  const cancelledRuns = [...replay, { name: "build", state: "CANCELLED", rank: 147306119724 }];
+  const cancelled = decide(data(cancelledRuns), H);
+  assert.equal(cancelled.do, "fail", "a job cancelled on the current head fails the gate");
+  assert.match(cancelled.why, /1 check\(s\) failed on its head/);
+  assert.equal(decide(data(cancelledRuns), H, { queue: false, approve: false, required: ["ci-required", "build"], checks: cancelledRuns.map((r) => ({ ...r, kind: "run", status: r.state, ok: ["SUCCESS", "SKIPPED", "NEUTRAL"].includes(r.state), success: r.state === "SUCCESS", pending: false, skipped: r.state === "SKIPPED" })) }).do, "fix_ci",
+    "and ship fixes CI for it rather than waiting");
+});
+
 test("a skipped aggregate or image-scan newer than a real result never masks it", () => {
   const H = "a".repeat(40);
   const data = (runs, files = [{ path: "lib/x.mjs" }]) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {

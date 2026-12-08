@@ -17,8 +17,10 @@ export const UNCHECKED = "code review's verdict was not asked";
 /** The checks approval-carry posts: the required one, and its observe twin. */
 const APPROVAL_CHECK = "aidenhq/approval-holds";
 const APPROVAL_OBSERVE = "aidenhq/approval-holds (observe)";
-/** The aggregate check a repository's CI may end with (the product's `ci-required`). */
+/** The aggregate check a repository's CI may end with (the product's `ci-required`), and its other own spellings. */
 const GATE_CHECK = "ci-required";
+const GATE_CHECK_NAMES = new Set([GATE_CHECK, "nightly-required", "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'"]);
+const isGateCheck = (name: string | null | undefined): boolean => !!name && GATE_CHECK_NAMES.has(name);
 /** The label that holds a PR from every automatic merge. */
 export const HOLD_LABEL = "ship:stop";
 /** GitHub treats label names as one whatever their case: `Ship:Stop` is the hold. */
@@ -134,19 +136,20 @@ function latestChecks(checks: Check[]): Check[] {
   return out;
 }
 
-/** The aggregate gate reporting it judged nothing: skipped or cancelled. GitHub counts a skip as a pass; nothing here does. */
-const gateJudgedNothing = (c: Check) => c.name === GATE_CHECK && (c.status === "SKIPPED" || c.status === "CANCELLED");
+/** The aggregate gate reporting it judged nothing: skipped or cancelled, under any of its spellings. GitHub counts a skip as a pass; nothing here does. */
+const gateJudgedNothing = (c: Check) => isGateCheck(c.name) && (c.status === "SKIPPED" || c.status === "CANCELLED");
 
-/** The runs that judged the head: a gate's skip or cancellation judged nothing, and a skip never replaces a real result of its name. */
+/** The runs that judged the head: a gate's skip or cancellation judged nothing, and a skip never replaces a real result of its name. A cancellation is no real result, so a newer skip over an older cancellation stands and the cancellation is no verdict; a name whose only run was cancelled keeps it (red, never pending). */
 function judgedRuns(checks: Check[]): Check[] {
-  const real = new Set(checks.filter((c) => !c.skipped).map((c) => c.name));
+  const real = new Set(checks.filter((c) => !c.skipped && c.status !== "CANCELLED").map((c) => c.name));
   return checks.filter((c) => !gateJudgedNothing(c) && !(c.skipped && real.has(c.name)));
 }
 
 function judgedCheck(checks: Check[], name: string): Check | undefined {
-  const judged = latestChecks(judgedRuns(checks.filter((c) => c.name === name)));
+  const same = checks.filter((c) => (name === GATE_CHECK ? isGateCheck(c.name) : c.name === name));
+  const judged = latestChecks(judgedRuns(same));
   if (judged.length) return judged.find((c) => !c.ok && !c.pending) ?? judged.find((c) => c.pending) ?? judged[0];
-  return latestChecks(checks.filter((c) => c.name === name)).find((c) => c.pending);
+  return latestChecks(same).find((c) => c.pending);
 }
 
 const IMAGE_FILE = /(^|\/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$/i;
@@ -207,9 +210,9 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
   // The observe twin of the approval check never gates (neutral, or in progress while the module judges); the required one gates when it failed.
   const all = contextChecks(rollup).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status") && c.name !== APPROVAL_OBSERVE);
   // The base is read only to tell whether an aggregate gate is still to come on a head that lacks it.
-  if (!all.some((c) => c.name === GATE_CHECK) && pr.baseRef?.target?.statusCheckRollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its base, so its aggregate gate can't be ruled out" };
+  if (!all.some((c) => isGateCheck(c.name)) && pr.baseRef?.target?.statusCheckRollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its base, so its aggregate gate can't be ruled out" };
   // The base's rollup has the aggregate gate and the head's does not yet: its jobs are still running.
-  const gateComing = names(pr.baseRef?.target?.statusCheckRollup).includes(GATE_CHECK) && !all.some((c) => c.name === GATE_CHECK);
+  const gateComing = names(pr.baseRef?.target?.statusCheckRollup).some((n) => isGateCheck(n)) && !all.some((c) => isGateCheck(c.name));
   const named = latestChecks(judgedRuns(all));
   if (!named.length) return { do: "wait", why: "no checks on its head yet" };
   // Check names are set by whoever can push to the repo: counted, never quoted.
@@ -217,7 +220,7 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
   if (red.length) return { do: "fail", why: `${red.length} check(s) failed on its head` };
   // A pending approval check is GitHub's required-check rule's to hold and approval-carry's verdict's (Ship asks it): a module turned off mid-judge never finishes it.
   if (gateComing || named.some((c) => c.pending && c.name !== APPROVAL_CHECK)) return { do: "wait", why: "checks are still running on its head" };
-  if (all.some((c) => c.name === GATE_CHECK) && !judgedCheck(all, GATE_CHECK)) return { do: "wait", why: "the aggregate that judged its head was superseded; waiting for the run that replaces it (`ci-required`)" };
+  if (all.some((c) => isGateCheck(c.name)) && !judgedCheck(all, GATE_CHECK)) return { do: "wait", why: "the aggregate that judged its head was superseded; waiting for the run that replaces it (`ci-required`)" };
   if (skippedImageScan(pr)) return { do: "fail", why: "it changes an image but its image-scan check was skipped" };
   if (review !== "unchecked" && review.verdict === "wait") return { do: "wait", why: `code review: ${review.reasons.join("; ").replace(/`/g, "'").slice(0, 400) || "its verdict on this head is not in yet"}` };
   const method = mergeMethod(s);

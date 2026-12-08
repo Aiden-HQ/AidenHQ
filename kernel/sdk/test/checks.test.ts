@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CODE_REVIEW_STATUS, FAILING_CONCLUSIONS, GATE_CHECK, ROLLUP_FIELDS, contextRank, isRedNode, latestChecks, namedChecks, rollupOf, skippedImageScan } from "../src/checks.ts";
+import { CODE_REVIEW_STATUS, FAILING_CONCLUSIONS, GATE_CHECK, ROLLUP_FIELDS, contextRank, gateJudgedNothing, isGateCheck, isRedNode, judgedChecks, latestChecks, namedChecks, rollupOf, skippedImageScan } from "../src/checks.ts";
 
 const run = (name, status, conclusion = null) => ({ __typename: "CheckRun", name, status, conclusion });
 const rollup = (...nodes) => ({ contexts: { nodes } });
@@ -83,4 +83,29 @@ test("a PR's head rollup and which of its nodes are red", () => {
   assert.deepEqual(nodes.filter(isRedNode).map((n) => n.name ?? n.context), ["build", "deploy"]);
   assert.ok(FAILING_CONCLUSIONS.has("STARTUP_FAILURE") && !FAILING_CONCLUSIONS.has("NEUTRAL"));
   assert.match(ROLLUP_FIELDS, /^statusCheckRollup \{.*databaseId.*StatusContext \{ context state description createdAt \}/);
+});
+
+test("the aggregate gate is recognised under its own spellings, and a cancelled or skipped context is no verdict", () => {
+  const RAW = "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'";
+  assert.ok(isGateCheck(GATE_CHECK) && isGateCheck("nightly-required") && isGateCheck(RAW), "all three spellings are the gate");
+  assert.ok(!isGateCheck("build") && !isGateCheck(undefined) && !isGateCheck(null));
+  assert.equal(gateJudgedNothing({ name: RAW, status: "CANCELLED" }), true, "the raw-named cancelled aggregate judged nothing");
+  assert.equal(gateJudgedNothing({ name: "nightly-required", status: "SKIPPED" }), true);
+  assert.equal(gateJudgedNothing({ name: "build", status: "CANCELLED" }), false, "a suite's own cancel is a real result");
+
+  // PR #3481's head: a cancelled raw-named aggregate and an older cancel under a newer skip are both dropped; the pass stays.
+  const checkRun = (name, conclusion, databaseId) => ({ __typename: "CheckRun", name, databaseId, status: "COMPLETED", conclusion });
+  const head = namedChecks(rollup(
+    checkRun(RAW, "CANCELLED", 147305283140), checkRun("nightly-alert", "CANCELLED", 147305284413),
+    checkRun("nightly-alert", "SKIPPED", 147306161550), checkRun("ci-required", "SUCCESS", 147306119723),
+  ));
+  const judged = latestChecks(judgedChecks(head));
+  assert.deepEqual(judged.map((c) => [c.name, c.status]).sort(), [["ci-required", "SUCCESS"], ["nightly-alert", "SKIPPED"]]);
+  assert.equal(judged.some((c) => c.status === "CANCELLED"), false, "neither cancellation survives");
+
+  // A skip over a failure is still the failure, and a name whose only run was cancelled keeps the cancel (red, never pending).
+  const overFailure = latestChecks(judgedChecks(namedChecks(rollup(checkRun("packages (2)", "FAILURE", 1), checkRun("packages (2)", "SKIPPED", 2)))));
+  assert.deepEqual(overFailure.map((c) => [c.name, c.status]), [["packages (2)", "FAILURE"]]);
+  const onlyCancel = latestChecks(judgedChecks(namedChecks(rollup(checkRun("build", "CANCELLED", 1)))));
+  assert.deepEqual(onlyCancel.map((c) => [c.name, c.status]), [["build", "CANCELLED"]]);
 });
