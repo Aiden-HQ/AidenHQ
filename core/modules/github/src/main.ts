@@ -5,6 +5,7 @@ import { client, GITHUB, Refused, type Api } from "./client.ts";
 import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered, recordPublication } from "./codehost.ts";
 import legacyImport from "./legacy-import.ts";
 import { maintainerReads, maintainerWrites, securityPrRepos, validateRepos } from "./maintainer.ts";
+import { repoOf, unknownRepoHint } from "./known.ts";
 import { noteAnswer } from "./needs.ts";
 import { rates as shared, type Rates } from "./rate.ts";
 import { linkReads, productReads, productWrites } from "./product.ts";
@@ -42,10 +43,21 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       throw err;
     }
   };
+  // A read that failed on a repository the install's settings don't name (a guessed owner/name) says which ones they do.
+  const read = async (t: Read, input: unknown, ctx: HostApi): Promise<unknown> => {
+    try {
+      return await words(() => t.run(input, ctxOf(ctx)));
+    } catch (err) {
+      const repo = repoOf(input);
+      const hint = repo ? await unknownRepoHint(ctx, repo).catch(() => undefined) : undefined;
+      if (hint && err instanceof Error) throw new Error(`${err.message}\n${hint}`);
+      throw err;
+    }
+  };
   const describe = (t: { description: string; input: z.ZodType }) => ({ description: t.description, input_schema: z.toJSONSchema(t.input, { io: "input", unrepresentable: "any" }) });
   return defineModule({
     tools: {
-      [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
+      [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => read(t, input, ctx)])),
       [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
       [CHECKER]: Object.fromEntries(Object.entries(checkerReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(input, ctxOf(ctx)))])),
     },

@@ -12,7 +12,7 @@ import { contextStep, loadContext, readContext, type ContextDeps } from "./conte
 import { resultText } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import { fence } from "./fence.ts";
-import { NO_REPLY } from "./parse.ts";
+import { leaksMarkup, NO_REPLY } from "./parse.ts";
 import { WEB } from "./web.ts";
 import { fromComputer, suspends, type Context } from "./render.ts";
 import { sideCall } from "./tools.ts";
@@ -33,6 +33,10 @@ const Prompt = z.object({ prompt: z.string(), fullPrompt: z.string(), name: z.st
 const Named = z.object({ repos: z.array(z.string()), notes: z.array(z.string()) });
 // Legacy dispatch's retry of an Engineer run that only wrote a message (`madeNoChange`), as the turn after it.
 const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: do the work now, or close, block or hand off the task, and then report what you did.";
+// A final that wrote a tool call as text (DeepSeek's DSML markup) goes back once on the same thread, as the loop's corrective
+// turn does; its markup is never posted.
+const MARKUP_CONTINUE = "Your last answer held tool-call markup as text, so that call was not run. Make the call through your tools now, then answer in plain words.";
+const MARKUP_STOPPED = "**Stopped:** the agent wrote a tool call as text instead of making it, so it did not run.";
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
 const AGAIN = "Say **continue** to pick up where it stopped.";
 // Legacy dispatch's retry of a run its machinery cut off (loop.ts RETRY, MAX_RAN_TRIES): a later wake of the task, each time later
@@ -142,6 +146,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     try {
       let turn = 1;
       let nudged = 0;
+      let markup = false;
       let prompt = { prompt: p.prompt, fullPrompt: p.fullPrompt };
       for (;;) {
         const end = await run(a, `codex:${turn}`, { ...ask, ...prompt });
@@ -152,6 +157,18 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           return {};
         }
         const state = RunState.parse(end.runState ?? {});
+        if (end.exit === "done" && leaksMarkup(end.final)) {
+          if (!markup) {
+            markup = true;
+            turn++;
+            prompt = { prompt: MARKUP_CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${MARKUP_CONTINUE}` };
+            continue;
+          }
+          const close = state.close ? { close: state.close } : {};
+          if (chat) return { reply: `${MARKUP_STOPPED} ${AGAIN}`, ...close };
+          await a.notice(`outcome:${turn}`, `${MARKUP_STOPPED} ${AGAIN}`);
+          return { ...(state.reported ? { reply: state.reported } : {}), ...close };
+        }
         // A chat answer that only promises the answer goes back once or twice on the same thread, unless the work was filed.
         if (chat && end.exit === "done" && PROMISE.test(end.final) && state.created === 0 && turn <= CONTINUE_TRIES) {
           const verdict = await sideCall(env, `judge:${turn}`, "checker", d.prompts.deferred.text, `The reply:\n${fence(end.final, "reply")}`);
