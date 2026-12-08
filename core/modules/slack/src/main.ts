@@ -10,6 +10,7 @@ import { listen } from "./socket.ts";
 import { handle } from "./owner.ts";
 import { createApp, updateApp } from "./slack-apps.ts";
 import { pairLink, pairStalled } from "./pair.ts";
+import { answerReactionSearch } from "./reactions.ts";
 
 // The Slack bot's code on the new core: `slack_post` and `send_notice` are plans the kernel checks and sends over the
 // `slack_bot` connection (the pasted xoxb token), the owner's app is created by an owner write on `slack_config` (the
@@ -353,7 +354,7 @@ const TOOLS = {
 const LIVE_BOT = "slack_live_bot_token";
 
 export default defineModule({
-  hooks: { tools: () => TOOLS, args: appArgs },
+  hooks: { tools: () => TOOLS, args: appArgs, answer: answerReactionSearch },
   ops: {
     // `subscriber:slack.<handler>`, the handler the `subscribes` entry names (the owner's presses, src/owner.ts).
     // `page:slack`, the Slack page as an MCP Apps resource.

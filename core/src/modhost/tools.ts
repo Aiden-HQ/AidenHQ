@@ -303,6 +303,13 @@ export function createToolHost(d: Deps): ToolHost {
     if (over(b)) return cancelled();
     const bound = { connection: c.connection, account: p.account ?? "default" };
     const signal = b ? { signal: b.signal } : {};
+    // A read the module answers itself, before the vendor is asked: its answer is the result (no `hook:result` after it).
+    if (o.m.bundle && o.c.tools.answer?.includes(c.tool)) {
+      const r = await d.workers.invoke(o.m.name, "hook:answer", { connection: c.connection, tool: c.tool, args: p.args, account: bound.account }, left(b, c.connection), { ...(ref ? { ref } : {}), bound, ...signal });
+      if ("ok" in r && isMap(r.value) && typeof r.value.refuse === "string") return refuse("hook_refused", capText(r.value.refuse, c));
+      if ("ok" in r && isMap(r.value) && "result" in r.value) return { kind: "ok", result: c.uncapped ? r.value.result : capped(r.value.result, c) };
+      if (!("ok" in r) && r.error !== "no_handler") return { kind: "failed", error: capText(`${c.connection}'s hook:answer: ${r.why}`, c) };
+    }
     let out: ToolResult;
     switch (o.c.transport.kind) {
       case "http":
