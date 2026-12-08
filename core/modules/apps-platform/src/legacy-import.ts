@@ -143,22 +143,26 @@ async function people(r: Parameters<Parameters<typeof legacyImport>[1]>[0]): Pro
   if (!persons) return {};
   return r.db.tx(async ({ query }) => {
     await query("delete from person");
+    let people = 0;
+    let identities = 0;
     for (let i = 0; i < persons.length; i += CHUNK)
-      await query(
+      people += (await query(
         `insert into person (person_id, display_name, email, created_at, updated_at) overriding system value
          select person_id, display_name, email, created_at, updated_at from jsonb_to_recordset($1::jsonb) as x(person_id bigint, display_name text, email text, created_at timestamptz, updated_at timestamptz)`,
         [JSON.stringify(persons.slice(i, i + CHUNK))],
-      );
+      )).rowCount;
     for (let i = 0; i < links.length; i += CHUNK)
-      await query(
+      identities += (await query(
         `insert into person_identity (source, source_user_id, person_id, confidence, status, evidence, display_name, email, proposed_at, decided_at, decided_by, decision_reason)
          select source, source_user_id, person_id, confidence, status, evidence, display_name, email, proposed_at, decided_at, decided_by, decision_reason
          from jsonb_to_recordset($1::jsonb) as x(source text, source_user_id text, person_id bigint, confidence real, status text, evidence text, display_name text, email text,
            proposed_at timestamptz, decided_at timestamptz, decided_by text, decision_reason text)`,
         [JSON.stringify(links.slice(i, i + CHUNK))],
-      );
+      )).rowCount;
     await query("select setval(pg_get_serial_sequence('person', 'person_id'), coalesce((select max(person_id) from person), 0) + 1, false)");
-    return { person: persons.length, person_identity: links.length };
+    // Each row is written or the import fails: a count short of legacy's stops the cutover by name.
+    if (people !== persons.length || identities !== links.length) throw new Error(`people: wrote ${people} of ${persons.length} people and ${identities} of ${links.length} identity links`);
+    return { person: people, person_identity: identities };
   });
 }
 

@@ -46,7 +46,8 @@ const UserRow = z.object({ user_id: z.string(), r: z.record(z.string(), z.unknow
 /** Every source's users with an email, read as the agents' reader: the sources whose `users` table is open to readers. */
 async function sourceUsers(ctx: HostApi): Promise<SourceUser[]> {
   const read = async (sql: string, params: unknown[] = []) => Rows.parse(await ctx.host("warehouse.read", { sql, params })).rows;
-  const schemas = (await read("select distinct table_schema as s from information_schema.columns where table_name = 'users' and column_name = 'email' order by 1"))
+  // A users table readers can see, with the identity columns as text (another shape is not a people table).
+  const schemas = (await read("select table_schema as s from information_schema.columns where table_name = 'users' and column_name in ('user_id', 'email') and data_type = 'text' group by table_schema having count(*) = 2 order by 1"))
     .flatMap((r) => {
       const m = SOURCE.exec(String(r.s))?.[1];
       return m ? [m] : [];
@@ -68,23 +69,40 @@ async function sourceUsers(ctx: HostApi): Promise<SourceUser[]> {
   return users;
 }
 
-const Group = z.object({ person_id: z.coerce.number() });
+/** Every link already made (any status), a page at a time: a module query returns at most 10,000 rows. */
+async function linkedAll(ctx: HostApi): Promise<Linked[]> {
+  const out: Linked[] = [];
+  let after: [string, string] = ["", ""];
+  for (;;) {
+    const page = (await ctx.db.query("select source, source_user_id, person_id from person_identity where (source, source_user_id) > ($1, $2) order by source, source_user_id limit 5000", after)).rows.map((l) => ({ source: String(l.source), source_user_id: String(l.source_user_id), person_id: Number(l.person_id) }));
+    out.push(...page);
+    const last = page.at(-1);
+    if (page.length < 5000 || !last) return out;
+    after = [last.source, last.source_user_id];
+  }
+}
+
 /** One pass: reads every source's users and writes the new proposals. Returns how many links it proposed. */
 export async function proposeIdentities(ctx: HostApi): Promise<number> {
-  const users = await sourceUsers(ctx);
-  const linked = (await ctx.db.query("select source, source_user_id, person_id from person_identity")).rows.map((l) => ({ source: String(l.source), source_user_id: String(l.source_user_id), person_id: Number(l.person_id) }));
-  const todo = proposals(users, linked);
-  if (!todo.length) return 0;
+  const todo = proposals(await sourceUsers(ctx), await linkedAll(ctx));
   // New people by email (ON CONFLICT: a person left without identities is reused), then their links; existing links untouched.
-  return ctx.db.tx(async ({ query }) => {
-    let n = 0;
-    for (const g of todo) {
-      const person = g.person_id ?? Group.parse((await query("insert into person (email, display_name) values ($1, $2) on conflict (email) do update set updated_at = now() returning person_id", [g.email, g.display_name])).rows[0]).person_id;
-      for (const m of g.members)
-        n += (await query("insert into person_identity (source, source_user_id, person_id, confidence, status, evidence, display_name, email) values ($1, $2, $3, 1.0, 'proposed', $4, $5, $6) on conflict (source, source_user_id) do nothing", [m.source, m.user_id, person, `exact email match: ${g.email}`, m.display_name, g.email])).rowCount ?? 0;
-    }
-    return n;
-  });
+  // A statement per 100 groups, so a first pass over a large directory stays a few calls.
+  let n = 0;
+  for (let i = 0; i < todo.length; i += 100)
+    n += (await ctx.db.query(
+      `with g as (select * from jsonb_to_recordset($1::jsonb) as x(email text, display_name text, person_id bigint, members jsonb)),
+       ins as (
+         insert into person (email, display_name) select email, display_name from g where person_id is null
+         on conflict (email) do update set updated_at = now() returning person_id, email
+       ),
+       p as (select g.email, coalesce(g.person_id, ins.person_id) as person_id, g.members from g left join ins using (email))
+       insert into person_identity (source, source_user_id, person_id, confidence, status, evidence, display_name, email)
+       select m.source, m.user_id, p.person_id, 1.0, 'proposed', 'exact email match: ' || p.email, m.display_name, p.email
+       from p, jsonb_to_recordset(p.members) as m(source text, user_id text, display_name text)
+       on conflict (source, source_user_id) do nothing`,
+      [JSON.stringify(todo.slice(i, i + 100))],
+    )).rowCount;
+  return n;
 }
 
 const Args = z.strictObject({

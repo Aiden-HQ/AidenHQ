@@ -31,7 +31,7 @@ export const ITEM = t(
   },
   { tracked: ["title", "state", "assignees", "fields", "archived", "removed"], scope: "project", url: "url", search: ["title"] },
 );
-export const USERS = t("users", ["user_id"], { user_id: "text", handle: "text", display_name: "text", email: "text", is_bot: "boolean" });
+export const USERS = t("users", ["user_id"], { user_id: "text", handle: "text", display_name: "text", email: "text", is_bot: "boolean" }, { open: true });
 
 export const PR_STAT = t("pr_stat", ["repo", "pr_number"], {
   repo: "text", pr_number: "integer", url: "text", title: "text", labels: "text[]", author: "text", state: "text", draft: "boolean",

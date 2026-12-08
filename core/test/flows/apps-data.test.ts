@@ -12,6 +12,7 @@ import { external } from "../fixture.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
 import { USERS } from "@aidenhq/core-sdk";
+import { USERS as GITHUB_USERS } from "../../modules/github/src/decl.ts";
 
 // Phase 3b Task 9, the apps platform's data tools: an app's own API (`app_query` reads, `app_api` callers), the warehouse reads
 // and each agent's own cursor, the in-app requests and each viewer's own thread, people roles, one-off scripts, the Studio's
@@ -24,10 +25,10 @@ const LOCAL = join(fixtures, "apps-data/local");
 const noCalls = { scopes: async () => [], start: async () => ({}), fetch: async () => ({}), summonCheck: async () => "ok", webhook: async () => ({}), listen: async () => ({}) };
 
 type Sent = { url: string; method: string; headers: Record<string, string>; body?: string; gen: number };
-// A source's people table as the real sources declare it (the SDK's USERS): a table readers see directly.
+// A source's people table as the real sources declare it (the SDK's USERS; GitHub's own): a table readers see directly.
 const usersDecl = (name: string) => ({
   name,
-  tables: [{ ...USERS }],
+  tables: [{ ...(name === "github" ? GITHUB_USERS : USERS) }],
   views: [],
   reads: {},
   cursor: "time" as const,
