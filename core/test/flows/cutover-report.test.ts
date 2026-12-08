@@ -61,6 +61,18 @@ describe("the import report's task", () => {
     expect(await open.q("select count(*)::int as n from events.log where source = 'import' and source_id = 'report'")).toEqual([{ n: 1 }]);
   });
 
+  test("a single row cut at MAX_LINE points at the task holding it whole", async () => {
+    open = await importedWorld();
+    process.env.AIDENHQ_BOARD_ORIGIN = BOARD;
+    const why = `beyond the manifest: ${"x".repeat(300)}`;
+    await open.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'grant', 'grant-long', $2, 'tail')", [open.w.ws, why]);
+    const text = await postReport(open.owner);
+    const [task] = await reportTasks(open);
+    const link = `${BOARD}/#/t/T-${task?.number}`;
+    expect(String(task?.body)).toContain(why);
+    expect(text).toContain(`…the full list: ${link}`);
+  });
+
   test("with no board origin the cut line points at the Board", async () => {
     open = await importedWorld();
     delete process.env.AIDENHQ_BOARD_ORIGIN;

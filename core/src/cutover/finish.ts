@@ -48,7 +48,7 @@ function reportBody(rows: Row[]): string {
   for (const r of rows) groups.set(r.kind, [...(groups.get(r.kind) ?? []), r]);
   const sections = [...groups].map(([kind, items]) => `## ${kind}\n\n${items.map((r) => `${r.ref}: ${r.why}`).join("\n")}`);
   return [
-    "These are the import report's items from the move to the new core, except its `verify` findings, grouped by kind. Each item was not carried onto the new core. The `archive` group was kept untouched in the AidenHQ data folder rather than dropped, and a module's legacy import can read it from there later.",
+    "These are the import report's items from the move to the new core, except its `verify` findings, grouped by kind; each line says what the import did with that item. The `archive` group was kept untouched in the AidenHQ data folder rather than dropped, and a module's legacy import can read it from there later.",
     ...sections,
   ].join("\n\n");
 }
@@ -70,12 +70,14 @@ export async function postReport(store: Store, deps?: WorkDeps): Promise<string>
   const listed = rows.filter((l) => l.kind !== "archive");
   const carried = ["tasks", "runs", "events", "obligations"].filter((s) => latest.has(s)).map((s) => `${latest.get(s)} ${s}`).join(", ");
   const text = (where: string) => {
-    // Each section is bounded on its own, so neither cuts the other off. The cut names where the rest of the rows are: the
-    // report task's page, the Board, or (no owner task) the report itself.
+    // Each section is bounded on its own, so neither cuts the other off. A section cut short, and a row cut at MAX_LINE, both
+    // point at where the rest is (the report task's page, the Board, or the report itself), so nothing is silently lost.
     const lines = (items: typeof rows, line: (l: (typeof rows)[number]) => string) => {
-      const shown = items.slice(0, MAX_NAMED).map((l) => line(l).slice(0, MAX_LINE)).join("\n");
-      if (items.length <= MAX_NAMED) return shown;
-      return `${shown}\n…and ${items.length - MAX_NAMED} more${where}`;
+      const full = items.slice(0, MAX_NAMED).map((l) => line(l));
+      const rest = items.length - MAX_NAMED;
+      const trimmed = full.some((l) => l.length > MAX_LINE);
+      const tail = rest > 0 ? `…and ${rest} more${where}` : trimmed ? `…the full list${where}` : "";
+      return [full.map((l) => l.slice(0, MAX_LINE)).join("\n"), tail].filter(Boolean).join("\n");
     };
     const plural = (n: number) => `${n} item${n === 1 ? "" : "s"}`;
     return [
