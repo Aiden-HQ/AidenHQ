@@ -334,7 +334,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       if (names.size !== 1 || !name) return refuse("one_module", `apply lands the files of one local module (modules/<name>/…) at a time: this branch changes ${changed.slice(0, 5).join(", ").slice(0, 300)}${changed.length > 5 ? ", …" : ""}. Settings, agents, grants, routines and module switches are change_settings and change_authority`);
       if (name === LIBRARY) return refuse("use_library_change", "the library module is changed with library_change, which checks whose skills and routines each entry is: apply is for local modules of your own");
       // PLAN.md is generated from the apply's own plan, so a branch's edit to it would be dropped: say so rather than report success.
-      if (changed.includes(`modules/${name}/PLAN.md`)) return refuse("plan_generated", `modules/${name}/PLAN.md is written by apply from the change's own description: leave it out of the branch`);
+      if (changed.includes(`modules/${name}/PLAN.md`)) return refuse("plan_generated", `modules/${name}/PLAN.md is written by apply from the change's own description, so a branch that changes it is refused: restore it to the instance main's version (`git checkout origin/main -- modules/${name}/PLAN.md`, commit) and apply again`);
       const had = filesOf(await git.tree(instance, head, `modules/${name}`, 2_000_000), `modules/${name}`);
       if (refused(had)) return had;
       if (!had) return refuse("module_removed", `modules/${name}/ is gone from the branch: a module is removed from the board's Modules page`);
