@@ -33,6 +33,10 @@ export const RunState = z.object({
   created: z.number().int().default(0),
   // Advisor calls this run made: the cap holds across the run's calls, as the loop's per-run counter does.
   advice: z.number().int().default(0),
+  // Why the box was stopped for making no progress (the reconciler's watchdog), the words its notice carries.
+  stalled: z.string().optional(),
+  // The comments the box's turn has read (steered into it mid-run), by generation: the run's work item covers them once the box ends done.
+  read: z.object({ gen: z.number().int(), ids: z.array(z.string()) }).optional(),
 });
 export type RunState = z.infer<typeof RunState>;
 

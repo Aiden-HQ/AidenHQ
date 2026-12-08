@@ -14,7 +14,8 @@ import { coreTools, type BilledCall } from "./tools.ts";
 import { codexCalls } from "./codex-tools.ts";
 import { createCodexBody, type CodexBodyDeps } from "./codex-body.ts";
 import { codexPrompt } from "./codex-prompt.ts";
-import type { AgentCalls, AgentRuns } from "../sandbox/index.ts";
+import type { AgentCalls, AgentInbox, AgentRuns } from "../sandbox/index.ts";
+import { codexInbox } from "./codex-input.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { AttemptRef } from "../kinds/index.ts";
 
@@ -55,29 +56,35 @@ export function createLoop(d: LoopDeps): {
     failedReply: typeof failedReply;
     // An agent box's MCP calls (ADR 0024), acting as `attempt` makes the attempt that holds the box's work item.
     agentCalls(attempt: (ref: AttemptRef, item: string, sandbox: string) => Promise<AttemptCtx | undefined>): AgentCalls;
+    // The comments that reach a Codex run while it runs (ADR 0024).
+    agentInbox: AgentInbox;
   };
 } {
   const stream = d.stream ?? createStream(d.log);
   const tools = coreTools();
   return {
     stream,
-    build: ({ store, billing, host, code, deploy, runs }) => ({
-      body:
-        d.runtime === "codex" && runs
-          ? createCodexBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, prompt: d.codexPrompt ?? legacyTurn, ...(deploy ? { deploy } : {}) })
-          : createBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, ...(code ? { code } : {}), ...(deploy ? { deploy } : {}) }),
-      // The reviewer of destructive writes, billed and replayed like the loop's own calls.
-      review: createReviewer({ store, models: d.models, prompts: d.prompts, billedCall: billing.billedCall, dayStart: (now) => startOfDay(now, d.facts().timezone), now: d.now }),
-      failedReply,
-      agentCalls: (attempt) =>
-        codexCalls({
-          ...d,
-          ...host,
-          store,
-          billedCall: billing.billedCall,
-          ...(deploy ? { deploy } : {}),
-          attempt,
-        }),
-    }),
+    build: ({ store, billing, host, code, deploy, runs }) => {
+      const inbox = codexInbox({ store, attests: d.attests, facts: d.facts });
+      return {
+        body:
+          d.runtime === "codex" && runs
+            ? createCodexBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, inbox, prompt: d.codexPrompt ?? legacyTurn, ...(deploy ? { deploy } : {}) })
+            : createBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, ...(code ? { code } : {}), ...(deploy ? { deploy } : {}) }),
+        // The reviewer of destructive writes, billed and replayed like the loop's own calls.
+        review: createReviewer({ store, models: d.models, prompts: d.prompts, billedCall: billing.billedCall, dayStart: (now) => startOfDay(now, d.facts().timezone), now: d.now }),
+        failedReply,
+        agentInbox: inbox,
+        agentCalls: (attempt) =>
+          codexCalls({
+            ...d,
+            ...host,
+            store,
+            billedCall: billing.billedCall,
+            ...(deploy ? { deploy } : {}),
+            attempt,
+          }),
+      };
+    },
   };
 }

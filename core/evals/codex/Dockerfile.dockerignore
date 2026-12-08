@@ -1,0 +1,11 @@
+*
+!core/image/runtime/package.json
+!core/image/runtime/bun.lock
+!core/image/runtime/bunfig.toml
+!core/launcher/protocol.ts
+!core/image/runner
+!core/image/preamble.md
+!core/image/gitconfig
+!core/image/hooks
+!core/evals/codex/managed_config.toml
+!core/evals/codex/tape-shell.ts

@@ -2,10 +2,11 @@ import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
 import { refuse, SandboxId, WriteId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
-import type { AgentRunAsk, AgentRunEnd, AgentRuns } from "../sandbox/index.ts";
+import { sandboxIdOf, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
 import { NO_WORK_RETRIES, NO_WORK_STOPPED } from "./body.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, PROMISE } from "./chat.ts";
+import type { codexInbox } from "./codex-input.ts";
 import { RunState } from "./codex-tools.ts";
 import { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
 import { resultText } from "./dispatch.ts";
@@ -45,6 +46,8 @@ export type CodexBodyDeps = ContextDeps &
     ackAfterMs: number;
     // The turn input as legacy built it (`buildPrompt`): the full first-turn form, and the short form a resumed thread gets.
     prompt: CodexPrompt;
+    // The comments the box's turn read mid-run become part of the run's work item when it ends done (codex-input.ts).
+    inbox: Pick<ReturnType<typeof codexInbox>, "settle">;
   };
 
 const SILENT = /\n\s*NO_REPLY\s*$/;
@@ -74,6 +77,8 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
     const reply = said || (note ? "" : (state.closeNote ?? ""));
     return { ...(reply ? { reply } : {}), ...(note ? { notice: note } : {}), ...close };
   }
+  // Legacy's progress judge: the run was stopped for making none, and the notice says what it last did.
+  if (end.stopReason === "progress" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run made no progress"}. Rethink the approach, or ${AGAIN.charAt(0).toLowerCase()}${AGAIN.slice(1)}`, failed: true };
   if (end.exit === "timeout" || end.stopReason === "deadline") return { notice: `**Timed out.** ${AGAIN}`, failed: true };
   if (end.exit === "harness_failed") return { notice: `**Failed**${end.why ? `: ${end.why.split("\n")[0]?.slice(0, 300)}` : "."} ${AGAIN}`, failed: true };
   if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run. ${AGAIN}`, failed: true };
@@ -162,6 +167,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           return {};
         }
         const out = codexOutcome(end, state);
+        // What the turns read of the comments that arrived while they ran is answered by this run, once the run finished: no second
+        // run starts for them. A run that failed leaves them owed.
+        if (end.exit === "done" && !out.failed) for (let t = 1; t <= turn; t++) await a.step(`codex:${t}:read`, () => d.inbox.settle({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, item: a.item, authority: a.authority }, sandboxIdOf(a.item, `codex:${t}`)));
         // A chat is told how its run failed where it asked (legacy's failure reply); a task gets the notice.
         if (chat && out.failed && out.notice) return { reply: out.notice, ...(out.close ? { close: out.close } : {}) };
         if (out.notice) await a.notice(`outcome:${turn}`, out.notice);
