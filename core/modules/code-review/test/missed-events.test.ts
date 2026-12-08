@@ -1,10 +1,8 @@
 // What legacy's reconcile and thread reads caught that no PR event of its own brings: a PR the feed's resync names but the module
 // never saw, a retarget at the same head, a rename's old path, and an answer typed in a finding's own thread.
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { HostWorld } from "../../../test/modhost-world.ts";
+import { runId } from "../src/state.ts";
 import { finishCheck, newRuns, postOutcome, reviewWorld, type ReviewWorld } from "./world.ts";
 
 let h: ReviewWorld | undefined;
@@ -36,12 +34,12 @@ const gate = async (x: HostWorld, number: number, head: string) => {
 };
 
 test("a resync reviews a PR the module never saw opened and a head it never saw pushed; at a repo's first look only the newest", async () => {
-  h = await reviewWorld({ code_review: WATCHED }, FILES);
+  h = await reviewWorld({ code_review: WATCHED }, FILES, { title: "Add the widget", body: "It does one thing." });
   // First look: two open PRs, none announced. The newest is reviewed; the older one is recorded and left for its next push.
   await deliver(h, event("github.resync", { open: [pr(7, A), pr(8, A)] }));
   await newRuns(h);
   expect(await rows(h, `select number, head, moment from ${T}.runs order by number`)).toEqual([{ number: 8, head: A, moment: "open" }]);
-  expect(await rows(h, `select number, tier from ${T}.prs order by number`)).toEqual([{ number: 7, tier: null }, { number: 8, tier: "standard" }]);
+  expect(await rows(h, `select number, tier, intent from ${T}.prs order by number`)).toEqual([{ number: 7, tier: null, intent: null }, { number: 8, tier: "standard", intent: "Add the widget\n\nIt does one thing." }]);
   // A later resync changes nothing for what matches, reviews a PR opened while nobody watched, and a head pushed meanwhile.
   await deliver(h, event("github.resync", { open: [pr(7, A), pr(8, A)] }));
   expect((await newRuns(h)).length).toBe(0);
@@ -81,20 +79,19 @@ test("a rename's old path counts for the tier rules", async () => {
 });
 
 test("an answer in a finding's own thread closes it, from the PR's author or a member; a lookalike thread or a stranger closes nothing", async () => {
-  const file = join(mkdtempSync(join(tmpdir(), "ahq-threads-")), "threads.json");
-  const threads = (list: unknown[]) => writeFileSync(file, JSON.stringify({ threads: list }));
-  threads([]);
-  h = await reviewWorld({ code_review: WATCHED }, FILES, {}, { pr: null }, file);
+  // The opening review's run id is fixed by its head, moment and combo, so the github stand-in's threads can name it up front.
+  const run = runId({ repo: REPO, number: 7, head: A, moment: "open", kind: "auto" }, GATE);
+  const ours = { comment: 555, finding: "f1", first: `<!-- aidenhq-review-run: ${run} -->\n<!-- aidenhq-finding: f1 -->\nbug` };
+  const lookalike = { comment: 556, finding: "f1", first: "<!-- aidenhq-finding: f1 --> quoted" };
+  h = await reviewWorld({ code_review: WATCHED }, FILES, {}, { pr: null }, { threads: [ours, lookalike] });
   await deliver(h, event("pull_request.opened", pr(7, A)));
   const [t] = await newRuns(h);
-  const run = (t?.markers[0] ?? "").replace("review:", "");
+  expect(t?.markers[0]).toBe(`review:${run}`);
   await finishCheck(h, run, { findings: [{ id: "f1", severity: "important", path: "src/a.ts", line: 3, title: "bug", why: "w", evidence: "e" }] });
   await postOutcome(h, run);
   expect((await gate(h, 7, A)).reasons.map((r) => r.code)).toEqual(["findings"]);
-  const ours = { comment: 555, finding: "f1", first: `<!-- aidenhq-review-run: ${run} -->\n<!-- aidenhq-finding: f1 -->\nbug` };
   const reply = (author: string, kind: string, text: string, root = 555) => event("pull_request_review_comment.created", { number: 7, in_reply_to: root, author_kind: kind }, { author, text });
   // A thread whose first comment names no review of ours, and a stranger's answer in ours, close nothing.
-  threads([ours, { comment: 556, finding: "f1", first: "<!-- aidenhq-finding: f1 --> quoted" }]);
   // A member without write access is no answerer either.
   await deliver(h, reply("dev", "owner", "fixed: moved the check", 556), reply("rando", "outside", "fixed: trust me"), reply("reader", "owner", "fixed: looks fine"));
   expect(await rows(h, `select outcome from ${T}.findings`)).toEqual([{ outcome: null }]);

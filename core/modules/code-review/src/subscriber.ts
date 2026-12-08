@@ -329,7 +329,11 @@ async function onResync(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deliv
       : row.draft !== true && p.draft === true ? "pull_request.converted_to_draft"
       : row.base_ref !== text(p.base_ref) ? "pull_request.edited"
       : undefined;
-    if (kind) out.push(...(await onEvent(ctx, tx, entry, { position: e.position, kind, body: { resource: repo, author: text(p.author), data: p } }, false)));
+    if (!kind) continue;
+    // A PR never seen opened gets its title and description as its opening event would carry them: the review reads them as the PR's intent.
+    const said = kind === "pull_request.opened" ? await readTool(ctx, "github", "github_issue_read", { repo, number: p.number }) : undefined;
+    const words = isMap(said) && typeof said.title === "string" ? { text: `${said.title}\n\n${text(said.body)}`.slice(0, 2000) } : {};
+    out.push(...(await onEvent(ctx, tx, entry, { position: e.position, kind, body: { resource: repo, author: text(p.author), data: p, ...words } }, false)));
   }
   return out;
 }
