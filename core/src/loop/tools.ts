@@ -98,6 +98,11 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         if (known) return ok(`deduplicated: task #${known.number} (${known.status}) already carries this item; no new task. Comment on it with task_comment only for genuinely new information.`);
       }
       const id = await a.createTask(name, { title: p.title, needsRequest: true, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers || p.marker ? { markers: [...new Set([...(p.markers ?? []), ...(p.marker ? [p.marker] : [])])] } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}), ...(p.marker ? { dedupe: { marker: p.marker, related: p.related_markers ?? [], closed: p.dedupe_closed === true } } : {}) });
+      // A run filing the same marker at the same moment got the task first: the locked filing returned it, so this is no new task.
+      if (p.marker) {
+        const t = (await store.tx((tx) => tx.query("select number, status, created_by->>'attempt' as attempt from core.tasks where workspace_id = $1 and id = $2", [ws, id]))).rows[0];
+        if (t && t.attempt !== a.attempt) return ok(`deduplicated: task #${Number(t.number)} (${String(t.status)}) already carries this item; no new task. Comment on it with task_comment only for genuinely new information.`);
+      }
       e.counters.created++;
       const n = await numberOf(store, ws, id);
       // Work filed from the chat gets a check of its own half an hour later; owner messages never run it early.
