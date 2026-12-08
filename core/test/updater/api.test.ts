@@ -3,7 +3,7 @@ import { mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModuleServiceSpec } from "../../src/kinds/index.ts";
-import { Refused, applyConfig, configStore, createApi, exposureStore, fileStore, serveSocket, type ApiDeps, type Available, type Config, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { Refused, RestartUnknown, applyConfig, configStore, createApi, exposureStore, fileStore, serveSocket, type ApiDeps, type Available, type Config, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
 import { PREVIOUS, TARGET, h, memFs, state } from "./world.ts";
 
 const DIR = "/var/lib/aidenhq/updater";
@@ -62,6 +62,9 @@ test("a restart recreates only a module's own service, under the lock", async ()
   expect(busy.restarted).toEqual([]);
   const failing = setup({ restart: async () => { throw new Refused("restarting code-review failed: no such image"); } });
   expect(await failing.call("POST", "/restart", { service: "code-review" })).toEqual({ status: 409, body: { error: "refused", why: "restarting code-review failed: no such image" } });
+  // Cut off by its deadline, the recreate may have happened: unknown, never refused.
+  const late = setup({ restart: async () => { throw new RestartUnknown("restarting code-review took over 5 minutes and was cut off: it may have restarted"); } });
+  expect((await late.call("POST", "/restart", { service: "code-review" })).body).toMatchObject({ error: "unknown" });
 });
 
 test("an unknown verb gets 404, and nothing else exists", async () => {

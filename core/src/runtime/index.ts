@@ -362,8 +362,8 @@ export async function startCore(
       : w.connection === CODE ? (push ? push.executor.execute(w) : Promise.resolve({ outcome: "failed" as const, error: noCode.why }))
       : vendor.execute(w),
     status: (w) =>
-      // The status names no tool: a fleet operation's own proof first, then a settings revision's.
-      w.connection === CORE_CONNECTION ? fleet.executor.status!(w).then((f) => (f === "delivered" ? f : (settings.executor.status?.(w) ?? "unknown")))
+      // The status names no tool: a fleet operation's write answers from its own proof, any other from its settings revision.
+      w.connection === CORE_CONNECTION ? fleet.executor.status(w).then((f) => f ?? settings.executor.status?.(w) ?? "unknown")
       : w.connection === CODE ? (push?.executor.status?.(w) ?? Promise.resolve("unknown"))
       : (vendor.status?.(w) ?? Promise.resolve("unknown")),
   };

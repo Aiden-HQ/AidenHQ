@@ -12,7 +12,7 @@ export { buildCacheCeilingGb, mergeDaemon } from "./daemon.ts";
 export { applyExposure, applyRoutes, chooseDefault, exposureStore, recoverExposure, switchExposure, syncFirewall, type ExposureOps, type Switch } from "./exposure.ts";
 export { checked, publicIPv4Problem, renderCaddy, renderCloudflared, tunnelHosts } from "./caddy.ts";
 export { verifyRoute, type Probe, type Reply } from "./route.ts";
-export { Config, createApi, serveSocket, type Available, type ApiDeps } from "./api.ts";
+export { Config, createApi, RestartUnknown, serveSocket, type Available, type ApiDeps } from "./api.ts";
 export { applyConfig, configStore, DEFAULTS } from "./config.ts";
 export { composeServices, createHealth, publicPing, startHealth, type HealthDeps } from "./health.ts";
 export { HOST_METRICS_MS, TEXTFILE_VOLUME, renderContainers, renderUnits, startHostMetrics, textfileDir, writeAtomic, writeHostMetrics, type HostMetricsDeps } from "./host-metrics.ts";

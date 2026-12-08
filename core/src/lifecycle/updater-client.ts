@@ -96,6 +96,7 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
       const ok = z.object({ restarted: z.string() }).safeParse(r.body);
       if (ok.success) return ok.data;
       const why = z.object({ why: z.string().optional(), error: z.string() }).safeParse(r.body);
+      if (why.success && why.data.error === "unknown") return { unknown: why.data.why ?? "the restart's outcome is not known" };
       return { refused: why.success ? (why.data.why ?? why.data.error) : `status ${r.status}` };
     },
   };

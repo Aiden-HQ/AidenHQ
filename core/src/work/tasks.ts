@@ -397,7 +397,7 @@ export async function cancelRun(w: W, run: string) {
  * Its in-flight spend settles the way every superseded run's does. False when nothing was running; refused while the
  * run waits on a delivery.
  */
-export async function stop(w: W, task: TaskId, by: Actor, why = "stopped by the owner"): Promise<boolean | Refusal> {
+export async function stop(w: W, task: TaskId, by: Actor, why = "stopped by the owner", only?: string[]): Promise<boolean | Refusal> {
   const t = await loadTask(w, task);
   const agent = agentOf(t.assignee);
   if (!agent) return false;
@@ -407,6 +407,8 @@ export async function stop(w: W, task: TaskId, by: Actor, why = "stopped by the 
   const held = await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 for no key update", [w.ws, agent, task]);
   const run = z.string().nullable().catch(null).parse(held.rows[0]?.live_run);
   if (!run) return false;
+  // `only`: a stop bound to the runs someone reviewed ends none other (the settler's fleet_operate).
+  if (only && !only.includes(run)) return false;
   // A delivery the run waits on is the owner's to resolve first: stopping would hide a send whose outcome is unknown.
   if (t.waiting?.kind === "delivery") return refuse("delivery_pending", "resolve the delivery this task waits on first");
   await supersede(w, run, why);

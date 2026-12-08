@@ -229,12 +229,19 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       const said = await a.act(name, async (w, by) => {
         const { rows } = await w.tx.query("select status, assignee_agent_id from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, t.id]);
         const now = z.object({ status: z.string(), assignee_agent_id: AgentId.nullable() }).parse(rows[0]);
+        // The settler's role is read again under its row's lock, held to commit: a role lost meanwhile moves nothing.
+        const settles = !own || p.unblock ? ((await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled for share", [ws, a.agent])).rowCount ?? 0) > 0 : false;
+        if ((!own || p.unblock) && !settles) return { code: "not_the_settler", error: "only the fleet's settler moves another agent's task or drops its blockers" };
         // The settler moves open agent tasks only: the owner's own tasks stay put. [core #3125]
         if (!own && !now.assignee_agent_id) return { code: "not_yours", error: "you can reassign only this task or a task under it; the owner's tasks stay with the owner" };
-        if (!own && (now.status === "done" || now.status === "cancelled")) return { code: "closed_task", error: `task #${t.number} is ${now.status}: a closed task stays closed, and new work is a new task` };
+        // A comment on a closed task would open it again: a closed one stays closed, whoever moves it.
+        if ((!own || p.comment) && (now.status === "done" || now.status === "cancelled")) return { code: "closed_task", error: `task #${t.number} is ${now.status}: a closed task stays closed, and new work is a new task` };
         const agent = to ?? now.assignee_agent_id;
         if (!agent) return { code: "no_agent", error: `task #${t.number} is with the owner: name the agent it goes to (\`to\`)` };
-        await assign(w, t.id, { to: { agent }, by: by.actor, authority: by.authority, needsRequest: true, ...(p.comment ? { withNote: true } : {}) });
+        // The comment is the agent's wake only where the caller's words start work there (its asker or an overseer); otherwise the move
+        // itself wakes the agent, and the comment is there to read.
+        const starts = p.comment !== undefined && (settles || (await startsWork(w, t.id, a.agent))) && now.assignee_agent_id !== a.agent;
+        await assign(w, t.id, { to: { agent }, by: by.actor, authority: by.authority, needsRequest: true, ...(starts ? { withNote: true } : {}) });
         const freed = p.unblock ? ((await w.tx.query("delete from core.task_blockers where workspace_id = $1 and task_id = $2", [ws, t.id])).rowCount ?? 0) : 0;
         if (p.comment) await comment(w, t.id, { body: p.comment, by: by.actor, effect: by.effect });
         const key = z.string().parse((await w.tx.query("select key from core.agents where workspace_id = $1 and id = $2", [ws, agent])).rows[0]?.key);

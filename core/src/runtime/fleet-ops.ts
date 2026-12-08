@@ -17,7 +17,7 @@ export const FLEET_OPERATE = "fleet_operate";
  * restart is refused with that reason. */
 export type FleetHost = {
   services(): Promise<string[] | null>;
-  restart(service: string): Promise<{ restarted: string } | { refused: string }>;
+  restart(service: string): Promise<{ restarted: string } | { refused: string } | { unknown: string }>;
 };
 const OPS = ["stop_run", "restart_service"] as const;
 // Legacy's argument limits, verbatim: a target is a name or an identifier, never a command; a reason is one line.
@@ -124,7 +124,7 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; ho
   // The op's proof: an event under the write's effect key, in the transaction that acted (a restart's, right after the updater answered).
   const done = (w: W, effectKey: string, body: Record<string, unknown>) => emit(w, "fleet.operated", { body, sourceId: `fleet_operate:${effectKey}` });
 
-  const executor: Executor = {
+  const executor: Pick<Executor, "execute"> & { status(x: { ws: WorkspaceId; effectKey: string }): Promise<"delivered" | "failed" | "unknown" | undefined> } = {
     async execute(x) {
       const work = d.work();
       if (!work) return { outcome: "failed", error: "the kernel's engine is not up yet: file it again" };
@@ -146,11 +146,12 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; ho
             return { outcome: "delivered" as const, result: { text: `Nothing stopped: the run${reviewed.length === 1 ? "" : "s"} reviewed no longer run${reviewed.length === 1 ? "s" : ""}; a run started since is not this write's.` } };
           }
           const by = { kind: "agent" as const, agent: who.agent, attempt: who.attempt };
-          const r = await stop(w, task, by, `stopped by ${who.name}`);
+          // `only`: stop() compares the run it reads under the pending row's lock with the reviewed ones.
+          const r = await stop(w, task, by, `stopped by ${who.name}`, reviewed);
           if (typeof r === "object") return { outcome: "failed" as const, error: `${r.code}: ${r.why}` };
           if (r) await notice(w, task, { body: `**Stopped by ${who.name}:** ${a.reason.slice(0, 300)}. The task stays open.`, by, effectKey: `fleet_operate:note:${x.effectKey}` });
           await done(w, x.effectKey, { op: a.op, target: a.target, stopped: r ? 1 : 0 });
-          return { outcome: "delivered" as const, result: { text: r ? `Stopped the run on ${a.target}; the task stays open.` : `Nothing stopped: no run is going on ${a.target} now.` } };
+          return { outcome: "delivered" as const, result: { text: r ? `Stopped the run on ${a.target}; the task stays open.` : "Nothing stopped: the run reviewed no longer runs; a run started since is not this write's." } };
         });
       }
       const who = await d.store.tx((tx) => claimant(tx, x.writeId));
@@ -158,13 +159,17 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; ho
       if (!d.host) return { outcome: "failed", error: "not_wired: this install has no updater to restart a service with" };
       const r = await d.host.restart(a.target);
       if ("refused" in r) return { outcome: "failed", error: `Not restarted: ${r.refused}` };
+      if ("unknown" in r) return { outcome: "unknown", why: r.unknown };
       await d.store.tx((tx) => done({ ...work, tx, ws: who.ws }, x.effectKey, { op: a.op, target: a.target }));
       return { outcome: "delivered", result: { text: `Restarted service ${a.target}.` } };
     },
-    // The event under the effect key is the proof; without it the op is not known to have run.
-    async status(x) {
+    // The event under the effect key is the proof. Without it a stop did not run (it acts and records in one transaction), but a restart
+    // may have: the updater may have recreated the service before the kernel recorded it. Undefined: not a fleet operation.
+    async status(x): Promise<"delivered" | "failed" | "unknown" | undefined> {
+      const wrote = await d.store.pool.query("select args->>'op' as op from core.writes where workspace_id = $1 and effect_key = $2 and connection = 'core' and tool = $3", [x.ws, x.effectKey, FLEET_OPERATE]);
+      if (!wrote.rowCount) return undefined;
       const { rowCount } = await d.store.pool.query("select 1 from events.log where workspace_id = $1 and source = 'core' and source_id = $2", [x.ws, `fleet_operate:${x.effectKey}`]);
-      return rowCount ? "delivered" : "failed";
+      return rowCount ? "delivered" : wrote.rows[0]?.op === "restart_service" ? "unknown" : "failed";
     },
   };
   return { ports, executor };

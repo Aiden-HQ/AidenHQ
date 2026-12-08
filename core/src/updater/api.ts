@@ -42,6 +42,8 @@ const UpdateBody = z.strictObject({
 });
 const AckBody = z.strictObject({ ids: z.array(z.string()).max(200) });
 // The Fleet Steward's restart (legacy fleet_operate restart_service): one module service by its compose name, as GET /services lists it.
+/** A restart cut off by its deadline: the service may have been recreated, so the answer is "unknown", never "refused". */
+export class RestartUnknown extends Error {}
 const RestartBody = z.strictObject({ service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/) });
 
 /** What the verbs need from the machine; the service wires the real ones and the tests fake them. */
@@ -195,6 +197,7 @@ export function createApi(d: ApiDeps) {
       await d.restart(body.data.service);
     } catch (e) {
       if (e instanceof Refused) return refuse(409, "refused", { why: e.message });
+      if (e instanceof RestartUnknown) return refuse(409, "unknown", { why: e.message });
       throw e;
     } finally {
       release();
