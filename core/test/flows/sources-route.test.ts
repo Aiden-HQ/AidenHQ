@@ -429,6 +429,30 @@ test("a stranger in a summoned conversation is external", () =>
     expect(await s.intakeInputs()).toEqual([]);
   }));
 
+test("the owner's later line in a conversation they summoned from, wakes the agent only when it names it", () =>
+  run({}, async (s) => {
+    await s.post({ id: "m1", text: "@Ada please look", owner: true });
+    await pass(s.w);
+    await claimIs(s, "filed");
+    const [task] = await s.tasksOf(s.ada);
+    await s.w.settled(task.id);
+    const runs = async () => (await s.w.attempts(task.id)).length;
+    const before = await runs();
+    await s.post({ id: "m2", text: "an FYI for everyone: a rewrite is coming", owner: true });
+    await pass(s.w);
+    await s.w.settled(task.id);
+    expect((await s.comments(task.id)).at(-1)?.body).toContain("an FYI for everyone");
+    expect(await runs()).toBe(before);
+    await s.post({ id: "m3", text: "cc Ada one more thing", owner: true });
+    await pass(s.w);
+    await s.w.settled(task.id);
+    expect(await runs()).toBe(before + 1);
+    await s.post({ id: "m4", text: "and what about this?", owner: false, author: "U9" });
+    await pass(s.w);
+    await s.w.settled(task.id);
+    expect(await runs()).toBe(before + 2);
+  }));
+
 test("closed summons releases", () =>
   run({}, async (s) => {
     await s.post({ id: "m1", text: "cc Ada sort this", owner: true });
