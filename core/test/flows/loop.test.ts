@@ -186,7 +186,7 @@ test("a scheduled run that changed nothing closes on a note that lists what it r
   w.or.reply({ events: calls(fnCall("r1", "slack__read", '{"channel":"C1","mine":true,"limit":5}'), fnCall("r2", "slack__read", '{"channel":"C1","mine":true}')) }, { events: calls(close("c1")) }, { events: answer("NO_REPLY") });
   const quiet = await w.task(agent, { title: "check in", by });
   await w.settled(quiet);
-  expect(await said(quiet)).toEqual(["Nothing to catch up.\n\nChecked: read (mine)."]);
+  expect(await said(quiet)).toEqual(["Nothing to catch up.\n\nChecked: slack.read (mine)."]);
 
   // A note it saved is a change: the close note stays as the agent wrote it.
   w.or.reply({ events: calls(fnCall("r3", "slack__read", "{}"), fnCall("n1", "core__memory_note", '{"fact":"The check-in found nothing.","src":"https://example.test/run"}')) }, { events: calls(close("c2")) }, { events: answer("NO_REPLY") });
@@ -198,7 +198,13 @@ test("a scheduled run that changed nothing closes on a note that lists what it r
   w.or.reply({ events: calls(fnCall("r5", "slack__read", "{}")) }, { events: calls(close("c4")) }, { events: answer("Checked in: nothing moved.") });
   const worded = await w.task(agent, { title: "check in, worded", by });
   await w.settled(worded);
-  expect(await said(worded)).toEqual(["Checked in: nothing moved.\n\nChecked: read."]);
+  expect(await said(worded)).toEqual(["Checked in: nothing moved.\n\nChecked: slack.read."]);
+
+  // A silent end's note is the record, and carries them too.
+  w.or.reply({ events: calls(fnCall("r6", "slack__read", "{}")) }, { events: calls(close("c5")) }, { events: answer("Nothing moved.\nNO_REPLY") });
+  const silent = await w.task(agent, { title: "check in, silent", by });
+  await w.settled(silent);
+  expect(await said(silent)).toEqual(["Nothing moved.\n\nChecked: slack.read."]);
 
   // A task no schedule filed keeps its note as written.
   w.or.reply({ events: calls(fnCall("r4", "slack__read", "{}")) }, { events: calls(close("c3")) }, { events: answer("NO_REPLY") });

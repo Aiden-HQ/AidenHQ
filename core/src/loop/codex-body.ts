@@ -88,8 +88,10 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
     // One post per close: the close note is posted only by a run that says nothing else.
     // The record of a scheduled run that closed its task and changed nothing else names the reads behind it.
     const quiet = (text: string) => (state.close && scheduled && !state.wrote ? checkedNote(text, state.reads ?? []) : text);
-    const reply = state.reported ? said : words ? quiet(words) : note ? "" : quiet(state.closeNote ?? "");
-    return { ...(reply ? { reply } : {}), ...(note ? { notice: note } : {}), ...close };
+    const reply = state.reported || words ? quiet(said) : note ? "" : quiet(state.closeNote ?? "");
+    // A silent end's note is the record when nothing else is said.
+    const notice = note && !said ? quiet(note) : note;
+    return { ...(reply ? { reply } : {}), ...(notice ? { notice } : {}), ...close };
   }
   // Legacy's progress judge: the run was stopped for making none, and the notice says what it last did.
   if (end.stopReason === "progress" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run made no progress"}. Rethink the approach, or ${AGAIN.charAt(0).toLowerCase()}${AGAIN.slice(1)}`, failed: true };

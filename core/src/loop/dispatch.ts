@@ -40,19 +40,20 @@ const CHECKED_MAX = 8;
 function readLabel(tool: Pick<ToolView, "connection" | "tool">, args: unknown): string | undefined {
   if (GUIDANCE.has(`${tool.connection}.${tool.tool}`)) return undefined;
   const on = Object.entries(args !== null && typeof args === "object" ? args : {}).flatMap(([k, v]) => (v === true ? [k] : []));
-  return on.length ? `${tool.tool} (${on.join(", ")})` : tool.tool;
+  const name = `${tool.connection}.${tool.tool}`;
+  return on.length ? `${name} (${on.join(", ")})` : name;
 }
 
 /**
- * What a call that went through did: a read (its label; none for guidance), or a change. `closedOwn`: the call closed the run's own
- * task (its outcome carries the close), which changes nothing else; closing another task is a change.
+ * What a call that went through did: a read (its label; none for guidance), or a change. `ownRecord`: the call only closed the run's
+ * own task or said its reply (a parentless report), as its outcome shows; closing another task or reporting to a parent is a change.
  */
-export function callKind(tool: ToolView, args: unknown, closedOwn: boolean): { read?: string; wrote?: true } {
+export function callKind(tool: ToolView, args: unknown, ownRecord: boolean): { read?: string; wrote?: true } {
   if (tool.access === "read" && !suspends(tool)) {
     const read = readLabel(tool, args);
     return read ? { read } : {};
   }
-  return closedOwn ? {} : { wrote: true };
+  return ownRecord ? {} : { wrote: true };
 }
 
 /** A run a schedule started: its routine's own run, or a task a schedule filed and handed over. */

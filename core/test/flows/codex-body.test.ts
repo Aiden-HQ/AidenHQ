@@ -182,6 +182,9 @@ test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a no
   expect(codexOutcome(end("done", "NO_REPLY"), quiet, true)).toEqual({ reply: "Nothing to catch up.\n\nChecked: task_list (mine), server_manager_status.", close: "done" });
   expect(codexOutcome(end("done", "NO_REPLY"), { ...quiet, wrote: true }, true)).toEqual({ reply: "Nothing to catch up.", close: "done" });
   expect(codexOutcome(end("done", "NO_REPLY"), quiet)).toEqual({ reply: "Nothing to catch up.", close: "done" });
+  // A silent end's note, or a parentless report, is the record that carries them.
+  expect(codexOutcome(end("done", "Nothing moved.\nNO_REPLY"), quiet, true)).toEqual({ notice: "Nothing moved.\n\nChecked: task_list (mine), server_manager_status.", close: "done" });
+  expect(codexOutcome(end("done", "NO_REPLY"), { ...quiet, reported: "All quiet." }, true)).toEqual({ reply: "All quiet.\n\nChecked: task_list (mine), server_manager_status.", close: "done" });
   // Its final words, when it says them, are the record that carries the reads.
   expect(codexOutcome(end("done", "Checked in: nothing moved."), quiet, true)).toEqual({ reply: "Checked in: nothing moved.\n\nChecked: task_list (mine), server_manager_status.", close: "done" });
   expect(codexOutcome(end("done", "", null), s).notice).toStartWith("**Stopped before finishing:**");
