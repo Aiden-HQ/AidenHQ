@@ -104,6 +104,13 @@ function ownerSummonReply(input: unknown): PlanResult {
 }
 async function appArgs(input: unknown, ctx: HostApi) {
   const i = isMap(input) ? input : {};
+  // The owner's account answers only the conversation the run's own chat is for (never one the caller names), whatever grant it holds.
+  if (i.connection === "slack_user" && i.tool === "summon_reply") {
+    const named = (str(isMap(i.args) ? i.args : {}, "conversation") ?? "").split("|");
+    const here = z.object({ channel: z.string().nullable(), thread: z.string().nullable() }).safeParse(await ctx.host("task.conversation", {}).catch(() => undefined));
+    if (!here.success || !here.data.channel || here.data.channel !== (named[2] ?? "").split(":").at(-1) || (here.data.thread ?? "") !== (named[3] ?? "")) return { refuse: "that is not the conversation this chat is for" };
+    return undefined;
+  }
   if (i.connection !== "slack_app") return undefined;
   const refuse = (why: string) => ({ refuse: why });
   const given: Record<string, unknown> = isMap(i.args) ? i.args : {};

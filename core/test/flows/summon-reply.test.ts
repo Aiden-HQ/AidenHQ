@@ -251,6 +251,15 @@ test("Slack: the owner's own `cc Ada` chat is answered in that thread from their
     await s.lw.core.pass();
     return (await s.lw.q("select 1 from core.dispositions where outcome = 'echo'")).length === 1 || undefined;
   });
+  // A copy that lost its signature (a long reply, clipped) is still the agent's own: the id the delivered write returned names it,
+  // though the write went through the module's owner-account connection and the event carries the channel in front.
+  const outcome = z.object({ id: z.string() }).parse((await s.lw.q("select outcome from core.writes where connection = 'slack_user' and tool = 'summon_reply'"))[0]?.["outcome"]);
+  await s.post({ connection: "slack", id: `C0TEAM:${outcome.id}`, resource: "C0TEAM", thread: "200.1", text: "clipped without its footer", owner: true });
+  await until("the unsigned copy is held as an echo too", async () => {
+    await s.lw.core.pass();
+    return (await s.lw.q("select 1 from core.dispositions where outcome = 'echo'")).length === 2 || undefined;
+  });
+  expect((await s.lw.comments(task)).filter((c) => c.body.includes("clipped"))).toHaveLength(0);
 });
 
 test("Slack: a chat the owner continues on the Board is answered on the Board, not posted from their account", async () => {

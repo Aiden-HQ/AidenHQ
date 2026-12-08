@@ -363,7 +363,11 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       // An owner's chat answers from their account only where they wrote (a chat they continue on the Board, or answer an `ask` on it,
       // answers there): the same word the finish step's notice follows.
       if (to.chat) {
-        const asked = await tx((w) => askedBy(w, { task: i.task, origKey: ctx.origKey }, inputs));
+        // The inputs as they stand now: a comment the run read mid-turn is one of them, as at the finish step.
+        const asked = await tx(async (w) => {
+          const seen = (await w.tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [w.ws, i.item])).rows.map((r) => Input.parse(r));
+          return askedBy(w, { task: i.task, origKey: ctx.origKey }, seen);
+        });
         if (!(asked?.kind === "connector" && asked.connection === to.chat)) return undefined;
       }
       // A claim with no account names no sign-in to answer as: nothing goes out as whichever is linked now.

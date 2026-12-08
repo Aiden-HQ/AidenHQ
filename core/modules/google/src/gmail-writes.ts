@@ -133,12 +133,15 @@ function replyAll(m: GmailMessage, mine: Set<string>): { to: string[]; cc: strin
   return { to, cc };
 }
 
-/** The anchor message, refused unless it is in the conversation's thread. */
+/** The message a reply answers: the thread's newest one anyone received (as a person's reply-all would be), so a later message that
+ *  narrowed the recipients narrows the reply. The summoning message must be in the thread. */
 async function anchorOf(c: Ctx, at: { thread: string; anchor: string }): Promise<GmailMessage> {
-  const m = await c.g.get(GmailMessage, `${gmail(c.g)}/messages/${encodeURIComponent(at.anchor)}`, { format: "metadata" }).catch((err) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
-  if (!m) throw new Refused("the message being answered is gone");
-  if (m.threadId !== at.thread) throw new Refused("that message is not in the conversation's thread");
-  return m;
+  const t = await c.g.get(Thread, `${gmail(c.g)}/threads/${encodeURIComponent(at.thread)}`, { format: "metadata" }).catch((err) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
+  const all = t?.messages ?? [];
+  if (!all.some((m) => m.id === at.anchor)) throw new Refused(all.length ? "that message is not in the conversation's thread" : "the message being answered is gone");
+  const last = all.filter((m) => !(m.labelIds ?? []).includes("DRAFT")).at(-1);
+  if (!last) throw new Refused("the message being answered is gone");
+  return last;
 }
 
 /** The address a conversation at an agent's address is answered from: the calling agent's own, and one the mailbox may still send as. */

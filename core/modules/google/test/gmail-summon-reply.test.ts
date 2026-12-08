@@ -18,8 +18,10 @@ const tool = gmailWrites.gmail_summon_reply!;
 type Msg = { id: string; threadId: string; labelIds?: string[]; headers: Record<string, string> };
 const MESSAGES: Msg[] = [
   { id: "m1", threadId: "t1", headers: { From: "Dana <dana@ext.com>", To: "Ada <ada@aidenhq.example>, work@corp.com", Cc: "Lee <lee@ext.com>, DANA@ext.com", Subject: "Budget", "Message-ID": "<m1@ext>", References: "<m0@ext>" } },
-  { id: "m2", threadId: "t1", labelIds: ["SENT"], headers: { From: "work@corp.com", To: "Dana <dana@ext.com>", Cc: "ada@aidenhq.example", Subject: "Re: Budget", "Message-ID": "<m2@corp>" } },
+  { id: "m2", threadId: "t2", labelIds: ["SENT"], headers: { From: "work@corp.com", To: "Dana <dana@ext.com>", Cc: "ada@aidenhq.example", Subject: "Re: Budget", "Message-ID": "<m2@corp>" } },
   { id: "m3", threadId: "t3", labelIds: ["SENT"], headers: { From: "work@corp.com", To: "work@corp.com", Subject: "note to self cc Ada", "Message-ID": "<m3@corp>" } },
+  { id: "m5", threadId: "t5", headers: { From: "Dana <dana@ext.com>", To: "Ada <ada@aidenhq.example>, work@corp.com", Cc: "Lee <lee@ext.com>", Subject: "Plan", "Message-ID": "<m5@ext>" } },
+  { id: "m6", threadId: "t5", headers: { From: "Dana <dana@ext.com>", To: "ada@aidenhq.example", Subject: "Re: Plan", "Message-ID": "<m6@ext>" } },
   { id: "m4", threadId: "t4", headers: { From: "Zed <zed@ext.com>", To: "ada@aidenhq.example", Subject: "Re: Hello", "Message-ID": "<m4@ext>" } },
 ];
 
@@ -29,10 +31,14 @@ function setup(o: { addresses?: unknown; sendAs?: { sendAsEmail: string; isPrima
     get: async (schema, url) => {
       const u = String(url);
       if (u.endsWith("/settings/sendAs")) return schema.parse({ sendAs: o.sendAs ?? [{ sendAsEmail: "work@corp.com", isPrimary: true }, { sendAsEmail: "ada@aidenhq.example", verificationStatus: "accepted" }] });
-      const id = /messages\/([^/?]+)/.exec(u)?.[1];
-      const m = MESSAGES.find((x) => x.id === id);
-      if (!m) throw new GoogleApiError("gone", 404);
-      return schema.parse({ id: m.id, threadId: m.threadId, labelIds: m.labelIds, payload: { headers: Object.entries(m.headers).map(([name, value]) => ({ name, value })) } });
+      const shape = (m: Msg) => ({ id: m.id, threadId: m.threadId, labelIds: m.labelIds, payload: { headers: Object.entries(m.headers).map(([name, value]) => ({ name, value })) } });
+      const thread = /threads\/([^/?]+)/.exec(u)?.[1];
+      if (thread) {
+        const held = MESSAGES.filter((x) => x.threadId === thread);
+        if (!held.length) throw new GoogleApiError("gone", 404);
+        return schema.parse({ messages: held.map(shape) });
+      }
+      throw new Error(`no fake for ${u}`);
     },
     getText: async () => ({ text: "", truncated: false }),
     readPost: async () => ({}) as never,
@@ -76,6 +82,14 @@ test("a conversation at the agent's address: the hook freezes a reply-all from t
   expect(await checkPlan(c, { tool: spec, plan: plan as never, args: { ...filled, to: ["other@ext.com"] }, allowHttp: true })).toContain("To");
 });
 
+test("a later message that narrowed the recipients narrows the reply: it answers the thread's newest message", async () => {
+  // The summons (m5) went to Dana and Lee; Dana's later message (m6) dropped Lee.
+  const a = { ...AT_ADDRESS("m5", "t5"), message: "work@corp.com:m5:ada@aidenhq.example" };
+  const { ctx } = setup({ conversations: [a.conversation] });
+  expect(await tool.args!(a, ctx)).toEqual({ ...a, to: ["dana@ext.com"], from: "ada@aidenhq.example" });
+  expect(rawOf(await tool.plan(await tool.args!(a, ctx), ctx))).toContain("In-Reply-To: <m6@ext>\r\n");
+});
+
 test("a reply carries the agent-send mark, so even one too long to keep its signature is never the owner's words", async () => {
   const a = { ...AT_ADDRESS("m1"), text: `${"word ".repeat(1200)}\n\nSent by Ada` };
   const { ctx } = setup({ conversations: [a.conversation] });
@@ -89,7 +103,7 @@ test("a reply carries the agent-send mark, so even one too long to keep its sign
 });
 
 test("the owner's own mailbox is answered from the account: to the people the owner wrote to, the owner when it was to themselves", async () => {
-  const sent = OWN_MAILBOX("m2", "t1");
+  const sent = OWN_MAILBOX("m2", "t2");
   const { ctx } = setup({ conversations: [sent.conversation, OWN_MAILBOX("m3", "t3").conversation] });
   expect(await tool.args!(sent, ctx)).toEqual({ ...sent, to: ["dana@ext.com"], cc: ["ada@aidenhq.example"] });
   const self = OWN_MAILBOX("m3", "t3");
@@ -111,7 +125,7 @@ test("a reply is refused for another conversation, another account, another thre
   // A message id of another account or address, or none at all.
   await expect(tool.args!({ ...a, message: "x@y.com:m1:ada@aidenhq.example" }, own.ctx)).rejects.toThrow(/not in the conversation/);
   await expect(tool.args!({ ...a, message: "work@corp.com:m1" }, own.ctx)).rejects.toThrow(/not in the conversation/);
-  const gone = AT_ADDRESS("m9");
+  const gone = AT_ADDRESS("m9", "t9");
   await expect(tool.args!(gone, setup({ conversations: [gone.conversation] }).ctx)).rejects.toThrow(/is gone/);
   // The address belongs to another agent, or the mailbox can no longer send as it.
   await expect(tool.args!(a, setup({ conversations: [a.conversation], agent: "bob" }).ctx)).rejects.toThrow(/not this agent's email address/);
