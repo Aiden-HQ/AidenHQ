@@ -177,6 +177,16 @@ test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a no
   expect(codexOutcome(end("done", "Noted the deploy.\nNO_REPLY"), s)).toEqual({ notice: "Noted the deploy." });
   expect(codexOutcome(end("done", "Here it is."), s)).toEqual({ reply: "Here it is." });
   expect(codexOutcome(end("done", "NO_REPLY"), { ...s, close: "done", closeNote: "Closed: merged." })).toEqual({ reply: "Closed: merged.", close: "done" });
+  // A scheduled run that changed nothing: its close note lists the reads behind it; one that changed something keeps its note.
+  const quiet = { ...s, close: "done" as const, closeNote: "Nothing to catch up.", reads: ["task_list (mine)", "server_manager_status"] };
+  expect(codexOutcome(end("done", "NO_REPLY"), quiet, true)).toEqual({ reply: "Nothing to catch up.\n\nChecked: task_list (mine), server_manager_status.", close: "done" });
+  expect(codexOutcome(end("done", "NO_REPLY"), { ...quiet, wrote: true }, true)).toEqual({ reply: "Nothing to catch up.", close: "done" });
+  expect(codexOutcome(end("done", "NO_REPLY"), quiet)).toEqual({ reply: "Nothing to catch up.", close: "done" });
+  // A silent end's note, or a parentless report, is the record that carries them.
+  expect(codexOutcome(end("done", "Nothing moved.\nNO_REPLY"), quiet, true)).toEqual({ notice: "Nothing moved.\n\nChecked: task_list (mine), server_manager_status.", close: "done" });
+  expect(codexOutcome(end("done", "NO_REPLY"), { ...quiet, reported: "All quiet." }, true)).toEqual({ reply: "All quiet.\n\nChecked: task_list (mine), server_manager_status.", close: "done" });
+  // Its final words, when it says them, are the record that carries the reads.
+  expect(codexOutcome(end("done", "Checked in: nothing moved."), quiet, true)).toEqual({ reply: "Checked in: nothing moved.\n\nChecked: task_list (mine), server_manager_status.", close: "done" });
   expect(codexOutcome(end("done", "", null), s).notice).toStartWith("**Stopped before finishing:**");
   expect(codexOutcome(end("harness_failed", "", "codex app-server exited (1)\nmore"), s).notice).toBe("**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped.");
   // A stop another actor made (the owner's Stop, a reassignment) is said where it happened.

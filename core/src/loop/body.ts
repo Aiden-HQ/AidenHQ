@@ -19,7 +19,7 @@ import type { DeployPort, FlowRead, PageFetch, SetupGuidePort, TaskSearch, TaskW
 import type { StreamBus } from "./stream.ts";
 import { billedTurn } from "./billing.ts";
 import { coreToolOf, refOf, sideCall, type BilledCall, type Status } from "./tools.ts";
-import { runCall, resultText, type DispatchDeps } from "./dispatch.ts";
+import { callKind, checkedNote, runCall, resultText, scheduled, type DispatchDeps } from "./dispatch.ts";
 import { runEnv } from "./env.ts";
 
 // The loop body: the work item's persisted context, then model turns and their tool calls until a final. Every model
@@ -233,6 +233,11 @@ export function createBody(d: BodyDeps): AttemptBody {
       // Whether a call armed a wake of this task, and whether a final promising a follow-up was already sent back once.
       let armed = false;
       let followUpChecked = false;
+      // What the run read, and whether it changed anything: a scheduled run that changed nothing lists its reads in its close note.
+      const reads: string[] = [];
+      let wrote = false;
+      // The record of a scheduled run that closed its task and changed nothing else (its reply, report or note) names the reads behind it.
+      const quietClose = (text: string) => (close && !wrote && scheduled(a.inputs) ? checkedNote(text, reads) : text);
       // The tools the last batch called bare (no arguments, though they take some).
       let bareBefore = new Set<string>();
       let label = `m${++m}`;
@@ -286,6 +291,11 @@ export function createBody(d: BodyDeps): AttemptBody {
                 }
                 if (r.reply) reported = reported ? `${reported}\n\n${r.reply}` : r.reply;
                 if (r.images) seen.push(...r.images);
+                if (r.moved) {
+                  const did = callKind(c.tool, c.args, r.close !== undefined || r.reply !== undefined);
+                  if (did.read) reads.push(did.read);
+                  if (did.wrote) wrote = true;
+                }
               }
               if (!moved) refusedCall = true;
               if (bare && (moved || lost)) bareNow.add(bare);
@@ -335,7 +345,7 @@ export function createBody(d: BodyDeps): AttemptBody {
               return { reply: NO_WORK_STOPPED };
             }
             // The reply is the run's record: a close note, which says the same, is posted only by a run that ends without one.
-            return { reply: reported ? `${reported}\n\n${action.text}` : action.text, ...(close ? { close } : {}) };
+            return { reply: quietClose(reported ? `${reported}\n\n${action.text}` : action.text), ...(close ? { close } : {}) };
           }
           case "stop_silent": {
             // A silent end (a note alone included) that leaves this task held with nothing armed goes back once.
@@ -346,10 +356,10 @@ export function createBody(d: BodyDeps): AttemptBody {
               break;
             }
             // Words before a closing NO_REPLY line are the run's note: posted on the task, relayed to no one, and the close note's place.
-            if (action.note) return { ...(reported ? { reply: reported } : {}), note: action.note, ...(close ? { close } : {}) };
-            if (reported) return { reply: reported, ...(close ? { close } : {}) };
+            if (action.note) return { ...(reported ? { reply: quietClose(reported), note: action.note } : { note: quietClose(action.note) }), ...(close ? { close } : {}) };
+            if (reported) return { reply: quietClose(reported), ...(close ? { close } : {}) };
             // A close note is the run's record of why it closed, even when it says nothing else.
-            if (close) return { close, ...(closeNote ? { reply: closeNote } : {}) };
+            if (close) return { close, ...(closeNote ? { reply: quietClose(closeNote) } : {}) };
             return {};
           }
           case "correct":
