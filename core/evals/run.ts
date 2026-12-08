@@ -600,8 +600,9 @@ if (import.meta.main) {
   const runtime = values.runtime === "codex" ? "codex" : undefined;
   if (values.prompt !== undefined && values.prompt !== "legacy") throw new Error("--prompt legacy");
   const prompt = values.prompt === "legacy" ? "legacy" : undefined;
-  const repoEnv = { product: process.env["AIDENHQ_PRODUCT_REPO"], instance: process.env["AIDENHQ_INSTANCE_REPO"] };
-  const repos = Object.fromEntries(Object.entries(repoEnv).filter(([, v]) => v)) as { product?: string; instance?: string };
+  const product = process.env["AIDENHQ_PRODUCT_REPO"];
+  const instance = process.env["AIDENHQ_INSTANCE_REPO"];
+  const repos: { product?: string; instance?: string } = { ...(product ? { product } : {}), ...(instance ? { instance } : {}) };
   if (process.argv.includes("--coverage")) {
     console.log(JSON.stringify(await coverageOnly({ workload, from: values.from, to: values.to, ...(runtime ? { runtime } : {}) })));
     process.exit(0);

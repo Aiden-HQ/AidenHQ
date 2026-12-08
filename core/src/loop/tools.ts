@@ -8,7 +8,7 @@ import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../noti
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { agentReview, comment, fleetStatus, PRIORITIES, reopen, type AttemptCtx } from "../work/index.ts";
+import { agentReview, comment, fleetStatus, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
@@ -31,6 +31,7 @@ export const FANOUT_ITEMS = 25;
 // Fan-out calls at once: the host's model concurrency.
 const FANOUT_AT_ONCE = 8;
 const CHECK_AFTER_MS = 30 * 60_000;
+const NO_START = "commented, but it starts no work there: only that task's asker, the owner or a fleet overseer do. Ask them to pass it on if it should change the work.";
 // What re-enters the run's context: an answer, a fan-out result and a task list are each trimmed so one tool result can't fill the window.
 const ADVICE_MAX_CHARS = 6_000;
 // Legacy's advisor limits (tasks-mcp models.ts), kept in the tool so every runtime gets them: a few calls a run, and a real brief.
@@ -105,7 +106,8 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
           // Opened first, so the comment that follows is the assignee's new request, as any delegator's comment is.
           if (shut) await reopen(w, t.id, { by: by.actor, authority: by.authority });
           await comment(w, t.id, { body: p.body, by: by.actor, effect: by.effect });
-          return { ok: shut ? `commented, and task #${t.number} is open again: its agent is woken with your comment` : "commented" };
+          if (shut) return { ok: `commented, and task #${t.number} is open again: its agent is woken with your comment` };
+          return { ok: (await startsWork(w, t.id, a.agent)) ? "commented" : NO_START };
         });
         const r = z.object({ ok: z.string() }).or(z.object({ error: z.string() })).parse(said);
         return "ok" in r ? ok(r.ok) : error("not_delegated", r.error);
@@ -114,7 +116,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       // A closed task stays closed unless the comment carried the owner's word (which reopens it): the answer says which.
       const still = (t.status === "done" || t.status === "cancelled") && (await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and status in ('done', 'cancelled')", [ws, t.id]))).rowCount;
       if (still) return ok(`commented, but task #${t.number} is ${t.status} and stays closed; to take it up again, comment with \`reopen: true\` on a task you delegated, or file a new task`);
-      return ok(starts ? "commented" : "commented, but it starts no work there: only that task's asker, the owner or a fleet overseer do. Ask them to pass it on if it should change the work.");
+      return ok(starts ? "commented" : NO_START);
     },
   }),
   report: coreTool({

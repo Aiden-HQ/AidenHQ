@@ -161,7 +161,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           return {};
         }
         const own = RunState.parse(end.runState ?? {});
-        const state = markup ? { ...own, close: own.close ?? markup.close, closeNote: own.closeNote ?? markup.closeNote, reported: [markup.reported, own.reported].filter(Boolean).join("\n\n") || undefined } : own;
+        const state = markup ? { ...own, ...(own.close ? {} : { close: markup.close, closeNote: markup.closeNote }), reported: [markup.reported, own.reported].filter(Boolean).join("\n\n") || undefined } : own;
         if (end.exit === "done" && leaksMarkup(end.final)) {
           if (!markup) {
             markup = { close: state.close, closeNote: state.closeNote, reported: state.reported };
