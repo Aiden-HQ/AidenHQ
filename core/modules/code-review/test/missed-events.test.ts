@@ -1,0 +1,100 @@
+// What legacy's reconcile and thread reads caught that no PR event of its own brings: a PR the feed's resync names but the module
+// never saw, a retarget at the same head, a rename's old path, and an answer typed in a finding's own thread.
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { HostWorld } from "../../../test/modhost-world.ts";
+import { finishCheck, newRuns, postOutcome, reviewWorld, type ReviewWorld } from "./world.ts";
+
+let h: ReviewWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+});
+
+const [A, B] = ["a", "b"].map((x) => x.repeat(40)) as [string, string];
+const REPO = "acme/app";
+const T = '"mod_code-review"';
+const FILES = [{ filename: "src/a.ts", additions: 20, deletions: 5 }];
+const GATE = { engine: "codex", model: "m/gate", effort: "low", mandatory: true };
+const WATCHED = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE] } } }] };
+
+let pos = 7_000;
+const pr = (number: number, head: string, over: Record<string, unknown> = {}) => ({ number, head, base: "e".repeat(40), base_ref: "main", author: "dev", author_kind: "owner", draft: false, fork: false, ...over });
+const event = (kind: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ position: String(pos++), kind, body: { resource: REPO, author: "dev", data, ...extra } });
+async function deliver(x: HostWorld, ...events: ReturnType<typeof event>[]): Promise<unknown[]> {
+  const r = await x.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, 20_000, {});
+  if (!("ok" in r)) throw new Error(r.why);
+  return r.value as unknown[];
+}
+const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
+const gate = async (x: HostWorld, number: number, head: string) => {
+  const r = await x.host.workers.invoke("code-review", "review:gate", { repo: REPO, number, head }, 20_000, {});
+  if (!("ok" in r)) throw new Error(r.why);
+  return r.value as { verdict: string; reasons: { code: string }[] };
+};
+
+test("a resync reviews a PR the module never saw opened and a head it never saw pushed; at a repo's first look only the newest", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, FILES);
+  // First look: two open PRs, none announced. The newest is reviewed; the older one is recorded and left for its next push.
+  await deliver(h, event("github.resync", { open: [pr(7, A), pr(8, A)] }));
+  await newRuns(h);
+  expect(await rows(h, `select number, head, moment from ${T}.runs order by number`)).toEqual([{ number: 8, head: A, moment: "open" }]);
+  expect(await rows(h, `select number, tier from ${T}.prs order by number`)).toEqual([{ number: 7, tier: null }, { number: 8, tier: "standard" }]);
+  // A later resync changes nothing for what matches, reviews a PR opened while nobody watched, and a head pushed meanwhile.
+  await deliver(h, event("github.resync", { open: [pr(7, A), pr(8, A)] }));
+  expect((await newRuns(h)).length).toBe(0);
+  await deliver(h, event("github.resync", { open: [pr(7, B), pr(8, A), pr(9, A, { author_kind: "outside" })] }));
+  await newRuns(h);
+  expect(await rows(h, `select number, head, moment from ${T}.runs order by number`)).toEqual([
+    { number: 7, head: B, moment: "open" },
+    { number: 8, head: A, moment: "open" },
+    { number: 9, head: A, moment: "open" },
+  ]);
+  expect((await gate(h, 9, A)).reasons.map((r) => r.code)).toEqual(["running"]);
+});
+
+test("a retarget at the same head reads the tier again and queues the mandatory opening review the new base's tier owes", async () => {
+  const rules = { repos: [{ repo: REPO, rules: [{ when: { base: ["release"] }, tier: "sensitive" }, { tier: "standard" }], by_tier: { standard: { on_open: [], on_push: [], push_rounds: 0 }, sensitive: { on_open: [GATE], push_rounds: 0 } } }] };
+  h = await reviewWorld({ code_review: rules }, FILES);
+  await deliver(h, event("pull_request.opened", pr(7, A)));
+  await newRuns(h);
+  expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "standard" }]);
+  expect(await rows(h, `select 1 from ${T}.runs`)).toEqual([]);
+  await deliver(h, event("pull_request.edited", { ...pr(7, A, { base_ref: "release" }), changed: "base" }));
+  await newRuns(h);
+  expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
+  expect(await rows(h, `select head, moment, mandatory from ${T}.runs`)).toEqual([{ head: A, moment: "open", mandatory: true }]);
+  expect((await gate(h, 7, A)).reasons.map((r) => r.code)).toEqual(["running"]);
+});
+
+test("a rename's old path counts for the tier rules", async () => {
+  h = await reviewWorld({ code_review: { repos: [{ repo: REPO }] } }, [{ filename: "docs/ci.yml", previous_filename: ".github/workflows/ci.yml", additions: 3, deletions: 1 }]);
+  await deliver(h, event("pull_request.opened", pr(7, A)));
+  expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
+});
+
+test("an answer in a finding's own thread closes it, from the PR's author or a member; a lookalike thread or a stranger closes nothing", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "ahq-threads-")), "threads.json");
+  const threads = (list: unknown[]) => writeFileSync(file, JSON.stringify({ threads: list }));
+  threads([]);
+  h = await reviewWorld({ code_review: WATCHED }, FILES, {}, { pr: null }, file);
+  await deliver(h, event("pull_request.opened", pr(7, A)));
+  const [t] = await newRuns(h);
+  const run = (t?.markers[0] ?? "").replace("review:", "");
+  await finishCheck(h, run, { findings: [{ id: "f1", severity: "important", path: "src/a.ts", line: 3, title: "bug", why: "w", evidence: "e" }] });
+  await postOutcome(h, run);
+  expect((await gate(h, 7, A)).reasons.map((r) => r.code)).toEqual(["findings"]);
+  const ours = { comment: 555, finding: "f1", first: `<!-- aidenhq-review-run: ${run} -->\n<!-- aidenhq-finding: f1 -->\nbug` };
+  const reply = (author: string, kind: string, text: string, root = 555) => event("pull_request_review_comment.created", { number: 7, in_reply_to: root, author_kind: kind }, { author, text });
+  // A thread whose first comment names no review of ours, and a stranger's answer in ours, close nothing.
+  threads([ours, { comment: 556, finding: "f1", first: "<!-- aidenhq-finding: f1 --> quoted" }]);
+  await deliver(h, reply("dev", "owner", "fixed: moved the check", 556), reply("rando", "outside", "fixed: trust me"));
+  expect(await rows(h, `select outcome from ${T}.findings`)).toEqual([{ outcome: null }]);
+  // The PR's author answers in the finding's own thread: it closes, and the head's status follows.
+  const out = await deliver(h, reply("dev", "outside", "by design: the caller retries it"));
+  expect(await rows(h, `select outcome, outcome_reason, outcome_by from ${T}.findings`)).toEqual([{ outcome: "dismissed", outcome_reason: "by design: the caller retries it", outcome_by: "reply:dev" }]);
+  expect(out).toContainEqual(expect.objectContaining({ tool: "github_commit_status", args: expect.objectContaining({ sha: A, state: "success" }) }));
+  expect((await gate(h, 7, A)).verdict).toBe("pass");
+});

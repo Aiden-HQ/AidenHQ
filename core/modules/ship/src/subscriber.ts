@@ -25,6 +25,7 @@ const STATUS_MARKER = "aidenhq-ship";
 /** The quiet-PR notes: the nudge, and the closing words once the close is confirmed. */
 export const QUIET_MARKER = "aidenhq-ship-quiet";
 const CLOSED_MARKER = "aidenhq-ship-closed";
+const SHIP_COMMAND = /^\/ship\s*$/;
 
 export type Effect =
   | { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] }
@@ -218,10 +219,17 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
     }
     case "pull_request.unlabeled":
       if (e.data.label === stopLabel && row?.state === "stopped") await q("update adoptions set state = 'active' where repo = $1 and number = $2", [repo, n]);
+      // A member taking `ship` off hands the PR back (legacy): the adoption ends and its fix tasks are told, until a fresh hand-off
+      // adopts it again as a new generation. A task's own PR stays its task's.
+      else if (e.data.label === "ship" && row && row.state !== "closed" && row.via !== "task" && !e.bot && (await isMember(ctx, e.repo, e.data.actor ?? ""))) {
+        await q("update adoptions set state = 'closed', held_for = 'handback' where repo = $1 and number = $2", [repo, n]);
+        return [...out, ...(await closeFixes(q, e, repo, n, `handed back by @${e.data.actor}`))];
+      }
       break;
     case "issue_comment.created":
       // A member is a collaborator with write access, as for the label (the feed's `owner` also counts members without it).
-      if (e.text.trim().startsWith("/ship") && adopting && s.handoff !== "none" && !e.bot && !(await isStopped(q, repo, n)) && (await isMember(ctx, e.repo, e.author))) out.push(...(await handOff(q, ctx, e, n, "comment", e.author)));
+      // `/ship` alone on the comment's first line (legacy): a sentence that starts with it hands nothing over.
+      if (SHIP_COMMAND.test(e.text.split("\n")[0] ?? "") && adopting && s.handoff !== "none" && !e.bot && !(await isStopped(q, repo, n)) && (await isMember(ctx, e.repo, e.author))) out.push(...(await handOff(q, ctx, e, n, "comment", e.author)));
       break;
     case "pull_request.converted_to_draft":
       if (row) await q("update adoptions set state = 'stopped' where repo = $1 and number = $2 and state <> 'closed'", [repo, n]);
@@ -230,7 +238,8 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
       if (row?.state === "stopped") await q("update adoptions set state = 'active' where repo = $1 and number = $2", [repo, n]);
       break;
     case "pull_request.reopened":
-      if (row?.state === "closed") await q("update adoptions set state = 'active' where repo = $1 and number = $2", [repo, n]);
+      // A PR handed back stays handed back across a close and reopen: only a fresh hand-off takes it again.
+      if (row?.state === "closed" && row.held_for !== "handback") await q("update adoptions set state = 'active' where repo = $1 and number = $2", [repo, n]);
       break;
     default:
   }
