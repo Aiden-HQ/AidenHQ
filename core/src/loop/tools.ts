@@ -492,7 +492,7 @@ ${fence(r.reply, "answer")}`);
     access: "read", fenced: true,
     text: "Find tasks you don't know by number (one you know by number: read it with task_get). Tasks, whoever filed them: those carrying a `marker` (such as source:<conversation>), or those matching `query` (the words of a request: look for a recurring task that already does it before making one). Open ones only; `closed: true` includes done and cancelled ones; `limit` at most 25 for a `query`.",
     // Either a marker (an exact lookup) or `query` (the request's words, matched against tasks' titles, descriptions and comments).
-    schema: z.object({ marker: z.string().min(1).max(300).optional(), query: z.string().min(1).max(300).optional(), closed: z.boolean().optional(), limit: z.number().int().min(1).max(25).optional() }),
+    schema: z.object({ marker: z.string().min(1).max(500).optional(), query: z.string().min(1).max(300).optional(), closed: z.boolean().optional(), limit: z.number().int().min(1).max(25).optional() }),
     run: async ({ e, ws, read }, p) => {
       if ((p.marker === undefined) === (p.query === undefined)) return error("invalid", p.marker === undefined ? "the call had neither `marker` nor `query`: give one" : "give `marker` or `query`, not both");
       if (p.query !== undefined) {
