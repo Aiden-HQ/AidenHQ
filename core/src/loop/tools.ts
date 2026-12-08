@@ -116,14 +116,14 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         const r = z.object({ ok: z.string() }).or(z.object({ error: z.string() })).parse(said);
         return "ok" in r ? ok(r.ok) : error("not_delegated", r.error);
       }
-      const starts = await a.comment(name, p.body, t.id);
-      // The answer is journaled whole, so a replay says what the first run did: a task still closed after the comment (only the
-      // owner's word reopens it) says so.
-      const said = await a.step(`${name}:said`, async () => {
-        const { rows } = await store.tx((tx) => tx.query("select status from core.tasks where workspace_id = $1 and id = $2", [ws, t.id]));
+      // One keyed action: the comment, and its answer from the task as it stands in the same transaction (only the owner's word
+      // reopens a closed task), so a replay says what the first run did.
+      const said = await a.act(name, async (w, by) => {
+        await comment(w, t.id, { body: p.body, by: by.actor, effect: by.effect });
+        const { rows } = await w.tx.query("select status from core.tasks where workspace_id = $1 and id = $2", [ws, t.id]);
         const now = z.string().parse(rows[0]?.status);
         if (now === "done" || now === "cancelled") return `commented, but task #${t.number} is ${now} and stays closed; to take it up again, comment with \`reopen: true\` on a task you asked for, or file a new task`;
-        return starts ? "commented" : NO_START;
+        return (await startsWork(w, t.id, a.agent)) ? "commented" : NO_START;
       });
       return ok(z.string().parse(said));
     },

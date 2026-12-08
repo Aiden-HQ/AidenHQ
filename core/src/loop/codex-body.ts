@@ -158,9 +158,10 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         const end = await run(a, `codex:${turn}`, { ...ask, ...prompt });
         if ("kind" in end) {
           const said = `**Couldn't start:** ${end.why}. ${AGAIN}`;
-          // What an earlier turn did still stands: its close, and its report or close note; the comments those turns read are answered.
+          // What an earlier turn did still stands: its close, and its report or close note. A close answers the comments those turns read;
+          // with none, they stay owed.
           const close = carried?.close ? { close: carried.close } : {};
-          for (let t = 1; t < turn; t++) await a.step(`codex:${t}:read`, () => d.inbox.settle({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, item: a.item, authority: a.authority }, sandboxIdOf(a.item, `codex:${t}`)));
+          if (carried?.close) for (let t = 1; t < turn; t++) await a.step(`codex:${t}:read`, () => d.inbox.settle({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, item: a.item, authority: a.authority }, sandboxIdOf(a.item, `codex:${t}`)));
           if (chat) return { reply: said, ...close };
           await a.notice(`refused:${turn}`, said);
           const record = carried?.reported ?? carried?.closeNote;
