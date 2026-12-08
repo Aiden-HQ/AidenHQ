@@ -395,7 +395,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   // `turnsBefore`: for each unanswered read, the model turns that existed when it was answered (the turn that asked for it
   // among them), so a later turn is told from one decided in the same step.
   // On the Codex runtime, its calls as the box made them (`calls`, with what was unanswered before each) and its shell's answers.
-  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; checked: Recorded[]; carried: Set<string>; misses: string[]; unanswered: Unanswered[]; turnsBefore: Set<string>[]; started: Date; batch: Batch; calls: string[]; marked: Marked[]; shell: ShellCounts; missedLines: Set<string>; skills: Set<string> } = { tape: [], uses: new Map(), writes: [], checked: [], carried: new Set(), misses: [], unanswered: [], turnsBefore: [], started: new Date(), batch: [], calls: [], marked: [], shell: noShell(), missedLines: new Set(), skills: new Set() };
+  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; checked: Recorded[]; carried: Set<string>; misses: string[]; unanswered: Unanswered[]; turnsBefore: Set<string>[]; started: Date; batch: Batch; calls: string[]; marked: Marked[]; shell: ShellCounts; missedLines: Set<string>; skills: Set<string>; held: number } = { tape: [], uses: new Map(), writes: [], checked: [], carried: new Set(), misses: [], unanswered: [], turnsBefore: [], started: new Date(), batch: [], calls: [], marked: [], shell: noShell(), missedLines: new Set(), skills: new Set(), held: 0 };
   const unanswered = async (tool: string, why: string) => {
     current.unanswered.push({ at: Date.now(), tool, why });
     // Only this case's turns: those since it started.
@@ -550,6 +550,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
           return { outcome: "failed", error: "not_recorded" };
         }
         (answer.armed ? current.writes : current.checked).push({ connection: w.connection, tool: w.tool, args: w.args });
+        if (answer.armed) current.held++;
         return { outcome: "delivered", result: answer };
       }
       const hit = served(w.connection, w.tool, w.args, false);
@@ -635,8 +636,11 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const core = await startCore(loadConfig({ DATABASE_URL: db.url }), {
     loop: (x) => {
       // The live deploy is the legacy generation read nearest the case: its own tape's, else the store's in the hour before.
+      // The follow-up check asks for waits a module holds (`host.waits`, as the runtime wires it): the replay's modules are its
+      // recorded tools, so what answers is every wait armed so far in this case, by whichever attempt, never one the product re-arms.
       const built = loop.build({
         ...x,
+        host: { modules: () => [...(d.modules ?? [])], skills: () => d.skills, guides: () => new Map(), waits: async () => current.held > 0 },
         deploy: async () => {
           const deploy = running();
           if (deploy) return deploy;
@@ -814,6 +818,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     current.marked = [];
     current.shell = noShell();
     current.missedLines = new Set();
+    current.held = 0;
     // The skills the agent's box holds: its own, as seeded for this case.
     current.skills = new Set(z.array(z.string()).parse((await q("select skills from core.agents where id = $1", [replayed.id]))[0]?.skills ?? []));
     o.clock.at = c.at;

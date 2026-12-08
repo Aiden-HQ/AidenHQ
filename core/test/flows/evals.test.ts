@@ -514,6 +514,30 @@ test("an Intake batch is read inline, a state read is served from the store, and
   }
 }, 120_000);
 
+test("a github_wait armed by one attempt is held for the next attempt's follow-up check, so it is not armed again", async () => {
+  // The owner's wake arms the wait; the reminder's attempt promises a check without arming: the check must see the first attempt's wait.
+  const or = fakeServer({
+    models,
+    route: (_h, body) => {
+      if (text(body).includes("Check the merge.")) return { events: answer("Still open; I'll check back once it merges.") };
+      return outputs(body) === 0 ? { events: calls(call("a", "github__github_wait", { repo: "o/r", number: 3 })) } : { events: answer("Armed.") };
+    },
+  });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "waits");
+  try {
+    const deps = { ...replayDeps(m), tools: new Map([...replayDeps(m).tools, ["github.github_wait", [{ repo: "o/r", number: 3 }]]]) };
+    const inputs = [{ kind: "owner" as const, text: "Watch o/r#3 and tell me when it merges." }, { kind: "reminder" as const, text: "Check the merge." }];
+    const r = await replayAiden(deps, { ...syntheticCase(), inputs });
+    expect(r.failed).toBeUndefined();
+    expect(r.attempts.length).toBeGreaterThan(1);
+    expect(r.writes.filter((x) => x.tool === "github_wait")).toHaveLength(1);
+    expect(text(or.requests.filter((q) => q.path === "/responses").at(-1)?.body ?? {})).not.toContain("nothing is armed to wake you");
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);
+
 test("the agent's module grants its core tools in the replay, and a reminder it sets is an outcome, never run", async () => {
   // The reminder is due half an hour after the recorded moment: long past on the engine's clock, so run it would fire at once.
   const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "core__fleet_status", {}), call("b", "core__remind_at", { at: "2020-01-01T11:30:00Z", note: "Check the venue again." })) } : { events: answer("Looked.") }) });
