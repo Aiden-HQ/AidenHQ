@@ -30,21 +30,6 @@
 .gs-hint { font-size: var(--text-sm); color: var(--muted); }
 .gs-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .gs-skip { justify-self: start; }
-.gs-sample { margin: 0; display: grid; gap: 4px; padding: 12px 14px; border-left: 3px solid var(--accent); border-radius: var(--radius-md); background: var(--accent-soft); font-size: var(--text-body); line-height: 1.5; color: var(--text); }
-.gs-sample span { font-size: var(--text-xs); font-weight: 600; color: var(--accent); }
-.gs-needs { list-style: none; margin: 0; padding: 0; display: grid; border: 1px solid var(--border); border-radius: var(--radius-md); }
-.gs-needs li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; font-size: var(--text-body); font-weight: 600; }
-.gs-needs li + li { border-top: 1px solid var(--border); }
-.gs-setup { display: grid; gap: 10px; }
-.gs-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 10px; }
-.gs-flow { padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); }
-
-/* Everything done: one line with Dismiss. */
-.gs-card.gs-done { grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 14px; }
-.gs-done-mark { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: var(--radius-md); background: var(--working); color: var(--on-solid); }
-.gs-done-text { display: grid; gap: 2px; min-width: 0; }
-.gs-done-text b { font-size: var(--text-lg); }
-.gs-done-text span { font-size: var(--text-body); color: var(--muted); }
 
 /* Ask Aiden: the suggested question, prefilled. */
 .ui-card.gs-ask { gap: 10px; padding: clamp(16px, 1.4vw, 24px); }
@@ -74,9 +59,6 @@
 
 @media (max-width: 560px) {
   .gs-body { padding-left: 14px; }
-  .gs-card.gs-done { grid-template-columns: auto minmax(0, 1fr); }
-  .gs-card.gs-done > .btn { grid-column: 1 / -1; justify-self: start; }
   .gs-tip { flex-wrap: wrap; }
   .gs-tip-text { flex-basis: 100%; }
 }
-.gs-done-skipped { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 4px; }

@@ -31,7 +31,6 @@ import { Icon } from "./ui/icons";
 import { Banner, Button, EmptyState } from "./ui";
 import { accountApi } from "./kernel-account";
 import { keepDeviceKey } from "./phone";
-import { setBoardTimezone } from "./ui/TaskState";
 import "./shell.css";
 
 // Pages off the first screen load as their own chunks (warmed on hover and when the browser is idle: queries.ts).
@@ -363,9 +362,8 @@ export function App() {
   // Tasks' board and writes: the Tasks page, the task page and Home's "Your day" read the one copy.
   const tasks = useTasks(toast, signInNeeded);
   // One board read for the whole frame (tasks-state.ts refreshes it on task and fleet events): Tasks, Home's day, the Agents door's
-  // live dot and spend. Every view's state words read times in its timezone (ui/TaskState.tsx).
+  // live dot and spend.
   const board = tasks.board;
-  setBoardTimezone(board?.timezone);
   setTimeFormat(board?.timeFormat);
 
   // The cache (cache.ts) belongs to the signed-in account; adopting another account empties it, so the board is read again.

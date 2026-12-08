@@ -109,7 +109,7 @@ and `.ui-split` for the work on the left and a rail of `Card`s with `Facts` on t
 | An action | `Button` / `LinkButton`: one `primary` per view (solid brand gradient `--brand-grad`, white text, 600, 40px; never restyle it per page), `quiet` for the least important, `danger` for removal |
 | A list of tasks | `DigestRow` (`cols`: the same row as Home's, in columns), one card of sections as on Tasks |
 | A collection (modules, apps, connections) | `TileGrid` + `Tile` (one target per tile, its action raised above it) |
-| A number and its trend | `StatBlock` (with `bars`) or `BarChart`; a count or cost that changes: `Ticker` |
+| A number and its trend | `StatBlock` (with `bars`); a count or cost that changes: `Ticker` (`ui/Ticker`) |
 | A few label/value facts | `Card` + `Facts`; a usage bar: `Meter` |
 | A form | `Field`, `Input`, `Select`, `Switch`, `Checks`; a setting: `FieldRow`; a model: `ModelPicker` (the one model picker, fed by `useModelCatalog`) |
 | Something new or wrong above the content | `Banner` (`info`, `warn`, `danger`) with one action |
@@ -117,16 +117,13 @@ and `.ui-split` for the work on the left and a rail of `Card`s with `Facts` on t
 | Loading | a skeleton shaped like the content (`Skeleton.tsx`), never a spinner |
 | A short decision | `Dialog`; extra actions: `Menu`; an icon: `Icon` (`ui/icons.tsx`) |
 | A teammate (an agent the owner talks to) | `TeammateChip` (face, "Name · Job"; `faceStateOf` for its state); a face alone: `Face` |
-| A decision that needs the owner | `DecisionRow` (who, question, the draft as `detail`, inline buttons, a receipt with Undo once answered) |
 | A block of Home | `SectionCard` (title, amber `count` of what needs the owner, `meta`, one `action`; `flush` for rows) |
 | What happened while the owner was away | `DigestList` (top three, "All N →") |
-| One item's detail beside its list | `DetailPane` (non-modal, Escape closes, full screen on a phone) |
 | A conversation beside the page (Ask Aiden) | `SidePanel` (header face and actions, composer in `footer`) |
 | Progress through a short flow | `Stepper` ("Step 1 of 3 · label") |
 | A choice shown as cards | `OptionCard` (`radio` or `checkbox`, a real input) |
 | Detail most people skip | `Disclosure` |
 | A keyboard shortcut | `Kbd` |
-| Cards that add columns as the screen grows | `.ui-grid` (`--grid-min`) |
 
 **Layout:** a page's content caps at `--page-max` (1920px) and centres beyond it (the frame's padding, so the scrollbar
 stays at the edge). Grids are fluid: `repeat(auto-fill | auto-fit, minmax(min(100%, X), 1fr))`; never a narrow column.
@@ -173,7 +170,7 @@ inputs are 16px (no zoom).
 ## Rules the lint enforces
 
 `bun run lint` in `core/web` (Oxlint with the Board's plugin `oxlint-plugin.mjs`, and stylelint; CI runs it): no raw colours
-or px font sizes outside `tokens.css`, and no class the kit replaced (`legacy-classes.json`, each with what to use instead).
+or px font sizes outside `tokens.css`, and no browser dialogs.
 
 ## Home
 

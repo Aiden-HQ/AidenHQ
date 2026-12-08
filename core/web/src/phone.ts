@@ -124,12 +124,3 @@ export async function removeDevice(id: string): Promise<void> {
   }
 }
 
-/** Home is open: what the phone was showing is read, so its notifications and the icon badge go. */
-export async function clearDelivered(): Promise<void> {
-  try {
-    await navigator.clearAppBadge?.();
-    const reg = await navigator.serviceWorker?.getRegistration();
-    for (const n of (await reg?.getNotifications()) ?? []) n.close();
-  // ignore: closing notifications is best effort
-  } catch {}
-}
