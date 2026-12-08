@@ -134,6 +134,8 @@ export async function runKernel(env: Env): Promise<void> {
   const net = netPolicy();
   const loop = createLoop({
     models,
+    // ADR 0024: new attempts start on Codex in their computer; `runtimeFor` keeps launcher-less and Claude-plan attempts on the owned loop.
+    runtime: "codex",
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => new Map(),
     guides: () => new Map(),
