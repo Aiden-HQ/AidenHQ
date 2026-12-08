@@ -54,7 +54,8 @@ const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >=
 // What one answer billed, read as it passes: the generation id from its envelope, the usage from its final event (or
 // the whole JSON body), across the Responses, Chat and Messages shapes.
 type Usage = { input: number; cached: number; output: number; cost?: number };
-function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>) {
+// `onFailed`: a stream's failure event (`error`, `response.failed`), which a 200 may carry for a plan limit.
+function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onFailed?: (data: string) => Promise<void>) {
   let gen: string | undefined;
   let usage: Usage | undefined;
   let anthropic: Record<string, unknown> | undefined;
@@ -76,6 +77,7 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>) {
   };
   // `whole`: the answer's whole JSON body (a call without `stream`), whose usage is top-level whatever its shape.
   const take = async (data: string, whole = false) => {
+    if (onFailed && !whole && (data.includes('"response.failed"') || data.includes('"type":"error"') || data.includes('"type": "error"'))) await onFailed(data);
     if (!data.includes('"id"') && !data.includes('"usage"')) return;
     let j: unknown;
     try {
@@ -200,6 +202,14 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
     return provider === "openrouter" ? error(503, "no_upstream_key", "no OpenRouter key is set for this install") : error(503, "no_provider", `this kernel serves no ${provider} calls`);
   }
 
+  // A refusal for the provider's plan limit or a lost sign-in, recorded for the run (its kind, words and reset).
+  const pausedBy = async (status: number, text: string): Promise<Pause | undefined> => {
+    const c = call.paused && d.classify ? d.classify(provider, status, text) : undefined;
+    if (!call.paused || !c || (c.kind !== "quota" && c.kind !== "auth")) return undefined;
+    const p: Pause = { kind: c.kind, message: c.message.slice(0, 300), ...(c.resetAt ? { resetAt: c.resetAt } : {}) };
+    await call.paused(p);
+    return p;
+  };
   const headers: Record<string, string> = { "content-type": "application/json", accept: sse ? "text/event-stream" : "application/json", authorization: `Bearer ${key ?? ""}` };
   if (route === "messages") {
     const version = req.headers.get("anthropic-version");
@@ -245,17 +255,15 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
     await tap.end();
     // Only a whole refusal naming no generation proves nothing ran; a body cut off keeps the hold for the reconciler.
     if (!generation && whole && res.status >= 400) await releaseChild(d.store, c);
-    const why = res.ok || !call.paused || !d.classify ? undefined : d.classify(provider, res.status, text);
-    if (call.paused && why && (why.kind === "quota" || why.kind === "auth")) {
-      await call.paused({ kind: why.kind, message: why.message.slice(0, 300), ...(why.resetAt ? { resetAt: why.resetAt } : {}) });
-      return error(400, why.kind === "quota" ? "provider_paused" : "provider_signed_out", `model calls are paused: ${why.message.slice(0, 300)}`);
-    }
+    const why = res.ok ? undefined : await pausedBy(res.status, text);
+    if (why) return error(400, why.kind === "quota" ? "provider_paused" : "provider_signed_out", `model calls are paused: ${why.message}`);
     return new Response(text, { status: res.ok ? 502 : res.status, headers: { "content-type": res.headers.get("content-type") ?? "application/json" } });
   }
 
   // The plan always streams, whatever the harness asked.
   const streamed = sse || (plan !== undefined && (res.headers.get("content-type") ?? "").includes("text/event-stream"));
-  const tap = usageTap(streamed, stamp);
+  // A failure inside the stream (a 200) pauses the run as a refusal does; the event itself goes on, ending the turn.
+  const tap = usageTap(streamed, stamp, async (data) => void (await pausedBy(200, data)));
   const finish = async () => {
     const { usage } = await tap.end();
     if (usage) {

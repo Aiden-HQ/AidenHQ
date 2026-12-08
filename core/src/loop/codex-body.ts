@@ -40,6 +40,7 @@ const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: 
 // turn does; its markup is never posted.
 const MARKUP_CONTINUE = "Your last answer held tool-call markup as text, so that call was not run. Make the call through your tools now, then answer in plain words.";
 // A turn the provider's pause cut off goes on once the pause is over, on the same thread.
+const PAUSE_MAX_MS = 24 * 3_600_000;
 const PAUSED_CONTINUE = "The model provider paused your last turn (its usage limit or sign-in); it is back now. Continue where you left off.";
 const MARKUP_STOPPED = "**Stopped:** the agent wrote a tool call as text instead of making it, so it did not run.";
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
@@ -210,7 +211,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             await a.step(`codex:${turn}:paused`, async () => {
               const now = d.now().getTime();
               const reset = pause.resetAt ? Date.parse(pause.resetAt) : NaN;
-              return Number.isFinite(reset) && reset > now ? reset : now + (d.pauseMs ?? PAUSE_MS);
+              // A day at most (a weekly limit): the next try meets the pause again if it holds, and keeps the workspace in use.
+              return Math.min(Number.isFinite(reset) && reset > now ? reset : now + (d.pauseMs ?? PAUSE_MS), now + PAUSE_MAX_MS);
             }),
           );
           await a.sleepUntil(`codex:${turn}:paused`, new Date(at), { kind: "model", state: pause.kind, message: pause.message.slice(0, 300) });

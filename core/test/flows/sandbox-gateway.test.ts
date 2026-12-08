@@ -154,7 +154,7 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
       upstream: o.upstream ?? or.url,
       trueUp: async () => 0.25,
       ...(o.chatgpt ? { chatgpt: { send: async (body: Record<string, unknown>) => o.chatgpt!(body) } } : {}),
-      classify: (_p, status, text) => (status === 429 && text.includes("usage_limit_reached") ? { kind: "quota" as const, message: "the plan's limit is reached", resetAt: new Date(2_000_000_000_000).toISOString() } : { kind: "transient" as const, message: text }),
+      classify: (_p, _status, text) => (text.includes("usage_limit_reached") ? { kind: "quota" as const, message: "the plan's limit is reached", resetAt: new Date(2_000_000_000_000).toISOString() } : { kind: "transient" as const, message: text }),
     },
     ...(o.stream ? { agentStream: o.stream } : {}),
     wake: () => void woken++,
@@ -800,6 +800,14 @@ test("a provider's plan limit pauses an agent run: the box is told not to retry 
   expect(((await r.json()) as { error: { type: string } }).error.type).toBe("provider_paused");
   const state = (await w.db.store.pool.query("select run_state from core.sandboxes where id = $1", [w.sbx])).rows[0]?.run_state;
   expect(state).toMatchObject({ paused: { kind: "quota", message: expect.any(String) } });
+  // A limit the plan reports inside a 200 stream pauses the run too; the event itself goes on and ends the turn.
+  await w.db.owner.tx((tx) => tx.query("update core.sandboxes set run_state = null"));
+  const failed = { type: "response.failed", response: { id: "resp_f", error: { code: "usage_limit_reached", message: "limit" } } };
+  const s2 = await world({ agent: {}, provider: "chatgpt", chatgpt: () => new Response(`data: ${JSON.stringify(failed)}\n\n`, { headers: { "content-type": "text/event-stream" } }) });
+  const r2 = await s2.post("/api/v1/responses", { model: MODEL, input: "a", stream: true });
+  expect(await r2.text()).toContain("response.failed");
+  const state2 = (await s2.db.store.pool.query("select run_state from core.sandboxes where id = $1", [s2.sbx])).rows[0]?.run_state;
+  expect(state2).toMatchObject({ paused: { kind: "quota" } });
 });
 
 test("an agent run's streamed text reaches the live preview as the attempt that holds it; a coding session's never does", async () => {

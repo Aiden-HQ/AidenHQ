@@ -293,9 +293,9 @@ export async function loginCommand(argv: string[]): Promise<number> {
   if (rung === "job") return jobLogin({ input: v.in ?? "/aidenhq-in/input.json", result: v.result ?? "/aidenhq-out/result.json" });
   const out = v.out ? resolve(v.out) : "";
   if (!out) { console.error(USAGE); return 2; }
-  // The sign-in's folder is made, private: the skill keeps sign-ins in /tmp/signin, off the workspace volume.
-  mkdirSync(dirname(out), { recursive: true, mode: 0o700 });
   try {
+    // The sign-in's folder is made, private: the skill keeps sign-ins in /tmp/signin, off the workspace volume.
+    mkdirSync(dirname(out), { recursive: true, mode: 0o700 });
     let meta: SessionMeta;
     if (rung === "supplied" && v.app) meta = await suppliedLogin({ app: v.app, out });
     else if (rung === "form" && v.url && v.user && v["password-file"]) meta = await formLogin({ url: v.url, user: v.user, passwordFile: v["password-file"], totpFile: v["totp-file"], out });
