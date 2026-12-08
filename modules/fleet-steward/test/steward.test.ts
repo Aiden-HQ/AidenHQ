@@ -595,6 +595,47 @@ test("an open stuck:/judgement: key whose task reads 404 retires even when the c
   assert.deepEqual(out.recovered, ["judgement:dead", "stuck:dead"]);
 });
 
+test("a legacy 8-hex stuck:/judgement: key retires when its group cannot complete, and only a 404 lets it go; a live 8-hex row and a real id's 503 keep theirs", async () => {
+  const at = new Date(NOW);
+  // The legacy keys an older build wrote: an 8-hex hash where a task id would be. `1a2b3c4d` answers 404 (gone); `9f8e7d6c`
+  // answers a live row (an 8-hex id that names a real task must not retire by accident).
+  const seed = JSON.stringify({ open: {
+    "stuck:1a2b3c4d": { reason: "r", at: ago(1), fired: true },
+    "judgement:1a2b3c4d": { reason: "r", at: ago(1), fired: true },
+    "stuck:9f8e7d6c": { reason: "r", at: ago(1), fired: true },
+    "judgement:9f8e7d6c": { reason: "r", at: ago(1), fired: false },
+    "stuck:real": { reason: "r", at: ago(1), fired: true },
+  }, recovered: [] });
+  const notFound = (id) => { const e = new Error(`kernel GET /api/issues/${id} → 404: Issue not found`); e.status = 404; throw e; };
+  const unavailable = () => { const e = new Error("kernel 503"); e.status = 503; throw e; };
+  const kernelOf = (answer) => ({
+    read: async (p) => { const id = decodeURIComponent(p.split("/")[3]); return answer(id); },
+    call: async () => ({}),
+  });
+  const run = async (answer, mode) => {
+    const kv = kvFrom(seed);
+    const stuck = async () => { if (mode === "throw") throw new Error("state read failed"); return new Promise(() => {}); };
+    await tick(kv, { stuck, judgement: stuck }, async () => true, async () => {}, at, 0, undefined, undefined, { deadlineMs: 20, gone: goneTasks(kernelOf(answer)) });
+    const s = detectorState(kv);
+    return { open: Object.keys(s.open).sort(), recovered: s.recovered.map((r) => r.key).sort() };
+  };
+  const answer = (id) => {
+    if (id === "1a2b3c4d") return notFound(id);
+    if (id === "real") return unavailable();
+    return { id };
+  };
+  for (const mode of ["throw", "hang"]) {
+    const out = await run(answer, mode);
+    // The gone legacy hash's keys retire on the not-completed path, with the recovery only for the one that had been filed.
+    assert.deepEqual(out.open, ["judgement:9f8e7d6c", "stuck:9f8e7d6c", "stuck:real"], `${mode}: the gone legacy keys retire, the live hash and the unknown real id stay`);
+    assert.deepEqual(out.recovered, ["judgement:1a2b3c4d", "stuck:1a2b3c4d"], `${mode}: a filed legacy key recovers, an unfiled one never does`);
+  }
+  // A failed read is unknown for a legacy hash too: nothing retires.
+  const out = await run(() => unavailable(), "throw");
+  assert.deepEqual(out.open, ["judgement:1a2b3c4d", "judgement:9f8e7d6c", "stuck:1a2b3c4d", "stuck:9f8e7d6c", "stuck:real"]);
+  assert.deepEqual(out.recovered, []);
+});
+
 test("a throwing check and one that hangs past the deadline still let the pass finish and write state; their keys stay open while another group's key recovers", async () => {
   const at = new Date(NOW);
   const seed = { open: {
