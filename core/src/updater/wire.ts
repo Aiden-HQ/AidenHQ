@@ -267,10 +267,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       })().finally(() => (listing = undefined))),
     // A deadline, so a hung Docker daemon never keeps the lock; a recreate cut off by it may have happened.
     restart: async (service) => {
-      const at = Date.now();
+      // A monotonic clock: a host clock step never turns a cut-off recreate into a refusal.
+      const at = performance.now();
       const r = await exec([...compose, "up", "-d", "--force-recreate", "--no-deps", service], { timeoutMs: RESTART_MS });
       if (r.code === 0) return;
-      if (Date.now() - at >= RESTART_MS) throw new RestartUnknown(`restarting ${service} took over ${RESTART_MS / 60_000} minutes and was cut off: it may have restarted`);
+      if (performance.now() - at >= RESTART_MS) throw new RestartUnknown(`restarting ${service} took over ${RESTART_MS / 60_000} minutes and was cut off: it may have restarted`);
       throw new Refused(`restarting ${service} failed: ${(r.err || r.out).trim().slice(0, 300)}`);
     },
   };
