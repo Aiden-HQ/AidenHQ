@@ -26,6 +26,4 @@ export const settingsApi = {
   skills: () => kernel.get<Of<typeof C.SkillList>>("/api/skills"),
   /** Retry that refused update (named by its manifest, the one shown): the loop re-runs it through the review as the owner's own request. */
   retryUpdate: (manifestSha256: string) => kernel.post<Of<typeof C.UpdateRetried>>("/api/settings/updates/retry", { manifestSha256 } satisfies In<typeof C.UpdateRetry>),
-  /** A module's on/off is its `module` setting: the route keeps the pinned source with it. */
-  toggleModule: (name: string, on: boolean, base?: number) => kernel.post<Saved>(path`/api/modules/${name}`, { on, ...(base === undefined ? {} : { base }) } satisfies In<typeof C.ModuleToggle>),
 };
