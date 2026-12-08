@@ -105,13 +105,16 @@ test("a run the box killed before its first step (failed, exit 137, zero steps) 
   ins.run("k-fail", "t5", 5_000_800, "failed", 1, JSON.stringify({ steps: [1] }), 5_000_900);
   // A job whose step list retention cleared keeps its count (`stepCount`), so a zero-step kill is still zero after expiry.
   ins.run("k-expired", "t6", 5_001_000, "failed", 137, JSON.stringify({ stepCount: 0, expired: true }), 5_001_100);
+  // A Claude run that spoke (or wrote a plan) then was killed: no steps, but the agent acted, so it is a failure, not a pre-start kill.
+  ins.run("k-said", "t7", 5_001_200, "failed", 137, JSON.stringify({ said: "Looking at the failing test", acted: true }), 5_001_300);
+  ins.run("k-plan", "t8", 5_001_400, "failed", 137, JSON.stringify({ plan: [{ step: "read the test", done: false }] }), 5_001_500);
   records.db.exec("CREATE TABLE wakes (key TEXT PRIMARY KEY, task TEXT, agent TEXT, state TEXT, cause TEXT, at INTEGER, until INTEGER, job TEXT)");
   const brief = work.agent("a7", { since: 0, brief: true }).jobs;
   const full = work.agent("a7", { since: 0 }).jobs;
   const recent = work.activity().recent.filter((r) => r.agent === "a7");
-  assert.deepEqual(brief.map((j) => [j.id, j.exit, j.steps, j.killed_before_start]), [["k-expired", 137, 0, true], ["k-fail", 1, 1, false], ["k-lost", null, 0, false], ["k-term", 143, 0, false], ["k-steps", 137, 3, false], ["k-zero", 137, 0, true]]);
-  assert.deepEqual(full.map((j) => [j.id, j.exit, j.steps, j.killed_before_start]), brief.map((j) => [j.id, j.exit, j.steps, j.killed_before_start]), "the full read agrees with the brief one");
-  assert.deepEqual(recent.map((r) => [r.id, r.exit, r.steps, r.killed_before_start]), brief.map((j) => [j.id, j.exit, j.steps, j.killed_before_start]), "and activity's recent list carries the same fields");
+  assert.deepEqual(brief.map((j) => [j.id, j.exit, j.steps, j.acted, j.killed_before_start]), [["k-plan", 137, 0, true, false], ["k-said", 137, 0, true, false], ["k-expired", 137, 0, false, true], ["k-fail", 1, 1, true, false], ["k-lost", null, 0, false, false], ["k-term", 143, 0, false, false], ["k-steps", 137, 3, true, false], ["k-zero", 137, 0, false, true]]);
+  assert.deepEqual(full.map((j) => [j.id, j.exit, j.steps, j.acted, j.killed_before_start]), brief.map((j) => [j.id, j.exit, j.steps, j.acted, j.killed_before_start]), "the full read agrees with the brief one");
+  assert.deepEqual(recent.map((r) => [r.id, r.exit, r.steps, r.acted, r.killed_before_start]), brief.map((j) => [j.id, j.exit, j.steps, j.acted, j.killed_before_start]), "and activity's recent list carries the same fields");
   // The row itself is kept whole: its state, exit and task are never rewritten.
   assert.deepEqual({ ...records.db.prepare("SELECT state, exit, task FROM jobs WHERE id = 'k-zero'").get() }, { state: "failed", exit: 137, task: "t1" });
 });
@@ -128,8 +131,10 @@ test("the last-3 failing flag leaves a zero-step exit 137 kill out of the window
   for (const [i, id] of ["c0", "c1", "c2"].entries()) ins.run(id, "killed", "failed", 137, "{}", 30 - i);
   // A 137 kill with steps is a real failure and fills a slot: three of them raise the flag.
   for (const [i, id] of ["d0", "d1", "d2"].entries()) ins.run(id, "steps", "failed", 137, JSON.stringify({ steps: [1, 2, 3] }), 30 - i);
+  // A 137 kill after the run spoke (no steps, but it acted) is a real failure too, and fills a slot.
+  for (const [i, id] of ["e0", "e1", "e2"].entries()) ins.run(id, "spoke", "failed", 137, JSON.stringify({ said: "checking the test", acted: true }), 30 - i);
   const a = work.activity();
-  assert.deepEqual(a.failing.map((f) => (f.agent)), ["steps"], "the kill-only agent and the two-real-failures agent raise nothing");
+  assert.deepEqual(a.failing.map((f) => (f.agent)), ["spoke", "steps"], "the kill-only agent and the two-real-failures agent raise nothing");
   assert.deepEqual(a.recent.filter((r) => r.agent === "bad").map((r) => [r.id, r.killed_before_start]), [["b0", false], ["b1", true], ["b2", false]], "the kill row still ends the list with its state and its own flag");
 });
 
@@ -332,7 +337,7 @@ test("an agent's history leaves quiet routine runs out before its limit of 50", 
   // `brief`: the same window and rows, one query's worth of fields, no per-job timeline (three reads each).
   const brief = work.agent("a9", { since: 0, brief: true }).jobs;
   assert.equal(brief.length, 61);
-  assert.deepEqual(Object.keys(brief[0]).sort(), ["agent", "ended_at", "engine", "exit", "id", "killed_before_start", "profile", "saw", "session", "started", "started_at", "state", "steps", "task"]);
+  assert.deepEqual(Object.keys(brief[0]).sort(), ["acted", "agent", "ended_at", "engine", "exit", "id", "killed_before_start", "profile", "saw", "session", "started", "started_at", "state", "steps", "task"]);
 });
 
 test("GET /v1/facts: a module holding kernel.flow-read reads the log after a seq; without since, only its tail", async (t) => {

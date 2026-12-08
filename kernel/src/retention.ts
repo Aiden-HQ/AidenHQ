@@ -51,10 +51,10 @@ function keptCard(card: string): { card: string; paths: string[] } {
   const paths = [...new Set([...c.details.matchAll(/^diff --git a\/(\S+) b\//gm)].map((m) => m[1] as string))];
   return { card: JSON.stringify({ ...c, details: EXPIRED_NOTE, expired: true }), paths };
 }
-/** A job's progress as it stays: the last words, how many steps there were, and the mark. */
+/** A job's progress as it stays: the last words, how many steps there were, whether the agent acted at all, and the mark. */
 export function keptProgress(progress: string) {
   const p = json(progress) ?? {};
-  return JSON.stringify({ ...(typeof p.said === "string" ? { said: p.said.slice(0, SAID_MAX) } : {}), ...(p.saidAt ? { saidAt: p.saidAt } : {}), stepCount: Array.isArray(p.steps) ? p.steps.length : (p.stepCount ?? 0), expired: true });
+  return JSON.stringify({ ...(typeof p.said === "string" ? { said: p.said.slice(0, SAID_MAX) } : {}), ...(p.saidAt ? { saidAt: p.saidAt } : {}), stepCount: Array.isArray(p.steps) ? p.steps.length : (p.stepCount ?? 0), ...(p.acted === true ? { acted: true } : {}), expired: true });
 }
 
 export type Cleared = { records: number; jobs: number; checks: number; bytes: number };

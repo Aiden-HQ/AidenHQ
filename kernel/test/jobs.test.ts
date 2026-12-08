@@ -87,6 +87,28 @@ test("a run exiting 137 with no engine stderr ends naming the sandbox kill and t
   assert.doesNotMatch(v.final, /^Failed \(exit code 137\)\.?$/, "never the bare exit");
 });
 
+// A SIGKILL with no tool call is still the run's work when the engine reported words or a plan: an empty step list never proves the
+// run did nothing (a Claude run records text and `TodoWrite` as no steps), so the kernel marks that it acted.
+test("a run SIGKILLed after it spoke or wrote a plan records that it acted, even with no step", async () => {
+  const box = async () => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 12884901888 });
+  for (const [kind, said] of [["sigkillSaid", /Looking at the failing test/], ["sigkillPlan", null]] as const) {
+    const sb = sandbox();
+    const jobs = inProcess(sb.cfg, {}, undefined, box);
+    const v = await finished(jobs, jobs.run(sb, kind).id);
+    assert.equal(v.state, "failed");
+    assert.equal(v.exit, 137);
+    assert.equal(v.progress.acted, true, `${kind}: the engine reported something of the agent's own`);
+    assert.equal((v.progress.steps ?? []).length, 0, `${kind}: no step was reported, the mark is the proof`);
+    if (said) assert.match(String(v.progress.said), said);
+  }
+  // A kill with no event at all leaves the mark unset: the pre-start termination the counters exclude.
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, box);
+  const v = await finished(jobs, jobs.run(sb, "sigkill").id);
+  assert.equal(v.state, "failed");
+  assert.notEqual(v.progress.acted, true, "nothing of the agent's was reported");
+});
+
 // An engine that returns 128 itself keeps its own error: the kill rule needs the exec's wait EOF for 128, so it is not a sandbox kill.
 test("a plain exit 128 without the exec's WaitPID EOF still ends failed with the engine's own error", async () => {
   const sb = sandbox();

@@ -850,7 +850,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
         if (stuck) out.push({ key: `${a.id}:stuck`, reason: `${a.name}: a run has been running ${mins(age(stuck.started_at, t))} (limit ${mins(limit)})` });
         // A SIGTERM stop (exit 143: a stop, restart or box replaced) is no failure (work.ts), so it is not evidence either
         // way: it leaves the window rather than resetting it, and the agent's last FAILS real outcomes decide. A run the box
-        // killed before its first step (exit 137, zero steps; the kernel's `killed_before_start`) is a runner termination, not
+        // killed before it did anything of the agent's own (exit 137; the kernel's `killed_before_start`) is a runner termination, not
         // an agent decision, so it leaves the window the same way. `admitted` (a job whose box is still cloning) has not
         // finished either, so it fills no slot in that window.
         const finished = mine.filter((j) => !["running", "admitted", "cancelled"].includes(j.state) && !(j.state === "failed" && j.exit === 143) && !j.killed_before_start).slice(0, FAILS);

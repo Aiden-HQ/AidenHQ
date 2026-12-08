@@ -3,7 +3,7 @@
 import { addDays, dayStart, ownerDay } from "@aidenhq/sdk/owner-day";
 
 export interface Closed { id: string; identifier: string; title: string; status: string; assigneeAgentId?: string | null; createdAt?: string | null; completedAt?: string | null; updatedAt: string }
-/** `killed_before_start`: the box killed the run before it recorded a step (exit 137, zero steps): a runner termination, not an agent failure. */
+/** `killed_before_start`: the box killed the run before it did anything of the agent's own (exit 137, no recorded words, plan, step or reply): a runner termination, not an agent failure. */
 export interface Job { state: string; started_at: string | null; task: string; started?: boolean; killed_before_start?: boolean }
 export interface Facts {
   closed: Closed[];

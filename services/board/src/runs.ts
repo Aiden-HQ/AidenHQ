@@ -92,7 +92,7 @@ export interface PastRun {
   startedAt: string | null;
   finishedAt: string | null;
   error: string | null;
-  /** The kernel's `killed_before_start`: the box killed it before any step, so it is no agent failure. */
+  /** The kernel's `killed_before_start`: the box killed it before it did anything of the agent's own, so it is no agent failure. */
   killedBeforeStart: boolean;
 }
 
