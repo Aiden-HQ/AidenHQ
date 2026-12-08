@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
-import { Authority, refuse, SandboxId, WriteId } from "../kinds/index.ts";
+import { refuse, SandboxId, WriteId } from "../kinds/index.ts";
 import { AgentModels, type ProviderId } from "../models/index.ts";
-import { lowest, PolicyRefused } from "../policy/index.ts";
+import { PolicyRefused } from "../policy/index.ts";
 import { sandboxIdOf, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
@@ -175,24 +175,16 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       ),
     );
     if (settled.rowCount) return { close: "done" };
-    // An attempt the owned loop left suspended on its own question resumes here: the stored reply lowers its authority, as the
-    // loop's ask did, before its box (whose calls act with the attempt row's authority) reads that reply on the thread.
-    a.authority = Authority.parse(
-      await a.step("codex:asked", () =>
-        store.tx(async (tx) => {
-          const { rows } = await tx.query(
-            `select t.authority, r.payload->>'authority' as replied from core.attempts t
-             left join core.wait_results r on r.workspace_id = t.workspace_id and r.wait = t.waiting->>'name'
-             where t.workspace_id = $1 and t.id = $2 and t.waiting->>'kind' = 'reply'`,
-            [a.ws, a.attempt],
-          );
-          if (!rows[0]) return a.authority;
-          const authority = lowest([Authority.parse(rows[0].authority), ...(rows[0].replied ? [Authority.parse(rows[0].replied)] : [])]);
-          await tx.query("update core.attempts set waiting = null, authority = $3 where workspace_id = $1 and id = $2", [a.ws, a.attempt, authority]);
-          return authority;
-        }),
+    // An attempt the owned loop left suspended on its own question resumes here: its ask's own continuation settles the wait
+    // (the stored reply, or its expiry, under the task lock and fence) and lowers the attempt's authority to the reply's, before
+    // its box (whose calls act with the attempt row's authority) reads that reply on the thread.
+    const asked = z.string().nullable().parse(
+      await a.step("codex:asked", async () =>
+        (await store.pool.query("select waiting->>'name' as name from core.attempts where workspace_id = $1 and id = $2 and waiting->>'kind' = 'reply'", [a.ws, a.attempt])).rows[0]?.name ?? null,
       ),
     );
+    const askedPrefix = `${a.origKey}:reply:`;
+    if (asked?.startsWith(askedPrefix)) await a.ask(asked.slice(askedPrefix.length), "");
 
     // A self-task holding a write the owner approved sends that same write first; its result goes into the turn. A send whose
     // delivery is unknown stays held: the turn ends, and the owner's word on it is the next input.

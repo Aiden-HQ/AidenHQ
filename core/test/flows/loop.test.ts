@@ -5,6 +5,7 @@ import { AgentPage, boardRoutes, isRaw } from "../../src/board/index.ts";
 import { sandboxCaller } from "../../src/sandbox/index.ts";
 import { assign, createTask, resumeWait } from "../../src/work/index.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { raiseNoComputers } from "../../src/loop/no-computers.ts";
 import { until } from "../until.ts";
 
 // An agent's run (a Codex turn in its computer, ADR 0024) as the work a run does: its tools through the kernel's MCP, what it
@@ -405,13 +406,23 @@ test("an engineer run that only posted status messages and ended on a plan line 
   expect(await w.specs(plain)).toHaveLength(1);
 });
 
-test("a kernel with no agent computers fails each run loudly and keeps the work owed", async () => {
+test("a kernel with no agent computers holds each run with its work owed, and tells the owner once in Needs you", async () => {
   w = await loopWorld({ noComputers: true });
   const agent = await w.agent("worker");
+  const tasks = [await w.task(agent, { title: "do it" }), await w.task(agent, { title: "and this" })];
+  for (const task of tasks) await until("the run waits", async () => (await w?.q("select 1 from core.attempts where task_id = $1 and state = 'running' and waiting->>'kind' = 'timer'", [task]))?.length || undefined);
+  // The work is still owed: nothing was acked, and nothing failed.
+  for (const task of tasks) expect((await w.q("select fails, acked < revision as owed from core.pending where task_id = $1", [task]))[0]).toEqual({ fails: 0, owed: true });
+  const told = await w.q("select t.title, t.status, t.labels, t.assignee_user_id from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'core:no-computers'");
+  expect(told).toEqual([{ title: "Agent runs need agent computers", status: "open", labels: ["needs-response"], assignee_user_id: w.ownerId }]);
+});
+
+test("the first agent run of a kernel with computers closes the owner's task about them", async () => {
+  w = await loopWorld();
+  await w.tx((x) => raiseNoComputers(x));
+  const agent = await w.agent("worker");
+  w.replyAs(agent, { events: answer("Done.") });
   const task = await w.task(agent, { title: "do it" });
-  await until("the run failed", async () => (await w?.attempts(task))?.some((x) => x.state === "failed"));
-  expect((await w.attempts(task))[0]?.why).toContain("runs no agent computers");
-  expect(JSON.stringify(await w.q("select body from events.log where kind = 'notice.owner' and task_id = $1", [task]))).toContain("runs no agent computers");
-  // The work is still owed: the failed item waits for its retry, not acked.
-  expect((await w.q("select fails, acked < revision as owed from core.pending where task_id = $1", [task]))[0]).toEqual({ fails: 1, owed: true });
+  await w.settled(task);
+  expect(await w.q("select t.status from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'core:no-computers'")).toEqual([{ status: "done" }]);
 });

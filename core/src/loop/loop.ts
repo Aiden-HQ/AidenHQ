@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { Models } from "../models/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody } from "../work/index.ts";
@@ -15,6 +16,7 @@ import { createCodexBody, type CodexBodyDeps } from "./codex-body.ts";
 import { codexPrompt } from "./codex-prompt.ts";
 import type { AgentCalls, AgentInbox, AgentRuns } from "../sandbox/index.ts";
 import { codexInbox } from "./codex-input.ts";
+import { clearNoComputers, raiseNoComputers } from "./no-computers.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { AttemptRef } from "../kinds/index.ts";
 
@@ -43,7 +45,6 @@ const legacyTurn: CodexBodyDeps["prompt"] = (c, o) => {
 
 // Every install runs agents in their computers (legacy ran every job in one, kernel/src/sandbox.ts): a kernel with no launcher
 // says so on every run, loudly, and runs nothing.
-const NO_COMPUTERS = "**Couldn't start:** this install runs no agent computers, and every agent runs in its computer. Check the launcher on the server.";
 
 /** Every agent's run (crew, Engineers, owner chat): one turn of its harness in its computer (ADR 0024); `build` binds it to the
  * core's store and billing, and to the module host's modules and skills when the core runs one. */
@@ -69,14 +70,29 @@ export function createLoop(d: LoopDeps): {
       const inbox = codexInbox({ store, attests: d.attests, facts: d.facts });
       const run = runs ? createCodexBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, inbox, prompt: d.codexPrompt ?? legacyTurn, ...(deploy ? { deploy } : {}) }) : undefined;
       if (!run) d.log("loop: this kernel runs no agent computers: no agent can run", {});
+      // A kernel with computers closes the owner's "need agent computers" task with its first run in each workspace.
+      const cleared = new Set<string>();
+      const boxed: AttemptBody | undefined = run
+        ? async (a) => {
+            if (!cleared.has(a.ws)) {
+              cleared.add(a.ws);
+              await a.act("computers-back", (w) => clearNoComputers(w));
+            }
+            return run(a);
+          }
+        : undefined;
       return {
         body:
-          run ??
-          // The run fails, so the work stays owed and is retried on its backoff once the kernel runs computers.
+          boxed ??
+          // The run waits, unacked, an hour at a time: the work stays owed, and the kernel's next start (with its launcher) runs
+          // this same attempt as a box run. The owner is told once, in Needs you.
           (async (a) => {
             d.log("loop: an agent's run can't start: this kernel runs no agent computers", { task: a.task });
-            await a.notice("no-computers", NO_COMPUTERS);
-            throw new Error(NO_COMPUTERS);
+            await a.act("no-computers", (w) => raiseNoComputers(w));
+            for (let i = 0; ; i++) {
+              const at = z.number().parse(await a.step(`no-computers:${i}`, async () => d.now().getTime()));
+              await a.sleepUntil(`no-computers:${i}`, new Date(at + 3_600_000));
+            }
           }),
         // The reviewer of destructive writes, billed and replayed like every other model call of the run.
         review: createReviewer({ store, models: d.models, prompts: d.prompts, billedCall: billing.billedCall, dayStart: (now) => startOfDay(now, d.facts().timezone), now: d.now }),

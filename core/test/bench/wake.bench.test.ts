@@ -72,11 +72,11 @@ test(
     const local = (dbMs: number) => dbMs - performance.timeOrigin - skew;
 
     // The launch request is visible to the launcher when its transaction commits: its `sandbox` notification is the end mark.
-    let notified: number | undefined;
-    const listening = await l.core.store.listen("sandbox", { notify: () => void (notified ??= performance.now()), reconnected: () => undefined });
+    // Each box's first notification, by its id (the channel also carries other boxes' changes).
+    const notified = new Map<string, number>();
+    const listening = await l.core.store.listen("sandbox", { notify: (id) => void (notified.has(id) || notified.set(id, performance.now())), reconnected: () => undefined });
     const rows: { total: number; claim: number; guard: number }[] = [];
     for (let i = 0; i < WAKES; i++) {
-      notified = undefined;
       const boxes = Number((await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n);
       const attempts = (await l.attempts(task)).length;
       await l.tx((x) => comment(x, task, { body: `Message ${i}: what changed since the last update?`, by: l.owner }));
@@ -95,7 +95,8 @@ test(
           )
         )[0],
       );
-      const launched = z.number().parse(notified);
+      const box = String((await l.q("select id from core.sandboxes where task_id = $1 order by created_at desc limit 1", [task]))[0]?.id);
+      const launched = z.number().parse(notified.get(box));
       rows.push({ total: launched - committed, claim: local(t.claimed) - committed, guard: launched - local(t.claimed) });
     }
     await listening.close();
