@@ -20,8 +20,11 @@ const CODEX_IMAGE = "aidenhq-codex-eval:dev";
 const CORE = join(import.meta.dirname, "..");
 const BUILD = `docker build -f core/evals/codex/Dockerfile -t ${CODEX_IMAGE} . (from the repository root)`;
 
+// Every Docker call is bounded: a wedged Docker fails that one call (and its case), never the whole run.
+const DOCKER_MS = 120_000;
+const docker = (args: string[], o: { maxBuffer?: number } = {}) => spawnSync("docker", args, { encoding: "utf8", timeout: DOCKER_MS, killSignal: "SIGKILL", ...o });
 const sh = (cmd: string, args: string[]) => {
-  const r = spawnSync(cmd, args, { encoding: "utf8" });
+  const r = spawnSync(cmd, args, { encoding: "utf8", timeout: DOCKER_MS, killSignal: "SIGKILL" });
   if (r.status !== 0) throw new Error(`${cmd} ${args.slice(0, 3).join(" ")}: ${(r.stderr || r.stdout).trim().slice(0, 300)}`);
   return r.stdout;
 };
@@ -49,7 +52,7 @@ export type CodexEval = { image: string; world(models: Models): Promise<CodexWor
 /** The eval's box network and image check; `world()` starts one launcher per case world. */
 export function codexEval(o: { key: string; image?: string; log?: (msg: string, f?: Record<string, unknown>) => void }): CodexEval {
   const image = o.image ?? CODEX_IMAGE;
-  if (spawnSync("docker", ["image", "inspect", image], { stdio: "ignore" }).status !== 0) throw new Error(`no image ${image}: build it with ${BUILD}`);
+  if (docker(["image", "inspect", image]).status !== 0) throw new Error(`no image ${image}: build it with ${BUILD}`);
   // A launcher retires every CI runner container it finds whose image is not its own: never beside an install's runners.
   if (sh("docker", ["ps", "-aq", "--filter", `label=${LABEL.kind}=runner`]).trim()) throw new Error("this Docker runs AidenHQ CI runners: run the Codex replay on another one");
   const run = randomBytes(3).toString("hex");
@@ -59,7 +62,7 @@ export function codexEval(o: { key: string; image?: string; log?: (msg: string, 
   for (let i = 0; i < 8 && !net; i++) {
     const octet = 10 + Math.floor(Math.random() * 240);
     const n = { bridge: `ahqv${run}`, subnet: `10.232.${octet}.0/24`, gateway: `10.232.${octet}.1` };
-    const made = spawnSync("docker", ["network", "create", "--subnet", n.subnet, "--gateway", n.gateway, "-o", `com.docker.network.bridge.name=${n.bridge}`, "-o", "com.docker.network.bridge.enable_icc=false", name], { stdio: "ignore" });
+    const made = docker(["network", "create", "--subnet", n.subnet, "--gateway", n.gateway, "-o", `com.docker.network.bridge.name=${n.bridge}`, "-o", "com.docker.network.bridge.enable_icc=false", name]);
     if (made.status === 0) net = n;
   }
   if (!net) throw new Error("no free subnet for the eval's box network");
@@ -72,11 +75,11 @@ export function codexEval(o: { key: string; image?: string; log?: (msg: string, 
   // An interrupted run (Ctrl-C) unwinds no world: its launchers, the boxes on its network, their volumes and the network go here.
   const interrupted = () => {
     for (const p of launchers) p.kill();
-    const boxes = spawnSync("docker", ["ps", "-aq", "--filter", `network=${name}`], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
-    const volumes = boxes.flatMap((b) => spawnSync("docker", ["inspect", "-f", '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}', b], { encoding: "utf8" }).stdout.split(/\s+/).filter(Boolean));
-    if (boxes.length) spawnSync("docker", ["rm", "-f", ...boxes], { stdio: "ignore" });
-    if (volumes.length) spawnSync("docker", ["volume", "rm", "-f", ...volumes], { stdio: "ignore" });
-    spawnSync("docker", ["network", "rm", name], { stdio: "ignore" });
+    const boxes = (docker(["ps", "-aq", "--filter", `network=${name}`]).stdout ?? "").split("\n").filter(Boolean);
+    const volumes = boxes.flatMap((b) => (docker(["inspect", "-f", '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}', b]).stdout ?? "").split(/\s+/).filter(Boolean));
+    if (boxes.length) docker(["rm", "-f", ...boxes]);
+    if (volumes.length) docker(["volume", "rm", "-f", ...volumes]);
+    docker(["network", "rm", name]);
     for (const d of dirs) rmSync(d, { recursive: true, force: true });
     process.exit(130);
   };
@@ -86,7 +89,7 @@ export function codexEval(o: { key: string; image?: string; log?: (msg: string, 
     image,
     close() {
       for (const sig of ["SIGINT", "SIGTERM"] as const) process.off(sig, interrupted);
-      spawnSync("docker", ["network", "rm", name], { stdio: "ignore" });
+      docker(["network", "rm", name]);
     },
     async world(models) {
       const [kernelPort, controlPort, boxPort] = [await freePort(), await freePort(), await freePort()];
@@ -150,7 +153,7 @@ export function codexEval(o: { key: string; image?: string; log?: (msg: string, 
           backstopMs: 300,
         }),
         toolTimes(volume) {
-          const out = spawnSync("docker", ["run", "--rm", "-v", `${volume}:/w:ro`, "--entrypoint", "sh", image, "-c", "cat /w/.aidenhq/codex/sessions/*/*/*/*.jsonl 2>/dev/null"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).stdout;
+          const out = docker(["run", "--rm", "-v", `${volume}:/w:ro`, "--entrypoint", "sh", image, "-c", "cat /w/.aidenhq/codex/sessions/*/*/*/*.jsonl 2>/dev/null"], { maxBuffer: 256 * 1024 * 1024 }).stdout;
           return sessionToolTimes(out ?? "");
         },
         async close(boxes) {
@@ -159,10 +162,10 @@ export function codexEval(o: { key: string; image?: string; log?: (msg: string, 
           dirs.delete(state);
           dirs.delete(data);
           for (const b of boxes) {
-            const ids = spawnSync("docker", ["ps", "-aq", "--filter", `label=${LABEL.sandbox}=${b.id}`], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
-            if (ids.length) spawnSync("docker", ["rm", "-f", ...ids], { stdio: "ignore" });
+            const ids = (docker(["ps", "-aq", "--filter", `label=${LABEL.sandbox}=${b.id}`]).stdout ?? "").split("\n").filter(Boolean);
+            if (ids.length) docker(["rm", "-f", ...ids]);
           }
-          for (const v of new Set(boxes.flatMap((b) => (b.volume ? [b.volume] : [])))) spawnSync("docker", ["volume", "rm", "-f", v], { stdio: "ignore" });
+          for (const v of new Set(boxes.flatMap((b) => (b.volume ? [b.volume] : [])))) docker(["volume", "rm", "-f", v]);
           rmSync(data, { recursive: true, force: true });
           rmSync(state, { recursive: true, force: true });
         },

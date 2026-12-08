@@ -1,3 +1,4 @@
+import type { ShellCounts } from "./tape.ts";
 import type { AidenScore, IntakeScore } from "./score.ts";
 
 // The eval report: counts, rates, coverage, model ids and prompt revs, never text. It is what leaves the Mac (the
@@ -9,14 +10,16 @@ export type Report = {
   model: string;
   effort: string;
   prompts: Record<string, string>;
+  // `--judge`: the pairwise judge in place of the checker role.
+  judge?: { model: string; effort: string };
   coverage: { eligible: number; covered: number; rate: number; /** Without the cases whose agent read something the tape never recorded. */ covered_strict: number; rate_strict: number; uncovered: Record<string, number>; unmapped: Record<string, number>; tape_miss: number; /** Replays whose attempt failed or never settled: uncovered, never judged. */ failed: number; /** Aiden: runs without a valid verdict (uncovered); Intake: items without one (scored as misses). */ unscored: number };
   cost: { calls_per_case: number; usd_per_case: number; cached_share: number; fix_share: number; failed: number };
   baseline: { calls_per_case: number; usd_per_case: number; cached_share: number };
   score: IntakeScore | AidenScore;
-  // `--runtime codex`: the shell's answers (from the tape, from the agent's skill files, or not recorded), the
-  // cases with a non-shell miss, Codex's time per tool call, and the score on the cases the loop's run covers.
+  // `--runtime codex`: the shell's lines and outside reads by how each was answered (tape-shell.ts), the cases with a shell
+  // miss and with a non-shell miss, Codex's time per tool call, and the score on the cases the loop's run covers.
   runtime?: "codex";
-  codex?: { shell: { served: number; skill: number; missed: number; cases_missed: number }; other_miss_cases: number; tool_ms: { n: number; p50: number; p90: number }; web_search: "disabled"; loop_cases: AidenScore };
+  codex?: { shell: ShellCounts & { cases_missed: number }; other_miss_cases: number; tool_ms: { n: number; p50: number; p90: number }; web_search: "disabled"; loop_cases: AidenScore };
 };
 
 const median = (xs: readonly number[]) => {
