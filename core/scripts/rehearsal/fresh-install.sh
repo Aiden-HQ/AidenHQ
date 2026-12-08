@@ -6,7 +6,8 @@
 #                                                    ready, a setup link, then `update <same release>` as a no-op
 #   fresh-install.sh restore <backup-dir> <core-release>   a REAL legacy backup (scripts/backup.sh, format 3, taken on the restored
 #                                                    legacy VM) restored by the release's install.sh --restore onto this fresh host, then the
-#                                                    cutover dry run against it. PAPERCLIP_PASSWORD (the old vault's paperclip_owner_password)
+#                                                    Paperclip's dump, an apply, the warehouse (ops/app-deploy.sh deploy warehouse, then
+#                                                    pg_restore of warehouse.dump), the release's updater, and the cutover dry run against it. PAPERCLIP_PASSWORD (the old vault's paperclip_owner_password)
 #                                                    is read from stdin, never argv. Vendors stay dropped: egress is `open` mode (builds work;
 #                                                    Telegram, Meta and every vendor API are dropped and counted) so a carried session
 #                                                    can never connect
@@ -36,24 +37,45 @@ wait_good() {
     sleep 5
   done
 }
+# track_phases <file>: runs beside install.sh (which blocks until the machine is good, so polling after it would only ever see `good`) and
+# appends one "+Ns phase" line per distinct phase the updater's record passes through. Stopped by killing its pid.
+track_phases() {
+  local out="$1" t0 last="" p; t0=$(date +%s); : >"$out"
+  while :; do
+    p="$(status | jq -r .phase 2>/dev/null)"
+    [ -n "$p" ] && [ "$p" != "$last" ] && { last="$p"; echo "+$(( $(date +%s) - t0 ))s $p" >>"$out"; }
+    sleep 1
+  done
+}
+redact() { sed -E 's/(token=)[^ &]+/\1<redacted>/g'; }
 ready() { docker exec aidenhq-kernel-1 aidenhq ready >/dev/null 2>&1 && pass "kernel ready" || bad "kernel not ready"; }
 link() { "$BIN" link 2>&1 | grep -q '^open ' && pass "a setup link is issued" || bad "no setup link"; }
 
 online() {
-  local rel="${1:?online <core-release>}" url="https://github.com/$REPO/releases/download/$1/install.sh"
+  local rel="${1:?online <core-release>}" irc url="https://github.com/$REPO/releases/download/$1/install.sh"
   [ -e /var/lib/aidenhq ] && { bad "this host already has AidenHQ data (a fresh VM is needed)"; done_; }
   bash "$NFT" apply open >/dev/null 2>&1 || info "no egress table (not applied): the VM is open anyway"
   curl -fsSL "$url" -o /root/install.sh && pass "downloaded $rel's own install.sh" || { bad "could not download $url"; done_; }
-  sh /root/install.sh --exposure local --no-tailscale --non-interactive 2>&1 | tail -15 | sed 's/^/     /'
-  [ "${PIPESTATUS[0]}" = 0 ] && pass "install.sh exited 0" || bad "install.sh exited ${PIPESTATUS[0]}"
+  track_phases /root/phases.txt & local tp=$!
+  sh /root/install.sh --exposure local --no-tailscale --non-interactive 2>&1 | tail -15 | redact | sed 's/^/     /'
+  irc=${PIPESTATUS[0]}; [ "$irc" = 0 ] && pass "install.sh exited 0" || bad "install.sh exited $irc"
+  sleep 2; kill "$tp" 2>/dev/null; wait "$tp" 2>/dev/null
+  while read -r l; do info "phase $l"; done </root/phases.txt
+  info "phases seen: $(awk '{printf "%s ", $2}' /root/phases.txt)"
+  [ "$irc" = 0 ] || done_   # a failed install never reaches good: waiting out FRESH_TIMEOUT would only delay (and interleave) the verdict
   wait_good "$rel" && { ready; link; }
-  # The same release again: re-verifies, changes nothing.
-  "$BIN" update "$rel" 2>&1 | tail -2 | sed 's/^/     /'; [ "${PIPESTATUS[0]}" = 0 ] && pass "update of the running release is a no-op that ends good" || bad "update of the running release failed"
-  [ "$(jq -r .phase <<<"$(status)")" = good ] && pass "still good after the no-op update" || bad "not good after the no-op update"
+  # The same release again: `aidenhq-updater update` refuses a release that is not newer (core/src/updater/run.ts), so the no-op is the
+  # installer itself, which for the running release only re-verifies (core/src/updater/install.ts, "the same release only re-verifies").
+  sh /root/install.sh --exposure local --no-tailscale --non-interactive 2>&1 | tail -3 | redact | sed 's/^/     /'; [ "${PIPESTATUS[0]}" = 0 ] && pass "re-running the release's install.sh is a no-op that ends good" || bad "re-running install.sh on the running release failed"
+  [ "$(jq -r .phase <<<"$(status)")" = good ] && [ "$(jq -r .running <<<"$(status)")" = "$rel" ] && pass "still good, still $rel, after the no-op" || bad "not good or not $rel after the no-op"
   done_
 }
 
 restore() {
+  # The lock before the dry run drops every flow opened before it, the ssh session that started this one included: the run carries
+  # on without it (no SIGHUP, writes to the gone terminal ignored) and everything is also in the log.
+  local log=/srv/rehearsal/fresh-restore.log; mkdir -p /srv/rehearsal && chmod 700 /srv/rehearsal; (umask 077; : >>"$log"); trap '' HUP PIPE
+  exec > >(tee --output-error=warn -a "$log") 2>&1; info "also logged to $log (read it there if this session drops at the lock)"
   local bk rel svc pw
   bk="$(cd "${1:?restore <backup-dir> <core-release>}" && pwd)"; rel="${2:?restore <backup-dir> <core-release>}"
   [ -f "$bk/MANIFEST" ] || { bad "$bk is not an AidenHQ backup (no MANIFEST)"; done_; }
@@ -70,8 +92,17 @@ restore() {
   # REHEARSAL_INSTALL_SH: an installer change to prove before it is cut (the release's own copy otherwise).
   if [ -n "${REHEARSAL_INSTALL_SH:-}" ]; then { cp "$REHEARSAL_INSTALL_SH" /root/install.sh || { bad "could not copy $REHEARSAL_INSTALL_SH"; done_; }; info "install.sh from $REHEARSAL_INSTALL_SH, not $rel's"; }
   else curl -fsSL "https://github.com/$REPO/releases/download/$rel/install.sh" -o /root/install.sh || { bad "could not download $rel's install.sh"; done_; }; fi
-  PAPERCLIP_PASSWORD="$pw" AIDENHQ_USER="$svc" sh /root/install.sh --restore "$bk" --exposure local --non-interactive 2>&1 | tail -25 | sed 's/^/     /'
-  [ "${PIPESTATUS[0]}" = 0 ] && pass "install.sh --restore exited 0" || { bad "install.sh --restore exited ${PIPESTATUS[0]}"; done_; }
+  local out rc
+  out="$(PAPERCLIP_PASSWORD="$pw" AIDENHQ_USER="$svc" sh /root/install.sh --restore "$bk" --exposure local --non-interactive 2>&1)"; rc=$?
+  printf '%s\n' "$out" | tail -25 | sed 's/^/     /'
+  # Legacy's setup ends by asking the just-started kernel for a first-run link: on a restored instance the owner exists already (the kernel
+  # answers 409), and a kernel that is not answering yet gives HTTP 000 (seen once on a 7 GB restore; the kernel was healthy a minute later). Everything before that line has
+  # restored the host, so that one message is a warning when the kernel and board are up a minute later; any other failure ends the run.
+  if [ "$rc" != 0 ] && grep -q 'kernel gave no first-run link (HTTP 000' <<<"$out"; then
+    info "install.sh --restore ended at the first-run link (kernel still starting): checking the kernel and board instead"
+    for _ in $(seq 60); do curl -fsS -o /dev/null --max-time 5 http://127.0.0.1:3121/ && { rc=0; break; }; sleep 5; done
+  fi
+  [ "$rc" = 0 ] && pass "install.sh --restore restored the host" || { bad "install.sh --restore exited $rc"; done_; }
   pw=""
   # Paperclip: backup.sh leaves a running instance's database to its dump (restore.sh only prints a note). Import it into the restored
   # Paperclip and compare every table's row count with the counts the backup recorded; then apply, as the operator does after a restore.
@@ -86,18 +117,57 @@ restore() {
       && pass "Paperclip's dump imported" || bad "pg_restore of paperclip.dump failed"
     want="$(cat "$bk/paperclip.counts")"
     got="$(docker run --rm --network "container:$pc" -e PGPASSWORD=paperclip "$pg18" psql -h 127.0.0.1 -p 54329 -U paperclip -d paperclip -At -F ' ' -v ON_ERROR_STOP=1 -c "select table_schema || '.' || table_name, (xpath('/row/c/text()', query_to_xml('select count(*) c from ' || quote_ident(table_schema) || '.' || quote_ident(table_name), false, true, '')))[1]::text from information_schema.tables where table_type = 'BASE TABLE' and table_schema not in ('pg_catalog','information_schema') order by 1" 2>&1)"
-    [ -n "$got" ] && [ "$got" = "$want" ] && pass "every Paperclip table has the backup's row count ($(wc -l <<<"$want") tables)" || bad "Paperclip's row counts differ from the backup's: $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | head -5 | tr '\n' ' ')"
-    runuser -u "$svc" -- bash -c "cd '$home' && ops/aidenhq-apply --wait --force" >/dev/null 2>&1 && pass "apply after the Paperclip import succeeded" || bad "apply after the Paperclip import failed"
+    # The live Paperclip and the kernel write rows of their own (activity_log) in the seconds after an import: a table may have gained rows
+    # since the dump, never lost any, and the table list is the backup's.
+    [ -n "$got" ] && awk 'NR==FNR { w[$1] = $2; n++; next } { g[$1] = $2 } END { if (n != length(g)) exit 1; for (t in w) if (!(t in g) || g[t] < w[t]) exit 1 }' <(printf '%s\n' "$want") <(printf '%s\n' "$got") \
+      && pass "every Paperclip table has at least the backup's row count ($(wc -l <<<"$want") tables)" || bad "Paperclip's row counts differ from the backup's: $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | head -5 | tr '\n' ' ')"
+    # The user's systemd (aidenhq-apply runs as a user unit) needs its runtime dir; the apply's own output is kept in the log.
+    runuser -u "$svc" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$svc")" bash -c "cd '$home' && ops/aidenhq-apply --wait --force" 2>&1 | tail -5 | sed 's/^/     /'
+    [ "${PIPESTATUS[0]}" = 0 ] && pass "apply after the Paperclip import succeeded" || bad "apply after the Paperclip import failed"
   else
     bad "the backup has no paperclip.dump and paperclip.counts: take it with legacy-backup.sh, or Paperclip's tasks are not part of this restore"
+  fi
+  # The warehouse, as legacy's operator docs say (docs/operations/migrate-host.md step 8.3, the warehouse AGENTS.md "Restore"): the
+  # backup skips the live cluster (warehouse.dump carries it) and the warehouse is a stateful app, which apps-mcp's reconcile never
+  # deploys on its own, so the owner's host command deploys it; the next apps-mcp tick creates each source's writer role (a dump
+  # carries no cluster roles); then pg_restore, as the service user (the password is in the vault only it can read).
+  if [ -s "$bk/warehouse.dump" ]; then
+    local wenv=(env XDG_RUNTIME_DIR="/run/user/$(id -u "$svc")") pg17=postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+    # A backup holds no vault, and this host's vault is fresh: apps-mcp refuses to invent the passwords of a warehouse its restored
+    # records say was deployed before ("restore the files"). The cluster is not in the backup either (the dump is logical), so a
+    # fresh pair is right when the old vault is gone: the operator writes the files in place (never via a temp file and mv).
+    runuser -u "$svc" -- bash -c 'd=~/.config/aidenhq/apps/warehouse; mkdir -p "$d"; for k in POSTGRES_PASSWORD READONLY_PASSWORD; do [ -s "$d/$k" ] || head -c 24 /dev/urandom | base64 | tr -d "=+/\n" > "$d/$k"; done' \
+      && info "no old vault: fresh warehouse passwords written (the dump restores into a new cluster)"
+    runuser -u "$svc" -- "${wenv[@]}" bash -c "cd '$home' && ops/app-deploy.sh deploy warehouse" 2>&1 | tail -3 | cut -c1-200 | sed 's/^/     /'
+    [ "${PIPESTATUS[0]}" = 0 ] && pass "ops/app-deploy.sh deploy warehouse: the warehouse is healthy" || bad "ops/app-deploy.sh deploy warehouse failed"
+    runuser -u "$svc" -- "${wenv[@]}" bash -c "for _ in \$(seq 90); do [ \"\$(docker exec app-warehouse-postgres-1 psql -U warehouse -d warehouse -At -c \"select count(*) from pg_roles where rolname like 'src\\_%'\" 2>/dev/null || echo 0)\" -gt 0 ] && exit 0; sleep 5; done; exit 1" \
+      && pass "apps-mcp's first tick created the source roles" || bad "the source roles never appeared after the warehouse deploy"
+    # A dump carries no cluster roles. Each source's writer exists after the first tick, and an app's login after the app's own deploy; the
+    # instance's apps (private repos, no GitHub App on this host) cannot deploy here, so the owners the dump names that the cluster lacks get
+    # an inert login role (no password) that the app's later deploy gives its password to.
+    local wsql=(docker exec -i app-warehouse-postgres-1 psql -U warehouse -d warehouse -At -v ON_ERROR_STOP=1) o
+    # Every role the schema names (an owner or a grantee: a retired source's read role is only ever a grantee) must exist.
+    for o in $(docker run --rm -i "$pg17" pg_restore -s -f - <"$bk/warehouse.dump" | sed -n -e 's/^GRANT .* TO "\{0,1\}\([a-z_][a-z0-9_]*\)"\{0,1\}\( WITH GRANT OPTION\)\{0,1\};$/\1/p' -e 's/^ALTER .* OWNER TO "\{0,1\}\([a-z_][a-z0-9_]*\)"\{0,1\};$/\1/p' | sort -u); do
+      [ "$("${wsql[@]}" -c "select count(*) from pg_roles where rolname = '$o'")" = 1 ] || { "${wsql[@]}" -c "create role \"$o\" login" >/dev/null && info "stub login role $o (its app or source is not deployed on this host)"; }
+    done
+    PGPASSWORD="$(cat "$(getent passwd "$svc" | cut -d: -f6)/.config/aidenhq/apps/warehouse/POSTGRES_PASSWORD")" docker run --rm -i --network host -e PGPASSWORD "$pg17" pg_restore -h 127.0.0.1 -p 5433 -U warehouse -d warehouse --clean --if-exists --exit-on-error <"$bk/warehouse.dump" 2>&1 | head -5 | cut -c1-300 | sed 's/^/     /'
+    [ "${PIPESTATUS[0]}" = 0 ] && pass "warehouse.dump restored" || bad "pg_restore of warehouse.dump failed"
+    got="$(docker exec app-warehouse-postgres-1 psql -U warehouse -d warehouse -At -c "select count(*) from information_schema.tables where table_schema like 'src\_%' and table_type = 'BASE TABLE'" 2>&1)"
+    [ "${got:-0}" -gt 0 ] 2>/dev/null && pass "the restored warehouse holds $got source tables" || bad "the restored warehouse holds no source tables ($got)"
+  else
+    bad "the backup has no warehouse.dump: the warehouse's data is not part of this restore"
   fi
   runuser -u "$svc" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$svc")" systemctl --user is-active aidenhq-kernel >/dev/null && pass "the restored legacy kernel is active" || bad "the restored legacy kernel is not active"
   curl -fsS -o /dev/null --max-time 15 http://127.0.0.1:3121/ && pass "the restored legacy board answers" || bad "the restored legacy board does not answer on 3121"
   info "vendor attempts (dropped): $(bash "$NFT" counters | grep -v -w 0 | tr '\n' ' ')"
   # The cutover's own dry run reads this restored instance: the restore is only real if the next step can use it.
+  # The cutover verb is the release's own updater: fetched and sha256-checked while egress is open (as install.sh does), with every image.
+  bash "$here/prepull.sh" "$rel" 2>&1 | tail -4 | sed 's/^/     /'
+  [ "${PIPESTATUS[0]}" = 0 ] && pass "the release's updater and images are on the host" || { bad "prepull.sh $rel failed"; done_; }
   bash "$NFT" apply lock >/dev/null || { bad "could not lock egress for the dry run"; done_; }
-  bash "$here/cutover-run.sh" dry "$rel" 2>&1 | tail -15 | sed 's/^/     /'
-  [ "${PIPESTATUS[0]}" = 0 ] && pass "the cutover dry run reads the restored instance" || bad "the cutover dry run failed on the restored instance"
+  out="$(bash "$here/cutover-run.sh" dry "$rel" 2>&1)"; rc=$?
+  printf '%s\n' "$out" | grep -E 'host checks pass|dry run: (local module|app) ' | cut -c1-170 | sed 's/^/     /'
+  [ "$rc" = 0 ] && grep -q 'dry run: the host checks pass' <<<"$out" && pass "the cutover dry run reads the restored instance" || { printf '%s\n' "$out" | tail -8 | sed 's/^/     /'; bad "the cutover dry run failed on the restored instance"; }
   done_
 }
 
