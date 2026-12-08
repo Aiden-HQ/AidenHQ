@@ -249,7 +249,7 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
           const refused = await enqueueRoutineWork({ ...work, tx, ws: ctx.ws }, { ...wk, module });
           if (refused) return refused;
           // The filed input is the import's own, and so is the routine's task when the filing made it: verify finds both by this obligation.
-          const { rows } = await tx.query("select task_id from core.inputs where workspace_id = $1 and key = $2 order by at limit 1", [ctx.ws, wk.key]);
+          const { rows } = await tx.query("select i.task_id from core.inputs i join core.agents a on a.workspace_id = i.workspace_id and a.id = i.agent_id where i.workspace_id = $1 and i.key = $2 and a.key = $3 order by i.at limit 1", [ctx.ws, wk.key, wk.agent]);
           await tx.query(
             `insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, task_id) values ($1, $2, $3, 'work', 'module', $4) on conflict do nothing`,
             [ctx.ws, wk.key, `module:${module}`, rows[0]?.task_id ?? null],
