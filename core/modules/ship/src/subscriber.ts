@@ -221,7 +221,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
       if (e.data.label === stopLabel && row?.state === "stopped") await q("update adoptions set state = 'active' where repo = $1 and number = $2", [repo, n]);
       // A member taking `ship` off hands the PR back (legacy): the adoption ends and its fix tasks are told, until a fresh hand-off
       // adopts it again as a new generation. A task's own PR stays its task's.
-      else if (e.data.label === "ship" && row && row.state !== "closed" && row.via !== "task" && !e.bot && (await isMember(ctx, e.repo, e.data.actor ?? ""))) {
+      else if (e.data.label === "ship" && row && row.state !== "closed" && row.via !== "task" && row.task === null && !e.bot && (await isMember(ctx, e.repo, e.data.actor ?? ""))) {
         await q("update adoptions set state = 'closed', held_for = 'handback' where repo = $1 and number = $2", [repo, n]);
         return [...out, ...(await closeFixes(q, e, repo, n, `handed back by @${e.data.actor}`))];
       }

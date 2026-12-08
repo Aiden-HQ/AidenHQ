@@ -26,7 +26,7 @@ connections:
   github:
     transport: { kind: worker }
     tools:
-      read: [github_pr_files, github_pr_threads, github_issue_read, setup_pending]
+      read: [github_pr_files, github_pr_threads, repo_permission, github_issue_read, setup_pending]
       write: [github_pr_review, github_pr_line_comment, github_issue_comment, github_commit_status, pr_setup]
     sends:
       github_pr_review: { none: "a stand-in with no effect" }
@@ -42,6 +42,7 @@ export default { tools: { github: {
   // A list answers for every PR; a path is read at each call, as \`{ "<repo>#<number>": [file, …] }\` (the evals' replay rewrites it per event).
   github_pr_files: (a) => ({ files: Array.isArray(FILES) ? FILES : JSON.parse(readFileSync(FILES, "utf8"))[String(a.repo).toLowerCase() + "#" + a.number] ?? [] }),
   // A path is read at each call, as the threads list the github module answers (the test rewrites it).
+  repo_permission: (a) => ({ member: a.login === "maya" }),
   github_pr_threads: () => (typeof THREADS === "string" ? JSON.parse(readFileSync(THREADS, "utf8")) : THREADS), github_issue_read: () => (__PR__), github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}), pr_setup: () => ({}),
   // The open setup PR the test names (or none): { pr: { number, files } }.
   setup_pending: () => (__PENDING__)

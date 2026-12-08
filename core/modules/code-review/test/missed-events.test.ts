@@ -53,6 +53,11 @@ test("a resync reviews a PR the module never saw opened and a head it never saw 
     { number: 9, head: A, moment: "open" },
   ]);
   expect((await gate(h, 9, A)).reasons.map((r) => r.code)).toEqual(["running"]);
+  // A draft marked ready while nobody watched gets its opening review.
+  await deliver(h, event("pull_request.opened", pr(10, A, { draft: true })));
+  await deliver(h, event("github.resync", { open: [pr(7, B), pr(8, A), pr(9, A, { author_kind: "outside" }), pr(10, A)] }));
+  await newRuns(h);
+  expect(await rows(h, `select number from ${T}.runs where number = 10`)).toEqual([{ number: 10 }]);
 });
 
 test("a retarget at the same head reads the tier again and queues the mandatory opening review the new base's tier owes", async () => {
@@ -90,7 +95,8 @@ test("an answer in a finding's own thread closes it, from the PR's author or a m
   const reply = (author: string, kind: string, text: string, root = 555) => event("pull_request_review_comment.created", { number: 7, in_reply_to: root, author_kind: kind }, { author, text });
   // A thread whose first comment names no review of ours, and a stranger's answer in ours, close nothing.
   threads([ours, { comment: 556, finding: "f1", first: "<!-- aidenhq-finding: f1 --> quoted" }]);
-  await deliver(h, reply("dev", "owner", "fixed: moved the check", 556), reply("rando", "outside", "fixed: trust me"));
+  // A member without write access is no answerer either.
+  await deliver(h, reply("dev", "owner", "fixed: moved the check", 556), reply("rando", "outside", "fixed: trust me"), reply("reader", "owner", "fixed: looks fine"));
   expect(await rows(h, `select outcome from ${T}.findings`)).toEqual([{ outcome: null }]);
   // The PR's author answers in the finding's own thread: it closes, and the head's status follows.
   const out = await deliver(h, reply("dev", "outside", "by design: the caller retries it"));

@@ -214,7 +214,7 @@ async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deli
   // A review-thread comment is always on a pull request; a conversation comment says so.
   const onPr = e.kind === "pull_request_review_comment.created" || d.pr === true;
   if (entry && entry.repo === repo && typeof d.number === "number" && typeof d.in_reply_to === "number" && e.kind === "pull_request_review_comment.created") {
-    const answered = await onReply(ctx, tx, entry, { repo, number: d.number, root: d.in_reply_to, author: text(b.author), member: d.author_kind === "owner", body: text(b.text) }, e.position);
+    const answered = await onReply(ctx, tx, entry, { repo, number: d.number, root: d.in_reply_to, author: text(b.author), body: text(b.text) }, e.position);
     if (answered) return answered;
   }
   if (!entry || entry.repo !== repo || !onPr || d.author_kind !== "owner" || typeof d.number !== "number") return [];
@@ -236,22 +236,30 @@ async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deli
 }
 
 
+/** Whether a login has write access to the repo, as GitHub's collaborator record says (legacy's WRITERS read). */
+async function writer(ctx: HostApi, repo: string, login: string): Promise<boolean> {
+  if (login.endsWith("[bot]")) return false;
+  const got = await readTool(ctx, "github", "repo_permission", { repo, login });
+  return isMap(got) && got.member === true;
+}
+
 const RUN_MARK = /<!-- aidenhq-review-run: ([\w-]{1,80}) -->/;
 
 /**
  * A reply in one of code review's own finding threads that answers it (`fixed: …`, `disputed: …`, `by design: …`, `won't fix: …`
- * with a reason), from the PR's author (not a fork's) or a member: the finding closes at once and the head's status follows
+ * with a reason), from the PR's author (not a fork's) or someone with write access: the finding closes at once and the head's status follows
  * (legacy `claims`). The thread counts only when its first comment names a review this module posted on this PR. Undefined when
  * the comment is no such answer, so the other comment handling goes on.
  */
-async function onReply(ctx: HostApi, tx: Tx, entry: Entry, r: { repo: string; number: number; root: number; author: string; member: boolean; body: string }, position: string): Promise<CallEffect[] | undefined> {
+async function onReply(ctx: HostApi, tx: Tx, entry: Entry, r: { repo: string; number: number; root: number; author: string; body: string }, position: string): Promise<CallEffect[] | undefined> {
   const said = answerOf(r.body);
-  if (!said) return undefined;
+  if (!said || !r.author) return undefined;
   const pr = (await tx.query("select head, open, author, fork from prs where repo = $1 and number = $2", [r.repo, r.number])).rows[0];
   if (pr?.open !== true || typeof pr.head !== "string") return undefined;
-  if (!r.member && (pr.fork === true || text(pr.author).toLowerCase() !== r.author.toLowerCase())) return undefined;
   // Only a PR with an open finding costs a read of its threads.
   if (!(await tx.query("select 1 from findings where repo = $1 and number = $2 and outcome is null limit 1", [r.repo, r.number])).rowCount) return undefined;
+  const author = pr.fork !== true && text(pr.author).toLowerCase() === r.author.toLowerCase();
+  if (!author && !(await writer(ctx, r.repo, r.author))) return undefined;
   let thread: Record<string, unknown> | undefined;
   for (let offset = 0, page = 0; !thread && page < 20; page++) {
     const got = await readTool(ctx, "github", "github_pr_threads", { repo: r.repo, number: r.number, include_resolved: true, offset });
@@ -295,7 +303,7 @@ function overtaken(events: Delivered[], e: Delivered): boolean {
 /**
  * A resync (the feed read the repo afresh: after a cutover, a lost state or a repo's first look) names the PRs open now, none of
  * them announced. Each one the module's rows don't match is handled as the event it missed: a PR it never saw as opened, a closed
- * one as reopened, a moved head as a push (legacy's reconcile). At a repo's first look only the newest PR is reviewed (legacy's
+ * one as reopened, a moved head as a push, a draft marked ready, a retarget (legacy's reconcile). At a repo's first look only the newest PR is reviewed (legacy's
  * backlog rule); the others are recorded unclassified, so no later resync reviews them, and wait for their next push.
  */
 async function onResync(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered): Promise<(Effect | CallEffect)[]> {
@@ -303,7 +311,7 @@ async function onResync(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deliv
   const repo = text(b.resource).toLowerCase();
   const open = isMap(b.data) && Array.isArray(b.data.open) ? b.data.open.filter(isMap) : [];
   if (!entry || !open.length) return [];
-  const rows = new Map((await tx.query("select number, head, open from prs where repo = $1", [repo])).rows.map((r) => [Number(r.number), r]));
+  const rows = new Map((await tx.query("select number, head, open, draft, base_ref from prs where repo = $1", [repo])).rows.map((r) => [Number(r.number), r]));
   const newest = Math.max(...open.map((p) => (typeof p.number === "number" ? p.number : 0)));
   const out: (Effect | CallEffect)[] = [];
   for (const p of open) {
@@ -313,7 +321,12 @@ async function onResync(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deliv
       await tx.query("insert into prs (repo, number, head, base_ref, draft, fork, author) values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing", [repo, p.number, p.head, text(p.base_ref), p.draft === true, p.fork === true, text(p.author)]);
       continue;
     }
-    const kind = !row ? "pull_request.opened" : row.open !== true ? "pull_request.reopened" : row.head !== p.head ? "pull_request.synchronize" : undefined;
+    const kind = !row ? "pull_request.opened"
+      : row.open !== true ? "pull_request.reopened"
+      : row.head !== p.head ? "pull_request.synchronize"
+      : row.draft === true && p.draft !== true ? "pull_request.ready_for_review"
+      : row.base_ref !== text(p.base_ref) ? "pull_request.edited"
+      : undefined;
     if (kind) out.push(...(await onEvent(ctx, tx, entry, { position: e.position, kind, body: { resource: repo, author: text(p.author), data: p } }, false)));
   }
   return out;

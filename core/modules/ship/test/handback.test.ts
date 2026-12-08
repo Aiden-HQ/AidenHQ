@@ -64,6 +64,8 @@ test("a task's own PR is not handed back by a label removal", async () => {
   await h.facts({ task: "t7", checks: { state: "red", failing: 1 } });
   await feed(h, event("pull_request.opened", { number: 9, head: "h1" }, { author: "aidenhq[bot]" }));
   expect((await state(h))?.state).toBe("active");
+  // A member's label on it and its removal leave it the task's.
+  await feed(h, event("pull_request.labeled", { number: 9, label: "ship", actor: "maya" }));
   await feed(h, event("pull_request.unlabeled", { number: 9, label: "ship", actor: "maya" }));
   expect((await state(h))?.state).toBe("active");
 });
