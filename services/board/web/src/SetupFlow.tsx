@@ -335,7 +335,7 @@ function FlowBody({ flow, change, waiting, board, reload, onDone, onSignIn, inli
                 <p className="setup-hint" role="status">Finishing connection…</p>
               ) : secretsDone ? (
                 flow.signin ? (
-                  <ConnectButton c={{ id: flow.signin, label: flow.title, signIn: { state: "missing", offer: flow.scopes, mode: flow.signin_mode } }} variant="primary" />
+                  <ConnectButton c={{ id: flow.signin, label: flow.title, signIn: { state: "missing", offer: flow.scopes, firstPick: flow.firstPick, mode: flow.signin_mode } }} variant="primary" />
                 ) : connect === "/google/connect" ? (
                   <GoogleButton word={`Connect ${flow.title}`} web={flow.redirect_via === "callback"} variant="primary" />
                 ) : (

@@ -1,5 +1,9 @@
 import { request } from "node:http";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AddressInfo } from "node:net";
+import { stringify as toYaml } from "yaml";
 import pino from "pino";
 import { afterAll, beforeAll, expect, it } from "bun:test";
 import { createApp, readOnlyScopes } from "../src/app.js";
@@ -143,6 +147,94 @@ it("a first connect starts the sign-in with the recommended scopes: no picker; a
   expect(seen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/acme/callback", scopes: ["read:things", "write:things"] } });
 });
 
+it("a first connect whose recommended set includes a writing scope opens the picker, and unticking it starts the sign-in without it", async () => {
+  const jiraSeen: { path: string; body: unknown }[] = [];
+  const jira = new McpAuth("Jira", "http://jira", "t", undefined, (async (u: string | URL, init?: RequestInit) => {
+    const path = new URL(String(u)).pathname;
+    jiraSeen.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (path === "/auth/status") return Response.json({ state: "missing", configured: true, since: "2026-11-30T00:00:00Z" });
+    // Atlassian offers more than Connect recommends; the recommended set names the reads and both writes.
+    if (path === "/auth/scopes") return Response.json({ supported: ["read:me", "read:jira:agent-interface", "search:jira:agent-interface", "read:confluence:agent-interface", "write:jira:agent-interface", "write:confluence:agent-interface", "manage:jira-configuration"], recommended: ["read:me", "read:jira:agent-interface", "search:jira:agent-interface", "read:confluence:agent-interface", "write:jira:agent-interface", "write:confluence:agent-interface"] });
+    if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=j" });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch);
+  const app = createApp({ records, paperclip: {} as Paperclip, store: new Store(":memory:"), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", signIns: [signIn("jira", jira)], session: () => ({ accountId: "owner", role: "admin" as const }), allowedHosts: ["localhost:3121"], mode: "lan" });
+  await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+  const port = (app.address() as AddressInfo).port;
+  const base = `http://127.0.0.1:${port}`;
+  const go = (path: string) => new Promise<{ status: number; location?: string; body: string }>((resolve, reject) => {
+    const r = request(`${base}${path}`, { headers: { host: "localhost:3121" } }, (res) => { let b = ""; res.on("data", (c) => (b += c)); res.on("end", () => resolve({ status: res.statusCode!, location: res.headers.location, body: b })); });
+    r.on("error", reject);
+    r.end();
+  });
+  try {
+    // A first connect whose recommended set has writes does not start the vendor: it opens the picker (the dialog).
+    const first = await go("/jira/connect");
+    expect(first).toMatchObject({ status: 302, location: "/#/settings/connections?connect=jira" });
+    expect(jiraSeen.some((x) => x.path === "/auth/start")).toBe(false);
+    // The dialog reads the offer and opens the picker on it (writes ticked, so the owner can untick them).
+    const view = JSON.parse((await go("/api/sign-ins/jira")).body);
+    expect(view).toMatchObject({ state: "missing", firstPick: true, scopes: { recommended: ["read:me", "read:jira:agent-interface", "search:jira:agent-interface", "read:confluence:agent-interface", "write:jira:agent-interface", "write:confluence:agent-interface"] } });
+    // Continue with the writes unticked asks only the read scopes.
+    const readOnly = await go("/jira/connect?picked=1&scope=read%3Ame&scope=read%3Ajira%3Aagent-interface&scope=search%3Ajira%3Aagent-interface&scope=read%3Aconfluence%3Aagent-interface");
+    expect(readOnly).toMatchObject({ status: 302, location: "https://auth.example.com/authorize?state=j" });
+    expect(jiraSeen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/jira/callback", scopes: ["read:me", "read:jira:agent-interface", "search:jira:agent-interface", "read:confluence:agent-interface"] } });
+  } finally {
+    void app.close();
+  }
+});
+
+it("the module connection list marks a first connect that must pick its scopes, so its tile opens the dialog not a tab", async () => {
+  const jira = new McpAuth("Jira", "http://jira", "t", undefined, (async (u: string | URL) => {
+    const path = new URL(String(u)).pathname;
+    if (path === "/auth/status") return Response.json({ state: "missing", configured: true, since: "2026-11-30T00:00:00Z" });
+    if (path === "/auth/scopes") return Response.json({ supported: ["read:me", "write:jira:agent-interface", "manage:jira-configuration"], recommended: ["read:me", "write:jira:agent-interface"] });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch);
+  const lapsed = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: string | URL) => {
+    const path = new URL(String(u)).pathname;
+    if (path === "/auth/status") return Response.json({ state: "expired", configured: true, since: "2026-11-30T00:00:00Z" });
+    if (path === "/auth/scopes") return Response.json({ supported: ["read", "write"], recommended: ["read", "write"] });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch);
+  const readOnly = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: string | URL) => {
+    const path = new URL(String(u)).pathname;
+    if (path === "/auth/status") return Response.json({ state: "missing", configured: true, since: "2026-11-30T00:00:00Z" });
+    if (path === "/auth/scopes") return Response.json({ supported: ["read", "write"], recommended: ["read"] });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch);
+  // /api/settings/connections lists the compiled connections: these three, each module's own.
+  const dir = mkdtempSync(join(tmpdir(), "connect-modules-"));
+  const servers = Object.fromEntries(["jira", "lapsed", "readonly"].map((name) => [name, { url: `http://${name}`, tools: { read: ["ping"], write: [] } }]));
+  writeFileSync(join(dir, "paperclip.yaml"), toYaml({ mcp_servers: servers, agents: {} }));
+  writeFileSync(join(dir, "modules.json"), JSON.stringify(["jira", "lapsed", "readonly"].map((name) => ({ name, enabled: true, connections: [name] }))));
+  // The board reads the compiled settings and the module catalog from these paths at each request.
+  const before = { config: process.env.BOARD_PAPERCLIP_CONFIG, modules: process.env.BOARD_MODULES_FILE };
+  process.env.BOARD_PAPERCLIP_CONFIG = join(dir, "paperclip.yaml");
+  process.env.BOARD_MODULES_FILE = join(dir, "modules.json");
+  const restore = () => {
+    if (before.config === undefined) delete process.env.BOARD_PAPERCLIP_CONFIG;
+    else process.env.BOARD_PAPERCLIP_CONFIG = before.config;
+    if (before.modules === undefined) delete process.env.BOARD_MODULES_FILE;
+    else process.env.BOARD_MODULES_FILE = before.modules;
+  };
+  const app = createApp({ records, paperclip: {} as Paperclip, store: new Store(":memory:"), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", signIns: [signIn("jira", jira), signIn("lapsed", lapsed), signIn("readonly", readOnly)], session: () => ({ accountId: "owner", role: "admin" as const }), allowedHosts: ["localhost:3121"], mode: "lan" });
+  await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+  const port = (app.address() as AddressInfo).port;
+  try {
+    const list = await new Promise<string>((resolve, reject) => request(`http://127.0.0.1:${port}/api/settings/connections`, { headers: { host: "localhost:3121" } }, (res) => { let b = ""; res.on("data", (c) => (b += c)); res.on("end", () => resolve(b)); }).on("error", reject).end());
+    const rows = (JSON.parse(list) as { connections: { name: string; signIn: { firstPick?: boolean } | null }[] }).connections;
+    const signIn = (name: string) => rows.find((r) => r.name === name)?.signIn;
+    // A first connect whose recommended set names a write is marked; a lapsed one and a reads-only recommendation are not.
+    expect(signIn("jira")).toMatchObject({ firstPick: true });
+    expect(signIn("lapsed")).not.toHaveProperty("firstPick");
+    expect(signIn("readonly")).not.toHaveProperty("firstPick");
+  } finally {
+    void app.close();
+    restore();
+  }
+});
+
 it("sends a failed sign-in back to its Connect dialog, the reason in the address", async () => {
   const denied = await get("/acme/callback?state=s&error=access_denied");
   expect(denied.status).toBe(302);
@@ -185,6 +277,57 @@ it("offers the scopes a signed-in connection already grants, so the picker opens
   const view = JSON.parse((await get("/api/sign-ins/acme")).body);
   signedIn = false;
   expect(view.scopes).toEqual({ supported: ["read:things", "write:things"], recommended: ["read:things"], granted: ["read:things", "write:things"] });
+});
+
+it("a lapsed sign-in keeps its recorded scopes, so Reconnect starts from them and never adds a write it lost", async () => {
+  // The token's scope is still on record while its refresh is refused (`expired`): the picker opens on that grant.
+  const lapsed = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: string | URL) => {
+    const path = new URL(String(u)).pathname;
+    // Its recorded scope is the grant the picker is seeded from, so the reconnecting owner sees exactly what they hold.
+    if (path === "/auth/status") return Response.json({ state: "expired", configured: true, since: "2026-11-30T00:00:00Z", scope: "read:things offline_access", accounts: [{ id: "T1", label: "One", state: "expired", primary: true, scope: "read:things offline_access" }] });
+    if (path === "/auth/scopes") return Response.json({ supported: ["read:things", "write:things"], recommended: ["read:things", "write:things"] });
+    if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=e" });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch);
+  const app = createApp({ records, paperclip: {} as Paperclip, store: new Store(":memory:"), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", signIns: [signIn("lapsed", lapsed)], session: () => ({ accountId: "owner", role: "admin" as const }), allowedHosts: ["localhost:3121"], mode: "lan" });
+  await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+  const port = (app.address() as AddressInfo).port;
+  try {
+    const view = await new Promise<string>((resolve, reject) => request(`http://127.0.0.1:${port}/api/sign-ins/lapsed`, { headers: { host: "localhost:3121" } }, (res) => { let b = ""; res.on("data", (c) => (b += c)); res.on("end", () => resolve(b)); }).on("error", reject).end());
+    // The lapsed token's recorded read-only grant seeds the picker, so it never falls back to the recommended write.
+    expect(JSON.parse(view)).toMatchObject({ state: "expired", scopes: { supported: ["read:things", "write:things"], recommended: ["read:things", "write:things"], granted: ["read:things"] } });
+    const again = await new Promise<{ status: number; location?: string }>((resolve, reject) => request(`http://127.0.0.1:${port}/lapsed/connect`, { headers: { host: "localhost:3121" } }, (res) => (res.resume(), resolve({ status: res.statusCode!, location: res.headers.location }))).on("error", reject).end());
+    // A connected one is "Change access": the picker opens, never a straight sign-in that would ask the recommended writes.
+    expect(again).toMatchObject({ status: 302, location: "/#/settings/connections?connect=lapsed" });
+  } finally {
+    void app.close();
+  }
+});
+
+it("a lapsed sign-in that records no scope starts from nothing, never from the newly recommended write", async () => {
+  // A token response that omitted `scope` is valid OAuth: an expired sign-in then has no grant to seed the picker from.
+  const lapsed = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: string | URL) => {
+    const path = new URL(String(u)).pathname;
+    if (path === "/auth/status") return Response.json({ state: "expired", configured: true, since: "2026-11-30T00:00:00Z" });
+    if (path === "/auth/scopes") return Response.json({ supported: ["read:things", "write:things"], recommended: ["read:things", "write:things"] });
+    if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=n" });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch);
+  const app = createApp({ records, paperclip: {} as Paperclip, store: new Store(":memory:"), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", signIns: [signIn("noscope", lapsed)], session: () => ({ accountId: "owner", role: "admin" as const }), allowedHosts: ["localhost:3121"], mode: "lan" });
+  await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+  const port = (app.address() as AddressInfo).port;
+  const go = (path: string) => new Promise<{ status: number; location?: string; body: string }>((resolve, reject) => {
+    request(`http://127.0.0.1:${port}${path}`, { headers: { host: "localhost:3121" } }, (res) => { let b = ""; res.on("data", (c) => (b += c)); res.on("end", () => resolve({ status: res.statusCode!, location: res.headers.location, body: b })); }).on("error", reject).end();
+  });
+  try {
+    // The view carries no `granted` (nothing is known to be held): the picker starts from nothing, not from `recommended`.
+    expect(JSON.parse((await go("/api/sign-ins/noscope")).body)).toMatchObject({ state: "expired", scopes: { supported: ["read:things", "write:things"], recommended: ["read:things", "write:things"] } });
+    expect(JSON.parse((await go("/api/sign-ins/noscope")).body).scopes).not.toHaveProperty("granted");
+    // A plain Reconnect opens the picker (the saved account's), never a straight start that would ask the recommended write.
+    expect(await go("/noscope/connect")).toMatchObject({ status: 302, location: "/#/settings/connections?connect=noscope" });
+  } finally {
+    void app.close();
+  }
 });
 
 // Loopback + paste (owner, 2026-11-18): a sign-in returns to http://localhost:3121 by default, which a company's domain allowlist

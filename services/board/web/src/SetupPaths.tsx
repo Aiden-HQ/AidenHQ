@@ -86,7 +86,7 @@ export function SetupPaths({ flow, waiting, board, org, reload, fail, restartFor
       ) : waiting ? (
         <p className="setup-hint" role="status">Finishing connection…</p>
       ) : clientReady && flow.signin ? (
-        <ConnectButton c={{ id: flow.signin, label: flow.title, signIn: { state: "missing", offer: flow.scopes, mode: flow.signin_mode } }} variant="primary" />
+        <ConnectButton c={{ id: flow.signin, label: flow.title, signIn: { state: "missing", offer: flow.scopes, firstPick: flow.firstPick, mode: flow.signin_mode } }} variant="primary" />
       ) : (
         <>
           <p className="setup-hint">Make the app first; then connect here and allow access.</p>

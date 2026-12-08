@@ -1,10 +1,20 @@
 import pino from "pino";
 import { describe, expect, it } from "bun:test";
-import { siteCloudId, siteHooks } from "../src/site.js";
+import { SCOPES, siteCloudId, siteHooks } from "../src/site.js";
 
 const site = "https://acme.atlassian.net";
 const sites = (url: string) => ({ content: [{ type: "text", text: JSON.stringify({ data: { resources: [{ cloudId: "fdd7", url, products: [{ id: "jira", access: "read-only" }] }] } }) }] });
 const tool = (name: string, props: Record<string, object>) => ({ name, inputSchema: { type: "object" as const, properties: props, required: Object.keys(props) } });
+
+describe("the scopes Connect asks for", () => {
+  it("recommends Jira and Confluence writes as well as reads, so they are ticked by default and can be unticked", () => {
+    expect(SCOPES).toContain("write:jira:agent-interface");
+    expect(SCOPES).toContain("write:confluence:agent-interface");
+    // The reads stay, so unticking the writes leaves a working read-only sign-in.
+    expect(SCOPES).toContain("read:jira:agent-interface");
+    expect(SCOPES).toContain("search:confluence:agent-interface");
+  });
+});
 
 describe("the site pin", () => {
   it("finds the cloudId under data.resources (Atlassian's shape, 2026-11), and only for the configured site", () => {

@@ -113,6 +113,16 @@ export function readOnlyScopes(supported: readonly string[]): string[] {
     return words.some((w) => READ_WORDS.has(w)) && !words.some((w) => w === "all" || w === "access" || w === "write" || w === "manage");
   });
 }
+
+/** Whether a scope changes things (a write, or one that can't be classified as a read). */
+const changingScope = (scope: string) => readOnlyScopes([scope]).length === 0;
+/**
+ * Whether a first connect must open the picker: the vendor names a recommended set narrower than what it offers, and that set
+ * includes a scope that changes things (Jira's writes by default), so the owner can untick it before signing in. Where the
+ * recommended set is everything the vendor offers, the read-only rule (`readOnlyScopes`) stands instead.
+ */
+const firstPicksScopes = (offer: { supported: string[]; recommended: string[] } | undefined) =>
+  Boolean(offer && offer.supported.length > 1 && offer.recommended.length < offer.supported.length && offer.recommended.some(changingScope));
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 export interface SignIn { id: string; label: string; connect: string; callback: string; mode?: "redirect" | "device" | "qr"; disconnect?: boolean; phone?: boolean; redirect: Redirect; namedHost?: boolean; alsoLoopback?: boolean; missing: string; stopped: string; fields: SetupField[]; auth: McpAuth }
 
@@ -2125,7 +2135,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       ),
     ]);
     // Its Connect: the picker first where the proxy offers a choice of scopes, and the per-install values first while it has none.
-    const signIns = Object.fromEntries(states.map((s) => [s.id, s.status && { ...s.status, id: s.id, offer: s.offer, ...(s.mode === "device" || s.mode === "qr" ? { mode: s.mode } : {}), ...(s.disconnect ? { disconnect: true as const } : {}), ...signInFields(s) }] as const));
+    const signIns = Object.fromEntries(states.map((s) => [s.id, s.status && { ...s.status, id: s.id, offer: s.offer, ...(s.firstPick ? { firstPick: true as const } : {}), ...(s.mode === "device" || s.mode === "qr" ? { mode: s.mode } : {}), ...(s.disconnect ? { disconnect: true as const } : {}), ...signInFields(s) }] as const));
     // Whether the Google sign-in returns to the board's own callback (a Web client on an https board) or to the loopback page
     // pasted back (a Desktop client, or a board without https). The settings page and its dialog show it in words (Connect.tsx).
     // Per account, its own client decides a reconnect's redirect, so the dialog says what the account's client does.
@@ -2149,7 +2159,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // connector keeps the address, not the token).
     const lapsed = seen?.state === "missing" && seen.configured && x.fields.length && (x.mode ?? "redirect") === "redirect" && Boolean(store.meta(`signin_landed:${x.id}`));
     const status = lapsed ? { ...seen, state: "expired" as const, detail: "Sign in again so agents can use it." } : seen;
-    return { ...x, status: status?.lines ? { ...status, lines: undismissed(x.id, status.lines) } : status, offer: await x.auth.offers() };
+    const offer = await x.auth.offers();
+    // A first connect (never connected, no per-install value missing) whose recommended set includes a scope that changes
+    // things opens the picker in its own dialog; the Connect button reads this to open the dialog rather than a tab.
+    const firstPick = offer && status?.state === "missing" && !asksValues(status) && firstPicksScopes(await x.auth.scopes());
+    return { ...x, status: status?.lines ? { ...status, lines: undismissed(x.id, status.lines) } : status, offer, firstPick };
   }));
 
   /** What a Connect asks first: every field while values are missing, else its address fields (shown with the saved one, to change). */
@@ -2185,10 +2199,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         // workspace, or an app named by client_id, has its own app, so the organisation's read-only limit doesn't apply to it.
         const governed = !which.client_id && (!which.account || status?.accounts?.find((a) => a.id === which.account)?.primary === true);
         const offer = offered && module && governed && appliedOrganisation(module)?.read_only?.includes(module) ? { supported: offered.recommended, recommended: offered.recommended } : offered;
-        // Signed in: the picker opens on what the token grants now, not on the recommended set.
-        const held = which.client_id ? "" : which.account ? (status?.accounts?.find((a) => a.id === which.account)?.scope ?? "") : (status?.scope ?? "");
+        // Signed in (or lapsed, its recorded token still naming its scopes): the picker opens on what it grants, not the recommended
+        // set. A never-connected sign-in records no scope, so its held list is empty and the picker falls back to the recommended one.
+        const heldFor = (state: string | undefined) => (which.client_id ? "" : which.account ? (status?.accounts?.find((a) => a.id === which.account)?.scope ?? "") : (status?.scope ?? ""));
         // A targeted account opens on its own grant, whatever the primary's state.
-        const granted = (which.account || status?.state === "ok") && offer ? held.split(/[\s,]+/).filter((x) => x && x !== "offline_access" && offer.supported.includes(x)) : [];
+        const granted = offer ? heldFor(status?.state).split(/[\s,]+/).filter((x) => x && x !== "offline_access" && offer.supported.includes(x)) : [];
         // Each address field with the one saved (shown again when the vendor refuses it) and a guess from the signed-in email.
         const who = s.fields.length && opts.accounts ? await opts.accounts.sessionOf(req) : null;
         const none = { values: {} as Record<string, string>, restarted: {} as Record<string, string> };
@@ -2208,6 +2223,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           restarted: setup.restarted,
           fields,
           scopes: offer && offer.supported.length > 1 ? { ...offer, ...(granted.length ? { granted } : {}) } : null,
+          // A first connect opens the picker when its recommended set includes a scope that changes things, so it can be unticked.
+          ...(status?.state === "missing" && firstPicksScopes(offer) ? { firstPick: true } : {}),
           state: status?.state ?? "unknown",
           mode: s.mode ?? "redirect",
           ...(s.disconnect ? { disconnect: true } : {}),
@@ -3039,8 +3056,10 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const signIns = Object.fromEntries(await Promise.all(data.connections.filter((c) => c.origin === "form" && c.auth.mode === "oauth").map(async (c) => {
           const auth = allSignIns().find((x) => x.id === c.name)?.auth;
           const st = await auth?.status(0);
-          // Its scopes on offer: Reconnect opens the picker rather than signing straight in, as a module's does.
-          return [c.name, st ? { state: st.state, configured: st.configured, since: st.since, offer: (await auth!.offers()) || undefined, ...(st.detail ? { detail: st.detail } : {}) } : null] as const;
+          // Its scopes on offer: Reconnect opens the picker rather than signing straight in, as a module's does; a first connect
+          // opens it too when its recommended set includes a scope that changes things, so the owner can untick it.
+          const firstPick = st?.state === "missing" && firstPicksScopes(await auth?.scopes());
+          return [c.name, st ? { state: st.state, configured: st.configured, since: st.since, offer: (await auth!.offers()) || undefined, ...(firstPick ? { firstPick: true as const } : {}), ...(st.detail ? { detail: st.detail } : {}) } : null] as const;
         })));
         return { ...data, signIns };
       },
@@ -3614,6 +3633,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       return !(grant && status?.client_id && grant !== status.client_id);
     },
     scopeChoice: async (id) => Boolean(await allSignIns().find((x) => x.id === id)?.auth.offers()),
+    firstPick: async (id) => firstPicksScopes(await allSignIns().find((x) => x.id === id)?.auth.scopes()),
     signInMode: (id) => allSignIns().find((x) => x.id === id)?.mode ?? "redirect",
     connected: connectionSignedIn,
     boardUrl: (host) => httpsBoard?.origin ?? `http://${host}`,
@@ -4061,9 +4081,12 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         // The board's Connect asks for the sign-in's own values and offers its scopes before it comes here (owner, 2026-11-18);
         // a Connect from elsewhere (an old link) gets that dialog first: values missing, or a choice of scopes not yet made.
         const picked = url.searchParams.has("picked");
-        // The picker is "Change access" on a connection that has been connected; a first connect takes the recommended scopes.
+        // A normal Connect is "Change access" on a connection that has been connected; a first connect takes the recommended
+        // scopes. When that set includes a scope that changes things (Jira's writes by default), a first connect opens the
+        // picker too, so the owner can untick it before signing in: only the ticked set is then asked for.
         const first = status?.state === "missing";
-        if ((s.fields.length && asksValues(status)) || (!picked && !first && (await auth.offers()))) {
+        const offer = !picked && (await auth.offers()) ? await auth.scopes(which) : undefined;
+        if ((s.fields.length && asksValues(status)) || (!picked && (first ? firstPicksScopes(offer) : Boolean(offer)))) {
           res.writeHead(302, { ...SECURITY_HEADERS, location: dialogOf(s.id, undefined, kept), "cache-control": "no-store" }).end();
           return;
         }
@@ -4072,10 +4095,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         // offers), the read-only ones only. If nothing classifies as read-only, ask for none — never the full set — so a first
         // connect can't silently grant writes; the owner adds access with "Change access" afterwards.
         let scopes = picked ? url.searchParams.getAll("scope") : undefined;
-        if (!picked && (await auth.status())?.state === "missing") {
-          const offer = await auth.scopes(which);
-          if (offer && offer.supported.length > 1 && offer.recommended.length === offer.supported.length) scopes = readOnlyScopes(offer.supported);
-        }
+        if (!picked && first && offer && offer.supported.length > 1 && offer.recommended.length === offer.supported.length) scopes = readOnlyScopes(offer.supported);
         const { url: signIn } = await auth.start(`${origin}${callback}`, scopes, which);
         // Saved for every start, target or not: the callback files the landing under the key this Connect's app goes by (a later
         // landing under the sign-in's key would be read by no one once several apps are connected).

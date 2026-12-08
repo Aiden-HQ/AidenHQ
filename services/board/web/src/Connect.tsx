@@ -19,7 +19,7 @@ import "./setup-flow.css";
 export interface Connectable {
   id: string;
   label: string;
-  signIn: Pick<SignIn, "state" | "offer" | "fields" | "mode"> | null;
+  signIn: Pick<SignIn, "state" | "offer" | "firstPick" | "fields" | "mode"> | null;
   /** Extra query parameters on its connect path (an account to reconnect, an app to sign a new one in with). */
   params?: Record<string, string>;
   /** Its connect path where it isn't /<id>/connect (a connection added from the form: /connections/<name>/connect). */
@@ -78,9 +78,9 @@ type Started = "tab" | "link";
 export function ConnectButton({ c, variant, size, word, open: startOpen, error, onClose }: { c: Connectable; variant?: ButtonVariant; size?: "sm"; word?: string; open?: boolean; error?: string | null; onClose?: () => void }) {
   const [open, setOpen] = useState(Boolean(startOpen));
   const [started, setStarted] = useState<Started | undefined>();
-  // Nothing to ask: straight to the vendor (a first connect takes the read-only scopes; the picker is "Change access" later),
-  // and the dialog waits for the address the sign-in ends on.
-  const direct = !c.signIn?.fields?.length && (!c.signIn?.offer || c.signIn.state === "missing") && !error && c.signIn?.mode !== "device" && c.signIn?.mode !== "qr";
+  // Nothing to ask: straight to the vendor (a first connect takes the read-only scopes, unless `firstPick` opens the picker to
+  // untick a write group), and the dialog waits for the address the sign-in ends on.
+  const direct = !c.signIn?.fields?.length && (!c.signIn?.offer || (c.signIn.state === "missing" && !c.signIn.firstPick)) && !error && c.signIn?.mode !== "device" && c.signIn?.mode !== "qr";
   const close = () => (setOpen(false), setStarted(undefined), onClose?.());
   const press = () => {
     if (direct) {
@@ -111,6 +111,15 @@ function fits(pattern: string, value: string): boolean {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * The picker's start: what the grant holds, else (a first connect, or a new workspace's own app) the recommended set, else (a
+ * saved sign-in whose token records no scope) the read-only scopes, so Continue stays usable without asking a write.
+ */
+const seedPicks = (offer: NonNullable<SignInView["scopes"]>, first: boolean) => {
+  const held = offer.granted ?? (first ? offer.recommended : groupScopes(offer.supported).flatMap((g) => g.items).filter((i) => i.access === "read" || i.access === "search" || (!i.access && offer.recommended.includes(i.scope))).map((i) => i.scope));
+  return new Set(held.filter((s) => offer.supported.includes(s)));
+};
+
 export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; error: string | null; started?: Started; onClose: () => void }) {
   const [view, setView] = useState<SignInView | null>(null);
   // "paste": the sign-in is open; waiting for the address it ended on. `link`: where it is, when the browser refused a tab.
@@ -131,7 +140,11 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
         // A suggestion is a placeholder, never a value: an untouched guess is not saved (the owner types the address).
         setValues(Object.fromEntries(v.fields.map((f) => [f.secret, f.value ?? ""])));
         setView(v);
-        setOn(v.scopes ? new Set((v.scopes.granted ?? v.scopes.recommended).filter((s) => v.scopes!.supported.includes(s))) : null);
+        // The picker starts from what the grant holds, else the recommended set. A saved Reconnect whose token records no scope
+        // holds nothing known, so it starts on the read-only scopes only (never the newly recommended writes) so Continue is
+        // usable; a first connect or a new workspace's own app has no grant either, and starts from the recommended set.
+        const first = v.state === "missing" || Boolean(c.params?.client_id);
+        setOn(v.scopes ? seedPicks(v.scopes, first) : null);
       },
       (e) => setProblem(e instanceof SignInRequired ? "Your session ended. Sign in again, then press Connect." : `Couldn't load this connection: ${(e as Error).message}`),
     );
@@ -217,11 +230,12 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
         if (fresh.state === "ok" && !moved) return (w?.close(), onClose());
         if (inDialog) return (setView(fresh), setBusy(""));
         now = fresh;
-        // Its scopes are on offer only once it knows its address: the picker comes now, and Connect again.
-        if (fresh.scopes && !on && fresh.state !== "missing") {
+        // Its scopes are on offer only once it knows its address: the picker comes now, and Connect again. A never-connected
+        // sign-in opens it too when `firstPick` (its recommended set includes a write the owner can untick), rather than a tab.
+        if (fresh.scopes && !on && (fresh.state !== "missing" || fresh.firstPick)) {
           w?.close();
           setView(fresh);
-          setOn(new Set((fresh.scopes.granted ?? fresh.scopes.recommended).filter((s) => fresh.scopes!.supported.includes(s))));
+          setOn(seedPicks(fresh.scopes, fresh.state === "missing" || Boolean(c.params?.client_id)));
           setBusy("");
           return;
         }
@@ -336,7 +350,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
           </label>
         );
       })}
-      {phase === "ask" && view?.scopes && on && view.state !== "missing" && <Picker offer={view.scopes} on={on} setOn={setOn} />}
+      {phase === "ask" && view?.scopes && on && (view.state !== "missing" || view.firstPick) && <Picker offer={view.scopes} on={on} setOn={setOn} />}
       {phase === "ask" && view && !fields.length && !view.scopes && !problem && <p>{label} opens in a new tab. Sign in there and allow access.</p>}
     </Dialog>
   );

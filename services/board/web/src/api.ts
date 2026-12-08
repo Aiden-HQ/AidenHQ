@@ -103,6 +103,8 @@ export interface SignInView {
   /** `address`: a per-company address, shown again (`value`, the saved one) when the vendor refuses it; `suggested`: a guess from the signed-in email. */
   fields: { secret: string; label: string; pattern: string; help?: string; address?: true; value?: string; suggested?: string }[];
   scopes: { supported: string[]; recommended: string[]; granted?: string[] } | null;
+  /** A first connect opens the picker too, because its recommended set includes a scope that changes things (untickable). */
+  firstPick?: boolean;
   state: string;
   /** How the vendor sends the browser back from here: `callback` (the board's own https address: the tab finishes by itself), `loopback` (an address that may not load: pasted back), `none` (not from this address: see `preflight`). */
   via: "callback" | "loopback" | "none";
@@ -200,6 +202,8 @@ export interface SetupFlowView {
   pending?: boolean;
   /** Signed in, and its Reconnect may pick what to grant. */
   scopes?: boolean;
+  /** A first connect opens the picker too: its recommended set includes a scope that changes things, so the owner can untick it. */
+  firstPick?: boolean;
   paired: boolean;
   /** A saved secret's services are being recreated: the Pair step waits rather than treating the module's 409 as an error. */
   restarting?: boolean;

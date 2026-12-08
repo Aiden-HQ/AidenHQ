@@ -27,6 +27,12 @@ test("Microsoft offers read-only mail and calendar beside the changing groups, a
   expect(groups.find((g) => g.id === "calendar_read")?.scopes).toEqual(["Calendars.Read"]);
 });
 
+test("Jira starts with its write group ticked, so the picker asks for writes by default and the owner can untick them", () => {
+  const groups = decls("jira").flatMap((s) => s.groups ?? []);
+  expect(groups.map((g) => [g.id, g.on])).toEqual([["write", true]]);
+  expect(groups[0]?.scopes).toEqual(["write:jira:agent-interface", "write:confluence:agent-interface"]);
+});
+
 test("Slack starts with reads only: no group that writes is ticked", () => {
   const groups = decls("slack").flatMap((s) => s.groups ?? []);
   expect(groups.map((g) => g.id)).toEqual(["post", "react", "channels", "files"]);

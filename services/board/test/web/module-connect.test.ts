@@ -106,6 +106,37 @@ describe("the Connect dialog's per-connect address", () => {
   });
 });
 
+describe("the Connect dialog's picker", () => {
+  // A saved sign-in whose token response omitted `scope`: `granted` is absent, and the recommended set now includes a write.
+  const offer = { supported: ["read:me", "read:jira:agent-interface", "write:jira:agent-interface"], recommended: ["read:me", "read:jira:agent-interface", "write:jira:agent-interface"] };
+  const mount = async (state: string) => {
+    const v = { ...view("2026-12-03T00:00:00.000Z", false), id: "jira", label: "Jira", connect: "/jira/connect", state, scopes: offer, fields: [], asks: false };
+    const sent: string[] = [];
+    stubGlobal("fetch", vi.fn(async (url: string, init?: { method?: string }) => {
+      const path = new URL(String(url), "http://board").pathname;
+      if (path === "/api/sign-ins/jira" && (init?.method ?? "GET") === "GET") return { ok: true, status: 200, text: async () => JSON.stringify(v) };
+      sent.push(path);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ url: "https://auth.example.com/authorize" }) };
+    }));
+    stubGlobal("open", vi.fn(() => ({ location: { href: "" }, close: () => {} })));
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    root = createRoot(el);
+    await act(async () => root!.render(createElement(ConnectDialog, { c: { id: "jira", label: "Jira", signIn: { state: "ok", offer: true, fields: [], mode: undefined } as never }, error: null, onClose: () => {} })));
+    await flush();
+    return { el, sent };
+  };
+
+  it("a saved sign-in whose grant records no scopes starts on the read scopes, so Continue is usable and asks no write", async () => {
+    const { el } = await mount("ok");
+    const boxes = [...el.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].map((b) => [b.parentElement!.textContent, b.checked]);
+    // The read scopes are ticked, the recommended write is not: nothing the grant may not hold is pre-selected.
+    expect(boxes).toEqual([["Profile", true], ["Read", true], ["Write", false]]);
+    const connect = [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect") as HTMLButtonElement;
+    expect(connect.disabled).toBe(false);
+  });
+});
+
 describe("the Connect dialog's paste way", () => {
   // A view that returns to the board's own callback: no address to paste, no "page that can't load".
   const callbackView = () => ({ ...view("2026-12-03T00:00:00.000Z", false), id: "glean", label: "Glean", connect: "/glean/connect", via: "callback" as "callback" | "loopback", redirect: null as string | null, canPaste: true, landed: null });
