@@ -117,7 +117,7 @@ export const limitsOf = (d: Decl) => (d.limits ? { memoryMb: megabytes(d.limits.
  * service's environment is the file's with the platform's own values over it. */
 export function runOf(r: ComposeRun | null | undefined, platform: Record<string, string>): Partial<AppSpec> & { env: Record<string, string> } {
   if (!r) return { env: platform };
-  const settings = (x: Omit<ComposeRun, "port" | "service" | "services">) => ({
+  const settings = (x: Omit<ComposeRun, "port" | "service" | "services" | "main_wait">) => ({
     ...(x.read_only ? { readOnly: true as const } : {}), ...(x.tmpfs ? { tmpfs: x.tmpfs } : {}), ...(x.command ? { command: x.command } : {}), ...(x.entrypoint ? { entrypoint: x.entrypoint } : {}),
     ...(x.user ? { user: x.user } : {}), ...(x.working_dir ? { workdir: x.working_dir } : {}),
     ...(x.volumes ? { volumes: x.volumes.map((v) => ({ ...(v.name !== undefined ? { name: v.name } : {}), target: v.target, ...(v.read_only ? { readOnly: true as const } : {}) })) } : {}),
@@ -125,6 +125,7 @@ export function runOf(r: ComposeRun | null | undefined, platform: Record<string,
   return {
     env: { ...r.env, ...platform },
     ...settings(r),
+    ...(r.main_wait ? { mainWait: true as const } : {}),
     ...(r.service !== undefined && r.services?.length ? { service: r.service, services: r.services.map((x) => ({ name: x.name, image: x.image, env: { ...x.env, ...platform }, ...settings(x), ...(x.restart ? { restart: x.restart } : {}), ...(x.late ? { late: x.late } : {}), ...(x.wait ? { wait: x.wait } : {}), ...(x.health ? { health: x.health } : {}) })) } : {}),
   };
 }

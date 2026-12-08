@@ -180,7 +180,9 @@ function appArgs(head: string[], at: { id: string; gen: number; spec: AppSpecOf;
   const declared = one.volumes ?? [];
   // A stateful app's /data is its platform volume, unless its compose file mounts a volume there itself (legacy's data).
   const data = isMain && spec.stateful && !declared.some((v) => v.target === "/data");
-  const mounts = [...declared, ...(c.imageVolumes ?? []).filter((t) => !declared.some((v) => v.target === t) && !(data && t === "/data")).map((target) => ({ target }))];
+  // The file's own mounts (a volume or a tmpfs) at an image VOLUME's path win over it.
+  const tmpfs = (one.tmpfs ?? []).map((t) => t.split(":")[0]);
+  const mounts = [...declared, ...(c.imageVolumes ?? []).filter((t) => !declared.some((v) => v.target === t) && !tmpfs.includes(t) && !(data && t === "/data")).map((target) => ({ target }))];
   const h = isMain ? undefined : spec.services?.find((x) => x.name === one.name)?.health;
   return [
     ...head, "--restart", isMain ? "unless-stopped" : (one.restart ?? "no"), "--cap-drop", "ALL",
@@ -192,7 +194,7 @@ function appArgs(head: string[], at: { id: string; gen: number; spec: AppSpecOf;
     ...(c.blankLabels ?? []).flatMap((k) => ["--label", `${k}=`]),
     ...Object.entries(one.env).flatMap(([k, x]) => ["-e", `${k}=${x}`]),
     // Another service's own healthcheck (the main service's health is the platform's probe).
-    ...(h ? (h.cmd === null ? ["--no-healthcheck"] : ["--health-cmd", h.cmd, ...(h.interval ? ["--health-interval", h.interval] : []), ...(h.timeout ? ["--health-timeout", h.timeout] : []), ...(h.retries !== undefined ? ["--health-retries", String(h.retries)] : []), ...(h.startPeriod ? ["--health-start-period", h.startPeriod] : [])]) : []),
+    ...(h ? (h.cmd === null ? ["--no-healthcheck"] : [...(h.cmd ? ["--health-cmd", h.cmd] : []), ...(h.interval ? ["--health-interval", h.interval] : []), ...(h.timeout ? ["--health-timeout", h.timeout] : []), ...(h.retries !== undefined ? ["--health-retries", String(h.retries)] : []), ...(h.startPeriod ? ["--health-start-period", h.startPeriod] : [])]) : []),
     "-v", resolv, "-v", `${secretsDir(c.state, id, gen)}:/run/secrets:ro`, ...(data ? ["-v", `${appVolume(id)}:/data`] : []),
     ...mounts.flatMap((v) => ["-v", `${composeVolume(id, key, v)}:${v.target}${"readOnly" in v && v.readOnly ? ":ro" : ""}`]),
     ...(one.readOnly ? ["--read-only"] : []), ...(one.tmpfs ?? []).flatMap((t) => ["--tmpfs", t]),

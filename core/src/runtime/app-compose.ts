@@ -37,13 +37,16 @@ export const ComposeRun = z.strictObject({
   port: z.number().int().min(1).max(65535).optional(),
   service: ServiceName.optional(),
   services: z.array(ComposeService).max(APP_SERVICES_MAX - 1).optional(),
+  // A later service waits for the main service to be healthy.
+  main_wait: z.literal(true).optional(),
 });
 export type ComposeRun = z.infer<typeof ComposeRun>;
-type Run = Omit<ComposeRun, "service" | "services">;
+type Run = Omit<ComposeRun, "service" | "services" | "main_wait">;
 // One service as the file says it: built from a folder of the repository, or an image pulled by its reference.
 export type ComposePart = { name: string; build?: ComposeBuild; image?: string; run: Run; restart?: string; late?: true; wait?: "healthy" | "completed"; health?: z.infer<typeof AppHealthcheck> };
 // The main service (the one publishing the app's port) and the others in the order they start.
-export type Compose = { main: ComposePart; others: ComposePart[] };
+// `mainWait`: a later service waits for the main service to be healthy.
+export type Compose = { main: ComposePart; others: ComposePart[]; mainWait?: true };
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const TARGET = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -218,11 +221,12 @@ function healthcheckOf(svc: string, v: unknown): z.infer<typeof AppHealthcheck> 
   const d = h.data ?? {};
   const t = d.test;
   const cmd = d.disable === true || d.disable === "true" || (Array.isArray(t) && t[0] === "NONE") ? null
+    : t === undefined ? undefined
     : typeof t === "string" ? t
     : Array.isArray(t) && t[0] === "CMD-SHELL" ? t.slice(1).join(" ")
     : Array.isArray(t) && t[0] === "CMD" ? t.slice(1).map(quote).join(" ")
     : refuse(`${svc}: healthcheck test is not CMD, CMD-SHELL, NONE or a command line`);
-  const out = { cmd, ...(d.interval ? { interval: d.interval } : {}), ...(d.timeout ? { timeout: d.timeout } : {}), ...(d.retries !== undefined ? { retries: Number(d.retries) } : {}), ...(d.start_period ? { startPeriod: d.start_period } : {}) };
+  const out = { ...(cmd !== undefined ? { cmd } : {}), ...(d.interval ? { interval: d.interval } : {}), ...(d.timeout ? { timeout: d.timeout } : {}), ...(d.retries !== undefined ? { retries: Number(d.retries) } : {}), ...(d.start_period ? { startPeriod: d.start_period } : {}) };
   const ok = AppHealthcheck.safeParse(out);
   return ok.success ? ok.data : refuse(`${svc}: healthcheck ${ok.error.issues[0]?.path.join(".") ?? ""}: ${ok.error.issues[0]?.message ?? "not allowed"}`);
 }
@@ -397,5 +401,5 @@ export async function parseCompose(text: string, dir: string, read: (path: strin
     return { name: s.name, ...(s.build ? { build: s.build } : {}), ...(s.image ? { image: s.image } : {}), run: s.run, ...(s.restart ? { restart: s.restart } : {}), ...(s.health ? { health: s.health } : {}), ...(wait ? { wait } : {}) };
   };
   const others = order.filter((n) => n !== main.name).map((n) => byName.get(n)).filter((s) => s !== undefined).map((s) => ({ ...part(s), ...(dependsOnMain(s.name) ? { late: true as const } : {}) }));
-  return { main: part(main), others };
+  return { main: part(main), others, ...(waits.has(main.name) ? { mainWait: true as const } : {}) };
 }

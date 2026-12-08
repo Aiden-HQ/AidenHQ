@@ -496,10 +496,11 @@ export function controlServer(cfg: Config, runtime: string) {
         const hosts = [...app.hosts, ...(spec.service ? [`${spec.service}:${mainIp}`] : []), ...services.map((x, i) => `${x.name}:${others[i] ?? ""}`)];
         const one = async (x: (typeof services)[number], i: number) => {
           await run(serviceContainer(id, gen, x.name), serviceArgs(id, gen, { ...spec, one: x }, { ...base, hosts, blankLabels: app.blank.get(x.image) ?? [], imageVolumes: app.volumes.get(x.image) ?? [], ip: others[i] ?? "" }));
-          if (x.wait) await waitFor(serviceContainer(id, gen, x.name), x.name, x.wait);
+          if (x.wait) await waitFor(serviceContainer(id, gen, x.name), x.name, x.wait, spec.startBy);
         };
         for (const [i, x] of services.entries()) if (!x.late) await one(x, i);
         await run(containerName(id, gen), runArgs(id, gen, spec, { ...base, hosts, blankLabels: app.blank.get(spec.image) ?? [], imageVolumes: app.volumes.get(spec.image) ?? [], ip: mainIp }));
+        if (spec.mainWait) await waitMain(id, gen, spec.startBy);
         for (const [i, x] of services.entries()) if (x.late) await one(x, i);
       } else await run(containerName(id, gen), runArgs(id, gen, spec, { ...base, ...(app ? { hosts: app.hosts } : {}), ...(claim ? { ip: claim.ips[0] ?? "" } : {}) }));
     } catch (e) {
@@ -529,8 +530,10 @@ export function controlServer(cfg: Config, runtime: string) {
   }
 
   // A service a later one waits on: healthy (its healthcheck) or finished well, within a bound, else the start fails.
-  async function waitFor(name: string, service: string, want: "healthy" | "completed") {
-    for (const end = Date.now() + WAIT_MS; ; await new Promise((r) => setTimeout(r, 1000))) {
+  // Never past the caller's own wait for the start (its window and the cutover after it), so a start it gave up on never cuts over.
+  const waitEnd = (startBy: number | undefined) => Math.min(Date.now() + WAIT_MS, (startBy ?? Infinity) + 30_000);
+  async function waitFor(name: string, service: string, want: "healthy" | "completed", startBy: number | undefined) {
+    for (const end = waitEnd(startBy); ; await new Promise((r) => setTimeout(r, 1000))) {
       const r = await docker(["inspect", "-f", "{{.State.Status}} {{.State.ExitCode}} {{if .State.Health}}{{.State.Health.Status}}{{end}}", name]);
       const [status = "", code = "", health = ""] = r.stdout.trim().split(" ");
       if (want === "completed" && status === "exited") {
@@ -540,7 +543,17 @@ export function controlServer(cfg: Config, runtime: string) {
       if (want === "healthy" && health === "healthy") return;
       if (want === "healthy" && (health === "unhealthy" || (r.exitCode === 0 && !health))) throw new Problem(500, "docker_run_failed", `service ${service} ${health ? "is unhealthy" : "has no healthcheck"}, and a later service waits for it to be healthy`);
       if (want === "healthy" && status === "exited") throw new Problem(500, "docker_run_failed", `service ${service} exited ${code} before it was healthy`);
-      if (Date.now() > end) throw new Problem(500, "docker_run_failed", `service ${service} was not ${want} within ${WAIT_MS / 1000} s`);
+      if (Date.now() > end) throw new Problem(500, "docker_run_failed", `service ${service} was not ${want} in the time the start has`);
+    }
+  }
+  // The main service healthy by the platform's own probe, for the services that wait on it.
+  async function waitMain(id: string, gen: number, startBy: number | undefined) {
+    for (const end = waitEnd(startBy); ; await new Promise((r) => setTimeout(r, 1000))) {
+      const main = (await boxes(id)).find((b) => b.gen === gen && b.service === null);
+      const at = main ? await appAddress(main) : undefined;
+      if (at?.health && (await fetch(`http://${at.health}`, { redirect: "manual", signal: AbortSignal.timeout(HEALTH_MS) }).then((r) => (r.body?.cancel(), r.ok), () => false))) return;
+      if (main?.state === "exited") throw new Problem(500, "docker_run_failed", "the main service exited before it was healthy, and a later service waits for it");
+      if (Date.now() > end) throw new Problem(500, "docker_run_failed", "the main service was not healthy in the time the start has, and a later service waits for it");
     }
   }
 
@@ -707,7 +720,8 @@ export function controlServer(cfg: Config, runtime: string) {
     const down = services.filter((s, i) => !(s.state === "running" && up.has(nameOf(i))) && !(i > 0 && done(s, s.name)));
     const first = down[0];
     return {
-      gen: b.gen, state: first?.state ?? "running", healthy: answers && !down.length, restarts: services.reduce((t, s) => t + s.restarts, 0),
+      // A paused or restarting service makes the generation not running.
+      gen: b.gen, state: first ? (first.state === "running" ? "exited" : first.state) : "running", healthy: answers && !down.length, restarts: services.reduce((t, s) => t + s.restarts, 0),
       exitCode: first?.exitCode ?? null, oom: services.some((s) => s.oom), address: at?.address ?? null, startedAt: b.startedAt, services,
     };
   }

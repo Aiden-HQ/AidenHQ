@@ -160,7 +160,8 @@ const Settings = {
 // `late`: it depends on the main service, so it starts after it; `wait`: a later service depends on it being healthy (its
 // `health`, or its image's own) or having finished well, so the start waits for that; `health`: its compose healthcheck.
 export const Duration = z.string().regex(/^([0-9]{1,6}(ns|us|ms|s|m|h))+$/, "a duration like 10s or 1m30s");
-export const AppHealthcheck = z.strictObject({ cmd: z.string().min(1).max(4096).nullable(), interval: Duration.optional(), timeout: Duration.optional(), retries: z.number().int().min(0).max(1000).optional(), startPeriod: Duration.optional() });
+// `cmd` null turns the image's healthcheck off; absent keeps the image's own command with these timings.
+export const AppHealthcheck = z.strictObject({ cmd: z.string().min(1).max(4096).nullable().optional(), interval: Duration.optional(), timeout: Duration.optional(), retries: z.number().int().min(0).max(1000).optional(), startPeriod: Duration.optional() });
 export const AppService = z.strictObject({
   name: ServiceName,
   image: PinnedImage,
@@ -204,6 +205,8 @@ export const AppSpec = z
     // network (legacy's health alias): the probe goes there.
     healthPort: z.number().int().min(1).max(65535).optional(),
     healthService: ServiceName.optional(),
+    // A later service waits for the main service to be healthy (its depends_on condition): the platform's probe answers first.
+    mainWait: z.literal(true).optional(),
   })
   .strict();
 export type AppSpec = z.infer<typeof AppSpec>;
