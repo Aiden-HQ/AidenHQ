@@ -246,10 +246,10 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
   expect(s.paused_routines).toEqual({ items: [{ routine: "m.held", agent: "b", schedule: expect.any(String), paused_rev: 0 }], more: false });
   expect(s.failing_agents).toEqual({ items: [{ name: "b", last_why: expect.stringContaining("the vendor refused the key") }], more: false });
   // The review read of one agent: its definition, its runs and its memory.
-  const review = await w.tx((x) => agentReview(x.tx, x.ws, "b", async () => "- (2026-12-07, src: #1) a fact"));
+  const review = await w.tx((x) => agentReview(x.tx, x.ws, "b", { memory: async () => "- (2026-12-07, src: #1) a fact" }));
   expect(review).toMatchObject({ key: "b", enabled: true, memory: "- (2026-12-07, src: #1) a fact" });
   expect(review?.runs.map((r) => r.state)).toEqual(["failed", "failed", "failed"]);
-  expect(await w.tx((x) => agentReview(x.tx, x.ws, "nobody", async () => ""))).toBeUndefined();
+  expect(await w.tx((x) => agentReview(x.tx, x.ws, "nobody", { memory: async () => "" }))).toBeUndefined();
 }, 60_000);
 
 test("fleet_status names a scope whose last two finished passes read fewer records than the source held, with its latest pass and the writer's words", async () => {

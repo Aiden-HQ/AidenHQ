@@ -32,7 +32,9 @@ const connectionTool = z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/);
 // `answered`: the vendor's answer to each request of an http write sent with the connection's own sign-in (an error's body,
 // headers redacted), for the module to raise or clear a need it names (one organization's single sign-on); it changes
 // nothing about the write.
-export const HOOKS = ["tools", "args", "result", "health", "status", "validate", "delivered", "answered"] as const;
+// `answer`: a read the connection lists under `tools.answer`, asked of its module before the vendor: `{ result }` serves it
+// (the vendor is never asked), `{ refuse }` refuses it, anything else sends it to the vendor as usual.
+export const HOOKS = ["tools", "args", "result", "health", "status", "validate", "delivered", "answered", "answer"] as const;
 export type HookName = (typeof HOOKS)[number];
 
 // The op namespaces every worker speaks; later phases add theirs through the module host's `registerOpNamespace`.

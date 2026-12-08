@@ -1,7 +1,7 @@
 ---
 name: fleet-digest
 description: "Works the day's deep-look log lines, gives every owner interruption of the day a disposition and a repair, verifies product-bug fixes live and sends the owner one digest message. Use on the \"Fleet Ops: daily digest\" run (evening)."
-tools: [ core.fleet_status, core.notify_recent, core.notify, core.task_search, core.task_get, core.task_create, core.task_comment, core.task_close ]
+tools: [ core.fleet_status, core.notify_recent, core.fleet_owner_cards, core.notify, core.task_search, core.task_get, core.task_create, core.task_comment, core.task_close ]
 ---
 
 # Fleet digest
@@ -11,7 +11,7 @@ tools: [ core.fleet_status, core.notify_recent, core.notify, core.task_search, c
    a fix: once the release carrying it runs here, check the symptom again on the case its filing names, then `task_create`
    for `maintainer`, marker `product-bug:<slug>:live`: `verified live: <check>` or `still happens: <evidence>`. No reproduction found: say verification is blocked.
 3. **The day's interruptions.** Everything that reached the owner since the last digest: `notify_recent` (page back with
-   `before` until you pass the last digest). Give each one a disposition in your log,
+   `before` until you pass the last digest) and `fleet_owner_cards` (the cards that went to them; page with `next` back to the last digest). Give each one a disposition in your log,
    `interrupt · <agent or source> · <what> · needed|needless · <repair>`: needed when it was theirs to act on (a decision only
    they make, a credential, a security trade-off) and still true when it was sent. A needless one gets one repair at the agent
    that produced it (a rule fix, or a product bug for code that sends it): why didn't an agent settle it, and why didn't the

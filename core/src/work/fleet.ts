@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Tx } from "../store/index.ts";
+import { detectorLists, type DetectorLists } from "./fleet-detector.ts";
 
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
 // wait expiry leave for a judgement. Each list names the task or routine and the fact that put it there; nothing here acts.
@@ -101,7 +102,7 @@ type FleetStatus = {
   incomplete_sources: List<z.infer<typeof Incomplete>>;
   all_sources_silent: List<z.infer<typeof Silent>>;
   degraded_modules: List<z.infer<typeof Degraded>>;
-};
+} & DetectorLists;
 
 async function list<T>(tx: Tx, schema: z.ZodType<T>, sql: string, params: unknown[]): Promise<List<T>> {
   const { rows } = await tx.query(`${sql} limit ${LIMIT + 1}`, params);
@@ -315,38 +316,55 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
     )
       : { items: [], more: false },
     degraded_modules: await list(tx, Degraded, "select h.module, left(h.detail, 300) as detail, h.since from core.module_health h join core.modules m on m.workspace_id = h.workspace_id and m.name = h.module and m.state = 'loaded' and m.enabled where h.workspace_id = $1 order by h.since", [ws]),
+    ...(await detectorLists(tx, ws, now)),
   };
 }
 
 const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), enabled: z.boolean(), handbook: z.string(), skills: z.array(z.string()), description: z.string() });
 const Run = z.object({ number: z.coerce.number(), state: z.string(), why: z.string().nullable(), ended_at: z.date().nullable() });
-/** The review read stays well inside one tool reply: the handbook and memory are cut, and say so. */
-const HANDBOOK_MAX = 6_000;
-const MEMORY_MAX = 2_000;
-const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[cut: ${s.length - n} more characters]` : s);
+/** The review read stays inside one tool reply: the handbook comes a page at a time from `from`, and says where the next starts. */
+const HANDBOOK_PAGE = 6_000;
+/** The agent review read's whole reply, inside the loop's tool reply cap. */
+const REVIEW_REPLY_MAX = 14_000;
+const page = (s: string, from: number) => {
+  // A page ends on a whole character: never between the two halves of a surrogate pair.
+  const cut = from + HANDBOOK_PAGE;
+  const end = /[\uD800-\uDBFF]/.test(s.charAt(cut - 1)) ? cut - 1 : cut;
+  return end < s.length ? `${s.slice(from, end)}\n[cut: ${s.length - end} more characters, pass from=${end}]` : s.slice(from);
+};
 
-/** One agent as the settler reviews it: its definition, grants, latest runs and memory; undefined for an unknown key. */
-export async function agentReview(tx: Tx, ws: string, key: string, memory: (agent: string) => Promise<string>) {
+/** One agent as the settler reviews it: its definition, grants, latest runs and memory; undefined for an unknown key. `from`
+ * pages the handbook (its first page by default); the memory comes whole (it is kept under its own limit). */
+export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: (agent: string) => Promise<string>; from?: number }) {
+  const from = o.from ?? 0;
   const row = (await tx.query("select id, key, name, enabled, handbook, skills, description from core.agents where workspace_id = $1 and key = $2", [ws, key])).rows[0];
   if (!row) return undefined;
   const a = Profile.parse(row);
   const grants = (await tx.query("select connection || '.' || tool as t from core.grants where workspace_id = $1 and agent_id = $2 order by 1", [ws, a.id])).rows.map((r) => String(r.t));
   const runs = await tx.query(
-    `select t.number, x.state, left(x.why, 120) as why, x.ended_at from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
+    `select t.number, x.state, left(x.why, 300) as why, x.ended_at from core.attempts x join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id
      where x.workspace_id = $1 and x.agent_id = $2 order by x.started_at desc limit 20`,
     [ws, a.id],
   );
-  return {
+  // The whole read stays inside one tool reply: the oldest runs give way first (`runs_more`), after the handbook page and memory.
+  const out = {
     key: a.key,
     name: a.name,
     enabled: a.enabled,
     description: a.description,
-    handbook: cut(a.handbook, HANDBOOK_MAX),
+    handbook: page(a.handbook, from),
+    handbook_chars: a.handbook.length,
     skills: a.skills,
     grants,
     runs: runs.rows.map((r) => Run.parse(r)),
-    memory: cut(await memory(a.id), MEMORY_MAX),
+    runs_more: false,
+    memory: await o.memory(a.id),
   };
+  while (out.runs.length && JSON.stringify(out).length > REVIEW_REPLY_MAX) {
+    out.runs.pop();
+    out.runs_more = true;
+  }
+  return out;
 }
 
 const Cost = z.object({ day: z.string(), agent: z.string(), calls: z.coerce.number(), usd: z.coerce.number(), tokens_in: z.coerce.number(), tokens_out: z.coerce.number() });

@@ -187,6 +187,9 @@ const Tools = z.strictObject({
   app: z.array(ToolName).optional(),
   // Read tools that, called with no `account`, run across every connected account (the kernel binds each one).
   sweep: z.array(ToolName).optional(),
+  // Read tools the module's `hook:answer` sees first, with the call's account bound: it may serve one itself (a call the
+  // vendor can't answer, such as Slack's filters-only reaction search) or let it through to the vendor.
+  answer: z.array(ToolName).optional(),
   review: z.record(z.string(), z.union([z.enum(["owner", "none"]), settingsRef])).optional(),
   // Destructive tools gated in code by their own deterministic check, made again right before sending (product-only;
   // `sends.<tool>.recheck: true`): a module that lists one under its own `calls` may make it with no agent and no review.
@@ -282,6 +285,7 @@ const Connection = z
     for (const [t, accesses] of where) if (accesses.length > 1) fail(["tools"], `tool ${t} is listed under ${accesses.join(" and ")}: keep it in one list`);
     for (const t of named) if (!read.includes(t)) fail(["tools", "named"], `named tool ${t} must be a read tool`);
     for (const t of c.tools.sweep ?? []) if (!read.includes(t)) fail(["tools", "sweep"], `sweep tool ${t} must be a read tool: a write acts as exactly one account`);
+    for (const t of c.tools.answer ?? []) if (!read.includes(t)) fail(["tools", "answer"], `answer tool ${t} must be a read tool: a write is sent as signed`);
     if (c.tools.sweep?.length && c.accounts !== "many") fail(["tools", "sweep"], "sweep runs across several accounts: set accounts: many");
     for (const t of Object.keys(review)) if (!destructive.includes(t)) fail(["tools", "review", t], `review applies to destructive tools only, and ${t} is not one: remove it or move the tool to destructive`);
     for (const t of [...read, ...write]) if (DESTRUCTIVE_NAME.test(t)) fail(["tools"], `tool ${t} looks destructive: tag it under tools.destructive`);
@@ -734,8 +738,12 @@ export const Manifest = z.strictObject({
   events: z.strictObject({ kinds: z.array(text) }).optional(),
   calls: Calls.optional(),
   migrations: z.boolean().optional(),
-  // The cutover (phase 8): the legacy files this module's `legacy_import` op reads, relative to the legacy root.
-  legacy_import: z.strictObject({ files: z.array(text).min(1) }).optional(),
+  // The cutover (phase 8): the legacy files this module's `legacy_import` op reads, relative to the legacy root, and the legacy
+  // warehouse tables (`src_<schema>.<table>`) whose rows it is handed, which the warehouse copy then leaves to it.
+  legacy_import: z
+    .strictObject({ files: z.array(text).default([]), warehouse: z.array(z.string().regex(/^src_[a-z0-9_]+\.[a-z_][a-z0-9_]*$/)).optional() })
+    .refine((l) => l.files.length > 0 || (l.warehouse?.length ?? 0) > 0, "legacy_import names at least one file or warehouse table")
+    .optional(),
   worker: z.strictObject({ entry: text }).optional(),
   license: text.optional(),
   replaces: z.array(name).optional(),

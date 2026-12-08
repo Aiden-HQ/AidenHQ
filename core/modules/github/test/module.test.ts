@@ -52,7 +52,7 @@ test("the worker's scopes come from the module's settings, read through the host
   await save("github_repos", ["Acme/Widgets"]);
   await save("github_orgs", ["acme"]);
   await save("github_warehouse_coverage", ["acme/widgets"]);
-  expect(await scopes()).toEqual(["feed:acme/widgets", "org:acme", "velocity:acme/widgets"]);
+  expect(await scopes()).toEqual(["emails:acme", "feed:acme/widgets", "org:acme", "velocity:acme/widgets"]);
 });
 
 test("the github module loads, declares its source and fetches through the host", async () => {

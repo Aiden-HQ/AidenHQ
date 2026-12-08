@@ -11,6 +11,8 @@ import type { AppImages } from "../../src/runtime/index.ts";
 import { external } from "../fixture.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
+import { USERS } from "@aidenhq/core-sdk";
+import { USERS as GITHUB_USERS } from "../../modules/github/src/decl.ts";
 
 // Phase 3b Task 9, the apps platform's data tools: an app's own API (`app_query` reads, `app_api` callers), the warehouse reads
 // and each agent's own cursor, the in-app requests and each viewer's own thread, people roles, one-off scripts, the Studio's
@@ -23,10 +25,11 @@ const LOCAL = join(fixtures, "apps-data/local");
 const noCalls = { scopes: async () => [], start: async () => ({}), fetch: async () => ({}), summonCheck: async () => "ok", webhook: async () => ({}), listen: async () => ({}) };
 
 type Sent = { url: string; method: string; headers: Record<string, string>; body?: string; gen: number };
+// A source's people table as the real sources declare it (the SDK's USERS; GitHub's own): a table readers see directly.
 const usersDecl = (name: string) => ({
   name,
-  tables: [{ name: "user", key: ["user_id"], cols: { user_id: "text", email: "text", display_name: "text", handle: "text", is_bot: "boolean" }, tracked: [] }],
-  views: [{ name: "users", select: `SELECT user_id, email, display_name, handle, is_bot, baseline, seq FROM src_${name}.user`, comment: "Users." }],
+  tables: [{ ...(name === "github" ? GITHUB_USERS : USERS) }],
+  views: [],
   reads: {},
   cursor: "time" as const,
   overlapMs: 0,
@@ -579,7 +582,7 @@ test("the librarian confirms or rejects only a proposed link whose email every s
   const a = await dataWorld();
   h = a;
   const lib = a.as("librarian-bot");
-  const user = (source: string, id: string, email: string) => a.db.owner.pool.query(`insert into src_${source}."user" (workspace_id, user_id, email, display_name, handle, is_bot) values ($1, $2, $3, 'N', 'h', false) on conflict (workspace_id, user_id) do update set email = excluded.email`, [a.ws, id, email]);
+  const user = (source: string, id: string, email: string) => a.db.owner.pool.query(`insert into src_${source}.users (workspace_id, user_id, email, display_name, handle, is_bot) values ($1, $2, $3, 'N', 'h', false) on conflict (workspace_id, user_id) do update set email = excluded.email`, [a.ws, id, email]);
   await user("slack", "U1", "e@x.test");
   await user("github", "g1", "e@x.test");
   await user("slack", "U2", "e@x.test");
@@ -597,18 +600,54 @@ test("the librarian confirms or rejects only a proposed link whose email every s
   await user("github", "g1", "e@x.test");
   expect(await decide("slack", "U1", "confirm")).toEqual({ source: "slack", source_user_id: "U1", status: "approved", decided_by: "librarian-bot" });
   expect(await decide("slack", "U1", "confirm")).toMatchObject({ ok: false, error: expect.stringContaining("already approved") });
-  // An approved link is rechecked too: when its source now shows another email, a sibling's confirm stops.
-  await user("slack", "U1", "moved@x.test");
-  expect(await decide("github", "g1", "confirm")).toMatchObject({ ok: false, error: expect.stringContaining("slack now shows email moved@x.test for U1") });
-  await user("slack", "U1", "e@x.test");
   // One person, one account per source: a second slack account stays proposed.
   await link("slack", "U2", "e@x.test");
   expect(await decide("slack", "U2", "confirm")).toMatchObject({ ok: false, error: expect.stringContaining("already has slack/U1 approved") });
   expect(await decide("slack", "U2", "reject")).toMatchObject({ status: "rejected" });
   expect(await decide("slack", "none", "reject")).toMatchObject({ ok: false, error: expect.stringContaining("no identity link") });
+  // An approved link is not re-read (as legacy): it can't be rejected, so its source's later drift must not lock the person out
+  // of confirming another source.
+  await user("slack", "U1", "moved@x.test");
+  expect(await decide("github", "g1", "confirm")).toEqual({ source: "github", source_user_id: "g1", status: "approved", decided_by: "librarian-bot" });
   expect(await a.mod("select source_user_id, status, decided_by, decision_reason from <m>.person_identity order by source, source_user_id")).toEqual([
-    { source_user_id: "g1", status: "proposed", decided_by: null, decision_reason: null },
+    { source_user_id: "g1", status: "approved", decided_by: "librarian-bot", decision_reason: "same email on both sources" },
     { source_user_id: "U1", status: "approved", decided_by: "librarian-bot", decision_reason: "same email on both sources" },
     { source_user_id: "U2", status: "rejected", decided_by: "librarian-bot", decision_reason: "same email on both sources" },
   ]);
+  // Agents read a source's people table directly, as they did legacy's `users` view.
+  expect(await a.read("warehouse_query", { sql: "select user_id, email from src_github.users" }, lib)).toMatchObject({ rows: [{ user_id: "g1", email: "e@x.test" }] });
+}, 120_000);
+
+test("an email the sources share proposes the link, and the librarian settles it", async () => {
+  const a = await dataWorld();
+  h = a;
+  const user = (source: string, id: string, email: string, o: { name?: string; bot?: boolean } = {}) =>
+    a.db.owner.pool.query(`insert into src_${source}.users (workspace_id, user_id, email, display_name, handle, is_bot) values ($1, $2, $3, $4, null, $5) on conflict (workspace_id, user_id) do update set email = excluded.email`, [a.ws, id, email, o.name ?? null, o.bot ?? false]);
+  const tick = () => a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: "1", kind: "apps-platform.tick", body: { name: "people" } }] }, 60_000);
+  const links = () => a.mod("select i.source, i.source_user_id, i.status, i.evidence, i.display_name, p.email, p.display_name as person from <m>.person_identity i join <m>.person p using (person_id) order by i.source, i.source_user_id");
+  await user("slack", "U1", "Ada@X.test", { name: "Ada L" });
+  await user("github", "g1", "ada@x.test");
+  // One source alone proposes no one; a bot, a no-reply address or a name match never link.
+  await user("slack", "U9", "solo@x.test");
+  await user("slack", "B1", "bot@x.test", { bot: true });
+  await user("github", "b1", "bot@x.test");
+  await user("github", "n1", "noreply@x.test");
+  await user("slack", "n2", "noreply@x.test");
+  await user("github", "g2", "grace@x.test", { name: "Ada L" });
+  expect(await tick()).toMatchObject({ ok: true });
+  expect(await links()).toEqual([
+    { source: "github", source_user_id: "g1", status: "proposed", evidence: "exact email match: ada@x.test", display_name: null, email: "ada@x.test", person: "Ada L" },
+    { source: "slack", source_user_id: "U1", status: "proposed", evidence: "exact email match: ada@x.test", display_name: "Ada L", email: "ada@x.test", person: "Ada L" },
+  ]);
+  // A second pass changes nothing.
+  await tick();
+  expect(await links()).toHaveLength(2);
+  // The librarian's step: the proposal is in people_identities, and a confirm settles it.
+  const lib = a.as("librarian-bot");
+  expect(await a.read("warehouse_query", { sql: "select source, source_user_id from people_identities where status = 'proposed' order by source" }, lib)).toMatchObject({ rows: [{ source: "github", source_user_id: "g1" }, { source: "slack", source_user_id: "U1" }] });
+  expect(await a.write("person_identity_decide", { source: "slack", source_user_id: "U1", decision: "confirm", reason: "same email on Slack and GitHub" }, lib)).toMatchObject({ status: "approved" });
+  // A user of that email not linked yet joins the person its linked user has; a decided link is never proposed again.
+  await a.mod("delete from <m>.person_identity where source = 'github'");
+  await tick();
+  expect((await links()).map((l) => `${String(l.source)}/${String(l.source_user_id)} ${String(l.status)} ${String(l.email)}`)).toEqual(["github/g1 proposed ada@x.test", "slack/U1 approved ada@x.test"]);
 }, 120_000);

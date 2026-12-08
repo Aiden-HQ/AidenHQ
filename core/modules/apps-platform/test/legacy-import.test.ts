@@ -149,3 +149,45 @@ test("the gate host function answers only the apps platform's legacy import", as
   await expect(legacyGate(d, { op: "legacy_import:apps-platform", module: { name: "apps-platform" } }, { apps: [{ name: "dash", roles: [], extra: 1 }] })).rejects.toThrow();
   expect(await legacyGate(d, { op: "legacy_import:apps-platform", module: { name: "apps-platform" } }, args)).toEqual({ dash: { declared: true, calls: true, stateful: true, roles: 1, refused_roles: 0, default: 0, task: 0 } });
 }, 60_000);
+
+test("the warehouse's people and identity links carry as legacy holds them, and re-import to the same", async () => {
+  h = await world();
+  const mini = buildLegacyMini({ stores: [ACCOUNTS_DB, APPS_DB] });
+  close = () => mini.close();
+  const t = "2026-12-01T10:00:00+00:00";
+  const link = (source: string, id: string, person: number, status: string, decided: { by: string; reason: string } | null) => ({
+    source, source_user_id: id, person_id: person, confidence: 1, status, evidence: "exact email match: ada@example.test", display_name: id, email: person === 7 ? "ada@example.test" : "bob@example.test",
+    proposed_at: t, decided_at: decided ? t : null, decided_by: decided?.by ?? null, decision_reason: decided?.reason ?? null,
+  });
+  const warehouse = {
+    "src_meta.person": [
+      { person_id: 7, display_name: "Ada", email: "ada@example.test", created_at: t, updated_at: t },
+      { person_id: 40, display_name: "Bob", email: "bob@example.test", created_at: t, updated_at: t },
+    ],
+    "src_meta.person_identity": [
+      link("slack", "U1", 7, "approved", { by: "fleet-steward", reason: "same email on Slack and Jira" }),
+      link("jira", "J1", 7, "approved", { by: "fleet-steward", reason: "same email on Slack and Jira" }),
+      link("slack", "U2", 40, "rejected", { by: "fleet-steward", reason: "a shared mailbox" }),
+      link("github", "g2", 40, "proposed", null),
+    ],
+  };
+  const mod = (sql: string) => h!.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"')).then((r) => r.rows);
+  const rows = () => mod("select i.source, i.source_user_id, i.person_id::int, i.status, i.decided_by, i.decision_reason, i.decided_at is not null as decided, p.email from <m>.person_identity i join <m>.person p using (person_id) order by i.source, i.source_user_id");
+  const want = [
+    { source: "github", source_user_id: "g2", person_id: 40, status: "proposed", decided_by: null, decision_reason: null, decided: false, email: "bob@example.test" },
+    { source: "jira", source_user_id: "J1", person_id: 7, status: "approved", decided_by: "fleet-steward", decision_reason: "same email on Slack and Jira", decided: true, email: "ada@example.test" },
+    { source: "slack", source_user_id: "U1", person_id: 7, status: "approved", decided_by: "fleet-steward", decision_reason: "same email on Slack and Jira", decided: true, email: "ada@example.test" },
+    { source: "slack", source_user_id: "U2", person_id: 40, status: "rejected", decided_by: "fleet-steward", decision_reason: "a shared mailbox", decided: true, email: "bob@example.test" },
+  ];
+  expect(await legacyInvoke(h, "apps-platform", mini.root, [ACCOUNTS_DB, APPS_DB], {}, warehouse)).toMatchObject({ ok: true, value: { counts: { person: 2, person_identity: 4 } } });
+  expect(await rows()).toEqual(want);
+  // A re-run makes the same rows again, whatever was written meanwhile.
+  await mod("update <m>.person_identity set status = 'approved' where source_user_id = 'g2'");
+  await legacyInvoke(h, "apps-platform", mini.root, [ACCOUNTS_DB, APPS_DB], {}, warehouse);
+  expect(await rows()).toEqual(want);
+  // The next person the proposal pass makes gets an id after legacy's.
+  expect(await mod("insert into <m>.person (email) values ('new@example.test') returning person_id::int")).toEqual([{ person_id: 41 }]);
+  // An install whose warehouse had no people tables leaves them alone.
+  expect(await legacyInvoke(h, "apps-platform", mini.root, [ACCOUNTS_DB, APPS_DB])).toMatchObject({ ok: true });
+  expect(await rows()).toEqual(want);
+}, 60_000);

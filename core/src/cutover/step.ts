@@ -17,6 +17,8 @@ export type DumpSchema = (legacyUrl: string, schema: string) => Promise<string>;
  */
 export type ModuleImports = {
   files(module: string): readonly string[] | undefined;
+  /** Each loaded module's declared legacy warehouse tables (`legacy_import.warehouse`), by module: the warehouse copy leaves them to it. */
+  warehouse(): Record<string, readonly string[]>;
   // Where the module's worker reads staged files read-only (`dir` on the host, `at` as the worker sees it); no other
   // module's worker sees it.
   stage(module: string): { dir: string; at: string } | undefined;
