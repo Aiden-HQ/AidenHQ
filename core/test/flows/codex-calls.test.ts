@@ -82,13 +82,29 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
   expect(closed.text).toContain("closes as done");
   expect(await state()).toEqual({ close: "done", closeNote: "All done.", worked: true, created: 0, advice: 0 });
   // The advisor cap counts the whole run, across its calls: a run that used its five is refused the sixth.
-  await l.q("update core.sandboxes set run_state = jsonb_set(run_state, '{advice}', '5') where id = $1", [SBX]);
+  await l.q("update core.sandboxes set run_state = jsonb_set(coalesce(run_state, '{}'::jsonb), '{advice}', '5') where id = $1", [SBX]);
   const advice = await ac.call(caller(), "core__advisor_ask", { question: "Which way?", context: "x".repeat(400) });
   expect(advice.text).toContain("advisor_limit");
-  await l.q("update core.sandboxes set run_state = jsonb_set(run_state, '{advice}', '0') where id = $1", [SBX]);
+  await l.q("update core.sandboxes set run_state = jsonb_set(coalesce(run_state, '{}'::jsonb), '{advice}', '0') where id = $1", [SBX]);
   // The latest close stands whole: a later one with no note drops the earlier note.
   await ac.call(caller(), "core__task_close", { status: "cancelled" });
   expect(await state()).toEqual({ close: "cancelled", worked: true, created: 0, advice: 0 });
+}, 30_000);
+
+test("a retried MCP request replays its first answer, not the handler against newer state", async () => {
+  w = await loopWorld({ executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
+  const l = w;
+  const { ac, caller, onBox } = await waiting(l);
+  await onBox();
+  // The run has spent its advisor slots: the first request is refused for it.
+  await l.q("update core.sandboxes set run_state = jsonb_set(coalesce(run_state, '{}'::jsonb), '{advice}', '5') where id = $1", [SBX]);
+  const first = await ac.call(caller(), "core__advisor_ask", { question: "Which way?", context: "x".repeat(400) }, "9");
+  expect(first.text).toContain("advisor_limit");
+  // The slot comes back (or the run state moves on) before the retry: the retried request still gets its first answer.
+  await l.q("update core.sandboxes set run_state = jsonb_set(coalesce(run_state, '{}'::jsonb), '{advice}', '0') where id = $1", [SBX]);
+  const retried = await ac.call(caller(), "core__advisor_ask", { question: "Which way?", context: "x".repeat(400) }, "9");
+  expect(retried.isError).toBe(true);
+  expect(retried.text).toBe(first.text);
 }, 30_000);
 
 test("a retried MCP request is the same step: it files and says nothing a second time", async () => {

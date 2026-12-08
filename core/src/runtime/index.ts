@@ -779,7 +779,7 @@ export async function startCore(
       codeHost: sb.codeHost,
       git,
       listed: sb.scope.listed,
-      tokenRefusal: gitTokenGate(store, (ws) => view.get(ws, "autonomy")),
+      tokenRefusal: gitTokenGate(store, settings.autonomy),
       ...(sb.scope.clone ? { clone: sb.scope.clone } : {}),
       tools: readTools(store, tools, limits),
       render: resultText,

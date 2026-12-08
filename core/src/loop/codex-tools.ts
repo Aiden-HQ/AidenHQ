@@ -37,6 +37,9 @@ export const RunState = z.object({
   stalled: z.string().optional(),
   // The calls whose effect on this state is applied (their step names): a retried request is not applied twice.
   applied: z.array(z.string()).optional(),
+  // The completed answers of the calls `applied` names, by step: a retried request reads its first answer back rather
+  // than running its handler again against newer state (the advisor cap, a counter, a list that has since moved on).
+  answers: z.record(z.string(), z.object({ text: z.string(), isError: z.boolean() })).optional(),
   // The comments the box's turn has read (steered into it mid-run), by generation: the run's work item covers them once the box ends done.
   read: z.object({ gen: z.number().int(), ids: z.array(z.string()) }).optional(),
 });
@@ -78,12 +81,17 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       if (!parsed.success) return { text: `error: schema: ${z.prettifyError(parsed.error).slice(0, 600)}`, isError: true };
       const { env } = await runEnv(d, a);
       const before = await readState(caller.ws, caller.sandbox);
+      // A retried request (the same id, tool and arguments, in this box generation) is the same step, so it never files a
+      // second child or comment.
+      const step = id === undefined ? `mcp:${randomUUID()}` : `mcp:${caller.sandbox}:${caller.gen}:${id}:${createHash("sha256").update(JSON.stringify([name, args])).digest("hex").slice(0, 16)}`;
+      // Its first answer is replayed before the handler runs again: the handler reads newer state (the advisor's slot is
+      // spent, a counter moved), and re-running it would answer with that state instead of what was already obtained.
+      const kept = id === undefined ? undefined : before.answers?.[step];
+      if (kept) return { text: kept.text, isError: kept.isError };
       env.counters.created = before.created;
       env.counters.advice = before.advice;
-      // Each call is its own step, never replayed: a second call is a second action, as a call to legacy's MCP was.
+      // Each call is its own step: a second call is a second action, as a call to legacy's MCP was.
       let r: Awaited<ReturnType<typeof runCall>>;
-      // A retried request (the same id, tool and arguments, in this box generation) is the same step, so it never files a second child or comment.
-      const step = id === undefined ? `mcp:${randomUUID()}` : `mcp:${caller.sandbox}:${caller.gen}:${id}:${createHash("sha256").update(JSON.stringify([name, args])).digest("hex").slice(0, 16)}`;
       try {
         r = isAsk(tool) ? await askLater(a, step, AskArgs.parse(parsed.data)) : await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: step, tool, args: parsed.data, detach: true });
       } catch (e) {
@@ -100,6 +108,10 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         if (id !== undefined) {
           if (s.applied?.includes(step)) return;
           s.applied = [...(s.applied ?? []), step].slice(-200);
+          // An answer carrying images is not kept (it can be megabytes); a retried one runs again, and `applied` keeps
+          // its effect from landing twice.
+          // The last few only: a retry follows its lost response at once, and an answer's text is not small.
+          if (!r.images?.length) s.answers = Object.fromEntries([...Object.entries({ ...s.answers, [step]: { text: r.output, isError: !r.moved } })].slice(-16));
         }
         // The latest close stands whole: a later one with no note drops an earlier note.
         if (r.close) {

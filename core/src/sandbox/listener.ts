@@ -194,7 +194,10 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     }
     const again = await caller(req);
     if (!again || again.c.untrusted) return status(403, "forbidden");
-    // Autonomy turned off or the scope changed while the mint was in flight: the credential is not released.
+    // Autonomy turned off or the repo left the scope while the mint was in flight: the credential is not released. The
+    // repository is checked again too, as the allowlist may have refreshed after the first check but before GitHub
+    // answered. [R:core.box-no-credentials]
+    if (!(await repoScope(repo, d))) return status(403, "forbidden");
     if (await d.tokenRefusal(again.c)) return status(403, "forbidden");
     return Response.json({ token: minted.token, expiresAt: minted.expiresAt.toISOString() }, { headers: { "cache-control": "no-store" } });
   });

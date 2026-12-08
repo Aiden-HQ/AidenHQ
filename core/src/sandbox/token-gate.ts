@@ -1,5 +1,5 @@
 import type { WorkspaceId } from "../kinds/index.ts";
-import type { Store } from "../store/index.ts";
+import type { Store, Tx } from "../store/index.ts";
 import type { SandboxCaller } from "./token.ts";
 
 /**
@@ -7,10 +7,12 @@ import type { SandboxCaller } from "./token.ts";
  * task's: autonomy is not on (anything but tier0 or full reads as off, as the settings reader does), the work item's agent belongs to
  * a third-party module (the sandboxed tier reads outside text, so a token is a write reach outside its grants), or the run is scoped
  * to a recipe's tools (its task's, or an input's: it has only those). The reason it refuses, or undefined.
+ * Autonomy gates authority, so `autonomy` reads it from its row in this call's own transaction, never a view a save may
+ * not have reached yet. [R:core.settings-revisions]
  */
-export function gitTokenGate(store: Store, autonomy: (ws: WorkspaceId) => unknown): (c: SandboxCaller) => Promise<string | undefined> {
+export function gitTokenGate(store: Store, autonomy: (tx: Tx, ws: WorkspaceId) => Promise<string>): (c: SandboxCaller) => Promise<string | undefined> {
   return async (c) => {
-    const level = autonomy(c.ws);
+    const level = await store.tx((tx) => autonomy(tx, c.ws));
     if (level !== "tier0" && level !== "full") return "autonomy is off: an agent's run gets no GitHub token until the owner turns it on";
     // Read from the work item, which holds its agent and task even between two attempts.
     if (!c.item) return "this run has no work item";
