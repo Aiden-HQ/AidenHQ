@@ -55,6 +55,8 @@ export function sandbox() {
   const killAfter = engine("kill-after.mjs", `while (!existsSync(join(dir, "..", "..", "..", "state", "logs", "release"))) await new Promise((r) => setTimeout(r, 25));\nprocess.exit(137);`);
   // The same, but its answer was NO_REPLY: the kill's diagnosis must not turn its deliberate silence into words.
   const quietKillAfter = engine("quiet-kill-after.mjs", `emit({ t: "final", text: "NO_REPLY" });\nwhile (!existsSync(join(dir, "..", "..", "..", "state", "logs", "release"))) await new Promise((r) => setTimeout(r, 25));\nprocess.exit(137);`);
+  // A run that answered and was then OOM-killed at 128: its exec's WaitPID EOF sits in the log beside its final.
+  const oomAfter = engine("oom-after.mjs", `emit({ t: "final", text: "the answer was said" });\nconsole.error('Failed (exit code 128): waiting on pid 19: waiting on PID 19 in sandbox "box-1": urpc method "containerManager.WaitPID" failed: EOF');\nprocess.exit(128);`);
   // A run whose docker exec died with 128 and the bare WaitPID EOF in its log, as the sandbox's OOM kill surfaced.
   const oom = engine("oom.mjs", `console.error('Failed (exit code 128): waiting on pid 19: waiting on PID 19 in sandbox "box-1": urpc method "containerManager.WaitPID" failed: EOF');\nprocess.exit(128);`);
   // An engine that returns 128 itself, with no exec wait EOF: its own error, never a sandbox kill.
@@ -77,6 +79,7 @@ export function sandbox() {
     turns: { module: "test", dir: join(dir, "engines"), bin: turns, kind: "turns", box: true },
     dies: { module: "test", dir: join(dir, "engines"), bin: dies, kind: "dies", box: true },
     oom: { module: "test", dir: join(dir, "engines"), bin: oom, kind: "oom", box: true },
+    oomAfter: { module: "test", dir: join(dir, "engines"), bin: oomAfter, kind: "oomAfter", box: true },
     plain128: { module: "test", dir: join(dir, "engines"), bin: plain128, kind: "plain128", box: true },
     closed: { module: "test", dir: join(dir, "engines"), bin: closed, kind: "closed", box: true },
     burst: { module: "test", dir: join(dir, "engines"), bin: burst, kind: "burst", box: true },

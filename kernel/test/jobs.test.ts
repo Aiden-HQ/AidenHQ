@@ -231,6 +231,20 @@ test("a self-finished job killed at 137 that answered NO_REPLY ends done and kee
   assert.equal(v.final, "NO_REPLY", "its deliberate silence is untouched by the kill's diagnosis");
 });
 
+// The exec's WaitPID EOF is read from the whole log, not only the line a silent run quotes: a run that emitted its final and was then
+// killed at 128 is still a machinery kill, so a self-finished one ends done with its reply kept, and its kill is on the row.
+test("a self-finished job whose final was followed by the exec's WaitPID EOF at 128 ends done with the machinery", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 6442450944 }));
+  const j = jobs.run(sb, "oomAfter");
+  jobs.selfFinished(j.id);
+  const v = await finished(jobs, j.id);
+  assert.equal(v.state, "done");
+  assert.equal(v.exit, 128);
+  assert.equal(v.machinery, "sandbox-kill");
+  assert.match(v.final, /^the answer was said\n\nThe job was ended by the sandbox after it finished:/);
+});
+
 // A kill before its own finish keeps the failed row and its exit, but the row carries the machinery, so a counter can exclude it.
 test("a job killed at exit 137 before its own finish stays failed and records the machinery", async () => {
   const sb = sandbox();

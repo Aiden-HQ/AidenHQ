@@ -576,11 +576,13 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       const failed = code !== 0 && code !== 143 && !timedOut && !cancelled;
       // An engine's own last words are never replaced by the box's diagnosis: the final is the run's reply.
       const logError = !lastMessage && failed ? firstError(logPath) : "";
+      // The exec's bare wait EOF is read from the whole log, never only the line a silent run would quote: a run that emitted a final and was
+      // then killed at exit 128 leaves the EOF in its log too, and the kill must still be recognised (`killed` below).
       // A hosted attempt whose Job went writes `.gone` and returns 137 as the marker's status: it is lost, not a kill, so its synthetic
       // exit is never read as one. Exit 137 (128 + SIGKILL) else is a kill however the box surfaced it: an engine killed inside its box
       // writes no stderr line. Exit 128 is the exec's bare wait EOF only; an engine that simply returned 128 keeps its log's error.
       const attemptGone = existsSync(`${logPath}.gone`);
-      const killed = !attemptGone && (code === 137 || (code === 128 && WAIT_EOF.test(logError)));
+      const killed = !attemptGone && (code === 137 || (code === 128 && WAIT_EOF.test(`${logError}\n${logEdges(logPath).join("\n")}`)));
       // Every failed run asks the box, whatever the engine last said: a kill leaves no signature in the engine's own line.
       const box = failed ? await boxState() : undefined;
       // A memory kill's record: the run's last steps, then the in-box sampler's top processes at the kill (the only record of a process that OOM-killed itself).
