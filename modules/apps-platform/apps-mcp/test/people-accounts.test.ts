@@ -40,3 +40,59 @@ it("a confirm's own statement refuses a second account on the same person and so
   expect((await pg.query("SELECT 1 FROM src_meta.person_identity WHERE person_id = 2 AND status = 'approved'")).rows.length).toBe(1);
   expect(await status("slack", "U5")).toBe("proposed");
 });
+
+it("a confirm that writes returns success and the approved row, whatever a later read on another connection says", async () => {
+  const { pg, d, link, scripts } = await setup();
+  await link("slack", "U5", 2, "proposed", "bob@example.com");
+  // The live symptom: the write commits, and a read on the separate readonly pool still answers `proposed`. The call's answer
+  // must come from the write; any read of the row after it is the stale one (there must be none).
+  let wrote = false;
+  const live = d.sql.bind(d)!;
+  d.sql = async (script, vars) => { const out = await live(script, vars); if (/UPDATE src_meta\.person_identity/.test(script)) wrote = true; return out; };
+  const reads: string[] = [];
+  const query = d.pool.query.bind(d.pool)!;
+  d.pool.query = (async (t: string, v?: unknown[]) => {
+    if (wrote && /src_meta\.person_identity/.test(t)) reads.push(t);
+    return query(t as never, v as never);
+  }) as never;
+  expect(await decideIdentity(d, "librarian", { source: "slack", source_user_id: "U5", decision: "confirm", reason: "same email" }))
+    .toEqual({ source: "slack", source_user_id: "U5", status: "approved", decided_by: "librarian" });
+  const row = (await pg.query<{ status: string; decided_by: string; decision_reason: string; decided_at: string | null }>(
+    "SELECT status, decided_by, decision_reason, decided_at FROM src_meta.person_identity WHERE source = 'slack' AND source_user_id = 'U5'",
+  )).rows[0];
+  expect(row).toMatchObject({ status: "approved", decided_by: "librarian", decision_reason: "same email" });
+  expect(row?.decided_at).not.toBeNull();
+  expect(reads).toEqual([]);
+  expect(scripts.at(-1)).toContain("WITH decided AS (UPDATE src_meta.person_identity");
+});
+
+it("a decision that writes nothing names the row's real status, and never invents a collision", async () => {
+  const { d, link } = await setup();
+  await link("jira", "J1", 1, "proposed", "ada@example.com");
+  // Settle the row out from under the call, as a racing decision would: nothing is written, and the message says what the
+  // row is now. No approved sibling exists, so it must not claim one.
+  const sql = d.sql.bind(d)!;
+  d.sql = async (script, vars) => {
+    if (/UPDATE src_meta\.person_identity/.test(script))
+      await d.pool.query("UPDATE src_meta.person_identity SET status = 'rejected', decision_reason = 'raced' WHERE source = 'jira' AND source_user_id = 'J1'");
+    return sql(script, vars);
+  };
+  const err = await decideIdentity(d, "librarian", { source: "jira", source_user_id: "J1", decision: "confirm", reason: "same email" })
+    .then(() => "no refusal", (e: Error) => e.message);
+  expect(err).toContain("nothing was written");
+  expect(err).toContain("rejected");
+  expect(err).not.toMatch(/another jira|approved at the same time|stays proposed|can't be confirmed/);
+
+  // A reject that writes nothing reports the state it actually found, never "can't be confirmed … stays proposed".
+  await d.pool.query("UPDATE src_meta.person_identity SET status = 'proposed', decision_reason = NULL WHERE source = 'jira' AND source_user_id = 'J1'");
+  d.sql = async (script, vars) => {
+    if (/UPDATE src_meta\.person_identity/.test(script) && vars.status === "rejected")
+      await d.pool.query("UPDATE src_meta.person_identity SET status = 'approved' WHERE source = 'jira' AND source_user_id = 'J1'");
+    return sql(script, vars);
+  };
+  const rerr = await decideIdentity(d, "librarian", { source: "jira", source_user_id: "J1", decision: "reject", reason: "second account" })
+    .then(() => "no refusal", (e: Error) => e.message);
+  expect(rerr).toContain("nothing was written");
+  expect(rerr).toContain("approved");
+  expect(rerr).not.toMatch(/stays proposed|can't be confirmed|another jira/);
+});
