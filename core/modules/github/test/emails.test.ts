@@ -3,6 +3,9 @@ import { githubSource } from "../src/source.ts";
 import { config, fakeGithub } from "./fake-github.ts";
 
 // People's emails (legacy syncEmails): the profile's address, else this person's own latest commit's; a round ends and waits a week.
+// Where a fetch reads from: the scope's token cursor.
+const cursor = (at: string) => ({ token: at });
+
 test("the emails scope finds each person's real address, skips the gone and the reused login, and rests a week after a round", async () => {
   const gh = fakeGithub();
   let now = Date.parse("2026-12-01T12:00:00Z");
@@ -15,26 +18,28 @@ test("the emails scope finds each person's real address, skips the gone and the 
   gh.set("/users/bob", { id: 2, email: null });
   gh.set("/users/moved", { id: 99, email: "someone@example.test" });
   gh.set("/users/quiet", { id: 5, email: null });
+  // Gone, or refused to this sign-in: each is skipped and the round goes on.
   gh.failures.push((req) => (new URL(req.url).pathname === "/users/gone" ? { status: 404, headers: {}, body: "{}" } : undefined));
+  gh.failures.push((req) => (new URL(req.url).pathname === "/users/moved" ? { status: 403, headers: {}, body: "{}" } : undefined));
   gh.serve("/search/commits", (u) => {
     const q = u.searchParams.get("q") ?? "";
     // GitHub lists everyone's commits for an author it can't resolve: only bob's own commit counts.
     return q.includes("author:bob") ? { items: [{ author: { login: "eve" }, commit: { author: { email: "eve@example.test" } } }, { author: { login: "Bob" }, commit: { author: { email: "bob@example.test" } } }] } : { items: [{ author: { login: "quiet" }, commit: { author: { email: "1+quiet@users.noreply.github.com" } } }] };
   });
-  const r = await source.fetch("emails:acme", { token: "" }, "live", {});
+  const r = await source.fetch("emails:acme", cursor(""), "live", {});
   if (!("page" in r)) throw new Error(JSON.stringify(r));
   expect(r.page.items.map((i) => ("row" in i ? i.row : null))).toEqual([{ user_id: "1", email: "ada@example.test" }, { user_id: "2", email: "bob@example.test" }]);
-  expect(r.page.next).toEqual({ kind: "token", token: "done:2026-12-01T12:00:00.000Z" });
+  expect(r.page.next).toEqual({ kind: "token", ...cursor("done:2026-12-01T12:00:00.000Z") });
   expect(asked).toEqual(["0"]);
   // Within the week nothing is read; after it, a new round starts from the first id.
   now += 24 * 3_600_000;
-  const rest = await source.fetch("emails:acme", { token: "done:2026-12-01T12:00:00.000Z" }, "live", {});
+  const rest = await source.fetch("emails:acme", cursor("done:2026-12-01T12:00:00.000Z"), "live", {});
   expect("page" in rest && rest.page.items).toEqual([]);
   expect(asked).toEqual(["0"]);
   now += 7 * 24 * 3_600_000;
-  await source.fetch("emails:acme", { token: "done:2026-12-01T12:00:00.000Z" }, "live", {});
+  await source.fetch("emails:acme", cursor("done:2026-12-01T12:00:00.000Z"), "live", {});
   expect(asked).toEqual(["0", "0"]);
   // Mid-round, the next batch reads after its place.
-  await source.fetch("emails:acme", { token: "after:3" }, "live", {});
+  await source.fetch("emails:acme", cursor("after:3"), "live", {});
   expect(asked.at(-1)).toBe("3");
 });

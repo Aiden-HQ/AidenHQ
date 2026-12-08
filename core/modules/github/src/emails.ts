@@ -13,11 +13,12 @@ const EVERY_MS = 7 * 24 * 3_600_000;
 const BUDGET_MS = 2 * 60_000;
 // Commit search rejects a query of qualifiers alone (422), so the message text is an OR of common words.
 const COMMIT_TEXT = "(fix OR add OR update OR merge OR docs OR feat)";
-// A person GitHub no longer shows or can't search (renamed, deleted, blocked, unsearchable login): skipped.
-const GONE = new Set([404, 410, 422, 451]);
+// A person GitHub won't show or search (renamed, deleted, blocked, refused to this sign-in, unsearchable login) is skipped; a
+// server error ends the pass, which resumes at this place (a rate limit pauses the scope before here).
+const skipped = (status: number) => status >= 300 && status < 500;
 
 /** The people of the source still without an email, after `after` (a numeric user id), oldest id first. */
-export type NoEmail = (after: string) => Promise<{ user_id: string; handle: string }[]>;
+type NoEmail = (after: string) => Promise<{ user_id: string; handle: string }[]>;
 
 export async function emailsFetch(org: string, r: Read, people: NoEmail, deadline = Date.now() + BUDGET_MS): Promise<FetchResult> {
   const cur = "token" in r.from ? r.from.token : "";
@@ -33,18 +34,18 @@ export async function emailsFetch(org: string, r: Read, people: NoEmail, deadlin
     // Out of time: the people left stay due for the next pass, from this round's place.
     if (Date.now() >= deadline) break;
     const u = await r.gh.read(`/users/${encodeURIComponent(handle)}`);
-    if (GONE.has(u.status) || String(dig(u.body, "id")) !== user_id) {
-      // Gone, or the login now belongs to someone else.
+    if (u.status >= 500) throw new Error(`GitHub GET /users/${handle}: ${u.status}`);
+    if (skipped(u.status) || String(dig(u.body, "id")) !== user_id) {
+      // Not shown, or the login now belongs to someone else.
       done = user_id;
       continue;
     }
-    if (u.status >= 300) throw new Error(`GitHub GET /users/${handle}: ${u.status}`);
     let email = realEmail(dig(u.body, "email"));
     if (!email) {
       const s = await r.gh.read(`/search/commits?q=${encodeURIComponent(`${COMMIT_TEXT} author:${handle} user:${org}`)}&sort=author-date&order=desc&per_page=10`);
-      if (s.status >= 300 && !GONE.has(s.status)) throw new Error(`GitHub commit search for ${handle}: ${s.status}`);
+      if (s.status >= 500) throw new Error(`GitHub commit search for ${handle}: ${s.status}`);
       // GitHub drops an author: it can't resolve and lists everyone's commits, so only this person's own count.
-      for (const c of s.status < 300 ? list(dig(s.body, "items")) : [])
+      for (const c of skipped(s.status) ? [] : list(dig(s.body, "items")))
         if (str(dig(c, "author", "login")).toLowerCase() === handle.toLowerCase() && (email = realEmail(dig(c, "commit", "author", "email")))) break;
     }
     if (email) items.push({ at, table: "users", row: { user_id, email } });
