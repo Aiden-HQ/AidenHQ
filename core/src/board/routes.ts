@@ -819,8 +819,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       handle: async (ctx) => {
         if (!ctx.user) return noOwner;
         // A reference is a prefix and this board's task number: an old link's prefix reads as this board's.
-        const wanted = [...new Set(ctx.input.ids.split(",").map((s) => s.trim().toUpperCase()))].flatMap((id) => {
-          const n = /^[A-Z][A-Z0-9]{0,9}-(\d{1,7})$/.exec(id)?.[1];
+        const wanted = [...new Set(ctx.input.ids.split(",").map((s) => s.trim()))].flatMap((id) => {
+          const n = /^[A-Za-z][A-Za-z0-9]{0,9}-(\d{1,7})$/.exec(id)?.[1];
           return n ? [{ id, n: Number(n) }] : [];
         }).slice(0, 100);
         const { rows } = await store.pool.query("select number, status, title from core.tasks where workspace_id = $1 and number = any($2::bigint[])", [ctx.ws, wanted.map((w) => w.n)]);

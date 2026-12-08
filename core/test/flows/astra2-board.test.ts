@@ -3,7 +3,7 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { declaredPages, mcpPagesPort, pageRoutes, type PageDecl, type PagesPort } from "../../src/board/index.ts";
+import { declaredPages, firstRunRoutes, mcpPagesPort, pageRoutes, type PageDecl, type PagesPort } from "../../src/board/index.ts";
 import { startHttp } from "../../src/http/index.ts";
 import type { InvokeResult } from "../../src/modhost/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
@@ -67,6 +67,7 @@ async function setup() {
     invoke: async (_m, op): Promise<InvokeResult> => ({ ok: true, value: { contents: [{ uri: "ui://kit/page", mimeType: "text/html;profile=mcp-app", text: op === "page:kit" ? HTML : "" }] } }),
     read: async (_c, tool) => ({ kind: "ok", result: { tool, repos: ["a/b"] } }),
   };
+  const first = firstRunRoutes({ store: x.core.store, identity: x.core.identity, ws: x.ws, vault: { put: () => {}, get: () => undefined } });
   const routes = pageRoutes({ store: x.core.store, pages: port, settings: x.s, modules: () => x.facts, writes: x.core.writes, secrets: { keys: async () => [], put: async () => ({ ok: true }) } });
   const http = boardHttp({
     store: x.core.store,
@@ -76,7 +77,7 @@ async function setup() {
     settingOf: (ws, k) => x.core.view.get(ws, k),
     login: (tx, ws) => x.core.settings.login(tx, ws),
     secret: (n) => `${n}-test-secret-0123456789abcdef0123456789`,
-    routes,
+    routes: [...routes, ...first],
     listen: { port: 0, hostname: "127.0.0.1" },
   });
   cleanups.push(() => http.stop());
@@ -96,6 +97,10 @@ test("password sign-in refuses a cross-site or non-JSON post, and still accepts 
   // A script sends no browser headers: it signs in (a repeat of the one-time code is the sign-in's own 401, never this check's 403).
   expect((await post({ "content-type": "application/json" })).status).toBe(200);
   expect((await post({ "content-type": "application/json", origin: b.base })).status).not.toBe(403);
+  // First run's finish signs in too: the same form post is refused before anything is read.
+  const finish = (type: string) => fetch(`${b.base}/v1/firstrun/finish`, { method: "POST", headers: { "content-type": type }, body: JSON.stringify({ token: "x".repeat(20), password: "p", totp_code: "123456" }) });
+  expect((await finish("text/plain")).status).toBe(403);
+  expect((await finish("application/json")).status).not.toBe(403);
 });
 
 // E14: the production owner MCP serves module pages through the page registry, frame and checked tool route.
@@ -176,7 +181,7 @@ test("task references answer their status and title, by this board's task number
   const agent = await x.agent("scout");
   const t = await x.task(agent, { title: "Find the vendor" });
   const n = z.object({ number: z.coerce.number() }).parse((await x.q("select number from core.tasks where id = $1", [t]))[0]).number;
-  const r = await x.call("GET", "/api/refs", { input: { ids: `T-${n},OLD-${n},T-99999,nonsense` } });
+  const r = await x.call("GET", "/api/refs", { input: { ids: `T-${n},old-${n},T-99999,nonsense` } });
   expect(r.status).toBe(200);
-  expect(r.body).toEqual({ [`T-${n}`]: { status: expect.any(String), title: "Find the vendor" }, [`OLD-${n}`]: { status: expect.any(String), title: "Find the vendor" } });
+  expect(r.body).toEqual({ [`T-${n}`]: { status: expect.any(String), title: "Find the vendor" }, [`old-${n}`]: { status: expect.any(String), title: "Find the vendor" } });
 });

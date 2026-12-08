@@ -97,10 +97,14 @@ async function lookup(ids: string[]): Promise<void> {
     return !hit || Date.now() - hit.at > 30_000;
   });
   if (!missing.length) return;
-  const res = await fetch(`/api/refs?ids=${encodeURIComponent(missing.join(","))}`);
-  if (!res.ok) return;
-  const found = (await res.json()) as Record<string, Ref>;
-  for (const id of missing) refs.set(id, { at: Date.now(), ref: found[id] ?? null });
+  // The route reads 100 ids and 2,000 characters at a time: a miss is cached only for a batch that was answered.
+  for (let i = 0; i < missing.length; i += 50) {
+    const batch = missing.slice(i, i + 50);
+    const res = await fetch(`/api/refs?ids=${encodeURIComponent(batch.join(","))}`);
+    if (!res.ok) continue;
+    const found = (await res.json()) as Record<string, Ref>;
+    for (const id of batch) refs.set(id, { at: Date.now(), ref: found[id] ?? null });
+  }
 }
 
 function decorate(root: HTMLElement) {

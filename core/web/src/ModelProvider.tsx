@@ -65,20 +65,22 @@ function ProviderChoice({ value, set, tiles, owner, refresh, onSignIn }: { value
   useEffect(() => {
     if (!device || !deviceTile) return;
     let inFlight = false;
+    // A poll still out when this sign-in is replaced or cancelled never touches the newer one.
+    let live = true;
     const t = setInterval(() => {
-      if (inFlight) return;
+      if (inFlight || !live) return;
       // The code is dead past its expiry: say so instead of showing it and asking the kernel every few seconds.
       if (device.expiresAt !== undefined && Date.now() > device.expiresAt) return (clearInterval(t), setFlow(null), setNote("The code expired before it was approved. Start again for a new one."));
       inFlight = true;
       providerApi.test(deviceTile.id).then(
-        (r) => (r.state === "connected" || r.status === "connected") && (setFlow(null), void refresh()),
-        // The kernel refused the sign-in (it expired, or OpenAI turned it down): that ends it, with the reason. A dropped request is tried again.
+        (r) => live && (r.state === "connected" || r.status === "connected") && (setFlow(null), void refresh()),
+        // The kernel refused the sign-in (it expired, or OpenAI turned it down): that ends it, with the reason. A dropped request or a proxy's 5xx is tried again.
         (e: unknown) => {
-          if (e instanceof HttpStatusError) (clearInterval(t), setFlow(null), setNote(e.message));
+          if (live && e instanceof HttpStatusError && e.status >= 400 && e.status < 500) (clearInterval(t), setFlow(null), setNote(e.message));
         },
       ).finally(() => (inFlight = false));
     }, 3_000);
-    return () => clearInterval(t);
+    return () => (live = false, clearInterval(t));
   }, [device, deviceTile, refresh]);
 
   // With nothing connected the banner holds the page's one primary Connect (the first provider's); the rows' are secondary.

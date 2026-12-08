@@ -289,6 +289,12 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
   return [list, frame, tool, listMaps, putMap];
 }
 
+const Envelope = z.object({
+  content: z.array(z.union([z.object({ type: z.literal("text"), text: z.string() }), z.object({ type: z.literal("image"), data: z.string(), mimeType: z.string() })])),
+  structuredContent: z.record(z.string(), z.unknown()).optional(),
+  isError: z.boolean().optional(),
+});
+
 /**
  * The owner MCP's module pages: the registry, frame and checked tool route the web uses, called in process as the owner. A page's
  * write is the owner's press (a fresh request id per call); a refusal is the route's own.
@@ -296,7 +302,8 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
 export function mcpPagesPort(routes: AnyRoute[], pages: PagesPort, origin: () => string): McpPagesPort {
   const find = (method: string, path: string) => routes.find((r) => r.method === method && r.path === path);
   return {
-    pages: (ws) => pages.pages(ws).map((p) => ({ id: p.id, module: p.module, title: p.title, view: p.view, tools: p.tools })),
+    // The Board draws `apps` itself (its tools are the owner MCP's `apps`): the platform serves no MCP view for it.
+    pages: (ws) => pages.pages(ws).filter((p) => p.id !== NATIVE_APPS_PAGE).map((p) => ({ id: p.id, module: p.module, title: p.title, view: p.view, tools: p.tools })),
     async html(ws, id) {
       const frame = find("GET", "/api/pages/:id/frame");
       if (!frame || !isRaw(frame)) throw new Error("the page frame route is missing");
@@ -311,7 +318,11 @@ export function mcpPagesPort(routes: AnyRoute[], pages: PagesPort, origin: () =>
       const out = await t.handle({ ws, user, via: "mcp", params: { id: page, tool }, input: { arguments: args, request: crypto.randomUUID() }, req: new Request(`${origin()}/api/pages/${encodeURIComponent(page)}/tools/${encodeURIComponent(tool)}`) });
       if (isRefusal(out)) return out;
       const done = PageToolAnswer.parse(JSON.parse(JSON.stringify(out)));
-      return { content: [{ type: "text", text: JSON.stringify(done.result ?? null) }], structuredContent: isMap(done.result) ? done.result : { result: done.result ?? null } };
+      // A tool that answered an MCP result keeps its envelope; any other answer is wrapped. A settings proposal stays inert: it is saved on the Board.
+      const env = Envelope.safeParse(done.result);
+      if (env.success) return { content: env.data.content, ...(env.data.structuredContent ? { structuredContent: env.data.structuredContent } : {}), ...(env.data.isError ? { isError: true } : {}) };
+      const note = done.proposal ? " This proposes a settings change that is not applied: the owner saves it on the Board." : "";
+      return { content: [{ type: "text", text: `${JSON.stringify(done.result ?? null)}${note}` }], structuredContent: isMap(done.result) ? done.result : { result: done.result ?? null } };
     },
   };
 }
