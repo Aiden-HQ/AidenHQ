@@ -38,10 +38,16 @@ apps-mcp's `sql/sources.sql` (idempotent; it runs it from each source module's `
   `warehouse*.dump`, which on a host whose volume is gone are the only local recovery point, and would also replace
   the pre-upgrade dump the migration may need), copies the sidecar's nightly dumps aside, keeps the dump in the data
   dir's `dumps/` under a name the rotation does not match, then removes the sidecar and the volume.
-- Restore (stateful; needs the owner's "apply"). Dump first, then from the checkout:
-  first start the warehouse once on the new host (init creates the base roles) and let apps-mcp's first tick run, so each
-  source's writer and each app's login exist (a dump carries no cluster roles), then
-  `docker run --rm -i --network host -e PGPASSWORD="$(cat <secrets dir>/apps/warehouse/POSTGRES_PASSWORD)" postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f pg_restore -h 127.0.0.1 -p 5433 -U warehouse -d warehouse --clean --if-exists --exit-on-error < <dump file>`
+- Restore (stateful; needs the owner's "apply"). On a host restored from a backup the warehouse has no container, and apps-mcp's
+  reconcile never deploys a stateful app by itself, so deploy it with the host command, then restore the dump:
+  1. The vault is not in a backup. Put the old vault's `apps/warehouse/POSTGRES_PASSWORD` and `READONLY_PASSWORD` files back first:
+     apps-mcp refuses to invent them for a warehouse its restored records say was deployed before. With the old vault gone, the
+     cluster is gone too (the dump is logical), so write both files in place (`cat > file`) with new random values.
+  2. `ops/app-deploy.sh deploy warehouse` (init creates the base roles). Let apps-mcp's next tick run, so each source's writer exists
+     (a dump carries no cluster roles); each app's login exists once the app is deployed (`ops/app-deploy.sh deploy <app>`). An app
+     that cannot deploy yet (no GitHub access) needs a stub `CREATE ROLE <app role> LOGIN` for the owners the dump names, or the
+     restore stops at `role ... does not exist`; the app's later deploy sets its password.
+  3. `docker run --rm -i --network host -e PGPASSWORD="$(cat <secrets dir>/apps/warehouse/POSTGRES_PASSWORD)" postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f pg_restore -h 127.0.0.1 -p 5433 -U warehouse -d warehouse --clean --if-exists --exit-on-error < <dump file>`
 
 ## Upgrades
 - Patch and digest bumps: normal deploy.
