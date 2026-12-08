@@ -9,7 +9,7 @@ import type { FleetHost } from "../runtime/index.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
-const Alert = z.object({ id: z.string(), text: z.string(), at: z.string() });
+const Alert = z.object({ id: z.string(), text: z.string(), at: z.string(), kind: z.enum(["alert", "info"]).default("alert") });
 const UpdaterStatus = z.object({
   running: z.string().nullable(),
   running_kernel: z.string().nullable(),
@@ -147,7 +147,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       // A core service the owner hears of at once; any stopped service is also the operator's task, and one nobody files (no monitoring module) is the owner's too.
       const service = /^service:(core|module):/.exec(a.id);
       const filed = service ? await d.host.alert(a.id, a.text, service[1] === "core") : false;
-      if (service?.[1] === "core" || !filed) await d.owner.once(`updater:${a.id}`, a.text);
+      if (service?.[1] === "core" || !filed) await d.owner.once(`updater:${a.id}`, a.text, a.kind);
       await d.client.ack([a.id]);
     }
   }

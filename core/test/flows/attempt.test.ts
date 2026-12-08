@@ -307,6 +307,8 @@ test("reassignment immediately before finish refuses the outcome", async () => {
   hold.resolve();
   await w.settled(task);
   expect((await w.attempts(task))[0]?.why).toBe("stale_authority");
+  // An attempt that lost its task failed nothing: the owner is told nothing.
+  expect((await w.events("notice.owner")).length).toBe(0);
   expect([(await w.events("attempt.done")).length, (await w.q("select 1 from core.comments where body = 'outcome'")).length]).toEqual([0, 0]);
   expect((await w.pending(a, task)).acked).toBe("0");
 

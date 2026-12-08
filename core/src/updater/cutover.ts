@@ -303,9 +303,9 @@ async function finish(d: CutoverDeps, s: CutoverState) {
 }
 
 function tell(d: CutoverDeps, s: CutoverState) {
-  if (s.phase === "good") return d.alerts.alert(said(s, "good"), `AidenHQ moved to the new core (${s.to.release}). Sign in once with your password and authenticator.`);
-  if (s.phase === "rolled_back") return d.alerts.alert(said(s, "rolled_back"), `The cutover stopped and legacy runs again as before (${s.why ?? "no reason recorded"}).`);
-  if (s.phase === "failed") return d.alerts.alert(said(s, "failed"), `The cutover did not start: ${s.why ?? "no reason recorded"}. Nothing changed.`);
+  if (s.phase === "good") return d.alerts.alert(said(s, "good"), `AidenHQ moved to the new core (${s.to.release}). Sign in once with your password and authenticator.`, "info");
+  if (s.phase === "rolled_back") return d.alerts.alert(said(s, "rolled_back"), `The cutover stopped and legacy runs again as before (${s.why ?? "no reason recorded"}).`, "info");
+  if (s.phase === "failed") return d.alerts.alert(said(s, "failed"), `The cutover did not start: ${s.why ?? "no reason recorded"}. Nothing changed.`, "info");
   if (s.phase === "failed_forward") return d.alerts.alert(said(s, "failed_forward"), `The new core (${s.to.release}) did not become ready after the cutover (${s.why}). It stays: the fix goes forward.`);
   if (s.phase === "failed_hard") return d.alerts.alert(said(s, "failed_hard"), `The cutover failed and legacy could not be restarted (${s.why}). Follow the runbook: reset the warehouse's read-only default first.`);
   return Promise.resolve();

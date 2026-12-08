@@ -29,8 +29,8 @@ export function socketClient(path: string): FullClient | undefined {
 export function ownerNotice(store: Store, ws: WorkspaceId): OwnerNotice {
   return {
 
-    async once(id, text) {
-      await store.tx((tx) => recordNotice(tx, ws, { source: "core", key: `notice:${id}`, actor: { kind: "system" }, notice: { kind: "alert", text } }));
+    async once(id, text, kind = "alert") {
+      await store.tx((tx) => recordNotice(tx, ws, { source: "core", key: `notice:${id}`, actor: { kind: "system" }, notice: { kind, text } }));
     },
   };
 }

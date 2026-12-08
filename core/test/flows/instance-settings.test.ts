@@ -74,7 +74,7 @@ function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boo
   const l = createUpdateLoop({
     client: p.client,
     review: async (t) => (reviewed.push(t), o.verdict === "reject" ? { decision: "reject", reason: "posts the vault" } : { decision: "approve", reason: "clean", ...(o.failOpen ? { failOpen: true } : {}) }),
-    owner: { once: async (id, text) => void told.push(`${id}|${text}`) },
+    owner: { once: async (id, text, kind) => void told.push(`${id}|${text}${kind === "info" ? "|info" : ""}`) },
     host: { alert: async (id, text) => (told.push(`host:${id}|${text}`), o.filed ?? true) },
     deployed: async (e) => void o.deployed?.push(e),
     refusals: {
@@ -177,6 +177,15 @@ test("alerts reach the owner once and are acknowledged", async () => {
   await x.l.tick();
   expect(x.told).toEqual(["updater:a1|The disk is nearly full"]);
   expect((await p.client.state()).alerts).toEqual([]);
+});
+
+test("an informational updater alert reaches the owner as an info notice, not a paging alert", async () => {
+  const p = pair({ available: null });
+  await p.store.alert("a1", "AidenHQ is updated to 1.2.3.", "info");
+  await p.store.alert("a2", "The route failed");
+  const x = loop(p);
+  await x.l.tick();
+  expect(x.told).toEqual(["updater:a1|AidenHQ is updated to 1.2.3.|info", "updater:a2|The route failed"]);
 });
 
 test("in the night window with auto-update on, the update is reviewed and started with the review", async () => {

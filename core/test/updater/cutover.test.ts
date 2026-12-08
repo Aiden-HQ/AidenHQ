@@ -328,6 +328,8 @@ describe("cutover", () => {
     expect(legacy.units.every((u) => !u.present)).toBe(true);
     expect(legacy.containers.every((c) => !c.present)).toBe(true);
     expect(await t.alerts()).toEqual(["good"]);
+    // Moved to the new core is news, not a page.
+    expect((await fileStore(DIR, t.fs).alerts()).map((x) => x.kind)).toEqual(["info"]);
     expect(callIndex(t.w.log, "legacy.quiescePaperclip")).toBeLessThan(callIndex(t.w.log, "legacy.dumpPaperclip"));
     // The board's exposure is carried only once the core is open and ready (its route check needs /ready).
     expect(callIndex(t.w.log, "core.ready")).toBeLessThan(callIndex(t.w.log, "core.exposure"));
