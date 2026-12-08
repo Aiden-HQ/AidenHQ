@@ -77,8 +77,8 @@ function legacyFake(): LegacyHost {
   };
 }
 
-function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: number; out: string; err: string } | undefined } = {}) {
-  const fail = o.fail;
+function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: number; out: string; err: string } | undefined; hold?: (line: string) => Promise<void> | undefined } = {}) {
+  const { fail, hold } = o;
   const tmp = mkdtempSync(join(tmpdir(), "cutover-core-"));
   const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
   const roots = { etc: join(tmp, "etc"), home: join(tmp, "root"), run: join(tmp, "tmpfs") };
@@ -93,6 +93,7 @@ function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: numbe
   const exec: Exec = async (argv, o = {}) => {
     calls.push({ argv, phase, ...(o.env ? { env: o.env } : {}) });
     const line = argv.join(" ");
+    await hold?.(line);
     const failed = fail?.(line);
     if (failed) return failed;
     if (line.startsWith("systemd-creds has-tpm2")) return { code: 0, out: "no\n", err: "" };
@@ -119,7 +120,9 @@ function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: numbe
   });
   let updaters = 0;
   let exposures = 0;
-  const core = cutoverCore({
+  // The capacity check reads this host's disks; the adapter here only needs it to pass.
+  const disk = async () => ({ free: 1e15, total: 2e15, dev: 1 });
+  const core = { ...cutoverCore({
     paths, exec, host,
     // The real setup, except the chown to the kernel's uid that needs root.
     setup: { ...setupHost, dirs: () => void [paths.opt, paths.data, paths.dumps, join(paths.data, "postgres"), join(paths.data, "kernel"), join(paths.run, "updater")].forEach((d) => mkdirSync(d, { recursive: true })) },
@@ -133,7 +136,7 @@ function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: numbe
     exposure: async () => void (exposures += 1),
     sleep: async () => undefined,
     ...(o.fetch ? { fetch: o.fetch } : {}),
-  });
+  }), disk, dockerDisk: disk };
   const store = cutoverStore(stateDir);
   // At the commit point: what /etc and /root held then.
   let atCommit: { etc: string[]; home: string[] } | null = null;
@@ -156,15 +159,25 @@ const BEFORE = new Set(["checked", "installed", "precopied", "frozen", "imported
 
 describe("the new core's cutover adapter", () => {
   test("the held kernel is prepared before the first stage asks its control socket", async () => {
-    const t = setup();
-    expect((await t.run()).phase).toBe("good");
+    // The first readiness probe stays pending until released: no import stage may start meanwhile.
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    let held = false;
+    const t = setup({ hold: (line) => (!held && line.includes("kernel aidenhq prepared") ? ((held = true), gate) : undefined) });
     const line = (c: { argv: string[] }) => c.argv.join(" ");
+    const isPre = (c: { argv: string[] }) => c.argv.includes("--stage") && c.argv.includes("pre");
+    const done = t.run();
+    for (let i = 0; i < 500 && !held; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(held).toBe(true);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(t.calls.some(isPre)).toBe(false);
+    release();
+    expect((await done).phase).toBe("good");
     const up = t.calls.findIndex((c) => line(c).includes("up -d kernel"));
     const prepared = t.calls.findIndex((c, i) => i > up && line(c).includes("kernel aidenhq prepared"));
-    const pre = t.calls.findIndex((c) => c.argv.includes("--stage") && c.argv.includes("pre"));
     expect(up).toBeGreaterThan(-1);
     expect(prepared).toBeGreaterThan(up);
-    expect(pre).toBeGreaterThan(prepared);
+    expect(t.calls.findIndex(isPre)).toBeGreaterThan(prepared);
   });
 
   test("legacy's app volume is copied read-only into the new app's own, before the tail and with the host's facts", async () => {
