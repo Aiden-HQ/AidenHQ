@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# A legacy backup directory (format 3) plus Paperclip's own dump, as the legacy service user on a legacy host (the restored rehearsal VM;
+# it writes ~25-35 GB under ~/aidenhq/backups and loads the host for ~20-30 min). Read-only towards the live stores: scripts/backup.sh (the product's own), plus a pg_dump -Fc of Paperclip by the
+# same command the cutover uses (core/src/updater/legacy-host.ts dumpPaperclip), because backup.sh carries a running Paperclip
+# only as Paperclip's own dump, whose restore is a manual, undocumented step. Prints the backup dir as its last line.
+#   ssh <service user>@<host> 'bash -s' < legacy-backup.sh
+set -euo pipefail
+# Fed through `bash -s`: the body is one function called on the last line, and every child gets </dev/null, so nothing
+# (docker compose exec reads stdin) can eat the rest of the script.
+main() {
+cd ~/aidenhq
+PG18=pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa
+out=~/aidenhq/backups/rehearsal
+mkdir -p "$out"
+echo "pin: $(cat data/applied-product)  instance: $(sed -n 's/^product: *//p' ~/aidenhq-instance/instance.yaml)"
+[ "$(cat data/applied-product)" = "$(sed -n 's/^product: *//p' ~/aidenhq-instance/instance.yaml)" ] || { echo "the applied product differs from the pin: an apply is pending; stop" >&2; exit 1; }
+df -h ~/aidenhq | tail -1
+# No production OpenRouter key may ride along in restored state (the VM allows openrouter.ai): names of files that hold one.
+echo "files holding an OpenRouter key outside the vault (must be none):"
+grep -rIl -m1 'sk-or-v1-' data ~/.local/state/aidenhq-runner --exclude-dir=node_modules --exclude-dir=.git 2>/dev/null | head -20 || true
+start=$(date +%s)
+# backup.sh exits 1 for an INCOMPLETE backup (a live Postgres without a fresh dump): that stops here.
+bash scripts/backup.sh "$out" </dev/null | tee "$out/.last-run.log"
+dir="$(sed -n 's/^Done: \(\/[^ ]*\).*/\1/p' "$out/.last-run.log" | tail -1)"
+[ -d "$dir" ] || { echo "no backup dir found in backup.sh's output" >&2; exit 1; }
+pc="$(docker ps -q --filter label=com.docker.compose.project=aidenhq --filter label=com.docker.compose.service=paperclip)"
+[ -n "$pc" ] || { echo "Paperclip is not running" >&2; exit 1; }
+docker run --rm --network "container:$pc" -e PGPASSWORD=paperclip "$PG18" \
+  pg_dump -h 127.0.0.1 -p 54329 -U paperclip -d paperclip -Fc --no-owner --no-privileges </dev/null >"$dir/paperclip.dump.partial"
+[ -s "$dir/paperclip.dump.partial" ] && mv "$dir/paperclip.dump.partial" "$dir/paperclip.dump"
+chmod 0700 "$dir"
+echo "took $(( $(date +%s) - start )) s; size $(du -sh "$dir" | cut -f1)"
+ls -la "$dir"
+echo "$dir"
+}
+main </dev/null
