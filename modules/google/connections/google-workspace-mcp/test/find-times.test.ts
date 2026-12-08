@@ -287,7 +287,7 @@ describe("optional guests written to Google", () => {
     const g = google({ [`GET ${EV}`]: { items: [] }, [`POST ${EV}`]: { ...held, id: "new" }, [`GET ${EV}/ev1`]: held, [`PATCH ${EV}/ev1`]: held });
     const ws = new MultiWorkspace(creds(SCOPES), "primary", g.impl);
     await ws.createEvent({ ...input, attendees: [{ email: "opt@work.com", optional: true }, "req@work.com"] }, "all");
-    expect(g.calls.find((c) => c.method === "POST")!.body!.attendees).toEqual([{ email: "opt@work.com", optional: true }, { email: "req@work.com" }]);
+    expect(g.calls.find((c) => c.method === "POST")!.body!.attendees).toEqual([{ email: "me@work.com", responseStatus: "accepted" }, { email: "opt@work.com", optional: true }, { email: "req@work.com" }]);
     await ws.updateEvent("ev1", { add_attendees: [{ email: "late@work.com", optional: true }] }, "all");
     expect(g.calls.find((c) => c.method === "PATCH")!.body!.attendees).toEqual([{ email: "me@work.com", self: true }, { email: "late@work.com", optional: true }]);
   });
