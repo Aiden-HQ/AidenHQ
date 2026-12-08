@@ -179,6 +179,17 @@ test("a later line in the conversation wakes the task, and a run with nothing ne
   expect(String((await s.lw.q("select body from core.tasks where id = $1", [task]))[0]?.["body"])).toContain("close this task with core__task_close");
 });
 
+test("a task that only carries the conversation's marker is not where a summons is answered", async () => {
+  const s = await setup();
+  const other = await s.lw.task(s.ada, { title: "unrelated work" });
+  await s.lw.settled(other);
+  await s.lw.q("insert into core.task_markers (workspace_id, task_id, marker) values ($1, $2, $3)", [s.lw.ws, other, "summon:telegram_account:telegram_account|acct|-1001|:ada"]);
+  s.lw.replyAs(s.ada, { events: answer("Done.") });
+  await s.post({ connection: "telegram_account", id: "-1001:90", resource: "-1001", text: "cc Ada do it", owner: true });
+  const task = await s.filed();
+  expect(task).not.toBe(other);
+});
+
 test("an agent's own chat is answered through its notice, never a summoned reply", async () => {
   const s = await setup();
   s.lw.replyAs(s.ada, { events: answer("On the owner's Slack thread.") });

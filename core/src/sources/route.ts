@@ -418,10 +418,13 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
   const sum = d.summonOf(c.connection);
   const chatty = sum?.src.chats === true;
   const opened = chatty && first?.actor.kind === "connector" && first.actor.attestedOwner === true ? eventConversation(c.connection, first.body) : undefined;
+  // The conversation's open task is one an earlier summons of this agent filed (its claim names it), never a task that merely
+  // carries the marker: an agent may set any marker, and the task a claim names is the one whose answer goes back there.
   const reuse = await tx.query(
-    `select t.id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-     where m.workspace_id = $1 and m.marker = $2 and t.assignee_agent_id = $3 and t.status in ('open', 'waiting_owner') limit 1`,
-    [ws, marker, c.agent_id],
+    `select t.id from core.summon_claims p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
+     where p.workspace_id = $1 and p.connection = $2 and p.conversation = $3 and p.agent_id = $4 and p.id <> $5
+       and t.assignee_agent_id = $4 and t.status in ('open', 'waiting_owner') order by p.opened_at desc limit 1`,
+    [ws, c.connection, c.conversation, c.agent_id, id],
   );
   // Every line's input is due together, after the debounce, so the assignee's first attempt holds them all.
   const due = new Date(d.now().getTime() + DEBOUNCE_MS);
