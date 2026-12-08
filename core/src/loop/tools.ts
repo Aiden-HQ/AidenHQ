@@ -8,7 +8,7 @@ import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../noti
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { agentReview, comment, fleetStatus, priorFiling, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
+import { agentReview, comment, fleetStatus, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
@@ -82,27 +82,17 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         if (!id) return error("unknown_agent", `no enabled agent with key ${p.assignee.agent.slice(0, 60)}; core__team lists them`);
         assignee = { agent: id };
       }
-      // Idempotent per `marker`, as legacy: the task already carrying it comes back (a related match records this marker on it
-      // when this agent filed it). The filing checks again under the numbering lock, so two runs filing one item get one task.
+      const fields = { title: p.title, needsRequest: true as const, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}) };
+      // Idempotent per `marker`, as legacy: under the numbering lock, the task already carrying it comes back unchanged.
+      let id: TaskId;
       if (p.marker) {
-        const marker = p.marker;
-        const known = z
-          .object({ number: z.coerce.number(), status: z.string() })
-          .nullable()
-          .parse(
-            await a.act(`${name}:dedupe`, async (w, by) => {
-              const t = await priorFiling(w, { marker, related: p.related_markers ?? [], closed: p.dedupe_closed === true }, by.actor);
-              return t ? { number: t.number, status: t.status } : null;
-            }),
-          );
-        if (known) return ok(`deduplicated: task #${known.number} (${known.status}) already carries this item; no new task. Comment on it with task_comment only for genuinely new information.`);
-      }
-      const id = await a.createTask(name, { title: p.title, needsRequest: true, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers || p.marker ? { markers: [...new Set([...(p.markers ?? []), ...(p.marker ? [p.marker] : [])])] } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}), ...(p.marker ? { dedupe: { marker: p.marker, related: p.related_markers ?? [], closed: p.dedupe_closed === true } } : {}) });
-      // A run filing the same marker at the same moment got the task first: the locked filing returned it, so this is no new task.
-      if (p.marker) {
-        const t = (await store.tx((tx) => tx.query("select number, status, created_by->>'attempt' as attempt from core.tasks where workspace_id = $1 and id = $2", [ws, id]))).rows[0];
-        if (t && t.attempt !== a.attempt) return ok(`deduplicated: task #${Number(t.number)} (${String(t.status)}) already carries this item; no new task. Comment on it with task_comment only for genuinely new information.`);
-      }
+        const f = await a.fileOnce(name, { ...fields, dedupe: { marker: p.marker, related: p.related_markers ?? [], closed: p.dedupe_closed === true } });
+        if (f.prior) {
+          const note = f.prior.recorded ? "" : ` Your marker is not on it (another agent filed it): comment there with this item's source, and find the task by the related marker next time.`;
+          return ok(`deduplicated: task #${f.prior.number} (${f.prior.status}) already carries this item; no new task. Comment on it with task_comment only for genuinely new information.${note}`);
+        }
+        id = f.id;
+      } else id = await a.createTask(name, fields);
       e.counters.created++;
       const n = await numberOf(store, ws, id);
       // Work filed from the chat gets a check of its own half an hour later; owner messages never run it early.

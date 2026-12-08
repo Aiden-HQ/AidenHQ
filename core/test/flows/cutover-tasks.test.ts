@@ -136,9 +136,9 @@ describe("cutover tasks", () => {
     await issue(s, { n: 9, status: "done", agent: s.pc.eng, description: "Send the deck\n\n<!-- source:meeting:evt_123@google.com:action:0a1b2c3d4e5f -->" });
     await run(s);
     const task = await taskByNumber(s, 9);
-    expect((await s.w.q("select marker from core.task_markers where task_id = $1", [task.id])).map((r) => r.marker)).toEqual(["meeting:evt_123@google.com:0a1b2c3d4e5f"]);
+    expect((await s.w.q("select marker from core.task_markers where task_id = $1 order by marker", [task.id])).map((r) => r.marker)).toEqual(["meeting:evt_123@google.com:0a1b2c3d4e5f", "source:meeting:evt_123@google.com:action:0a1b2c3d4e5f"]);
     await run(s);
-    expect(await s.w.q("select 1 from core.task_markers where task_id = $1", [task.id])).toHaveLength(1);
+    expect(await s.w.q("select 1 from core.task_markers where task_id = $1", [task.id])).toHaveLength(2);
   });
 
   test("a legacy app task keeps the marker the apps platform's import finds it by", async () => {
@@ -146,7 +146,15 @@ describe("cutover tasks", () => {
     await issue(s, { n: 10, status: "backlog", agent: s.pc.eng, description: "App: dash\n\n<!-- source:app-task:dash -->" });
     await run(s);
     const task = await taskByNumber(s, 10);
-    expect((await s.w.q("select marker from core.task_markers where task_id = $1", [task.id])).map((r) => r.marker)).toEqual(["app-task:dash"]);
+    expect((await s.w.q("select marker from core.task_markers where task_id = $1 order by marker", [task.id])).map((r) => r.marker)).toEqual(["app-task:dash", "source:app-task:dash"]);
+  });
+
+  test("a legacy filing keeps every source key, so task_create's `marker` still finds it after the cutover", async () => {
+    const s = await setup();
+    await issue(s, { n: 11, status: "done", agent: s.pc.eng, description: "Reply to Sam\n\n<!-- source:slack:C1:1.0 -->\n<!-- merged-source:slack:pin:C1:1.0 -->" });
+    await run(s);
+    const task = await taskByNumber(s, 11);
+    expect((await s.w.q("select marker from core.task_markers where task_id = $1 order by marker", [task.id])).map((r) => r.marker)).toEqual(["source:slack:C1:1.0", "source:slack:pin:C1:1.0"]);
   });
 
   test("import is idempotent", async () => {
