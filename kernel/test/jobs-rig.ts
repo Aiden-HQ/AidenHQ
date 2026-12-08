@@ -51,6 +51,10 @@ export function sandbox() {
   const killed = engine("killed.mjs", `emit({ t: "final", text: "the answer was said" });\nprocess.exit(137);`);
   // An engine SIGKILLed inside its box: no stderr line at all, only the exit status 137.
   const sigkill = engine("sigkill.mjs", `process.exit(137);`);
+  // A SIGKILL after the run spoke (as a Claude run's text, no tool call, and no step): it acted, so the kill is a failure.
+  const sigkillSaid = engine("sigkill-said.mjs", `emit({ t: "progress", text: "Looking at the failing test" });\nawait new Promise((r) => setTimeout(r, 150));\nprocess.exit(137);`);
+  // The same, with only a plan (`TodoWrite`): also no step.
+  const sigkillPlan = engine("sigkill-plan.mjs", `emit({ t: "progress", plan: [{ step: "read the test", done: false }] });\nawait new Promise((r) => setTimeout(r, 150));\nprocess.exit(137);`);
   // A run whose docker exec died with 128 and the bare WaitPID EOF in its log, as the sandbox's OOM kill surfaced.
   const oom = engine("oom.mjs", `console.error('Failed (exit code 128): waiting on pid 19: waiting on PID 19 in sandbox "box-1": urpc method "containerManager.WaitPID" failed: EOF');\nprocess.exit(128);`);
   // An engine that returns 128 itself, with no exec wait EOF: its own error, never a sandbox kill.
@@ -81,6 +85,8 @@ export function sandbox() {
     near: { module: "test", dir: join(dir, "engines"), bin: near, kind: "near", box: true },
     killed: { module: "test", dir: join(dir, "engines"), bin: killed, kind: "killed", box: true },
     sigkill: { module: "test", dir: join(dir, "engines"), bin: sigkill, kind: "sigkill", box: true },
+    sigkillSaid: { module: "test", dir: join(dir, "engines"), bin: sigkillSaid, kind: "sigkill-said", box: true },
+    sigkillPlan: { module: "test", dir: join(dir, "engines"), bin: sigkillPlan, kind: "sigkill-plan", box: true },
     echo: { module: "engine-echo", dir: "fixtures/engine-echo", bin: "fixtures/engine-echo/bin/engine", kind: "echo", live_input: true, box: true },
     slow: { module: "test", dir: join(dir, "engines"), bin: slow, kind: "slow", box: true },
     env: { module: "test", dir: join(dir, "engines"), bin: envdump, kind: "env", box: true },

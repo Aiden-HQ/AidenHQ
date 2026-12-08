@@ -57,8 +57,19 @@ test("args keep every small key and drop a large value; progress keeps the last 
   const big = Array.from({ length: 30 }, (_, i) => ({ repo: "acme/app", number: i, head: "h".repeat(40), branch: "b".repeat(60) }));
   assert.deepEqual(JSON.parse(keptArgs(JSON.stringify({ prs: big, only: big, note: "n".repeat(2000) }))), { prs: big, only: big });
   assert.equal(keptArgs("null"), "null");
-  assert.deepEqual(JSON.parse(keptProgress(JSON.stringify({ said: "done", saidAt: "t", plan: [1], steps: [1, 2, 3] }))), { said: "done", saidAt: "t", stepCount: 3, expired: true });
+  // The dropped plan is evidence the agent acted, so the trim keeps the mark.
+  assert.deepEqual(JSON.parse(keptProgress(JSON.stringify({ said: "done", saidAt: "t", plan: [1], steps: [1, 2, 3] }))), { said: "done", saidAt: "t", stepCount: 3, acted: true, expired: true });
+  assert.deepEqual(JSON.parse(keptProgress(JSON.stringify({ said: "done", saidAt: "t", steps: [1, 2, 3] }))), { said: "done", saidAt: "t", stepCount: 3, expired: true });
   assert.equal(JSON.parse(keptProgress(keptProgress(JSON.stringify({ steps: [1, 2] })))).stepCount, 2);
+  // The mark that the engine reported something of the agent's survives retention, so a cleared row is still not read as a kill before start.
+  assert.deepEqual(JSON.parse(keptProgress(JSON.stringify({ said: "hi", acted: true, steps: [1] }))), { said: "hi", stepCount: 1, acted: true, expired: true });
+  assert.deepEqual(JSON.parse(keptProgress(JSON.stringify({ steps: [] }))), { stepCount: 0, expired: true });
+  // A row written before `acted` existed keeps the evidence it acted through the trim: its plan or its replies become the mark, so
+  // a legacy exit-137 kill with no step is not read as a pre-start termination.
+  assert.deepEqual(JSON.parse(keptProgress(JSON.stringify({ plan: [{ step: "read the test", done: false }] }))), { stepCount: 0, acted: true, expired: true });
+  assert.deepEqual(JSON.parse(keptProgress(JSON.stringify({ replies: [{ id: "prt_1", text: "turn" }] }))), { stepCount: 0, acted: true, expired: true });
+  // An empty plan or replies array proves nothing, and neither does a row with no evidence at all.
+  assert.deepEqual(JSON.parse(keptProgress(JSON.stringify({ plan: [], replies: [] }))), { stepCount: 0, expired: true });
 });
 
 test("jobs: only a finished job past the window loses its prompt and progress detail", async () => {

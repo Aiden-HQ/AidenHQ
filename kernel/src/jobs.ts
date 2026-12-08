@@ -36,7 +36,11 @@ type Progress = { replies?: { id: string; text: string; start?: number; reads?: 
   /** A queued turn's hold a transient spend refusal delayed: kept across a restart, so an adopted session retries it (meter.ts due). */
   holdDue?: boolean;
   /** How long after the run started its first engine event arrived (ms): a hosted pod's start, files in and clones included. */
-  first_output_ms?: number };
+  first_output_ms?: number;
+  /** The engine reported something of the agent's own (words, a plan, a step, a reply, a final or a billed call), set on the first such
+   * event and kept through retention. A kill with it unset ran nothing of the agent's: its step list being empty is not the test,
+   * because a Claude run that spoke or wrote a plan records no step at all. */
+  acted?: boolean };
 export interface JobView {
   id: string; module: string; agent: string; task: string; state: string; pid: number; log: string; dir: string; at: number;
   jobcaps: string[]; observing: boolean; live_input: boolean; exit: number | null; final: string; session: string | null; /** Its profile, frozen at admission (null: a row from before admission kept one). */ profile: string | null;
@@ -448,6 +452,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
           if (progress.replies.length > REPLIES_KEPT) log("session turn reply dropped: dispatch has not posted the backlog", { job: id, task: r.task, dropped: progress.replies.length - REPLIES_KEPT });
           progress.replies = progress.replies.slice(-REPLIES_KEPT);
         }
+        // The engine reported something of the agent's own: words, a plan, a step, a reply, a final or a billed call. Set on the
+        // event, so a kill after any of them is that run's work; `session`/`turn` are the engine's own lifecycle, not the agent's.
+        if (!progress.acted && ["progress", "reply", "final", "usage"].includes(e.t)) progress.acted = true;
         if (e.t === "usage") {
           for (const k of ["input", "cached", "output"] as const) usage[k] += Number.isFinite(e[k]) && e[k] > 0 ? e[k] : 0;
           usage.seen = true;
