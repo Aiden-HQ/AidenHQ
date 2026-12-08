@@ -61,6 +61,8 @@ export interface LegacyHost {
   status(): Promise<FreezeStatus>;
   /** Ids of the jobs the legacy kernel holds admitted or running. */
   runningJobs(): Promise<string[]>;
+  /** Claimed writes whose executor reports a live wait (legacy writes.ts waitOf: a merge waiting on checks): still settling. */
+  claimedWaiting(): Promise<number>;
   /** Legacy's ci module on or off (config/modules.json), its fleet org and other orgs' runner group (instance.yaml settings). */
   ciFacts(): Promise<CiFacts>;
   /** One pass of the CI runners' drain (legacy fleet-pause): every runner unit up whose container runs no job (no `Runner.Worker`)
@@ -520,6 +522,11 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     freeze: (on) => freezeCli(on ? "on" : "off"),
     status: () => freezeCli("status"),
     runningJobs: async () => (await jobs()).map((j) => j.id),
+    async claimedWaiting() {
+      if (!existsSync(kernelDb)) return 0;
+      const script = 'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.argv[1], { readOnly: true }); console.log(db.prepare("select count(*) as n from records where state = \'claimed\' and wait is not null").get().n); db.close();';
+      return z.coerce.number().int().parse((await asUser([...node, "-e", script, kernelDb], "reading the legacy kernel's claimed writes")).out.trim());
+    },
     async ciFacts() {
       const modules = z.array(z.object({ name: z.string(), enabled: z.boolean() }).loose()).catch([]).parse(readJsonFile(join(root, "config", "modules.json")));
       const set = envValue("AIDENHQ_INSTANCE_DIR");

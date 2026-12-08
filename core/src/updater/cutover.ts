@@ -31,9 +31,9 @@ export type CutoverOpts = { release: CoreManifest; manifestSha256: string; owner
 const GATE_MS = 180_000;
 /** How long the drain waits for running legacy jobs before they are ended (plan: "wait for running jobs ≤ 20 min"). */
 export const DRAIN_MS = 20 * 60_000;
-// Once no job runs and no runner is busy, how long a claimed write may still settle: legacy's bound on an executor's answer
-// (kernel writes.ts, 30 s). One claimed past it waits on something that won't come while legacy is frozen (an executor that
-// died with the kernel, a fleet op queued behind the apply lock this verb holds).
+// Once no job runs and no runner is busy, how long a claimed write that reports no live wait may still settle: legacy's bound
+// on an executor's answer (kernel writes.ts, 30 s). One claimed past it, with no wait, waits on something that won't come while
+// legacy is frozen (an executor that died with the kernel, a fleet op queued behind the apply lock this verb holds).
 export const CLAIMED_MS = 30_000;
 const DRAIN_POLL_MS = 15_000;
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -139,7 +139,8 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
           const idle = st.running_jobs === 0 && busy.length === 0;
           idleAt = idle ? (idleAt ?? at) : undefined;
           if (idle && st.claimed_records === 0) break;
-          if (idleAt !== undefined && at - idleAt >= CLAIMED_MS) {
+          // A claimed write whose executor reports a live wait is still settling: it keeps the drain's own bound.
+          if (idleAt !== undefined && at - idleAt >= CLAIMED_MS && (await legacy.claimedWaiting()) === 0) {
             d.say?.(`cutover: ${st.claimed_records} legacy write(s) still claimed ${CLAIMED_MS / 1000} s after the last job ended: each imports as unknown and is never sent again`);
             break;
           }

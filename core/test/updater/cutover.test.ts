@@ -26,7 +26,7 @@ type World = {
   clock: number;
   legacy: {
     units: Unit[]; extraUnits: string[]; containers: Box[]; frozen: boolean; locked: boolean;
-    warehouseRO: boolean; warehouseOthers: number; claimed: number; paperclipRO: boolean; vault: Map<string, string>; jobs: { id: string; running: boolean }[]; killed: string[];
+    warehouseRO: boolean; warehouseOthers: number; claimed: number; waiting: number; paperclipRO: boolean; vault: Map<string, string>; jobs: { id: string; running: boolean }[]; killed: string[];
     /** Legacy's ci module and instance settings, and the runner units whose container runs a job now. */
     ci: { enabled: boolean; fleetOrg: string | null; group: string }; busyRunners: string[];
   };
@@ -56,7 +56,7 @@ function world(): World {
       units: [unit("aidenhq-kernel.service", "user"), unit("aidenhq-computers.service", "user"), unit("prune-docker.timer", "user"), unit("aidenhq-backup.timer", "user", false, false), unit("aidenhq-ci-runner@1.service", "user"), unit("aidenhq-computer-net.service", "system")],
       extraUnits: [],
       containers: [box("c-board", "aidenhq", "board"), box("c-pc", "aidenhq", "paperclip"), box("c-slack", "aidenhq", "slack-live"), box("c-intake", "aidenhq", "intake-intake"), box("c-gate", "aidenhq", "gate"), box("c-wh", "app-warehouse", "postgres"), box("c-old", "aidenhq", "notion-sync", false)],
-      frozen: false, locked: false, warehouseRO: false, warehouseOthers: 3, claimed: 0, paperclipRO: false, vault: new Map([["slack_bot_token", "xoxb"]]), jobs: [], killed: [],
+      frozen: false, locked: false, warehouseRO: false, warehouseOthers: 3, claimed: 0, waiting: 0, paperclipRO: false, vault: new Map([["slack_bot_token", "xoxb"]]), jobs: [], killed: [],
       ci: { enabled: false, fleetOrg: null, group: "" }, busyRunners: [],
     },
     core: { mark: null, installed: false, running: new Set(), vault: new Map(), live: false, routed: 0, opened: new Set(), adopted: null, started: 0, layouts: 0, discards: 0, apps: [], copied: [] },
@@ -129,6 +129,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     freeze: (on) => call(`legacy.freeze ${on ? "on" : "off"}`, () => ((L.frozen = on), status())),
     status: () => call("legacy.status", status),
     runningJobs: () => call("legacy.runningJobs", () => L.jobs.filter((j) => j.running).map((j) => j.id)),
+    claimedWaiting: () => call("legacy.claimedWaiting", () => L.waiting),
     ciFacts: () => call("legacy.ciFacts", () => L.ci),
     // As the real host: up runner units stop unless their container runs a job (or `force`); stopped, never disabled.
     drainRunners: (force) => call(`legacy.drainRunners${force ? " force" : ""}`, () => {
@@ -675,6 +676,14 @@ describe("cutover", () => {
     expect(t.w.clock - started).toBeLessThan(CLAIMED_MS + 60_000);
     expect(said.join("\n")).toContain("draining legacy: 0 job(s) running, 1 write(s) claimed");
     expect(said.join("\n")).toContain("1 legacy write(s) still claimed 30 s after the last job ended");
+
+    // One whose executor reports a live wait (a merge waiting on checks) keeps the drain's own bound.
+    const u = setup();
+    u.w.legacy.claimed = 1;
+    u.w.legacy.waiting = 1;
+    const from = u.w.clock;
+    expect((await cutover(u.deps(), ROOT, opts)).phase).toBe("good");
+    expect(u.w.clock - from).toBeGreaterThanOrEqual(DRAIN_MS);
   });
 
   test("a reboot before resuming at verified re-enters at ingress_stopped", async () => {
