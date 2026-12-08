@@ -121,3 +121,17 @@ test("upsertMarketplace lists a module once and never overwrites another source"
   expect(() => upsertMarketplace(JSON.stringify({ plugins: [{ name: "a", source: "./b" }] }), "a")).toThrow("another source");
   expect(() => upsertMarketplace("{}", "a")).toThrow("no plugins list");
 });
+
+test("the share preview reads where a share would land: the tip, what it would remove, or why it can't go there", async () => {
+  g = await world({ tree: [{ path: "notes/old.md", type: "blob" }, { path: "notes/manifest.yaml", type: "blob" }, { path: "marketplace.json", type: "blob" }], market: JSON.stringify({ plugins: [{ name: "notes", source: "./notes" }] }) });
+  const tip = async (over: Record<string, unknown> = {}) => {
+    const r = await g!.call("publish_tip", { repo: "me/market", ref: "main", module: "notes", paths: ["manifest.yaml"], ...over });
+    return r.kind === "ok" ? r.result : r;
+  };
+  expect(await tip()).toEqual({ tip: TIP, removes: ["notes/old.md"], conflict: null });
+  // A refusal is the answer, not an error: the preview shows it where the owner is looking.
+  expect(await tip({ ref: "nope" })).toMatchObject({ tip: null, conflict: expect.stringContaining("has no branch") });
+  expect(await tip({ repo: "acme/product" })).toMatchObject({ conflict: expect.stringContaining("product repository") });
+  expect(await tip({ repo: "me/instance" })).toMatchObject({ conflict: expect.stringContaining("instance repository") });
+  expect(sent(g)).toEqual([]);
+}, 90_000);

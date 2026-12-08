@@ -9,8 +9,9 @@
 // (a regular file, never through a link) is read, as text. init runs in the checkout only when nothing of deepsec's is there and refuses a
 // repo-root deepsec.config.*. The binary is always the image's; install scripts never run.
 // State: DEEPSEC_DATA_ROOT is a scratch folder, so the checkout takes no scan data. Records (unfixed vulnerability write-ups) outlive the run
-// through the code-review service, never the repo: a scan starts from the earlier records (`carried`, gzipped JSON { records: { path: record } })
-// and leaves the ones it changed at `keep` (with `removed`). deepsec's re-scan keeps an analysed file analysed, so each carried record's
+// through the code-review module, never the repo: a scan starts from the earlier records (`carried`, gzipped JSON { records: { path: record } })
+// and leaves the ones it changed at `keep` (with `removed`). Both files are base64 text of the gzip: the kernel's check inputs and kept
+// files are UTF-8 text. deepsec's re-scan keeps an analysed file analysed, so each carried record's
 // fileHash (sha256 of the text, CRLF as LF) is checked against the file at this commit: a changed file is laid pending, findings dropped.
 // Model: deepsec's pi backend through the gateway's OpenAI-compatible route (a pi models.json in PI_CODING_AGENT_DIR, provider `openrouter`
 // so pi counts the cost OpenRouter reports, key `$OPENROUTER_API_KEY`: pi interpolates `$NAME`, a bare name is sent as the key itself and
@@ -85,7 +86,7 @@ export function layCarried(carried: string | undefined, files: string, root: str
   // of a file a newer run has since restored to the same hash is refused rather than dropping the newer record.
   const was = new Map<string, Record<string, unknown>>(), gone: [string, unknown, unknown][] = [];
   if (!carried || !existsSync(carried)) return { was, gone };
-  const j = JSON.parse(gunzipSync(readFileSync(carried), { maxOutputLength: 512 << 20 }).toString("utf8"));
+  const j = JSON.parse(gunzipSync(Buffer.from(readFileSync(carried, "utf8"), "base64"), { maxOutputLength: 512 << 20 }).toString("utf8"));
   for (const [p, r] of Object.entries<Record<string, unknown>>(j?.records ?? {})) {
     if (!recordPath(p) || !r || typeof r !== "object" || r.filePath !== p) continue;
     const hash = fileHash(root, p);
@@ -106,7 +107,7 @@ export function layCarried(carried: string | undefined, files: string, root: str
 export function leave({ was, gone }: ReturnType<typeof layCarried>, files: string, keep: string, tree: boolean) {
   const records = Object.fromEntries([...recordsIn(files)].filter(([p, r]) =>
     !was.has(p) || settled(was.get(p)!) !== settled(r) || (tree && was.get(p)!.lastScannedAt !== r.lastScannedAt)));
-  writeFileSync(keep, gzipSync(JSON.stringify({ records, removed: tree ? gone : [] })));
+  writeFileSync(keep, gzipSync(JSON.stringify({ records, removed: tree ? gone : [] })).toString("base64"));
 }
 
 function readRecords(dir: string) {

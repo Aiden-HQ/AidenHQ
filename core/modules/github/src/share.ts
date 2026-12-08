@@ -1,6 +1,6 @@
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { HttpError, Refused, request, splitRepo, type GitHub } from "./client.ts";
-import { write, type Write } from "./tool.ts";
+import { read, write, type Read, type Write } from "./tool.ts";
 
 // `publish_module`: the owner's share of a local module (docs/design/sharing.md), ported from the legacy code host's
 // publishModule. The files are the ones the owner previewed (the kernel read and scanned them at the commit the install
@@ -63,8 +63,8 @@ async function optional<T>(f: () => Promise<T>): Promise<T | undefined> {
   }
 }
 
-/** The destination as GitHub has it at the previewed tip, and the commit's pieces; refused when anything isn't as the owner previewed it. */
-async function destination(a: z.infer<typeof input>, gh: GitHub, ctx: HostApi): Promise<{ listing: string | undefined; remove: string[] }> {
+/** The public repository a share goes to, or the reason it can't: never the product or instance repository, a repository on this server or a private one. */
+async function reachable(a: { repo: string; files: { path: string; text: string }[] }, gh: GitHub, ctx: HostApi): Promise<string> {
   const { owner, name } = splitRepo(a.repo);
   const slug = `${owner}/${name}`;
   const product = z.object({ github_product_repo: Value(z.string()) }).parse(await ctx.host("settings.read", { keys: ["github_product_repo"] })).github_product_repo?.value;
@@ -77,9 +77,18 @@ async function destination(a: z.infer<typeof input>, gh: GitHub, ctx: HostApi): 
   if (!found) throw new Refused(`${slug} isn't on GitHub (or your account can't see it)`);
   // A share goes to a public repository (sharing.md): a private one, or one that can't be told, is refused.
   if (found.private !== false) throw new Refused(`${slug} is not a public repository: a shared module goes to a public one`);
-  const tip = (await optional(() => gh.get(`/repos/${slug}/git/ref/heads/${encodeRef(a.ref)}`).then((r) => RefAnswer.parse(r).object.sha)));
-  if (tip === undefined) throw new Refused(`${slug} has no branch \`${a.ref}\``);
-  if (tip !== a.base) throw new Refused(`${slug} \`${a.ref}\` moved since the preview: preview again`);
+  return slug;
+}
+
+/** The branch's tip now, or a refusal when the repository has no such branch. */
+async function tipOf(slug: string, ref: string, gh: GitHub): Promise<string> {
+  const tip = await optional(() => gh.get(`/repos/${slug}/git/ref/heads/${encodeRef(ref)}`).then((r) => RefAnswer.parse(r).object.sha));
+  if (tip === undefined) throw new Refused(`${slug} has no branch \`${ref}\``);
+  return tip;
+}
+
+/** What the commit holds beside the files, from the destination's tree at `base`: the marketplace listing and the files of the module's folder the share drops; refused when anything isn't as the owner previewed it. */
+async function layout(a: { module: string; base: string; files: { path: string }[] }, slug: string, gh: GitHub): Promise<{ listing: string | undefined; remove: string[] }> {
   const listed = TreeAnswer.parse(await gh.get(`/repos/${slug}/git/trees/${a.base}`, { recursive: 1 }));
   if (listed.truncated) throw new Refused(`${slug}'s tree is too big to read whole: nothing was shared`);
   // Whatever else sits at the module's own path is not this module's folder; files and submodules inside it are replaced.
@@ -107,6 +116,40 @@ async function destination(a: z.infer<typeof input>, gh: GitHub, ctx: HostApi): 
   if (odd) throw new Refused(`${slug} has ${odd.path} as an executable file or link, which a share can't turn into the previewed plain file: nothing was shared`);
   return { listing: listing === current ? undefined : listing, remove: had.filter((p) => !mine.has(p)) };
 }
+
+/** The destination as GitHub has it at the previewed tip, and the commit's pieces; refused when anything isn't as the owner previewed it. */
+async function destination(a: z.infer<typeof input>, gh: GitHub, ctx: HostApi): Promise<{ listing: string | undefined; remove: string[] }> {
+  const slug = await reachable(a, gh, ctx);
+  if ((await tipOf(slug, a.ref, gh)) !== a.base) throw new Refused(`${slug} \`${a.ref}\` moved since the preview: preview again`);
+  return layout(a, slug, gh);
+}
+
+const tipInput = z.object({
+  repo: z.string().min(3).max(201),
+  ref: branchArg,
+  module: z.string().regex(MODULE),
+  paths: z.array(z.string().regex(/^(?!.*(^|\/)\.{1,2}(\/|$))[\w.-]+(\/[\w.-]+)*$/).max(500)).min(1).max(FILES_MAX).describe("the module's files the share carries"),
+});
+
+/** The Board's share preview reads the destination here (the same checks `publish_module` makes): the branch's tip the share would land on, the files it would drop from the module's folder, or why it can't go there. */
+export const shareReads: Record<string, Read> = {
+  publish_tip: read(
+    "A share preview's destination: the branch tip a share of the module would land on and the files it would remove from the module's folder, or the reason the share can't go there (a conflict, never an error).",
+    tipInput,
+    async (a, { gh, ctx }) => {
+      let tip: string | undefined;
+      try {
+        const slug = await reachable({ repo: a.repo, files: [] }, gh, ctx);
+        tip = await tipOf(slug, a.ref, gh);
+        const { remove } = await layout({ module: a.module, base: tip, files: a.paths.map((path) => ({ path })) }, slug, gh);
+        return { tip, removes: remove, conflict: null };
+      } catch (e) {
+        if (e instanceof Refused) return { tip: tip ?? null, removes: [], conflict: e.message };
+        throw e;
+      }
+    },
+  ),
+};
 
 export const shareWrites: Record<string, Write> = {
   publish_module: write(
