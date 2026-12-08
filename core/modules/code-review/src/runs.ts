@@ -95,7 +95,7 @@ export async function startQueued(ctx: HostApi, position?: string): Promise<{ he
         `update runs set status = 'running', started_at = now() where id in (
            select r.id from runs r where r.check_id is null and (r.status = 'queued' or (r.status = 'running' and r.started_at < now() - interval '${STRANDED}'))
            order by r.created_at limit 20 for update skip locked)
-         returning id, created_at::text as created_at, repo, number, head, kind, engine, model, effort, mandatory, why, focus, (select base_sha from prs p where p.repo = runs.repo and p.number = runs.number) as base_sha,
+         returning id, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') as created_at, repo, number, head, kind, engine, model, effort, mandatory, why, focus, (select base_sha from prs p where p.repo = runs.repo and p.number = runs.number) as base_sha,
            coalesce(runs.base_ref, (select base_ref from prs p where p.repo = runs.repo and p.number = runs.number)) as base_ref,
            (select intent from prs p where p.repo = runs.repo and p.number = runs.number) as intent`,
       )

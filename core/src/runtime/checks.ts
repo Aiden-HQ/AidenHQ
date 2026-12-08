@@ -96,7 +96,7 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
       // The spec is checked before anything is recorded: a malformed one is the caller's error, not a failed check.
       const parsed = CheckSpec.safeParse({ module: call.module.name, recipe, repo: a.repo, sha: a.sha, run: a.check, judge: null, policy: null, spec });
       if (!parsed.success) throw new HostRefused(parsed.error.issues.map((i) => i.message).join("; ").slice(0, 500));
-      const id = await d.checks.run({ ws: d.ws, module: call.module.name, recipe: { ...recipe, judgeDir: dir }, repo: a.repo, sha: a.sha, run: a.check, spec, ...(a.key === undefined ? {} : { key: a.key }) }).catch((e: unknown) => {
+      const id = await d.checks.run({ ws: d.ws, module: call.module.name, recipe: { ...recipe, judgeDir: dir }, repo: a.repo, sha: a.sha, run: a.check, spec, ...(a.key === undefined ? {} : { key: `${hash}:${a.key}` }) }).catch((e: unknown) => {
         throw new HostRefused(errText(e));
       });
       return { id, hash };
