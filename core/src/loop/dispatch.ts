@@ -30,6 +30,47 @@ const ARMS = new Set(["remind_at", "task_block"]);
 const Armed = z.looseObject({ armed: z.literal(true) });
 const armedBy = (result: unknown) => Armed.safeParse(result).success;
 
+// A scheduled run that changed nothing closes on one line; the reads behind it are listed from its calls, so the note says what was
+// checked, whatever the runtime. Reads of the agent's own guidance say nothing about the work, and `limit` only pages.
+const GUIDANCE = new Set(["core.skill_read", "core.advisor_ask", "core.owner_profile"]);
+const CHECKED_MAX = 8;
+
+/** What a read looked at, for the close note's "Checked:" line: the tool and its short arguments. undefined: guidance. */
+function readLabel(tool: Pick<ToolView, "connection" | "tool">, args: unknown): string | undefined {
+  if (GUIDANCE.has(`${tool.connection}.${tool.tool}`)) return undefined;
+  const parts = Object.entries(args !== null && typeof args === "object" ? args : {}).flatMap(([k, v]) => {
+    if (k === "limit") return [];
+    if (v === true) return [k];
+    if (typeof v === "number" || (typeof v === "string" && v.length <= 40)) return [`${k} ${v}`];
+    return [];
+  });
+  return parts.length ? `${tool.tool} (${parts.join(", ")})` : tool.tool;
+}
+
+/** What a call that went through did: a read (its label; none for guidance), or a change (closing its own task is none). */
+export function callKind(tool: ToolView, args: unknown): { read?: string; wrote?: true } {
+  if (tool.access === "read" && !suspends(tool)) {
+    const read = readLabel(tool, args);
+    return read ? { read } : {};
+  }
+  return tool.connection === "core" && tool.tool === "task_close" ? {} : { wrote: true };
+}
+
+/** A run a schedule started: its routine's own run, or a task a schedule filed and handed over. */
+export const scheduled = (inputs: AttemptCtx["inputs"]): boolean =>
+  inputs.some((n) => {
+    const kind = z.object({ kind: z.string() }).safeParse(n.body).data?.kind;
+    return kind === "schedule" || kind === "run_now" || (kind === "assigned" && n.sender.kind === "schedule");
+  });
+
+/** A close note with the reads the run made, when it made any. */
+export function checkedNote(note: string, reads: readonly string[]): string {
+  const seen = [...new Set(reads)];
+  if (!seen.length) return note;
+  const shown = seen.slice(0, CHECKED_MAX);
+  return `${note}\n\nChecked: ${shown.join(", ")}${seen.length > shown.length ? ` and ${seen.length - shown.length} more` : ""}.`;
+}
+
 export type DispatchDeps = {
   // Keeps the run's lease while a long call runs.
   beating<T>(fn: () => Promise<T>): Promise<T>;

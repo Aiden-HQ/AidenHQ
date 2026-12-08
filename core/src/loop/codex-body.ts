@@ -9,7 +9,7 @@ import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE,
 import type { codexInbox } from "./codex-input.ts";
 import { RunState } from "./codex-tools.ts";
 import { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
-import { resultText } from "./dispatch.ts";
+import { checkedNote, resultText, scheduled } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import { fence } from "./fence.ts";
 import { leaksMarkup, NO_REPLY } from "./parse.ts";
@@ -72,7 +72,8 @@ export function madeNoChange(end: Pick<AgentRunEnd, "exit" | "final" | "steps">,
 
 /** What a finished Codex run posts, as legacy's `outcome()` decides it; a notice says how a run that did not finish stopped. */
 // `failed`: the notice says the run did not finish; in a chat it is the reply (the lane's failure reply), never a silent note.
-export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState): { reply?: string; notice?: string; failed?: true; close?: "done" | "cancelled" } {
+// `scheduled`: a schedule started the run, so a close note it posts with nothing changed lists the reads behind it.
+export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: true; close?: "done" | "cancelled" } {
   const close = state.close ? { close: state.close } : {};
   if (end.stopReason && QUIET_STOPS.has(end.stopReason)) return {};
   const final = end.final.trim();
@@ -83,7 +84,8 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
     const words = final === NO_REPLY || silent ? undefined : final || undefined;
     const said = [state.reported, words].filter((x): x is string => Boolean(x)).join("\n\n");
     // One post per close: the close note is posted only by a run that says nothing else.
-    const reply = said || (note ? "" : (state.closeNote ?? ""));
+    const closeNote = state.closeNote !== undefined && scheduled && !state.wrote ? checkedNote(state.closeNote, state.reads ?? []) : state.closeNote;
+    const reply = said || (note ? "" : (closeNote ?? ""));
     return { ...(reply ? { reply } : {}), ...(note ? { notice: note } : {}), ...close };
   }
   // Legacy's progress judge: the run was stopped for making none, and the notice says what it last did.
@@ -148,7 +150,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       let nudged = 0;
       // What a turn sent back for its markup asked for (a close, its note, a report): the next turn's state carries it.
       // What the turns sent back (for markup or an unarmed follow-up) did: a close, its note, a report, work and steps. The next turn's state carries it.
-      let carried: (Pick<RunState, "close" | "closeNote" | "reported" | "worked"> & { steps: number }) | undefined;
+      let carried: (Pick<RunState, "close" | "closeNote" | "reported" | "worked" | "reads" | "wrote"> & { steps: number }) | undefined;
       let markup = false;
       // Whether a final promising a follow-up was sent back once (the loop's rule), and whether an earlier turn armed a wake.
       let followUp = false;
@@ -168,9 +170,11 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           return { ...(record ? { reply: record } : {}), ...close };
         }
         const own = RunState.parse(end.runState ?? {});
-        const state = carried ? { ...own, ...(own.close ? {} : { close: carried.close, closeNote: carried.closeNote }), reported: [carried.reported, own.reported].filter(Boolean).join("\n\n") || undefined, worked: own.worked || carried.worked } : own;
+        const state = carried
+          ? { ...own, ...(own.close ? {} : { close: carried.close, closeNote: carried.closeNote }), reported: [carried.reported, own.reported].filter(Boolean).join("\n\n") || undefined, worked: own.worked || carried.worked, reads: [...(carried.reads ?? []), ...(own.reads ?? [])], ...(own.wrote || carried.wrote ? { wrote: true as const } : {}) }
+          : own;
         const steps = end.steps + (carried?.steps ?? 0);
-        const carry = () => (carried = { close: state.close, closeNote: state.closeNote, reported: state.reported, worked: state.worked, steps });
+        const carry = () => (carried = { close: state.close, closeNote: state.closeNote, reported: state.reported, worked: state.worked, reads: state.reads, ...(state.wrote ? { wrote: true as const } : {}), steps });
         if (end.exit === "done" && leaksMarkup(end.final)) {
           if (!markup) {
             markup = true;
@@ -216,7 +220,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         }
         // A run the progress watchdog stopped comes back later, as legacy's scheduled retry did, and says nothing until the last try.
         if (end.stopReason === "progress" && end.exit !== "done" && !state.close && (await retryLater(a, turn))) return {};
-        const out = codexOutcome(end, state);
+        const out = codexOutcome(end, state, scheduled(a.inputs));
         // What the turns read of the comments that arrived while they ran is answered by this run, once the run finished: no second
         // run starts for them. A run that failed leaves them owed.
         if (end.exit === "done" && !out.failed) for (let t = 1; t <= turn; t++) await a.step(`codex:${t}:read`, () => d.inbox.settle({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, item: a.item, authority: a.authority }, sandboxIdOf(a.item, `codex:${t}`)));

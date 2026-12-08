@@ -19,7 +19,7 @@ import type { DeployPort, FlowRead, PageFetch, SetupGuidePort, TaskSearch } from
 import type { StreamBus } from "./stream.ts";
 import { billedTurn } from "./billing.ts";
 import { coreToolOf, refOf, sideCall, type BilledCall, type Status } from "./tools.ts";
-import { runCall, resultText, type DispatchDeps } from "./dispatch.ts";
+import { callKind, checkedNote, runCall, resultText, scheduled, type DispatchDeps } from "./dispatch.ts";
 import { runEnv } from "./env.ts";
 
 // The loop body: the work item's persisted context, then model turns and their tool calls until a final. Every model
@@ -230,6 +230,9 @@ export function createBody(d: BodyDeps): AttemptBody {
       // Whether a call armed a wake of this task, and whether a final promising a follow-up was already sent back once.
       let armed = false;
       let followUpChecked = false;
+      // What the run read, and whether it changed anything: a scheduled run that changed nothing lists its reads in its close note.
+      const reads: string[] = [];
+      let wrote = false;
       let label = `m${++m}`;
       for (;;) {
         const stalled = progress.check();
@@ -279,6 +282,11 @@ export function createBody(d: BodyDeps): AttemptBody {
               // Work is a call that went through, never a refused one, and never the run's own status calls.
               if (moved && c.kind === "run" && !(c.tool.connection === "core" && coreToolOf(c.tool.tool)?.status)) worked = true;
               if (moved && c.kind === "run" && (c.tool.access !== "read" || suspends(c.tool))) progress.wrote(`${c.tool.connection}.${c.tool.tool}`);
+              if (moved && c.kind === "run") {
+                const did = callKind(c.tool, c.args);
+                if (did.read) reads.push(did.read);
+                if (did.wrote) wrote = true;
+              }
               input.push({ type: "function_call_output", call_id: c.id, output });
             }
             if (reroute) route++;
@@ -330,7 +338,7 @@ export function createBody(d: BodyDeps): AttemptBody {
             if (action.note) return { ...(reported ? { reply: reported } : {}), note: action.note, ...(close ? { close } : {}) };
             if (reported) return { reply: reported, ...(close ? { close } : {}) };
             // A close note is the run's record of why it closed, even when it says nothing else.
-            if (close) return { close, ...(closeNote ? { reply: closeNote } : {}) };
+            if (close) return { close, ...(closeNote ? { reply: !wrote && scheduled(a.inputs) ? checkedNote(closeNote, reads) : closeNote } : {}) };
             return {};
           }
           case "correct":
