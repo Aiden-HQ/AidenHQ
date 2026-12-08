@@ -361,6 +361,50 @@ test("a WebSocket upgrade passes with a session and the app's origin, its auth c
   expect(await verifyIdentity(String(seen.find((s) => s.method === "UPGRADE")?.headers["x-aidenhq-identity"]), "alpha")).toMatchObject({ email: "o@x.test" });
 });
 
+test("an upgraded socket ends when its session's access does, and an event stream with it", async () => {
+  const k = kernelClient({ url: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, now: () => clock });
+  const quick = createGate({ kernel: k, signer: () => sign, pool, secret: () => SECRET, log: () => undefined, recheckMs: 50 });
+  const port = await listen(quick, "::");
+  try {
+    const closed = new Promise<string>((resolve) => {
+      const r = request({ host: "::1", port, headers: { host: "alpha.example.com", connection: "Upgrade", upgrade: "websocket", origin: "https://alpha.example.com", ...session } });
+      r.on("upgrade", (_res, sock) => {
+        sock.on("close", () => resolve("closed"));
+        sock.on("error", () => undefined);
+        // The role is taken away; the client's caches move past it.
+        whoAnswer = { status: 403, body: { why: "forbidden: revoked" } };
+        clock += 10_000;
+      });
+      r.end();
+    });
+    expect(await Promise.race([closed, new Promise<string>((r) => setTimeout(() => r("still open"), 4000))])).toBe("closed");
+  } finally {
+    quick.close();
+  }
+});
+
+test("an upgraded socket ends when its role changes, while the app's access stays", async () => {
+  const k = kernelClient({ url: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, now: () => clock });
+  const quick = createGate({ kernel: k, signer: () => sign, pool, secret: () => SECRET, log: () => undefined, recheckMs: 50 });
+  const port = await listen(quick, "::");
+  try {
+    const closed = new Promise<string>((resolve) => {
+      const r = request({ host: "::1", port, headers: { host: "alpha.example.com", connection: "Upgrade", upgrade: "websocket", origin: "https://alpha.example.com", ...session } });
+      r.on("upgrade", (_res, sock) => {
+        sock.on("close", () => resolve("closed"));
+        sock.on("error", () => undefined);
+        // Demoted from admin to member on the same app: the recheck still passes, so only the role binding ends it.
+        whoAnswer = { status: 200, body: { email: "o@x.test", name: "Owner", role: "member", app: "alpha" } };
+        clock += 10_000;
+      });
+      r.end();
+    });
+    expect(await Promise.race([closed, new Promise<string>((r) => setTimeout(() => r("still open"), 4000))])).toBe("closed");
+  } finally {
+    quick.close();
+  }
+});
+
 test("the app door carries only an app's /apps/v1 calls to the kernel, with its token and the gate secret", async () => {
   const r = await hit({ host: "gate:3131", port: doorPort, from: "app", method: "POST", path: "/apps/v1/c/notes/mcp", headers: { authorization: "Bearer ahqa_x", cookie: "a=b", "x-aidenhq-gate": "forged", "content-type": "application/json" }, body: "{}" });
   expect(r.status).toBe(200);
