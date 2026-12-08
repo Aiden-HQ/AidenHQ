@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Rehearsal spend guard: stops the fleet past a cap (default $60) of rehearsal spend on the eval key. Root on the VM; not a unit, so
+# start it again after every boot (nohup bash spend-watch.sh <cap> &).
+# Reads the eval key from the rehearsal vault (openrouter_key holds it there), polls OpenRouter's /key every 60 s,
+# logs usage to /srv/rehearsal/spend.log, and past baseline + CAP stops legacy (kernel, computers, compose) and the new core.
+set -uo pipefail
+U="${REHEARSAL_USER:-$(ls -d /home/*/aidenhq 2>/dev/null | head -1 | cut -d/ -f3)}"; [ -n "$U" ] || { echo "no /home/<user>/aidenhq: set REHEARSAL_USER" >&2; exit 1; }
+CAP="${1:-60}"; H=/home/$U; LOG=/srv/rehearsal/spend.log; base=""
+usage() { local k; k="$(cat "$H/.config/aidenhq/openrouter_key" 2>/dev/null | tr -d '\n')"; [[ "$k" == sk-or-* ]] || return 1
+  curl -fsS -m 20 -H "Authorization: Bearer $k" https://openrouter.ai/api/v1/key | jq -r .data.usage; }
+while :; do
+  u="$(usage 2>/dev/null)" || { sleep 60; continue; }
+  [ -n "$base" ] || { base="$u"; echo "$(date -u +%T) baseline $base cap +$CAP" >>"$LOG"; }
+  d="$(awk -v a="$u" -v b="$base" 'BEGIN{printf "%.2f", a-b}')"
+  echo "$(date -u +%T) usage $u spent $d" >>"$LOG"
+  if awk -v d="$d" -v c="$CAP" 'BEGIN{exit !(d>c)}'; then
+    echo "$(date -u +%T) CAP HIT: stopping the fleet" >>"$LOG"
+    runuser -u "$U" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$U")" systemctl --user stop aidenhq-kernel aidenhq-computers
+    docker ps -q | xargs -r docker stop >/dev/null
+    touch /srv/rehearsal/SPEND-CAP-HIT; exit 0
+  fi
+  sleep 60
+done
