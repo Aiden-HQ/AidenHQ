@@ -80,13 +80,17 @@ const references: Check = async (c) => {
     problems.push(...gone.map((g) => `${kind} ${g.id}: its new row is missing`));
   }
   const mapped = new Map((await c.rows(z.object({ kind: z.string(), legacy_id: z.string(), new_id: z.string() }), "select kind, legacy_id, new_id from cutover.idmap where workspace_id = $1 and kind in ('task', 'comment', 'attachment')", [c.ws])).map((r) => [`${r.kind}:${r.legacy_id}`, r.new_id]));
+  // Each table read once into a map (one query per row took minutes on a real install, inside the freeze).
+  const Owner = z.object({ id: z.string(), owner: z.string().nullable() });
+  const owners = async (sql: string) => new Map((await c.rows(Owner, sql, [c.ws])).map((r) => [r.id, r.owner]));
   const on = async (kind: "comment" | "attachment", table: string, legacy: { id: string; issue: string }[]) => {
+    const taskOf = await owners(`select id::text as id, task_id::text as owner from ${table} where workspace_id = $1`);
     for (const l of legacy) {
       const task = mapped.get(`task:${l.issue}`);
       const row = mapped.get(`${kind}:${l.id}`);
       if (!task) continue;
       if (!row) problems.push(`${kind} ${l.id}: not imported`);
-      else if ((await c.rows(Id, `select id from ${table} where workspace_id = $1 and id::text = $2 and task_id::text = $3`, [c.ws, row, task])).length === 0) problems.push(`${kind} ${l.id}: not on the task its legacy row was on`);
+      else if (taskOf.get(row) !== task) problems.push(`${kind} ${l.id}: not on the task its legacy row was on`);
     }
   };
   // Every issue of the instance's own company is carried (archived companies are the documented drop).
@@ -95,9 +99,10 @@ const references: Check = async (c) => {
   const L = z.object({ id: z.string(), issue: z.string() });
   await on("comment", "core.comments", await c.rows(L, `select id::text as id, issue_id::text as issue from ${pcName(c)}.issue_comments where deleted_at is null`));
   await on("attachment", "core.attachments", await c.rows(L, `select id::text as id, issue_id::text as issue from ${pcName(c)}.issue_attachments`));
+  const parentOf = await owners("select id::text as id, parent_id::text as owner from core.tasks where workspace_id = $1");
   for (const p of await c.rows(Pair, `select id::text as a, parent_id::text as b from ${pcName(c)}.issues where parent_id is not null`)) {
     const [task, parent] = [mapped.get(`task:${p.a}`), mapped.get(`task:${p.b}`)];
-    if (task && parent && (await c.rows(Id, "select id from core.tasks where workspace_id = $1 and id::text = $2 and parent_id::text = $3", [c.ws, task, parent])).length === 0) problems.push(`task ${p.a}: not under its legacy parent`);
+    if (task && parent && parentOf.get(task) !== parent) problems.push(`task ${p.a}: not under its legacy parent`);
   }
   return problems;
 };
