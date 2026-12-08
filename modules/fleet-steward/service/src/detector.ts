@@ -440,7 +440,7 @@ interface Company { id: string }
 export const everyCompany = async <T>(kernel: KernelClient, path: string): Promise<T[]> =>
   (await Promise.all(((await kernel.read("/api/companies")) as Company[]).map(async (c) => (await kernel.read(`/api/companies/${c.id}/${path}`)) as T[]))).flat();
 interface AgentRow { id: string; name: string; status: string; lifecycleState?: string; adapterConfig?: { timeoutSec?: number } }
-interface JobRow { id: string; agent: string; task?: string; routine?: string | null; state: string; profile?: string | null; started_at: string | null; ended_at: string | null; exit?: number | null; /** The machinery that killed the run (kernel `why.machinery`: a sandbox SIGKILL or the box's OOM), the kernel's one record of a kill that is no verdict on the agent. */ machinery?: string | null; timed_out?: boolean; steps?: number; has_final?: boolean }
+interface JobRow { id: string; agent: string; task?: string; routine?: string | null; state: string; profile?: string | null; started_at: string | null; ended_at: string | null; exit?: number | null; /** The machinery that killed the run (kernel `why.machinery`: a sandbox SIGKILL or the box's OOM), the kernel's one record of a kill that is no verdict on the agent. */ machinery?: string | null; timed_out?: boolean; steps?: number; has_final?: boolean; /** A 137 kill before the run did anything of the agent's own, for a row written before `machinery`: a runner termination, no verdict either. */ killed_before_start?: boolean }
 interface IssueRow { id: string; identifier?: string; title?: string; status: string; createdAt?: string; parentId?: string | null; priority?: string; updatedAt: string; assigneeUserId?: string | null; assigneeAgentId?: string | null; createdByAgentId?: string | null; createdByUserId?: string | null; originKind?: string | null; labels?: ({ name?: string } | null)[] }
 interface CommentRow { authorType?: string; authorAgentId?: string | null; body?: string; createdAt: string; deletedAt?: string | null }
 /** The kernel's own job tag, which ends the note it wrote: `\n\n<!-- aidenhq:job=kernel kind=… -->`. An agent's own comment ends with its own `<!-- aidenhq:op=…` or `<!-- aidenhq:job=<id> kind=cp -->`, and quoting this tag mid-body keeps its own tag last. */
@@ -876,10 +876,11 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
         const stuck = mine.find((j) => j.state === "running" && j.profile !== "session" && age(j.started_at, t) > limit);
         if (stuck) out.push({ key: `${a.id}:stuck`, reason: `${a.name}: a run has been running ${mins(age(stuck.started_at, t))} (limit ${mins(limit)})` });
         // A SIGTERM stop (exit 143: a stop, restart or box replaced) is no failure (work.ts), and neither is a machinery kill
-        // (exit 137, or the box's OOM: the kernel's `why.machinery`): neither is evidence either way, so each leaves the window
-        // rather than resetting it, and the agent's last FAILS real outcomes decide. `admitted` (a job whose box is still cloning)
-        // has not finished either, so it fills no slot in that window.
-        const finished = mine.filter((j) => !["running", "admitted", "cancelled"].includes(j.state) && !(j.state === "failed" && (j.exit === 143 || j.machinery))).slice(0, FAILS);
+        // (exit 137, or the box's OOM: the kernel's `why.machinery`) — nor, for a row written before that field, a 137 kill before the run
+        // did anything of the agent's own (`killed_before_start`). None is evidence either way, so each leaves the window rather than
+        // resetting it, and the agent's last FAILS real outcomes decide. `admitted` (a job whose box is still cloning) has not finished
+        // either, so it fills no slot in that window.
+        const finished = mine.filter((j) => !["running", "admitted", "cancelled"].includes(j.state) && !(j.state === "failed" && (j.exit === 143 || j.machinery || j.killed_before_start))).slice(0, FAILS);
         if (finished.length === FAILS && finished.every((j) => j.state !== "done")) out.push({ key: `${a.id}:failing`, reason: `${a.name}: its last ${FAILS} runs failed (${finished.map((j) => j.state).join(", ")})` });
         // The same ending three times on one task inside half an hour is a loop (what the last-three check can't tell from three tasks).
         for (const r of repeatedFailures(mine, t)) {

@@ -84,6 +84,41 @@ test("the last-three failing check treats a SIGTERM stop (failed, exit 143) and 
   assert.deepEqual(found.map((i) => i.key).sort(), ["a2:failing", "a7:failing"]);
 });
 
+test("the last-three failing check leaves a zero-step exit 137 kill out of the window: a kill is a runner termination, a 137 with steps is a failure", async () => {
+  const t = Date.parse("2026-11-20T12:00:00Z");
+  const kill = (id, n) => ({ id, agent: "a1", state: "failed", exit: 137, steps: 0, killed_before_start: true, started_at: ago(n), ended_at: ago(n) });
+  const jobs = {
+    // Two real failures behind a pre-step kill: the kill fills no slot, and it neither hides the two nor makes a third.
+    a1: [kill("z0", 1), { id: "f1", agent: "a1", state: "failed", exit: 1, steps: 4, started_at: ago(2), ended_at: ago(2) }, { id: "f2", agent: "a1", state: "failed", exit: 1, steps: 4, started_at: ago(3), ended_at: ago(3) }, kill("z3", 4)],
+    // Three pre-step kills alone are no evidence at all.
+    a2: [kill("k1", 1), kill("k2", 2), kill("k3", 3)],
+    // A 137 kill that had recorded steps is a real failure and fills a slot: three of them raise the flag.
+    a3: [1, 2, 3].map((n) => ({ id: `s${n}`, agent: "a3", state: "failed", exit: 137, steps: 3, started_at: ago(n), ended_at: ago(n) })),
+    // A stop (exit 143) still leaves the window as before.
+    a4: [1, 2, 3].map((n) => ({ id: `t${n}`, agent: "a4", state: "failed", exit: 143, started_at: ago(n), ended_at: ago(n) })),
+  };
+  const agents = Object.keys(jobs).map((id) => ({ id, name: id, status: "idle" }));
+  const kernel = {
+    read: async (p) => (p === "/api/companies" ? [{ id: "co" }] : agents),
+    call: async (_m, p) => ({ jobs: jobs[decodeURIComponent(p.split("agent=")[1])] ?? [] }),
+  };
+  const found = await checks({ kernel, apps: async () => [], alerts: async () => [], openKeys: () => [], now: () => t }).run();
+  assert.deepEqual(found.map((i) => i.key).sort(), ["a3:failing"]);
+});
+
+test("the scorecard's runsFailed leaves out a zero-step exit 137 kill, and still counts a 137 failure with steps", () => {
+  const t = Date.parse("2026-11-26T02:20:00Z");
+  const at = (h) => new Date(t - h * 3_600_000).toISOString();
+  const jobs = [
+    { state: "failed", started_at: at(1), task: "t1", exit: 137, steps: 0, killed_before_start: true },
+    { state: "failed", started_at: at(2), task: "t2", exit: 137, steps: 3, killed_before_start: false },
+    { state: "failed", started_at: at(3), task: "t3", exit: 143, steps: 0, killed_before_start: false },
+    { state: "lost", started_at: at(4), task: "t4", killed_before_start: false },
+  ];
+  const s = scorecard({ closed: [], records: [], usage: [], jobs }, { id: "eng", key: "eng" }, t);
+  assert.equal(s.runsFailed, 3, "the kill alone is out; the 137 with steps, the stop and the lost run still count");
+});
+
 test("one agent's unreadable job ledger does not abort the run check: the other agents' recovered failing keys close, and the unread agent's key stays open with its stored reason", async () => {
   const t = Date.parse("2026-11-20T12:00:00Z");
   const done = (id) => [1, 2, 3].map((n) => ({ id: `${id}${n}`, agent: id, state: "done", steps: 4, has_final: true, started_at: ago(n), ended_at: ago(n) }));

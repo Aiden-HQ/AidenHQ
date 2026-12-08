@@ -59,6 +59,19 @@ describe("fleet summary: spend is the ledger's own week", () => {
   });
 });
 
+describe("failure counts leave out a run the box killed before its first step", () => {
+  const run = (id: string, status: string, startedAt: string, killedBeforeStart = false) => ({ id, status, agentId: "agent-1", issueId: "WOR-1", startedAt, finishedAt: startedAt, error: null, killedBeforeStart });
+  it("the board's scorecard does not count a zero-step exit 137 kill, and still counts a 137 failure with steps", () => {
+    const runs = [run("k-zero", "failed", at, true), run("k-steps", "failed", at), run("k-term", "failed", at), run("k-lost", "lost", at)];
+    const got = scorecard({ ...facts([]), runs }, "agent-1", now);
+    expect(got.runsFailed).toBe(3);
+  });
+  it("the board summary's failed.runs leaves the kill out, over its window too", () => {
+    const runs = [run("k-zero", "failed", at, true), run("k-steps", "failed", at), run("k-lost", "lost", at)];
+    expect(fleetSummary({ ...facts([]), runs }, { window: "24h", blocked: [], names: new Map(), now }).failed.runs).toBe(2);
+  });
+});
+
 describe("fleet summary: a blocked task is its own list, never waiting on the owner", () => {
   it("lists an open blocked issue under summary.blocked and leaves summary.waiting.cards to owner cards", () => {
     // WOYW: an owner card whose exact text would previously have sat beside the blocked task.
@@ -74,7 +87,7 @@ describe("fleet summary: a blocked task is its own list, never waiting on the ow
 
 describe("the Agents page scorecard: a machinery kill is not a failed run", () => {
   // The kernel marks a sandbox SIGKILL or an OOM on the ended row (`why.machinery`); it keeps the failed state and exit but is no verdict.
-  const run = (id: string, status: string, machinery: string | null = null) => ({ id, status, agentId: "agent-1", issueId: null, startedAt: new Date(now - 3_600_000).toISOString(), finishedAt: at, error: null, machinery });
+  const run = (id: string, status: string, machinery: string | null = null) => ({ id, status, agentId: "agent-1", issueId: null, startedAt: new Date(now - 3_600_000).toISOString(), finishedAt: at, error: null, machinery, killedBeforeStart: false });
   it("counts three kills as no failed run, and a real failure beside them still counts", () => {
     const runs = ["r1", "r2", "r3"].map((id) => run(id, "failed", "sandbox-kill")).concat([run("r4", "failed"), run("r5", "timeout"), run("r6", "done")]);
     expect(scorecard({ closed: [], approvals: [], cost: [], runs }, "agent-1", now).runsFailed).toBe(2);

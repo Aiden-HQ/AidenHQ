@@ -51,10 +51,14 @@ function keptCard(card: string): { card: string; paths: string[] } {
   const paths = [...new Set([...c.details.matchAll(/^diff --git a\/(\S+) b\//gm)].map((m) => m[1] as string))];
   return { card: JSON.stringify({ ...c, details: EXPIRED_NOTE, expired: true }), paths };
 }
-/** A job's progress as it stays: the last words, how many steps there were, and the mark. */
+/** A job's progress as it stays: the last words, how many steps there were, whether the agent acted at all, and the mark. */
 export function keptProgress(progress: string) {
   const p = json(progress) ?? {};
-  return JSON.stringify({ ...(typeof p.said === "string" ? { said: p.said.slice(0, SAID_MAX) } : {}), ...(p.saidAt ? { saidAt: p.saidAt } : {}), stepCount: Array.isArray(p.steps) ? p.steps.length : (p.stepCount ?? 0), expired: true });
+  // The plan and the replies are dropped here, so the mark that the agent acted must carry what they proved: work.ts's `actedOf`
+  // falls back to them on a row written before `acted` existed, and a legacy kill with only a plan (or only replies) would
+  // otherwise read as a pre-start termination once trimmed. A step count and the last words are kept as their own evidence.
+  const acted = p.acted === true || (Array.isArray(p.plan) && p.plan.length > 0) || (Array.isArray(p.replies) && p.replies.length > 0);
+  return JSON.stringify({ ...(typeof p.said === "string" ? { said: p.said.slice(0, SAID_MAX) } : {}), ...(p.saidAt ? { saidAt: p.saidAt } : {}), stepCount: Array.isArray(p.steps) ? p.steps.length : (p.stepCount ?? 0), ...(acted ? { acted: true } : {}), expired: true });
 }
 
 export type Cleared = { records: number; jobs: number; checks: number; bytes: number };

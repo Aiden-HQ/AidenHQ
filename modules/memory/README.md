@@ -12,11 +12,11 @@ Nothing to connect.
 
 ## What agents get
 
-The `memory` prompt (`prompts/learned.md`) for every crew agent, and for its chat lane. The tools come from `tasks` and are
-granted to crew agents while this module is on: `memory_note` (save a fact at once), `memory_forget`, `memory_read` and
-`memory_rewrite` (compact your own memory). The kernel refuses instruction-shaped facts, strips secrets, refuses duplicates
-and forgotten facts, and allows 10 changes per job. The Fleet Steward's weekly lint removes duplicate, contradicting and
-stale lines from every agent's memory.
+The `memory` prompt (`prompts/learned.md`) reaches every agent that holds any of the memory tools, whichever profile it
+runs. The tools come from `tasks` and are granted to crew agents while this module is on: `memory_note` (save a fact at
+once), `memory_forget`, `memory_read` and `memory_rewrite` (compact your own memory). The kernel refuses
+instruction-shaped facts, strips secrets, refuses duplicates and forgotten facts, and allows 10 changes per job. The Fleet
+Steward's weekly lint removes duplicate, contradicting and stale lines from every agent's memory.
 
 ## New installs
 

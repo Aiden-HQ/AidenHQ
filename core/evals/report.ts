@@ -1,5 +1,5 @@
 import type { ShellCounts } from "./tape.ts";
-import type { AidenScore } from "./score.ts";
+import type { AidenScore, IntakeScore } from "./score.ts";
 
 // The eval report: counts, rates, coverage, model ids and prompt revs, never text. It is what leaves the Mac (the
 // instance repo's baselines), so `textFree` checks it before it is written or printed.
@@ -15,7 +15,7 @@ export type Report = {
   coverage: { eligible: number; covered: number; rate: number; /** Without the cases whose agent read something the tape never recorded. */ covered_strict: number; rate_strict: number; uncovered: Record<string, number>; unmapped: Record<string, number>; tape_miss: number; /** Replays whose attempt failed or never settled: uncovered, never judged. */ failed: number; /** Aiden: runs without a valid verdict (uncovered); Intake: items without one (scored as misses). */ unscored: number };
   cost: { calls_per_case: number; usd_per_case: number; cached_share: number; fix_share: number; failed: number };
   baseline: { calls_per_case: number; usd_per_case: number; cached_share: number };
-  score: AidenScore;
+  score: IntakeScore | AidenScore;
   // The shell's lines and outside reads by how each was answered (tape-shell.ts), the cases with a shell miss and with a
   // non-shell miss, and Codex's time per tool call.
   codex: { shell: ShellCounts & { cases_missed: number }; other_miss_cases: number; tool_ms: { n: number; p50: number; p90: number }; web_search: "disabled" };

@@ -375,7 +375,8 @@ const CORE_CONNECTIONS = new Set(["paperclip_tasks", "owner_channel"]);
 const CORE_TOOL: Record<string, string> = {
   task_create: "task_create", task_comment: "task_comment",
   task_get: "task_get", task_current: "task_get", task_list: "task_list", task_search: "task_search", task_team: "team",
-  fanout_map: "fanout_map", advisor_ask: "advisor_ask", memory_note: "memory_note", memory_forget: "memory_forget", notify: "notify",
+  fanout_map: "fanout_map", advisor_ask: "advisor_ask", memory_note: "memory_note", memory_forget: "memory_forget",
+  memory_read: "memory_read", memory_rewrite: "memory_rewrite", notify: "notify",
 };
 // Legacy built-in tools that are grant-checked core tools now (connection `core`, installed by settings): kept as grants.
 const CORE_GRANTED: Record<string, string> = { change_settings: "change_settings" };

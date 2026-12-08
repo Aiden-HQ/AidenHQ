@@ -1,0 +1,111 @@
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { postReport } from "../../src/cutover/index.ts";
+import { importedWorld, type Imported } from "../cutover-world.ts";
+
+// The post names at most MAX_NAMED rows per section; every other row is on one Board task assigned to the owner, and the
+// cut line names that task's page. A retry of the finish reuses both the task and the notice.
+
+setDefaultTimeout(60_000);
+
+const TITLE = "Move to the new core: what wasn't carried";
+const BOARD = "https://board.test";
+let open: Imported | undefined;
+const savedOrigin = process.env.AIDENHQ_BOARD_ORIGIN;
+afterEach(async () => {
+  await open?.close();
+  open = undefined;
+  if (savedOrigin === undefined) delete process.env.AIDENHQ_BOARD_ORIGIN;
+  else process.env.AIDENHQ_BOARD_ORIGIN = savedOrigin;
+});
+
+/** 13 grants and 12 apps the post cannot name, and one verification finding that is not the owner's list. */
+async function seed(i: Imported) {
+  for (let n = 1; n <= 13; n++) await i.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'grant', $2, $3, 'tail') on conflict do nothing", [i.w.ws, `grant-${n}`, `beyond the manifest (${n})`]);
+  for (let n = 1; n <= 12; n++) await i.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'app', $2, $3, 'tail') on conflict do nothing", [i.w.ws, `app-${n}`, `no home for it (${n})`]);
+  await i.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'verify', 'check-name', 'ok: checked', 'tail') on conflict do nothing", [i.w.ws]);
+}
+
+const reportTasks = (i: Imported) => i.q("select id, number, title, body, assignee_user_id, status from core.tasks where workspace_id = $1 and title = $2", [i.w.ws, TITLE]);
+
+describe("the import report's task", () => {
+  test("one owner task holds every listed row, and the post's cut line names its page; a retry files neither twice", async () => {
+    open = await importedWorld();
+    process.env.AIDENHQ_BOARD_ORIGIN = BOARD;
+    await seed(open);
+    const [owner] = await open.q("select id from core.users where workspace_id = $1 and role = 'owner'", [open.w.ws]);
+    expect(owner?.id).toBeString();
+    const listed = await open.q("select count(*)::int as n from cutover.report where workspace_id = $1 and kind <> 'verify' and kind <> 'archive'", [open.w.ws]);
+    const n = Number(listed[0]?.n);
+
+    const text = await postReport(open.owner);
+
+    const tasks = await reportTasks(open);
+    expect(tasks).toHaveLength(1);
+    const task = tasks[0];
+    expect(task).toMatchObject({ title: TITLE, assignee_user_id: owner?.id, status: "open" });
+    const body = String(task?.body);
+    expect(body).toContain("## app");
+    expect(body).toContain("## grant");
+    for (let k = 1; k <= 13; k++) expect(body).toContain(`grant-${k}: beyond the manifest (${k})`);
+    for (let k = 1; k <= 12; k++) expect(body).toContain(`app-${k}: no home for it (${k})`);
+    expect(body).not.toContain("check-name");
+    expect(body.indexOf("## app")).toBeLessThan(body.indexOf("## grant"));
+
+    const link = `${BOARD}/#/t/T-${task?.number}`;
+    expect(text).toContain(`…and ${n - 10} more: ${link}`);
+    const [told] = await open.q("select body from events.log where source = 'import' and source_id = 'report'");
+    expect((told?.body as { text?: string })?.text).toContain(`…and ${n - 10} more: ${link}`);
+
+    await postReport(open.owner);
+    expect(await reportTasks(open)).toHaveLength(1);
+    expect(await open.q("select count(*)::int as n from events.log where source = 'import' and source_id = 'report'")).toEqual([{ n: 1 }]);
+  });
+
+  test("report values render literally, even HTML-like text and a code fence", async () => {
+    open = await importedWorld();
+    await open.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'grant', 'grant-<draft>', 'kept <b>bold</b> and a fence', 'tail')", [open.w.ws]);
+    await open.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'app', 'app-fence', 'text with ``` inside', 'tail')", [open.w.ws]);
+    await postReport(open.owner);
+    const [task] = await reportTasks(open);
+    const body = String(task?.body);
+    const grant = body.slice(body.indexOf("## grant"), body.indexOf("## pairing"));
+    expect(grant).toStartWith("## grant\n\n```\n");
+    expect(grant).toEndWith("grant-<draft>: kept <b>bold</b> and a fence\n```\n\n");
+    expect(body).toContain("## app\n\n````\napp-fence: text with ``` inside\n````");
+  });
+
+  test("a single row cut at MAX_LINE points at the task holding it whole", async () => {
+    open = await importedWorld();
+    process.env.AIDENHQ_BOARD_ORIGIN = BOARD;
+    const why = `beyond the manifest: ${"x".repeat(300)}`;
+    await open.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'grant', 'grant-long', $2, 'tail')", [open.w.ws, why]);
+    const text = await postReport(open.owner);
+    const [task] = await reportTasks(open);
+    const link = `${BOARD}/#/t/T-${task?.number}`;
+    expect(String(task?.body)).toContain(why);
+    expect(text).toContain(`…the full list: ${link}`);
+  });
+
+  test("with no board origin the cut line points at the Board", async () => {
+    open = await importedWorld();
+    delete process.env.AIDENHQ_BOARD_ORIGIN;
+    await seed(open);
+    const listed = await open.q("select count(*)::int as n from cutover.report where workspace_id = $1 and kind <> 'verify' and kind <> 'archive'", [open.w.ws]);
+    const n = Number(listed[0]?.n);
+    const text = await postReport(open.owner);
+    expect(text).toContain(`…and ${n - 10} more on the Board`);
+    expect(await reportTasks(open)).toHaveLength(1);
+  });
+
+  test("a workspace with no owner files no task and keeps the report's own wording", async () => {
+    open = await importedWorld();
+    await seed(open);
+    // A bare test workspace: nobody holds the owner role, so there is no one to assign the list to.
+    await open.q("update core.users set role = 'member' where workspace_id = $1 and role = 'owner'", [open.w.ws]);
+    const listed = await open.q("select count(*)::int as n from cutover.report where workspace_id = $1 and kind <> 'verify' and kind <> 'archive'", [open.w.ws]);
+    const n = Number(listed[0]?.n);
+    const text = await postReport(open.owner);
+    expect(text).toContain(`…and ${n - 10} more in the import report.`);
+    expect(await reportTasks(open)).toEqual([]);
+  });
+});

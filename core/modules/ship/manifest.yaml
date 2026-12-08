@@ -1,6 +1,6 @@
 # Ported from modules/ship/module.yaml (phase 3b Task 7). The legacy service's polling loop, outbox, state file and HTTP
 # surface are gone: the subscriber returns keyed effects applied with its checkpoint, state is in mod_ship, and the Engineer
-# takes each fix as code_session work. Merges and PR facts are the code host's tools (src/codehost.ts).
+# takes each fix as work in its computer. Merges and PR facts are the code host's tools (src/codehost.ts).
 protocol: 2
 name: ship
 title: Ship

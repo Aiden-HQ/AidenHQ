@@ -55,6 +55,10 @@ export function sandbox() {
   const killAfter = engine("kill-after.mjs", `while (!existsSync(join(dir, "..", "..", "..", "state", "logs", "release"))) await new Promise((r) => setTimeout(r, 25));\nprocess.exit(137);`);
   // The same, but its answer was NO_REPLY: the kill's diagnosis must not turn its deliberate silence into words.
   const quietKillAfter = engine("quiet-kill-after.mjs", `emit({ t: "final", text: "NO_REPLY" });\nwhile (!existsSync(join(dir, "..", "..", "..", "state", "logs", "release"))) await new Promise((r) => setTimeout(r, 25));\nprocess.exit(137);`);
+  // A SIGKILL after the run spoke (as a Claude run's text, no tool call, and no step): it acted, so the kill is a failure.
+  const sigkillSaid = engine("sigkill-said.mjs", `emit({ t: "progress", text: "Looking at the failing test" });\nawait new Promise((r) => setTimeout(r, 150));\nprocess.exit(137);`);
+  // The same, with only a plan (`TodoWrite`): also no step.
+  const sigkillPlan = engine("sigkill-plan.mjs", `emit({ t: "progress", plan: [{ step: "read the test", done: false }] });\nawait new Promise((r) => setTimeout(r, 150));\nprocess.exit(137);`);
   // A run that answered and was then OOM-killed at 128: its exec's WaitPID EOF sits in the log beside its final.
   const oomAfter = engine("oom-after.mjs", `emit({ t: "final", text: "the answer was said" });\nconsole.error('Failed (exit code 128): waiting on pid 19: waiting on PID 19 in sandbox "box-1": urpc method "containerManager.WaitPID" failed: EOF');\nprocess.exit(128);`);
   // A run whose docker exec died with 128 and the bare WaitPID EOF in its log, as the sandbox's OOM kill surfaced.
@@ -90,6 +94,8 @@ export function sandbox() {
     sigkill: { module: "test", dir: join(dir, "engines"), bin: sigkill, kind: "sigkill", box: true },
     killAfter: { module: "test", dir: join(dir, "engines"), bin: killAfter, kind: "killAfter", box: true },
     quietKillAfter: { module: "test", dir: join(dir, "engines"), bin: quietKillAfter, kind: "quietKillAfter", box: true },
+    sigkillSaid: { module: "test", dir: join(dir, "engines"), bin: sigkillSaid, kind: "sigkill-said", box: true },
+    sigkillPlan: { module: "test", dir: join(dir, "engines"), bin: sigkillPlan, kind: "sigkill-plan", box: true },
     echo: { module: "engine-echo", dir: "fixtures/engine-echo", bin: "fixtures/engine-echo/bin/engine", kind: "echo", live_input: true, box: true },
     slow: { module: "test", dir: join(dir, "engines"), bin: slow, kind: "slow", box: true },
     env: { module: "test", dir: join(dir, "engines"), bin: envdump, kind: "env", box: true },

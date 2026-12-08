@@ -23,8 +23,9 @@ export interface Facts {
 
 const doneAt = (i: Issue) => Date.parse(i.completedAt ?? i.updatedAt);
 const FAILED_RUN = ["failed", "timeout", "lost"];
-/** A machinery kill keeps its failed row and exit but is never the agent's failure (the kernel's `why.machinery`): not a failed run. */
-const machineryKill = (r: PastRun) => Boolean(r.machinery);
+/** A machinery kill keeps its failed row and exit but is never the agent's failure (the kernel's `why.machinery`); nor is a 137 kill before the
+ * run did anything of the agent's own (`killed_before_start`, for a row written before the field). Neither is a failed run. */
+const machineryKill = (r: PastRun) => Boolean(r.machinery) || r.killedBeforeStart;
 
 /** One agent's 7 days against the prior 7, plus a daily trend of tasks done and billed cost. */
 export function scorecard(f: Facts, agentId: string, now = Date.now(), tz = "UTC") {

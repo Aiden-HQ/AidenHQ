@@ -15,10 +15,7 @@ check writes its own report into `review/routes/`.
 - **Your run has a shell** (it runs in a computer of its own): the engine, Chrome and the job tools are there. The repos
   your task names are at `/workspace/<name>`, at their default branch; work there as `references/session.md` says of the
   session's computer, minus starting one.
-- **No shell:** the engine runs in a coding session's computer (`code_session` on the app's repo). `references/session.md`
-  says how to start it, what it returns, which model it may call and how files reach your run.
-
-- **No repo, or no `code_session` here:** no computer. Review the public pages with `web_view` (an AidenHQ app's with
+- **No repo named:** nothing to run the engine on. Review the public pages with `web_view` (an AidenHQ app's with
   `app_view`, as a member that may only read): no clicking, route check or rendered fix; say so in the notes.
   With no session, `design_run_start` still claims the run; write the `report` object yourself from what `web_view` or `app_view` showed (pages, improvements as text, notes) and `design_run_finish { run, report }`; a pass skips its evidence and issue steps.
 
@@ -26,9 +23,9 @@ check writes its own report into `review/routes/`.
 
 For a pass (a task titled "UI review pass: …"), read `references/testing-pass.md` first: its resume steps and `--commit` flags apply to the first capture.
 
-- **A repo or a PR:** the session's repo is at `/workspace/repo`; start it as its `AGENTS.md` or README says, on seed, fixture
-  or demo data and a local port (never a real database). For a PR, start the session at the PR's head (`base: <head sha>`) and have it add
-  the base beside it (`git -C /workspace/repo worktree add /workspace/base <base sha>`: the default branch's history is in the
+- **A repo or a PR:** the repo is at `/workspace/<name>`; start it as its `AGENTS.md` or README says, on seed, fixture
+  or demo data and a local port (never a real database). For a PR, take the PR's head with `aidenhq ship checkout <PR link> <head sha>` (it lands on `ship-pr-<n>`; a head it can't fetch, such as a fork's, is not reviewed: don't capture the default branch under the PR, finish the run with notes saying the head was unavailable), check it out and add
+  the base beside it (`git -C /workspace/<name> worktree add /workspace/base <base sha>`: the default branch's history is in the
   checkout; a PR into another branch whose base isn't there is reviewed at its head alone, said in the notes), install each as the repo says and run each server from its own folder on its own port.
 - **No repo (a URL):** review the URL as given. A live URL is read only: the engine captures and hovers, never clicks, and
   aborts every request that isn't GET, HEAD or OPTIONS (and every WebSocket) from the first page load, so the app's own code
@@ -118,7 +115,7 @@ Only with a local build of the app (a repo you run on sample data); a review of 
 
 ## Report
 
-Evidence first: `design_run_start { target, kind: "review", model, app }` (`app`: the app's name from `app_list`, else the repo name, else the URL's host), then have the session put the report's cited captures,
+Evidence first: `design_run_start { target, kind: "review", model, app }` (`app`: the app's name from `app_list`, else the repo name, else the URL's host), then put the report's cited captures,
 the before|after pairs, each fix's diff and `report.json` on the run with the job tool `evidence-put` (testing-pass.md step 5),
 then `design_run_finish { run, report }` with the `report.json` it put.
 

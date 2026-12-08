@@ -63,6 +63,8 @@ interface ActivityJob {
   error?: string | null;
   /** The machinery that killed the run (kernel `why.machinery`), not the agent's failure; absent/`null` for its own end. */
   machinery?: string | null;
+  /** The box killed this run before it recorded a step (exit 137, zero steps): a runner termination, not an agent failure. */
+  killed_before_start?: boolean;
 }
 
 export interface KernelActivity {
@@ -94,10 +96,12 @@ export interface PastRun {
   error: string | null;
   /** The machinery that killed the run (kernel `why.machinery`: a sandbox SIGKILL or the box's OOM), not the agent's failure; absent for a run that ended by its own exit. */
   machinery?: string | null;
+  /** The kernel's `killed_before_start`: the box killed it before it did anything of the agent's own, so it is no agent failure either. */
+  killedBeforeStart: boolean;
 }
 
 export const liveRunsOf = (a: KernelActivity): LiveRun[] => a.running.map((j) => ({ id: j.id, status: j.state, agentId: j.agent, issueId: j.task, startedAt: j.started_at }));
-export const pastRunsOf = (a: KernelActivity): PastRun[] => a.recent.map((j) => ({ id: j.id, status: j.state, agentId: j.agent, issueId: j.task, startedAt: j.started_at, finishedAt: j.ended_at, error: j.error ?? null, machinery: j.machinery ?? null }));
+export const pastRunsOf = (a: KernelActivity): PastRun[] => a.recent.map((j) => ({ id: j.id, status: j.state, agentId: j.agent, issueId: j.task, startedAt: j.started_at, finishedAt: j.ended_at, error: j.error ?? null, machinery: j.machinery ?? null, killedBeforeStart: j.killed_before_start === true }));
 /** Each agent's newest job (start time and state), running or ended. */
 export function lastRunsOf(a: KernelActivity): Map<string, { at: string; status: string }> {
   const last = new Map<string, { at: string; status: string }>();
