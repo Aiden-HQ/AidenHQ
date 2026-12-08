@@ -131,9 +131,10 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
         // A suggestion is a placeholder, never a value: an untouched guess is not saved (the owner types the address).
         setValues(Object.fromEntries(v.fields.map((f) => [f.secret, f.value ?? ""])));
         setView(v);
-        // The picker starts from what the grant holds (a Reconnect), else the recommended set (a first connect, which opens the
-        // picker when `firstPick`: its recommended set includes a scope that changes things, so the owner can untick it).
-        setOn(v.scopes ? new Set((v.scopes.granted ?? v.scopes.recommended).filter((s) => v.scopes!.supported.includes(s))) : null);
+        // The picker starts from what the grant holds (a Reconnect; nothing when its token records no scope, never the newly
+        // recommended writes), else the recommended set (a first connect, which opens the picker when `firstPick` so the owner
+        // can untick a scope that changes things).
+        setOn(v.scopes ? new Set((v.scopes.granted ?? (v.state === "missing" ? v.scopes.recommended : [])).filter((s) => v.scopes!.supported.includes(s))) : null);
       },
       (e) => setProblem(e instanceof SignInRequired ? "Your session ended. Sign in again, then press Connect." : `Couldn't load this connection: ${(e as Error).message}`),
     );
@@ -224,7 +225,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
         if (fresh.scopes && !on && (fresh.state !== "missing" || fresh.firstPick)) {
           w?.close();
           setView(fresh);
-          setOn(new Set((fresh.scopes.granted ?? fresh.scopes.recommended).filter((s) => fresh.scopes!.supported.includes(s))));
+          setOn(new Set((fresh.scopes.granted ?? (fresh.state === "missing" ? fresh.scopes.recommended : [])).filter((s) => fresh.scopes!.supported.includes(s))));
           setBusy("");
           return;
         }

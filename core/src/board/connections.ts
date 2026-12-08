@@ -270,7 +270,9 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     const shown: ConnectionStateView = unpaired
       ? { state: "needs_setup", label: "Not paired yet", why: "Send the pairing code from your own account to finish.", action: { kind: "setup", label: "Finish pairing", href: `#/connections/setup/${decl?.module ?? ""}?pair=${pairing?.connection}` } }
       : held?.readOnly && view.action?.label === "Change access" ? { ...view, action: { ...view.action, label: "Reconnect" } } : view;
-    const start = held?.defaultAccount ? held.granted?.[held.defaultAccount] : undefined;
+    // A saved account whose grant records no scopes is not a first connect: nothing is known to be held, so nothing starts
+    // ticked (the picker must never add a group, now that Jira's write is recommended, that the grant may not hold).
+    const start = held?.defaultAccount ? (held.granted?.[held.defaultAccount] ?? []) : undefined;
     const groups = (decl?.signin?.groups ?? []).map((g) => (start ? { ...g, on: start.includes(g.id) } : g));
     return {
       name: j.name,

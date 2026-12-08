@@ -216,6 +216,16 @@ test("a Reconnect starts the picker from the saved grant: a read-only grant leav
   expect(c.signin.calls.at(-1)).toBe("start:jira:board.test:/#/connections:groups=");
 });
 
+test("a saved account whose grant records no scopes starts with nothing ticked, never the newly recommended writes", async () => {
+  const write = { id: "write", label: "Change Jira issues and Confluence pages as you", scopes: ["write:jira:agent-interface", "write:confluence:agent-interface"], on: true };
+  const jiraWrite = { ...jira, signin: { ...jira.signin!, groups: [write], offer: true } };
+  // The token records no `scope`, so `access` reports the account without a `granted` entry: it is not a first connect, and
+  // nothing is known to be held.
+  const c = await setup([jiraWrite], { access: { jira: { readOnly: false, defaultAccount: "default" } } });
+  const tile = (await listed_(c)).tiles.find((t) => t.name === "jira");
+  expect(tile?.signin).toMatchObject({ readOnly: false, groups: [{ ...write, on: false }] });
+});
+
 test("reconnecting an account that holds the write group starts the picker ticked from that account's own grant", async () => {
   const write = { id: "write", label: "Change Jira issues and Confluence pages as you", scopes: ["write:jira:agent-interface", "write:confluence:agent-interface"], on: true };
   const jiraMany = { ...jira, many: true, signin: { ...jira.signin!, groups: [write], offer: true } };

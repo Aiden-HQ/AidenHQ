@@ -283,8 +283,7 @@ it("a lapsed sign-in keeps its recorded scopes, so Reconnect starts from them an
   // The token's scope is still on record while its refresh is refused (`expired`): the picker opens on that grant.
   const lapsed = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: string | URL) => {
     const path = new URL(String(u)).pathname;
-    // No scope field on status: the grant is what the picker is seeded from, and a lapsed sign-in must not fall back to
-    // `recommended` (which here would add `write:things`). A reconnecting owner sees their fallback only once they untick.
+    // Its recorded scope is the grant the picker is seeded from, so the reconnecting owner sees exactly what they hold.
     if (path === "/auth/status") return Response.json({ state: "expired", configured: true, since: "2026-11-30T00:00:00Z", scope: "read:things offline_access", accounts: [{ id: "T1", label: "One", state: "expired", primary: true, scope: "read:things offline_access" }] });
     if (path === "/auth/scopes") return Response.json({ supported: ["read:things", "write:things"], recommended: ["read:things", "write:things"] });
     if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=e" });
@@ -300,6 +299,32 @@ it("a lapsed sign-in keeps its recorded scopes, so Reconnect starts from them an
     const again = await new Promise<{ status: number; location?: string }>((resolve, reject) => request(`http://127.0.0.1:${port}/lapsed/connect`, { headers: { host: "localhost:3121" } }, (res) => (res.resume(), resolve({ status: res.statusCode!, location: res.headers.location }))).on("error", reject).end());
     // A connected one is "Change access": the picker opens, never a straight sign-in that would ask the recommended writes.
     expect(again).toMatchObject({ status: 302, location: "/#/settings/connections?connect=lapsed" });
+  } finally {
+    void app.close();
+  }
+});
+
+it("a lapsed sign-in that records no scope starts from nothing, never from the newly recommended write", async () => {
+  // A token response that omitted `scope` is valid OAuth: an expired sign-in then has no grant to seed the picker from.
+  const lapsed = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: string | URL) => {
+    const path = new URL(String(u)).pathname;
+    if (path === "/auth/status") return Response.json({ state: "expired", configured: true, since: "2026-11-30T00:00:00Z" });
+    if (path === "/auth/scopes") return Response.json({ supported: ["read:things", "write:things"], recommended: ["read:things", "write:things"] });
+    if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=n" });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch);
+  const app = createApp({ records, paperclip: {} as Paperclip, store: new Store(":memory:"), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", signIns: [signIn("noscope", lapsed)], session: () => ({ accountId: "owner", role: "admin" as const }), allowedHosts: ["localhost:3121"], mode: "lan" });
+  await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+  const port = (app.address() as AddressInfo).port;
+  const go = (path: string) => new Promise<{ status: number; location?: string; body: string }>((resolve, reject) => {
+    request(`http://127.0.0.1:${port}${path}`, { headers: { host: "localhost:3121" } }, (res) => { let b = ""; res.on("data", (c) => (b += c)); res.on("end", () => resolve({ status: res.statusCode!, location: res.headers.location, body: b })); }).on("error", reject).end();
+  });
+  try {
+    // The view carries no `granted` (nothing is known to be held): the picker starts from nothing, not from `recommended`.
+    expect(JSON.parse((await go("/api/sign-ins/noscope")).body)).toMatchObject({ state: "expired", scopes: { supported: ["read:things", "write:things"], recommended: ["read:things", "write:things"] } });
+    expect(JSON.parse((await go("/api/sign-ins/noscope")).body).scopes).not.toHaveProperty("granted");
+    // A plain Reconnect opens the picker (the saved account's), never a straight start that would ask the recommended write.
+    expect(await go("/noscope/connect")).toMatchObject({ status: 302, location: "/#/settings/connections?connect=noscope" });
   } finally {
     void app.close();
   }

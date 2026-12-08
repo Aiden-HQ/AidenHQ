@@ -448,6 +448,20 @@ describe("Connect asks what the product may do", () => {
     expect([...document.querySelectorAll<HTMLInputElement>("input[name=scope-group]")].map((b) => [b.value, b.checked])).toEqual([["mail", false], ["calendar_read", true]]);
   });
 
+  it("reconnecting an account whose grant records no scopes starts with nothing ticked, never the recommended writes", async () => {
+    stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
+    // The token records no `scope`: the tile starts its groups ticked for a first connect, a saved account starts from nothing.
+    const jira = { id: "jira", label: "Jira", signin: { id: "jira", mode: "redirect" as const, offer: true, phone: false, groups: [{ id: "write", label: "Change Jira issues and Confluence pages as you", scopes: ["write:jira:agent-interface"], on: true }], granted: {}, readOnly: false, many: true } };
+    const { el, calls } = await mount(createElement(ConnectButton, { c: { ...jira, account: "work" } }), { "POST /api/connections/jira/connect": () => ({ url: "https://auth.atlassian.com/authorize" }) });
+    await act(async () => button(el, "Connect").click());
+    await settle();
+    expect([...document.querySelectorAll<HTMLInputElement>("input[name=scope-group]")].map((b) => [b.value, b.checked])).toEqual([["write", false]]);
+    // Continue with nothing ticked sends no group: the reconnect asks the always scopes only.
+    await act(async () => button(document.body, "Continue").click());
+    await settle();
+    expect(calls.find((c) => c.path === "/api/connections/jira/connect")?.body).toMatchObject({ groups: [] });
+  });
+
   it("Cancel starts nothing", async () => {
     stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
     const { el, calls } = await mount(createElement(ConnectButton, { c: outlook() }), routes);

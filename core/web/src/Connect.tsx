@@ -67,8 +67,9 @@ export function ConnectButton({ c, variant, size, word, onClose }: { c: Connecta
 /** What the product may do as the owner: the optional scope groups, the kernel's recommended ones ticked. Whatever is unticked is never asked of the vendor. */
 function ScopePicker({ c, onCancel, onContinue }: { c: Connectable; onCancel: () => void; onContinue: (groups: string[]) => void }) {
   const groups = c.signin?.groups ?? [];
-  // Reconnecting one account starts from what that account's grant holds; otherwise from the tile's own start.
-  const held = c.account ? c.signin?.granted?.[c.account] : undefined;
+  // Reconnecting one account starts from what that account's grant holds (nothing, when its token records no scope); otherwise
+  // from the tile's own start, which is the recommended groups for a first connect and the grant's for a saved one.
+  const held = c.account ? (c.signin?.granted?.[c.account] ?? []) : undefined;
   const [on, setOn] = useState(() => new Set(held ?? groups.filter((g) => g.on).map((g) => g.id)));
   const toggle = (id: string, checked: boolean) => setOn((cur) => new Set(checked ? [...cur, id] : [...cur].filter((x) => x !== id)));
   return (
