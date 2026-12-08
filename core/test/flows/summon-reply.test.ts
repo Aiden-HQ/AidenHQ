@@ -273,6 +273,17 @@ test("Slack: the owner's own `cc Ada` chat is answered in that thread from their
   });
 });
 
+test("Slack: an owner-account reply the reviewer rejects leaves the chat's notice to answer", async () => {
+  const review: ReviewHook = async () => ({ decision: "reject", reason: "it names the customer" });
+  const s = await setup({ review });
+  s.lw.replyAs(s.ada, { events: answer("Acme paid.") }, { events: answer("Paid.") }, { events: answer("Paid, thanks.") });
+  await s.post({ connection: "slack", id: "C0TEAM:230.1", resource: "C0TEAM", thread: "230.1", text: "cc Ada is it paid?", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  expect((await s.writes("summon_reply")).filter((r) => r["connection"] === "slack_user").every((r) => r["state"] === "refused")).toBe(true);
+  expect((await notices(s.lw)).length).toBeGreaterThan(0);
+});
+
 test("Slack: a chat the owner continues on the Board is answered on the Board, not posted from their account", async () => {
   const s = await setup();
   s.lw.replyAs(s.ada, { events: answer("First.") }, { events: answer("Second, on the Board.") });
