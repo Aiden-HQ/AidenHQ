@@ -25,6 +25,10 @@ test("V2: every self-change refusal comes before any branch; the live grants row
   await refused("chaser", [{ kind: "skills", agent: "chief-of-staff", remove: ["tasks.delegate-work"] }], /review-chaser changes only itself/);
   await refused("chaser", [{ kind: "routine_def", key: "sweep", routine: { title: "Mine", description: "Sweep, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine review-chaser-sweep belongs to chief-of-staff/);
   await refused("daily", [{ kind: "routine_def", key: "brief", routine: { title: "Mine", description: "Brief, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine key daily-brief is a product routine/);
+  // A key with `_` is the seed compile's own shape (an "Improve <name>" routine): it joins the same way and another agent's routine stays theirs.
+  await refused("chaser", [{ kind: "routine_def", key: "held_key", routine: { title: "Mine", description: "Read it, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine review-chaser-held_key belongs to chief-of-staff/);
+  // The 40-character cap stays: a 41-character key is refused before any branch.
+  await refused("chaser", [{ kind: "routine_def", key: "a".repeat(41), routine: { title: "Long", description: "Read it, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /isn't a routine key/);
   await refused("chaser", [{ kind: "profile", text: "# Owner\n" }], /only kernel.fleet-admin \(Aiden\) changes the owner profile: ask Aiden/);
   await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "---\nname: Review Chaser\n---\n# Review Chaser\n" }], /a handbook has no frontmatter/);
   // A rules change replaces the whole handbook: a section-only payload is refused at the instance main, before any branch.

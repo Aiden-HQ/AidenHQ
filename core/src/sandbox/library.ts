@@ -13,7 +13,8 @@ const SKILL_MAX = 20_000;
 const Change = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("skill"), name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,60}$/), text: z.string().min(1).max(SKILL_MAX) }),
   z.strictObject({ kind: z.literal("skills"), agent: z.string().optional(), add: z.array(SkillId).max(50).optional(), remove: z.array(SkillId).max(50).optional() }),
-  z.strictObject({ kind: z.literal("routine_def"), key: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/), routine: z.record(z.string(), z.unknown()).optional(), delete: z.literal(true).optional() }),
+  // The seed compile's routine key allows `_`; a joined key (`<agent>-<key>`) must be addressable either way.
+  z.strictObject({ kind: z.literal("routine_def"), key: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/), routine: z.record(z.string(), z.unknown()).optional(), delete: z.literal(true).optional() }),
 ]);
 export const LibraryArgs = z.strictObject({ changes: z.array(Change).min(1).max(10), why: z.string().min(1).max(1000) });
 const Frontmatter = z.looseObject({ name: z.string().optional(), description: z.string().trim().min(1).refine((d) => !d.includes("\n"), "one line") });

@@ -105,4 +105,12 @@ test("V2: memory and self changes, each filed once as the agent's own Tier 1 app
   assert.deepEqual([whole.status, whole.body.tier], [200, 1]);
   assert.equal(applies().length, 3);
   assert.equal(git(bare, "show", `${whole.body.sha}:modules/acme/agents/review-chaser/AGENTS.md`), full.trim());
+
+  // A routine key with `_` is the seed compile's shape (an "Improve <name>" routine): accepted for the caller's own routine,
+  // and the file it writes compiles and joins the key onto the agent's.
+  const dotted = await self("chaser", [{ kind: "routine_def", key: "improve_note", routine: { title: "Improve Review Chaser", description: "Read the nudge skill, then close this task.", schedules: [{ schedule: "0 9 * * 1", label: "Monday" }] } }]);
+  assert.deepEqual([dotted.status, dotted.body.tier], [200, 1]);
+  assert.equal(applies().length, 4);
+  const dottedManifest = YAML.parse(git(bare, "show", `${dotted.body.sha}:modules/library/module.yaml`));
+  assert.deepEqual(dottedManifest.routines["review-chaser-improve_note"], { title: "Improve Review Chaser", description: "Read the nudge skill, then close this task.", schedules: [{ schedule: "0 9 * * 1", label: "Monday" }], agent: "review-chaser" });
 });

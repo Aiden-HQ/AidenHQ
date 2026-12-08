@@ -82,6 +82,8 @@ const SKILL_ID = /^[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]*$/;
 const KEY = /^[a-z][a-z0-9_]{0,60}$/;
 const AGENT = /^[a-z0-9][a-z0-9-]{0,60}$/;
 const NAME = /^[a-z0-9][a-z0-9-]{0,60}$/;
+// A routine_def key joins onto the agent's key (`<agent>-<key>`): the seed compile allows `_` in a routine key, so this does too.
+const ROUTINE_KEY = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const NAME_Q = /^[a-z0-9][a-z0-9-]{0,62}(@[a-z0-9][a-z0-9-]{0,62})?$/;
 const SHA = /^[0-9a-f]{40}$/;
 const MODEL = /^[A-Za-z0-9~][\w./~:@-]{0,119}$/;
@@ -309,7 +311,7 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, 
     case "routine_def": {
       agentsOwn();
       only(c, ["kind", "key", "routine", "delete"]);
-      if (!NAME.test(String(c.key)) || String(c.key).length > 40) refuse(`${c.key} isn't a routine key (a-z, 0-9 and -)`);
+      if (!ROUTINE_KEY.test(String(c.key))) refuse(`${c.key} isn't a routine key (a-z, 0-9, _ and -, at most 40 characters)`);
       if ((c.delete === true) === isMap(c.routine) || (c.delete != null && c.delete !== true)) refuse("routine_def: a routine, or delete: true");
       const full = `${self!.key}-${c.key}`, had = has(compiled?.routines, full) ? compiled.routines[full] : undefined;
       if (had && had.tier !== "local") refuse(`routine key ${full} is a product routine`);

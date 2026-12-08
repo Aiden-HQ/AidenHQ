@@ -25,6 +25,15 @@ test("a skill, the skill list and a routine make a manifest the module checks ac
   expect(Bun.YAML.parse(next.files["manifest.yaml"] ?? "")).toEqual({ protocol: 2, name: "library", title: "Library", description: "The agents' own skills and routines.", requires: ["design"] });
 });
 
+test("a routine key with `_` (the seed compile's shape) is accepted, and another agent's is still theirs", () => {
+  const built = applyLibrary(undefined, caller, args([{ kind: "routine_def", key: "improve_note", routine: { title: "Improve note", description: "Read the taste skill and add a line.", schedules: [{ schedule: "0 9 * * 1" }] } }]));
+  if ("kind" in built) throw new Error(built.why);
+  expect(Bun.YAML.parse(built.files["manifest.yaml"] ?? "")).toMatchObject({ routines: { "ui-reviewer-improve_note": { agent: "ui-reviewer" } } });
+  expect(proposalRefusal({ name: "library", base: "a".repeat(40), files: built.files, plan: built.plan })).toBeUndefined();
+  const held = applyLibrary({ ...built.files, "manifest.yaml": (built.files["manifest.yaml"] ?? "").replace("agent: ui-reviewer", "agent: other") }, caller, args([{ kind: "routine_def", key: "improve_note", routine: { title: "Y", description: "d" } }]));
+  expect("kind" in held && held.code).toBe("bad_routine");
+});
+
 test("only the caller's own key, a skill the library has and a valid skill file pass", () => {
   const refused = (changes: unknown[], files?: Record<string, string>) => {
     const r = applyLibrary(files, caller, args(changes));

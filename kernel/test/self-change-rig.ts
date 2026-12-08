@@ -29,7 +29,7 @@ function instanceRepo() {
   write("modules/acme/agents/review-chaser/AGENTS.md", "# Review Chaser\n\nYou chase reviews.\n");
   write("modules/acme/agents/daily/AGENTS.md", "# Daily\n\nYou write the daily note.\n");
   write("modules/library/skills/brand/SKILL.md", "---\nname: brand\ndescription: Use when writing anything someone outside the company reads.\n---\n\nUse the acme brand voice.\n");
-  write("modules/library/module.yaml", YAML.stringify({ name: "library", description: "The agents' own skills and routines.", routines: { "review-chaser-sweep": { title: "Aiden's sweep", agent: "chief-of-staff", description: "Sweep, then close this task.", schedules: [{ schedule: "0 9 * * *", label: "morning" }] } } }));
+  write("modules/library/module.yaml", YAML.stringify({ name: "library", description: "The agents' own skills and routines.", routines: { "review-chaser-sweep": { title: "Aiden's sweep", agent: "chief-of-staff", description: "Sweep, then close this task.", schedules: [{ schedule: "0 9 * * *", label: "morning" }] }, "review-chaser-held_key": { title: "Aiden's held routine", agent: "chief-of-staff", description: "Read it, then close this task.", schedules: [{ schedule: "0 9 * * *", label: "morning" }] } } }));
   git(src, "init", "-q");
   git(src, "add", "-A");
   git(src, "commit", "-qm", "init");
