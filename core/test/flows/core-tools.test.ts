@@ -802,3 +802,17 @@ test("task_create is idempotent per marker: a task carrying it (or a related mar
   expect(later[1]).toStartWith("created task #");
   expect(await childrenOf(w, t2)).toHaveLength(1);
 });
+
+test("task_create takes an assignee by key or display name, goes to the owner without one, and refuses an unclear name", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("filer");
+  const other = await w.agent("other");
+  await w.q("update core.agents set name = 'Olive Other' where id = $1", [other]);
+  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "by name", body: "x", assignee: " olive OTHER " }), call("c2", "core__task_create", { title: "no assignee", body: "x" }), call("c3", "core__task_create", { title: "bad", body: "x", assignee: "nobody" })) }, { events: answer("NO_REPLY") });
+  w.replyAs(other, { events: answer("NO_REPLY") });
+  const t = await w.task(agent, { title: "filer" });
+  await w.settled(t);
+  const kids = await childrenOf(w, t);
+  expect(kids.map((k) => [k.assignee_agent_id, k.assignee_user_id])).toEqual([[other, null], [null, w.ownerId]]);
+  expect(w.bodies().flatMap((b) => outputs(b)).some((o) => o.startsWith('error: unknown_agent: "nobody" is not an agent here'))).toBe(true);
+});

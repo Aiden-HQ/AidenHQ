@@ -63,6 +63,17 @@ export const botCall = (ctx: Host, method: string, params: Record<string, string
 
 const identities = new Map<string, { team: string; domain: string; user: string }>();
 
+// The address Slack serves this sign-in's workspace under, as `auth.test` reports it: `acme.slack.com` for a workspace,
+// `acme.enterprise.slack.com` for an Enterprise Grid organization, or whatever host Slack gives.
+function workspaceHost(url: string | undefined): string | undefined {
+  try {
+    const u = new URL(url ?? "");
+    return u.protocol === "https:" && /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/.test(u.hostname) ? u.hostname : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function readOf(ctx: Host, name: string, params: unknown[]): Promise<Obj[]> {
   const r = await ctx.host("sources.read", { name, params });
   return isObj(r) && Array.isArray(r.rows) ? r.rows.filter(isObj) : [];
@@ -82,17 +93,19 @@ export function envFor(ctx: Host, account: string): Env {
       const known = identities.get(account);
       if (known && !refresh) return known;
       const me = await call(ctx, "auth.test", {}, { credential: true });
-      const domain = /^https:\/\/([a-z0-9.-]+)\.slack\.com\/?$/i.exec(str(me.url) ?? "")?.[1];
-      if (!domain) throw new Error(`slack: workspace ${account} has no known address yet`);
+      const host = workspaceHost(str(me.url));
+      if (!host) throw new Error(`slack: workspace ${account} has no known address yet`);
       const team = str(me.team_id) ?? fail(`slack: workspace ${account} has no team id`);
-      const id = { team, domain, user: str(me.user_id) ?? "" };
+      const id = { team, domain: host, user: str(me.user_id) ?? "" };
       // The webhook maps a verified team back to the account that signed in to it. Every reconcile of a connected account
       // learns it again, so the newest mapping of a team belongs to an account that is still connected.
       await ctx.db.query("insert into mod_slack.teams (account, team, user_id) values ($1, $2, $3) on conflict (account) do update set team = excluded.team, user_id = excluded.user_id, learned_at = now()", [account, team, id.user || null]);
       identities.set(account, id);
-      // The board opens this workspace's links in the Slack app, which names a workspace by its id, not its address.
+      // The board opens this workspace's links in the Slack app, which names a workspace by its id, not its address: an
+      // organization-wide install's address belongs to the organization (E-id), a workspace's to its team.
+      const linkId = me.is_enterprise_install === true ? (str(me.enterprise_id) ?? team) : team;
       // ignore: best effort; the next reconcile reports again
-      await ctx.host("account.identify", { hosts: { [`${domain.toLowerCase()}.slack.com`]: team } }).catch(() => undefined);
+      await ctx.host("account.identify", { hosts: { [host]: linkId } }).catch(() => undefined);
       return id;
     },
     home: () => bot(ctx),
