@@ -183,7 +183,7 @@ const officialDir = () => process.env.AIDENHQ_MODULES_DIR ?? new URL("../../modu
 
 /**
  * Pins each local module that ports clean at the instance commit the cutover verb made (its staged copy at that commit), on as
- * legacy ran it; files one task for the rest.
+ * legacy ran it; lists the rest, which `localModulesTask` files one task for.
  */
 export async function localModulesFinal(ctx: StepCtx): Promise<Counts> {
   const counts: Counts = { legacy: 0, imported: 0, dropped: {} };
@@ -232,12 +232,38 @@ export async function localModulesFinal(ctx: StepCtx): Promise<Counts> {
   for (const { m, why } of left) {
     counts.dropped.needs_agent = (counts.dropped.needs_agent ?? 0) + 1;
     await ctx.owner.tx(async (tx) => {
-      await listed(tx, ctx.ws, "final", { kind: "local_module", ref: m.module, why: `${why}: it stays off, and a task asks for its port to be finished` });
+      await listed(tx, ctx.ws, "final", { kind: "local_module", ref: m.module, why: `${why}${STAYS_OFF}` });
       for (const app of m.apps) await listed(tx, ctx.ws, "final", { kind: "app", ref: app, why: `not running yet: its local module ${m.module} stays off until its port is finished (${why})` });
     });
   }
-  // The agent that builds agents, when legacy ran its module (settingsFinal applies that later in this stage).
-  if (left.length) await fileTask(ctx, left, legacyOn.get(BUILDER_MODULE) !== false);
+  return counts;
+}
+
+const STAYS_OFF = ": it stays off, and a task asks for its port to be finished";
+
+/**
+ * The task for the local modules `localModulesFinal` left off, filed after the tasks step: legacy task numbers are kept, so a task
+ * filed before them takes a number a legacy task still needs. Each module's steps come from a fresh port of the same checkout.
+ */
+export async function localModulesTask(ctx: StepCtx): Promise<Counts> {
+  const counts: Counts = { legacy: 0, imported: 0, dropped: {} };
+  const rows = (await ctx.owner.pool.query("select ref, why from cutover.report where workspace_id = $1 and kind = 'local_module' order by ref", [ctx.ws])).rows;
+  const instance = instanceDir(ctx.src.root);
+  if (!rows.length || !instance) return counts;
+  const scratch = mkdtempSync(join(tmpdir(), "local-port-"));
+  try {
+    const ported = new Map(portLocalModules(instance, scratch, officialDir()).map((m) => [m.module, m]));
+    const left = rows.flatMap((r) => {
+      const m = ported.get(String(r.ref));
+      const why = String(r.why);
+      return m ? [{ m, why: why.endsWith(STAYS_OFF) ? why.slice(0, -STAYS_OFF.length) : why }] : [];
+    });
+    const legacyOn = new Map((readJson(join(ctx.src.root, "config/modules.json"), ModulesJson) ?? []).map((m) => [m.name, m.enabled]));
+    // The agent that builds agents, when legacy ran its module (settingsFinal applies that later in this stage).
+    if (left.length) await fileTask(ctx, left, legacyOn.get(BUILDER_MODULE) !== false);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
   return counts;
 }
 

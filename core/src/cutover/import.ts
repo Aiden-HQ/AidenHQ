@@ -15,7 +15,7 @@ import { TASK_STEPS } from "./tasks.ts";
 import { importObligations } from "./effects.ts";
 import { readerPositions, sourceScopes } from "./cursors.ts";
 import { importModuleStores } from "./modules.ts";
-import { localModulesFinal } from "./local-modules.ts";
+import { localModulesFinal, localModulesTask } from "./local-modules.ts";
 import { importPairings } from "./pairings.ts";
 import { eventsTail, routingTail } from "./events.ts";
 import { importRuns } from "./runs.ts";
@@ -42,6 +42,8 @@ const STEPS: ImportStep[] = [
   { name: "teams", stage: "final", run: teamsFinal },
   { name: "agent_text", stage: "final", run: agentTextFinal },
   ...TASK_STEPS,
+  // After the tasks step, which keeps legacy task numbers.
+  { name: "local_modules_task", stage: "final", run: localModulesTask },
   { name: "settings", stage: "final", run: settingsFinal },
   { name: "grants", stage: "final", run: grantsFinal },
   { name: "pauses", stage: "final", run: pausesFinal },
