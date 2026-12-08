@@ -61,7 +61,7 @@ export type AttemptCtx = {
   close(name: string, task: TaskId, status: "done" | "cancelled"): Promise<void>;
   // `priority`: set in the same transaction through the Board's own `plan`, so the task never shows without it.
   // `parent`: the task it is filed under (default this task).
-  createTask(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; parent?: TaskId }): Promise<TaskId>;
+  createTask(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe?: { marker: string; related: string[]; closed: boolean } }): Promise<TaskId>;
   // A self-task under `on` (default this task), due at `due`, that reports the note there and closes itself.
   remind(name: string, b: { due: Date; note: string; body: string; on?: TaskId; check: TaskId }): Promise<TaskId>;
   // A timed wake of this task: at `due` its agent runs again on it with the note as input. False when one is already armed for that minute.
@@ -336,7 +336,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         await comment(w, target, { body: text, by: actor, effect: key(`comment:${name}`) });
         return startsWork(w, target, i.agent);
       }),
-    createTask: (name, { priority, parent, ...b }) =>
+    createTask: (name, { priority, labels, parent, ...b }) =>
       local(`createTask:${name}`, async (w) => {
         // The tool checked the parent when it was named; held here, so the check governs the insert. Work filed under a
         // task asked of its agent from outside stays external: a check-in lends it no more authority.
@@ -347,8 +347,10 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
           if (own.rows[0]?.created_authority === "external") authority = "external";
         }
         const id = await createTask(w, { ...b, parent: parent ?? i.task, by: actor, authority, effect: key(`createTask:${name}`), route: true });
-        if (priority) {
-          const r = await plan(w, id, { priority }, actor);
+        // Priority and labels commit with the task; a deduplicated filing returns the task as it stands.
+        const fresh = !b.dedupe || (await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'attempt' = $3", [i.ws, id, ref.attempt])).rowCount === 1;
+        if (fresh && (priority || labels?.length)) {
+          const r = await plan(w, id, { ...(priority ? { priority } : {}), ...(labels?.length ? { labels } : {}) }, actor);
           if ("code" in r) throw new Error(`task ${id}: ${r.why}`);
         }
         return id;

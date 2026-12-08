@@ -8,7 +8,7 @@ import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../noti
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { agentReview, comment, fleetStatus, plan, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
+import { agentReview, comment, fleetStatus, priorFiling, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
@@ -49,13 +49,14 @@ const ATTACHMENT_PAGE = 8_000;
 const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   task_create: coreTool({
     access: "write", fenced: false,
-    text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. First look for one already doing the work (task_search, with `closed: true` for finished ones): add to an open one with task_comment, and take up a closed one you asked for with task_comment and `reopen: true`. `markers` (such as source:<conversation>) let a later run find it with task_search, and make the call idempotent: when an open task already carries one of them (or one of `related_markers`, the markers of other tasks for the same item), that task comes back, `deduplicated`, instead of a new one; `dedupe_closed: true` also matches a done or cancelled task, so nothing the owner closed is filed again. `labels` file it with those labels. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none. The task is filed as a child of this one; `parent` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.",
+    text: "Create a task for an agent (by key, yourself included) or the owner, with a clear title and what done looks like. First look for one already doing the work (task_search, with `closed: true` for finished ones): add to an open one with task_comment, and take up a closed one you asked for with task_comment and `reopen: true`. `markers` (such as source:<conversation>) let a later run find it with task_search. `marker` makes the filing idempotent, a stable key for the item (source:slack:<channel>:<ts>, brief:<date>): when a task already carries it (else one of `related_markers`, the markers of other tasks for the same item), open or, with `dedupe_closed: true`, done or cancelled, that task comes back (`deduplicated`) instead of a new one, so nothing the owner closed is filed again. `labels` file it with those labels. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none. The task is filed as a child of this one; `parent` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.",
     schema: z.object({
       title: z.string().min(1).max(200),
       body: z.string().max(20_000).optional(),
       assignee: z.union([z.literal("owner"), z.object({ agent: z.string().min(1) })]),
       project: z.string().optional(),
       markers: z.array(z.string().min(1).max(300)).max(10).optional(),
+      marker: z.string().regex(/^[A-Za-z0-9:._/-]{3,200}$/, "a marker is 3 to 200 of A-Z a-z 0-9 : . _ / -").optional(),
       related_markers: z.array(z.string().min(1).max(300)).max(10).optional(),
       dedupe_closed: z.boolean().optional(),
       labels: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
@@ -81,37 +82,23 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         if (!id) return error("unknown_agent", `no enabled agent with key ${p.assignee.agent.slice(0, 60)}; core__team lists them`);
         assignee = { agent: id };
       }
-      // Idempotent per marker, as legacy: a task already carrying one of them (open, or any with dedupe_closed) comes back
-      // instead of a second one. A match on a related marker records this call's markers on it when this agent filed it.
-      const keys = [...new Set([...(p.markers ?? []), ...(p.related_markers ?? [])])];
-      if (keys.length) {
-        // One journaled step that still holds this run's task: a replay returns the same answer.
-        const found = z
-          .object({ number: z.coerce.number(), status: z.string(), marker: z.string() })
+      // Idempotent per `marker`, as legacy: the task already carrying it comes back (a related match records this marker on it
+      // when this agent filed it). The filing checks again under the numbering lock, so two runs filing one item get one task.
+      if (p.marker) {
+        const marker = p.marker;
+        const known = z
+          .object({ number: z.coerce.number(), status: z.string() })
           .nullable()
           .parse(
-            await a.act(`${name}:dedupe`, async (w) => {
-              const { rows } = await w.tx.query(
-                `select t.id, t.number, t.status, m.marker, t.created_by from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-                 where m.workspace_id = $1 and m.marker = any($2) and ($3::boolean or t.status not in ('done', 'cancelled')) order by t.number desc limit 1`,
-                [ws, keys, p.dedupe_closed === true],
-              );
-              const t = rows[0];
-              if (!t) return null;
-              const filer = Actor.parse(t.created_by);
-              if (filer.kind === "agent" && filer.agent === a.agent)
-                for (const m of p.markers ?? []) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [ws, m, t.id]);
-              return { number: t.number, status: t.status, marker: t.marker };
+            await a.act(`${name}:dedupe`, async (w, by) => {
+              const t = await priorFiling(w, { marker, related: p.related_markers ?? [], closed: p.dedupe_closed === true }, by.actor);
+              return t ? { number: t.number, status: t.status } : null;
             }),
           );
-        if (found) return ok(`deduplicated: task #${found.number} (${found.status}) already carries ${found.marker}; no new task. Comment on it with task_comment only for genuinely new information.`);
+        if (known) return ok(`deduplicated: task #${known.number} (${known.status}) already carries this item; no new task. Comment on it with task_comment only for genuinely new information.`);
       }
-      const id = await a.createTask(name, { title: p.title, needsRequest: true, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(parent ? { parent } : {}) });
+      const id = await a.createTask(name, { title: p.title, needsRequest: true, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers || p.marker ? { markers: [...new Set([...(p.markers ?? []), ...(p.marker ? [p.marker] : [])])] } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}), ...(p.marker ? { dedupe: { marker: p.marker, related: p.related_markers ?? [], closed: p.dedupe_closed === true } } : {}) });
       e.counters.created++;
-      if (p.labels?.length) {
-        const labels = p.labels;
-        await a.act(`${name}:labels`, (w, by) => plan(w, id, { labels }, by.actor));
-      }
       const n = await numberOf(store, ws, id);
       // Work filed from the chat gets a check of its own half an hour later; owner messages never run it early.
       if (e.chat) await a.remind(`${name}:check`, { due: new Date(e.now().getTime() + CHECK_AFTER_MS), note: `check task #${n}`, body: checkBody(n), check: id });

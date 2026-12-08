@@ -554,6 +554,9 @@ export async function createTask(
     // this module's own subscriber (its first subscriber input names the module) is returned instead. An agent's task_create
     // may set any marker, so its tasks never count.
     once?: { module: string };
+    // An agent's idempotent filing (legacy task_create's `marker`): a task already carrying `marker` (else one of `related`),
+    // open or (with `closed`) any, is returned instead. A related match records `marker` on it when the same agent filed it.
+    dedupe?: { marker: string; related: string[]; closed: boolean };
   },
 ): Promise<TaskId> {
   if (b.effect) {
@@ -581,6 +584,13 @@ export async function createTask(
       const id = TaskId.parse(prior.rows[0].task_id);
       if (b.effect) await recordEffect(w, b.effect.key, id);
       return id;
+    }
+  }
+  if (b.dedupe) {
+    const found = await priorFiling(w, b.dedupe, b.by);
+    if (found) {
+      if (b.effect) await recordEffect(w, b.effect.key, found.id);
+      return found.id;
     }
   }
   const { rows } = await w.tx.query(
@@ -1079,6 +1089,26 @@ export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; b
   await w.tx.query("update core.tasks set schedule_id = $3 where workspace_id = $1 and id = $2", [w.ws, task, id]);
   await emit(w, "task.recurring", { actor: b.by, task, body: { schedule: id } });
   return id;
+}
+
+/**
+ * An agent's idempotent filing (legacy task_create's `marker`): the task already carrying `marker` (else one of `related`),
+ * open or, with `closed`, in any status. A related match records `marker` on it when the same agent filed it.
+ */
+export async function priorFiling(w: W, d: { marker: string; related: string[]; closed: boolean }, by: Actor): Promise<{ id: TaskId; number: number; status: string } | undefined> {
+  const { rows } = await w.tx.query(
+    `select t.id, t.number, t.status, t.created_by from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
+     where m.workspace_id = $1 and m.marker = any($2) and ($3::boolean or t.status not in ('done', 'cancelled'))
+     order by (m.marker = $4) desc, t.number desc limit 1`,
+    [w.ws, [d.marker, ...d.related], d.closed, d.marker],
+  );
+  const found = rows[0];
+  if (!found) return undefined;
+  const id = TaskId.parse(found.id);
+  const filer = ActorSchema.parse(found.created_by);
+  if (by.kind === "agent" && filer.kind === "agent" && filer.agent === by.agent)
+    await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, d.marker, id]);
+  return { id, number: z.coerce.number().parse(found.number), status: z.string().parse(found.status) };
 }
 
 // Tells the requester once per key: the requesting agent gets keyed input, the settler its own keyed task. The owner gets
