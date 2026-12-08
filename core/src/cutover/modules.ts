@@ -133,7 +133,8 @@ async function warehouseRows(owner: StepCtx["owner"], url: string, tables: reado
   try {
     for (const t of tables) {
       const [schema = "", name = ""] = t.split(".");
-      if ((await owner.pool.query("select to_regclass($1) is not null as ok", [`${pg.escapeIdentifier(schema)}.${pg.escapeIdentifier(name)}`])).rows[0]?.ok === true) continue;
+      // The warehouse copy's own test (`targetOf`): a table, plain or partitioned, of that name.
+      if ((await owner.pool.query("select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = $1 and c.relname = $2 and c.relkind in ('r', 'p')", [schema, name])).rowCount) continue;
       const [has] = await wh.rows(z.object({ ok: z.boolean() }), "select to_regclass($1) is not null as ok", [`${pg.escapeIdentifier(schema)}.${pg.escapeIdentifier(name)}`]);
       if (!has?.ok) continue;
       const rows = await wh.rows(Row, `select to_jsonb(x)::text as row from ${pg.escapeIdentifier(schema)}.${pg.escapeIdentifier(name)} x`);
