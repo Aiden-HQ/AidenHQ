@@ -48,13 +48,10 @@ export function sharePort(m: ModuleHost, writes: Pick<Writes, "ownerWrite">): Sh
       if (x.sha !== a.source || x.digest !== a.digest) return refuse("changed", `${a.module} changed since the preview: preview it again`);
       // The same preview is the same write, so a second press settles on the first's outcome.
       const key = `share:${createHash("sha256").update(JSON.stringify([a.module, a.repo, a.ref, a.source, a.base, a.digest])).digest("hex")}`;
-      const r = await writes.ownerWrite(ws, {
-        connection: "github",
-        tool: "publish_module",
-        args: { repo: a.repo, ref: a.ref, base: a.base, source: x.sha, module: a.module, files: x.files.map((f) => ({ path: f.path, text: f.text })) },
-        user,
-        key,
-      });
+      const send = (k: string) => writes.ownerWrite(ws, { connection: "github", tool: "publish_module", args: { repo: a.repo, ref: a.ref, base: a.base, source: x.sha, module: a.module, files: x.files.map((f) => ({ path: f.path, text: f.text })) }, user, key: k });
+      const first = await send(key);
+      // A write still being sent, or delivered, is not sent again; one that failed or was refused before sending (a permission the owner has since fixed) is a new write for this fresh save.
+      const r = first.kind === "ok" || first.kind === "unknown" || (first.kind === "refused" && first.code === "in_flight") ? first : await send(`${key}:${crypto.randomUUID()}`);
       if (r.kind === "refused") return refuse(r.code, r.why);
       if (r.kind === "failed") return refuse("publish_failed", r.error.slice(0, 300));
       if (r.kind === "unknown") return refuse("delivery_unknown", `GitHub may or may not hold the share: look at ${a.repo} before saving again`);

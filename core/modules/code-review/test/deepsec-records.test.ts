@@ -39,6 +39,10 @@ test("an older deepsec run that finishes last never overwrites a newer record of
   // A file the newer snapshot never saw is still taken from the older run.
   store = mergeRecords(store, gz({ records: { "src/b.ts": rec("src/b.ts", t1) }, removed: [] }), true);
   expect(Object.keys(records(store)).sort()).toEqual(["src/a.ts", "src/b.ts"]);
+  // A pending record of the same file version (a check that never analysed it) never replaces the analysis another run saved.
+  const pending = { filePath: "src/a.ts", status: "pending", fileHash: `h-${t2}` };
+  expect(records(mergeRecords(store, gz({ records: { "src/a.ts": pending }, removed: [] }), false))["src/a.ts"].status).toBe("analyzed");
+  expect(records(mergeRecords(store, gz({ records: { "src/a.ts": { ...pending, fileHash: "h-new" } }, removed: [] }), false))["src/a.ts"].status).toBe("pending");
   // A newer run's record of the same version is taken, so a rescan that only restamped the file is kept.
   store = mergeRecords(store, gz({ records: { "src/a.ts": rec("src/a.ts", t2, { lastScannedAt: "2026-11-19T10:09:00Z" }) }, removed: [] }), true);
   expect(records(store)["src/a.ts"].lastScannedAt).toBe("2026-11-19T10:09:00Z");

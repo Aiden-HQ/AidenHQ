@@ -22,8 +22,9 @@ export async function absorbDeepsec(ctx: HostApi, run: { repo: string; number: n
   try {
     const got = await ctx.host("checks.kept", { id: run.check });
     left = isMap(got) && typeof got.kept === "string" ? got.kept : undefined;
-  } catch {
-    // ignore: a kept file the kernel can't serve (none, over its cap) keeps no records, as in legacy
+  } catch (e) {
+    // A launcher that couldn't be read now is asked again (the throw leaves the run unsettled); any other refusal (none kept, over its cap, not text) keeps no records, as in legacy.
+    if (e instanceof Error && e.message.includes("could not be read")) throw e;
     return;
   }
   if (!left) return;

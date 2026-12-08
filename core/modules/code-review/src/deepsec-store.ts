@@ -46,6 +46,9 @@ export function mergeRecords(held: Buffer | undefined, left: Buffer, tree: boole
   const dropTombstone = (p: string) => { const r = scannedAt(records[p]), g = at(gone[p]); if (g !== undefined && (r === undefined || r > g)) delete gone[p]; };
   for (const [p, r] of Object.entries<Record<string, unknown>>(j.records)) {
     if (!recordPath(p) || !r || typeof r !== "object" || r.filePath !== p) continue;
+    // A file this run only listed (pending, from a check that never analysed it) never replaces the analysis another run saved of the same file version.
+    const heldRec = records[p] as { status?: unknown; fileHash?: unknown } | undefined; // as: a held record of the stored JSON
+    if (r.status !== "analyzed" && heldRec?.status === "analyzed" && heldRec.fileHash === r.fileHash) continue;
     const had = newest(p), now = scannedAt(r);
     if (had !== undefined && now !== undefined && had > now) continue; // an older scan finishing last: the newer snapshot (or its deletion) stands
     records[p] = r;
