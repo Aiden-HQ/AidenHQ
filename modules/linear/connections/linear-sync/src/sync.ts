@@ -65,6 +65,23 @@ async function all<T>(fetch: (cursor?: string) => Promise<Page<T>>): Promise<T[]
   throw new Error("a list did not end after 200 pages");
 }
 
+/** Where the comment scan got to: the window it belongs to and the issue ids already read in it, so a pass the SDK ends at its deadline
+ * resumes at the first issue it had not reached instead of scanning the owned issues from the top again. `complete` marks a window read whole. */
+type CommentScan = { key: string; done: string[]; complete?: boolean };
+
+/** A saved scan place, or undefined when there is none or its text is not one this version wrote: a malformed value rescans, never skips. */
+function parseScan(cursor: string | null): CommentScan | undefined {
+  if (!cursor) return undefined;
+  try {
+    // as: the stored scope row is text this file wrote, and every field it reads is checked below before use.
+    const v = JSON.parse(cursor) as Partial<CommentScan>;
+    if (typeof v?.key !== "string" || !Array.isArray(v.done) || !v.done.every((x) => typeof x === "string")) return undefined;
+    return { key: v.key, done: v.done, complete: v.complete === true };
+  } catch {
+    return undefined;
+  }
+}
+
 export async function syncLinear(store: SourceStore, call: Call, post: Post, log: Pick<Logger, "info">, now = Date.now()): Promise<number> {
   await store.migrate(DDL);
   const me: Person = parseMe(jsonOf("get_user", await call("get_user", { query: "me" })));
@@ -93,7 +110,8 @@ export async function syncLinear(store: SourceStore, call: Call, post: Post, log
   issues.push(...owned.filter((i) => !known.has(i.issue_id)));
   // News is only what came after the baseline pass (its time, saved once).
   const base = await store.scope("comments_baseline");
-  if (baseline) await store.saveScope("comments_baseline", new Date(now).toISOString(), true);
+  // Written once: a baseline pass the SDK ends part-way is retried, and a second write would move the scan's window (and its saved progress) under it.
+  if (baseline && !base.cursor) await store.saveScope("comments_baseline", new Date(now).toISOString(), true);
   const baselineAt = base.cursor ? Date.parse(base.cursor) : now;
   for (const i of issues) {
     // An assignment is a changed assignee on a row we hold, or an issue created after the baseline: an old issue we hold no row for (it fell outside
@@ -108,13 +126,28 @@ export async function syncLinear(store: SourceStore, call: Call, post: Post, log
 
   // Every owned issue changed in this window is scanned, the baseline's too (a cap would leave later ones unread once they age out of the overlap).
   const fromTime = Math.max(since - LATE_WINDOW_H * 3_600_000, baselineAt);
-  for (const i of mine) {
-    for (const c of await all(async (cursor) => page("list_comments", jsonOf("list_comments", await call("list_comments", { issueId: i.issue_id, ...(cursor ? { cursor } : {}) })), "comments", (x, n) => comment("list_comments", x, n)))) {
-      const known = await store.pool.query(`SELECT 1 FROM src_linear.comment WHERE comment_id = $1`, [c.comment_id]);
-      // News is a comment made inside the window: an issue newly assigned to the owner brings its older discussion to the warehouse alone.
-      if (!baseline && !known.rowCount && (c.author_id ? c.author_id !== me.id : c.author !== me.name) && Date.parse(c.created_at) >= fromTime) post(commentEvent(i, c, me));
-      await put(COMMENT, { comment_id: c.comment_id, issue_id: i.issue_id, identifier: i.identifier, team: i.team, author_id: c.author_id, author: c.author, body: c.body, created_at: c.created_at, url: c.url });
+  // The SDK ends a pass at its deadline, so a first connect with thousands of owned issues cannot read them all in one pass: progress is
+  // saved per issue and a pass that was ended continues at the first issue it had not read. The key is the window, built from what a retry
+  // reads the same way (the baseline's start and the stored cursor, which only a completed pass moves); `now` is not in it, or a retry's new
+  // `now` would throw the saved work away.
+  const scanKey = `${baselineAt}|${st.cursor ?? ""}`;
+  const saved = parseScan((await store.scope("comments_scan")).cursor);
+  const done = new Set<string>(saved?.key === scanKey ? saved.done : []);
+  if (!(saved?.key === scanKey && saved.complete)) {
+    for (const i of mine) {
+      if (done.has(i.issue_id)) continue;
+      for (const c of await all(async (cursor) => page("list_comments", jsonOf("list_comments", await call("list_comments", { issueId: i.issue_id, ...(cursor ? { cursor } : {}) })), "comments", (x, n) => comment("list_comments", x, n)))) {
+        const known = await store.pool.query(`SELECT 1 FROM src_linear.comment WHERE comment_id = $1`, [c.comment_id]);
+        // News is a comment made inside the window: an issue newly assigned to the owner brings its older discussion to the warehouse alone.
+        if (!baseline && !known.rowCount && (c.author_id ? c.author_id !== me.id : c.author !== me.name) && Date.parse(c.created_at) >= fromTime) post(commentEvent(i, c, me));
+        await put(COMMENT, { comment_id: c.comment_id, issue_id: i.issue_id, identifier: i.identifier, team: i.team, author_id: c.author_id, author: c.author, body: c.body, created_at: c.created_at, url: c.url });
+      }
+      // After the issue's rows are in: a pass ended mid-issue reads that issue again next time (its writes are no-ops and its events repeat, which the kernel drops).
+      done.add(i.issue_id);
+      // Every 50 issues rather than each one: the place is one row holding the ids, and re-reading at most the 49 after a checkpoint is cheaper than 3,500 rewrites.
+      if (done.size % 50 === 0) await store.saveScope("comments_scan", JSON.stringify({ key: scanKey, done: [...done] }), true);
     }
+    await store.saveScope("comments_scan", JSON.stringify({ key: scanKey, done: [...done], complete: true }), true);
   }
   // The cursor is where this pass started, never the newest item it saw: the next pass re-reads the overlap behind it, so an update the vendor's list showed late is still read.
   await store.saveScope("issues", new Date(now).toISOString(), true);
