@@ -170,7 +170,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       await a.step("codex:approved", async () =>
         (await store.pool.query(
           `select w.id from core.writes w join core.decisions d on d.workspace_id = w.workspace_id and d.write_id = w.id
-           where w.workspace_id = $1 and w.attempt_id = $2 and w.state = 'awaiting_decision' and d.state = 'approved' order by w.created_at`,
+           where w.workspace_id = $1 and w.attempt_id = $2 and w.wait_task is null and w.state = 'intent' and d.state = 'approved' order by w.created_at`,
           [a.ws, a.attempt],
         )).rows.map((r) => String(r.id)),
       ),

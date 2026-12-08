@@ -162,12 +162,16 @@ codex() {
       case " $seen " in *" $c="*) continue ;; esac
       rt="$(docker inspect -f '{{.HostConfig.Runtime}}' "aidenhq-sbx-$c" 2>/dev/null)" && seen="$seen $c=$rt"
     done
-    done_="$(sqlq "select count(distinct a.id) from core.attempts a join core.sandboxes s on s.workspace_id = a.workspace_id and s.work_item = a.work_item where s.spec->>'mode' = 'agent' and a.state = 'done' and a.started_at >= timestamptz '$since'")" || return
-    [ "${done_:-0}" -ge 1 ] && [ -n "$seen" ] && break
+    # A post-reopen agent box whose turn finished, seen running under gVisor: the same box generation proves both.
+    done_=0
+    for c in $(sqlq "select id||'-g'||gen from core.sandboxes where spec->>'mode' = 'agent' and queued_at >= timestamptz '$since' and result->>'exit' = 'done'"); do
+      case " $seen " in *" $c=runsc "*) done_=$((done_ + 1)) ;; esac
+    done
+    [ "${done_:-0}" -ge 1 ] && break
     [ "$(date +%s)" -ge "$end" ] && break
     sleep 2
   done
-  [ "${done_:-0}" -ge 1 ] && pass "$done_ attempts finished in an agent box since the reopen" || bad "no attempt finished in an agent box within ${REHEARSAL_CODEX_WAIT:-900} s of the check"
+  [ "${done_:-0}" -ge 1 ] && pass "$done_ agent boxes finished their turn under gVisor since the reopen" || bad "no agent box finished its turn under gVisor within ${REHEARSAL_CODEX_WAIT:-900} s of the check"
   info "attempts since the reopen (state, count): $(sqlq "select state||' '||count(*) from core.attempts where started_at >= timestamptz '$since' group by state order by 1" | tr '\n' ';')"
   boxes="$(sqlq "select state||' '||coalesce(status,'-')||' '||count(*) from core.sandboxes where spec->>'mode' = 'agent' and queued_at >= timestamptz '$since' group by state, status order by 1" | tr '\n' ';')"
   info "agent sandboxes since the reopen (state, status, count): ${boxes:-none}"

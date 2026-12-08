@@ -619,7 +619,9 @@ export function createWrites(d: WriteDeps) {
             await lockTask(tx, ref.ws, ref.task);
             const w = await loadWrite(tx, a.ws, id);
             const imported = w.origin?.kind === "import";
-            if (w.wait_task !== ref.task || (!w.rules && !imported)) return refuse("not_held", "this task does not hold that write");
+            // Held by a self-task, or by this attempt itself (one the owned loop left suspended on the write's decision).
+            const own = w.wait_task === null && w.attempt_id === ref.attempt && w.task_id === ref.task;
+            if ((w.wait_task !== ref.task && !own) || (!w.rules && !imported)) return refuse("not_held", "this task does not hold that write");
             // An imported write the owner already settled (a resolved delivery) reports its result without any permission to send.
             if (imported && !["intent", "awaiting_decision", "sending", "unknown"].includes(w.state)) return { kind: "done", result: result(w) };
             if (imported && w.agent_id !== ref.agent) return refuse("stale_authority", "the self-task no longer belongs to the agent this write was approved for");
