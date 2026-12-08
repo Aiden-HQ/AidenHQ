@@ -27,7 +27,7 @@ agents:
     name: Ledger bot
     description: Owns the ledger app.
     connections:
-      apps: [app_query, app_run_request, app_run_result]
+      apps: [app_query, app_run_request]
   architect:
     name: Architect
     description: Writes a teammate's build record.

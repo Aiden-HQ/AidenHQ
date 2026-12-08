@@ -194,6 +194,9 @@ const Tools = z.strictObject({
   // Destructive tools gated in code by their own deterministic check, made again right before sending (product-only;
   // `sends.<tool>.recheck: true`): a module that lists one under its own `calls` may make it with no agent and no review.
   gated: z.array(ToolName).optional(),
+  // Tools an agent holding the key tool also holds (the tool is useless without them, such as the read of a result the key tool may
+  // leave running): the grant seed adds them beside it, so an existing grant of the key tool needs no edit.
+  companions: z.record(ToolName, z.array(ToolName).min(1)).optional(),
 });
 
 const Connection = z

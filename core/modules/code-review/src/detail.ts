@@ -15,12 +15,23 @@ const SEVERITIES = ["important", "nit", "pre_existing"] as const;
 /** Primer's limit is 80,000 characters; the report keeps under it with room for its header. */
 export const REPORT_MAX = 78_000;
 
-/** One run with its review (what it came to), its findings and their outcomes and, on a gated repo, the open PR's merge gate: { id: cr-... }. */
+/** A reply page's size: replies stay small and page with a cursor. */
+export const PAGE = 6000;
+const page = (full: string, from: number) => ({ text: full.slice(from, from + PAGE), total: full.length, next_from: from + PAGE < full.length ? from + PAGE : null });
+
+/**
+ * One run with its review summarised (cost, coverage gaps, what was withheld), its findings and their outcomes and, on a gated repo, the open PR's merge
+ * gate: { id: cr-... }. `review_from`: the stored review itself (the whole result as the review reported it) as text, one page from that offset.
+ */
 export async function runDetail(input: unknown, ctx: HostApi) {
   const id = isMap(input) ? text(input.id) : "";
+  const from = isMap(input) && typeof input.review_from === "number" ? Math.max(0, Math.floor(input.review_from)) : undefined;
   if (!RUN_ID.test(id)) throw new Error("id is a run id (cr-...)");
-  const run = (await ctx.db.query("select id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, posted, why, partial, review, focus, created_at, started_at, ended_at from runs where id = $1", [id])).rows[0];
-  if (!run) throw new Error(`no review ${id}`);
+  const row = (await ctx.db.query("select id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, posted, why, partial, review, focus, created_at, started_at, ended_at from runs where id = $1", [id])).rows[0];
+  if (!row) throw new Error(`no review ${id}`);
+  const { review: stored, ...run } = row;
+  const rev = reviewOf({ review: stored });
+  if (from !== undefined) return { id, review: rev ? page(JSON.stringify(rev), from) : null };
   const repo = text(run.repo), number = Number(run.number);
   const snapshot = (await ctx.db.query(
     "select rf.id, rf.severity, rf.path, rf.line, rf.title, rf.why, rf.evidence, f.outcome, f.outcome_reason from run_findings rf left join findings f on f.repo = $2 and f.number = $3 and f.id = rf.id where rf.run = $1 order by case rf.severity when 'important' then 0 when 'nit' then 1 else 2 end, rf.id",
@@ -38,7 +49,10 @@ export async function runDetail(input: unknown, ctx: HostApi) {
     const v = verdict(facts);
     gate = { ...v, head, open: facts.open.map((f) => ({ id: f.id, path: f.path, line: f.line, title: f.title })) };
   }
-  return { run, findings, gate };
+  const cov = coverageOf(rev);
+  const w = rev && isMap(rev.withheld) ? rev.withheld : undefined;
+  const review = rev ? { cost_usd: typeof rev.cost_usd === "number" ? rev.cost_usd : null, ...(w ? { withheld: { important: num(w.important), nit: num(w.nit), pre_existing: num(w.pre_existing) } } : {}), coverage: { incomplete: cov.incomplete, ...(cov.counts ? { counts: cov.counts } : {}), failed: cov.failed }, stored_chars: JSON.stringify(rev).length, more: "run detail with review_from reads the stored review itself, a page at a time" } : null;
+  return { run, review, findings, gate };
 }
 
 const plain = (s: unknown, max: number) => text(s).replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/[<>]/g, (c) => (c === "<" ? "‹" : "›")).replace(/\s+/g, " ").trim().slice(0, max);
@@ -126,10 +140,11 @@ const HEADLINE: Record<Verdict, string> = {
 /**
  * A finished repo review's report (markdown): the verdict (blocked: an important security finding; concerns: any other important one; incomplete: a run that
  * failed, was skipped or covered part; else clean), the findings by lens most severe first (the same finding from several options is one entry), the coverage,
- * the cost and a fix prompt to paste into a coding agent. { repo: owner/name, commit: the full sha of the repo review }. Too long: nits are left out first (counted),
+ * the cost and a fix prompt to paste into a coding agent. { repo: owner/name, commit: the full sha of the repo review, from?: the offset to read from }, a page of 6,000 characters (`next_from` says where the next starts). Too long: nits are left out first (counted),
  * then pre-existing findings, then the least of the important ones.
  */
-export async function report(input: unknown, ctx: HostApi): Promise<{ markdown: string; verdict: string; truncated: boolean }> {
+export async function report(input: unknown, ctx: HostApi): Promise<{ markdown: string; verdict: string; truncated: boolean; total_chars: number; next_from: number | null }> {
+  const from = isMap(input) && typeof input.from === "number" ? Math.max(0, Math.floor(input.from)) : 0;
   const repo = isMap(input) ? text(input.repo).toLowerCase() : "";
   const commit = isMap(input) ? text(input.commit) : "";
   if (!SLUG.test(repo) || !/^[0-9a-f]{40}$/.test(commit)) throw new Error("give repo (owner/name) and commit (the full 40-character sha of the repo review)");
@@ -226,5 +241,7 @@ export async function report(input: unknown, ctx: HostApi): Promise<{ markdown: 
       size -= texts[i]!.length + 1 + (fixLines[i] ? fixLines[i]!.length + 1 : 0);
     }
   const md = build();
-  return md.length > REPORT_MAX ? { markdown: `${md.slice(0, REPORT_MAX - 40)}\n\n_The report was cut at its size limit._`, verdict: v, truncated: true } : { markdown: md, verdict: v, truncated: Object.values(dropped).some((n) => n > 0) };
+  const whole = md.length > REPORT_MAX ? `${md.slice(0, REPORT_MAX - 40)}\n\n_The report was cut at its size limit._` : md;
+  const p = page(whole, from);
+  return { markdown: p.text, verdict: v, truncated: whole !== md || Object.values(dropped).some((n) => n > 0), total_chars: p.total, next_from: p.next_from };
 }

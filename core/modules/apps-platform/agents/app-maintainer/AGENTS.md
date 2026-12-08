@@ -93,8 +93,8 @@ the app's owning agent, not here. You handle every app's access requests (`app_r
 ## One-off commands (migrations, seeds, backfills)
 
 A command that must run once inside an app you own goes through `app_run_request` with `name`, `script` (a script in the
-app's `package.json`, e.g. `seed:backfill`; it runs as `npm run <script>`), a one-line `reason` for the owner and `task`
-(your current task). The AI reviewer reads the exact command first, and it runs once in the running generation, for up to
+app's `package.json`, e.g. `seed:backfill`; it runs as `npm run <script>`), `gen` (the generation `app_status` shows
+running: a redeploy since refuses the command), a one-line `reason` for the owner and `task` (your current task). The AI reviewer reads the exact command first, and it runs once in the running generation, for up to
 10 minutes. A command still running after one call's wait answers `status: running` with a `handle`: call `app_run_result`
 with it until it answers `finished`. This is the only path. If the command isn't a `package.json` script yet, that is a code
 change for an Engineer first. Say it ran only once you have its result; then check `app_status` and `app_logs`.

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { APP_BODY_CAP, AppRequestRefused, type AppPort, type AppResponse } from "../../launcher/protocol.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { accessView, HostRefused, lockRole, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
+import { accessView, HostRefused, knownRoles, lockRole, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
 import type { warehouseReader } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import { agentProbes, authorize, checkRead, METHODS } from "./app-api.ts";
@@ -229,7 +229,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     if (r.failed !== undefined) throw r.failed.error;
     return r.outcome!;
   };
-  add("apps.exec", z.strictObject({ name: NAME, script: z.string() }), (call, a) => before(async () => {
+  add("apps.exec", z.strictObject({ name: NAME, script: z.string(), gen: z.number().int().positive() }), (call, a) => before(async () => {
     const who = await whoOf(call);
     const app = await appOf(a.name);
     if (who.app !== undefined || who.key !== app.owner) throw new HostRefused(`only ${app.name}'s owner (${app.owner}) can run commands in it`);
@@ -238,6 +238,8 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     if (!run) throw new HostRefused("this install's deploy port cannot run commands inside an app yet");
     const s = await d.port.status(app.name);
     if (s?.state !== "running") throw new HostRefused(`app ${app.name} isn't running: deploy or restart it first`);
+    // The request (and the review of it) named a generation: another one runs its own code under the same script name.
+    if (s.gen !== a.gen) throw new HostRefused(`${app.name} runs generation ${s.gen} now, not ${a.gen} which the request named: it was redeployed since; ask again with the running generation`);
     const id = `run_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
     const r: Run = { app: app.name, owner: app.owner, script: a.script, startedAt: new Date().toISOString(), ended: Promise.resolve() };
     r.ended = run(app.name, s.gen, a.script, RUN_LIMIT_MS).then(
@@ -304,6 +306,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
       await tx.query("select 1 from core.app_roles where workspace_id = $1 and app = $2 and email = $3 for share", [d.ws, a.name, a.requester]);
       await tx.query("select 1 from core.users where workspace_id = $1 and lower(email) = $2 for share", [d.ws, a.requester]);
       if (!(await adminNow(tx, a.name, a.requester))) throw new HostRefused(`${a.requester} is not an admin of ${a.name} now: the request cannot change anyone's role`);
+      if (a.role !== null && !(await knownRoles(tx, d.ws, a.name)).includes(a.role)) throw new HostRefused(`${a.name} has no role ${a.role}: its roles are ${(await knownRoles(tx, d.ws, a.name)).join(", ")}`);
       const was = await setRole(tx, d.ws, a.name, a.email, a.role, `agent:${s.who.key}`, { by: a.requester, ...(a.request ? { request: a.request } : {}) });
       return { app: a.name, email: a.email, role: a.role, was, agent: s.who.key };
     });

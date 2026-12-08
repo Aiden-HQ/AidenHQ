@@ -386,6 +386,9 @@ test("access requests and feedback reach the app builder, and roles change only 
   // A role changes for the request that asked, and only when that request's requester is an admin now.
   const set = (request_id: string, email: string, role: string | null) => a.write("app_role_set", { name: "tracker", request_id, email, role });
   expect(await set(dev.body.id, "dev@x.test", "admin")).toMatchObject({ ok: false, error: expect.stringContaining("dev@x.test is not an admin of tracker now") });
+  // A role the app doesn't have (a typo of its declared one) is refused on this path as on the Access page.
+  const typo = await send("boss@x.test", { kind: "access", text: "Please make dev@x.test a veiwer", context: "{}" });
+  expect(await set(typo.body.id, "dev@x.test", "veiwer")).toMatchObject({ ok: false, error: expect.stringContaining("tracker has no role veiwer") });
   // The change is bound to the request's words: another person or a higher role than it asked for is refused.
   expect(await set(boss.body.id, "other@x.test", "member")).toMatchObject({ ok: false, error: expect.stringContaining("doesn't name other@x.test") });
   expect(await set(boss.body.id, "dev@x.test", "admin")).toMatchObject({ ok: false, error: expect.stringContaining("doesn't ask for the role admin") });
@@ -430,7 +433,7 @@ test("access requests and feedback reach the app builder, and roles change only 
   expect(id).toMatch(/^req_[0-9a-f]{12}$/);
   expect(await ask(asked)).toMatchObject({ id });
   expect(await a.mod("select kind, role, email, status, text from <m>.requests where id = $1", [id])).toEqual([{ kind: "access", role: "admin", email: "o@x.test", status: "open", text: "tracker: make dev@x.test an admin" }]);
-  expect(await a.events("app.request")).toHaveLength(4);
+  expect(await a.events("app.request")).toHaveLength(5);
   // A second app from the same message, a message that does not name the app, an app that is not shared, words that are not the
   // owner's, and a message too long to file whole are each refused with their own code; nothing else is filed.
   expect(await ask(await said("make dev@x.test an admin of the other one"))).toMatchObject({ ok: false, code: "app_not_named" });
@@ -461,7 +464,7 @@ test("access requests and feedback reach the app builder, and roles change only 
 test("a one-off script is a destructive write, and runs in the running container for the app's owner alone", async () => {
   const a = await dataWorld();
   h = a;
-  const run = (args: Record<string, unknown>, by = a.as("ledger-bot")) => a.direct("app_run_request", { name: "ledger", reason: "seed the demo rows", task: "WOR-1", ...args }, by);
+  const run = (args: Record<string, unknown>, by = a.as("ledger-bot")) => a.direct("app_run_request", { name: "ledger", gen: 3, reason: "seed the demo rows", task: "WOR-1", ...args }, by);
   expect(await run({ script: "seed:demo" })).toMatchObject({ ok: true, value: { ok: true, app: "ledger", script: "seed:demo", exitCode: 0, output: "ran seed:demo" } });
   expect(a.ran).toEqual([{ name: "ledger", gen: 3, script: "seed:demo", timeoutMs: 600_000 }]);
   // Only the owner: another agent, the apps platform's own app builder, and a bad script name are refused before anything runs.
@@ -469,11 +472,14 @@ test("a one-off script is a destructive write, and runs in the running container
   expect(await run({ script: "seed:demo" }, a.as("app-maintainer", "apps-platform"))).toMatchObject({ value: { ok: false, error: expect.stringContaining("only ledger's owner (ledger-bot)") } });
   for (const script of ["rm -rf /", "--flag", "a;b", "Seed", ""]) expect(await run({ script })).toMatchObject({ ok: true, value: { ok: false, error: expect.stringContaining("script") } });
   expect(a.ran).toHaveLength(1);
+  // A request that named another generation than the one running is refused: the app was redeployed since it was made (and reviewed).
+  expect(await run({ script: "seed:demo", gen: 2 })).toMatchObject({ value: { ok: false, error: expect.stringContaining("runs generation 3 now, not 2") } });
+  expect(a.ran).toHaveLength(1);
   // An app's own call acts on itself alone and never runs scripts.
-  expect(await a.direct("app_run_request", { name: "ledger", script: "seed", reason: "x", task: "WOR-1" }, { module: "tracker", agent: "ledger-bot", app: "ledger" } as never)).toMatchObject({ value: { ok: false } });
+  expect(await a.direct("app_run_request", { name: "ledger", script: "seed", gen: 3, reason: "x", task: "WOR-1" }, { module: "tracker", agent: "ledger-bot", app: "ledger" } as never)).toMatchObject({ value: { ok: false } });
   // The policy gate: a destructive write is made in an attempt, where the AI reviewer decides it first.
   expect(await a.q("select access from core.tools where workspace_id = $1 and connection = 'apps' and tool = 'app_run_request'", [a.ws])).toEqual([{ access: "destructive" }]);
-  const gated = await a.core.writes.moduleWrite(a.ws, { ...a.as("ledger-bot"), authority: "external", key: "gate", connection: "apps", tool: "app_run_request", args: { name: "ledger", script: "seed", reason: "x", task: "WOR-1" } });
+  const gated = await a.core.writes.moduleWrite(a.ws, { ...a.as("ledger-bot"), authority: "external", key: "gate", connection: "apps", tool: "app_run_request", args: { name: "ledger", script: "seed", gen: 3, reason: "x", task: "WOR-1" } });
   expect(gated).toMatchObject({ kind: "refused", code: "needs_review" });
   expect(a.ran).toHaveLength(1);
 }, 120_000);
@@ -483,7 +489,7 @@ test("a script past one call's wait answers running with a handle, and app_run_r
   const hold = new Promise<void>((r) => { release = r; });
   const a = await dataWorld({ runWaitMs: 100, hold });
   h = a;
-  const run = (args: Record<string, unknown>, by = a.as("ledger-bot")) => a.direct("app_run_request", { name: "ledger", reason: "backfill", task: "WOR-1", ...args }, by);
+  const run = (args: Record<string, unknown>, by = a.as("ledger-bot")) => a.direct("app_run_request", { name: "ledger", gen: 3, reason: "backfill", task: "WOR-1", ...args }, by);
   const result = (args: Record<string, unknown>, by = a.as("ledger-bot")) => a.read("app_run_result", { name: "ledger", ...args }, by);
   const first = (await run({ script: "slow" })) as { value: { ok: boolean; status: string; handle: string } };
   const handle = first.value.handle;
@@ -497,13 +503,17 @@ test("a script past one call's wait answers running with a handle, and app_run_r
   expect(await result({ handle: handle })).toMatchObject({ ok: true, status: "finished", exitCode: 0, output: "ran slow" });
   // Only an agent granted the tool reads it, an unknown handle is said.
   expect(await a.fails(() => result({ handle: handle }, a.as("reader-bot")))).toContain("no grant");
+  // The result read came with the grant of app_run_request: the fixture's agent lists only that one.
+  expect(await a.q("select tool from core.grants g join core.agents x on x.id = g.agent_id where g.workspace_id = $1 and x.key = 'ledger-bot' and g.connection = 'apps' order by tool", [a.ws])).toEqual([{ tool: "app_query" }, { tool: "app_run_request" }, { tool: "app_run_result" }]);
+  // A long output keeps its end.
+  expect(JSON.stringify(await a.read("app_run_result", { name: "ledger", handle }, a.as("ledger-bot")))).not.toContain("earlier output cut");
   expect(await result({ handle: "run_0000000000000000" })).toMatchObject({ ok: false, error: expect.stringContaining("no run run_0000000000000000") });
 }, 120_000);
 
 test("a deploy port that cannot run commands answers plainly", async () => {
   const a = await dataWorld({ run: false });
   h = a;
-  expect(await a.direct("app_run_request", { name: "ledger", script: "seed", reason: "x", task: "WOR-1" }, a.as("ledger-bot"))).toMatchObject({ value: { ok: false, error: expect.stringContaining("cannot run commands inside an app yet") } });
+  expect(await a.direct("app_run_request", { name: "ledger", script: "seed", gen: 3, reason: "x", task: "WOR-1" }, a.as("ledger-bot"))).toMatchObject({ value: { ok: false, error: expect.stringContaining("cannot run commands inside an app yet") } });
 }, 120_000);
 
 test("the Studio's build records merge, keep one builder and one active build per name, and are written by their own", async () => {

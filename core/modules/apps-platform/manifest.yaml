@@ -22,6 +22,8 @@ connections:
       write: [app_deploy, app_restart, app_rollback, app_incident, app_api, app_build_update, source_ack, app_request_reply, app_request_from_owner, app_role_set, person_identity_decide]
       # A one-off command changes the app's own data, and a stateful app's deploy may migrate it: the AI reviewer decides each first.
       destructive: [app_run_request, app_deploy_stateful]
+      # A command that outlives one call leaves a handle only app_run_result reads: whoever may start one may read its result.
+      companions: { app_run_request: [app_run_result] }
       # No app calls these through its `calls`: each acts as, or reads for, the calling agent.
       app: []
     sends:
