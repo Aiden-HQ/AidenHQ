@@ -1174,3 +1174,22 @@ test("a recorded pull request's state is read from its fields, never from words 
   expect(seenState("title:\tFix it\nstate:\tMERGED\nauthor:\tx")).toEqual({ state: "merged" });
   expect(seenState("no state here")).toBeUndefined();
 });
+
+test("a deploy the wake reports is live when the agent asks again, as the module would answer", async () => {
+  const gens = '{"pin":"abcdef1","generations":[{"n":8,"at":"2030-01-01T09:00:00.000Z","product":"' + "f".repeat(40) + '","health":"good","reason":null,"log":null}]}';
+  const c: EvalCase = { ...syntheticCase(), id: "syn-wait-told", inputs: [{ kind: "deployed", repo: "o/r", text: "#9" }], refs: [], tape: [] };
+  const or = fakeServer({ models, route: (_h, body) => (outputs(body) === 0 ? { events: calls(call("a", "github__github_wait", { repo: "O/R", number: 9, until: "deployed" })) } : { events: answer("Live.") }) });
+  const m = await evalModels({ key: "eval-key", upstream: or.url, cacheDir: cache }, "wait-told");
+  try {
+    const reads = new Map([["fleet_steward.fleet_generation_status", [{ at: c.at - 1_000, args: "{}", result: gens }]]]);
+    const r = await replayAiden({ ...replayDeps(m), tools: new Map<string, unknown[]>([["github.github_wait", [{ repo: "o/r", number: 1 }]]]), reads }, c);
+    expect(r.failed).toBeUndefined();
+    const reqs = or.requests.filter((q) => q.path === "/responses");
+    // The wake is the module's comment naming the live release; asked again, the wait says the deploy carries it.
+    expect(text(reqs.at(0)?.body ?? {})).toContain("GitHub: release generation 8 (product fffffff) is live on o/r.");
+    expect(text(reqs.at(1)?.body ?? {})).toContain("O/R#9 is live: release generation 8");
+  } finally {
+    m.close();
+    await or.stop();
+  }
+}, 120_000);

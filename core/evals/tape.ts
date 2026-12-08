@@ -380,7 +380,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   // `turnsBefore`: for each unanswered read, the model turns that existed when it was answered (the turn that asked for it
   // among them), so a later turn is told from one decided in the same step.
   // On the Codex runtime, its calls as the box made them (`calls`, with what was unanswered before each) and its shell's answers.
-  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; checked: Recorded[]; misses: string[]; unanswered: Unanswered[]; turnsBefore: Set<string>[]; started: Date; batch: Batch; calls: string[]; marked: Marked[]; shell: ShellCounts; missedLines: Set<string>; skills: Set<string> } = { tape: [], uses: new Map(), writes: [], checked: [], misses: [], unanswered: [], turnsBefore: [], started: new Date(), batch: [], calls: [], marked: [], shell: noShell(), missedLines: new Set(), skills: new Set() };
+  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; checked: Recorded[]; carried: Set<string>; misses: string[]; unanswered: Unanswered[]; turnsBefore: Set<string>[]; started: Date; batch: Batch; calls: string[]; marked: Marked[]; shell: ShellCounts; missedLines: Set<string>; skills: Set<string> } = { tape: [], uses: new Map(), writes: [], checked: [], carried: new Set(), misses: [], unanswered: [], turnsBefore: [], started: new Date(), batch: [], calls: [], marked: [], shell: noShell(), missedLines: new Set(), skills: new Set() };
   const unanswered = async (tool: string, why: string) => {
     current.unanswered.push({ at: Date.now(), tool, why });
     // Only this case's turns: those since it started.
@@ -509,7 +509,9 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     // Every character the caller gave must match: a recording shorter than the sha asked about proves nothing.
     const applied = (d.reads?.get(LEGACY_DEPLOY) ?? []).filter((r) => r.at <= o.clock.at).flatMap((r) => [...r.result.matchAll(GENERATION)].filter((m) => m[4] === "good").map((m) => (m[3] ?? "").toLowerCase()));
     const carries = (product: string) => sha !== undefined && product.toLowerCase().startsWith(sha);
-    return sha && (carries(live.product ?? "") || applied.some(carries)) ? { armed: false, now: `${sha} is live: release ${live.release} (product ${(live.product ?? "").slice(0, 7)}) carries it.` } : armed(args, live);
+    // What the case's own wake said the live deploy carries (legacy's "is deployed"): the replay has no commit ancestry of its own.
+    const told = (sha !== undefined && current.carried.has(sha.slice(0, 7))) || (target?.success === true && current.carried.has(`${target.data.repo}#${target.data.number}`.toLowerCase()));
+    return told || (sha && (carries(live.product ?? "") || applied.some(carries))) ? { armed: false, now: `${sha ?? said.replace(/^GitHub: /, "")} is live: release ${live.release} (product ${(live.product ?? "").slice(0, 7)}) carries it.` } : armed(args, live);
   };
   const ports: ToolPorts = {
     prepare: async (_ref, c) => ({ args: c.args }),
@@ -786,6 +788,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     current.uses = new Map();
     current.writes = [];
     current.checked = [];
+    current.carried = new Set();
     current.misses = [];
     current.unanswered = [];
     current.turnsBefore = [];
@@ -1002,6 +1005,8 @@ export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenRepl
     // reminder coming due, or its blocker closing.
     const run = await w.run(c, task, async () => {
       wasClosed = new Set((await w.q("select id from core.tasks where status in ('done', 'cancelled')")).map((r) => String(r.id)));
+      // A deploy the wake reports carries its commit or pull request: asked again, the wait says so, as the module would.
+      for (const n of c.inputs) if (n.kind === "deployed") w.current.carried.add(/^#\d+$/.test(n.text ?? "") ? `${n.repo ?? d.repos?.product ?? ""}${n.text ?? ""}`.toLowerCase() : (n.text ?? "").toLowerCase());
       await w.tx(async (x) => {
         if (handedOver) await assign(x, task, { to: { agent: w.agent }, by, authority: "owner" });
         for (const [i, n] of c.inputs.entries()) {
