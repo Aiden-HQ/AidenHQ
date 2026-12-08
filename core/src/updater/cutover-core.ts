@@ -1,7 +1,8 @@
 // The new core as the cutover drives it on a real host (plan p8 Task 9's `CoreSide`), beside a legacy install that keeps running
 // until the commit point. Before `reopening` it changes nothing legacy owns: no legacy unit, vault path, container or Docker setting.
 // The two installs share the compose project `aidenhq`, so before reopen only `postgres` and `kernel` are ever named (never a bare
-// `up`, `stop` or `down`, never `--remove-orphans`), Docker's daemon.json is left alone (its runsc runtime is legacy's computers'),
+// `up`, `stop` or `down`, never `--remove-orphans`), no network key is one legacy's file uses (compose matches networks by key:
+// `moduleNetwork`), Docker's daemon.json is left alone (its runsc runtime is legacy's computers'),
 // and the vault is the new core's own (`aidenhq-core-vault*`) without Docker requiring it yet.
 import { chownSync, closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";

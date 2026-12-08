@@ -3,7 +3,7 @@
 // `public`, `tailscale` and `cloudflare` (`gateway` runs on the hosted platform, which has no updater); the tailnet is optional,
 // and no mode depends on a hosted service.
 import { chmodSync, chownSync, existsSync, readFileSync, rmSync } from "node:fs";
-import { isIPv4 } from "node:net";
+import { isIP, isIPv4 } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
 import { DOOR_PORT, Paths, type Exposure } from "./compose.ts";
@@ -14,6 +14,35 @@ import { errText } from "../kinds/index.ts";
 export type { Exposure } from "./compose.ts";
 
 export type HostFacts = { tailnet: { name: string; ip: string } | null; publicIPv4: string | null };
+
+/** The operator's SSH session (`SSH_CONNECTION`) from the nearest ancestor process that has one: `sudo` drops it from the updater's
+ *  own environment, and root reads any process's /proc. `read` returns a /proc file's text, or null. */
+export function ancestorSshSession(pid: number, read: (path: string) => string | null): string | undefined {
+  for (let i = 0; i < 16 && pid > 1; i++) {
+    const env = read(`/proc/${pid}/environ`)?.split("\0").find((v) => v.startsWith("SSH_CONNECTION="));
+    if (env) return env.slice("SSH_CONNECTION=".length);
+    // stat: "pid (comm) state ppid …"; comm may hold spaces and parentheses, so the fields after its last ')' are read.
+    const stat = read(`/proc/${pid}/stat`);
+    const ppid = Number(stat?.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+    if (!Number.isInteger(ppid)) return undefined;
+    pid = ppid;
+  }
+  return undefined;
+}
+
+/** The tunnel a laptop opens to reach a local-only board, as a command that works when pasted (legacy setup's `ssh_tunnel`): the
+ *  public address the operator's own SSH session reached (`SSH_CONNECTION`), else the host's public IPv4, else the private address
+ *  the session reached (an operator on the same LAN or VPN), else the hostname. A session's port goes only with its own address. */
+export function sshTunnel(o: { user: string; sshConnection?: string | undefined; publicIPv4: string | null; hostname: string }): string {
+  const [, , server = "", port = ""] = (o.sshConnection ?? "").trim().split(/\s+/);
+  // Inherited text, printed in a command to paste: only an IP address and a port number are ever used.
+  const usable = isIP(server) !== 0 && !/^(127\.|0\.|::1$|fe80:)/i.test(server);
+  const isPublic = usable && (server.includes(":") ? !/^f[cd]/i.test(server) : publicIPv4Problem(server) === null);
+  const session = usable && (isPublic || !o.publicIPv4);
+  const dest = session ? server : o.publicIPv4 || o.hostname;
+  const p = session && /^\d{1,5}$/.test(port) && Number(port) <= 65535 && port !== "22" ? ` -p ${port}` : "";
+  return `ssh -N${p} -L 3121:localhost:3121 ${o.user}@${dest}`;
+}
 /** tailscale on a tailnet, else public with a public IPv4, else local. */
 export function chooseDefault(f: HostFacts): Exposure["mode"] {
   if (f.tailnet) return "tailscale";

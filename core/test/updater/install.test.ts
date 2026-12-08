@@ -28,11 +28,11 @@ function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean; 
       facts: async () => ({ tailnet: null, publicIPv4: "203.0.113.7" }),
       resolve: async (mode, domain) => (mode === "public" ? { mode: "public", ip: "203.0.113.7" } : mode === "cloudflare" ? { mode: "cloudflare", domain: domain ?? "x.test" } : { mode: "local", lan: false }),
       switch: async (_prev, next) => (log.push(`switch ${next.mode}`), o.routeFail && next.mode !== "local" ? { ok: false, hop: o.routeFail, restored: true } : ((live = next), { ok: true, url: "x", notes: [] })),
-      verify: async (e) => (o.localFail && e.mode === "local" ? { ok: false, hop: "local: the kernel does not answer" } : e.mode === "public" ? { ok: true, url: "https://203.0.113.7", notes: [] } : { ok: true, url: "http://localhost:3121", notes: [] }),
+      verify: async (e) => (o.localFail && e.mode === "local" ? { ok: false, hop: "local: the kernel does not answer" } : e.mode === "public" ? { ok: true, url: "https://203.0.113.7", notes: [] } : { ok: true, url: e.mode === "local" && e.lan ? `http://${e.ip}:3121` : "http://localhost:3121", notes: [] }),
     },
     kernel: async (args) => (log.push(`kernel ${args.join(" ")}`), "/setup?token=abc"),
     down: async () => void log.push("down"),
-    sshTunnel: () => "ssh -L 3121:localhost:3121 me@host",
+    sshTunnel: async () => "ssh -N -L 3121:localhost:3121 me@203.0.113.7",
   };
   const dir = mkdtempSync(join(tmpdir(), "ahq-install-log-"));
   deps.logFile = join(dir, "aidenhq-install.log");
@@ -49,7 +49,13 @@ test("a fresh install runs the steps in order and prints only verified lines", a
   expect(w.out).toContain("AIDENHQ_EXPOSURE=local");
   expect(w.out).toContain("AIDENHQ_BOARD_URL=http://localhost:3121");
   expect(w.out).toContain("AIDENHQ_SETUP_URL=http://localhost:3121/setup?token=abc");
-  expect(w.out.some((l) => l.startsWith("AIDENHQ_SSH_TUNNEL="))).toBe(true);
+  expect(w.out).toContain("AIDENHQ_SSH_TUNNEL=ssh -N -L 3121:localhost:3121 me@203.0.113.7");
+  // A local board's link opens on a laptop only through the tunnel: the person is told so, with the command, before the machine lines.
+  const told = w.out.findIndex((l) => l.startsWith("The board listens on this server only"));
+  expect(told).toBeGreaterThanOrEqual(0);
+  expect(w.out[told + 1]).toBe("  ssh -N -L 3121:localhost:3121 me@203.0.113.7");
+  expect(w.out[told + 2]).toContain("http://localhost:3121/setup?token=abc");
+  expect(told).toBeLessThan(w.out.indexOf("AIDENHQ_EXPOSURE=local"));
   expect(w.out.filter((l) => l.startsWith("AIDENHQ_PROGRESS=")).length).toBe(5);
   expect((await w.store.read())?.phase).toBe("good");
 });
@@ -60,6 +66,14 @@ test("a verified public route is the printed address; no owner email and no term
   expect(w.log).toContain("switch public");
   expect(w.out).toContain("AIDENHQ_SETUP_URL=https://203.0.113.7/setup?token=abc");
   expect(w.out.some((l) => l.startsWith("AIDENHQ_SSH_TUNNEL="))).toBe(false);
+  expect(w.out.some((l) => l.startsWith("The board listens on this server only"))).toBe(false);
+});
+
+test("the LAN variant prints its link at the LAN address (the board's origin) and no tunnel", async () => {
+  const w = world({ exposure: { mode: "local", lan: true, ip: "192.168.1.20" } });
+  expect(await install(w.deps, FLAGS)).toBe(0);
+  expect(w.out).toContain("AIDENHQ_SETUP_URL=http://192.168.1.20:3121/setup?token=abc");
+  expect(w.out.some((l) => l.startsWith("AIDENHQ_SSH_TUNNEL=") || l.startsWith("The board listens on this server only"))).toBe(false);
 });
 
 test("a failed public route ends in local, names the hop and exits 0; --one-click exits 1", async () => {

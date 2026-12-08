@@ -53,9 +53,11 @@ test("a kernel still starting is waited for before the route is judged", async (
 
 test("route table: LAN-published 3121 says sign-ins finish by paste-back, and never accepts every interface", async () => {
   const lan: Exposure = { mode: "local", lan: true, ip: "192.168.1.20" };
-  const replies = { "http://127.0.0.1:3121/ready": READY };
+  const replies = { "http://127.0.0.1:3121/ready": READY, "http://192.168.1.20:3121/ready": READY };
   const bound = (addrs: string[]) => [...addrs.map((addr) => ({ addr, port: 3121 })), { addr: "127.0.0.1", port: 3130 }];
-  expect(await verifyRoute(lan, probe({ listeners: bound(["127.0.0.1", "192.168.1.20"]), replies }))).toEqual({ ok: true, url: "http://localhost:3121", notes: ["sign-ins on this address finish by paste-back"] });
+  // The printed URL is the LAN origin the board is browsed at, and it is probed, not only bound.
+  expect(await verifyRoute(lan, probe({ listeners: bound(["127.0.0.1", "192.168.1.20"]), replies }))).toEqual({ ok: true, url: "http://192.168.1.20:3121", notes: ["sign-ins on this address finish by paste-back"] });
+  expect(await hop(lan, probe({ listeners: bound(["127.0.0.1", "192.168.1.20"]), replies: { "http://127.0.0.1:3121/ready": READY } }))).toBe("local: the board did not answer on 192.168.1.20:3121");
   expect(await hop(lan, probe({ listeners: bound(["127.0.0.1"]), replies }))).toBe("local: 3121 is not published on the LAN address 192.168.1.20");
   expect(await hop(lan, probe({ listeners: bound(["127.0.0.1", "0.0.0.0"]), replies }))).toBe("local: 3121 is bound to 0.0.0.0, expected 127.0.0.1");
   expect(await hop(lan, probe({ listeners: bound(["127.0.0.1", "192.168.1.20", "203.0.113.9"]), replies }))).toBe("local: 3121 is bound to 203.0.113.9, expected 127.0.0.1");

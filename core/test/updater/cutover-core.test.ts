@@ -60,6 +60,7 @@ function legacyFake(): LegacyHost {
     freeze: status,
     status,
     runningJobs: async () => [],
+    claimedWaiting: async () => 0,
     ciFacts: async () => ({ enabled: false, fleetOrg: null, group: "" }),
     drainRunners: async () => ({ stopped: [], busy: [] }),
     stopWriters: nothing,
