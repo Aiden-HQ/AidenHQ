@@ -15,6 +15,7 @@ const reply = (v: unknown) => ({ status: 200, headers: {}, body: JSON.stringify(
 function host(o: { fetch?: Host["http"]["fetch"]; paired?: boolean } = {}) {
   const sql: { sql: string; params: unknown[] }[] = [];
   const calls: string[] = [];
+  const hostCalls: [string, unknown][] = [];
   const ctx: Host = {
     http: { fetch: o.fetch ?? (async (r) => (calls.push(r.url), reply({ ok: true, team_id: "T1" }))) },
     db: {
@@ -23,11 +24,12 @@ function host(o: { fetch?: Host["http"]["fetch"]; paired?: boolean } = {}) {
         return text.startsWith("select channel") ? { rows: [{ channel: "D7" }], rowCount: 1 } : { rows: [], rowCount: 0 };
       },
     },
-    async host(fn) {
+    async host(fn, args) {
+      hostCalls.push([fn, args]);
       return fn === "pairing.redeem" ? { paired: o.paired ?? true } : { identity: "UOWNER" };
     },
   };
-  return { ctx, sql, calls };
+  return { ctx, sql, calls, hostCalls };
 }
 
 test("no bot installed is no bot; a real API failure is still a failure", async () => {
@@ -91,4 +93,6 @@ test("a reconcile asks Slack again, so a sign-in moved to another workspace chan
   expect((await env.identity()).team).toBe("T1");
   expect((await env.identity(true)).team).toBe("T2");
   expect(h.sql.map((q) => q.params)).toEqual([["default", "T1", "UME"], ["default", "T2", "UME"]]);
+  // Each learned workspace reports its web address and id, for the board to open its links in the Slack app.
+  expect(h.hostCalls).toEqual([["account.identify", { hosts: { "acme.slack.com": "T1" } }], ["account.identify", { hosts: { "acme.slack.com": "T2" } }]]);
 });

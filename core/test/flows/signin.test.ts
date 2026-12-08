@@ -557,7 +557,19 @@ test("account.identify records the login of the account the call is bound to, an
   await expect(identify.run(call({ connection: "sgn-dyn", account: "default" }), { identity: "x" })).rejects.toThrow(/not a connection of module/);
   expect(() => identify.args.parse({ identity: "x".repeat(201) })).toThrow();
   expect(await identity()).toBe("octo-owner");
+  // The web hosts the vendor serves the account under come with their vendor ids, apart from the name; a name alone leaves them.
+  const hosts = async () => (await s.w.q("select link_hosts from core.connection_accounts where workspace_id = $1 and connection = 'sgn-glean'", [s.w.ws]))[0]?.link_hosts;
+  const bound = call({ connection: "sgn-glean", account: "default" });
+  expect(await hosts()).toBeNull();
+  expect(await identify.run(bound, { hosts: { "acme.example.com": "T012AB" } })).toEqual({ recorded: true });
+  expect(await hosts()).toEqual({ "acme.example.com": "T012AB" });
+  expect(await identity()).toBe("octo-owner");
+  await identify.run(bound, { identity: "octo-owner" });
+  expect(await hosts()).toEqual({ "acme.example.com": "T012AB" });
+  expect(() => identify.args.parse({})).toThrow();
+  expect(() => identify.args.parse({ hosts: { "not a host/": "T1" } })).toThrow();
   // The account's name is the module's report: the one it reports for a reconnect replaces it, and signing in again clears it first.
   await s.connect("sgn-glean");
   expect(await identity()).toBeNull();
+  expect(await hosts()).toBeNull();
 });

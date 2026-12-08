@@ -23,6 +23,7 @@ import { ReconnectBanner } from "./ReconnectBanner";
 import { TaskPage } from "./Drawer";
 import { SetupFlow } from "./SetupFlow";
 import { setTimeFormat, useMedia } from "./util";
+import { setAppHosts } from "./markdown";
 import { BottomBar, Palette, PhoneSub, SubNav, TopNav, hrefOf, reconnectLine, type NavView } from "./Shell";
 import { TasksPage, TasksTabs, keepTab } from "./Tasks";
 import { useTasks } from "./tasks-state";
@@ -365,6 +366,7 @@ export function App() {
   // live dot and spend.
   const board = tasks.board;
   setTimeFormat(board?.timeFormat);
+  setAppHosts(board?.appHosts ?? {});
 
   // The cache (cache.ts) belongs to the signed-in account; adopting another account empties it, so the board is read again.
   const reloadBoard = tasks.reload;
