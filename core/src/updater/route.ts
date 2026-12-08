@@ -86,13 +86,15 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
         if (port === 3121 && e.lan && !on.includes(e.ip)) return fail(`local: 3121 is not published on the LAN address ${e.ip}`);
       }
       if (!ready(await waitReady(probe, "http://127.0.0.1:3121/ready", wait))) return fail("local: the board did not answer on 127.0.0.1:3121");
+      // The LAN variant is browsed at its LAN address (the board's origin): that is the URL printed, so it is the one probed.
+      if (e.lan && !ready(await waitReady(probe, `http://${e.ip}:3121/ready`, wait))) return fail(`local: the board did not answer on ${e.ip}:3121`);
       const bh = await boardHop(probe, "http://127.0.0.1:3121", "local");
       if (bh) return fail(bh);
       const gh = o.gate === false ? null : await gateHop(probe, "local");
       if (gh) return fail(gh);
       const cb = await callbackHop(probe, "http://localhost:3121");
       if (cb) return fail(cb);
-      return { ok: true, url: "http://localhost:3121", notes: e.lan ? ["sign-ins on this address finish by paste-back"] : [] };
+      return { ok: true, url: e.lan ? `http://${e.ip}:3121` : "http://localhost:3121", notes: e.lan ? ["sign-ins on this address finish by paste-back"] : [] };
     }
     case "public": {
       const ufw = await probe.ufw();
