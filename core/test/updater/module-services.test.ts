@@ -68,14 +68,14 @@ test("with every such module on, each service is placed on its module's network 
   for (const { module, services: declared } of declaring) {
     for (const name of Object.keys(declared)) {
       const s = services[`${module}-${name}`];
-      expect([module, name, s?.networks]).toEqual([module, name, { [`mod-${module}`]: { aliases: [name, serviceName(module, name)] } }]);
+      expect([module, name, s?.networks]).toEqual([module, name, { [`module-${module}`]: { aliases: [name, serviceName(module, name)] } }]);
       expect(s?.cap_drop).toEqual(["ALL"]);
     }
-    expect(networks[`mod-${module}`]).toEqual({});
+    expect(networks[`module-${module}`]).toEqual({});
   }
   // The kernel is on every module network the release defines, whichever modules are on: switching one never recreates it.
   const kernelNets = (t: string) => (doc(t).services.kernel as unknown as { networks: string[] }).networks;
-  expect(kernelNets(text)).toEqual(["internal", "mod-monitoring", "mod-primer", "mod-server-manager", "mod-voice"]);
+  expect(kernelNets(text)).toEqual(["internal", "module-monitoring", "module-primer", "module-server-manager", "module-voice"]);
   expect(kernelNets(renderCompose(release, local, { launcher: false }, Paths))).toEqual(kernelNets(text));
   // A LAN board has no door; Primer still gets a valid base URL (the board's own), so it starts and the agents' connector works.
   const lan = doc(renderCompose(release, { mode: "local", lan: true, ip: "192.168.1.20" }, { launcher: false, foreignEnabled: enabled, foreignEnv: SELF_HOST }, Paths)).services["primer-primer-server"] as unknown as { environment: Record<string, string> };
@@ -112,6 +112,20 @@ test("with every such module on, each service is placed on its module's network 
   const modules = Object.entries(services).filter(([k]) => declaring.some((d) => k.startsWith(`${d.module}-`)));
   expect(JSON.stringify(modules)).not.toContain("docker.sock");
   expect(JSON.stringify(modules)).not.toContain(`"${Paths.secrets}:`);
+});
+
+// A cutover runs the held kernel beside legacy in the one compose project `aidenhq`, and compose (5.x) matches a project's networks by
+// their key label: a key legacy also uses makes the held kernel's `up -d kernel` remove legacy's network as a rename (exit 1 on one in
+// use, a silent delete of an idle one). Legacy's network keys are its root networks and `mod-<module>[-…]` (scripts/compiler).
+test("no network key of the release's compose is one legacy's compose uses", () => {
+  const legacy = (key: string) => ["backplane", "egress", "sources", "apps-edge"].includes(key) || key.startsWith("mod-");
+  const enabled = declaring.map((d) => d.module);
+  for (const text of [renderCompose(release, local, { launcher: true, foreignEnabled: enabled, foreignEnv: SELF_HOST }, Paths), renderCompose(release, local, { launcher: false }, Paths)]) {
+    const { services, networks } = doc(text);
+    const used = Object.values(services).flatMap((s) => (Array.isArray(s.networks) ? s.networks : Object.keys(s.networks ?? {})));
+    expect(Object.keys(networks).length).toBeGreaterThan(1);
+    expect([...Object.keys(networks), ...used].filter(legacy)).toEqual([]);
+  }
 });
 
 test("Primer's services run only in self-host mode", () => {

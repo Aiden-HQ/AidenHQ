@@ -80,8 +80,10 @@ export function moduleServicesOf(m: CoreManifest, module: string): ModuleService
   return f.data;
 }
 
-/** The compose name of a module's network and of one named volume. */
-export const moduleNetwork = (module: string) => `mod-${module}`;
+/** The compose name of a module's network and of one named volume. Never legacy's key for it (`mod-<module>`): the two installs
+ * share the compose project while a cutover runs, compose matches a project's networks by key, and on a shared key the held
+ * kernel's `up` would remove legacy's network as if renamed (failing on one in use, deleting an idle one). */
+export const moduleNetwork = (module: string) => `module-${module}`;
 export const moduleVolume = (module: string, volume: string) => `${module}-${volume}`;
 
 // A module's vault files are its own: named for the module or for one of its services (monitoring's Grafana reads `grafana_*`), or
