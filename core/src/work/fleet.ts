@@ -324,8 +324,12 @@ const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), en
 const Run = z.object({ number: z.coerce.number(), state: z.string(), why: z.string().nullable(), ended_at: z.date().nullable() });
 /** The review read stays inside one tool reply: the handbook comes a page at a time from `from`, and says where the next starts. */
 const HANDBOOK_PAGE = 6_000;
+/** The agent review read's whole reply, inside the loop's tool reply cap. */
+const REVIEW_REPLY_MAX = 14_000;
 const page = (s: string, from: number) => {
-  const end = from + HANDBOOK_PAGE;
+  // A page ends on a whole character: never between the two halves of a surrogate pair.
+  const cut = from + HANDBOOK_PAGE;
+  const end = /[\uD800-\uDBFF]/.test(s.charAt(cut - 1)) ? cut - 1 : cut;
   return end < s.length ? `${s.slice(from, end)}\n[cut: ${s.length - end} more characters, pass from=${end}]` : s.slice(from);
 };
 
@@ -342,7 +346,8 @@ export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: 
      where x.workspace_id = $1 and x.agent_id = $2 order by x.started_at desc limit 20`,
     [ws, a.id],
   );
-  return {
+  // The whole read stays inside one tool reply: the oldest runs give way first (`runs_more`), after the handbook page and memory.
+  const out = {
     key: a.key,
     name: a.name,
     enabled: a.enabled,
@@ -352,8 +357,14 @@ export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: 
     skills: a.skills,
     grants,
     runs: runs.rows.map((r) => Run.parse(r)),
+    runs_more: false,
     memory: await o.memory(a.id),
   };
+  while (out.runs.length && JSON.stringify(out).length > REVIEW_REPLY_MAX) {
+    out.runs.pop();
+    out.runs_more = true;
+  }
+  return out;
 }
 
 const Cost = z.object({ day: z.string(), agent: z.string(), calls: z.coerce.number(), usd: z.coerce.number(), tokens_in: z.coerce.number(), tokens_out: z.coerce.number() });

@@ -10,6 +10,9 @@ const DAY = 24 * HOUR;
 
 // ---- The cards that reached the owner (legacy kernel work.ts `ownerCards`).
 
+const CARDS_PAGE_CHARS = 12_000;
+const REASON_CHARS = 600;
+
 const Card = z.object({
   id: z.string(),
   connection: z.string(),
@@ -61,15 +64,24 @@ export async function ownerCards(tx: Tx, ws: string, after: string | undefined, 
       task: x.task,
       filed_by: x.filer,
       sentence: `${x.filer_name ?? "An agent"} wants to ${x.tool} on ${x.connection}`,
-      reason: x.reason,
-      ...(x.owner_reason ? { owner_reason: x.owner_reason } : {}),
+      reason: x.reason?.slice(0, REASON_CHARS) ?? null,
+      ...(x.owner_reason ? { owner_reason: x.owner_reason.slice(0, REASON_CHARS) } : {}),
       decided_by: decider ? (x.via ? `the owner (${x.via})` : "the owner") : null,
       reached_owner_at: x.reached_owner_at.toISOString(),
       created_at: x.created_at.toISOString(),
       decided_at: x.decided_at?.toISOString() ?? null,
     };
   });
-  return { cards, next: rows.length > limit ? (cards.at(-1)?.id ?? null) : null };
+  // Whole cards up to a reply that fits one tool result (each reason cut on its own first); the rest is the next page.
+  const page: typeof cards = [];
+  let size = 100;
+  for (const c of cards) {
+    size += JSON.stringify(c).length + 1;
+    if (page.length && size > CARDS_PAGE_CHARS) break;
+    page.push(c);
+  }
+  const more = page.length < cards.length || rows.length > limit;
+  return { cards: page, next: more ? (page.at(-1)?.id ?? null) : null };
 }
 
 // ---- The review cadence (legacy coach.ts `dueList`, verbatim).
@@ -175,16 +187,20 @@ export async function coachDue(tx: Tx, ws: string, caller: string, now: Date) {
     )
   ).rows.map((r) => AgentAt.parse(r)).map((r) => ({ agentId: r.agent_id, at: r.at.toISOString() }));
   const flags = await healthFlags(tx, ws, new Date(t - LOOKBACK));
-  // The caller's own records of the last 7 days, newest first: what the weekly digest reports (legacy read its review-log task).
-  // The routine records at most 3 every 6 hours (84 a week), so 100 is the whole week; the note is cut short to keep it one reply.
-  const recent = (
-    await tx.query(
-      `select a.key as agent_key, r.at, r.outcome, r.findings, r.filed, left(r.note, 120) as note from core.agent_reviews r join core.agents a on a.workspace_id = r.workspace_id and a.id = r.agent_id
-       where r.workspace_id = $1 and r.by_agent = $2 and r.at > $3 order by r.at desc limit 100`,
-      [ws, caller, new Date(t - 7 * DAY)],
-    )
-  ).rows.map((r) => Recent.parse(r)).map((r) => ({ ...r, at: r.at.toISOString() }));
-  return { ...dueList({ agents, reviews, corrections, flags, now: t }), reviews_this_week: recent };
+  return dueList({ agents, reviews, corrections, flags, now: t });
+}
+
+const REVIEWS_PAGE = 30;
+/** The caller's own review records of the last 7 days, newest first, a page of 30 before the record time `before`: what the weekly
+ * digest reports (legacy read its review-log task). */
+export async function reviewHistory(tx: Tx, ws: string, caller: string, now: Date, before?: Date) {
+  const { rows } = await tx.query(
+    `select a.key as agent_key, r.at, r.outcome, r.findings, r.filed, r.note from core.agent_reviews r join core.agents a on a.workspace_id = r.workspace_id and a.id = r.agent_id
+     where r.workspace_id = $1 and r.by_agent = $2 and r.at > $3 and ($4::timestamptz is null or r.at < $4) order by r.at desc limit ${REVIEWS_PAGE + 1}`,
+    [ws, caller, new Date(now.getTime() - 7 * DAY), before ?? null],
+  );
+  const reviews = rows.slice(0, REVIEWS_PAGE).map((r) => Recent.parse(r)).map((r) => ({ ...r, at: r.at.toISOString() }));
+  return { reviews, ...(rows.length > REVIEWS_PAGE ? { more_before: reviews.at(-1)?.at } : {}) };
 }
 
 // `filed`: task references as legacy took them (an identifier, a number with or without its hash).
@@ -239,7 +255,7 @@ const ELIGIBLE = `t.workspace_id = $1 and u.role = 'owner' and t.status in ('ope
 export async function ownerRecheck(tx: Tx, ws: string, now: Date) {
   const params = [ws, new Date(now.getTime() - RECHECK.untouchedMs), NOT_ASKS, now];
   const { rows } = await tx.query(
-    `select t.id, t.number, left(t.title, 120) as title, t.body, t.status, t.updated_at, t.created_at, t.created_by->>'kind' as by_kind,
+    `select t.id, t.number, t.title, t.body, t.status, t.updated_at, t.created_at, t.created_by->>'kind' as by_kind,
             (select max(l.at) from events.log l where l.workspace_id = t.workspace_id and l.task_id = t.id and l.kind = 'task.reopened') as reopened_at
      from core.tasks t join core.users u on u.workspace_id = t.workspace_id and u.id = t.assignee_user_id
      left join core.owner_rechecks c on c.workspace_id = t.workspace_id and c.task_id = t.id
@@ -265,7 +281,7 @@ export async function ownerRecheck(tx: Tx, ws: string, now: Date) {
     const prs = refs.map((m) => ({ repo: `${m[1]}/${m[2]}`, number: Number(m[3]), ...(line && keyOf(m) === keyOf(line) ? { asks: true } : {}) }));
     return {
       task: i.number,
-      title: i.title,
+      title: i.title.slice(0, 120),
       status: i.status,
       idle_days: Math.floor((now.getTime() - i.updated_at.getTime()) / DAY),
       filed_by: agentFiled ? "agent" : i.by_kind === "user" ? "user" : (i.by_kind ?? "unknown"),

@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { offeredCore } from "../../src/loop/index.ts";
-import { agentReview, blockedCycles, coachDue, createTask, dueList, fleetStatus, normalizeError, ownerCards, ownerRecheck, pingPong, recordReview, repeatedFailures, spendSpike } from "../../src/work/index.ts";
+import { agentReview, blockedCycles, coachDue, createTask, dueList, fleetStatus, normalizeError, ownerCards, ownerRecheck, pingPong, recordReview, repeatedFailures, reviewHistory, spendSpike } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 
 // The legacy Fleet Steward's reads ported onto the core (the tool audit's Steward rows): the cards that reached the owner, the
@@ -82,7 +82,7 @@ test("coach_record records once per agent per run, coach_due reads it with the o
   expect(await rec("nobody")).toEqual({ refused: 'no agent with key "nobody"' });
   const after = await w.tx((x) => coachDue(x.tx, x.ws, steward, now));
   expect(after.due.map((d) => d.agent_key)).toEqual(["c", "steward"]);
-  expect(after.reviews_this_week).toEqual([expect.objectContaining({ agent_key: "b", outcome: "reviewed", findings: 1, filed: ["#12"], note: "one rule x broken" })]);
+  expect((await w.tx((x) => reviewHistory(x.tx, x.ws, steward, new Date()))).reviews).toEqual([expect.objectContaining({ agent_key: "b", outcome: "reviewed", findings: 1, filed: ["#12"], note: "one rule x broken" })]);
   // Two hours on, the owner corrects b and its last 3 runs fail: b is due again, for both.
   await w.q("update core.agent_reviews set at = now() - interval '2 hours'");
   const comment = (await w.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'owner', 'Not right') returning id", [w.ws, bt, JSON.stringify(w.owner)]))[0].id;
@@ -132,20 +132,24 @@ test("owner_tasks_recheck takes 20 owner tasks untouched 48 hours, least recentl
   // Filed by an agent: its `PR:` line is the ask.
   await w.q("update core.tasks set created_by = $2 where id = $1", [merge, JSON.stringify({ kind: "agent", agent: b, attempt: "a1" })]);
   const review = await owner("Look at the deck", "No links here.");
+  // The ask is read from the whole title, though the row shows its first 120 characters.
+  const long = await owner(`Review ${"x".repeat(130)} and merge`, "PR: https://github.com/acme/app/pull/14");
   await owner("Daily brief", "A report.", ["report"]);
   const fresh = await w.tx((x) => createTask(x, { title: "fresh", body: "", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
   // Snoozed by the owner: left out until its date, as on Home.
   const snoozed = await owner("Later, please", "");
   await w.q("insert into core.snoozes (workspace_id, user_id, ref, until) values ($1, $2, $3, now() + interval '2 days')", [w.ws, w.ownerId, `task:${snoozed}`]);
   const first = await w.tx((x) => ownerRecheck(x.tx, x.ws, new Date()));
-  expect(first.due).toBe(2);
-  expect(first.tasks.map((r) => r.task)).toEqual([await num(w, merge), await num(w, review)]);
+  expect(first.due).toBe(3);
+  expect(first.tasks.map((r) => r.task)).toEqual([await num(w, merge), await num(w, review), await num(w, long)]);
+  expect(first.tasks[2]).toMatchObject({ finishes: "merge", title: expect.stringMatching(/^Review x+$/) });
   expect(first.tasks[0]).toMatchObject({ status: "open", idle_days: 3, filed_by: "agent", asked_at: expect.any(String), finishes: "merge", prs: [{ repo: "acme/app", number: 12, asks: true }, { repo: "acme/app", number: 13 }] });
   expect(first.tasks[1]).not.toHaveProperty("prs");
   expect(first.tasks.map((r) => r.task)).not.toContain(await num(w, fresh));
   // Both were checked; the one checked longer ago comes first next time.
   await w.q("update core.owner_rechecks set checked_at = now() - interval '1 hour' where task_id = $1", [review]);
-  expect((await w.tx((x) => ownerRecheck(x.tx, x.ws, new Date()))).tasks.map((r) => r.task)).toEqual([await num(w, review), await num(w, merge)]);
+  await w.q("update core.owner_rechecks set checked_at = now() - interval '30 minutes' where task_id = $1", [long]);
+  expect((await w.tx((x) => ownerRecheck(x.tx, x.ws, new Date()))).tasks.map((r) => r.task)).toEqual([await num(w, review), await num(w, long), await num(w, merge)]);
 }, 60_000);
 
 test("fleet_status lists the detector's rules from the core's rows: shared failures, repeats, ping-pong, long runs, duplicates, cycles and unanswered chats", async () => {
@@ -278,6 +282,10 @@ test("fleet_status {agent} reads the handbook a page at a time, with the whole m
   expect(first?.memory).toHaveLength(4_000);
   expect((await read(6_000))?.handbook).toBe(`${"b".repeat(6_000)}\n[cut: 100 more characters, pass from=12000]`);
   expect((await read(12_000))?.handbook).toBe("c".repeat(100));
+  // An emoji on the boundary stays whole: the page ends before it, and the next page starts with it.
+  await w.q("update core.agents set handbook = $1 where key = 'b'", [`${"a".repeat(5_999)}😀tail`]);
+  expect((await read(0))?.handbook).toBe(`${"a".repeat(5_999)}\n[cut: 6 more characters, pass from=5999]`);
+  expect((await read(5_999))?.handbook).toBe("😀tail");
 }, 30_000);
 
 test("the Steward's restored tools are the settler's alone: no other agent is offered them", () => {

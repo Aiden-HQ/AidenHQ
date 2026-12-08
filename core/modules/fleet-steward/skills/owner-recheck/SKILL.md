@@ -11,8 +11,8 @@ least recently checked first, and marks them checked so the next run takes the n
 `owner-triage` skill's "Closing on evidence". For each task:
 
 1. A PR row with `asks: true` (the PR its filer put on its `PR:` line: an ask to review, approve or merge it):
-   - Merged: with no `reopened_at`, `pr_state` showing it merged settles the ask. With a `reopened_at`, only a merge after it
-     does: read its `merged_at` in the `pr_stats` warehouse view.
+   - Merged: with `asked_at` set and no `reopened_at`, `pr_state` showing it merged settles the ask. With a `reopened_at`, only a
+     merge after it does: read its `merged_at` in the `pr_stats` warehouse view.
    - `finishes: review` or `approve`: the owner's own review (`pr_reviews`, by the owner's GitHub login, `submitted_at` at or
      after `asked_at`) settles a review ask; an approve ask needs one with state `approved`. `pr_state`'s `approved` is any
      writer's, so it is not the owner's review. A comment or a request for changes settles neither; a merge ask only its merge.
