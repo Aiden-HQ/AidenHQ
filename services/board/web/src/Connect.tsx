@@ -131,10 +131,11 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
         // A suggestion is a placeholder, never a value: an untouched guess is not saved (the owner types the address).
         setValues(Object.fromEntries(v.fields.map((f) => [f.secret, f.value ?? ""])));
         setView(v);
-        // The picker starts from what the grant holds (a Reconnect; nothing when its token records no scope, never the newly
-        // recommended writes), else the recommended set (a first connect, which opens the picker when `firstPick` so the owner
-        // can untick a scope that changes things).
-        setOn(v.scopes ? new Set((v.scopes.granted ?? (v.state === "missing" ? v.scopes.recommended : [])).filter((s) => v.scopes!.supported.includes(s))) : null);
+        // The picker starts from what the grant holds, else the recommended set. A saved Reconnect whose token records no scope
+        // holds nothing known, so it starts empty (never the newly recommended writes); a first connect or a new workspace's
+        // own app has no grant either, and starts from the recommended set so its picks can be adjusted before Continue.
+        const first = v.state === "missing" || Boolean(c.params?.client_id);
+        setOn(v.scopes ? new Set((v.scopes.granted ?? (first ? v.scopes.recommended : [])).filter((s) => v.scopes!.supported.includes(s))) : null);
       },
       (e) => setProblem(e instanceof SignInRequired ? "Your session ended. Sign in again, then press Connect." : `Couldn't load this connection: ${(e as Error).message}`),
     );
@@ -225,7 +226,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
         if (fresh.scopes && !on && (fresh.state !== "missing" || fresh.firstPick)) {
           w?.close();
           setView(fresh);
-          setOn(new Set((fresh.scopes.granted ?? (fresh.state === "missing" ? fresh.scopes.recommended : [])).filter((s) => fresh.scopes!.supported.includes(s))));
+          setOn(new Set((fresh.scopes.granted ?? (fresh.state === "missing" || c.params?.client_id ? fresh.scopes.recommended : [])).filter((s) => fresh.scopes!.supported.includes(s))));
           setBusy("");
           return;
         }
