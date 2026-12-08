@@ -619,6 +619,14 @@ test("both code hosts' branch moves are subscribed, and a deploy under way never
   const tick = await healthTicks(a);
   expect(await tick()).toEqual([]);
   expect(await ask()).toEqual([{ sha: "c".repeat(40) }]);
+  // The same commit announced again leaves its ask; a newer head's ask, then a reset to the commit still starting, ends the newer one.
+  const push = (position: number, sha: string) => a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_push", { events: [{ position: String(position), kind: "push", body: { resource: "example-org/dash", data: { ref: "refs/heads/main", before: "0".repeat(40), after: sha } } }] }, 30_000);
+  await push(8, "c".repeat(40));
+  expect(await ask()).toEqual([{ sha: "c".repeat(40) }]);
+  await push(9, "d".repeat(40));
+  expect(await ask()).toEqual([{ sha: "d".repeat(40) }]);
+  await push(10, "c".repeat(40));
+  expect(await ask()).toEqual([]);
 }, 120_000);
 
 test("a healthy auto-deploy that fails three looks over five minutes is rolled back, marked, and raised; a stateful app or a No-Auto-Rollback commit is only raised", async () => {

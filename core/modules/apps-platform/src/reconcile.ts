@@ -36,10 +36,12 @@ export async function onPush(events: unknown[], ctx: HostApi): Promise<void> {
         // A commit that got running before (healthy or not, rolled back or not) settles itself, as legacy's `deploysOf` did: the same
         // move announced twice, a reset to an older commit, and a rolled-back commit are nothing to deploy. The reset also ends the
         // ask a newer head had made, which the deploy would otherwise read the branch's (now older) head for.
-        // (A stale announcement ends no newer ask. A generation of it still starting leaves the ask as it is, for that deploy to mark.)
+        // (A stale announcement ends no newer ask. The ask of the commit itself stays while its generation is still starting, for that
+        // deploy to mark; one for another head would deploy the reset branch's head again, so it goes.)
         const ran = (await q("select state from deploys where app = $1 and sha = $2 and started", [a.app, p.body.data.after])).rows;
         if (ran.length) {
-          if (ran.some((d) => d.state !== "starting")) await q("delete from auto_deploys where app = $1 and sha is not null and position < $2", [a.app, p.position]);
+          const settled = ran.some((d) => d.state !== "starting");
+          await q(`delete from auto_deploys where app = $1 and sha is not null and position < $2${settled ? "" : " and sha <> $3"}`, settled ? [a.app, p.position] : [a.app, p.position, p.body.data.after]);
           continue;
         }
         await q(
