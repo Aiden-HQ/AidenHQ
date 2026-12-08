@@ -2196,10 +2196,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         // workspace, or an app named by client_id, has its own app, so the organisation's read-only limit doesn't apply to it.
         const governed = !which.client_id && (!which.account || status?.accounts?.find((a) => a.id === which.account)?.primary === true);
         const offer = offered && module && governed && appliedOrganisation(module)?.read_only?.includes(module) ? { supported: offered.recommended, recommended: offered.recommended } : offered;
-        // Signed in: the picker opens on what the token grants now, not on the recommended set.
-        const held = which.client_id ? "" : which.account ? (status?.accounts?.find((a) => a.id === which.account)?.scope ?? "") : (status?.scope ?? "");
+        // Signed in (or lapsed, its recorded token still naming its scopes): the picker opens on what it grants, not the recommended
+        // set. A never-connected sign-in records no scope, so its held list is empty and the picker falls back to the recommended one.
+        const heldFor = (state: string | undefined) => (which.client_id ? "" : which.account ? (status?.accounts?.find((a) => a.id === which.account)?.scope ?? "") : (status?.scope ?? ""));
         // A targeted account opens on its own grant, whatever the primary's state.
-        const granted = (which.account || status?.state === "ok") && offer ? held.split(/[\s,]+/).filter((x) => x && x !== "offline_access" && offer.supported.includes(x)) : [];
+        const granted = offer ? heldFor(status?.state).split(/[\s,]+/).filter((x) => x && x !== "offline_access" && offer.supported.includes(x)) : [];
         // Each address field with the one saved (shown again when the vendor refuses it) and a guess from the signed-in email.
         const who = s.fields.length && opts.accounts ? await opts.accounts.sessionOf(req) : null;
         const none = { values: {} as Record<string, string>, restarted: {} as Record<string, string> };
@@ -3052,8 +3053,10 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const signIns = Object.fromEntries(await Promise.all(data.connections.filter((c) => c.origin === "form" && c.auth.mode === "oauth").map(async (c) => {
           const auth = allSignIns().find((x) => x.id === c.name)?.auth;
           const st = await auth?.status(0);
-          // Its scopes on offer: Reconnect opens the picker rather than signing straight in, as a module's does.
-          return [c.name, st ? { state: st.state, configured: st.configured, since: st.since, offer: (await auth!.offers()) || undefined, ...(st.detail ? { detail: st.detail } : {}) } : null] as const;
+          // Its scopes on offer: Reconnect opens the picker rather than signing straight in, as a module's does; a first connect
+          // opens it too when its recommended set includes a scope that changes things, so the owner can untick it.
+          const firstPick = st?.state === "missing" && firstPicksScopes(await auth?.scopes());
+          return [c.name, st ? { state: st.state, configured: st.configured, since: st.since, offer: (await auth!.offers()) || undefined, ...(firstPick ? { firstPick: true as const } : {}), ...(st.detail ? { detail: st.detail } : {}) } : null] as const;
         })));
         return { ...data, signIns };
       },
@@ -3627,6 +3630,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       return !(grant && status?.client_id && grant !== status.client_id);
     },
     scopeChoice: async (id) => Boolean(await allSignIns().find((x) => x.id === id)?.auth.offers()),
+    firstPick: async (id) => firstPicksScopes(await allSignIns().find((x) => x.id === id)?.auth.scopes()),
     signInMode: (id) => allSignIns().find((x) => x.id === id)?.mode ?? "redirect",
     connected: connectionSignedIn,
     boardUrl: (host) => httpsBoard?.origin ?? `http://${host}`,

@@ -224,6 +224,32 @@ it("offers the scopes a signed-in connection already grants, so the picker opens
   expect(view.scopes).toEqual({ supported: ["read:things", "write:things"], recommended: ["read:things"], granted: ["read:things", "write:things"] });
 });
 
+it("a lapsed sign-in keeps its recorded scopes, so Reconnect starts from them and never adds a write it lost", async () => {
+  // The token's scope is still on record while its refresh is refused (`expired`): the picker opens on that grant.
+  const lapsed = new McpAuth("Acme", "http://acme", "t", undefined, (async (u: string | URL) => {
+    const path = new URL(String(u)).pathname;
+    // No scope field on status: the grant is what the picker is seeded from, and a lapsed sign-in must not fall back to
+    // `recommended` (which here would add `write:things`). A reconnecting owner sees their fallback only once they untick.
+    if (path === "/auth/status") return Response.json({ state: "expired", configured: true, since: "2026-11-30T00:00:00Z", scope: "read:things offline_access", accounts: [{ id: "T1", label: "One", state: "expired", primary: true, scope: "read:things offline_access" }] });
+    if (path === "/auth/scopes") return Response.json({ supported: ["read:things", "write:things"], recommended: ["read:things", "write:things"] });
+    if (path === "/auth/start") return Response.json({ url: "https://auth.example.com/authorize?state=e" });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch);
+  const app = createApp({ records, paperclip: {} as Paperclip, store: new Store(":memory:"), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", signIns: [signIn("lapsed", lapsed)], session: () => ({ accountId: "owner", role: "admin" as const }), allowedHosts: ["localhost:3121"], mode: "lan" });
+  await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+  const port = (app.address() as AddressInfo).port;
+  try {
+    const view = await new Promise<string>((resolve, reject) => request(`http://127.0.0.1:${port}/api/sign-ins/lapsed`, { headers: { host: "localhost:3121" } }, (res) => { let b = ""; res.on("data", (c) => (b += c)); res.on("end", () => resolve(b)); }).on("error", reject).end());
+    // The lapsed token's recorded read-only grant seeds the picker, so it never falls back to the recommended write.
+    expect(JSON.parse(view)).toMatchObject({ state: "expired", scopes: { supported: ["read:things", "write:things"], recommended: ["read:things", "write:things"], granted: ["read:things"] } });
+    const again = await new Promise<{ status: number; location?: string }>((resolve, reject) => request(`http://127.0.0.1:${port}/lapsed/connect`, { headers: { host: "localhost:3121" } }, (res) => (res.resume(), resolve({ status: res.statusCode!, location: res.headers.location }))).on("error", reject).end());
+    // A connected one is "Change access": the picker opens, never a straight sign-in that would ask the recommended writes.
+    expect(again).toMatchObject({ status: 302, location: "/#/settings/connections?connect=lapsed" });
+  } finally {
+    void app.close();
+  }
+});
+
 // Loopback + paste (owner, 2026-11-18): a sign-in returns to http://localhost:3121 by default, which a company's domain allowlist
 // doesn't cover (Atlassian blocked the board's https name); the owner pastes the address it ended on, and the board finishes it.
 it("finishes a loopback sign-in from the pasted address, refusing any other address", async () => {

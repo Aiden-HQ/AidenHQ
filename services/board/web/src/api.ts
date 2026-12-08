@@ -202,6 +202,8 @@ export interface SetupFlowView {
   pending?: boolean;
   /** Signed in, and its Reconnect may pick what to grant. */
   scopes?: boolean;
+  /** A first connect opens the picker too: its recommended set includes a scope that changes things, so the owner can untick it. */
+  firstPick?: boolean;
   paired: boolean;
   /** A saved secret's services are being recreated: the Pair step waits rather than treating the module's 409 as an error. */
   restarting?: boolean;

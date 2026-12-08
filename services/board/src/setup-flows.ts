@@ -165,6 +165,8 @@ interface SetupFlowDeps {
   signedIn: (id: string, fresh?: boolean) => Promise<boolean>;
   /** Whether the sign-in `id` offers a choice of scopes: its Connect opens the picker, and its Reconnect reads "Change access". */
   scopeChoice: (id: string) => Promise<boolean>;
+  /** Whether the sign-in's first connect must open the picker: its recommended set includes a scope that changes things. */
+  firstPick?: (id: string) => Promise<boolean>;
   /** How the sign-in `id` signs in: its Connect opens a device code dialog rather than the vendor's page. */
   signInMode?: (id: string) => "redirect" | "device" | "qr";
   /** A connect path's connection: true when signed in, "unknown" when it is served but its state couldn't be read, undefined when
@@ -427,6 +429,8 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
             const pairing = (await pairedOf(full)) ?? confirmedPairing(f.module);
             // Basic is done once it is connected (and paired, when the basic flow pairs); advanced once its secrets exist (and paired).
             const scopes = f.signin ? await d.scopeChoice(f.signin) : false;
+            // A first connect (not signed in yet) whose recommended set includes a scope that changes things opens the picker.
+            const firstPick = f.signin && !signedIn && (await d.firstPick?.(f.signin));
             // A connection's real state decides when it has one (an upgraded instance keeps values outside the vault and works);
             // only a flow with no sign-in, connect path or pairing is done by its secrets.
             const done = flowDone(full, signedIn, pairing?.paired, present);
@@ -441,7 +445,7 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
             const signinMode = mode === "device" || mode === "qr" ? { signin_mode: mode } : {};
             // How long the wait has left, not when it ends: the page counts it down on its own clock, which need not agree with the board's.
             const restarting_for = Number(d.store.meta(RESTARTING(f.module)) ?? 0) - Date.now();
-            return { ...f, ...choose, ...app, ...signinMode, ...(adv ? { advanced: adv } : {}), ...(connected !== undefined ? { connect_url } : {}), ...(redirect_url ? { redirect_url } : {}), ...(redirect ? { redirect_via: redirect.via } : {}), present, signedIn, scopes, paired: pairing?.paired === true, done, dismissed: gone.has(f.module), ...(restarting_for > 0 ? { restarting: true, restarting_for } : {}) };
+            return { ...f, ...choose, ...app, ...signinMode, ...(adv ? { advanced: adv } : {}), ...(connected !== undefined ? { connect_url } : {}), ...(redirect_url ? { redirect_url } : {}), ...(redirect ? { redirect_via: redirect.via } : {}), ...(firstPick ? { firstPick: true } : {}), present, signedIn, scopes, paired: pairing?.paired === true, done, dismissed: gone.has(f.module), ...(restarting_for > 0 ? { restarting: true, restarting_for } : {}) };
           }),
         );
         const boardUrl = d.boardUrl(host);

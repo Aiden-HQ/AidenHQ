@@ -12,7 +12,7 @@ import type { AgentChoice, Grants, ListedConnection, RefreshResult, SaveBody } f
 import { Banner, Button, Dialog, Disclosure, Section, StatusDot, Switch, Tile, TileGrid, type StatusTone } from "./ui";
 import "./listed-connections.css";
 
-type SignInState = { state: string; configured: boolean; since: string; detail?: string; offer?: boolean } | null;
+type SignInState = { state: string; configured: boolean; since: string; detail?: string; offer?: boolean; firstPick?: boolean } | null;
 type ListedView = { ready: boolean; agents: AgentChoice[]; connections: ListedConnection[]; signIns: Record<string, SignInState> };
 
 /** The listed connections, read now and again whenever a sign-in lands or the owner saves. */
@@ -33,7 +33,7 @@ export const wordOf = (c: ListedConnection, s: SignInState | undefined): { tone:
   if (s.state === "expired") return { tone: "needs", word: "Signed out" };
   return { tone: "idle", word: "Checking" };
 };
-export const connectable = (c: ListedConnection, s: SignInState | undefined) => ({ id: c.name, label: c.label || displayName(c.name), signIn: s ? { state: s.state, offer: Boolean(s.offer) } : { state: "missing", offer: false }, connect: `/connections/${c.name}/connect` });
+export const connectable = (c: ListedConnection, s: SignInState | undefined) => ({ id: c.name, label: c.label || displayName(c.name), signIn: s ? { state: s.state, offer: Boolean(s.offer), ...(s.firstPick ? { firstPick: true as const } : {}) } : { state: "missing", offer: false }, connect: `/connections/${c.name}/connect` });
 /** The form-added connections whose sign-in worked and stopped (expired, as the kernel reports it): the board's banner asks to reconnect them. Never connected is not a lapse. */
 export const lapsedListed = (d: ListedView) => d.connections.filter((c) => c.origin === "form" && c.auth.mode === "oauth" && d.signIns[c.name]?.state === "expired");
 export const toolWords = (c: ListedConnection) => {
