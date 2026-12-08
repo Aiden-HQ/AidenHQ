@@ -321,7 +321,7 @@ function flowRead(flow: Flow, p: URLSearchParams) {
 /** The owner's connections from the form (listed-connections.ts), as main.ts wires them. */
 export type ConnectionsApi = { served(): unknown; list(): unknown; test(b: unknown): Promise<unknown>; refresh(b: unknown): Promise<unknown>; change(b: unknown, remove: boolean): Promise<unknown> };
 
-export function createBackplane({ appPrincipal, connectionsApi, summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), boardOrigin = () => "", graderToken = () => "", escalateRoute, advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, appContext, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, gateUrl, views, stateSecrets, log = () => {} }: {
+export function createBackplane({ appPrincipal, connectionsApi, summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), boardOrigin = () => "", graderToken = () => "", escalateRoute, advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, signedIn, settingsChange, compileCheck, appBuild, appContext, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, gateUrl, views, stateSecrets, log = () => {} }: {
   /** Flow's fact log (facts.ts): POST /v1/facts, and GET /v1/facts for incremental readers. */
   facts?: Facts;
   /** Apps' own credentials and app tasks (app-principal.ts): /v1/app-principal. */
@@ -405,6 +405,9 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
   connectionHealth?: () => Promise<Record<string, unknown>>;
   /** Connect on first use (connection-state.ts): the board's /ok and the dispatcher's down list. */
   connectionState?: Pick<ConnectionState, "ok" | "okModule" | "downFor" | "needs" | "needsState" | "has" | "report" | "owns">;
+  /** A sign-in finished for a module (the proxy's `signedIn`): the board's /ok is reached by every Connect flow, including a device
+   *  flow's GET /auth/device, which never calls POST /auth/finish. The kept tools/list is the old sign-in's, so it goes. */
+  signedIn?: (module: string) => void;
   /** A local module's share: its preview, and the owner's save of it (module-share.ts createSharing). */
   sharing?: { preview(b: Record<string, unknown>): Promise<unknown>; share(b: Record<string, unknown>): Promise<unknown> };
   /** The owner's typed settings change on their settings task (settings-change.ts). */
@@ -796,6 +799,8 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
           if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");
           if (!connectionState) throw fail(503, "unavailable", "connection state is off");
           if (!connectionState.has(m[0]!)) throw fail(404, "not_found", `no connection of module ${m[0]}`);
+          // Before the waiters wake: a session a Connect wakes must see the new sign-in's tools, not the kept old list.
+          signedIn?.(m[0]!);
           return send(res, 200, { woken: connectionState.okModule(m[0]!) });
         }
         // A module saves its own runtime state (a connector's token pair): the target is its token's module, never the request. The

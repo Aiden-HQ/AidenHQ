@@ -438,6 +438,115 @@ test("a listing in flight when a sign-in lands is never kept: the next session a
 });
 
 
+test("a paginated listing's page from the old sign-in never merges into the new one's", async (t) => {
+  // Two interleaved listings: the old sign-in's first page is held past the reconnect while the new sign-in's first page commits; the
+  // old page then lands, and the new listing's last page follows. The old page offered doc_write, which the new sign-in does not: merged
+  // into the new listing it would make a vanished tool look offered (its call forwarded) instead of listed with the kernel's why.
+  const waiting = new Map<number, () => void>();
+  const calls: object[] = [];
+  let asked = 0;
+  const docs = await serve(async (req, res) => {
+    let raw = ""; for await (const c of req) raw += c;
+    const msg = JSON.parse(raw);
+    calls.push(msg);
+    if (msg.method !== "tools/list") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
+    const n = ++asked;
+    await new Promise<void>((r) => waiting.set(n, r));
+    // The old sign-in (its first page ends on o2) offered doc_write; the new one offers doc_read, then doc_other.
+    const result = !msg.params?.cursor
+      ? { tools: [{ name: n === 1 ? "doc_write" : "doc_read", inputSchema: { type: "object" } }], nextCursor: n === 1 ? "o2" : "n2" }
+      : { tools: [{ name: "doc_other", inputSchema: { type: "object" } }] };
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+  });
+  t.after(() => { docs.s.closeAllConnections(); docs.s.close(); });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { docs: ["doc_read", "doc_write", "doc_other"] } } },
+    secrets, connections: { docs: conn(docs.url, "docs", { read: ["doc_read", "doc_other"], write: ["doc_write"] }) },
+  });
+  const arrived = async (n: number) => { for (let i = 0; i < 400 && !waiting.has(n); i++) await new Promise((r) => setTimeout(r, 5)); assert.ok(waiting.has(n), `request ${n} reached the module`); };
+  const answer = async (n: number) => { await arrived(n); waiting.get(n)!(); waiting.delete(n); };
+  // A: the old sign-in's first page (doc_write, more to come) reaches the module and is held.
+  const a = k.call("docs", "ada", { id: 1, method: "tools/list" });
+  await arrived(1);
+  k.signedIn("docs");
+  // B: the new sign-in's first page (doc_read, more to come) reaches the module too.
+  const b = k.call("docs", "ada", { id: 2, method: "tools/list" });
+  await arrived(2);
+  // The new sign-in's first page lands first and starts the new listing; the stale old page lands after it, last.
+  await answer(2);
+  await (await b).text();
+  await answer(1);
+  await (await a).text();
+  // C: the new listing's last page, asked by its cursor: the committed set is doc_read + doc_other, never doc_write.
+  const c = k.call("docs", "ada", { id: 3, method: "tools/list", params: { cursor: "n2" } });
+  await answer(3);
+  await (await c).text();
+  // The kept answer, stitched from its pages: doc_write is listed with the kernel's why (the new sign-in doesn't offer it).
+  const first = (await (await k.call("docs", "ada", { id: 4, method: "tools/list" })).json()).result;
+  const now = first.nextCursor ? [...first.tools, ...(await (await k.call("docs", "ada", { id: 5, method: "tools/list", params: { cursor: first.nextCursor } })).json()).result.tools] : first.tools;
+  assert.deepEqual(now.map((x) => x.name).sort(), ["doc_other", "doc_read", "doc_write"]);
+  assert.match(now.find((x) => x.name === "doc_write").description, /connection's sign-in doesn't offer it/, "the stale page never made a vanished tool look offered");
+  assert.equal(now.find((x) => x.name === "doc_read").description, undefined);
+  assert.equal(now.find((x) => x.name === "doc_other").description, undefined);
+  // And its call is the kernel's refusal, not forwarded to the module (which would answer as if it were offered).
+  const before = calls.filter((m) => (m as { method?: string }).method === "tools/call").length;
+  const r = await (await k.call("docs", "ada", { method: "tools/call", params: { name: "doc_write", arguments: {} } })).json();
+  assert.equal(r.result.isError, true);
+  assert.match(r.result.content[0].text, /connection's sign-in doesn't offer it/);
+  assert.equal(calls.filter((m) => (m as { method?: string }).method === "tools/call").length, before, "the module is never asked");
+});
+
+test("a paged listing is stitched from its pages: each cursor page joins the listing that handed it out", async (t) => {
+  // The fix for a stale page must not cost a normal paged listing. Pages are cached per cursor, so a fresh session asks each one again.
+  const seen: unknown[] = [];
+  const docs = await serve(async (req, res) => {
+    let raw = ""; for await (const c of req) raw += c;
+    const msg = JSON.parse(raw);
+    seen.push(msg);
+    const result = msg.method !== "tools/list" ? {} : !msg.params?.cursor
+      ? { tools: [{ name: "doc_read", inputSchema: { type: "object" } }], nextCursor: "p2" }
+      : { tools: [{ name: "doc_write", inputSchema: { type: "object" } }] };
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+  });
+  t.after(() => { docs.s.closeAllConnections(); docs.s.close(); });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { docs: ["doc_read", "doc_write"] } } },
+    secrets, connections: { docs: conn(docs.url, "docs", { read: ["doc_read"], write: ["doc_write"] }) },
+  });
+  const first = (await (await k.call("docs", "ada", { id: 1, method: "tools/list" })).json()).result;
+  assert.deepEqual(first.tools.map((x: { name: string }) => x.name), ["doc_read"]);
+  assert.equal(first.nextCursor, "p2");
+  const second = (await (await k.call("docs", "ada", { id: 2, method: "tools/list", params: { cursor: "p2" } })).json()).result;
+  assert.deepEqual(second.tools.map((x: { name: string }) => x.name), ["doc_write"]);
+  // Both pages joined the one listing: doc_write is offered, so its call is forwarded to the module, not refused as a scope gap.
+  const r = await (await k.call("docs", "ada", { method: "tools/call", params: { name: "doc_write", arguments: {} } })).json();
+  assert.equal(r.error, undefined);
+  assert.equal(seen.filter((m) => (m as { method?: string }).method === "tools/call").length, 1, "the module is asked: doc_write is in its offered set");
+});
+
+test("the board's connect clears the kept tools/list for a device sign-in too, which never posts /auth/finish", async (t) => {
+  // A device flow (GitHub's) saves its token asynchronously and reports success through the board's /ok route, not POST /auth/finish:
+  // that route must drop the kept list as well, or a wider reconnect is served the old tools until the cache's five minutes end.
+  const docs = await moduleServer(t, { key: "docs-key", tools: ["doc_read"] });
+  const k = await kernel(t, {
+    agents: { ada: { id: "ag-ada" } },
+    grants: { "ag-ada": { key: "ada", tools: { docs: ["doc_read", "doc_write"] } } },
+    secrets, connections: { docs: conn(docs.url, "docs", { read: ["doc_read"], write: ["doc_write"] }) },
+    connect: true,
+  });
+  const listed = async () => (await (await k.call("docs", "ada", { id: 9, method: "tools/list" })).json()).result.tools;
+  assert.match((await listed()).find((x) => x.name === "doc_write").description, /doesn't offer it/);
+  assert.equal(docs.seen.filter((s) => s.method === "tools/list").length, 1);
+  // The owner reconnects through the device flow with write access; the board reports it at the connection's /ok route.
+  docs.offer(["doc_read", "doc_write"]);
+  const ok = await k.v1("POST", "/v1/connections/docs/ok", {});
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal((await listed()).find((x) => x.name === "doc_write").description, undefined, "the sign-in's wider tool list applies at once");
+  assert.equal(docs.seen.filter((s) => s.method === "tools/list").length, 2, "the kept answer was dropped, so the module was asked again");
+});
+
 test("a served connection lists and refuses a granted tool its confirmed schemas lack, without asking the module", async (t) => {
   const acme = await moduleServer(t, { key: "conn-key", tools: [] });
   const k = await kernel(t, {

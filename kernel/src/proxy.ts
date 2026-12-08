@@ -202,14 +202,21 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
     return tools.map((t) => (t && typeof t === "object" && "name" in t ? String(t.name) : "")).filter(Boolean);
   };
   /** Accumulates a page's tools (a listing starts at its first page); on the page that ends it (no nextCursor) commits the connection's offered set, unless a sign-in replaced `at`. */
-  const learnOffered = (connection: string, result: Record<string, unknown>, first: boolean, at: number) => {
-    const seen = first ? new Set<string>() : gathering.get(connection);
-    if (!seen) return false; // a page asked for by its cursor alone is no complete listing: nothing to compare against
+  const learnOffered = (connection: string, result: Record<string, unknown>, first: boolean, at: number, cursor: string) => {
+    // A page read under an older sign-in is stale: it never touches the accumulator a newer listing owns, nor is merged into it.
+    if (at !== (epoch.get(connection) ?? 0)) return false;
+    let seen: Set<string>;
+    if (first) seen = new Set<string>();
+    else {
+      const g = gathering.get(connection);
+      // A page asked for by a cursor this listing did not hand out belongs to another listing (an old sign-in's, still in flight).
+      if (!g || g.at !== at || g.next !== cursor) return false;
+      seen = g.seen;
+    }
     for (const n of pageNames(result)) seen.add(n);
     const more = typeof result.nextCursor === "string" && result.nextCursor;
-    if (more) { gathering.set(connection, seen); return false; }
+    if (more) { gathering.set(connection, { at, seen, next: more }); return false; }
     gathering.delete(connection);
-    if (at !== (epoch.get(connection) ?? 0)) return false;
     offered.set(connection, seen);
     return true;
   };
@@ -247,7 +254,10 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
   // omits is still listed with the kernel's own description and its call refused here, never forwarded. Cleared with the setup
   // cache, which a new sign-in drops; `gathering` holds the listing being read now, committed to `offered` at its last page.
   const offered = new Map<string, Set<string>>();
-  const gathering = new Map<string, Set<string>>();
+  // The listing being read now: the sign-in generation it was started under, its names so far, and the cursor it handed out. A page
+  // is merged only when it is asked with that cursor, so a page from another (older) listing — whose own epoch may look current,
+  // since a continuation is a fresh request — never joins this one.
+  const gathering = new Map<string, { at: number; seen: Set<string>; next: string }>();
   // A sign-in's generation: a listing read under an older one was read through the old session and is never committed.
   const epoch = new Map<string, number>();
   const forgetSetup = (connection: string) => {
@@ -558,7 +568,7 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
               if (setupKey && m.id === reqId && !("method" in m) && m.result && typeof m.result === "object" && (method === "initialize" || Array.isArray(m.result.tools))) { const c = structuredClone(m.result); if (Array.isArray(c.tools)) c.tools = (c.tools as Record<string, any>[]).map((t) => ({ ...t, inputSchema: normaliseToolSchema(t.inputSchema) })); captured = c; }
               if (method === "tools/list" && Array.isArray(m.result?.tools)) {
                 // The page ends the listing when it names no nextCursor: the connection's offered set is then complete.
-                const complete = learnOffered(connection, m.result, cursor === "", listedAt);
+                const complete = learnOffered(connection, m.result, cursor === "", listedAt, cursor);
                 m.result.tools = [...m.result.tools.filter((t: { name?: unknown }) => allowed.has(String(t?.name))).map((t: Record<string, unknown>) => ({ ...t, inputSchema: schemaOf(connection, String(t.name), t.inputSchema) })), ...(complete ? unofferedTools(connection, conn, allowed) : [])];
               }
               if (rec && m.id === reqId && !("method" in m)) { answered ||= "result" in m || "error" in m; okAnswer = !m.error && m.result?.isError !== true; objects = m.result?.structuredContent?._aidenhq?.objects; }
