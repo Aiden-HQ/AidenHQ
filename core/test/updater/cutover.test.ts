@@ -1012,6 +1012,18 @@ describe("legacy host commands", () => {
     expect(calls.find((c) => c.includes("stop"))).toEqual(expect.arrayContaining(["stop", "aidenhq-ci-runner@1.service", "aidenhq-ci-runner@Aiden-HQ-2.service"]));
   });
 
+  test("a failed step names the error at the end of its output, not the warnings before it", async () => {
+    const warnings = 'level=warning msg="Found orphan containers (' + "aidenhq-x-1, ".repeat(60) + ')"\n';
+    const exec: Exec = async (argv) => {
+      if (argv[0] === "id") return { code: 0, out: "owner\n", err: "" };
+      if (argv.includes("start")) return { code: 1, out: "", err: `${warnings}dependency failed to start: container aidenhq-postgres-1 exited (0)` };
+      return { code: 0, out: "", err: "" };
+    };
+    const host = legacyHost({ root: mkdtempSync(join(tmpdir(), "ahq-restore-")), exec, sleep: async () => undefined });
+    const error = await host.restore({ units: [{ name: "aidenhq-kernel.service", scope: "user", enabled: true, active: true }], containers: [] }).then(() => null, (e: unknown) => e);
+    expect(String(error)).toContain("dependency failed to start: container aidenhq-postgres-1 exited (0)");
+  });
+
   test("an early rollback applies legacy's CI firewall again (the new layout rewrote its table)", async () => {
     const calls: string[][] = [];
     const exec: Exec = async (argv) => {

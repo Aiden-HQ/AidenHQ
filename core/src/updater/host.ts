@@ -42,6 +42,14 @@ export const outputTail = (r: Pick<Result, "out" | "err">, limit = 400): string 
   return text.length > limit ? `…${text.slice(-limit)}` : text;
 };
 
+/** A failed step's reason with Docker's own `level=warning` lines gone (compose prints those first; a project shared with legacy lists
+ *  every legacy container as an orphan): whole up to 400 characters, else its start and its end, since pg_restore puts its cause
+ *  before the SQL and compose its error after the progress. */
+export const reason = (r: Pick<Result, "out" | "err">): string => {
+  const text = (r.err || r.out).split("\n").filter((l) => !/\blevel=warning\b/.test(l)).join("\n").trim();
+  return text.length <= 400 ? text : `${text.slice(0, 200)} … ${text.slice(-200)}`;
+};
+
 /** A failed command. The message is one line (the output's end); `detail()` keeps both streams whole for the install log. */
 export class CommandFailed extends Error {
   readonly what: string;

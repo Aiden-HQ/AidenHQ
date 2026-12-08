@@ -7,7 +7,7 @@ export { Busy, STATE_DIR, cutoverStore, fileStore, withLock, type Alert, type Fs
 export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, adaptersOf, originOf, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 export { renderFrontCaddy } from "./caddy.ts";
 export { adapterLine, adapterPlans, type AdapterFacts, type AdapterPlan } from "./adapters-plan.ts";
-export { CI_NET_ENV, CommandFailed, dockerHost, exec, failure, outputTail, type DockerHostOpts, type Exec, type Result } from "./host.ts";
+export { CI_NET_ENV, CommandFailed, dockerHost, exec, failure, outputTail, reason, type DockerHostOpts, type Exec, type Result } from "./host.ts";
 export { buildCacheCeilingGb, mergeDaemon } from "./daemon.ts";
 export { applyExposure, applyRoutes, chooseDefault, exposureStore, recoverExposure, switchExposure, syncFirewall, type ExposureOps, type Switch } from "./exposure.ts";
 export { checked, publicIPv4Problem, renderCaddy, renderCloudflared, tunnelHosts } from "./caddy.ts";
