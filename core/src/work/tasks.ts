@@ -696,7 +696,7 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   );
   const id = z.string().parse(rows[0]?.id);
   // Anything said on a settled chat brings it back to the active list.
-  await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, task]);
+  if (!b.attach) await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, task]);
   await emit(w, "comment.added", { actor: b.by, task, body: { comment: id }, sourceId: `comment:${id}` });
   const fromTask = b.by.kind === "agent" ? await attemptTask(w, b.by.attempt) : undefined;
   const starts = b.by.kind !== "agent" || (await startsWork(w, task, b.by.agent));

@@ -264,7 +264,7 @@ test("Slack: the owner's own `cc Ada` chat is answered in that thread from their
   const long = "A long answer that goes on. ".repeat(10);
   expect(long.length).toBeGreaterThan(100);
   s.lw.replyAs(s.ada, { events: answer(long.trim()) });
-  await s.post({ connection: "slack", id: "C0TEAM:201.1", resource: "C0TEAM", thread: "200.1", text: "and more", owner: true });
+  await s.post({ connection: "slack", id: "C0TEAM:201.1", resource: "C0TEAM", thread: "200.1", text: "cc Ada and more", owner: true });
   await s.lw.settled(task, 2);
   await s.post({ connection: "slack", id: "C0TEAM:999.9", resource: "C0TEAM", thread: "200.1", text: long.trim().slice(0, 150), owner: true });
   await until("the clipped long copy is held as an echo", async () => {
@@ -323,7 +323,7 @@ test("Slack: a follow-up in the first DM is answered there, not in the DM summon
   await s.post({ connection: "slack", id: "D0TWO:310.1", resource: "D0TWO", text: "cc Ada two", owner: true });
   await s.filed(2);
   await s.lw.settled(task, 2);
-  await s.post({ connection: "slack", id: "D0ONE:300.2", resource: "D0ONE", text: "one more thing here", owner: true });
+  await s.post({ connection: "slack", id: "D0ONE:300.2", resource: "D0ONE", text: "cc Ada one more thing here", owner: true });
   await s.lw.settled(task, 3);
   const rows = await ownerWrites(s);
   expect(rows.map((r) => replyOf([r]).conversation)).toEqual(["slack|acct|D0ONE|", "slack|acct|D0TWO|", "slack|acct|D0ONE|"]);
