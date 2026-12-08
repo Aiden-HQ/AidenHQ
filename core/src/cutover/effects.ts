@@ -7,9 +7,9 @@ import { AgentId, TaskId, WriteId, type Actor, type Authority, type WorkspaceId 
 import type { Tx } from "../store/index.ts";
 import { createTask, enqueue, remind, wake, type W, type WorkDeps } from "../work/index.ts";
 import type { ImportedWrite, PreparedWrite } from "../writes/index.ts";
-import { approvalCarries, decidedByOwner, decodeRecord, isKernelRecord, mappedKind, spendCutoff } from "./decide.ts";
+import { approvalCarries, decidedByOwner, decodeRecord, historyState, isKernelRecord, mappedKind, spendCutoff } from "./decide.ts";
 import { KIND, listed, mapped } from "./idmap.ts";
-import { TOOL_RENAMES } from "./map.ts";
+import { WRITE_MAPS } from "./map.ts";
 import { legacyTime, openSqlite, type Sqlite } from "./legacy.ts";
 import type { Counts, StepCtx } from "./step.ts";
 
@@ -120,7 +120,7 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
   });
   const { agent, task } = refs;
   if (!agent || !task) return void (await store.tx((tx) => drop(tx, "its task or agent was not carried")()));
-  const mappedTo = mappedKind(r.kind, TOOL_RENAMES);
+  const mappedTo = mappedKind(r.kind, r.args, WRITE_MAPS);
   const lost = (why: string) => `A write you had asked about before the cutover (${r.kind}) could not be carried over: ${why}. Nothing was sent.`;
   // A write that may have been sent is reconciled whatever the new core can do with its tool now, so it needs no sendable request.
   const delivery = r.state === "claimed" || r.state === "unknown";
@@ -136,7 +136,7 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
   if (history) {
     if (r.updated_at.toISOString().slice(0, 10) < spendCutoff(now)) return void (counts.dropped["history older than the ledger window"] = (counts.dropped["history older than the ledger window"] ?? 0) + 1);
     await store.tx(async (tx) => {
-      const state = r.state === "done" ? "delivered" : r.state === "failed" ? "failed" : "cancelled";
+      const state = historyState(r.state, r.outcome?.text);
       await writes.importWrite(tx, ws, { id: WriteId.parse(randomUUID()), legacy: r.id, agent, task, request: historyRequest(call.connection, call.tool, r), effectKey: key, authority: authorityOf(r.decided_by), state, outcome: r.outcome?.text ?? null, legacyRequest: { kind: r.kind, state: r.state }, at: r.updated_at });
       await obligation(tx, ws, { key, store: KERNEL, state: `records.${r.state}`, disposition: "history", task });
     });
@@ -145,7 +145,7 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
   // The request exactly as the new core would send it, built outside any transaction (the ports may call the module host).
   const prep = delivery ? historyRequest(call.connection, call.tool, r) : await writes.prepareImported(ws, { ...call, args: r.args, agentName: refs.name });
   if (prep.kind === "refused") return void (await store.tx((tx) => drop(tx, prep.why, lost(prep.why))()));
-  const proved = r.state === "approved" ? approvalCarries({ tool: r.kind, args: r.args, targets: r.targets, account: accountOf(r), expiresAt: expires }, { tool: `${call.connection}.${call.tool}`, args: prep.args, account: prep.account }, now, TOOL_RENAMES) : undefined;
+  const proved = r.state === "approved" ? approvalCarries({ tool: r.kind, args: r.args, targets: r.targets, account: accountOf(r), expiresAt: expires }, { tool: `${call.connection}.${call.tool}`, args: prep.args, account: prep.account }, now, WRITE_MAPS) : undefined;
   // A request the new core renders (an endpoint, a body) differs from anything legacy approved: only the arguments were bound.
   const carries = proved === true && prep.rendered !== undefined ? { why: "unprovable" as const } : proved;
   // `claimed` and `unknown` may have reached the vendor: never sent again. Everything the owner was asked about stays asked; an approval carries only when it provably covers this request.

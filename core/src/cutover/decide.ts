@@ -177,11 +177,20 @@ export function decodeRecord(r: { kind: string; args: unknown; targets: Record<s
   return { kind: `${connection}.${tool}`, args: args ?? {}, targets: { ...r.targets, ...bound } };
 }
 
-/** The new tool a legacy write kind (`<connection>.<tool>`) maps to, through `TOOL_RENAMES`. */
-export const mappedKind = (kind: string, renames: Record<string, string>): { connection: string; tool: string } | Refusal => {
-  const to = renames[kind] ?? kind;
-  const dot = to.indexOf(".");
-  return dot > 0 ? { connection: to.slice(0, dot), tool: to.slice(dot + 1) } : refuse("unmapped_kind", `legacy write kind ${kind} names no connection and tool`);
+/**
+ * The core tool a legacy write stands for (`kind` is a legacy write kind, or the `<connection>.<tool>` an ordinary connection write
+ * was unwrapped to): a declared kind's tool, else the renamed tool, else one the importer deliberately leaves behind (refused with
+ * its reason), else the same `<connection>.<tool>` the core may declare.
+ */
+type WriteMaps = { kinds: Record<string, string | ((args: unknown) => string)>; renames: Record<string, string>; left: Record<string, string> };
+export const mappedKind = (kind: string, args: unknown, maps: WriteMaps): { connection: string; tool: string } | Refusal => {
+  const kt = maps.kinds[kind];
+  const dot = (kt === undefined ? undefined : typeof kt === "string" ? kt : kt(args)) ?? maps.renames[kind];
+  const left = maps.left[kind] ?? maps.left[`${kind.slice(0, Math.max(kind.indexOf("."), 0))}.*`];
+  if (dot === undefined && left !== undefined) return refuse("not_carried", left);
+  const to = dot ?? kind;
+  const at = to.indexOf(".");
+  return at > 0 ? { connection: to.slice(0, at), tool: to.slice(at + 1) } : refuse("unmapped_kind", `legacy write kind ${kind} names no connection and tool`);
 };
 
 type Request = { tool: string; args: unknown; targets?: unknown; account?: string | undefined };
@@ -195,10 +204,12 @@ export function approvalCarries(
   legacy: Request & { expiresAt: Date },
   prepared: Request,
   now: Date,
-  renames: Record<string, string>,
+  maps: WriteMaps,
 ): true | { why: "tool" | "args" | "targets" | "account" | "expired" | "unprovable" } {
   if (legacy.expiresAt.getTime() <= now.getTime()) return { why: "expired" };
-  if ((renames[legacy.tool] ?? legacy.tool) !== prepared.tool) return { why: legacy.tool in renames ? "tool" : "unprovable" };
+  const to = mappedKind(legacy.tool, legacy.args, maps);
+  if ("kind" in to) return { why: "unprovable" };
+  if (`${to.connection}.${to.tool}` !== prepared.tool) return { why: "tool" };
   if (canon(legacy.args ?? null) !== canon(prepared.args ?? null)) return { why: "args" };
   // A binding beyond the account (a target revision, a destination) has no counterpart in the new request: it cannot be proved equal.
   const bound = Object.keys(legacy.targets ?? {}).filter((k) => k !== "account");
@@ -207,6 +218,15 @@ export function approvalCarries(
   if ((legacy.account ?? "") !== (prepared.account ?? "")) return { why: "account" };
   return true;
 }
+
+/** The text legacy settles a send with when its answer was lost and it may have run (kernel/src/proxy.ts UNKNOWN_OUTCOME). */
+export const UNKNOWN_OUTCOME = "outcome unknown:";
+/**
+ * A finished legacy record as the write state it keeps: done is delivered; failed is failed, unless its outcome says it may have
+ * run (legacy's own rule, app-principal.ts appStatus), which is unknown, never failed; anything else ended without running.
+ */
+export const historyState = (state: string, outcomeText: string | undefined): "delivered" | "failed" | "unknown" | "cancelled" =>
+  state === "done" ? "delivered" : state === "failed" ? (outcomeText?.startsWith(UNKNOWN_OUTCOME) ? "unknown" : "failed") : "cancelled";
 
 /** Legacy records whose requester is the kernel itself (no agent): the updater, settings, connection changes. They are never carried. */
 export const isKernelRecord = (requester: { kind?: string | undefined; agent?: string | undefined }): boolean => requester.kind === "kernel" && !requester.agent;
