@@ -216,11 +216,12 @@ function failingRoutines(jobs: JobRow[], since: Record<string, string> = {}): { 
   for (const j of jobs) if (j.routine && j.ended_at && !["running", "admitted", "cancelled", "lost"].includes(j.state) && !(since[j.routine] && j.ended_at <= since[j.routine]!)) by.set(j.routine, [...(by.get(j.routine) ?? []), j]);
   const out: { routine: string; failures: number }[] = [];
   for (const [routine, list] of by) {
-    const mine = list.sort((a, b) => b.ended_at!.localeCompare(a.ended_at!));
-    // A machinery kill (the kernel's `why.machinery`) is no verdict on the agent, so it leaves the routine's run window like a done one
-    // rather than counting as a failed run: the routine is not paused for its box being killed.
+    // A machinery kill (the kernel's `why.machinery`), a SIGTERM stop (exit 143) and a 137 kill before the run did anything of the agent's
+    // own (`killed_before_start`) are no verdict on the agent: each leaves the routine's run window, exactly as checks() leaves it, so a
+    // real failure streak they sit inside still counts rather than being cut short by the kill.
+    const mine = list.filter((j) => !(j.state === "failed" && (j.exit === 143 || j.machinery || j.killed_before_start))).sort((a, b) => b.ended_at!.localeCompare(a.ended_at!));
     let n = 0;
-    while (n < mine.length && HARD_FAIL.has(mine[n]!.state) && !mine[n]!.machinery) n++;
+    while (n < mine.length && HARD_FAIL.has(mine[n]!.state)) n++;
     if (n >= FAILS) out.push({ routine, failures: n });
   }
   return out;
