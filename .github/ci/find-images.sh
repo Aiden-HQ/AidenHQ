@@ -52,7 +52,11 @@ done < <(git ls-files -z | grep -izE '(^|/)(Dockerfile|Containerfile)[^/]*$|\.do
 # --service-image, one argv word), read from the head's file: only services.run's own `image:`, never the
 # agent-level `image:` lines (a computer image, not a registry pin). An unpinned or odd ref is left out here: policy
 # (pins.ts) is what fails it, and the scan takes only what it can pull.
-services=$(CHANGED="$changed" BASE="$base" HEAD="$HEAD_SHA" node "$here/service-images.ts") || exit 1
+# A schedule run's list is the whole repo: past one environment string's limit, so it goes to a file.
+changed_file=$(mktemp)
+trap 'rm -f "$changed_file"' EXIT
+printf '%s\n' "$changed" > "$changed_file"
+services=$(BASE="$base" HEAD="$HEAD_SHA" node "$here/service-images.ts" "$changed_file") || exit 1
 echo "Images to scan:${found:- none}"
 echo "Service images to scan:${services:- none}"
 echo "Named build contexts:${contexts:- none}"
