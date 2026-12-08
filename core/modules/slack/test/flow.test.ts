@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { netPolicy } from "../../../src/modhost/index.ts";
 import { registrySettingsPorts } from "../../../src/runtime/settings-host.ts";
 import { checkSecret } from "../../../src/settings/authority.ts";
-import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import { accountsSynced, hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
 import envelopes from "./tapes/envelopes.json" with { type: "json" };
 
@@ -52,6 +52,7 @@ test("a signed button press and slash command become slack.action and slack.comm
   h.vault.put("secrets/slack/slack_signing_secret", SIGNING);
   h.vault.put("secrets/slack/slack_live_bot_token", "xoxb-bot-token");
   expect((await h.q("select state, why from core.modules where name = 'slack'"))[0]).toMatchObject({ state: "loaded" });
+  await accountsSynced(h);
   // The account is signed in (its sign-in saved, as a completed one leaves it), so the kernel's account sync keeps it; its
   // first reconcile makes the worker learn which Slack team it is.
   await h.db.owner.pool.query("insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, 'slack', $2, true) on conflict do nothing", [h.ws, ACCOUNT]);

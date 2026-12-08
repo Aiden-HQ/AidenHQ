@@ -22,8 +22,9 @@ export const tsDate = (ts: unknown): string | null => {
 };
 export const tsAt = (ms: number): string => (ms / 1000).toFixed(6);
 
-export function permalink(channel: string, ts: string, domain?: string): string {
-  return `https://${domain ? `${domain}.` : ""}slack.com/archives/${channel}/p${ts.replace(".", "")}`;
+// `host` is the workspace's own address (`acme.slack.com`); without it, slack.com redirects to the signed-in workspace.
+export function permalink(channel: string, ts: string, host?: string): string {
+  return `https://${host || "slack.com"}/archives/${channel}/p${ts.replace(".", "")}`;
 }
 
 // A pairing code is a live credential: a message shaped like one is never stored or forwarded as chat. An edit keeps the
