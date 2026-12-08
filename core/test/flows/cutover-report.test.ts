@@ -61,6 +61,17 @@ describe("the import report's task", () => {
     expect(await open.q("select count(*)::int as n from events.log where source = 'import' and source_id = 'report'")).toEqual([{ n: 1 }]);
   });
 
+  test("report values render literally, even HTML-like text and a code fence", async () => {
+    open = await importedWorld();
+    await open.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'grant', 'grant-<draft>', 'kept <b>bold</b> and a fence', 'tail')", [open.w.ws]);
+    await open.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'app', 'app-fence', 'text with ``` inside', 'tail')", [open.w.ws]);
+    await postReport(open.owner);
+    const [task] = await reportTasks(open);
+    const body = String(task?.body);
+    expect(body).toContain("```\ngrant-<draft>: kept <b>bold</b> and a fence\n```");
+    expect(body).toContain("````\napp-fence: text with ``` inside\n````");
+  });
+
   test("a single row cut at MAX_LINE points at the task holding it whole", async () => {
     open = await importedWorld();
     process.env.AIDENHQ_BOARD_ORIGIN = BOARD;

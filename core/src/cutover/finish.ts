@@ -42,11 +42,20 @@ const noEngine: Engine = {
 const REPORT_TITLE = "Move to the new core: what wasn't carried";
 type Row = { kind: string; ref: string; why: string };
 
+/** A fenced block no row can close: the Board renders the body as Markdown, so report values stay literal instead of becoming HTML or formatting. */
+function literal(lines: string[]): string {
+  const text = lines.join("\n");
+  let longest = 0;
+  for (const run of text.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}\n${text}\n${fence}`;
+}
+
 /** Every row under one heading per kind, in the report's own `kind, ref` order: no cap here, the task holds the whole list. */
 function reportBody(rows: Row[]): string {
   const groups = new Map<string, Row[]>();
   for (const r of rows) groups.set(r.kind, [...(groups.get(r.kind) ?? []), r]);
-  const sections = [...groups].map(([kind, items]) => `## ${kind}\n\n${items.map((r) => `${r.ref}: ${r.why}`).join("\n")}`);
+  const sections = [...groups].map(([kind, items]) => `## ${kind}\n\n${literal(items.map((r) => `${r.ref}: ${r.why}`))}`);
   return [
     "These are the import report's items from the move to the new core, except its `verify` findings, grouped by kind; each line says what the import did with that item. The `archive` group was kept untouched in the AidenHQ data folder rather than dropped, and a module's legacy import can read it from there later.",
     ...sections,
