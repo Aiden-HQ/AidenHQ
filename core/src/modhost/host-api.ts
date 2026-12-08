@@ -13,6 +13,7 @@ import type { ModDb, Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { entryField } from "./secret-maps.ts";
 import type { LoadedModule, Registry } from "./registry.ts";
+import { redactText, secretsOf } from "./redact.ts";
 import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 import { errText } from "../kinds/index.ts";
 
@@ -125,7 +126,7 @@ type FetchArgs = z.infer<typeof Fetch>;
 // Builds the request a module asked for, with the injection the live invoke allows and nothing more. Credentials come
 // only from the kernel's record of the call (its bound connection and account), never from the worker's arguments;
 // a request carrying one may read (GET, HEAD, a declared read POST or a named query), never write.
-async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ url: URL; method: string; headers: Record<string, string>; body?: Buffer; token?: string; redact?: string; download?: true; app?: { id: string; target: string; identity: "install" | "checker" } }> {
+async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ url: URL; method: string; headers: Record<string, string>; body?: Buffer; token?: string; redact?: string[]; download?: true; app?: { id: string; target: string; identity: "install" | "checker" } }> {
   const m = call.module.manifest;
   // The module's own connection with its settings resolved: the worker's copy of the manifest still holds placeholders.
   const ownConnection = (name: string) => {
@@ -155,7 +156,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
   const method = a.graphql ? "POST" : (a.method ?? "GET");
   let injected = false;
   // A value the kernel put in a header for the module's own secret: what a vendor's answer or error echoes of it is cut out.
-  let redact: string | undefined;
+  let redact: string[] = [];
   let token: string | undefined;
   let download = false;
   let asApp: { id: string; target: string; identity: "install" | "checker" } | undefined;
@@ -199,13 +200,13 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
       // An App-only connection has no sign-in to fall back on: a read its App can't send is refused.
       if (conn.app?.only && !minted) refuse(need ? `app_required: the ${need.identity} App is not installed on ${need.target}, or is not set up` : `app_required: ${bound.connection} is the ${conn.app.identity ?? "install"} App's alone, and this request is not a repository read it can send`);
       if (minted && need) asApp = { id: minted.app, target: need.target, identity: need.identity };
-      // What the vendor echoes of the App's token is cut out of its answer, as a connection's own credential is.
-      if (minted) redact = minted.token;
       const creds = minted ? { authorization: `Bearer ${minted.token}` } : ((await d.credentials.headers(appOf(bound.account) !== undefined ? { connection: bound.connection, account: "default" } : bound)) ?? missing());
       for (const k of Object.keys(creds)) if (Object.keys(headers).some((h) => h.toLowerCase() === k.toLowerCase())) refuse(`header ${k} is the kernel's to set`);
       Object.assign(headers, creds);
-      // A secret map's entry is cut out of what the vendor echoes, as a named secret is.
-      if (typeof conn.transport.kind === "string" && (conn.transport.kind === "http" || conn.transport.kind === "mcp") && typeof conn.transport.auth === "object" && "secret_map" in conn.transport.auth) redact = creds[conn.transport.auth.header]?.split(" ").at(-1);
+      // What the vendor echoes of the credential sent is cut out of its answer, as the executor cuts it; the App's token and
+      // a secret map's entry whatever their length.
+      const entry = typeof conn.transport.kind === "string" && (conn.transport.kind === "http" || conn.transport.kind === "mcp") && typeof conn.transport.auth === "object" && "secret_map" in conn.transport.auth ? creds[conn.transport.auth.header]?.split(" ").at(-1) : undefined;
+      redact = [...secretsOf(creds), ...[minted?.token, entry].filter((v): v is string => Boolean(v))];
     }
     injected = true;
   } else if (a.secret) {
@@ -216,7 +217,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
     const value = decl.shape?.fields === undefined ? plainSecret(a, name, raw) : mapSecret(a, name, raw, decl.shape.fields.map((f) => f.name));
     if (Object.keys(headers).some((h) => h.toLowerCase() === decl.header.toLowerCase())) refuse(`header ${decl.header} is the kernel's to set`);
     headers[decl.header] = `${decl.prefix ?? ""}${value}`;
-    redact = value;
+    redact = [value];
     injected = true;
   } else {
     const bound = call.bound ? ownConnection(call.bound.connection) : undefined;
@@ -228,7 +229,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
     const doc = post?.graphql?.includes(a.graphql.document) ? call.module.graphql.get(a.graphql.document) : undefined;
     if (!doc) refuse(`graphql document ${a.graphql.document} is not declared for ${host}${url.pathname}`);
     if (a.body !== undefined || a.body_base64 !== undefined) refuse("a graphql request's body is built by the kernel");
-    return { url, method, headers: { ...headers, "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ query: doc, variables: a.graphql.variables ?? {} })), ...(redact ? { redact } : {}) };
+    return { url, method, headers: { ...headers, "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ query: doc, variables: a.graphql.variables ?? {} })), ...(redact.length ? { redact } : {}) };
   }
   if (injected && method !== "GET" && method !== "HEAD") {
     // A declared graphql endpoint takes only named documents; any other declared read POST takes its body.
@@ -241,7 +242,7 @@ async function prepared(d: HostDeps, call: LiveCall, a: FetchArgs): Promise<{ ur
   if (token) url.pathname = url.pathname.split(TOKEN_SLOT).join(encodeURIComponent(token).replace(/%3A/gi, ":"));
   // A token request answers in bytes only from a file download: any other answer is text, redacted of the token.
   if (token && a.answer === "base64" && !download) refuse("only a file download answers in bytes on a path-token connection");
-  return { url, method, headers, ...(body ? { body } : {}), ...(token ? { token } : {}), ...(redact ? { redact } : {}), ...(download ? { download: true as const } : {}), ...(asApp ? { app: asApp } : {}) };
+  return { url, method, headers, ...(body ? { body } : {}), ...(token ? { token } : {}), ...(redact.length ? { redact } : {}), ...(download ? { download: true as const } : {}), ...(asApp ? { app: asApp } : {}) };
 }
 
 // The value a secret sends: a plain secret as it is, a map's entry field (named by the request, never guessed).
@@ -339,7 +340,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     try {
       // A vendor's answer, or a failure, may echo the path, and with it a path token.
       const token = r.token;
-      const cut = [token, r.redact].filter((v): v is string => v !== undefined && v !== "");
+      const cut = [token, ...(r.redact ?? [])].filter((v): v is string => v !== undefined && v !== "");
       const clean = (t: string) => cut.reduce((x, v) => x.split(v).join("<redacted>").split(encodeURIComponent(v)).join("<redacted>"), t);
       const bytes = a.answer === "base64";
       const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: remaining(call), maxBytes: bytes ? FILE_MAX : MAX_BODY, signal: e.ctrl.signal }).catch((err: unknown) => {
@@ -390,8 +391,8 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       r = await prepared(d, call, { ...req, url: kind === "websocket" ? req.url.replace(/^ws(s?):/i, "http$1:") : req.url, method: "GET" });
       // A stream's frames can't be redacted as they arrive, so a path token never opens one.
       if (r.token) refuse("a path-token connection streams nothing");
-      const secret = r.redact;
-      if (secret) hide = (t) => [secret, encodeURIComponent(secret)].reduce((x, v) => x.split(v).join("<redacted>"), t);
+      const secrets = r.redact ?? [];
+      if (secrets.length) hide = (t) => redactText(t, secrets);
       e = ending(call);
     } catch (err) {
       held.delete(key);

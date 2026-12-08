@@ -38,6 +38,7 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
     msg: store.db.prepare("select root_id, outgoing from msg where chat_id = ? and message_id = ?"),
     put: store.db.prepare("insert or ignore into msg (chat_id, message_id, root_id, outgoing) values (?, ?, ?, ?)"),
     seen: store.db.prepare("select chat_id, max(message_id) as last from msg group by chat_id"),
+    last: store.db.prepare("select max(message_id) as last from msg where chat_id = ?"),
   };
   const chats = new Map<number, ChatState>();
   const scopes = new Map<Scope, number>();
@@ -209,38 +210,46 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
 
   /** The chats seen before whose newest message is above the newest seen: what arrived while the adapter was down, read back from history. */
   async function reconcile(): Promise<void> {
+    for (const { chat_id, last } of q.seen.all() as { chat_id: number; last: number }[]) await recover(chat_id, last); // as: the columns selected
+  }
+
+  /** One chat's messages above `last`, read back from history and queued in order. */
+  async function recover(chat_id: number, last: number): Promise<void> {
     const floor = now() / 1000 - 30 * DAY;
-    for (const { chat_id, last } of q.seen.all() as { chat_id: number; last: number }[]) { // as: the columns selected
-      try {
-        const c = fromTd(await td.invoke<Td.chat>({ _: "getChat", chat_id }));
-        chats.set(c.id, c);
-        if (!c.last || c.last.id <= last) continue;
-        const missed: Td.message[] = [];
-        // TDLib answers a page from its local copy first, often only the newest message: an empty page is asked once more before it counts as the end.
-        for (let from = 0, stalled = false; ; ) {
-          const page = (await td.invoke<Td.messages>({ _: "getChatHistory", chat_id, from_message_id: from, offset: 0, limit: 100, only_local: false })).messages.filter((m): m is Td.message => !!m && (from === 0 || m.id < from));
-          if (!page.length) {
-            if (stalled) break;
-            stalled = true;
-            continue;
-          }
-          stalled = false;
-          missed.push(...page.filter((m) => m.id > last && m.date >= floor));
-          from = Math.min(...page.map((m) => m.id));
-          if (from <= last || page.some((m) => m.date < floor)) break;
+    try {
+      const c = fromTd(await td.invoke<Td.chat>({ _: "getChat", chat_id }));
+      chats.set(c.id, c);
+      if (!c.last || c.last.id <= last) return;
+      const missed: Td.message[] = [];
+      // TDLib answers a page from its local copy first, often only the newest message: an empty page is asked once more before it counts as the end.
+      for (let from = 0, stalled = false; ; ) {
+        const page = (await td.invoke<Td.messages>({ _: "getChatHistory", chat_id, from_message_id: from, offset: 0, limit: 100, only_local: false })).messages.filter((m): m is Td.message => !!m && (from === 0 || m.id < from));
+        if (!page.length) {
+          if (stalled) break;
+          stalled = true;
+          continue;
         }
-        for (const m of missed.sort((a, b) => a.id - b.id)) await enqueue(m);
-      } catch (err) {
-        o.log.warn({ chat: chat_id, err: String(err).slice(0, 200) }, "reconcile of a chat failed; it is tried again at the next start");
+        stalled = false;
+        missed.push(...page.filter((m) => m.id > last && m.date >= floor));
+        from = Math.min(...page.map((m) => m.id));
+        if (from <= last || page.some((m) => m.date < floor)) break;
       }
+      for (const m of missed.sort((a, b) => a.id - b.id)) if (!known(m.chat_id, m.id)) await enqueue(m);
+    } catch (err) {
+      o.log.warn({ chat: chat_id, err: String(err).slice(0, 200) }, "reconcile of a chat failed; it is tried again at the next start");
     }
   }
   const enqueue = async (m: Td.message) => void emit(await message(m));
 
   return {
-    /** Updates are handled one at a time, in order; a failure is logged and the update dropped, as TDLib redelivers none. */
+    /** Updates are handled one at a time, in order. TDLib redelivers none: a message whose update failed is read back from its
+     *  chat's history before the next update, so no later message raises the chat's recovery floor past it. */
     handle(u: TdUpdate): Promise<void> {
-      chain = chain.then(() => process(u)).catch((err) => o.log.warn({ update: u._, err: String(err).slice(0, 300) }, "update not handled"));
+      chain = chain.then(() => process(u)).catch(async (err) => {
+        o.log.warn({ update: u._, err: String(err).slice(0, 300) }, "update not handled");
+        const m = (u as { message?: { chat_id?: unknown; id?: unknown } }).message; // as: a message update names its message; any other has none
+        if (typeof m?.chat_id === "number" && typeof m.id === "number") await recover(m.chat_id, (q.last.get(m.chat_id) as { last: number | null }).last ?? m.id - 1); // as: the column selected
+      });
       return chain;
     },
     reconcile,

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { TaskId, UserId, refuse, type Actor, type Refusal } from "../kinds/index.ts";
+import { maskSecrets } from "../text/index.ts";
 import { authorityFor, close, emit, type W } from "./tasks.ts";
 
 // What the Board keeps on a task and per user. Each entry validates under the task locks and returns a Refusal before
@@ -114,6 +115,8 @@ export async function edit(w: W, task: TaskId, b: { title?: string; body?: strin
   if (!t) return refuse("not_found", "no such task");
   if (b.title !== undefined && (b.title.trim().length < 1 || b.title.length > 200)) return refuse("bad_title", "a title is 1 to 200 characters");
   if (b.executor && ((b.executor.model !== undefined && (b.executor.model.trim().length < 1 || b.executor.model.length > 200)) || (b.executor.effort !== undefined && !/^[a-z]{1,20}$/.test(b.executor.effort)))) return refuse("bad_executor", "a model id and an effort level such as low, medium or high");
+  // The owner's own typed words are masked, as when a task is made or commented on; an agent's edit is not the owner's.
+  if (by.kind === "user" || by.kind === "connector") b = { ...b, ...(b.title === undefined ? {} : { title: maskSecrets(b.title) }), ...(b.body === undefined ? {} : { body: maskSecrets(b.body) }) };
   let project: string | null | undefined;
   if (b.project !== undefined && b.project !== null) {
     const { rows } = await w.tx.query("select id from core.projects where workspace_id = $1 and name = $2", [w.ws, b.project]);

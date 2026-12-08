@@ -59,9 +59,11 @@ test("envelope children never double-count", async () => {
   await x.child(env, 1, limits);
   // $3 settled, $1 reserved child, $1 of the envelope unused.
   expect(await x.held()).toBe(5);
-  const other = (usd: number) => x.db.store.tx((tx) => reserveEnvelope(tx, { ws: x.ws, check: "chk-1" }, "check", usd, limits));
-  expect(await other(5.01)).toMatchObject({ kind: "refused", code: "spend_limit" });
-  expect(await other(5)).toMatchObject({ id: expect.any(String) });
+  const other = (check: string, usd: number) => x.db.store.tx((tx) => reserveEnvelope(tx, { ws: x.ws, check }, "check", usd, limits));
+  // An envelope larger than what is left holds what is left: the day's $5.
+  expect(await other("chk-1", 5.01)).toMatchObject({ id: expect.any(String) });
+  expect(await x.held()).toBe(10);
+  expect(await other("chk-2", 1)).toMatchObject({ kind: "refused", code: "spend_limit" });
   // Idempotent per owner and step: a retry of the same item finds the same envelope.
   expect(await x.envelope(5, limits)).toEqual(env);
 });
@@ -182,9 +184,9 @@ test("a shortfall is reserved exactly to the cent", async () => {
 test("a standing run's envelope and calls count from its window, not the task's whole life", async () => {
   const x = await setup();
   const limits = { dayUsd: 100, monthUsd: 1000, taskUsd: 10 };
-  // A long-lived chat: $9.50 of earlier days' spend sits on the task.
+  // A long-lived chat: its whole $10 cap was spent on earlier days.
   await x.db.owner.tx((tx) =>
-    tx.query("insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'run-1', 'earlier', 'earlier', 1, 'settled', 9.5, 9.5, now() - interval '2 days')", [x.ws]),
+    tx.query("insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'run-1', 'earlier', 'earlier', 1, 'settled', 10, 10, now() - interval '2 days')", [x.ws]),
   );
   const since = new Date(Date.now() - 3600_000);
   // The task's whole-life cap refuses a run with no window; the owner-day window admits it.

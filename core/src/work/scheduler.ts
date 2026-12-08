@@ -22,7 +22,7 @@ const StaleKey = z.object({ workspace_id: WorkspaceId, id: TaskId });
 const RunRow = z.object({ fence: z.number(), authority: Authority });
 // `settings`: each setting the body names (`${settings.<key>}`) with its declared default, so a run reads the saved value.
 // `authority`: a task made recurring keeps the authority it was made with; a routine's runs are the owner's.
-const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), authority: Authority.optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional() });
+const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional(), authority: Authority.optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional() });
 const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string().nullable(), tz: z.string().nullable(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean(), module: z.string().nullable(), key: z.string().nullable() });
 const OneOff = z.object({ id: z.uuid(), agent_id: AgentId, key: z.string(), task_template: Template, tz: z.string().nullable() });
 
@@ -45,6 +45,15 @@ async function render(w: W, t: z.infer<typeof Template>, at: Date, tz: string | 
   });
 }
 
+// A routine's own `model` runs its tasks instead of the agent's (legacy admission's): a role resolves on whatever provider
+// runs, a model id is OpenRouter's (the loop's runEnv resolves both).
+async function routineModel(w: W, task: TaskId, t: z.infer<typeof Template>): Promise<void> {
+  if (!t.model) return;
+  const id = t.model.replace(/^openrouter\//, "");
+  const executor = id.startsWith("role:") ? { model: id } : { model: id, provider: "openrouter" };
+  await w.tx.query("update core.tasks set executor = coalesce(executor, $3::jsonb) where workspace_id = $1 and id = $2", [w.ws, task, JSON.stringify(executor)]);
+}
+
 // One run of a schedule: a task for its agent, carrying the routine's tools (a recipe's `uses`), so the run is held to them.
 // A routine's task points at its schedule, so the Board shows it as recurring and the stale pass leaves it alone.
 async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template>; tz: string | null }, input: { key: string; body: unknown }, markers?: string[]) {
@@ -60,6 +69,7 @@ async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: 
     ...(markers ? { markers } : {}),
   });
   await w.tx.query("update core.tasks set schedule_id = $3 where workspace_id = $1 and id = $2 and schedule_id is null", [w.ws, id, s.id]);
+  await routineModel(w, id, s.task_template);
   return id;
 }
 
@@ -86,7 +96,7 @@ export async function runNow(w: W, schedule: string, b: { request: string; by: A
   if (!s.success) return undefined;
   const t = s.data.task_template;
   const key = `run:${schedule}:${b.request}`;
-  return createTask(w, {
+  const id = await createTask(w, {
     route: true,
     title: t.title,
     body: await render(w, t, w.now(), s.data.tz),
@@ -97,6 +107,8 @@ export async function runNow(w: W, schedule: string, b: { request: string; by: A
     effect: { key, item: key },
     input: { key, body: { kind: "run_now" } },
   });
+  await routineModel(w, id, t);
+  return id;
 }
 
 // A routine's one-off runs (after its connection first connects, after Get started, the teammate's trial) are owed on
