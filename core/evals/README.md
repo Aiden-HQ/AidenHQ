@@ -50,6 +50,9 @@ bun run eval --workload aiden --from 2026-12-05 --to 2026-12-07 --runtime codex 
   `missed`: lines with an outside read no recording answered), its outside reads (`reads_served`, `reads_missed`, `reads_box`),
   the cases with a shell miss and with a non-shell miss, Codex's own time per tool call (from its session log), and the score on
   the cases the loop's run covers alone, to compare with a loop baseline.
+- With `--dump <file>` (one model), each agent case's replay is also appended to `<file>.cases.ndjson` as it ends; a re-run with
+  the same `--dump` takes those cases as they are and replays the rest (the file goes when the dump is written). Every Docker
+  call the eval makes is bounded (2 minutes): a wedged Docker fails one call, not the run.
 - `--judge <model>[:effort]` sets the pairwise judge (default: the checker role). `--rejudge a.json,b.json --judge … --dump
   <out>` judges earlier single-model `--dump` files again with that judge, on the cases judged in all of them, rebuilding what the judge
   reads from each run with today's code: two arms (the loop and Codex) compare on the same cases with the same judge.

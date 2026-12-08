@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, realpathSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, realpathSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -56,6 +56,10 @@ type EvalOptions = {
   runtime?: "loop" | "codex";
   // The pairwise judge; default the checker role.
   judge?: Judge;
+  // Agent cases already replayed (by case id), taken as they are; `onCase` gets each new replay as it ends (`--dump`'s
+  // `.cases.ndjson`, so an interrupted run resumes where it stopped).
+  replayed?: ReadonlyMap<string, AidenReplay>;
+  onCase?: (r: AidenReplay) => void;
   log?: (msg: string, fields?: Record<string, unknown>) => void;
 };
 
@@ -388,7 +392,13 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
           const score = scoreIntake({ items: refs.items, run1: got1, run2: got2, judged, state: r1, closed: closedOnEvidence(store.outcomes, agent), coverage: coverage.rate, days });
           return { ...base, window: { from: o.from, to: o.to, days }, coverage, cost: costOf(r1.runs), score };
         }
-        const runs = await pool(cases, o.concurrency ?? 4, (c: EvalCase) => replayAiden({ ...deps, models: m1, ...(model ? { model } : {}) }, c));
+        const runs = await pool(cases, o.concurrency ?? 4, async (c: EvalCase) => {
+          const done = o.replayed?.get(c.id);
+          if (done) return done;
+          const r = await replayAiden({ ...deps, models: m1, ...(model ? { model } : {}) }, c);
+          o.onCase?.(r);
+          return r;
+        });
         const verdicts = new Map<string, JudgeVerdict>();
         const byId = new Map(cases.map((c) => [c.id, c]));
         // What the judge read, per case, for the dump: the verdict and its reason beside both outcomes as given.
@@ -552,7 +562,18 @@ if (import.meta.main) {
   const inGit = (dir: string) => spawnSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { stdio: "ignore" }).status === 0;
   if (values.dump && (!dump || existsSync(dump) || inGit(dirname(dump)))) throw new Error("--dump must name a new file in an existing folder outside any Git worktree");
   const details: unknown[] = [];
+  // Each agent case's replay as it ends, beside the dump: a re-run with the same `--dump` takes those and replays the rest.
+  const partial = dump && !values.model?.includes(",") ? `${dump}.cases.ndjson` : undefined;
+  const replayed = new Map<string, AidenReplay>();
+  if (partial && existsSync(partial)) {
+    for (const line of readFileSync(partial, "utf8").split("\n").filter(Boolean)) {
+      // as: our own file, written below from the replay's own result.
+      const r = JSON.parse(line) as AidenReplay;
+      replayed.set(r.id, r);
+    }
+  }
   const reports = await runEval({
+    ...(partial ? { replayed, onCase: (r: AidenReplay) => appendFileSync(partial, `${JSON.stringify(r)}\n`, { mode: 0o600 }) } : {}),
     ...(dump ? { onDetail: (d: unknown) => details.push(d) } : {}),
     workload,
     from: values.from,
@@ -570,6 +591,7 @@ if (import.meta.main) {
   if (dump) {
     // A new private file: an existing one is never truncated.
     writeFileSync(dump, JSON.stringify({ workload, from: values.from, to: values.to, details }), { mode: 0o600, flag: "wx" });
+    if (partial) rmSync(partial, { force: true });
   }
   for (const r of reports) {
     if (!textFree(r)) throw new Error("the report carries text: refusing to print it");
