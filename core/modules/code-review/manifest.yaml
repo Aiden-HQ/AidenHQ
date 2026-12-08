@@ -94,7 +94,7 @@ worker:
 # review reads its PR's head and base with github_issue_read (code takes those fields alone).
 calls:
   as: review-status
-  github: [github_pr_files, github_issue_read, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, setup_pending, pr_setup]
+  github: [github_pr_files, github_pr_threads, repo_permission, github_issue_read, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, setup_pending, pr_setup]
 # The commit status is written only by this module's own subscriber (the `calls` grant above), never by an agent that reads
 # untrusted pull request text.
 # The module's own event: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts).
@@ -194,6 +194,10 @@ agents:
     connections:
       github:
         - github_pr_files
+        # A finding thread's first comment, to tie a reply that answers it to the review this module posted (src/subscriber.ts onReply).
+        - github_pr_threads
+        # Whether a reply's author has write access, when they are not the PR's author.
+        - repo_permission
         - github_issue_read
         - github_commit_status
         - github_pr_review
