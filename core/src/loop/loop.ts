@@ -70,7 +70,8 @@ export function createLoop(d: LoopDeps): {
       const inbox = codexInbox({ store, attests: d.attests, facts: d.facts });
       const run = runs ? createCodexBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, inbox, prompt: d.codexPrompt ?? legacyTurn, ...(deploy ? { deploy } : {}) }) : undefined;
       if (!run) d.log("loop: this kernel runs no agent computers: no agent can run", {});
-      // A kernel with computers closes the owner's "need agent computers" task with its first run in each workspace.
+      const WAITS_FOR_COMPUTERS = "**Waiting:** this server runs no agent computers right now, and every agent runs in its computer. This answer comes once they run again (see Needs you).";
+// A kernel with computers closes the owner's "need agent computers" task with its first run in each workspace.
       const cleared = new Set<string>();
       const boxed: AttemptBody | undefined = run
         ? async (a) => {
@@ -90,6 +91,9 @@ export function createLoop(d: LoopDeps): {
           (async (a) => {
             d.log("loop: an agent's run can't start: this kernel runs no agent computers", { task: a.task });
             await a.act("no-computers", (w) => raiseNoComputers(w));
+            // A chat says at once why its answer waits, where the owner is looking.
+            const { rows } = await store.pool.query("select chat_agent is not null as chat from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task]);
+            if (rows[0]?.chat === true) await a.notice("no-computers", WAITS_FOR_COMPUTERS);
             await settleAsked(a, store);
             for (let i = 0; ; i++) {
               const due = z.number().parse(await a.step(`no-computers:${i}:due`, async () => d.now().getTime() + 300_000));

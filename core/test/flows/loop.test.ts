@@ -3,7 +3,8 @@ import { SandboxId, TaskId } from "../../src/kinds/index.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { AgentPage, boardRoutes, isRaw } from "../../src/board/index.ts";
 import { sandboxCaller } from "../../src/sandbox/index.ts";
-import { assign, createTask, resumeWait } from "../../src/work/index.ts";
+import { assign, comment, createTask, resumeWait } from "../../src/work/index.ts";
+import { channelChat } from "../chat-fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { raiseNoComputers } from "../../src/loop/index.ts";
 import { until } from "../until.ts";
@@ -415,6 +416,12 @@ test("a kernel with no agent computers holds each run with its work owed, and te
   for (const task of tasks) expect((await w.q("select fails, acked < revision as owed from core.pending where task_id = $1", [task]))[0]).toEqual({ fails: 0, owed: true });
   const told = await w.q("select t.title, t.status, t.labels, t.assignee_user_id from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'core:no-computers'");
   expect(told).toEqual([{ title: "Agent runs need agent computers", status: "open", labels: ["needs-response"], assignee_user_id: w.ownerId }]);
+  // A chat says why its answer waits.
+  const chat = await w.task(agent, { title: "chat" });
+  await channelChat(w.q, agent, chat);
+  const by = w.owner;
+  await w.tx((x) => comment(x, chat, { body: "hello?", by }));
+  await until("the chat says why", async () => (await w?.q("select 1 from core.comments where task_id = $1 and kind = 'notice' and body like '%no agent computers%'", [chat]))?.length || undefined);
 });
 
 test("the first agent run of a kernel with computers closes the owner's task about them", async () => {
