@@ -16,7 +16,6 @@ agents:
       - engineering.build-app
       - engineering.dependabot
       - engineering.fleet-change
-      - engineering.forks
       - engineering.publish
       - engineering.supply-chain
       - engineering.engineering-standards

@@ -33,8 +33,7 @@ and what it affects. Rollback is the previous value, changed the same way.
   on the board's Modules page. Your own
   skills and routines are `library_change`.
 - The product pin (`product:`) is the updater's: a release is installed by the nightly update (`auto_update`) or the owner's
-  Update now, so there is no pin to bump. Forks (skill `forks`) are the
-  owner's: say what is ready and leave them.
+  Update now, so there is no pin to bump.
 
 ## The product repo
 

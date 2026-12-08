@@ -34,7 +34,7 @@ export async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unkno
 // ---- legacy files
 
 const ModulesJson = z.array(z.object({ name: z.string(), enabled: z.boolean() }));
-const Instance = z.object({ settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional(), teams: z.record(z.string(), z.unknown()).nullish(), overrides: z.object({ agents: z.record(z.string(), z.record(z.string(), z.unknown()).nullish()).nullish() }).loose().nullish() });
+const Instance = z.object({ product_fork: z.unknown().optional(), modules: z.array(z.unknown()).nullish(), settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional(), teams: z.record(z.string(), z.unknown()).nullish(), overrides: z.object({ agents: z.record(z.string(), z.record(z.string(), z.unknown()).nullish()).nullish() }).loose().nullish() });
 export const GrantsJson = z.object({
   agents: z.record(z.string(), z.object({ key: z.string(), tools: z.record(z.string(), z.array(z.string())).default({}) })).default({}),
   routine_keys: z.record(z.string(), z.string()).default({}),
@@ -278,6 +278,17 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   for (const key of Object.keys(edge).filter((k) => !(k in EDGE_SETTINGS))) {
     counts.legacy++;
     list("setting", `edge.${key}`, EDGE_DROPPED[key] ?? "no setting of the new core holds it: not carried", "edge");
+  }
+  // Forks are dropped (owner, 2026-12-08): the core runs official code only, so a legacy `product_fork:` or a module's `fork:`
+  // is not carried and is listed with the commit it ran.
+  const forkAt = (f: unknown) => { const p = z.object({ sha: z.string().optional(), upstream_pr: z.string().optional() }).loose().safeParse(f).data; return `${p?.sha ? ` at ${p.sha.slice(0, 12)}` : ""}${p?.upstream_pr ? ` (upstream ${p.upstream_pr})` : ""}`; };
+  const forks: [string, unknown][] = [
+    ...(instance?.product_fork != null ? [["product", instance.product_fork] as [string, unknown]] : []),
+    ...(instance?.modules ?? []).flatMap((m): [string, unknown][] => { const e = z.object({ id: z.string(), fork: z.unknown() }).loose().safeParse(m).data; return e && e.fork != null ? [[e.id, e.fork]] : []; }),
+  ];
+  for (const [ref, f] of forks) {
+    counts.legacy++;
+    list("fork", ref, `ran a fork${forkAt(f)}: forks are dropped in the new core, which runs the official code`, "fork");
   }
   // Legacy's CI runners: not an instance setting but the runner units the host had enabled, counted per org by the cutover verb.
   if (ctx.ciRunners) {

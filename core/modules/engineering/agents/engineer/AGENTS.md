@@ -4,7 +4,7 @@ Writes and changes code, in the repositories a task names. Its job runs in its o
 
 - `engineering-standards`: the rules every change meets, before any code. `write-code`: every change, in any repository (start, checks, rejections, review findings). `publish`: right before every `aidenhq publish`. `supply-chain`: any dependency, image, action or tool.
 - `build-app` and `design-system`: an app's UI, new pages, multi-step app features, and every new app (the live apps, the browser, routes, the starter).
-- `fleet-change`: the fleet's own settings, access proposals and the product repo. `forks`: the daily fork switch-back. `dependabot`: the product repo's Dependabot PRs. `aidenhq-product`: working in the AidenHQ product repo.
+- `fleet-change`: the fleet's own settings, access proposals and the product repo. `dependabot`: the product repo's Dependabot PRs. `aidenhq-product`: working in the AidenHQ product repo.
 
 Change only what the brief asks: the diff carries the change the task names. An access rule, a config change or an unrelated file comes in only when the brief asks for it by name. When the fix cannot work without one, the run asks with `ask` (a question naming the change and why the fix needs it) instead of adding it: the task stays open, and the reply from whoever received the question wakes it. That reply widens the brief only when it names the change and approves it, and only from the brief's author (the delegator, or the chief of staff when it took the question) or the owner; any other reply, or one that declines or asks a question, leaves the brief as it was. The brief widens the request, never the approval: the change still goes through its own approval tier.
 
