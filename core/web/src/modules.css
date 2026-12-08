@@ -6,17 +6,6 @@
 .mods-search { flex: 0 1 300px; min-width: 0; margin-left: auto; padding: 6px 11px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--surface); font-size: var(--text-md); outline: none; transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
 .mods-search:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 
-.mods-banner-full { flex-basis: 100%; color: var(--text); }
-
-.mods-skeleton { min-height: 150px; }
-.mods-locked { display: inline-flex; align-items: center; gap: 5px; }
-.mods-foot-link { color: var(--bad-text); position: relative; z-index: 1; text-decoration: none; }
-.mods-foot-link:hover { text-decoration: underline; }
-.mods-foot-link.busy { color: var(--accent); }
-
-.mods-dialog p { margin: 0; line-height: 1.5; }
-.mods-dialog-actions { display: flex; align-items: center; gap: 8px; }
-
 /* ------------------------------------------------------------ a module's page */
 /* The page header (ui/PageHeader): a module's face is a rounded square, and its description may wrap. */
 .mods .ui-head-face { border-radius: 13px; }
@@ -46,10 +35,6 @@
 .mod-facts dt { color: var(--muted); }
 .mod-facts dd { margin: 0; overflow-wrap: anywhere; }
 .mod-none { color: var(--faint); }
-.mod-update { display: grid; gap: 8px; justify-items: start; }
-.mod-update p { color: var(--muted); }
-.mod-tags { display: flex; flex-wrap: wrap; gap: 4px 6px; }
-.mod-tag { font-size: var(--text-xs); padding: 1px 7px; border-radius: 5px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text); white-space: nowrap; }
 .mod-readme { margin: 0; white-space: pre-wrap; font: var(--text-sm)/1.55 var(--mono); color: var(--muted); max-height: 420px; overflow: auto; }
 .mod-source { font-size: var(--text-sm); color: var(--faint); overflow-wrap: anywhere; }
 
@@ -68,7 +53,6 @@
 .mod-share-form { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
 .mod-share-form .ui-field { flex: 1 1 200px; }
 .mod-share-list { margin: 0; padding-left: 18px; }
-.mod-share-file summary { cursor: pointer; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .mod-share-actions { display: flex; gap: 8px; }
 
 /* A module's Fleet page (ModuleView.tsx): the module's own view in a frame that fills the page's width; its height follows the

@@ -6,7 +6,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import qrcode from "qrcode-generator";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { connectionsApi, type ConnectionTile, type ConnectStarted, type PairStep } from "./kernel-connections";
-import { canSignIn, connectWord } from "./connection-groups";
 import { useEvents } from "./events";
 import { Banner, Button, Dialog, Field, Input, OptionCard, type ButtonVariant } from "./ui";
 import "./setup-flow.css";
@@ -24,28 +23,6 @@ export interface Connectable {
 const abs = (path: string) => new URL(path, location.href).href;
 const POLL_MS = 4_000;
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-/** What is waiting for a Connect, by module id: the connection and the kernel's word for it (Connect, Reconnect, Change access). */
-export function useConnectNeeded(): Map<string, { c: Connectable; word: string; connected?: true }> {
-  const [needed, setNeeded] = useState(new Map<string, { c: Connectable; word: string; connected?: true }>());
-  const load = () =>
-    connectionsApi.list().then(
-      (d) =>
-        setNeeded(
-          new Map(
-            [...d.tiles, ...d.added].flatMap((t) => {
-              const a = t.view.action;
-              if (!canSignIn(t) || !a || (a.kind !== "connect" && a.kind !== "reconnect")) return [];
-              return [[t.module, { c: { id: t.name, label: t.title, signin: t.signin }, word: connectWord(t), ...(t.view.state === "connected" ? { connected: true as const } : {}) }] as const];
-            }),
-          ),
-        ),
-      () => {},
-    );
-  useEvents(["connections"], load);
-  useEffect(() => void load(), []);
-  return needed;
-}
 
 /** A browser sign-in under way: the tab opened in the press's own task (a popup blocker allows that), sent to the vendor once the
  *  kernel answers, and closed if the start fails. Started by the click, so it runs exactly once per press. */

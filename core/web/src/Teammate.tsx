@@ -12,13 +12,13 @@ import { SkeletonLines } from "./Skeleton";
 import { TeammateReach } from "./TeammateReach";
 import { AgentMenu, statusLine } from "./Team";
 import { SavedReceipt, useLiveSave } from "./live-save";
+import { modelShort } from "./settings-format";
 import { Card, Disclosure, EmptyState, Face, Facts, Page, SectionCard, StatusDot, Tag, faceProps, faceStateOf, type TagTone } from "./ui";
 import { ago } from "./util";
 import "./team.css";
 
 const TASK_TONE: Record<string, [string, TagTone]> = { open: ["Open", "accent"], waiting_owner: ["Needs you", "needs"], done: ["Done", "ok"], cancelled: ["Stopped", "neutral"] };
 /** A short model name for the card: the id without its vendor and "latest". */
-const modelShort = (id: string) => (id ? id.split("/").at(-1)!.replace(/^~/, "").replace(/-latest$/, "") : "");
 
 type Toast = (text: string, action?: { label: string; run: () => void }) => void;
 

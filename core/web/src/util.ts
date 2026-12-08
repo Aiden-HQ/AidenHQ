@@ -1,7 +1,6 @@
-export { clockOpts, clockText, setTimeFormat, stampOpts } from "./time-format.js";
+export { clockOpts, setTimeFormat, stampOpts } from "./time-format.js";
 import { useEffect, useState } from "react";
 import { clockOpts, stampOpts } from "./time-format.js";
-import type { Assignee, Bucket, Card } from "./types.js";
 
 export function ago(iso: string, now = Date.now()): string {
   const s = Math.max(0, (now - Date.parse(iso)) / 1000);
@@ -26,11 +25,6 @@ export function elapsed(iso: string, now = Date.now()): string {
   return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 }
 
-/** "Researcher", or "Codex" for "Engineer · Codex (gpt-5.5, high effort)". */
-export function agentShort(agent: string): string {
-  return agent.replace(/^Engineer · /, "").replace(/ \(.*\)$/, "");
-}
-
 export function when(iso: string): string {
   return new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", ...clockOpts() });
 }
@@ -41,19 +35,6 @@ export const clockTime = (iso: string | Date, timeZone?: string) => new Date(iso
 /** An instant to the second, for a tooltip ("11/27/2026, 8:00:05 PM"). */
 export const stamp = (iso: string) => new Date(iso).toLocaleString(undefined, stampOpts());
 
-export const PRIORITIES = ["critical", "high", "medium", "low"] as const;
-export const PRIORITY_NAMES: Record<string, string> = { critical: "Urgent", high: "High", medium: "Normal", low: "Low" };
-
-/** Short names on cards: "Codex" for "Engineer · Codex". */
-export function shortName(a: Assignee | undefined): string {
-  if (!a) return "";
-  if (a.kind === "me") return "You";
-  return a.name.replace(/^Engineer · /, "");
-}
-
-/** What an agent is @-mentioned by: its name without spaces (the server matches it). */
-export const handleOf = (a: Assignee) => a.name.replace(/\s+/g, "");
-
 /** Labels that say where a task came from; the rest are shown as plain tags. */
 export const SOURCE_NAMES: Record<string, string> = {
   "needs-response": "Reply",
@@ -63,12 +44,6 @@ export const SOURCE_NAMES: Record<string, string> = {
   engineer: "Code",
   "needs-review": "Review",
 };
-
-export function matches(card: Card, q: string): boolean {
-  if (!q) return true;
-  const hay = `${card.title} ${card.identifier} ${card.labels.map((l) => l.name).join(" ")}`.toLowerCase();
-  return q.toLowerCase().split(/\s+/).every((w) => hay.includes(w));
-}
 
 /** "Oct 15" for a YYYY-MM-DD date (as written) or an instant (local). */
 export function shortDate(d: string): string {
@@ -99,22 +74,6 @@ export function addDays(d: string, n: number): string {
 export function todayIn(timeZone: string | undefined, at = new Date()): string {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(at).map((x) => [x.type, x.value]));
   return `${p.year}-${p.month}-${p.day}`;
-}
-
-/** When an instant falls, in the board's timezone: "today 8:00 AM", "tomorrow 8:00 AM", "Thu 8:00 AM" within a week, else "Oct 15, 8:00 AM". */
-export function dueWords(iso: string, timeZone: string | undefined, now = new Date()): string {
-  const at = new Date(iso);
-  const time = clockTime(at, timeZone);
-  const today = todayIn(timeZone, now), day = todayIn(timeZone, at);
-  if (day === today) return `today ${time}`;
-  if (day === addDays(today, 1)) return `tomorrow ${time}`;
-  if (day > today && day <= addDays(today, 6)) return `${at.toLocaleDateString(undefined, { weekday: "short", timeZone })} ${time}`;
-  return `${at.toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone })}, ${time}`;
-}
-
-/** Where Snooze parks a task until `date`: tomorrow waits in Tomorrow, 2 to 7 days out in Later, further out in Backlog. */
-export function parkBucket(today: string, date: string): Bucket {
-  return date <= addDays(today, 1) ? "tomorrow" : date <= addDays(today, 7) ? "later" : "backlog";
 }
 
 /** "Thu" for a date within a week of `today`, else "Oct 15". */
@@ -154,19 +113,6 @@ export const runAt = (iso: string, zone?: string) => {
   const day = dayOf(d) === dayOf(new Date()) ? "" : `${d.toLocaleDateString(undefined, { weekday: "short", timeZone })} `;
   return `${day}${clockTime(d, timeZone)}`;
 };
-
-/** A Source line's date ("2026-10-09") or zoned date and time ("2026-11-25T15:13Z", "…+04:00") as the drawer writes dates
- * (`when`, the time_format setting); null otherwise. A time with no zone has no defined clock, so it is shown as written. */
-export function sourceDate(v: string): string | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(Z|[+-]\d{2}:?\d{2}))?$/.exec(v.trim());
-  if (!m) return null;
-  if (!m[4]) {
-    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-    return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) });
-  }
-  const d = new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}${m[5]!.length === 5 ? `${m[5]!.slice(0, 3)}:${m[5]!.slice(3)}` : m[5]}`);
-  return Number.isNaN(d.getTime()) ? null : when(d.toISOString());
-}
 
 /** A media query, live: the phone layout is CSS, and the keys must know which column is in view. */
 export function useMedia(query: string) {
