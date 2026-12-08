@@ -4,15 +4,16 @@ import { appendFileSync, existsSync, lstatSync, renameSync, mkdirSync, realpathS
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { canonicalJson } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { fence, loadPrompts, loadSkills, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
 import { createModels, createOpenRouter, ROLES, type Models, type Provider } from "../src/models/index.ts";
-import { action, effectful, writes } from "./tool-map.ts";
+import { action, effectful, judgedArgs, writes } from "./tool-map.ts";
 import { agentOf, buildCases, coreUsed, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
 import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
 import { agentGrants, checkIns, fleetShape, connectionTools, defaultGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
-import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type CaseRun, type OpenTask, type ShellCounts } from "./tape.ts";
+import { evalDatabases, replayAiden, replayIntake, type AidenReplay, type Recorded, type CaseRun, type OpenTask, type ShellCounts } from "./tape.ts";
 import { codexEval } from "./codex.ts";
 
 // The recorded-task eval: `bun run eval --workload intake|aiden --from YYYY-MM-DD --to YYYY-MM-DD [--model <id|role>,…]
@@ -35,6 +36,10 @@ type EvalOptions = {
   // Model ids or role names; each runs in parallel. Default: the agent's default role pick.
   models?: string[];
   limit?: number;
+  // Only these cases (by id), when given: a proof run on chosen cases. Coverage then counts these alone.
+  cases?: readonly string[];
+  // A second sample of the same arm: its model answers are cached apart, so the run is a fresh draw (the ceiling's other run).
+  sample?: number;
   concurrency?: number;
   adminUrl: string;
   key: string;
@@ -166,46 +171,85 @@ const parseJSON = (s: string): unknown => {
   }
 };
 
-// "Did" holds only what took effect (recorded writes, delegated tasks; today's tape); "Asked" the calls as requested;
-// "Could not read" the reads the replay had no answer for (`not_recorded`), which the judge treats as the environment's limit.
-const outcomeText = (final: string | undefined, did: readonly string[], asked?: readonly string[], unread?: readonly string[]) =>
-  [
-    `Said: ${final ?? "(nothing)"}`,
-    `Did: ${did.join("; ") || "(nothing)"}`,
-    ...(asked ? [`Asked for (each may have been refused or failed): ${asked.join("; ") || "(nothing)"}`] : []),
-    ...(unread?.length ? [`Could not read (not_recorded): ${[...new Set(unread)].join("; ")}`] : []),
-  ].join("\n");
+// "Did" holds only what took effect (recorded writes, delegated tasks; today's tape); "Asked" the calls as requested that did
+// not. The reads the replay could not answer are not listed: only the replay can have them, so they would tell the judge which
+// side is the replay; they stay in the dump and the coverage counts (`tape_miss`, `covered_strict`).
+const outcomeText = (final: string | undefined, did: readonly string[], asked: readonly string[]) =>
+  [`Said: ${final ?? "(nothing)"}`, `Did: ${did.join("; ") || "(nothing)"}`, `Asked for (each may have been refused or failed): ${asked.join("; ") || "(nothing)"}`].join("\n");
 
 type AidenRef = Extract<EvalCase["reference"], { kind: "aiden" }>;
 /** What the judge reads of one case: the work, today's outcome, and the new run's (what took effect, and what else it asked for). */
-function judgeTexts(c: EvalCase & { reference: AidenRef }, r: Pick<AidenReplay, "writes" | "effects" | "actions" | "misses"> & { final?: string | undefined }, wrote: ReadonlySet<string>) {
+function judgeTexts(c: EvalCase & { reference: AidenRef }, r: Pick<AidenReplay, "writes" | "effects" | "actions"> & { final?: string | undefined; checked?: readonly Recorded[] | undefined }, wrote: ReadonlySet<string>) {
   const did = [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects];
   const now = outcomeText(
     r.final,
     did,
     // An action is "<tool> <args as JSON, capped>": a GET through a tool that also writes is a read. As on today's side,
     // only what did not take effect is listed as asked: a call already in "Did" is not listed twice.
-    beyond(r.actions.filter((a) => !/"method":\s*"(GET|HEAD)"/i.test(a) && (effectful(a.split(" ")[0] ?? "", {}) || wrote.has(a.split(" ")[0] ?? ""))), did),
-    r.misses,
+    // A wait that armed nothing only read a status: it is neither done nor asked.
+    beyond(
+      beyond(
+        r.actions.filter((a) => !/"method":\s*"(GET|HEAD)"/i.test(a) && (effectful(a.split(" ")[0] ?? "", {}) || wrote.has(a.split(" ")[0] ?? ""))),
+        (r.checked ?? []).map((w) => action(`${w.connection}.${w.tool}`, w.args)),
+      ),
+      did,
+    ),
   );
   return { work: workText(c), today: outcomeText(c.reference.final, c.reference.actions, c.reference.asked), now };
 }
 
-/** The calls in `asked` beyond those that took effect (`did`), each matched to the same call (tool and arguments, white space
- * aside; both are capped, so up to the shorter), one for one, in order. */
+// What took effect in the core, as the replay lists it, by the core tool that does it (a dump from before effects were named
+// by their tool says them in words).
+const EFFECT_WORDS: [RegExp, string][] = [
+  [/^filed a task for /, "core.task_create"],
+  [/^told the owner /, "core.notify"],
+  [/^closed this task as /, "core.task_close"],
+];
+/** An action or effect as `tool` and its canonical arguments (`key`, `args`; none when cut short), white space aside. */
+function judged(s: string): { tool: string; key?: string; args?: Record<string, unknown>; flat: string } {
+  const named = EFFECT_WORDS.find(([re]) => re.test(s));
+  if (named) return { tool: named[1], flat: s.replace(/\s+/g, "") };
+  const at = s.indexOf(" ");
+  const tool = at < 0 ? s : s.slice(0, at);
+  const rest = at < 0 ? "" : s.slice(at + 1);
+  let args: unknown;
+  try {
+    args = judgedArgs(JSON.parse(rest));
+  } catch {
+    args = undefined;
+  }
+  const obj = z.record(z.string(), z.unknown()).safeParse(args).data;
+  return { tool, ...(args !== undefined ? { key: canonicalJson(args) } : {}), ...(obj ? { args: obj } : {}), flat: rest.replace(/\s+/g, "") };
+}
+
+/**
+ * The calls in `asked` beyond those that took effect (`did`), one for one, in order: first each matched to the same call (tool
+ * and canonical arguments, so key order, white space and an instant's form aside; a capped one up to the shorter); then a core
+ * call to an effect of its tool whose shared arguments agree (the core states what took effect in its own terms: a close
+ * without its note); then to any effect of its tool left (a forgotten fact quoted in part).
+ */
 export function beyond(asked: readonly string[], did: readonly string[]): string[] {
-  const key = (s: string) => s.replace(/\s+/g, "");
-  const same = (a: string, b: string) => {
+  const left = did.map(judged);
+  const prefix = (a: string, b: string) => {
     const n = Math.min(a.length, b.length);
     return a.slice(0, n) === b.slice(0, n);
   };
-  const left = did.map(key);
-  return asked.filter((a) => {
-    const i = left.findIndex((d) => same(key(a), d));
-    if (i < 0) return true;
-    left.splice(i, 1);
-    return false;
-  });
+  const agree = (a: Record<string, unknown> | undefined, b: Record<string, unknown> | undefined) =>
+    a !== undefined && b !== undefined && Object.keys(a).every((k) => !(k in b) || canonicalJson(a[k]) === canonicalJson(b[k]));
+  const asks = asked.map((a) => ({ a, j: judged(a), done: false }));
+  const pass = (fits: (j: ReturnType<typeof judged>, d: ReturnType<typeof judged>) => boolean) => {
+    for (const x of asks) {
+      if (x.done) continue;
+      const i = left.findIndex((d) => d.tool === x.j.tool && fits(x.j, d));
+      if (i < 0) continue;
+      left.splice(i, 1);
+      x.done = true;
+    }
+  };
+  pass((j, d) => (d.key !== undefined && j.key !== undefined ? d.key === j.key : prefix(d.flat, j.flat)));
+  pass((j, d) => j.tool.startsWith("core.") && agree(j.args, d.args));
+  pass((j) => j.tool.startsWith("core."));
+  return asks.filter((x) => !x.done).map((x) => x.a);
 }
 
 /** The work as the judge reads it: the task, its conversation, then what started this run, in the core's terms. */
@@ -215,7 +259,17 @@ const workText = (c: EvalCase) =>
     ...c.task.comments.map((l) => `${l.label}: ${l.text}`),
     ...(c.trigger.kind === "schedule" ? [`A scheduled run (${c.trigger.name}) handed over this task.`] : c.trigger.kind === "module" ? ["A module filed this task for the agent."] : []),
     ...c.inputs.map((n) =>
-      n.kind === "owner" ? `${c.ownerName}: ${n.text ?? ""}` : n.kind === "reminder" ? `The agent's own reminder came due: ${n.text ?? ""}` : n.kind === "notice" ? `A module's notice on the task: ${n.text ?? ""}` : n.kind === "unblocked" ? "What this task was blocked on has closed." : `Request: ${n.text ?? ""}`,
+      n.kind === "owner"
+        ? `${c.ownerName}: ${n.text ?? ""}`
+        : n.kind === "reminder"
+          ? `The agent's own reminder came due: ${n.text ?? ""}`
+          : n.kind === "notice" || n.kind === "github"
+            ? `A module's notice on the task: ${n.text ?? ""}`
+            : n.kind === "deployed"
+              ? `A module's notice on the task: a deploy settled${n.repo ? ` on ${n.repo}` : ""}, to ask whether it carries ${n.text ?? ""}.`
+              : n.kind === "unblocked"
+                ? "What this task was blocked on has closed."
+                : `Request: ${n.text ?? ""}`,
     ),
   ].join("\n\n");
 
@@ -274,9 +328,11 @@ function openAtStart(s: Store, from: string): OpenTask[] {
 }
 
 /** How many eligible jobs of a window have a tape the new core can serve, and why the rest are not: no model call, no database. */
-async function coverageOnly(o: Pick<EvalOptions, "workload" | "from" | "to" | "files" | "modulesDir" | "runtime">) {
+async function coverageOnly(o: Pick<EvalOptions, "workload" | "from" | "to" | "files" | "modulesDir" | "runtime" | "prompt">) {
   const store = await readStore(o.files ?? defaultFiles(STORE_DIR, o.from, o.to));
-  const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR), { shell: o.runtime === "codex" });
+  const modulesDir = o.modulesDir ?? MODULES_DIR;
+  const shipped = o.prompt !== "legacy" && shippedAgent(modulesDir, agentOf(o.workload)) !== undefined;
+  const built = buildCases(store, o.workload, o.from, o.to, checkIns(modulesDir), { shell: o.runtime === "codex", shipped });
   return {
     workload: o.workload,
     eligible: built.cases.length + built.uncovered.length,
@@ -293,15 +349,17 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const codex = o.runtime === "codex";
   // Intake's replay runs its batches in order on one task state; the Codex runtime replays one case per world.
   if (codex && o.workload === "intake") throw new Error("--runtime codex replays agent jobs, not Intake's batches");
-  const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR), { shell: codex });
+  const runsShipped = o.prompt !== "legacy" && shippedAgent(o.modulesDir ?? MODULES_DIR, agentOf(o.workload), o.instanceDir) !== undefined;
+  const built = buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR), { shell: codex, shipped: runsShipped });
   // The cases the loop's own run covers (no shell): the Codex run is also scored on these, to compare with a loop baseline.
-  const loopCases = codex ? new Set(buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR)).cases.map((c) => c.id)) : undefined;
+  const loopCases = codex ? new Set(buildCases(store, o.workload, o.from, o.to, checkIns(o.modulesDir ?? MODULES_DIR), { shipped: runsShipped }).cases.map((c) => c.id)) : undefined;
   // Every recorded day is run; fewer than MIN_DAYS stop the run before any spend.
   const recordedDays = new Set([...built.cases, ...built.uncovered].map((c) => c.day)).size;
   if (recordedDays < MIN_DAYS && !o.allowSmall) throw new Error(`only ${recordedDays} recorded day(s) in the window; ${MIN_DAYS} are needed`);
   // `--limit` takes the first n eligible jobs by time, covered or not, so coverage keeps one denominator.
   const eligibleJobs = [...built.cases.map((c) => ({ at: c.at, c })), ...built.uncovered.map((u) => ({ at: u.at, u }))].sort((a, b) => a.at - b.at);
-  const chosen = o.limit ? eligibleJobs.slice(0, o.limit) : eligibleJobs;
+  const picked = o.cases ? eligibleJobs.filter((x) => o.cases?.includes("c" in x ? x.c.id : x.u.id)) : eligibleJobs;
+  const chosen = o.limit ? picked.slice(0, o.limit) : picked;
   const cases = chosen.flatMap((x) => ("c" in x ? [x.c] : []));
   const uncovered = chosen.flatMap((x) => ("u" in x ? [x.u] : []));
   const eligible = cases.length + uncovered.length;
@@ -341,13 +399,14 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   const reports = Promise.all(
     (o.models?.length ? o.models : ["default"]).map(async (named) => {
       const choice = ROLES.some((r) => r === named) ? `role:${named}` : named;
-      const [m1, m2] = await Promise.all([evalModels(o, "1"), evalModels(o, "2")]);
+      const ns = (n: string) => (o.sample ? `${n}.sample${o.sample}` : n);
+      const [m1, m2] = await Promise.all([evalModels(o, ns("1")), evalModels(o, ns("2"))]);
       try {
         const pick = m1.resolve(choice);
         const model = choice === "role:default" ? undefined : pick;
         // A case counts once, from every replay of it: a failed or unsettled run, or no verdict, leaves it uncovered. A case
-        // whose agent read something the tape never recorded is judged all the same (the read answered `not_recorded`, and the
-        // judge counts that as the environment's limit); `covered_strict` leaves those out.
+        // whose agent read something the tape never recorded is judged all the same (the read answered `not_recorded`; the judge
+        // is not told, so it reads both sides alike); `covered_strict` leaves those out.
         const coverageOf = (all: readonly CaseRun[], unscored: ReadonlySet<string> = new Set()) => {
           const failed = new Set(all.filter((r) => r.failed).map((r) => r.id));
           const miss = new Set(all.filter((r) => r.misses.length && !failed.has(r.id)).map((r) => r.id));
@@ -382,11 +441,8 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
           const judged = new Map<string, boolean>();
           const reasons = new Map<string, JudgeVerdict>();
           let unscoredItems = 0;
-          // The reads the deciding batch could not answer go with its decision, as on Aiden's side.
-          const unread = new Map(r1.runs.map((r) => [r.id, r.misses]));
           await pool(toJudge(refs.items, got1), o.concurrency ?? 4, async (it: ItemRef) => {
-            const misses = [...new Set(unread.get(it.run) ?? [])];
-            const now = [`Decision: ${got1.get(it.item) ?? "missing"}`, ...(misses.length ? [`Could not read (not_recorded): ${misses.join("; ")}`] : [])].join("\n");
+            const now = `Decision: ${got1.get(it.item) ?? "missing"}`;
             const v = await judge(m1, { id: it.item, work: `One incoming item to triage:\n${refText.get(it.item) ?? ""}`, today: `Decision: ${it.reference}`, now }, o.judge);
             // A verdict the judge never gave counts as a miss, and is reported as unscored.
             if (!v) unscoredItems++;
@@ -470,6 +526,7 @@ const DumpRun = z.looseObject({
   failed: z.string().optional(),
   final: z.string().optional(),
   writes: z.array(z.object({ connection: z.string(), tool: z.string(), args: z.unknown() })),
+  checked: z.array(z.object({ connection: z.string(), tool: z.string(), args: z.unknown() })).optional(),
   effects: z.array(z.string()),
   actions: z.array(z.string()),
   misses: z.array(z.string()),
@@ -499,20 +556,70 @@ function instanceInputs(dir: string): string {
   return h.digest("hex");
 }
 
-// `self`: the replay ceiling. Each case's legacy outcome is judged against itself, so the share shows the judge's own
-// position bias (about 0.5 when it has none).
-async function rejudge(o: { dumps: readonly z.infer<typeof RejudgeDump>[]; judge: Judge; key: string; cacheDir: string; concurrency?: number; self?: boolean }) {
+// `self`: each case's legacy outcome is judged against itself, so the share shows the judge's own position bias (about 0.5
+// when it has none). `pair`: the replay ceiling. Two runs of one arm (a second `--sample`) are judged against each other, the
+// first in today's place: an equal agent's share is about 0.5 by symmetry, so what tells is how often the judge still picks a
+// side (`decisive`), and on how many cases the two runs' own verdicts against today differ (`flips`): the noise floor.
+async function rejudge(o: { dumps: readonly z.infer<typeof RejudgeDump>[]; judge: Judge; key: string; cacheDir: string; concurrency?: number; self?: boolean; pair?: boolean }) {
   const [first] = o.dumps;
   if (!first || o.dumps.some((d) => d.workload !== first.workload || d.from !== first.from || d.to !== first.to)) throw new Error("--rejudge takes dumps of one workload and window");
   const judgedIn = (d: z.infer<typeof RejudgeDump>) => new Set(Object.entries(d.details[0].extra.verdicts).flatMap(([id, v]) => (v.winner ? [id] : [])));
   const store = await readStore(defaultFiles(STORE_DIR, first.from, first.to));
   const ins = checkIns(MODULES_DIR);
-  const all = [...buildCases(store, first.workload, first.from, first.to, ins).cases, ...buildCases(store, first.workload, first.from, first.to, ins, { shell: true }).cases];
+  // Every case either arm could have run: the judge's texts need no handbook.
+  const all = [...buildCases(store, first.workload, first.from, first.to, ins, { shipped: true }).cases, ...buildCases(store, first.workload, first.from, first.to, ins, { shell: true, shipped: true }).cases];
   const byId = new Map(all.map((c) => [c.id, c]));
   const judged = o.dumps.map(judgedIn);
   const shared = [...(judged[0] ?? [])].filter((id) => judged.every((j) => j.has(id)) && byId.get(id)?.reference.kind === "aiden");
   const models = await evalModels(o, "1");
   try {
+    if (o.pair) {
+      const [a, b] = o.dumps;
+      if (!a || !b || o.dumps.length !== 2) throw new Error("--pair judges two dumps of one arm against each other");
+      const runsOf = (d: z.infer<typeof RejudgeDump>) => new Map<string, DumpRun>(d.details[0].runs.filter((r) => !r.failed).map((r) => [r.id, r]));
+      const [ra, rb] = [runsOf(a), runsOf(b)];
+      // Each case judged three ways with the one judge: the second run against the first, and each against today (the flips).
+      const verdicts = new Map<string, JudgeVerdict & { first: string; second: string }>();
+      const baselines = new Map<string, { first_vs_today: string; second_vs_today: string }>();
+      await pool(shared, o.concurrency ?? 4, async (id) => {
+        const c = byId.get(id);
+        const [x, y] = [ra.get(id), rb.get(id)];
+        if (!c || !x || !y || c.reference.kind !== "aiden") return;
+        const ref = { ...c, reference: c.reference };
+        const [tx, ty] = [judgeTexts(ref, x, store.wrote), judgeTexts(ref, y, store.wrote)];
+        const hint = c.reference.nextOwnerComment;
+        const [v, vx, vy] = await Promise.all([
+          judge(models, { id, work: tx.work, today: tx.now, now: ty.now, hint }, o.judge),
+          judge(models, { id, work: tx.work, today: tx.today, now: tx.now, hint }, o.judge),
+          judge(models, { id, work: ty.work, today: ty.today, now: ty.now, hint }, o.judge),
+        ]);
+        if (v) verdicts.set(id, { ...v, first: tx.now, second: ty.now });
+        if (vx && vy) baselines.set(id, { first_vs_today: vx.winner, second_vs_today: vy.winner });
+      });
+      const scored = [...verdicts.values()];
+      const n = (w: JudgeVerdict["winner"]) => scored.filter((v) => v.winner === w).length;
+      const [wins, ties, losses] = [n("new"), n("tie"), n("today")];
+      const both = [...baselines.values()];
+      const flips = both.filter((v) => v.first_vs_today !== v.second_vs_today).length;
+      const shareOf = (k: "first_vs_today" | "second_vs_today") => (both.length ? both.reduce((t, v) => t + (v[k] === "new" ? 1 : v[k] === "tie" ? 0.5 : 0), 0) / both.length : 0);
+      return [
+        {
+          model: `${a.details[0].model} (2nd run vs 1st)`,
+          shared: shared.length,
+          scored: scored.length,
+          unscored: shared.length - scored.length,
+          wins,
+          ties,
+          losses,
+          share: scored.length ? (wins + ties / 2) / scored.length : 0,
+          decisive: scored.length ? (wins + losses) / scored.length : 0,
+          flips,
+          flipped_of: both.length,
+          vs_today: { first: shareOf("first_vs_today"), second: shareOf("second_vs_today") },
+          verdicts: Object.fromEntries([...verdicts].map(([id, v]) => [id, { ...v, ...baselines.get(id) }])),
+        },
+      ];
+    }
     const arms = await Promise.all(
       o.dumps.map(async (d) => {
         const runs = new Map<string, DumpRun>(d.details[0].runs.filter((r) => !r.failed).map((r) => [r.id, r]));
@@ -576,7 +683,7 @@ const Done = z.looseObject({
 
 if (import.meta.main) {
   const { values } = parseArgs({
-    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" }, dump: { type: "string" }, instance: { type: "string" }, runtime: { type: "string" }, judge: { type: "string" }, rejudge: { type: "string" }, prompt: { type: "string" }, self: { type: "boolean" } },
+    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" }, dump: { type: "string" }, instance: { type: "string" }, runtime: { type: "string" }, judge: { type: "string" }, rejudge: { type: "string" }, prompt: { type: "string" }, self: { type: "boolean" }, pair: { type: "boolean" }, cases: { type: "string" }, sample: { type: "string" } },
   });
   // `--rejudge a.json,b.json --judge <model>[:effort] --dump <out>`: earlier dumps judged again on their shared cases.
   if (values.rejudge) {
@@ -588,9 +695,9 @@ if (import.meta.main) {
       if (typeof raw === "object" && raw !== null && "workload" in raw && raw.workload === "intake") throw new Error("--rejudge judges agent jobs: an Intake dump holds item verdicts, not runs");
       return RejudgeDump.parse(raw);
     });
-    const out = await rejudge({ dumps, judge: parseJudge(values.judge), key: evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]), cacheDir: join(STORE_DIR, "eval-cache"), ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}), ...(values.self ? { self: true } : {}) });
-    writeFileSync(values.dump, JSON.stringify({ judge: values.judge, self: values.self === true, dumps: values.rejudge.split(","), results: out }), { mode: 0o600, flag: "wx" });
-    for (const r of out) console.log(JSON.stringify({ model: r.model, judge: values.judge, shared: r.shared, scored: r.scored, unscored: r.unscored, wins: r.wins, ties: r.ties, losses: r.losses, share: r.share }));
+    const out = await rejudge({ dumps, judge: parseJudge(values.judge), key: evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]), cacheDir: join(STORE_DIR, "eval-cache"), ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}), ...(values.self ? { self: true } : {}), ...(values.pair ? { pair: true } : {}) });
+    writeFileSync(values.dump, JSON.stringify({ judge: values.judge, self: values.self === true, pair: values.pair === true, dumps: values.rejudge.split(","), results: out }), { mode: 0o600, flag: "wx" });
+    for (const r of out) console.log(JSON.stringify({ model: r.model, judge: values.judge, shared: r.shared, scored: r.scored, unscored: r.unscored, wins: r.wins, ties: r.ties, losses: r.losses, share: r.share, ...("flips" in r ? { decisive: r.decisive, flips: r.flips, flipped_of: r.flipped_of, vs_today: r.vs_today } : {}) }));
     process.exit(0);
   }
   const workload = values.workload;
@@ -604,7 +711,7 @@ if (import.meta.main) {
   const instance = process.env["AIDENHQ_INSTANCE_REPO"];
   const repos: { product?: string; instance?: string } = { ...(product ? { product } : {}), ...(instance ? { instance } : {}) };
   if (process.argv.includes("--coverage")) {
-    console.log(JSON.stringify(await coverageOnly({ workload, from: values.from, to: values.to, ...(runtime ? { runtime } : {}) })));
+    console.log(JSON.stringify(await coverageOnly({ workload, from: values.from, to: values.to, ...(runtime ? { runtime } : {}), ...(prompt ? { prompt } : {}) })));
     process.exit(0);
   }
   const key = evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]);
@@ -619,7 +726,7 @@ if (import.meta.main) {
   const partial = dump && !values.model?.includes(",") ? `${dump}.cases.ndjson` : undefined;
   const replayed = new Map<string, AidenReplay>();
   // Its first line names the run it belongs to: a re-run with other settings never takes its cases.
-  const config = JSON.stringify({ workload, from: values.from, to: values.to, code: spawnSync("git", ["-C", import.meta.dirname, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim(), files: defaultFiles(STORE_DIR, values.from, values.to).map((f) => `${f.day}:${statSync(f.path).size}:${statSync(f.path).mtimeMs}`), model: values.model ?? "default", runtime: runtime ?? "loop", prompt: prompt ?? "core", repos, instance: values.instance ? { dir: values.instance, inputs: instanceInputs(values.instance) } : null, judge: values.judge ?? null });
+  const config = JSON.stringify({ workload, from: values.from, to: values.to, code: spawnSync("git", ["-C", import.meta.dirname, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim(), files: defaultFiles(STORE_DIR, values.from, values.to).map((f) => `${f.day}:${statSync(f.path).size}:${statSync(f.path).mtimeMs}`), model: values.model ?? "default", runtime: runtime ?? "loop", prompt: prompt ?? "core", repos, instance: values.instance ? { dir: values.instance, inputs: instanceInputs(values.instance) } : null, judge: values.judge ?? null, sample: values.sample ?? null });
   if (partial && existsSync(partial)) {
     if (lstatSync(partial).isSymbolicLink()) throw new Error(`${partial} is a link: refusing it`);
     const [head, ...lines] = readFileSync(partial, "utf8").split("\n");
@@ -645,6 +752,8 @@ if (import.meta.main) {
     to: values.to,
     ...(values.model ? { models: values.model.split(",") } : {}),
     ...(values.limit ? { limit: Number(values.limit) } : {}),
+    ...(values.cases ? { cases: values.cases.split(",") } : {}),
+    ...(values.sample ? { sample: Number(values.sample) } : {}),
     ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}),
     ...(values.instance ? { instanceDir: values.instance } : {}),
     ...(runtime ? { runtime } : {}),
@@ -662,7 +771,7 @@ if (import.meta.main) {
   }
   for (const r of reports) {
     if (!textFree(r)) throw new Error("the report carries text: refusing to print it");
-    const name = [new Date().toISOString().slice(0, 10), r.workload, r.window.from, r.window.to, r.model, r.effort || "none", ...(r.runtime ? [r.runtime] : []), ...(prompt ? ["legacy-prompt"] : []), ...(r.judge ? ["judge", r.judge.model, r.judge.effort] : [])].join("-").replace(/[^a-z0-9.-]/gi, "_");
+    const name = [new Date().toISOString().slice(0, 10), r.workload, r.window.from, r.window.to, r.model, r.effort || "none", ...(r.runtime ? [r.runtime] : []), ...(prompt ? ["legacy-prompt"] : []), ...(r.judge ? ["judge", r.judge.model, r.judge.effort] : []), ...(values.sample ? [`sample${values.sample}`] : []), ...(values.limit || values.cases ? ["partial"] : [])].join("-").replace(/[^a-z0-9.-]/gi, "_");
     const out = join(STORE_DIR, "reports", `${name}.json`);
     mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, `${JSON.stringify(r, null, 2)}\n`, { mode: 0o600 });

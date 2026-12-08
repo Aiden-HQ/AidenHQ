@@ -36,6 +36,8 @@ export type TaskSearch = (tx: Tx, ws: string, q: string, o: { limit: number; ope
 /** The fleet's flow over a window, as the Board draws it: totals, each declared journey, code churn and the latest tasks (one task's alone when `task` is given). */
 export type FlowRead = (tx: Tx, o: { ws: WorkspaceId; since: Date; limit: number; now: Date; task?: number }) => Promise<unknown>;
 
+/** Whether a loaded module holds a wait it armed for the task (its `hook:waits`): the core can't read modules' own tables. */
+export type TaskWaits = (task: TaskId) => Promise<boolean>;
 export type ToolEnv = {
   a: AttemptCtx;
   store: Store;

@@ -178,6 +178,30 @@ test("a batch restore verifies each thread: one left archived fails naming that 
   expect(JSON.stringify(r)).not.toContain("thread t-aaa");
 }, 60_000);
 
+test("a batch restore leaves out a thread that lost a message you read and says so in its result; the rest is restored", async () => {
+  g = await googleWorld();
+  const threads: Record<string, { id: string; messages: { id: string; threadId: string }[] }> = {
+    "t-aaa": { id: "t-aaa", messages: [{ id: "ma1", threadId: "t-aaa" }] },
+    "t-bbb": { id: "t-bbb", messages: [{ id: "mb1", threadId: "t-bbb" }] },
+  };
+  g.vendor.state.answer = (r) => {
+    const thread = decodeURIComponent(new URL(r.path, "http://x").searchParams.get("q") ?? "").replace(/^thread:/, "");
+    if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: threads[thread]?.messages ?? [] } };
+    const one = /\/messages\/(m[ab]1)$/.exec(path(r))?.[1];
+    if (r.method === "GET" && one) return { status: 200, body: { id: one, labelIds: ["INBOX"] } };
+    const resource = /\/threads\/([^/]+)$/.exec(path(r))?.[1];
+    if (r.method === "GET" && resource) return { status: 200, body: threads[resource] ?? { id: resource, messages: [] } };
+    return { status: 204 };
+  };
+  // t-bbb lost mb2, which the caller read: it is reported, never a refusal of the batch.
+  const r = await g.call("gmail_untrash", { threads: [{ thread_id: "t-aaa", message_ids: ["ma1"] }, { thread_id: "t-bbb", message_ids: ["mb1", "mb2"] }] });
+  expect(r).toMatchObject({ kind: "ok", result: { untrashed: ["t-aaa"], failed: [{ thread_id: "t-bbb", reason: expect.stringContaining("gone from the thread") }] } });
+  expect(writes(g).map(json)).toEqual([{ ids: ["ma1"], removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] }]);
+  // Every thread failing is refused, naming each.
+  expect(await g.call("gmail_restore_to_inbox", { threads: [{ thread_id: "t-bbb", message_ids: ["mb1", "mb2"] }] })).toMatchObject({ kind: "refused", why: expect.stringContaining("nothing was restored: t-bbb could not be restored") });
+  expect(writes(g)).toHaveLength(1);
+}, 60_000);
+
 test("restore-to-Inbox fails when Gmail's 200 left the thread archived, never reporting success", async () => {
   g = await googleWorld();
   g.vendor.state.answer = (r) => {

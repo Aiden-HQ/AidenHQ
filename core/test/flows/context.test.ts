@@ -264,6 +264,43 @@ test("thread follows revisions, not clocks", async () => {
   expect(seen[3]?.input.map(content).at(-1)).toBe("message C");
 });
 
+test("a task's thread is the newest comments within a character budget, each cut, the older ones counted, not the last 40", async () => {
+  w = await world();
+  const gate = Promise.withResolvers<void>();
+  const { agent, seen } = await recorder("long-thread", undefined, async (_a, n) => {
+    if (n === 1) await gate.promise;
+    return {};
+  });
+  const task = await w.task(agent);
+  // The earlier conversation, written while the first run waits: 62 short comments (legacy threads' median), oldest first.
+  const add = (bodies: string[], minutesAgo: number) =>
+    w.q(
+      `insert into core.comments (workspace_id, task_id, author, authority, body, at)
+       select $1, $2, $3, 'owner', b, now() - $5 * interval '1 minute' + n * interval '1 second' from unnest($4::text[]) with ordinality as x(b, n)`,
+      [w.ws, task, JSON.stringify(w.owner), bodies, minutesAgo],
+    );
+  await add(Array.from({ length: 62 }, (_, i) => `short ${i}`), 60);
+  gate.resolve();
+  await w.settled(task);
+  await say(task, "next");
+  await until("item 2 renders", async () => seen.length === 2);
+  const two = seen[1]?.input.map(content) ?? [];
+  for (let i = 0; i < 62; i++) expect(two).toContain(`short ${i}`);
+  expect(two.some((c) => c.includes("left out for length"))).toBe(false);
+
+  // Ten long comments before "next": each is cut to 6,000 characters, six fit the 40,000 budget after "next", and the rest
+  // (the four oldest long ones and the 62 short ones) are counted.
+  await w.settled(task, 2);
+  await add(Array.from({ length: 10 }, (_, i) => `long ${i}:${"x".repeat(7000)}`), 30);
+  await say(task, "again");
+  await until("item 3 renders", async () => seen.length === 3);
+  const three = seen[2]?.input.map(content) ?? [];
+  for (const n of [4, 5, 6, 7, 8, 9]) expect(three.some((c) => c.startsWith(`long ${n}:`) && c.endsWith("\n… (cut)") && c.length < 6100)).toBe(true);
+  for (const n of [0, 1, 2, 3]) expect(three.some((c) => c.startsWith(`long ${n}:`))).toBe(false);
+  expect(three).toContain("next");
+  expect(three).toContain("(66 older comments left out for length.)");
+});
+
 test("an agent's saved rules follow its handbook in the next work item's context", async () => {
   w = await world();
   const { agent, seen } = await recorder("ruled");

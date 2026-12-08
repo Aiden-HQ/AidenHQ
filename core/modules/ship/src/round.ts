@@ -10,7 +10,7 @@ export type Fix = "conflicts" | "ci" | "review" | "carry";
 /** What the approval check said, as Ship reads it (approval-carry's verdict reason): `outage` and `pending` are the checker's to finish, `person` needs a person's approval, `substantive` is a change a person must see. */
 export type Carry = "outage" | "person" | "substantive";
 /** The code-made writes Ship makes at most once per head. */
-export type Ask = "retarget" | "update" | "rerun" | "unwedge" | "title" | "fork_review";
+export type Ask = "retarget" | "update" | "rerun" | "unwedge" | "title" | "fork_review" | "approve" | "unapprove";
 /** The writes kept in `asks`: the code-made ones above, and one resolve of the open review threads per head. */
 export type Asked = Ask | "resolve";
 export type Book = {
@@ -103,7 +103,7 @@ export function wantedAll(s: Settings, f: Facts, b: Pick<Book, "carry" | "carryH
 const over = (cap: number | null, n: number) => cap !== null && n >= cap;
 
 /** A retarget or title edit not yet visible is asked again after a while, at most MAX_TRIES times at a head, then held. */
-function again(b: Book, ask: "retarget" | "title" | "fork_review", what: string, d: Decision, waiting: string): Decision {
+function again(b: Book, ask: "retarget" | "title" | "fork_review" | "approve" | "unapprove", what: string, d: Decision, waiting: string): Decision {
   if ((b.asked[ask] ?? Infinity) < ASK_AGAIN_MS) return { kind: "idle", why: waiting };
   return (b.tries[ask] ?? 0) >= MAX_TRIES ? { kind: "hold", hold: "stall", why: `${what} did not land after ${MAX_TRIES} asks` } : d;
 }
@@ -114,6 +114,9 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   if (!s.enabled) return { kind: "idle", why: "ship is off for this repo" };
   if (b.state === "stopped" || f.draft || f.labels.includes(s.stop_label)) return { kind: "idle", why: "stopped: a draft or the stop label" };
   if (b.state === "held") return { kind: "idle", why: "held for a person" };
+  // The App's approval of an earlier commit may still count for GitHub's rules (whoever merges): dismissed first, whatever else is
+  // being waited for, and before the PR is approved afresh or merges.
+  if (f.staleApproval) return again(b, "unapprove", "dismissing the App's earlier approval", { kind: "ask", ask: "unapprove" }, "the App's earlier approval is being dismissed");
   // A fork's code is a stranger's: code review reviews it before Ship does anything else with it (the review is asked at the head, and
   // its call must have delivered).
   if (b.fork && !b.landed.fork_review) return again(b, "fork_review", "code review's review of the fork", { kind: "ask", ask: "fork_review" }, "waiting for code review's review of the fork");
@@ -178,6 +181,16 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   if (f.behind) return behind();
   // After a person approved, no optional update: each push cancels an approval a repo's rules may count.
   if (s.rebase === "behind" && !f.approved && !b.fork && b.asked.update === undefined) return { kind: "ask", ask: "update" };
+  // Everything passes and the branch rules ask for an approving review: the GitHub App's approval where the tier's `approve` is `on`
+  // (`observe` only says it would), else a person's.
+  if (f.needsApproval) {
+    const approve = f.tier ? s.by_tier[f.tier].approve : "off";
+    // The App's own approval is on this head and the rules still ask for a review: another reviewer's, not a second one of ours.
+    if (f.appApproved) return { kind: "idle", why: "the App approved this head, and the branch rules still need another approving review from a person" };
+    if (approve === "off") return { kind: "idle", why: "waiting for a person's approving review" };
+    if (approve === "observe") return { kind: "idle", why: `tier \`${String(f.tier)}\`: the App would approve here (approve is observe), so a person's review is awaited` };
+    return again(b, "approve", "the App's approval", { kind: "ask", ask: "approve" }, "the App's approval was asked for at this head");
+  }
   // The code host's own verdict (checks, code review, receipts, the merge queue) comes first: a merge is asked only when it says merge.
   if (!f.ready) return { kind: "idle", why: "waiting for the code host's merge verdict" };
   // A repo code review doesn't watch has no tier: its own `unwatched` rule says whether Ship merges it.

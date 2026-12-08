@@ -90,13 +90,70 @@ test("the same read made again and again moves the run to a fresh routing sessio
   w = await loopWorld({ reads: () => ({ kind: "ok", result: "same" }) });
   const agent = await w.agent("a");
   await w.tool(agent, "slack", "read");
-  const again = (id: string) => ({ events: calls(fnCall(id, "slack__read", "{}")) });
+  const again = (id: string) => ({ events: calls(fnCall(id, "slack__read", '{"q":"x"}')) });
   w.or.reply(again("r1"), again("r2"), again("r3"), { events: answer("done") });
   await w.settled(await w.task(agent));
   const sessions = w.or.requests.filter((r) => r.path === "/responses").map((r) => r.headers.get("x-session-id"));
   // Three identical reads ran on the agent's session; the call after the third goes out on a fresh one.
   expect(sessions.slice(0, 3)).toEqual([`aidenhq:${agent}`, `aidenhq:${agent}`, `aidenhq:${agent}`]);
   expect(sessions[3]).toStartWith(`aidenhq:${agent}:`);
+});
+
+test("a bare read repeated back to back is answered as lost arguments and routed afresh; a retry after a failed one runs", async () => {
+  let ran = 0;
+  let fail = true;
+  w = await loopWorld({
+    reads: () => {
+      ran++;
+      if (fail) {
+        fail = false;
+        return { kind: "failed", error: "upstream timed out" };
+      }
+      return { kind: "ok", result: "this task" };
+    },
+  });
+  const agent = await w.agent("a");
+  await w.tool(agent, "slack", "read");
+  const bare = (...ids: string[]) => ({ events: calls(...ids.map((id) => fnCall(id, "slack__read", "{}"))) });
+  // A failed bare read, its retry, then the same bare read twice in one batch and once more in the next.
+  w.or.reply(bare("r1"), bare("r2"), bare("r3", "r4"), bare("r5"), { events: answer("done") });
+  await w.settled(await w.task(agent));
+  const sent = w.or.requests.filter((r) => r.path === "/responses");
+  const outs = inputOf(sent[4]?.body ?? {}).filter((i) => i["type"] === "function_call_output");
+  expect(outs.map((i) => String(i["output"]))).toEqual([
+    expect.stringContaining("upstream timed out"),
+    expect.stringContaining("this task"),
+    expect.stringMatching(/^error: empty_args: .*slack__read/),
+    expect.stringMatching(/^error: empty_args: /),
+    expect.stringMatching(/^error: empty_args: /),
+  ]);
+  expect(ran).toBe(2);
+  // The batch with the lost call goes out on a fresh routing session.
+  expect(sent.slice(0, 3).map((r) => r.headers.get("x-session-id"))).toEqual([`aidenhq:${agent}`, `aidenhq:${agent}`, `aidenhq:${agent}`]);
+  expect(sent[3]?.headers.get("x-session-id")).toStartWith(`aidenhq:${agent}:`);
+});
+
+test("a bare read after a write runs again: the write may have changed its answer", async () => {
+  let ran = 0;
+  w = await loopWorld({ reads: () => (ran++, { kind: "ok", result: "this task" }) });
+  const agent = await w.agent("a");
+  await w.tool(agent, "slack", "read");
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'task_comment')", [w.ws, agent]);
+  w.or.reply({ events: calls(fnCall("r1", "slack__read", "{}"), fnCall("p1", "core__task_comment", '{"body":"noted"}')) }, { events: calls(fnCall("r2", "slack__read", "{}")) }, { events: answer("done") });
+  await w.settled(await w.task(agent));
+  expect(ran).toBe(2);
+});
+
+test("a final promising a follow-up is not sent back when a module holds a wait for the task", async () => {
+  const asked: string[] = [];
+  w = await loopWorld({ waits: async (task) => (asked.push(task), true) });
+  const agent = await w.agent("a");
+  w.or.reply({ events: answer("Merged, not live yet: I'll check again once it deploys.") });
+  const task = await w.task(agent);
+  await w.settled(task);
+  expect(asked).toEqual([task]);
+  expect(w.or.requests.filter((r) => r.path === "/responses")).toHaveLength(1);
+  expect((await w.comments(task)).map((c) => c.body)).toEqual(["Merged, not live yet: I'll check again once it deploys."]);
 });
 
 test("a run that closes its task with a note and ends with a reply posts the reply once", async () => {

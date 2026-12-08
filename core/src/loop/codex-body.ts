@@ -5,6 +5,7 @@ import { AgentModels } from "../models/index.ts";
 import { sandboxIdOf, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
 import { heldUnarmed, NO_WORK_RETRIES, NO_WORK_STOPPED } from "./body.ts";
+import type { TaskWaits } from "./core-kit.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE } from "./chat.ts";
 import type { codexInbox } from "./codex-input.ts";
 import { RunState } from "./codex-tools.ts";
@@ -57,6 +58,7 @@ export type CodexBodyDeps = ContextDeps &
     prompt: CodexPrompt;
     // The comments the box's turn read mid-run become part of the run's work item when it ends done (codex-input.ts).
     inbox: Pick<ReturnType<typeof codexInbox>, "settle">;
+    waits?: TaskWaits;
   };
 
 const SILENT = /\n\s*NO_REPLY\s*$/;
@@ -202,7 +204,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         }
         // A final that promises a follow-up with nothing armed to wake the task goes back once, on the same thread, to arm it.
         armedBefore ||= state.armed === true;
-        if (!followUp && !chat && end.exit === "done" && !armedBefore && !state.close && FOLLOW_UP.test(end.final) && z.boolean().parse(await a.step(`codex:${turn}:followup`, () => heldUnarmed(store, a)))) {
+        if (!followUp && !chat && end.exit === "done" && !armedBefore && !state.close && FOLLOW_UP.test(end.final) && z.boolean().parse(await a.step(`codex:${turn}:followup`, () => heldUnarmed(store, a, d.waits)))) {
           followUp = true;
           carry();
           turn++;

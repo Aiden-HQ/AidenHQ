@@ -90,5 +90,5 @@ test("a reconcile asks Slack again, so a sign-in moved to another workspace chan
   // Between reconciles the identity is remembered; a reconcile (scopes) refreshes it and records the mapping.
   expect((await env.identity()).team).toBe("T1");
   expect((await env.identity(true)).team).toBe("T2");
-  expect(h.sql.map((q) => q.params)).toEqual([["default", "T1"], ["default", "T2"]]);
+  expect(h.sql.map((q) => q.params)).toEqual([["default", "T1", "UME"], ["default", "T2", "UME"]]);
 });

@@ -83,3 +83,13 @@ test("sources, connections down and the wake framing render only when they apply
   expect(blocks[5]?.match(/A reminder/g)).toHaveLength(1);
   expect(contextBlocks(ctx())).toHaveLength(3);
 });
+
+test("a task's thread cuts each comment and notes those left out; a chat's history keeps each message whole", () => {
+  const long = `${"y".repeat(7000)}END`;
+  const c = ctx({ thread: [{ from: "owner", label: "", sender: "", text: long }], threadLeftOut: 3 });
+  const task = render(c, { chat: false }).input.map((i) => String(i.content));
+  expect(task).toContain("(3 older comments left out for length.)");
+  expect(task.find((t) => t.startsWith("yyy"))).toBe(`${"y".repeat(6000)}\n… (cut)`);
+  const chat = render(ctx({ thread: [{ from: "owner", label: "", sender: "", text: long }] }), { chat: true }).input.map((i) => String(i.content));
+  expect(chat).toContain(long);
+});
