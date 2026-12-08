@@ -282,15 +282,17 @@ export function namedKeys(keys: string[], keyCap = 120, listCap = 160): string {
 const CHECK_LIST_CAP = 2000;
 
 /** The "Fleet Ops: check" task's description: fixed text plus the batch's cleaned keys, never an incident's `reason` (it can
- * quote ingest and alert text) and never agent-written text. */
+ * quote ingest and alert text) and never agent-written text. A `quality:` key carries a deployed app's health-check name, so the
+ * key list is fenced as data of its own: an app names its checks, and a name shaped like an instruction must not read as one from
+ * the task. */
 export function checkDescription(body: { incidents: { key: string; critical?: boolean }[]; recovered: { key: string }[] }): string {
   const critical = body.incidents.filter((i) => i.critical).length;
   const counts = `${body.incidents.length} new incident${body.incidents.length === 1 ? "" : "s"}${critical ? ` (${critical} critical)` : ""} and ${body.recovered.length} recovered`;
   const keys = [
     ...(body.incidents.length ? [`incidents: ${namedKeys(body.incidents.map((i) => i.key), 120, CHECK_LIST_CAP)}.`] : []),
     ...(body.recovered.length ? [`recovered: ${namedKeys(body.recovered.map((r) => r.key), 120, CHECK_LIST_CAP)}.`] : []),
-  ];
-  return `The fleet detector tripped or recovered: ${counts}.${keys.length ? `\n\n${keys.join("\n")}` : ""} Follow your fleet-check skill: \`fleet_detector\` lists what is open and what recovered. Close this task with one line.`;
+  ].join("\n");
+  return `The fleet detector tripped or recovered: ${counts}.${keys ? `\n\n${fence(keys, "fleet-detector.keys")}` : ""}\n\nFollow your fleet-check skill: \`fleet_detector\` lists what is open and what recovered. Close this task with one line.`;
 }
 
 /** `live` is false once the pass has stopped waiting on this check: work it does after that is discarded, never committed. */
