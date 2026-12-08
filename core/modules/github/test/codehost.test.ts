@@ -288,6 +288,16 @@ test("a cancelled check from a superseded run is no verdict: the raw-named aggre
   // A required name whose only run was cancelled still fails the gate: a job cancelled on this head is red, not a wait.
   state = mergeState({ checks: [{ name: "build", conclusion: "CANCELLED" }, { name: "ci-required", conclusion: "SUCCESS" }] });
   expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("1 check(s) failed") });
+
+  // An unsettled aggregate (its only run cancelled, no replacement) is shown pending in pr_state's checks: Ship's CI facts then see a
+  // check still to finish, not a green head, so it takes its pending-check recovery instead of idling on a merge that can't come.
+  state = mergeState({ checks: [
+    { name: "github.event_name == 'schedule' && 'nightly-required' || 'ci-required'", conclusion: "CANCELLED" },
+    { name: "build", conclusion: "SUCCESS" },
+  ] });
+  const shown = await w.call("pr_state", { repo: "acme/api", number: 7 });
+  expect(shown).toMatchObject({ kind: "ok", result: { checks: expect.arrayContaining([{ name: "ci-required", status: "PENDING" }]), merge: { do: "wait" } } });
+  expect((shown as { result: { checks: { name: string; status: string }[] } }).result.checks).not.toEqual(expect.arrayContaining([{ name: "ci-required", status: "CANCELLED" }]));
 }, 90_000);
 
 test("a PR over 100 files whose image scan was skipped merges unless a page of its files changes an image", async () => {

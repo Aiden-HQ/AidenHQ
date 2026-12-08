@@ -248,7 +248,11 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
   }
 }
 
-/** A PR head's checks by name as the merge rule judges them (each name's newest run that judged the head), as pr_state shows them. */
+/** A PR head's checks by name as the merge rule judges them (each name's newest run that judged the head), as pr_state shows them. The aggregate gate with no run that judged the head (its newest was skipped or cancelled, no run replacing it) is shown pending: `decide` waits on it, so a reader that only looks at `checks` (Ship's CI facts) must see a check still to finish, never a green head. */
 export function checksOf(pr: Pr): { name: string; status: string | null }[] {
-  return latestChecks(judgedRuns(contextChecks(rollupOf(pr)).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status")))).map((c) => ({ name: c.name, status: c.status }));
+  const all = contextChecks(rollupOf(pr)).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status"));
+  const named: { name: string; status: string | null }[] = latestChecks(judgedRuns(all)).map((c) => ({ name: c.name, status: c.status ?? null }));
+  // The aggregate is unsettled exactly when some spelling is on the head and no run of it survived judgement (judgedCheck's undefined).
+  if (all.some((c) => isGateCheck(c.name)) && !judgedCheck(all, GATE_CHECK)) named.push({ name: GATE_CHECK, status: "PENDING" });
+  return named;
 }
