@@ -459,7 +459,7 @@ describe("the one key map", () => {
     const all = await mount("all");
     await key("j");
     await key("3");
-    expect(posts(all.sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "tomorrow", planOn: "2026-12-08" } });
+    expect(posts(all.sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "tomorrow", planOn: plus(1) } });
     // Delegated's columns are the kernel's lanes: nothing to move to.
     act(() => root?.unmount());
     clearCache();
