@@ -237,9 +237,15 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         if (door !== was) await syncFirewall(ops, expo.read());
       },
       front: async (front, o) => {
+        // Clearing the front door removes its own container: the incomplete-set guard skips `--remove-orphans`, so the compose
+        // on disk still defines it and `up` alone would leave its listener running at the address the owner removed.
+        if (!front && cfg.read().front) {
+          const rm = await exec([...compose, "rm", "-s", "-f", "front"]);
+          if (rm.code !== 0) throw new Error(`removing the front door's listener failed: ${(rm.err || rm.out).trim().slice(0, 300)}`);
+        }
         stagedFront = { front };
         await host.rerender(expo.read());
-        // The front door's own Caddy: created, recreated for a new address, or removed when unset. An incomplete set prunes nothing.
+        // The front door's own Caddy: created or recreated for a new address. An incomplete set prunes nothing.
         const f = await exec([...compose, "up", "-d", ...(o?.keepOrphans ? [] : ["--remove-orphans"])]);
         if (f.code !== 0) throw new Error(`starting the front door's listener failed: ${(f.err || f.out).trim().slice(0, 300)}`);
         if (!front) return;

@@ -28,10 +28,12 @@ const Stored = z.object({
   module_door: z.boolean().default(false),
   // Where a front door reaches the gate (app_front), null when none does.
   front: z.object({ address: z.string(), port: z.number() }).nullable().default(null),
+  // The last apply left services it could not name (an enabled module still loading): the next complete set prunes them.
+  incomplete: z.boolean().default(false),
   revision: z.string(),
 });
 type StoredConfig = z.infer<typeof Stored>;
-export const DEFAULTS: StoredConfig = { auto_update: true, timezone: "UTC", deadman_url: null, foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false, front: null, revision: "" };
+export const DEFAULTS: StoredConfig = { auto_update: true, timezone: "UTC", deadman_url: null, foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false, front: null, incomplete: false, revision: "" };
 
 export function configStore(dir: string) {
   const file = join(dir, "config.json");
@@ -135,11 +137,14 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       // A kernel start or module convergence replays the complete state: render and start it even when config.json already matches,
       // so an apply that once left compose without its module services is repaired without a same-value settings save.
       const reapply = c.reapply === true;
-      // A replay or a set the kernel knows is incomplete adds services but prunes none.
-      const keepOrphans = reapply || c.keep_orphans === true;
+      // A set the kernel knows is incomplete adds services but prunes none. A reapply of a complete set prunes, so an install
+      // left with stale services is reconciled to the owner's set rather than only adding what is missing.
+      const keepOrphans = c.keep_orphans === true;
       const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort()) || JSON.stringify(env) !== JSON.stringify(cur.foreign_env) || sortedServices(services) !== sortedServices(cur.module_services) || door !== cur.module_door;
+      // A complete set after an incomplete one prunes what the incomplete apply had to retain (a module disabled before it loaded).
+      const replayForeign = changedForeign || reapply || (cur.incomplete && !keepOrphans);
       const changedFront = !isDeepStrictEqual(front, cur.front);
-      const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, module_door: door, front, revision: c.revision };
+      const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, module_door: door, front, incomplete: keepOrphans, revision: c.revision };
       // The foreign set first, the front door next, the exposure switch last (it verifies a real route), and the settings after
       // them: a revision that reports failed leaves neither a new route nor new settings, and a switch cut short is undone at the
       // next start.
@@ -150,10 +155,9 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
         if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services, cur.module_door, { removeOrphans: !keepOrphans }).catch(() => undefined);
         return failures.length ? `; ${failures.join("; ")}` : "";
       };
-      if (changedForeign || reapply) {
+      if (replayForeign) {
         try {
-          // A reapply (or a set the kernel knows is incomplete) restores what an earlier apply pruned; it never prunes itself, so a
-          // transiently empty or partial set cannot remove a service the complete enabled set still names.
+          // An incomplete set never prunes; a complete one, including a reapply, does, so a retained service cannot outlive its module.
           await d.foreign(enabled, env, services, door, { removeOrphans: !keepOrphans });
         } catch (e) {
           // A half-applied set (compose written, `up` cut short) goes back to the old one before the revision is reported failed.

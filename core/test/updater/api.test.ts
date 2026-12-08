@@ -233,12 +233,22 @@ test("a reapply renders and starts the same foreign set again, without a setting
   const a = applier();
   await a.push({ foreign_enabled: ["voice"] });
   expect(await a.push({ revision: "r2", foreign_enabled: ["voice"], reapply: true })).toEqual({ revision: "r2", state: "applied" });
-  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign voice keep-orphans"]);
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign voice"]);
   // A plain same-value push still does no work (and a settings change still removes orphans).
   await a.push({ revision: "r3", foreign_enabled: ["voice"] });
   expect(a.calls.filter((c) => c.startsWith("foreign"))).toHaveLength(2);
   await a.push({ revision: "r4", foreign_enabled: [] });
-  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign voice keep-orphans", "foreign "]);
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign voice", "foreign "]);
+});
+
+test("a complete set after an incomplete one prunes what the incomplete apply retained", async () => {
+  const a = applier();
+  await a.push({ foreign_enabled: ["voice"] });
+  // The module was enabled but not loaded, so its service is retained and not named.
+  await a.push({ revision: "r2", foreign_enabled: [], keep_orphans: true });
+  // Disabling it before it loads sends the same empty set, now complete: the retained service must stop.
+  expect(await a.push({ revision: "r3", foreign_enabled: [] })).toEqual({ revision: "r3", state: "applied" });
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign  keep-orphans", "foreign "]);
 });
 
 test("an incomplete set starts what it names but prunes nothing", async () => {

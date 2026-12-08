@@ -215,6 +215,18 @@ test("an unrelated revision keeps a running foreign module on", async () => {
   expect(u.pushes.map((p) => [p.revision, p.foreign_enabled])).toEqual([[tz.revision, ["ext"]], [off.revision, []]]);
 });
 
+test("a setting reset pushes its declaration default, never null over the last value", async () => {
+  const { x, u, host, save } = await hostWorld();
+  await save("auto_update", "off");
+  await host.kick();
+  const off = u.pushes.at(-1);
+  expect(off?.auto_update).toBe("off");
+  const reset = await x.s.ownerSave(x.ws, x.ownerId, [set("auto_update", null, await x.rev("setting:auto_update"))], "board");
+  if ("kind" in reset) throw new Error(reset.why);
+  await host.kick();
+  expect(u.pushes.find((p) => p.revision === reset.revision)?.auto_update).toBe("on");
+});
+
 const CHATS = { title: "Excluded chats", default: [] as string[], pattern: "^-?[0-9]{1,20}$" };
 const adapter = () => moduleFacts("chat", { foreign: true, settings: { chat_exclude_chats: CHATS }, adapterEnv: { CHAT_EXCLUDE_CHATS: "${settings.chat_exclude_chats}" } });
 

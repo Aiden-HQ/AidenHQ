@@ -63,9 +63,9 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
          where c.workspace_id = $1 and c.subject_key = $2 and v.seq <= $3 and coalesce(v.host_state, '') not in ('failed', 'superseded') order by v.seq desc limit 1`,
         [ws, `setting:${key}`, r.seq],
       );
-      if (rows[0]) return rows[0].after;
-      // A setting no revision changed still has its manifest's seeded value, which survives a module not loading this start.
+      // A reset journals `after: null`; it shows the manifest's declaration default, as it does on the settings page.
       const seeded = (await tx.query("select seeded from core.subject_revs where workspace_id = $1 and subject_key = $2", [ws, `setting:${key}`])).rows[0]?.seeded;
+      if (rows[0] && rows[0].after !== null) return rows[0].after;
       return seeded ?? ctx.catalog.decl(key)?.decl.default ?? null;
     };
     const out: Record<string, unknown> = {};
