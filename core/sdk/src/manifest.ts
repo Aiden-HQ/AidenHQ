@@ -337,6 +337,8 @@ export const SettingDecl = z.strictObject({
   // The repositories this setting lists, at this JSON pointer in its value (an array of `owner/name` strings or `{ repo }` objects, or an
   // object keyed by `owner/name`): while its module is loaded they are the install's listed repos, where fleet work may clone, merge, close and push.
   repos: z.string().regex(/^(\/[^/]*)*$/, "a JSON pointer such as /repos").optional(),
+  // The module whose being loaded the listing also needs (the Maintainer's list sits in the github module's settings).
+  repos_while: z.string().min(1).optional(),
   when: z.record(z.string(), SettingScalar).optional(),
 });
 export type SettingDecl = z.infer<typeof SettingDecl>;

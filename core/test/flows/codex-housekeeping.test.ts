@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
-import { agentVolume, codeHostFor, gitCache, launcherClient, localCodeHost, reclaimVolumes, sandboxRetention, stagedRef } from "../../src/sandbox/index.ts";
+import { agentVolume, codeHostFor, gitCache, launcherClient, localCodeHost, reclaimVolumes, sandboxRetention, stagedRef, sweepStaged } from "../../src/sandbox/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -140,8 +140,11 @@ test("the branches a run uploaded and never published go when its volume is recl
   const staged = () => git("for-each-ref", "--format=%(refname)", "refs/aidenhq/box/").split("\n").filter(Boolean);
   expect(staged()).toHaveLength(4);
   const client = launcherClient({ url: launcher.url, key: () => "k" });
-  // Without the cache nothing else changes; with it the idle run's branches go and the recent run's stay.
-  await reclaimVolumes(x.core.store, client, new Date(), 500, cache);
+  // While both volumes stand nothing goes; once the idle run's is reclaimed its branches go, the recent run's stay, and a sweep after a lost one makes it up.
+  await sweepStaged(x.core.store, cache);
+  expect(staged()).toHaveLength(4);
+  await reclaimVolumes(x.core.store, client, new Date());
+  await sweepStaged(x.core.store, cache);
   expect(staged().every((r) => r.includes("/sbx-fresh/"))).toBe(true);
   expect(staged()).toHaveLength(2);
 });

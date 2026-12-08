@@ -74,11 +74,11 @@ export function listedRepos(host: Pick<ModuleHost, "registry" | "loaded">, value
   for (const [name, m] of host.registry.modules) {
     if (m.tier !== "official" || !loaded.has(name)) continue;
     for (const [key, decl] of Object.entries(m.manifest.settings ?? {})) {
-      if (decl.repos === undefined) continue;
+      if (decl.repos === undefined || (decl.repos_while !== undefined && !loaded.has(decl.repos_while))) continue;
       let at: unknown = value(key);
       for (const part of decl.repos.split("/").slice(1)) at = z.record(z.string(), z.unknown()).safeParse(at).data?.[part.replace(/~1/g, "/").replace(/~0/g, "~")];
       const names = Array.isArray(at) ? at.map((e) => (typeof e === "object" && e !== null && "repo" in e ? e.repo : e)) : typeof at === "object" && at !== null ? Object.keys(at) : [];
-      for (const r of names) if (typeof r === "string" && /^[\w.-]+\/[\w.-]+$/.test(r)) out.set(r.toLowerCase(), r);
+      for (const r of names) if (typeof r === "string" && /^[\w.-]+\/[\w.-]+$/.test(r) && !/^local\//i.test(r)) out.set(r.toLowerCase(), r);
     }
   }
   return [...out.values()];
