@@ -1,7 +1,7 @@
 // Summons (docs/superpowers/specs/2026-11-28-summon-agents-design.md, 2026-11-28-agent-reach-design.md): a conversation becomes
 // one task for one teammate, who answers in the same conversation. Two ways in, one path:
 // - the owner writes `cc <Name>`, `@<Name>` or `<Name>@AidenHQ` in a chat on their own account: the teammate answers from the
-//   owner's account (reply_as owner);
+//   owner's account (reply_as owner), or through the source's own app where it can post there (Slack's bot; the module decides);
 // - anyone writes to an agent's entry point (the instance bot, a channel bound to an agent, an agent's own Slack app or email
 //   address): the source marks the event `to_agent` (a key, or "*": the teammate named, else the chief of staff) and `entry`,
 //   and the teammate answers as itself, through that entry point (reply_as agent). Someone other than the owner carries no
@@ -216,7 +216,7 @@ export function createSummon(o: {
     const name = nameOf(r.agent, r.agent);
     const head = neutral(r.text).split("\n")[0]!.replace(/\s+/g, " ").trim().slice(0, 70);
     const who = r.owner ? "the owner" : authorOf(JSON.parse(r.events)[0] ?? {});
-    const answer = r.reply_as === "agent" ? `under your own name, through ${via(r, a.label)}` : "from the owner's account, signed";
+    const answer = r.reply_as === "agent" ? `under your own name, through ${via(r, a.label)}` : "from the owner's account, signed (through the source's own app instead where it can post there)";
     // A Gmail message's subject travels as data (the owner's words alone are the ask), so a new thread's ask reads without it: name it here.
     const subject = typeof ev0.data?.subject === "string" ? String(ev0.data.subject).slice(0, 190) : "";
     const description = [
@@ -493,7 +493,7 @@ export function createSummon(o: {
         targets: { conversation: { connection: r.connection, ...to, ...(prepared ? { payload: p.json.payload } : {}) } },
         card: {
           sentence: `Reply in the ${a.label} conversation ${r.owner ? `the owner summoned ${name} into` : `${who} opened with ${name}`}.`, target: `${via(r, a.label)} ${where(r)}`,
-          changes: `${asOwner ? `Posts this as the owner, signed as ${name}` : `Posts this as ${name}, through ${via(r, a.label)}, signed`}:\n${full}${preview ? `\n\nAs the source will send it:\n${preview}` : ""}`, reads: "Nothing new.", cost: "No model cost.",
+          changes: `${asOwner ? `Posts this as the owner (or through the source's own app, where it can post there), signed as ${name}` : `Posts this as ${name}, through ${via(r, a.label)}, signed`}:\n${full}${preview ? `\n\nAs the source will send it:\n${preview}` : ""}`, reads: "Nothing new.", cost: "No model cost.",
           details: [
             r.owner ? "" : `Opened by ${who}, not the owner, through ${via(r, a.label)}.`,
             r.owner ? `The owner's ask (their own words):\n${fenced(neutral(r.text))}` : "",

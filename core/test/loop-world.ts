@@ -47,6 +47,8 @@ export type LoopWorld = World & {
 export async function loopWorld(
   o: {
     reads?: (c: { connection: string; tool: string; args: unknown }) => ToolResult;
+    /** A write's preparation, where a test makes a connection refuse before any write exists. */
+    prepare?: ToolPorts["prepare"];
     executor?: Executor;
     review?: ReviewHook;
     gate?: SendGate;
@@ -104,7 +106,7 @@ export async function loopWorld(
     ...(o.codexPrompt ? { codexPrompt: o.codexPrompt } : {}),
   });
   const tools: ToolPorts = {
-    prepare: async (_ref, c) => ({ args: c.args }),
+    prepare: o.prepare ?? (async (_ref, c) => ({ args: c.args })),
     read: async (_ref, c) => (o.reads ? o.reads(c) : { kind: "ok", result: `read ${c.connection}.${c.tool}` }),
   };
   const dir = mkdtempSync(join(tmpdir(), "loopworld-"));

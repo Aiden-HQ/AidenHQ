@@ -105,7 +105,8 @@ type AttemptDeps = WorkDeps & {
 /** The conversation a summoned task answers in, and the source's tool that posts there. */
 // `chat`: the task is the owner's chat with the agent, answered from the owner's own account (an entry-less summons); it names
 // the source connection the owner's words come in on.
-export const ReplyTarget = z.object({ connection: z.string(), tool: z.string(), account: z.string(), conversation: z.string(), message: z.string(), chat: z.string().optional() });
+// `first`: a write of the same words tried before this one, which answers only when it fails (the source's app, else the owner's account).
+export const ReplyTarget = z.object({ connection: z.string(), tool: z.string(), account: z.string(), conversation: z.string(), message: z.string(), chat: z.string().optional(), first: z.object({ connection: z.string(), tool: z.string() }).optional() });
 export type ReplyTarget = z.infer<typeof ReplyTarget>;
 export type Outcome = { kind: "done" } | { kind: "refused"; code: string; why: string } | { kind: "failed"; why: string };
 
@@ -377,7 +378,12 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       if (!to.account) return { kind: "refused", code: "no_account", why: "the conversation's claim names no account to answer as" };
       // The kernel names the conversation and the message answered; the agent gives only the words.
       // A chat never suspends on the write's approval or delivery: a self-task holds the wait.
-      const sent = await tool(name, { connection: to.connection, tool: to.tool, args: { conversation: to.conversation, message: to.message, text }, account: to.account, ...(to.chat ? { detachDelivery: true } : {}) });
+      const send = (step: string, at: { connection: string; tool: string }) => tool(step, { connection: at.connection, tool: at.tool, args: { conversation: to.conversation, message: to.message, text }, account: to.account, ...(to.chat ? { detachDelivery: true } : {}) });
+      // The source's app answers where it can post; where the vendor turned it away (a `failed` write) or the app is not connected (refused
+      // in preparation, before any write), nothing was posted and the owner's own account answers. Any other refusal, a held or an unknown
+      // delivery stands: only these prove the words did not go out.
+      let sent = to.first ? await send(name, to.first) : undefined;
+      if (!sent || sent.kind === "failed" || (sent.kind === "refused" && sent.code === "not_connected")) sent = await send(to.first ? `${name}:owner` : name, to);
       // The answer went into the conversation, may have (its delivery is unknown), or is held by a self-task for the owner's word: the
       // finish step then sends no notice of the same words. A refused or failed write left the conversation unanswered, so the channel
       // still hears it.
