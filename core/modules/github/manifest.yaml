@@ -133,8 +133,6 @@ connections:
         - branch_delete
         - pr_update_branch
         - pr_rerun
-        # The App's approving review at a head, Ship's alone to file (no agent is granted it): see `gated`.
-        - pr_approve
         - github_issue_comment
         - github_issue_create
         - github_issue_update
@@ -165,9 +163,6 @@ connections:
         - branch_delete
         - pr_update_branch
         - pr_rerun
-        # Its own check (the PR open at the head it names, the App installed to sign it, made again right before sending) is its
-        # gate: Ship approves with no agent and no review (legacy's `approve` was Tier 0 the same way).
-        - pr_approve
         # Its own check (the kernel's merge with the check's files on generated paths and conflicted lockfiles only, the PR
         # still at the head it names and on its own repository) is its gate: Ship repairs with no agent and no review.
         - pr_apply_repair
@@ -365,21 +360,6 @@ connections:
           only: { body: [expected_head_sha] }
           allowed:
             /expected_head_sha: ["[0-9a-f]{40}"]
-      pr_approve:
-        recheck: true
-        none: posts the GitHub App's approving review at the head it names (no text) and dismisses the App's own earlier approvals with fixed words
-        verify:
-          format: json
-          routes:
-            - POST /repos/[^/]+/[^/]+/pulls/\d+/reviews
-            - PUT /repos/[^/]+/[^/]+/pulls/\d+/reviews/\d+/dismissals
-          member:
-            - { arg: head, at: /commit_id, required: true, route: "POST /repos/[^/]+/[^/]+/pulls/\\d+/reviews" }
-          only: { body: [event, commit_id, message] }
-          allowed:
-            /event: [APPROVE]
-            /commit_id: ["[0-9a-f]{40}"]
-            /message: ["Ship: this approval was made on another commit; the current head is approved afresh once it is ready"]
       pr_rerun:
         recheck: true
         none: re-runs the failed jobs of a pull request's red Actions runs and its wedged jobs; it carries no text
@@ -611,6 +591,43 @@ connections:
             - POST /repos/[^/]+/[^/]+/issues/\d+/comments
             - PATCH /repos/[^/]+/[^/]+/issues/\d+
           only: { body: [prerelease, make_latest, body, state, state_reason, tag_name, name, target_commitish] }
+  # GitHub as the install's App alone, for the one approving review (legacy `github.approve`): no sign-in is ever used here, because the
+  # owner's own approval would count as a person's (a code owner's included), so a write the App can't send is refused. Only Ship's module
+  # calls are granted `pr_approve` (no agent is), each bound to the head it names and checked again right before sending, with no review
+  # (legacy's approve was Tier 0 the same way).
+  github_approve:
+    transport:
+      kind: http
+      base: https://api.github.com
+      auth: none
+    app:
+      only: true
+      target: /repos/([^/]+/[^/]+)(?:/.*)?
+      routes:
+        - { path: "/repos/[^/]+/[^/]+/pulls(?:/.*)?", permission: pull_requests }
+        - { path: "/repos/[^/]+/[^/]+(?:/collaborators/[^/]+/permission)?", permission: metadata }
+    guide: "The GitHub App's own approving review of a pull request. Granted to the ship module's own calls only."
+    tools:
+      destructive:
+        - pr_approve
+      gated:
+        - pr_approve
+    sends:
+      pr_approve:
+        recheck: true
+        none: posts the GitHub App's approving review at the head it names (no text) and dismisses the App's own earlier approvals with fixed words
+        verify:
+          format: json
+          routes:
+            - POST /repos/[^/]+/[^/]+/pulls/\d+/reviews
+            - PUT /repos/[^/]+/[^/]+/pulls/\d+/reviews/\d+/dismissals
+          member:
+            - { arg: head, at: /commit_id, required: true, route: "POST /repos/[^/]+/[^/]+/pulls/\\d+/reviews" }
+          only: { body: [event, commit_id, message] }
+          allowed:
+            /event: [APPROVE]
+            /commit_id: ["[0-9a-f]{40}"]
+            /message: ["Ship: this approval was made on another commit; the current head is approved afresh once it is ready"]
   # GitHub as the checker App: the approval-carry module's own identity, which a repository's ruleset pins its required check to.
   # Only that App signs here (no sign-in is ever used), every request is REST under /repos/<repo>/, and only approval-carry is
   # granted these tools. Set up from the `checker-app` flow (an App id and key the owner pastes); see approval-carry's README.

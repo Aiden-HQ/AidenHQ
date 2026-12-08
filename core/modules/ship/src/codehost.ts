@@ -13,7 +13,8 @@ export const AGENT = "ship";
 const STATE = { connection: "github", tool: "pr_state" } as const;
 const githubTool = <T extends string>(t: T) => ({ connection: "github", tool: t }) as const;
 export const MERGE = githubTool("pr_merge");
-export const APPROVE = githubTool("pr_approve");
+/** The GitHub App's approving review, on the code host's App-only connection. */
+export const APPROVE = { connection: "github_approve", tool: "pr_approve" } as const;
 export const CLOSE = githubTool("pr_close");
 export const RETARGET = githubTool("pr_retarget");
 export const UPDATE_BRANCH = githubTool("pr_update_branch");
@@ -64,6 +65,7 @@ const State = z.object({
   member_comments: z.number().int().min(0).default(0),
   // A person with write access approved (a writer's latest opinionated review), and the review threads still open.
   approved: z.boolean().default(false),
+  stale_app_approval: z.boolean().default(false),
   open_threads: z.array(z.object({ id: z.string(), comment: z.number().int(), path: z.string().default(""), author: z.string().default(""), can_resolve: z.boolean().default(true) })).default([]),
   merge: z.object({ do: z.enum(["merge", "wait", "fail", "done"]), why: z.string().optional(), retarget: z.string().optional(), via: z.string().optional(), approval: z.boolean().optional() }).loose(),
 });
@@ -89,6 +91,8 @@ export type Facts = {
   ready: boolean;
   /** Everything else passes, and the branch rules need an approving review on the head. */
   needsApproval: boolean;
+  /** The App made an approval on an earlier commit that may still stand: it is dismissed before anything merges. */
+  staleApproval: boolean;
   /** Its merge, when the verdict is `merge`, goes through the branch's merge queue. */
   viaQueue: boolean;
   /** The stacked PR's parent merged: move it onto this branch. */
@@ -135,6 +139,7 @@ function factsOf(s: z.infer<typeof State>): Facts {
     task: s.task,
     published: s.published,
     ready: s.merge.do === "merge",
+    staleApproval: s.stale_app_approval,
     needsApproval: s.merge.do === "wait" && s.merge.approval === true,
     viaQueue: s.merge.do === "merge" && s.merge.via === "queue",
     retarget: s.merge.do === "wait" && s.merge.retarget ? s.merge.retarget : null,

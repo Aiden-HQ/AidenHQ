@@ -250,7 +250,7 @@ async function channelMemory(input: unknown, ctx: HostApi) {
 // The owner's Slack user id (the account paired with the bot, else the one signed in to the bot's workspace; null until either) and each
 // connected workspace with the owner's user id there and the prefix its live event ids carry (none for the bot's workspace).
 async function slackOwner(_input: unknown, ctx: HostApi) {
-  const home = await bot(ctx).catch(() => undefined);
+  const home = await bot(ctx);
   const { rows } = await ctx.db.query("select distinct on (team) team, user_id from teams order by team, learned_at desc");
   const signedIn = new Map(rows.map((r) => [String(r.team), r.user_id ? String(r.user_id) : null] as const));
   const user = (await ownerOf(ctx)).user ?? (home ? signedIn.get(home) : undefined) ?? null;

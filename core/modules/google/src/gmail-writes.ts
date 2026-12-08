@@ -184,12 +184,16 @@ const restoreWrite = (description: string, done: "restored" | "untrashed", chang
           await assertNoneMissing(c.g, t.thread_id, t.message_ids);
           kept.push(t);
         } catch (err) {
-          if (!(err instanceof Refused)) throw err;
-          failed.push({ thread_id: t.thread_id, reason: err.message });
+          // A thread deleted since it was read is that thread's failure; auth and transient errors still stop the call.
+          if (err instanceof GoogleApiError && err.status === 404) failed.push({ thread_id: t.thread_id, reason: "the thread is gone: it was deleted since you read it" });
+          else if (err instanceof Refused) failed.push({ thread_id: t.thread_id, reason: err.message });
+          else throw err;
         }
       }
       if (!kept.length) throw new Refused(`nothing was restored: ${failed.length === 1 ? `${failed[0]!.thread_id} could not be restored` : `${failed.length} threads could not be restored`} (${failed.map((f) => `${f.thread_id}: ${f.reason}`).join("; ")})`);
-      return a.threads ? { ...a, threads: kept, message_ids: kept.flatMap((t) => t.message_ids), ...(failed.length ? { failed } : {}) } : a;
+      // `failed` is the code host's own list (a caller's is dropped), so a result never names a failure that did not happen.
+      const { failed: _theirs, ...rest } = a;
+      return { ...rest, ...(a.threads ? { threads: kept, message_ids: kept.flatMap((t) => t.message_ids) } : {}), ...(failed.length ? { failed } : {}) };
     },
   );
 

@@ -71,7 +71,9 @@ pages:
 calls:
   as: ship
   paused_by: ship_paused
-  github: [pr_state, repo_permission, workflow_run, pr_merge, pr_approve, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_close, branch_sweep, branch_delete, pr_resolve_thread]
+  github: [pr_state, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_close, branch_sweep, branch_delete, pr_resolve_thread]
+  # The GitHub App's own approving review (the App-only connection: never the owner's sign-in).
+  github_approve: [pr_approve]
   # The approval check's own tools. Ship never requires the module: with it off or absent, Ship works unchanged.
   approval_carry: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
   # A fork's pull request is reviewed once by code review before Ship does anything else with it (a one-off review, never gating).

@@ -1081,7 +1081,7 @@ test("a hold's status note whose post failed is sent again while the PR is still
 });
 
 // The App's approving review (legacy `github.approve`): asked at a head the branch rules need a review on, per the tier's `approve`.
-const approval = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github", tool: "pr_approve", args: { repo: REPO, number: n, head, ask: expect.stringMatching(/^ship:/) }, ref: `approve:${REPO.toLowerCase()}#${n}@${head}` });
+const approval = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github_approve", tool: "pr_approve", args: { repo: REPO, number: n, head, ask: expect.stringMatching(/^ship:/) }, ref: `approve:${REPO.toLowerCase()}#${n}@${head}` });
 
 test("a PR the branch rules need a review on is approved by the App where the tier's approve is on, once per head, and never merged before", async () => {
   h = await shipWorld();
@@ -1137,6 +1137,13 @@ test("an approval is asked again after ten minutes, a few times, then the PR is 
   await feed(h, event("pull_request.labeled", { number: 43, label: "ship", actor: "maya" }));
   const held = await said(h, `approve:${REPO.toLowerCase()}#43@h5`, "pr_approve", "refused", "refused (refused): acme/api#43: approval needs a person (the GitHub App isn't installed on this repo with pull requests write)");
   expect(calls(held, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("the GitHub App can't approve it (the GitHub App isn't installed on this repo with pull requests write): a person approves it") })]);
+  // The App-only connection's own refusal (it can't send as the App) reads the same: a person approves it.
+  h = await (async () => { await h.close(); return shipWorld(); })();
+  await h.setting("ship", ship);
+  await h.facts({ needsApproval: true, tier: "trivial", head: "h6" });
+  await feed(h, event("pull_request.labeled", { number: 44, label: "ship", actor: "maya" }));
+  const noApp = await said(h, `approve:${REPO.toLowerCase()}#44@h6`, "pr_approve", "refused", "refused (app_required): the install App is not installed on acme/api, or has not accepted what this write needs, so nothing was filed");
+  expect(calls(noApp, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("a person approves it") })]);
   expect((await rows(h, "select state, held_kind from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "stall" });
 });
 
@@ -1150,4 +1157,17 @@ test("the App's approve setting is checked, defaults per preset, and raising it 
   expect(validateSettings({ settings: { ship: { repos: { [REPO]: { by_tier: { standard: { approve: "on" } } } } } } })).toEqual({ ok: true });
   expect(plan({ repo: REPO, change: { by_tier: { standard: { approve: "on" } } } }, ship, false, []).loosened).toEqual([`${REPO}.by_tier.standard.approve`]);
   expect(plan({ repo: REPO, change: { by_tier: { trivial: { approve: "observe" } } } }, ship, false, []).loosened).toEqual([]);
+});
+
+test("an App approval left on an earlier head is dismissed before anything else, whatever the tier's approve says, then the PR approves or merges", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  const dismissal = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github_approve", tool: "pr_approve", args: { repo: REPO, number: n, head, dismiss_only: true, ask: expect.stringMatching(/^ship:/) }, ref: `unapprove:${REPO.toLowerCase()}#${n}@${head}` });
+  // Green and passing, but the App's approval of the earlier commit still stands: it is dismissed first, once, and nothing merges.
+  await h.facts({ tier: "sensitive", staleApproval: true });
+  expect(without(await feed(h, event("pull_request.labeled", { number: 45, label: "ship", actor: "maya" })), "pr_note")).toEqual([dismissal(45, "h1")]);
+  expect(await feed(h, event("status", { head: "h1", prs: [45] }))).toEqual([]);
+  // Dismissed: the record is gone, and the merge goes as before.
+  await h.facts({ tier: "sensitive" });
+  expect(without(await feed(h, event("status", { head: "h1", prs: [45] })), "pr_note")).toEqual([merge(45, "h1")]);
 });

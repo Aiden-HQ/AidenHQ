@@ -33,7 +33,7 @@ const Verdict = z.union([z.object({ none: z.literal(true) }), z.object({ verdict
 type ReviewView = { review: Review; findings: number | null; tier: string | null };
 
 /** Code review's verdict on the head, through the kernel; an answer out of shape refuses rather than passes. */
-async function reviewOf(ctx: HostApi, repo: string, number: number, head: string): Promise<ReviewView> {
+export async function reviewOf(ctx: HostApi, repo: string, number: number, head: string): Promise<ReviewView> {
   const v = Verdict.safeParse(await ctx.host("codehost.review_gate", { repo, number, head }));
   if (!v.success) throw new Refused(`code review's verdict on ${repo}#${number} could not be read: nothing was merged`);
   // No code review module answers (turned off, or failed to load): no verdict, so nothing merges.
@@ -358,6 +358,8 @@ export const codehostReads: Record<string, Read> = {
         review_requested: (pr.reviewRequests?.totalCount ?? 0) > 0,
         // A writer's latest opinionated review is an approval (the reviews GitHub counts, bots and readers apart).
         approved: (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "APPROVED"),
+        // The App's own approval (recorded when GitHub confirmed it) made on an earlier commit: GitHub may still count it, so Ship dismisses it first.
+        stale_app_approval: (await ctx.db.query("select 1 from app_approvals where repo = $1 and number = $2 and head <> $3 limit 1", [`${owner}/${name}`.toLowerCase(), a.number, pr.headRefOid])).rows.length > 0,
         open_threads,
         changes_requested: pr.reviewDecision === "CHANGES_REQUESTED" || (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "CHANGES_REQUESTED"),
         checks: checksOf(pr),
@@ -716,14 +718,15 @@ export async function recordDelivered(tool: string, args: unknown, result: unkno
   await ctx.db.query("insert into pr_tasks (repo, number, branch, task_id) values ($1, $2, $3, $4) on conflict (repo, number) do nothing", [a.data.repo.toLowerCase(), pr.data.number, a.data.head, task]);
 }
 
-const Approved = z.object({ repo: z.string(), number: z.number().int(), head: z.string() });
-/** An approval GitHub confirmed: its review id is recorded with the head it stands on, so it is the App's (the earlier ones it replaces are gone). */
+const Approved = z.object({ repo: z.string(), number: z.number().int(), head: z.string(), dismiss: z.array(z.number().int()).default([]), dismiss_only: z.boolean().optional() });
+/** An approval GitHub confirmed: the earlier ones it dismissed are forgotten, and its own review id is recorded with the head it stands on, so it is the App's. */
 async function recordApproval(args: unknown, result: unknown, ctx: HostApi): Promise<void> {
   const a = Approved.safeParse(args);
-  const r = z.looseObject({ id: z.number().int().positive() }).safeParse(result);
-  if (!a.success || !r.success) return;
+  if (!a.success) return;
   const repo = a.data.repo.toLowerCase();
-  await ctx.db.query("delete from app_approvals where repo = $1 and number = $2 and head <> $3", [repo, a.data.number, a.data.head]);
+  if (a.data.dismiss.length) await ctx.db.query("delete from app_approvals where repo = $1 and number = $2 and review_id = any($3::bigint[])", [repo, a.data.number, a.data.dismiss]);
+  const r = z.looseObject({ id: z.number().int().positive() }).safeParse(result);
+  if (a.data.dismiss_only || !r.success) return;
   await ctx.db.query("insert into app_approvals (repo, number, review_id, head) values ($1, $2, $3, $4) on conflict do nothing", [repo, a.data.number, r.data.id, a.data.head]);
 }
 
