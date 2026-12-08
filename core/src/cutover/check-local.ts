@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest, type Manifest } from "@aidenhq/core-sdk";
+import { readSkillTools } from "../modhost/index.ts";
 
 // Checks an instance's local modules (`<instance>/modules/<name>/manifest.yaml`) against the product's official ones
 // (`core/modules/`), as product CI checks the synthetic look-alikes in core/test/fixtures/modules/local: each manifest
@@ -12,16 +13,6 @@ import { parseManifest, type Manifest } from "@aidenhq/core-sdk";
 
 type Loaded = { name: string; dir: string; manifest: Manifest };
 
-// A skill's frontmatter `tools:` (`<connection>.<tool>`), as the loader reads it; a malformed list is the loader's to refuse.
-function skillTools(file: string): string[] {
-  const front = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(readFileSync(file, "utf8"));
-  try {
-    const tools = (front ? Bun.YAML.parse(front[1] ?? "") : {}) as { tools?: unknown };
-    return Array.isArray(tools?.tools) ? tools.tools.filter((t): t is string => typeof t === "string" && t.includes(".")) : [];
-  } catch {
-    return [];
-  }
-}
 
 function load(dir: string, tier: "official" | "local", problems: string[]): Loaded[] {
   if (!existsSync(dir)) return [];
@@ -72,8 +63,16 @@ export function checkLocalModules(localDir: string, officialDir: string): { modu
     }
   }
   const dirOf = new Map(all.map((m) => [m.name, m.dir]));
-  // Tools some module grants every agent it applies to (the loader adds them on top of an agent's own connections).
+  // The loader stays the authority on grants (selectors, access levels): this names only a refusal it is sure of, a skill tool
+  // whose connection the agent isn't granted at all or whose explicit list leaves it out, and no default grant or companion
+  // could give it. A module it misses is refused at load and stays off, as one it names does.
   const defaults = new Set(all.flatMap((m) => (m.manifest.default_grants ?? []).flatMap((g) => g.tools)));
+  const companions = new Map<string, Set<string>>();
+  for (const m of all) {
+    for (const [c, def] of Object.entries(m.manifest.connections ?? {})) {
+      for (const [t, xs] of Object.entries(def.tools?.companions ?? {})) for (const x of xs) companions.set(`${c}.${x}`, (companions.get(`${c}.${x}`) ?? new Set()).add(t));
+    }
+  }
   for (const m of local) {
     for (const [key, a] of Object.entries(m.manifest.agents ?? {})) {
       if (!existsSync(join(m.dir, "agents", key, "AGENTS.md"))) problems.push(`${m.name}: agent ${key} has no agents/${key}/AGENTS.md`);
@@ -84,11 +83,17 @@ export function checkLocalModules(localDir: string, officialDir: string): { modu
         const [sm = "", sn = ""] = s.split(/\.(.*)/s);
         const file = join(dirOf.get(sm) ?? "", "skills", sn, "SKILL.md");
         if (!skills.has(s) || !existsSync(file)) continue;
-        for (const t of skillTools(file)) {
+        const read = readSkillTools(file);
+        if ("error" in read) {
+          problems.push(`${m.name}: skill ${s}: ${read.error}`);
+          continue;
+        }
+        for (const t of read.tools) {
           const [c = "", tool = ""] = t.split(/\.(.*)/s);
           if (c === "core" || defaults.has(t)) continue;
           const g = conns.get(c);
-          if (g === undefined || (Array.isArray(g) && !g.includes(tool))) problems.push(`${m.name}: agent ${key} lists skill ${s}, which calls ${t}: grant ${key} that tool under connections, or drop the skill`);
+          const listed = (x: string) => g === "read" || g === "write" || (Array.isArray(g) && g.includes(x));
+          if (g === undefined || !(listed(tool) || [...(companions.get(t) ?? [])].some(listed))) problems.push(`${m.name}: agent ${key} lists skill ${s}, which calls ${t}: grant ${key} that tool under connections, or drop the skill`);
         }
       }
     }
@@ -101,11 +106,10 @@ export function checkLocalModules(localDir: string, officialDir: string): { modu
       for (const s of app.sources ?? []) if (!sources.has(s)) problems.push(`${m.name}: app ${app.name} reads source ${s}, which no module declares`);
     }
   }
-  // The loader publishes a module after the modules whose agents it names (requires, a routine's agent, an agent's manager):
-  // local modules that name each other's agents both ways can't load, whichever goes first.
+  // The loader publishes a module after the modules whose agents it names (a routine's agent, an agent's manager): local
+  // modules that name each other's agents both ways can't load, whichever goes first. (`requires` only orders.)
   const agentOwner = new Map(all.flatMap((m) => Object.keys(m.manifest.agents ?? {}).map((k) => [k, m.name] as const)));
   const needs = new Map(local.map((m) => [m.name, new Set([
-    ...(m.manifest.requires ?? []),
     ...Object.values(m.manifest.routines ?? {}).map((r) => agentOwner.get(r.agent)),
     ...Object.values(m.manifest.agents ?? {}).map((a) => (a.reports_to ? agentOwner.get(a.reports_to) : undefined)),
   ].filter((n): n is string => typeof n === "string" && n !== m.name))]));
@@ -116,7 +120,7 @@ export function checkLocalModules(localDir: string, officialDir: string): { modu
   };
   for (const m of local) {
     const back = [...(needs.get(m.name) ?? [])].filter((n) => reaches(n, m.name));
-    if (back.length) problems.push(`${m.name}: it and ${back.join(", ")} each name the other's agents (requires, a routine's agent or a manager): neither can load first; move the declaration that points back into one module`);
+    if (back.length) problems.push(`${m.name}: it and ${back.join(", ")} each name the other's agents (a routine's agent or a manager): neither can load first; move the declaration that points back into one module`);
   }
   return { modules: local.map((m) => m.name), apps: local.flatMap((m) => (m.manifest.apps ?? []).map((a) => `${m.name}/${a.name}`)), problems };
 }
