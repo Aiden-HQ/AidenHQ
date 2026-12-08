@@ -102,6 +102,21 @@ function isWake(n: AttemptCtx["inputs"][number], self: AttemptCtx["agent"]): boo
   return kind === "comment" && (n.sender.kind === "system" || (n.sender.kind === "connector" && !n.sender.attestedOwner) || (n.sender.kind === "agent" && n.sender.agent === self));
 }
 
+/**
+ * An attempt the owned loop left suspended on its own question resumes through that ask's own continuation: the stored reply,
+ * or its expiry, settles under the task lock and fence, and lowers the attempt's authority to the reply's, before a box (whose
+ * calls act with the attempt row's authority) reads the reply on the thread.
+ */
+export async function settleAsked(a: AttemptCtx, store: Pick<Store, "pool">): Promise<void> {
+  const asked = z.string().nullable().parse(
+    await a.step("asked:wait", async () =>
+      (await store.pool.query("select waiting->>'name' as name from core.attempts where workspace_id = $1 and id = $2 and waiting->>'kind' = 'reply'", [a.ws, a.attempt])).rows[0]?.name ?? null,
+    ),
+  );
+  const prefix = `${a.origKey}:reply:`;
+  if (asked?.startsWith(prefix)) await a.ask(asked.slice(prefix.length), "");
+}
+
 // The run's agent still holds its open task and nothing is armed to wake it there: no reminder, blocker, open child task or
 // subscription (a feed), and no wait a module holds (`waits`, asked only when the core's own tables show none). A module that
 // can't answer is logged and counts as holding none. Journaled by the caller, so a rerun decides the same.
@@ -175,16 +190,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       ),
     );
     if (settled.rowCount) return { close: "done" };
-    // An attempt the owned loop left suspended on its own question resumes here: its ask's own continuation settles the wait
-    // (the stored reply, or its expiry, under the task lock and fence) and lowers the attempt's authority to the reply's, before
-    // its box (whose calls act with the attempt row's authority) reads that reply on the thread.
-    const asked = z.string().nullable().parse(
-      await a.step("codex:asked", async () =>
-        (await store.pool.query("select waiting->>'name' as name from core.attempts where workspace_id = $1 and id = $2 and waiting->>'kind' = 'reply'", [a.ws, a.attempt])).rows[0]?.name ?? null,
-      ),
-    );
-    const askedPrefix = `${a.origKey}:reply:`;
-    if (asked?.startsWith(askedPrefix)) await a.ask(asked.slice(askedPrefix.length), "");
+    // An attempt the owned loop left suspended on its own question settles it first (its reply lowers the attempt's authority).
+    await settleAsked(a, store);
 
     // A self-task holding a write the owner approved sends that same write first; its result goes into the turn. A send whose
     // delivery is unknown stays held: the turn ends, and the owner's word on it is the next input.

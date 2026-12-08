@@ -5,7 +5,7 @@ import { AgentPage, boardRoutes, isRaw } from "../../src/board/index.ts";
 import { sandboxCaller } from "../../src/sandbox/index.ts";
 import { assign, createTask, resumeWait } from "../../src/work/index.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
-import { raiseNoComputers } from "../../src/loop/no-computers.ts";
+import { raiseNoComputers } from "../../src/loop/index.ts";
 import { until } from "../until.ts";
 
 // An agent's run (a Codex turn in its computer, ADR 0024) as the work a run does: its tools through the kernel's MCP, what it

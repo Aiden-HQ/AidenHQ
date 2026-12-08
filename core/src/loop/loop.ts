@@ -12,7 +12,7 @@ import { createStream, type StreamBus } from "./stream.ts";
 import type { DeployPort, LinkedState, PageFetch, SetupGuidePort, TaskSearch, TaskWaits } from "./core-kit.ts";
 import { coreTools, type BilledCall } from "./tools.ts";
 import { codexCalls } from "./codex-tools.ts";
-import { createCodexBody, type CodexBodyDeps } from "./codex-body.ts";
+import { createCodexBody, settleAsked, type CodexBodyDeps } from "./codex-body.ts";
 import { codexPrompt } from "./codex-prompt.ts";
 import type { AgentCalls, AgentInbox, AgentRuns } from "../sandbox/index.ts";
 import { codexInbox } from "./codex-input.ts";
@@ -75,8 +75,8 @@ export function createLoop(d: LoopDeps): {
       const boxed: AttemptBody | undefined = run
         ? async (a) => {
             if (!cleared.has(a.ws)) {
-              cleared.add(a.ws);
               await a.act("computers-back", (w) => clearNoComputers(w));
+              cleared.add(a.ws);
             }
             return run(a);
           }
@@ -84,14 +84,16 @@ export function createLoop(d: LoopDeps): {
       return {
         body:
           boxed ??
-          // The run waits, unacked, an hour at a time: the work stays owed, and the kernel's next start (with its launcher) runs
-          // this same attempt as a box run. The owner is told once, in Needs you.
+          // The run waits, unacked, five minutes at a time: the work stays owed, and once the kernel runs with its launcher the
+          // same attempt's next wake runs it as a box run. The owner is told once, in Needs you. A question the attempt was
+          // suspended on settles first, so the wait record is the question's until then.
           (async (a) => {
             d.log("loop: an agent's run can't start: this kernel runs no agent computers", { task: a.task });
+            await settleAsked(a, store);
             await a.act("no-computers", (w) => raiseNoComputers(w));
             for (let i = 0; ; i++) {
               const at = z.number().parse(await a.step(`no-computers:${i}`, async () => d.now().getTime()));
-              await a.sleepUntil(`no-computers:${i}`, new Date(at + 3_600_000));
+              await a.sleepUntil(`no-computers:${i}`, new Date(at + 300_000));
             }
           }),
         // The reviewer of destructive writes, billed and replayed like every other model call of the run.
