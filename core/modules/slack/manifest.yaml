@@ -75,7 +75,7 @@ connections:
             revoke: https://slack.com/api/auth.revoke
           scope_separator: ","
           token_in: authed_user
-    guide: "Slack directly: a full thread or channel history, exact messages and their timestamps, the newest messages Glean hasn't indexed yet, in every connected workspace (`workspace` picks one; searches name each result's). Search Glean first to find where to look."
+    guide: "Slack directly: a full thread or channel history, exact messages and their timestamps, the newest messages Glean hasn't indexed yet, in every connected workspace (`account` picks one; a search with none runs in every workspace, naming each result's, and a `cursor` continues one: pass it with that result's `account`). Search Glean first to find where to look."
     tools:
       read:
         - slack_search_public
@@ -114,6 +114,12 @@ connections:
         - slack_read_list
         - slack_search_emojis
         - slack_get_reactions
+      # A search that names no workspace runs in every connected one, each result labelled with its account. A `cursor` continues one workspace's results: pass it with that result's `account`.
+      sweep:
+        - slack_search_public
+        - slack_search_public_and_private
+        - slack_search_channels
+        - slack_search_users
     sends:
       slack_send_message_draft:
         none: a draft stays in the owner's own Drafts until the owner sends it; it reaches no one

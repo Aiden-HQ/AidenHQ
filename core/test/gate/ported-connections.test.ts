@@ -55,6 +55,12 @@ describe("ported connection modules", () => {
     }
   });
 
+  test("a Slack search that names no workspace runs in every connected one", () => {
+    const c = manifestOf("slack").connections?.slack;
+    expect(c?.accounts).toBe("many");
+    expect(c?.tools.sweep).toEqual(["slack_search_public", "slack_search_public_and_private", "slack_search_channels", "slack_search_users"]);
+  });
+
   test("a signed tool names a field its fixture lists, and a fixture lists every tagged tool of its connection", () => {
     const dir = join(product, "core/test/fixtures/upstream");
     const files = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".json")) : [];
@@ -68,6 +74,9 @@ describe("ported connection modules", () => {
       expect(fx.tools.map((t) => t.name).sort()).toEqual(toolsOf(c).map((t) => t.tool).sort());
       // A dotted signed field (`body.value`) names a property inside an object argument.
       const at = (schema: unknown, path: string[]): unknown => (path.length === 0 ? schema : at(typeof schema === "object" && schema !== null && "properties" in schema && typeof schema.properties === "object" && schema.properties !== null ? Reflect.get(schema.properties, path[0] ?? "") : undefined, path.slice(1)));
+      // A `sweep` tool takes the kernel's `account` selector only while the vendor's own schema holds no `account`: with one the sweep
+      // would silently run on a single account.
+      for (const t of c.tools.sweep ?? []) expect(fx.tools.find((x) => x.name === t)?.inputSchema.properties ?? {}).not.toHaveProperty("account");
       for (const t of toolsOf(c)) if (t.signs) expect(at(fx.tools.find((x) => x.name === t.tool)?.inputSchema, t.signs.split("."))).toMatchObject({ type: "string" });
     }
   });

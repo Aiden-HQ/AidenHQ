@@ -148,13 +148,13 @@ function slideRequests(seed: string, list: z.infer<typeof slides>): unknown[] {
 export const fileWrites: Record<string, Write> = {
   docs_write: {
     description:
-      "Write Google Docs as you. create: a new Doc in My Drive from `markdown` (# headings, - or 1. list items and **bold** become formatting; other markdown stays as typed). append: add `text` at the end of a tab of an existing Doc. replace_text: replace every literal, case-sensitive `find` with `replacement` in one tab of an existing Doc. insert_section: insert `blocks` (one paragraph each: `text` on one line, `namedStyle` HEADING_1, HEADING_2 or NORMAL, `bullet: true` for a list item; an empty bullet is allowed) at `index` of a tab, a paragraph start from docs_read's `paragraphs`, with the `revision_id` that read answered (the write is refused if the document changed since). batch_update: pass Google's documents.batchUpdate `requests` (1-100, each an API Request object such as insertText or deleteContentRange) to a Doc as they are; write_mode SUGGEST makes insertions and deletions suggestions (docs_read with suggestions_view_mode SUGGESTIONS_INLINE gives the indexes such a write uses, marked `{+...+}` and `[-...-]`), EDIT applies them directly; revision_id from that read binds the write to it, and each request names its tab with tabId (or tabsCriteria for replaceAllText): on a ?tab= URL every request must name that tab. Reviewed before it runs.",
+      "Write Google Docs as you. create: a new Doc in My Drive from `markdown` (# headings, - or 1. list items and **bold** become formatting; other markdown stays as typed). append: add `text` at the end of a tab of an existing Doc. replace_text: replace every literal, case-sensitive `find` with `replacement` in one tab of an existing Doc. insert_section: insert `blocks` (one paragraph each: `text` on one line, `namedStyle` HEADING_1, HEADING_2 or NORMAL, `bullet: true` for a list item; an empty bullet is allowed) at `index` of a tab, a paragraph start from docs_read's `paragraphs`, with the `revision_id` that read answered (the write is refused if the document changed since). batch_update: pass Google's documents.batchUpdate `requests` (1-100, each an API Request object such as insertText or deleteContentRange) to a Doc as they are; write_mode SUGGEST makes insertions and deletions suggestions (docs_read with suggestions_view_mode SUGGESTIONS_INLINE gives the indexes such a write uses, marked `{+...+}` and `[-...-]`), EDIT applies them directly; revision_id from that read binds the write to it, and each request names its tab with tabId (or tabsCriteria for replaceAllText): on a ?tab= URL every request must name that tab. Reviewed before it runs. The result is Google's own answer to the write's last request and names the Doc as `documentId`.",
     input: DocsInput,
     plan: (a, c) => docsPlan(DocsInput.parse(a).change, c),
   },
   drive_create_file: {
     description:
-      "Upload a file's bytes to My Drive (or `parent_id`) as you: `name`, `content` (base64 of the bytes), `mime_type` (the source type). convert (default true) has Google's importer make a native Doc, so revision marks survive only as far as it keeps them; false keeps the source type. Reviewed first.",
+      "Upload a file's bytes to My Drive (or `parent_id`) as you: `name`, `content` (base64 of the bytes), `mime_type` (the source type). convert (default true) has Google's importer make a native Doc, so revision marks survive only as far as it keeps them; false keeps the source type. Reviewed first. The result is the file's `id`, `name` and `webViewLink`.",
     input: DriveCreate,
     plan: async (a, c) => {
       const o = DriveCreate.parse(a);
@@ -165,12 +165,12 @@ export const fileWrites: Record<string, Write> = {
   },
   sheets_write: {
     description:
-      "Write Google Sheets as you; values are stored as typed literals (never run as formulas). create: a new Sheet in My Drive, optionally with `values` (rows) from A1 and `tabs` (named tabs created in the same call; `values` land in the first named tab, and without `tabs` in Google's single default tab). update: write `values` into `range`, an exact rectangle ('Tab'!A1:C3) the size of `values`. append: add `values` as new rows after the table at `range` ('Tab'!A1). Reviewed before it runs. Share the file with sheets_share.",
+      "Write Google Sheets as you; values are stored as typed literals (never run as formulas). create: a new Sheet in My Drive, optionally with `values` (rows) from A1 and `tabs` (named tabs created in the same call; `values` land in the first named tab, and without `tabs` in Google's single default tab). update: write `values` into `range`, an exact rectangle ('Tab'!A1:C3) the size of `values`. append: add `values` as new rows after the table at `range` ('Tab'!A1). Reviewed before it runs. The result is Google's own answer to the write's last request and names the Sheet as `spreadsheetId`. Share the file with sheets_share.",
     input: SheetsInput,
     plan: async (a, c) => sheetsPlan(SheetsInput.parse(a).change, `${c.g.api.sheets}/v4/spreadsheets`),
   },
   slides_write: {
-    description: "Write Google Slides as you. create: a new deck in My Drive with one Title and body slide per entry of `slides`. append: add such slides to the end of an existing deck. Reviewed before it runs.",
+    description: "Write Google Slides as you. create: a new deck in My Drive with one Title and body slide per entry of `slides`. append: add such slides to the end of an existing deck. Reviewed before it runs. The result is Google's own answer to the write's last request and names the deck as `presentationId`.",
     input: SlidesInput,
     plan: async (a, c) => {
       const o = SlidesInput.parse(a).change;

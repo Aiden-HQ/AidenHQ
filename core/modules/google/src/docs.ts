@@ -303,12 +303,12 @@ async function readSheet(g: Google, a: z.infer<typeof SheetsRead>) {
 
 export const docsReads: Record<string, Read> = {
   drive_list_recent_files: read(
-    "List Drive files modified since an ISO-8601 time, newest first. Returns `files` with each row's `account`, plus `next_page_token` when more remain (pass the token back as `page_token` to continue) and `truncated` (true while a token remains, false when that is the whole list).",
+    "List Drive files modified since an ISO-8601 time, newest first, across accounts unless one is given (with several, each account answers its own `files` under `accounts`). Returns `files` with each row's `account`, plus `next_page_token` when more remain (the reply's own size limit can cut it before `max_results`; pass the token back as `page_token` with the `account` that returned it to continue) and `truncated` (true while a token remains, false when that is the whole list).",
     Recent,
     (a, c) => collectFiles(c, `modifiedTime > '${isoTime(a.since)}' and trashed = false`, a.max_results, a.page_token),
   ),
   drive_list_meeting_documents: read(
-    "List likely meeting documents (Google Meet transcripts, Gemini notes) modified since an ISO-8601 time. Walks Drive page by page up to `max_results`: rows carry their `account`, and `next_page_token` (pass it back as `page_token`) plus `truncated` are present while more remain — walk every page before advancing a sync cursor, so a meeting document behind a full page of other changes is never skipped.",
+    "List likely meeting documents (Google Meet transcripts, Gemini notes) modified since an ISO-8601 time, across accounts unless one is given (with several, each account answers its own rows under `accounts`). Walks Drive page by page up to `max_results`: rows carry their `account`, and `next_page_token` (pass it back as `page_token` with the `account` that returned it) plus `truncated` are present while more remain — walk every page of every account (an account that answers only `more` is asked again with `account` named) before advancing a sync cursor, so a meeting document behind a full page of other changes is never skipped.",
     Meetings,
     (a, c) => {
       const names = MEETING_NAME_HINTS.map((h) => `name contains '${escapeQ(h)}'`).join(" or ");
@@ -316,7 +316,7 @@ export const docsReads: Record<string, Read> = {
     },
   ),
   drive_search_files: read(
-    "Search Drive files across accounts unless one is given, with a plain-text `query` (name or full text), a raw Drive `q` used verbatim, and/or the `modified_after`/`parent_id` filters (combined with and). Give at least one of query, q, modified_after or parent_id. Rows carry their `account`; pass `next_page_token` back as `page_token` to walk a longer result, and `truncated` is true while a token remains, false when that is all.",
+    "Search Drive files across accounts unless one is given, with a plain-text `query` (name or full text), a raw Drive `q` used verbatim, and/or the `modified_after`/`parent_id` filters (combined with and). Give at least one of query, q, modified_after or parent_id. Rows carry their `account`; pass `next_page_token` back as `page_token` with the `account` that returned it (its `accounts` entry's) to walk a longer result (the reply's own size limit can cut it before `max_results`), and `truncated` is true while a token remains, false when that is all.",
     DriveSearch,
     (a, c) => collectFiles(c, searchQ(a), a.max_results, a.page_token),
   ),
