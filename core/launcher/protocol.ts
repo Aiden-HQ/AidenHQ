@@ -157,10 +157,12 @@ const Settings = {
 };
 // Another service of a multi-service app (a worker, a cache, a database): its own container of the generation, on the app's
 // network only, with the app's limits, capabilities, isolation and secrets. `restart` is the file's (compose's default: no);
-// `late`: it depends on the main service, so it starts after it; `wait`: a later service depends on it being healthy (its
-// `health`, or its image's own) or having finished well, so the start waits for that; `health`: its compose healthcheck.
+// `late`: it depends on the main service, so it starts after it; `needs`: the services it depends on being healthy (by their
+// own healthcheck; the main service by answering on its port) or having finished well, waited for before it starts;
+// `health`: its compose healthcheck.
 export const Duration = z.string().regex(/^([0-9]{1,6}(ns|us|ms|s|m|h))+$/, "a duration like 10s or 1m30s");
 // `cmd` null turns the image's healthcheck off; absent keeps the image's own command with these timings.
+const Needs = z.array(z.strictObject({ service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/), condition: z.enum(["healthy", "completed"]) })).max(8);
 export const AppHealthcheck = z.strictObject({ cmd: z.string().min(1).max(4096).nullable().optional(), interval: Duration.optional(), timeout: Duration.optional(), retries: z.number().int().min(0).max(1000).optional(), startPeriod: Duration.optional() });
 export const AppService = z.strictObject({
   name: ServiceName,
@@ -169,7 +171,7 @@ export const AppService = z.strictObject({
   ...Settings,
   restart: z.string().regex(/^(no|always|unless-stopped|on-failure(:[0-9]{1,3})?)$/).optional(),
   late: z.literal(true).optional(),
-  wait: z.enum(["healthy", "completed"]).optional(),
+  needs: Needs.optional(),
   health: AppHealthcheck.optional(),
 });
 export type AppService = z.infer<typeof AppService>;
@@ -205,8 +207,8 @@ export const AppSpec = z
     // network (legacy's health alias): the probe goes there.
     healthPort: z.number().int().min(1).max(65535).optional(),
     healthService: ServiceName.optional(),
-    // A later service waits for the main service to be healthy (its depends_on condition): the platform's probe answers first.
-    mainWait: z.literal(true).optional(),
+    // What the main service waits for before it starts (its depends_on conditions), as `AppService.needs`.
+    needs: Needs.optional(),
   })
   .strict();
 export type AppSpec = z.infer<typeof AppSpec>;

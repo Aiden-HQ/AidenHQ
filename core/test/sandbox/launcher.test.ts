@@ -615,13 +615,13 @@ test("a multi-service app runs each service as a container of its generation: th
   const name = `${RUN}m`, img = appImage(7), port = apps(), id = `app-${name}`;
   // A volume legacy compose left for this app (its project and key): the new generation mounts it where it is.
   sh("docker", ["volume", "create", "--label", `com.docker.compose.project=${id}`, "--label", "com.docker.compose.volume=old", `${id}_old`]);
-  const spec = (services: AppSpec["services"]) => appSpec(img, { service: "web", stateful: true, volumes: [{ name: "store", target: "/data" }, { name: "old", target: "/old" }], env: { PROBE: "cache:9100,gate:7000" }, services });
+  const spec = (services: AppSpec["services"]) => appSpec(img, { needs: [{ service: "migrate", condition: "completed" }], service: "web", stateful: true, volumes: [{ name: "store", target: "/data" }, { name: "old", target: "/old" }], env: { PROBE: "cache:9100,gate:7000", PROBE_RETRY: "1" }, services });
   const sidecars = (cacheImage = img): AppSpec["services"] => [
     // A one-shot the rest wait for: it finishes well before they start, and counts as done, not down.
-    { name: "migrate", image: img, env: {}, entrypoint: ["bun", "-e", "console.log('migrated')"], wait: "completed" },
-    { name: "cache", image: cacheImage, env: { PORT: "9100", PROBE: "web:8080" }, volumes: [{ target: "/scratch" }], restart: "unless-stopped" },
+    { name: "migrate", image: img, env: {}, entrypoint: ["bun", "-e", "console.log('migrated')"] },
+    { name: "cache", image: cacheImage, env: { PORT: "9100" }, volumes: [{ target: "/scratch" }], restart: "unless-stopped", needs: [{ service: "migrate", condition: "completed" }] },
     // It depends on web, so it starts after it, and finds it.
-    { name: "worker", image: img, env: { PORT: "9000", PROBE: "web:8080,cache:9100,postgres:5432" }, late: true },
+    { name: "worker", image: img, env: { PORT: "9000", PROBE: "web:8080,cache:9100,postgres:5432", PROBE_RETRY: "1" }, late: true },
   ];
   await port.start(name, 1, spec(sidecars()));
   const workerSaw = await until("the worker's probe", async () => (await port.logs(name, { service: "worker" })).split("\n").find((l) => l.startsWith("connect ")));
@@ -652,7 +652,7 @@ test("a multi-service app runs each service as a container of its generation: th
   expect(sh("docker", ["ps", "-a", "--format", "{{.Names}}", "--filter", `name=aidenhq-sbx-app-${name}-g`]).split("\n").filter(Boolean).sort()).toEqual([appContainer(name, 2), `${appContainer(name, 2)}_cache`, `${appContainer(name, 2)}_migrate`, `${appContainer(name, 2)}_worker`]);
   expect(volumes().length).toBe(4);
   // A replacement one of whose services does not start leaves every service of the running generation serving.
-  expect(port.start(name, 3, spec(sidecars(appImage(8, "nosuchuser"))))).rejects.toThrow("docker_run_failed");
+  await expect(port.start(name, 3, spec(sidecars(appImage(8, "nosuchuser"))))).rejects.toThrow("docker_run_failed");
   expect(await until("generation 2 to run again", async () => {
     const x = await port.status(name);
     return x?.state === "running" ? x : undefined;
@@ -754,7 +754,7 @@ test("a canary's job reaches the gate on its own internal network and nothing el
 }, 180_000);
 
 test("the sweep removes a job long past its deadline and keeps a fresh one", async () => {
-  const box = (id: string, deadline: number) => ({ name: `aidenhq-sbx-${id}-g1`, cid: id, id, gen: 1, kind: "job", deadline, tag: null, state: "exited" as const, exitCode: 0, oom: false, restarts: 0, startedAt: null, finishedAt: null, config: null, image: null, service: null, policy: "" });
+  const box = (id: string, deadline: number) => ({ name: `aidenhq-sbx-${id}-g1`, cid: id, id, gen: 1, kind: "job", deadline, tag: null, state: "exited" as const, exitCode: 0, oom: false, restarts: 0, startedAt: null, finishedAt: null, config: null, image: null, service: null });
   const old = `${RUN}js`, fresh = `${RUN}jf`;
   for (const id of [old, fresh]) mkdirSync(join(state, "runs", id, "in"), { recursive: true });
   await sweepJobs(state, [box(old, Date.now() - 11 * 60_000), box(fresh, Date.now() - 60_000)], Date.now());

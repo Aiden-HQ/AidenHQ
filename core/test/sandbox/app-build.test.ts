@@ -293,7 +293,9 @@ test("a multi-service compose file runs every service: one build per folder, a p
   write("multi/server.ts", [
     `const net = require("node:net");`,
     `Bun.serve({ port: Number(process.env.PORT ?? 8080), hostname: "0.0.0.0", fetch: () => new Response("ok") });`,
-    `for (const t of (process.env.PROBE ?? "").split(",").filter(Boolean)) { const [h, p] = t.split(":"); const s = net.connect({ host: h, port: Number(p), timeout: 3000 }); s.on("connect", () => { console.log("reached " + t); s.destroy(); }); s.on("error", () => console.log("missed " + t)); }`,
+    // A peer that may still be starting is tried again, for a while.
+    `const probe = (t, n) => { const [h, p] = t.split(":"); const s = net.connect({ host: h, port: Number(p), timeout: 3000 }); s.on("connect", () => { console.log("reached " + t); s.destroy(); }); s.on("error", () => (n > 0 ? setTimeout(() => probe(t, n - 1), 500) : console.log("missed " + t))); };`,
+    `for (const t of (process.env.PROBE ?? "").split(",").filter(Boolean)) probe(t, 40);`,
     "",
   ].join("\n"));
   write("multi/Dockerfile", `FROM ${BASE}\nCOPY . /app\nUSER 1000\nCMD ["bun", "/app/server.ts"]\n`);
@@ -336,7 +338,7 @@ test("a multi-service compose file runs every service: one build per folder, a p
   expect(run.services[0]?.image).toMatch(/^oven\/bun@sha256:[0-9a-f]{64}$/);
   expect(run.services[0]?.volumes).toEqual([{ name: "cachedata", target: "/cache" }, { target: "/scratch" }]);
   // web waits for the cache to be healthy by the cache's own healthcheck.
-  expect([run.services[0]?.wait, run.services[0]?.health?.interval, run.services[0]?.health?.cmd?.startsWith("'bun' '-e'")]).toEqual(["healthy", "1s", true]);
+  expect([run.needs, run.services[0]?.health?.interval, run.services[0]?.health?.cmd?.startsWith("'bun' '-e'")]).toEqual([[{ service: "cache", condition: "healthy" }], "1s", true]);
 
   const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
   await port.start(name, 1, { image: img.image, port: 8080, health: "/", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, secrets: {}, ...runOf(run, { AIDENHQ_APP: name }) });

@@ -472,7 +472,7 @@ export function controlServer(cfg: Config, runtime: string) {
     // A job on an app's network takes an address none of the app's containers holds, so a stopped service gets its own back.
     const onAppNet = spec.kind === "job" && spec.network !== "boxes" && "app" in spec.network ? appRunId(spec.network.app) : undefined;
     // The replaced main's address stays out of reach: a route the gate still holds must never reach a new, unchecked container.
-    const prev = latest(kept), prevMain = prev ? old.get(prev.name) : undefined;
+    const prev = latest(kept), prevMain = prev ? (old.get(prev.name) ?? (await addressesOf([prev], appNetwork(id), true)).get(prev.name)) : undefined;
     const last = [...old.entries()].filter(([n]) => n !== prev?.name).map(([, ip]) => ip);
     const noAddress = (e: unknown) => new Problem(503, "busy", e instanceof Error ? e.message : String(e));
     const claim = spec.kind === "app"
@@ -494,13 +494,20 @@ export function controlServer(cfg: Config, runtime: string) {
         const [mainIp = "", ...others] = claim?.ips ?? [];
         const services = spec.services ?? [];
         const hosts = [...app.hosts, ...(spec.service ? [`${spec.service}:${mainIp}`] : []), ...services.map((x, i) => `${x.name}:${others[i] ?? ""}`)];
+        // A service another waits on to finish is a one-shot: its clean exit is done, not down.
+        const oneshots = new Set([...(spec.needs ?? []), ...services.flatMap((x) => x.needs ?? [])].flatMap((n) => (n.condition === "completed" ? [n.service] : [])));
+        let order = 0;
+        // Before each service starts, what it depends on is healthy or finished (compose's depends_on conditions).
+        const ready = async (needs: (typeof services)[number]["needs"]) => {
+          for (const n of needs ?? []) await (n.service === spec.service ? waitMain(id, gen, spec.startBy) : waitFor(serviceContainer(id, gen, n.service), n.service, n.condition, spec.startBy));
+        };
         const one = async (x: (typeof services)[number], i: number) => {
-          await run(serviceContainer(id, gen, x.name), serviceArgs(id, gen, { ...spec, one: x }, { ...base, hosts, blankLabels: app.blank.get(x.image) ?? [], imageVolumes: app.volumes.get(x.image) ?? [], ip: others[i] ?? "" }));
-          if (x.wait) await waitFor(serviceContainer(id, gen, x.name), x.name, x.wait, spec.startBy);
+          await ready(x.needs);
+          await run(serviceContainer(id, gen, x.name), serviceArgs(id, gen, { ...spec, one: x }, { ...base, hosts, blankLabels: app.blank.get(x.image) ?? [], imageVolumes: app.volumes.get(x.image) ?? [], ip: others[i] ?? "", labels: { [EXTRA.order]: String(order++), ...(oneshots.has(x.name) ? { [EXTRA.oneshot]: "1" } : {}) } }));
         };
         for (const [i, x] of services.entries()) if (!x.late) await one(x, i);
-        await run(containerName(id, gen), runArgs(id, gen, spec, { ...base, hosts, blankLabels: app.blank.get(spec.image) ?? [], imageVolumes: app.volumes.get(spec.image) ?? [], ip: mainIp }));
-        if (spec.mainWait) await waitMain(id, gen, spec.startBy);
+        await ready(spec.needs);
+        await run(containerName(id, gen), runArgs(id, gen, spec, { ...base, hosts, blankLabels: app.blank.get(spec.image) ?? [], imageVolumes: app.volumes.get(spec.image) ?? [], ip: mainIp, labels: { [EXTRA.order]: String(order++) } }));
         for (const [i, x] of services.entries()) if (x.late) await one(x, i);
       } else await run(containerName(id, gen), runArgs(id, gen, spec, { ...base, ...(app ? { hosts: app.hosts } : {}), ...(claim ? { ip: claim.ips[0] ?? "" } : {}) }));
     } catch (e) {
@@ -521,7 +528,10 @@ export function controlServer(cfg: Config, runtime: string) {
   // started), and the failure stands, saying what did not come back.
   async function restore(running: Box[], e: unknown): Promise<never> {
     const lost: string[] = [];
-    for (const b of [...running].sort((a, b) => Number(a.service === null) - Number(b.service === null))) {
+    // In the order they first started (their label; one with none, an older single container, last).
+    const labels = await docker(["inspect", "-f", `{{.Name}} {{index .Config.Labels "${EXTRA.order}"}}`, ...running.map((b) => b.name)]);
+    const at = new Map(labels.stdout.split("\n").filter(Boolean).map((l) => [l.split(" ")[0]?.replace(/^\//, "") ?? "", Number(l.split(" ")[1] || 1e9)]));
+    for (const b of [...running].sort((a, b) => (at.get(a.name) ?? 1e9) - (at.get(b.name) ?? 1e9))) {
       const r = await docker(["start", b.name], { timeoutMs: 30_000 });
       if (r.exitCode !== 0) lost.push(`${b.name}: ${r.stderr.trim().slice(0, 200)}`);
     }
@@ -546,12 +556,13 @@ export function controlServer(cfg: Config, runtime: string) {
       if (Date.now() > end) throw new Problem(500, "docker_run_failed", `service ${service} was not ${want} in the time the start has`);
     }
   }
-  // The main service healthy by the platform's own probe, for the services that wait on it.
+  // The main service ready for the services that wait on it: it answers on its own serving port (its health may be another
+  // service's, which has not started yet).
   async function waitMain(id: string, gen: number, startBy: number | undefined) {
     for (const end = waitEnd(startBy); ; await new Promise((r) => setTimeout(r, 1000))) {
       const main = (await boxes(id)).find((b) => b.gen === gen && b.service === null);
       const at = main ? await appAddress(main) : undefined;
-      if (at?.health && (await fetch(`http://${at.health}`, { redirect: "manual", signal: AbortSignal.timeout(HEALTH_MS) }).then((r) => (r.body?.cancel(), r.ok), () => false))) return;
+      if (at && (await fetch(`http://${at.address}/`, { redirect: "manual", signal: AbortSignal.timeout(HEALTH_MS) }).then((r) => (r.body?.cancel(), true), () => false))) return;
       if (main?.state === "exited") throw new Problem(500, "docker_run_failed", "the main service exited before it was healthy, and a later service waits for it");
       if (Date.now() > end) throw new Problem(500, "docker_run_failed", "the main service was not healthy in the time the start has, and a later service waits for it");
     }
@@ -712,12 +723,15 @@ export function controlServer(cfg: Config, runtime: string) {
     const all = (await boxes(b.id)).filter((x) => x.gen === b.gen);
     const one = (name: string, x: Box | undefined) => ({ name, state: !x || x.state === "created" ? ("missing" as const) : x.state, restarts: x?.restarts ?? 0, exitCode: x?.exitCode ?? null, oom: x?.oom ?? false });
     const services = [one(main, b), ...expected.map((n) => one(n, all.find((x) => x.service === n)))];
-    const done = (s: (typeof services)[number], n: string) => s.state === "exited" && s.exitCode === 0 && !/^(always|unless-stopped)$/.test(all.find((x) => x.service === n)?.policy ?? "unless-stopped");
-    // Docker's own word: a paused or restarting service is not up, though it counts as a running container.
-    const live = await docker(["inspect", "-f", "{{.Name}} {{.State.Status}}", ...all.map((x) => x.name)]);
-    const up = new Set(live.stdout.split("\n").flatMap((l) => (l.endsWith(" running") ? [l.slice(1, -" running".length)] : [])));
+    // Docker's own word: a paused or restarting service is not up, though it counts as a running container. A one-shot that
+    // finished well is done, not down.
+    const live = await docker(["inspect", "-f", `{{.Name}} {{.State.Status}} {{index .Config.Labels "${EXTRA.oneshot}"}}`, ...all.map((x) => x.name)]);
+    const rows = live.stdout.split("\n").filter(Boolean).map((l) => l.replace(/^\//, "").split(" "));
+    const up = new Set(rows.flatMap(([n = "", st]) => (st === "running" ? [n] : [])));
+    const oneshot = new Set(rows.flatMap(([n = "", , o]) => (o === "1" ? [n] : [])));
+    const done = (s: (typeof services)[number], i: number) => s.state === "exited" && s.exitCode === 0 && oneshot.has(nameOf(i));
     const nameOf = (i: number) => (i === 0 ? b.name : (all.find((x) => x.service === expected[i - 1])?.name ?? ""));
-    const down = services.filter((s, i) => !(s.state === "running" && up.has(nameOf(i))) && !(i > 0 && done(s, s.name)));
+    const down = services.filter((s, i) => !(s.state === "running" && up.has(nameOf(i))) && !(i > 0 && done(s, i)));
     const first = down[0];
     return {
       // A paused or restarting service makes the generation not running.

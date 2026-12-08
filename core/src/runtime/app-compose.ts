@@ -28,8 +28,7 @@ const Settings = {
   volumes: z.array(Volume).max(16).optional(),
 };
 // Another service of the app, its image resolved (built here, or pulled and pinned by digest), as kept with the generation.
-export const ComposeService = z.strictObject({ name: ServiceName, image: PinnedImage, ...Settings, restart: AppService.shape.restart, late: z.literal(true).optional(), wait: AppService.shape.wait, health: AppService.shape.health });
-export type ComposeService = z.infer<typeof ComposeService>;
+const ComposeService = z.strictObject({ name: ServiceName, image: PinnedImage, ...Settings, restart: AppService.shape.restart, late: z.literal(true).optional(), needs: AppService.shape.needs, health: AppService.shape.health });
 // The main service's settings (a single-service app's are only these), and a multi-service app's main name and others.
 export const ComposeRun = z.strictObject({
   ...Settings,
@@ -37,16 +36,15 @@ export const ComposeRun = z.strictObject({
   port: z.number().int().min(1).max(65535).optional(),
   service: ServiceName.optional(),
   services: z.array(ComposeService).max(APP_SERVICES_MAX - 1).optional(),
-  // A later service waits for the main service to be healthy.
-  main_wait: z.literal(true).optional(),
+  // What the main service waits for before it starts (its depends_on conditions).
+  needs: AppService.shape.needs,
 });
 export type ComposeRun = z.infer<typeof ComposeRun>;
-type Run = Omit<ComposeRun, "service" | "services" | "main_wait">;
+type Run = Omit<ComposeRun, "service" | "services" | "needs">;
 // One service as the file says it: built from a folder of the repository, or an image pulled by its reference.
-export type ComposePart = { name: string; build?: ComposeBuild; image?: string; run: Run; restart?: string; late?: true; wait?: "healthy" | "completed"; health?: z.infer<typeof AppHealthcheck> };
+export type ComposePart = { name: string; build?: ComposeBuild; image?: string; run: Run; restart?: string; late?: true; needs?: { service: string; condition: "healthy" | "completed" }[]; health?: z.infer<typeof AppHealthcheck> };
 // The main service (the one publishing the app's port) and the others in the order they start.
-// `mainWait`: a later service waits for the main service to be healthy.
-export type Compose = { main: ComposePart; others: ComposePart[]; mainWait?: true };
+export type Compose = { main: ComposePart; others: ComposePart[] };
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const TARGET = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -392,14 +390,13 @@ export async function parseCompose(text: string, dir: string, read: (path: strin
   };
   for (const s of all) visit(s.name, []);
   const dependsOnMain = (n: string, seen = new Set<string>()): boolean => !seen.has(n) && (seen.add(n), (byName.get(n)?.after ?? []).some((a) => a.name === main.name || dependsOnMain(a.name, seen)));
-  // What later services wait for on each: its finishing well over its being healthy (the main service's health is the platform's).
-  const waits = new Map<string, "healthy" | "completed">();
-  for (const s of all) for (const a of s.after) if (a.condition !== "started" && waits.get(a.name) !== "completed") waits.set(a.name, a.condition);
+  // What each service waits for before it starts, edge by edge as compose does (the main service's health is the platform's).
   const part = (s: (typeof all)[number]): ComposePart => {
-    if (s === main) return { name: s.name, ...(s.build ? { build: s.build } : {}), ...(s.image ? { image: s.image } : {}), run: s.port !== undefined ? { ...s.run, port: s.port } : s.run };
-    const wait = waits.get(s.name);
-    return { name: s.name, ...(s.build ? { build: s.build } : {}), ...(s.image ? { image: s.image } : {}), run: s.run, ...(s.restart ? { restart: s.restart } : {}), ...(s.health ? { health: s.health } : {}), ...(wait ? { wait } : {}) };
+    const needs = s.after.flatMap((a) => (a.condition === "started" ? [] : [{ service: a.name, condition: a.condition }]));
+    const common = { name: s.name, ...(s.build ? { build: s.build } : {}), ...(s.image ? { image: s.image } : {}), ...(needs.length ? { needs } : {}) };
+    if (s === main) return { ...common, run: s.port !== undefined ? { ...s.run, port: s.port } : s.run };
+    return { ...common, run: s.run, ...(s.restart ? { restart: s.restart } : {}), ...(s.health ? { health: s.health } : {}) };
   };
   const others = order.filter((n) => n !== main.name).map((n) => byName.get(n)).filter((s) => s !== undefined).map((s) => ({ ...part(s), ...(dependsOnMain(s.name) ? { late: true as const } : {}) }));
-  return { main: part(main), others, ...(waits.has(main.name) ? { mainWait: true as const } : {}) };
+  return { main: part(main), others };
 }

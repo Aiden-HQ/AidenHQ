@@ -151,7 +151,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
       builds.set(b.id, b);
       return { part: p, build: b.id };
     };
-    return { main: part(c.main), others: c.others.map(part), builds: [...builds.values()], mainWait: "mainWait" in c && c.mainWait === true };
+    return { main: part(c.main), others: c.others.map(part), builds: [...builds.values()] };
   }
 
   const uploads = new Map<string, Promise<z.infer<typeof AppBuildView>>>();
@@ -241,8 +241,8 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
       const byRef = new Map(pinned ?? []);
       if (pinned === undefined || images.some(([, i]) => i === undefined)) return { building: true, sha: full };
       const imageOf = (x: (typeof plan.others)[number]) => (x.build ? byBuild.get(x.build) : byRef.get(x.part.image ?? "")) ?? "";
-      const services = plan.others.map((x) => ({ name: x.part.name, image: imageOf(x), ...x.part.run, ...(x.part.restart ? { restart: x.part.restart } : {}), ...(x.part.late ? { late: x.part.late } : {}), ...(x.part.wait ? { wait: x.part.wait } : {}), ...(x.part.health ? { health: x.part.health } : {}) }));
-      const run: ComposeRun = { ...plan.main.part.run, ...(services.length ? { service: plan.main.part.name, services, ...(plan.mainWait ? { main_wait: true as const } : {}) } : {}) };
+      const services = plan.others.map((x) => ({ name: x.part.name, image: imageOf(x), ...x.part.run, ...(x.part.restart ? { restart: x.part.restart } : {}), ...(x.part.late ? { late: x.part.late } : {}), ...(x.part.needs ? { needs: x.part.needs } : {}), ...(x.part.health ? { health: x.part.health } : {}) }));
+      const run: ComposeRun = { ...plan.main.part.run, ...(services.length ? { service: plan.main.part.name, services, ...(plan.main.part.needs ? { needs: plan.main.part.needs } : {}) } : {}) };
       return { image: imageOf(plan.main), sha: full, run };
     },
     commit: async (raw, sha) => commitOf(sourceOf(raw), sha),

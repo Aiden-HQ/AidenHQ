@@ -7,8 +7,9 @@ import { type AppService, type AppVolume, appRunId, containerName, LABEL, PLAN_L
 
 // `blankLabels`: labels the image carries that the app container must not (Docker Compose's), set empty. `ip`: an app
 // container's own address on its network.
-// `imageVolumes`: the paths an app image declares as VOLUME, each kept as an anonymous volume of its service's own.
-export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string; blankLabels?: string[]; ip?: string; imageVolumes?: string[] };
+// `imageVolumes`: the paths an app image declares as VOLUME, each kept as an anonymous volume of its service's own. `labels`:
+// more of the launcher's own on an app container (its start order, a one-shot's mark).
+export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string; blankLabels?: string[]; ip?: string; imageVolumes?: string[]; labels?: Record<string, string> };
 
 export const runDir = (state: string, id: string) => join(state, "runs", id);
 // One out folder per generation, made fresh by the launcher: a later generation never sees an earlier one's files.
@@ -192,6 +193,7 @@ function appArgs(head: string[], at: { id: string; gen: number; spec: AppSpecOf;
     ...(c.ip ? ["--ip", c.ip] : []),
     ...(c.hosts ?? []).flatMap((x) => ["--add-host", x]),
     ...(c.blankLabels ?? []).flatMap((k) => ["--label", `${k}=`]),
+    ...Object.entries(c.labels ?? {}).flatMap(([k, x]) => ["--label", `${k}=${x}`]),
     ...Object.entries(one.env).flatMap(([k, x]) => ["-e", `${k}=${x}`]),
     // Another service's own healthcheck (the main service's health is the platform's probe).
     ...(h ? (h.cmd === null ? ["--no-healthcheck"] : [...(h.cmd ? ["--health-cmd", h.cmd] : []), ...(h.interval ? ["--health-interval", h.interval] : []), ...(h.timeout ? ["--health-timeout", h.timeout] : []), ...(h.retries !== undefined ? ["--health-retries", String(h.retries)] : []), ...(h.startPeriod ? ["--health-start-period", h.startPeriod] : [])]) : []),
