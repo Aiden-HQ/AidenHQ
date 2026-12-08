@@ -222,11 +222,19 @@ test("task_create from an untrusted run files untrusted tasks, on the run's own 
   const under = await childrenOf(w, clean);
   expect(under.length).toBe(1);
   expect(await marked(TaskId.parse(under[0]?.id))).toBe(true);
+  // A trusted run filing under an untrusted parent: the parent alone marks the child.
+  w.replyAs(agent, { events: calls(call("c4", "core__task_create", make({ parent: await numberOf(fork) }))) }, { events: answer("NO_REPLY") });
+  w.replyAs(other, { events: answer("NO_REPLY") });
+  await w.tx((x) => comment(x, clean, { body: "file under the fork", by: w!.owner }));
+  await w.settled(clean, 2);
+  const underFork = (await childrenOf(w, fork)).filter((c) => c.id !== own[0]?.id);
+  expect(underFork.length).toBe(1);
+  expect(await marked(TaskId.parse(underFork[0]?.id))).toBe(true);
   // A run on a trusted task files trusted work.
   w.replyAs(agent, { events: calls(call("c3", "core__task_create", make({}))) }, { events: answer("NO_REPLY") });
   w.replyAs(other, { events: answer("NO_REPLY") });
   await w.tx((x) => comment(x, clean, { body: "go", by: w!.owner }));
-  await w.settled(clean, 2);
+  await w.settled(clean, 3);
   const trusted = (await childrenOf(w, clean)).filter((c) => c.id !== under[0]?.id);
   expect(trusted.length).toBe(1);
   expect(await marked(TaskId.parse(trusted[0]?.id))).toBe(false);
