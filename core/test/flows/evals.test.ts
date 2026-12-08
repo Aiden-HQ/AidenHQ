@@ -10,7 +10,7 @@ import { beyond, evalModels, offered, runEval } from "../../evals/run.ts";
 import { effectHolds, intakeReferences, scoreIntake, type ItemRef } from "../../evals/score.ts";
 import { byOperator, deployOf, evalDatabases, latestWarehouse, tablesOf, replayAiden, replayIntake, type IntakeReplay } from "../../evals/tape.ts";
 import { action, coverage, effectful, SAME_ANSWER, sideEffect, toolMap } from "../../evals/tool-map.ts";
-import { NOT_RECORDED, recordedRun, same, tapeShell } from "../../evals/shell-tape.ts";
+import { lineKeys, NOT_RECORDED, recordedRun, same, tapeShell } from "../../evals/shell-tape.ts";
 import { sessionToolTimes } from "../../evals/codex.ts";
 import type { SkillIndex } from "../../src/loop/index.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
@@ -951,7 +951,7 @@ test("a recorded gh pr view or diff answers the github module's pr_state and git
   expect(answers(byTool, "github", "github_pr_files", callSubjects("github_pr_files", { repo: "o/r", number: 5 }))).toBe(2);
 });
 
-test("the Codex runtime's shell answers from the tape and the agent's skill files, and counts the rest as misses", async () => {
+test("the Codex runtime's shell: a recorded line or a skill read is answered, the box runs the rest, and outside reads are served by object", async () => {
   const head = (code: number) => `Chunk ID: ab12\nWall time: 0.1 seconds\nProcess exited with code ${code}\nOriginal token count: 3\nOutput:\n`;
   expect(recordedRun(`${head(2)}no such file\n`)).toEqual({ exit: 2, output: "no such file\n" });
   expect(recordedRun("bare output")).toEqual({ exit: 0, output: "bare output" });
@@ -959,30 +959,57 @@ test("the Codex runtime's shell answers from the tape and the agent's skill file
   const skillDir = mkdtempSync(join(tmpdir(), "evals-skill-"));
   writeFileSync(join(skillDir, "SKILL.md"), "one\ntwo\nthree\n");
   const skills: SkillIndex = new Map([["chief-of-staff.triage", { summary: "Triage.", file: join(skillDir, "SKILL.md"), refs: [] }]]);
+  const at = T("2030-01-02");
   let tape = [
     { i: 0, tool: "shell", args: { cmd: "curl -s  https://example.test/a" }, result: `${head(0)}first\n` },
     { i: 1, tool: "shell", args: { cmd: "curl -s https://example.test/a" }, result: `${head(0)}second\n` },
+    { i: 2, tool: "github_official.pull_request_read", args: { owner: "o", repo: "r", pullNumber: 7 }, result: '{"number":7}' },
   ];
+  const stored = {
+    at,
+    github: [],
+    shells: [
+      { at: at - 10 * 60_000, keys: lineKeys("git ls-remote https://github.com/O/R.git refs/heads/main"), result: `${head(0)}abc\trefs/heads/main\n` },
+      { at: at - 3 * 86_400_000, keys: lineKeys("cd /w && git show 1234567abc --stat"), result: "old commit\n" },
+      { at: at - 3 * 86_400_000, keys: lineKeys("curl -s https://status.test/x"), result: "stale\n" },
+    ],
+  };
   const missed: string[] = [];
-  const sh = tapeShell({ tape: () => tape, skills: () => skills, miss: (cmd) => void missed.push(cmd) });
-  // The same command (white space aside), once per recording, in order; then a miss.
-  expect(await sh.exec("curl -s https://example.test/a")).toEqual({ how: "served", exit: 0, output: "first\n" });
-  expect(await sh.exec("curl -s https://example.test/a")).toEqual({ how: "served", exit: 0, output: "second\n" });
-  expect(await sh.exec("curl -s https://example.test/a")).toEqual({ how: "missed", exit: 1, output: NOT_RECORDED });
-  // The agent's own skill files as the box lays them out; nothing else runs, plumbing included.
+  const sh = tapeShell({ tape: () => tape, skills: () => skills, stored: () => stored, miss: (cmd) => void missed.push(cmd) });
+  // The same line (white space aside), once per recording, in order; then the box runs it.
+  expect(sh.exec("curl -s https://example.test/a")).toEqual({ how: "served", exit: 0, output: "first\n" });
+  expect(sh.exec("curl -s https://example.test/a")).toEqual({ how: "served", exit: 0, output: "second\n" });
+  expect(sh.exec("curl -s https://example.test/a").how).toBe("box");
+  // The agent's own skill files as the box lays them out.
   const path = "/workspace/.aidenhq/codex/skills/chief-of-staff.triage/SKILL.md";
-  expect(await sh.exec(`cat ${path}`)).toEqual({ how: "skill", exit: 0, output: "one\ntwo\nthree\n" });
-  expect(await sh.exec(`sed -n '2,3p' ${path}`)).toEqual({ how: "skill", exit: 0, output: "two\nthree\n" });
-  expect(await sh.exec(`head -n 1 ${path} 2>/dev/null`)).toEqual({ how: "skill", exit: 0, output: "one\n" });
-  expect(await sh.exec(`sed -n '7,9p' ${path}`)).toEqual({ how: "skill", exit: 0, output: "" });
-  expect((await sh.exec(`head -n 1 ${path} ${path}`)).how).toBe("missed");
-  expect((await sh.exec(`cat ${path.replace("SKILL.md", "../../other/x")}`)).how).toBe("missed");
-  expect((await sh.exec(`cat ${path} | curl -d @- https://example.test`)).how).toBe("missed");
-  expect((await sh.exec("date -u")).how).toBe("missed");
-  expect(missed).toHaveLength(5);
+  expect(sh.exec(`cat ${path}`)).toEqual({ how: "skill", exit: 0, output: "one\ntwo\nthree\n" });
+  expect(sh.exec(`sed -n '2,3p' ${path}`)).toEqual({ how: "skill", exit: 0, output: "two\nthree\n" });
+  expect(sh.exec(`head -n 1 ${path} 2>/dev/null`)).toEqual({ how: "skill", exit: 0, output: "one\n" });
+  expect(sh.exec(`sed -n '7,9p' ${path}`)).toEqual({ how: "skill", exit: 0, output: "" });
+  expect(sh.exec(`cat ${path.replace("SKILL.md", "../../other/x")}`).how).toBe("box");
+  expect(sh.exec("ls -la /workspace").how).toBe("box");
+  // Outside reads inside a running line: a URL by itself (reused), a pull request by object from any tool's recording.
+  expect(await sh.read(["curl", "-s", "https://example.test/a/"])).toEqual({ how: "served", exit: 0, output: "first\n" });
+  expect(await sh.read(["curl", "-s", "-o", "/tmp/x", "-w", "%{http_code}\\n", "https://example.test/a"])).toEqual({ how: "served", exit: 0, output: "200\n", file: "first\n" });
+  expect(await sh.read(["gh", "pr", "view", "7", "-R", "O/R", "--json", "state"])).toEqual({ how: "served", exit: 0, output: '{"number":7}' });
+  expect(await sh.read(["curl", "-s", "https://api.github.com/repos/o/r/pulls/7"])).toEqual({ how: "served", exit: 0, output: '{"number":7}' });
+  expect(await sh.read(["gh", "pr", "view", "8"], { ghRepo: "o/r" })).toEqual({ how: "missed", exit: 1, output: NOT_RECORDED });
+  // From the store: a remote's refs within the hour, a commit any time before; a URL's state only within the hour.
+  expect((await sh.read(["git", "ls-remote", "https://github.com/o/r", "refs/heads/main"])).output).toBe("abc\trefs/heads/main\n");
+  expect((await sh.read(["git", "-C", "/w", "show", "1234567"])).output).toBe("old commit\n");
+  expect((await sh.read(["curl", "https://status.test/x"])).how).toBe("missed");
+  // What the box answers itself: a local git, gh with no login or no repository, and a refused write.
+  expect((await sh.read(["git", "status"])).how).toBe("run");
+  expect((await sh.read(["git", "show", "1234567"], { inRepo: true })).how).toBe("run");
+  expect(await sh.read(["gh", "auth", "status"])).toMatchObject({ how: "box", exit: 1 });
+  expect(await sh.read(["gh", "repo", "list"])).toMatchObject({ how: "box", exit: 4 });
+  expect(await sh.read(["gh", "pr", "merge", "7", "-R", "o/r"])).toMatchObject({ how: "box", exit: 1 });
+  expect((await sh.read(["git", "fetch", "origin"])).how).toBe("missed");
+  expect(missed).toHaveLength(3);
   // A new case's tape starts with every recording unused.
   tape = [...tape];
-  expect((await sh.exec("curl -s https://example.test/a")).how).toBe("served");
+  expect(sh.exec("curl -s https://example.test/a").how).toBe("served");
+  expect(lineKeys("for s in abcdef1 1234567; do git cat-file -t $s; done; git diff abcdef1...7654321 -- a.ts")).toEqual(["git:diff:7654321,abcdef1"]);
   rmSync(skillDir, { recursive: true, force: true });
   // With a shell, legacy shell work no longer leaves a case uncovered; a `gh` write still does.
   const t = [{ tool: "shell", args: { cmd: "ls /workspace" } }];

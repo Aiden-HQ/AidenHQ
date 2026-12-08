@@ -17,7 +17,7 @@ import type { ModuleTool, ShippedAgent } from "./schemas.ts";
 import { answers, callSubjects, GITHUB_CONNECTIONS, latestObject, latestSearch, recordedRead, type StoredGithub } from "./github.ts";
 import { action, readsOnly, sideEffect, toolMap, writes } from "./tool-map.ts";
 import type { CodexEval } from "./codex.ts";
-import { tapeShell } from "./shell-tape.ts";
+import { tapeShell, type StoredShell } from "./shell-tape.ts";
 
 // Tape replay: the real loop on a disposable Postgres through `startCore`, with connection reads served from the
 // recorded tape and connection writes recorded as outcomes, never sent. Core tools run for real on the replay's tasks.
@@ -28,6 +28,8 @@ const QUIET_MS = 15 * 60_000;
 const CODEX_QUIET_MS = 30 * 60_000;
 // The tool the eval's box shell sends Codex's commands to (codex/tape-shell.ts): answered here, never listed to Codex.
 const EVAL_SHELL = "eval_shell";
+// A whole line (`cmd`), or one outside read inside a line the box runs (`argv`, with the line's id, `GH_REPO`, and whether `git` is in a checkout).
+const ShellCall = z.object({ cmd: z.string().optional(), argv: z.array(z.string()).optional(), line: z.string().optional(), gh_repo: z.string().optional(), in_repo: z.boolean().optional() });
 
 /** One disposable database per replay, copied from a template migrated once per process. */
 export function evalDatabases(adminUrl: string) {
@@ -97,6 +99,11 @@ export type Recorded = { connection: string; tool: string; args: unknown };
 export type Unanswered = { at: number; tool: string; why: string };
 /** A side effect (an external write, an owner ask) the agent made in a turn after a read came back unanswered: maybe only because of it, so it is for review. */
 export type Marked = { action: string; after: string[] };
+/** A Codex run's shell: its command lines (a recording of the same line, a skill read, run in the box; `missed`: lines with an
+ * outside read no recording answered), and its outside reads (`gh`, `curl`, `wget`, `git`) by how each was answered. */
+export type ShellCounts = { lines: number; recorded: number; skill: number; box: number; missed: number; reads_served: number; reads_missed: number; reads_box: number };
+const noShell = (): ShellCounts => ({ lines: 0, recorded: 0, skill: 0, box: 0, missed: 0, reads_served: 0, reads_missed: 0, reads_box: 0 });
+
 export type CaseRun = {
   id: string;
   final?: string;
@@ -114,7 +121,7 @@ export type CaseRun = {
   fixed: boolean;
   failed?: string;
   // On the Codex runtime: its shell commands by how the replay answered them, and Codex's own time per tool call.
-  shell?: { served: number; skill: number; missed: number };
+  shell?: ShellCounts;
   toolMs?: number[];
   // Reads the replay could not answer, in order, and the side effects made after one.
   unanswered: Unanswered[];
@@ -134,6 +141,8 @@ type ReplayDeps = {
   reads?: ReadonlyMap<string, readonly StoreRead[]>;
   // Every GitHub read the store recorded, keyed by its object: a GitHub read the case's tape lacks is answered from a recording of the same object.
   github?: readonly StoredGithub[];
+  // Every shell line the store recorded, by the outside objects it read: a Codex read of the same object is answered from it.
+  shells?: readonly StoredShell[];
   // The tools offered to the replayed agent: legacy name → argument examples.
   tools: ReadonlyMap<string, readonly unknown[]>;
   // The tools legacy recorded as writes (`<connection>.<tool>`): writes here too, whatever their verb.
@@ -327,7 +336,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   // `turnsBefore`: for each unanswered read, the model turns that existed when it was answered (the turn that asked for it
   // among them), so a later turn is told from one decided in the same step.
   // On the Codex runtime, its calls as the box made them (`calls`, with what was unanswered before each) and its shell's answers.
-  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; misses: string[]; unanswered: Unanswered[]; turnsBefore: Set<string>[]; started: Date; batch: Batch; calls: string[]; marked: Marked[]; shell: { served: number; skill: number; missed: number }; skills: Set<string> } = { tape: [], uses: new Map(), writes: [], misses: [], unanswered: [], turnsBefore: [], started: new Date(), batch: [], calls: [], marked: [], shell: { served: 0, skill: 0, missed: 0 }, skills: new Set() };
+  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; misses: string[]; unanswered: Unanswered[]; turnsBefore: Set<string>[]; started: Date; batch: Batch; calls: string[]; marked: Marked[]; shell: ShellCounts; missedLines: Set<string>; skills: Set<string> } = { tape: [], uses: new Map(), writes: [], misses: [], unanswered: [], turnsBefore: [], started: new Date(), batch: [], calls: [], marked: [], shell: noShell(), missedLines: new Set(), skills: new Set() };
   const unanswered = async (tool: string, why: string) => {
     current.unanswered.push({ at: Date.now(), tool, why });
     // Only this case's turns: those since it started.
@@ -442,6 +451,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const shell = tapeShell({
     tape: () => current.tape,
     skills: () => new Map([...d.skills].filter(([id]) => current.skills.has(id))),
+    stored: () => ({ at: o.clock.at, github: d.github ?? [], shells: d.shells ?? [] }),
     miss: async (cmd) => {
       current.misses.push("shell");
       await unanswered(`shell ${cmd.replace(/\s+/g, " ").slice(0, 60)}`, "not_recorded");
@@ -457,8 +467,24 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       current.calls.push(a);
       if (current.unanswered.length && sideEffect(tool, args)) current.marked.push({ action: a, after: [...new Set(current.unanswered.map((u) => `${u.tool} (${u.why})`))] });
       if (!isShell) return inner.call(caller, name, args);
-      const answer = await shell.exec(String(args["cmd"] ?? ""));
-      current.shell[answer.how]++;
+      const a2 = ShellCall.parse(args);
+      const counts = current.shell;
+      if (a2.argv) {
+        // One outside read inside a line the box runs (the box's gh, curl, wget or git shim).
+        const answer = await shell.read(a2.argv, { ...(a2.gh_repo ? { ghRepo: a2.gh_repo } : {}), ...(a2.in_repo ? { inRepo: true } : {}) });
+        if (answer.how === "served") counts.reads_served++;
+        else if (answer.how === "missed") {
+          counts.reads_missed++;
+          if (a2.line && !current.missedLines.has(a2.line)) {
+            current.missedLines.add(a2.line);
+            counts.missed++;
+          }
+        } else counts.reads_box++;
+        return { text: JSON.stringify(answer), isError: false };
+      }
+      const answer = shell.exec(a2.cmd ?? "");
+      counts.lines++;
+      counts[answer.how === "served" ? "recorded" : answer.how]++;
       return { text: JSON.stringify(answer), isError: false };
     },
   });
@@ -652,7 +678,8 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     current.batch = c.inputs[0]?.items ?? [];
     current.calls = [];
     current.marked = [];
-    current.shell = { served: 0, skill: 0, missed: 0 };
+    current.shell = noShell();
+    current.missedLines = new Set();
     // The skills the agent's box holds: its own, as seeded for this case.
     current.skills = new Set(z.array(z.string()).parse((await q("select skills from core.agents where id = $1", [replayed.id]))[0]?.skills ?? []));
     o.clock.at = c.at;

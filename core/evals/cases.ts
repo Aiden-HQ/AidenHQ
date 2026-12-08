@@ -5,6 +5,7 @@ import { z } from "zod";
 import { canonicalJson } from "@aidenhq/core-sdk";
 import type { CheckIn } from "./schemas.ts";
 import { recordedRead, type StoredGithub } from "./github.ts";
+import { lineKeys, type StoredShell } from "./shell-tape.ts";
 import { action, coverage, effectful, readsOnly, toolMap, writes } from "./tool-map.ts";
 
 // The private fixture store's day files → eval cases. Every case is built from one `intake` record, or one `job` record
@@ -125,6 +126,8 @@ export type Store = {
   reads: Map<string, StoreRead[]>;
   // The same reads keyed by the object they are about (a pull request, a commit, a job, a file, a search), for GitHub's tools: any of them answers a read of that object.
   github: StoredGithub[];
+  // Every shell line any recorded run made that read something outside its box (`gh`, `curl`, `git` on a remote or a commit), by those objects.
+  shells: StoredShell[];
   // The owner's profile by day, from any handbook record of that day.
   profiles: Map<string, string>;
   // Every connection tool legacy recorded as a write (`<connection>.<tool>`): what today's side did, whatever its verb.
@@ -139,12 +142,16 @@ const FlowOf = z.looseObject({ flow: z.string(), input: z.looseObject({ agent: z
 
 /** Reads day files (`<YYYY-MM-DD>.ndjson.gz`) line by line, keeping only the flows the evals use. */
 export async function readStore(files: readonly { day: string; path: string }[]): Promise<Store> {
-  const s: Store = { days: [], jobs: [], memory: new Map(), handbooks: new Map(), outcomes: [], team: new Set(), tasks: new Map(), seen: new Map(), reads: new Map(), github: [], profiles: new Map(), wrote: new Set() };
+  const s: Store = { days: [], jobs: [], memory: new Map(), handbooks: new Map(), outcomes: [], team: new Set(), tasks: new Map(), seen: new Map(), reads: new Map(), github: [], shells: [], profiles: new Map(), wrote: new Set() };
   const saw = (at: number, tape: readonly TapeCall[]) => {
     for (const c of tape) {
       const m = toolMap(c.tool, c.args);
       const object = c.error || c.result === undefined ? undefined : recordedRead(c);
       if (object && c.result !== undefined) s.github.push({ at, read: object, result: c.result });
+      if (c.tool === "shell" && !c.error && c.result !== undefined) {
+        const keys = lineKeys(typeof c.args === "object" && c.args !== null && "cmd" in c.args ? String(c.args.cmd) : "");
+        if (keys.length) s.shells.push({ at, keys, result: c.result });
+      }
       const named = m.kind === "connection" ? [{ name: `${m.connection}.${m.tool}`, args: [c.args] }] : m.kind === "shell_read" ? m.reads.map((r) => ({ name: `${r.connection}.${r.tool}`, args: [] })) : [];
       for (const n of named) {
         const list = s.seen.get(n.name) ?? [];

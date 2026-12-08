@@ -2,15 +2,25 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import type { SkillIndex } from "../src/loop/index.ts";
 import type { TapeCall } from "./cases.ts";
-import { commands } from "./tool-map.ts";
+import { ghSubjects, recordedRead, repoOf, sameObject, type StoredGithub, type Subject } from "./github.ts";
+import { commands, toolMap } from "./tool-map.ts";
 
-// The agent's shell in a replay (`--runtime codex`), ported from the agent-shell spike's replay shell (feat/agent-shell,
-// core/evals/shell-tape.ts). Nothing runs: a command is answered with what the legacy run's shell printed for the same command
-// (white space aside), once per recording. A read of the agent's own skill files (`cat`, `sed -n 'a,bp'`, `head -n`) is
-// answered from the skill index, as the box lays the skills out. Anything else is `not_recorded`, a tape miss like any
-// unrecorded read.
+// The agent's shell in a replay (`--runtime codex`). The box is real, so a command line runs in it, with two exceptions
+// answered here first: the legacy run's own recording of the same line (white space aside, once per recording), and a plain
+// read of the agent's skill files. Inside a running line, the commands that read the world outside the box (`gh`, `curl`,
+// `wget`, `git` on a remote or on a commit the box has no checkout of) never run: each is answered by what it reads, the way a
+// GitHub tool read is (a pull request or issue by repo and number, a commit by sha, a file by path and ref, a URL by itself),
+// from the case's tape, then from the store's recordings near the case. One with no recording of its object is `not_recorded`,
+// a tape miss. What the box itself holds (`ls /workspace`, `pwd`, `git status`, `env`) is the box's own answer.
 
-type ShellAnswer = { how: "served" | "skill" | "missed"; exit: number; output: string };
+/** How a command line is answered: a recording of the same line, the agent's skill files, or the box runs it. */
+export type LineAnswer = { how: "served" | "skill" | "box"; exit: number; output: string };
+/** How one outside read inside a running line is answered: a recording of its object, a miss, the box's fixed answer (`gh auth
+ * status`), or `run` (the box runs it: a `git` read of a checkout the box holds). `file` is where `curl -o` writes the body. */
+export type ReadAnswer = { how: "served" | "missed" | "box" | "run"; exit: number; output: string; file?: string };
+/** A recorded shell call, by the objects its outside reads name. */
+export type StoredShell = { at: number; keys: string[]; result: string };
+
 /** A command with white space outside quotes collapsed: what is inside quotes is an argument, kept as written. */
 export function same(cmd: string): string {
   let out = "";
@@ -75,14 +85,150 @@ function skillRead(cmd: string, skills: SkillIndex): string | undefined {
   return picked.length ? `${picked.join("\n")}\n` : "";
 }
 
+// What one outside read is about. GitHub's objects as the github tools key them (github.ts), plus a URL, a remote's refs, or the
+// commits a `git` read names.
+const SHA = /^[0-9a-f]{7,40}$/i;
+const GIT_SHA_READS = new Set(["show", "log", "diff", "cat-file", "rev-parse", "merge-base", "rev-list", "ls-tree", "blame", "grep", "branch", "tag"]);
+const GIT_REMOTE = new Set(["ls-remote", "fetch", "clone", "pull", "push"]);
+const URL_RE = /^https?:\/\//i;
+const normUrl = (u: string) => {
+  try {
+    const x = new URL(u);
+    x.hash = "";
+    return `${x.protocol}//${x.host.toLowerCase()}${x.pathname.replace(/\/+$/, "")}${x.search}`;
+  } catch {
+    return u;
+  }
+};
+/** A GitHub URL as the `gh` read of the same object: the REST API's paths, and a web page of a pull request, issue or commit. */
+function githubUrl(u: string): string[] | undefined {
+  const api = /^https?:\/\/api\.github\.com\/(.+)$/i.exec(u);
+  if (api) return ["api", api[1] ?? ""];
+  const web = /^https?:\/\/(?:www\.)?github\.com\/([^/]+\/[^/]+)\/(pull|issues|commit)\/([^/?#]+)/i.exec(u);
+  if (!web) return undefined;
+  const [, repo = "", what, id = ""] = web;
+  return what === "commit" ? ["api", `repos/${repo}/commits/${id}`] : ["pr", "view", id, "-R", repo];
+}
+// The words of one command after what only sets it up: env assignments, `env`, `timeout N`, `command`, `exec`.
+function bare(words: readonly string[]): string[] {
+  let w = [...words];
+  for (;;) {
+    const x = w[0] ?? "";
+    if (/^[A-Za-z_]\w*=/.test(x) || x === "command" || x === "exec" || x === "then" || x === "do" || x === "!") w = w.slice(1);
+    else if (x === "env") w = w.slice(1).filter((y, i) => i > 0 || !y.startsWith("-"));
+    else if (x === "timeout" && /^\d/.test(w[1] ?? "")) w = w.slice(2);
+    else return w;
+  }
+}
+const assigned = (words: readonly string[], name: string) => words.map((x) => new RegExp(`^${name}=(.*)$`, "s").exec(x)?.[1]).find((v) => v !== undefined);
+/** The positional words of a `git` command after its own options (`-C dir`, `-c k=v`, `--no-pager`). */
+function gitWords(args: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? "";
+    if (out.length === 0 && (a === "-C" || a === "-c")) i++;
+    else if (out.length === 0 && a.startsWith("-")) continue;
+    else out.push(a);
+  }
+  return out;
+}
+const shaKey = (s: string) => s.toLowerCase().slice(0, 7);
+/** The objects one simple command reads outside the box, as keys: `sub:` GitHub objects, `url:` a URL, `git:` a remote's refs or the commits a read names. */
+export function readKeys(words: readonly string[], ghRepo?: string): { subjects: Subject[]; keys: string[] } {
+  const w = bare(words);
+  const [head = "", ...args] = w;
+  const subjects: Subject[] = [];
+  const keys: string[] = [];
+  const repo = assigned(words, "GH_REPO") ?? ghRepo;
+  if (head === "gh") subjects.push(...ghSubjects(args, repo ? repoOf(repo) : undefined));
+  else if (head === "curl" || head === "wget") {
+    const url = args.find((a) => URL_RE.test(a));
+    if (url) {
+      const gh = githubUrl(url);
+      if (gh) subjects.push(...ghSubjects(gh, undefined));
+      keys.push(`url:${normUrl(url)}`);
+    }
+  } else if (head === "git") {
+    const [sub = "", ...rest] = gitWords(args);
+    if (sub === "ls-remote") {
+      const [remote = "", ...refs] = rest.filter((a) => !a.startsWith("-"));
+      const r = repoOf(remote);
+      if (r) keys.push(`git:ls-remote:${r}:${[...refs].sort().join(",")}`);
+    } else if (GIT_SHA_READS.has(sub)) {
+      const shas = rest.flatMap((a) => a.split(/\.{2,3}/)).map((a) => a.replace(/[~^].*$/, "")).filter((a) => SHA.test(a));
+      if (shas.length) keys.push(`git:${sub}:${[...new Set(shas.map(shaKey))].sort().join(",")}`);
+    }
+  }
+  keys.push(...subjects.map((s) => `sub:${s.kind}:${s.repo}:${s.id}`));
+  return { subjects, keys };
+}
+/** Every outside read a recorded shell line names, by key: what a read of the same object in a replay is answered from. */
+export function lineKeys(cmd: string): string[] {
+  return [...new Set(commands(cmd).flatMap((w) => (w[0] === "|" ? [] : readKeys(w).keys)))];
+}
+// An object that never changes (a commit, a file at a commit) is answered by a recording of any time before the case.
+const fixed = (key: string) => /^git:(?!ls-remote)/.test(key) || /^sub:sha:/.test(key) || /\?ref=[0-9a-f]{7,40}\b/i.test(key) || /url:.*\/commits?\/[0-9a-f]{7,40}\b|compare\/[0-9a-f]{7,40}\.{3}[0-9a-f]{7,40}/i.test(key);
+const FRESH_MS = 60 * 60_000;
+
+// What the box's own `gh` prints with no login (its wrapper hands a read token only for a named repo: bin/gh).
+const GH_NO_LOGIN = "You are not logged into any GitHub hosts. To log in, run: gh auth login\n";
+const GH_NO_TOKEN = "To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n";
+// The box's token is read-only: GitHub refuses a write made through `gh`.
+const GH_READ_ONLY = "HTTP 403: Resource not accessible by integration\n";
+const GH_WRITES = /^(pr (merge|comment|close|create|edit|review|ready|reopen)|issue (create|comment|close|edit|reopen|delete)|label \w+|release (create|edit|delete)|repo (create|edit|delete|archive))$/;
+
+const flagValue = (args: readonly string[], names: readonly string[]) => {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? "";
+    for (const n of names) {
+      if (a === n) return args[i + 1];
+      if (n.startsWith("--") && a.startsWith(`${n}=`)) return a.slice(n.length + 1);
+    }
+  }
+  return undefined;
+};
+
+type Stored = { at: number; github: readonly StoredGithub[]; shells: readonly StoredShell[] };
+
 /** One world's shell: `tape` is read at each command, so a world serving case after case swaps it under the same shell. */
-export function tapeShell(o: { tape(): readonly TapeCall[]; skills(): SkillIndex; miss(cmd: string): Promise<void> | void }) {
+export function tapeShell(o: { tape(): readonly TapeCall[]; skills(): SkillIndex; stored(): Stored; miss(cmd: string): Promise<void> | void }) {
   let used = new Set<number>();
   let tape: readonly TapeCall[] = [];
+  const fresh = () => {
+    // A new tape is a new case: its recordings are all unused.
+    if (o.tape() !== tape) [tape, used] = [o.tape(), new Set()];
+  };
+  /** A recording of what one read names: the case's tape first (a shell line before a tool's answer), then the store near the case. */
+  const recording = (want: { subjects: Subject[]; keys: string[] }): { exit: number; output: string } | undefined => {
+    const same = (subjects: readonly Subject[]) => subjects.some((s) => want.subjects.some((x) => sameObject(s, x)));
+    let tool: string | undefined;
+    for (const c of tape) {
+      if (c.error || c.result === undefined) continue;
+      if (c.tool === "shell" && lineKeys(cmdOf(c.args)).some((k) => want.keys.includes(k))) return recordedRun(c.result);
+      const g = want.subjects.length ? recordedRead(c) : undefined;
+      if (g && same(g.subjects)) {
+        if (g.shell) return recordedRun(c.result);
+        tool ??= c.result;
+      }
+    }
+    if (tool !== undefined) return { exit: 0, output: tool };
+    const { at, github, shells } = o.stored();
+    const near = (t: number, keys: readonly string[]) => t <= at && (t >= at - FRESH_MS || keys.some(fixed));
+    const shell = shells.filter((s) => near(s.at, want.keys) && s.keys.some((k) => want.keys.includes(k))).reduce<StoredShell | undefined>((a, b) => (!a || b.at > a.at ? b : a), undefined);
+    if (shell) return recordedRun(shell.result);
+    const gh = github
+      .filter((s) => near(s.at, want.keys) && same(s.read.subjects))
+      .reduce<StoredGithub | undefined>((a, b) => (!a || Number(b.read.shell) > Number(a.read.shell) || (b.read.shell === a.read.shell && b.at > a.at) ? b : a), undefined);
+    return gh ? (gh.read.shell ? recordedRun(gh.result) : { exit: 0, output: gh.result }) : undefined;
+  };
+  const missed = async (argv: readonly string[]): Promise<ReadAnswer> => {
+    await o.miss(argv.join(" "));
+    return { how: "missed", exit: 1, output: NOT_RECORDED };
+  };
   return {
-    async exec(cmd: string): Promise<ShellAnswer> {
-      // A new tape is a new case: its recordings are all unused.
-      if (o.tape() !== tape) [tape, used] = [o.tape(), new Set()];
+    /** A whole command line as Codex sent it: a recording of the same line, a skill read, else the box runs it. */
+    exec(cmd: string): LineAnswer {
+      fresh();
       const at = tape.findIndex((c, i) => c.tool === "shell" && !used.has(i) && same(cmdOf(c.args)) === same(cmd));
       const hit = tape[at];
       if (hit) {
@@ -91,8 +237,42 @@ export function tapeShell(o: { tape(): readonly TapeCall[]; skills(): SkillIndex
       }
       const own = skillRead(cmd, o.skills());
       if (own !== undefined) return { how: "skill", exit: 0, output: own };
-      await o.miss(cmd);
-      return { how: "missed", exit: 1, output: NOT_RECORDED };
+      return { how: "box", exit: 0, output: "" };
+    },
+    /** One outside read (`gh`, `curl`, `wget`, `git`) inside a line the box runs. `inRepo`: `git` runs in a checkout the box holds. */
+    async read(argv: readonly string[], env: { ghRepo?: string; inRepo?: boolean } = {}): Promise<ReadAnswer> {
+      fresh();
+      const [head = "", ...args] = argv;
+      const want = readKeys(argv, env.ghRepo);
+      if (head === "git") {
+        const [sub = ""] = gitWords(args);
+        if (env.inRepo || !(GIT_REMOTE.has(sub) || want.keys.length)) return { how: "run", exit: 0, output: "" };
+        const r = recording(want);
+        return r ? { how: "served", ...r } : missed(argv);
+      }
+      if (head === "gh") {
+        const verb = args.filter((a) => !a.startsWith("-")).slice(0, 2).join(" ");
+        if (args[0] === "auth") return { how: "box", exit: 1, output: GH_NO_LOGIN };
+        if (args[0] === "--version" || args[0] === "version") return { how: "box", exit: 0, output: "gh version 2.105.0\n" };
+        const line = argv.map((a) => `'${a.replaceAll("'", `'\\''`)}'`).join(" ");
+        const m = toolMap("shell", { cmd: line });
+        if ((m.kind === "unmapped" && m.why === "shell:gh_write") || GH_WRITES.test(verb)) return { how: "box", exit: 1, output: GH_READ_ONLY };
+        if (!want.subjects.length) {
+          // A call naming no repository runs with no token in the box.
+          const named = env.ghRepo || flagValue(args, ["-R", "--repo"]) || args.some((a) => /github\.com\/|^\/?repos\//.test(a));
+          return named ? missed(argv) : { how: "box", exit: 4, output: GH_NO_TOKEN };
+        }
+        const r = recording(want);
+        return r ? { how: "served", ...r } : missed(argv);
+      }
+      // curl and wget: the body, written where `-o`/`-O` says; `-w` prints its format with the status a recording had (200).
+      const r = want.keys.length ? recording(want) : undefined;
+      if (!r) return missed(argv);
+      const out = head === "wget" ? flagValue(args, ["-O", "--output-document"]) : flagValue(args, ["-o", "--output"]);
+      const fmt = head === "curl" ? flagValue(args, ["-w", "--write-out"]) : undefined;
+      const written = fmt === undefined ? "" : fmt.replaceAll("%{http_code}", "200").replace(/%\{[^}]*\}/g, "").replaceAll("\\n", "\n");
+      if (out === undefined || out === "-") return { how: "served", exit: r.exit, output: r.output + written };
+      return { how: "served", exit: r.exit, output: written, ...(out === "/dev/null" ? {} : { file: r.output }) };
     },
   };
 }

@@ -54,6 +54,8 @@ type EvalOptions = {
   // `codex`: the agent runs as Codex in a box (ADR 0024), with a shell answered from the legacy recordings, so legacy shell
   // work no longer leaves a case uncovered. Default: the owned loop.
   runtime?: "loop" | "codex";
+  // The pairwise judge; default the checker role.
+  judge?: Judge;
   log?: (msg: string, fields?: Record<string, unknown>) => void;
 };
 
@@ -117,9 +119,9 @@ export async function pool<T, R>(items: readonly T[], n: number, fn: (t: T) => P
 }
 
 /** The blind pairwise judge on the checker role: `new` and `today` go in as A and B in an order fixed by the case id. Its reason is kept for the dump. */
-async function judge(models: Models, j: { id: string; work: string; today: string; now: string; hint?: string | undefined }): Promise<JudgeVerdict | undefined> {
+async function judge(models: Models, j: { id: string; work: string; today: string; now: string; hint?: string | undefined }, by?: Judge): Promise<JudgeVerdict | undefined> {
   const { id, work, today, now, hint } = j;
-  const pick = models.resolve("role:checker");
+  const pick = by ?? models.resolve("role:checker");
   const flip = (createHash("sha256").update(id).digest()[0] ?? 0) % 2 === 1;
   const [a, b] = flip ? [now, today] : [today, now];
   const text = [`The work:\n${fence(work, "work")}`, `Outcome A:\n${fence(a, "outcome A")}`, `Outcome B:\n${fence(b, "outcome B")}`, ...(hint ? [`The owner's next comment:\n${fence(hint, "owner next")}`] : [])].join("\n\n");
@@ -127,7 +129,7 @@ async function judge(models: Models, j: { id: string; work: string; today: strin
   for (const again of [false, true]) {
     const input = [{ role: "user", content: text }, ...(again ? [{ role: "user", content: "Answer with the JSON object only." }] : [])];
     const r = await models.turn(
-      { model: pick.model, effort: pick.effort, instructions: PAIRWISE, input, tools: [], affinity: "eval-judge", maxOutput: 2_000 },
+      { model: pick.model, effort: pick.effort, instructions: PAIRWISE, input, tools: [], affinity: "eval-judge", maxOutput: by ? JUDGE_MAX_OUTPUT : 2_000 },
       { signal: AbortSignal.timeout(300_000), effectKey: `judge:${id}`, stamp: async () => undefined, release: async () => undefined },
     );
     const said = JudgeOut.safeParse(parseJSON(r.value.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")));
@@ -136,6 +138,15 @@ async function judge(models: Models, j: { id: string; work: string; today: strin
     return { winner: w === "tie" ? "tie" : (w === "A") !== flip ? "today" : "new", reason: said.data.reason };
   }
   return undefined;
+}
+/** `--judge <model>[:effort]`: the pairwise judge in place of the checker role (`~openai/gpt-sol-latest:high`). */
+export type Judge = { model: string; effort: string };
+// A reasoning judge spends its thinking from the same output budget as its verdict.
+const JUDGE_MAX_OUTPUT = 32_000;
+export function parseJudge(s: string): Judge {
+  const at = s.lastIndexOf(":");
+  const [model, effort] = at > 0 && /^(minimal|low|medium|high|xhigh|max)$/.test(s.slice(at + 1)) ? [s.slice(0, at), s.slice(at + 1)] : [s, "medium"];
+  return { model, effort };
 }
 const JudgeOut = z.object({ winner: z.enum(["A", "B", "tie"]), reason: z.string() });
 const parseJSON = (s: string): unknown => {
@@ -155,6 +166,21 @@ const outcomeText = (final: string | undefined, did: readonly string[], asked?: 
     ...(asked ? [`Asked for (each may have been refused or failed): ${asked.join("; ") || "(nothing)"}`] : []),
     ...(unread?.length ? [`Could not read (not_recorded): ${[...new Set(unread)].join("; ")}`] : []),
   ].join("\n");
+
+type AidenRef = Extract<EvalCase["reference"], { kind: "aiden" }>;
+/** What the judge reads of one case: the work, today's outcome, and the new run's (what took effect, and what else it asked for). */
+export function judgeTexts(c: EvalCase & { reference: AidenRef }, r: Pick<AidenReplay, "final" | "writes" | "effects" | "actions" | "misses">, wrote: ReadonlySet<string>) {
+  const did = [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects];
+  const now = outcomeText(
+    r.final,
+    did,
+    // An action is "<tool> <args as JSON, capped>": a GET through a tool that also writes is a read. As on today's side,
+    // only what did not take effect is listed as asked: a call already in "Did" is not listed twice.
+    beyond(r.actions.filter((a) => !/"method":\s*"(GET|HEAD)"/i.test(a) && (effectful(a.split(" ")[0] ?? "", {}) || wrote.has(a.split(" ")[0] ?? ""))), did),
+    r.misses,
+  );
+  return { work: workText(c), today: outcomeText(c.reference.final, c.reference.actions, c.reference.asked), now };
+}
 
 /** The calls in `asked` beyond those that took effect (`did`), each matched to the same call (tool and arguments, white space
  * aside; both are capped, so up to the shorter), one for one, in order. */
@@ -212,7 +238,7 @@ export function offered(o: { grants: ReturnType<typeof agentGrants>; defaults: r
   return out;
 }
 
-function defaultFiles(dir: string, from: string, to: string): { day: string; path: string }[] {
+export function defaultFiles(dir: string, from: string, to: string): { day: string; path: string }[] {
   const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
   // The day before the window holds the open-task markers it starts from; `to` is the last day read, so a re-run with a later `--to` brings in later corrections.
   const first = shift(from, -1);
@@ -289,6 +315,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
     core: [...new Set([...(Array.isArray(coreGrant) ? coreGrant : []), ...defaults.flatMap((t) => (t.startsWith("core.") ? [t.slice(5)] : [])), ...(grants ? [] : coreUsed(store, agent))])],
     reads: store.reads,
     github: store.github,
+    shells: store.shells,
     team: [...store.team].sort(),
     tools: offered({ grants, defaults: defaults.filter((t) => !t.startsWith("core.")), own: vocabulary(store, agent), seen: store.seen, declared, tagged: connectionTools(modulesDir) }),
     wrote: store.wrote,
@@ -348,7 +375,7 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
           await pool(toJudge(refs.items, got1), o.concurrency ?? 4, async (it: ItemRef) => {
             const misses = [...new Set(unread.get(it.run) ?? [])];
             const now = [`Decision: ${got1.get(it.item) ?? "missing"}`, ...(misses.length ? [`Could not read (not_recorded): ${misses.join("; ")}`] : [])].join("\n");
-            const v = await judge(m1, { id: it.item, work: `One incoming item to triage:\n${refText.get(it.item) ?? ""}`, today: `Decision: ${it.reference}`, now });
+            const v = await judge(m1, { id: it.item, work: `One incoming item to triage:\n${refText.get(it.item) ?? ""}`, today: `Decision: ${it.reference}`, now }, o.judge);
             // A verdict the judge never gave counts as a miss, and is reported as unscored.
             if (!v) unscoredItems++;
             else reasons.set(it.item, v);
@@ -372,19 +399,9 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
           async (r: AidenReplay) => {
             const c = byId.get(r.id);
             if (c?.reference.kind !== "aiden") return;
-            const work = workText(c);
-            const did = [...r.writes.map((w) => action(`${w.connection}.${w.tool}`, w.args)), ...r.effects];
-            const now = outcomeText(
-              r.final,
-              did,
-              // An action is "<tool> <args as JSON, capped>": a GET through a tool that also writes is a read. As on today's side,
-              // only what did not take effect is listed as asked: a call already in "Did" is not listed twice.
-              beyond(r.actions.filter((a) => !/"method":\s*"(GET|HEAD)"/i.test(a) && (effectful(a.split(" ")[0] ?? "", {}) || store.wrote.has(a.split(" ")[0] ?? ""))), did),
-              r.misses,
-            );
-            const today = outcomeText(c.reference.final, c.reference.actions, c.reference.asked);
+            const { work, today, now } = judgeTexts({ ...c, reference: c.reference }, r, store.wrote);
             seen.set(r.id, { work, today, now, today_final: c.reference.final, new_final: r.final ?? "" });
-            const v = await judge(m1, { id: r.id, work, today, now, hint: c.reference.nextOwnerComment });
+            const v = await judge(m1, { id: r.id, work, today, now, hint: c.reference.nextOwnerComment }, o.judge);
             if (v) verdicts.set(r.id, v);
           },
         );
@@ -424,13 +441,51 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
   }
 }
 
+/**
+ * Re-judges the runs of earlier `--dump` files with one judge, on the cases judged in every one of them, so two arms (the loop
+ * and Codex) compare on the same cases with the same judge. The texts are rebuilt from each run's dump with today's code
+ * (`judgeTexts`), never taken from the dump. Per dump: wins, ties and losses for the new side, and each case's verdict.
+ */
+export async function rejudge(o: { dumps: readonly { workload: string; from: string; to: string; runs: readonly AidenReplay[]; judged: ReadonlySet<string> }[]; judge: Judge; key: string; cacheDir: string; concurrency?: number }) {
+  const [first] = o.dumps;
+  if (!first || o.dumps.some((d) => d.workload !== first.workload || d.from !== first.from || d.to !== first.to)) throw new Error("--rejudge takes dumps of one workload and window");
+  const store = await readStore(defaultFiles(STORE_DIR, first.from, first.to));
+  const ins = checkIns(MODULES_DIR);
+  const all = [...buildCases(store, first.workload, first.from, first.to, ins).cases, ...buildCases(store, first.workload, first.from, first.to, ins, { shell: true }).cases];
+  const byId = new Map(all.map((c) => [c.id, c]));
+  const shared = [...first.judged].filter((id) => o.dumps.every((d) => d.judged.has(id)) && byId.get(id)?.reference.kind === "aiden");
+  const models = await evalModels(o, "1");
+  try {
+    return await Promise.all(
+      o.dumps.map(async (d) => {
+        const runs = new Map(d.runs.map((r) => [r.id, r]));
+        const verdicts = new Map<string, JudgeVerdict & { now: string }>();
+        await pool(shared, o.concurrency ?? 4, async (id) => {
+          const c = byId.get(id);
+          const r = runs.get(id);
+          if (!c || !r || c.reference.kind !== "aiden") return;
+          const t = judgeTexts({ ...c, reference: c.reference }, r, store.wrote);
+          const v = await judge(models, { id, ...t, hint: c.reference.nextOwnerComment }, o.judge);
+          if (v) verdicts.set(id, { ...v, now: t.now });
+        });
+        const n = (w: JudgeVerdict["winner"]) => [...verdicts.values()].filter((v) => v.winner === w).length;
+        const [wins, ties, losses] = [n("new"), n("tie"), n("today")];
+        return { shared: shared.length, unscored: shared.length - verdicts.size, wins, ties, losses, share: verdicts.size ? (wins + ties / 2) / verdicts.size : 0, verdicts: Object.fromEntries(verdicts) };
+      }),
+    );
+  } finally {
+    models.close();
+  }
+}
+
 /** The Codex run's own counts: its shell's answers, Codex's time per tool call, and its score on the loop's cases alone. */
 function codexReport(runs: readonly CaseRun[], loopSet: ReturnType<typeof scoreAiden>): NonNullable<Report["codex"]> {
-  const sum = (k: "served" | "skill" | "missed") => runs.reduce((n, r) => n + (r.shell?.[k] ?? 0), 0);
+  const keys = ["lines", "recorded", "skill", "box", "missed", "reads_served", "reads_missed", "reads_box"] as const;
+  const shell = Object.fromEntries(keys.map((k) => [k, runs.reduce((n, r) => n + (r.shell?.[k] ?? 0), 0)])) as Record<(typeof keys)[number], number>;
   const ms = runs.flatMap((r) => r.toolMs ?? []).sort((a, b) => a - b);
   const pct = (p: number) => ms[Math.min(ms.length - 1, Math.ceil((p / 100) * ms.length) - 1)] ?? 0;
   return {
-    shell: { served: sum("served"), skill: sum("skill"), missed: sum("missed"), cases_missed: runs.filter((r) => (r.shell?.missed ?? 0) > 0).length },
+    shell: { ...shell, cases_missed: runs.filter((r) => (r.shell?.missed ?? 0) > 0).length },
     other_miss_cases: runs.filter((r) => r.misses.some((m) => m !== "shell")).length,
     tool_ms: { n: ms.length, p50: pct(50), p90: pct(90) },
     web_search: "disabled",
@@ -440,8 +495,26 @@ function codexReport(runs: readonly CaseRun[], loopSet: ReturnType<typeof scoreA
 
 if (import.meta.main) {
   const { values } = parseArgs({
-    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" }, dump: { type: "string" }, instance: { type: "string" }, runtime: { type: "string" } },
+    options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" }, dump: { type: "string" }, instance: { type: "string" }, runtime: { type: "string" }, judge: { type: "string" }, rejudge: { type: "string" } },
   });
+  // `--rejudge a.json,b.json --judge <model>[:effort] --dump <out>`: earlier dumps judged again on their shared cases.
+  if (values.rejudge) {
+    const at = values.dump ? dirname(resolve(values.dump)) : undefined;
+    // Its verdicts hold text: a new private file outside any Git worktree, as `--dump`.
+    if (!values.judge || !values.dump || !at || !existsSync(at) || existsSync(values.dump) || spawnSync("git", ["-C", at, "rev-parse", "--show-toplevel"], { stdio: "ignore" }).status === 0) throw new Error("--rejudge needs --judge and a new --dump file in an existing folder outside any Git worktree");
+    const Dump = z.looseObject({ workload: z.string(), from: z.string(), to: z.string(), details: z.array(z.looseObject({ runs: z.array(z.looseObject({ id: z.string(), failed: z.string().optional() })), extra: z.looseObject({ verdicts: z.record(z.string(), z.looseObject({ winner: z.string().optional() })) }) })) });
+    const dumps = values.rejudge.split(",").map((f) => {
+      const d = Dump.parse(JSON.parse(readFileSync(f, "utf8")));
+      const det = d.details[0];
+      if (!det) throw new Error(`${f}: no runs`);
+      // The dump holds each run as the replay returned it.
+      return { workload: d.workload, from: d.from, to: d.to, runs: det.runs.filter((r) => !r.failed) as unknown as AidenReplay[], judged: new Set(Object.entries(det.extra.verdicts).filter(([, v]) => v.winner).map(([id]) => id)) };
+    });
+    const out = await rejudge({ dumps, judge: parseJudge(values.judge), key: evalKey(process.env["OPENROUTER_EVAL_KEY_FILE"]), cacheDir: join(STORE_DIR, "eval-cache"), ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}) });
+    writeFileSync(values.dump, JSON.stringify({ judge: values.judge, dumps: values.rejudge.split(","), results: out }), { mode: 0o600, flag: "wx" });
+    for (const r of out) console.log(JSON.stringify({ shared: r.shared, unscored: r.unscored, wins: r.wins, ties: r.ties, losses: r.losses, share: r.share }));
+    process.exit(0);
+  }
   const workload = values.workload;
   if (!workload) throw new Error("--workload intake|aiden|<agent key>");
   if (!values.from || !values.to) throw new Error("--from YYYY-MM-DD --to YYYY-MM-DD");
@@ -469,6 +542,7 @@ if (import.meta.main) {
     ...(values.concurrency ? { concurrency: Number(values.concurrency) } : {}),
     ...(values.instance ? { instanceDir: values.instance } : {}),
     ...(runtime ? { runtime } : {}),
+    ...(values.judge ? { judge: parseJudge(values.judge) } : {}),
     adminUrl: ADMIN_URL,
     key,
     cacheDir: join(STORE_DIR, "eval-cache"),
