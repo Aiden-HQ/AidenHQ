@@ -482,12 +482,15 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         try {
           const index = { GIT_INDEX_FILE: join(d, "index") };
           await ok(repo, ["read-tree", base], undefined, index);
+          // A path the folder already had as an executable stays one (as commitEdits keeps it).
+          const staged = await ok(repo, ["ls-files", "--stage", "-z", "--", dir], undefined, index);
+          const executable = new Set(staged.split("\0").flatMap((l) => (/^100755 [0-9a-f]+ \d\t/.test(l) ? [l.slice(l.indexOf("\t") + 1)] : [])));
           await ok(repo, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", dir], undefined, index);
           for (const [rel, text] of Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1))) {
             const f = join(d, "blob");
             writeFileSync(f, text);
             const oid = await ok(repo, ["hash-object", "-w", "--no-filters", f]);
-            await ok(repo, ["update-index", "--add", "--cacheinfo", `100644,${oid},${dir}/${rel}`], undefined, index);
+            await ok(repo, ["update-index", "--add", "--cacheinfo", `${executable.has(`${dir}/${rel}`) ? "100755" : "100644"},${oid},${dir}/${rel}`], undefined, index);
           }
           const tree = await ok(repo, ["write-tree"], undefined, index);
           const at = `${Number(await ok(repo, ["log", "-1", "--format=%ct", base])) + 1} +0000`;

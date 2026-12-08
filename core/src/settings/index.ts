@@ -17,7 +17,7 @@ export { classify, gateOf, numberProblem, SettingDecl, Subject, subjectKey, urlP
 export { CORE_CONNECTION, installCoreTools } from "./executor.ts";
 export { HostConfig, HostResult, startHostApply, type UpdaterClient } from "./host-apply.ts";
 export { scheduleProblem, type Organisation, type SettingsPorts } from "./kinds.ts";
-export { moduleScope, phoneDecides, signatureOf, summonsOn, startSettingsView, type LoginPolicy, type SettingsView } from "./live.ts";
+export { autonomyIn, moduleScope, phoneDecides, signatureOf, summonsOn, startSettingsView, type LoginPolicy, type SettingsView } from "./live.ts";
 export { validZone } from "../schedule/index.ts";
 export { HOST_KEYS, seedDefault, type Change, type SaveRefusal, type Via } from "./revisions.ts";
 
@@ -74,6 +74,8 @@ export function createSettings(store: Store, ports: SettingsPorts, now: () => Da
     revisions: (ws: WorkspaceId, o: { subject?: string; subjects?: string[]; limit: number }) => store.tx((tx) => revisions(tx, ws, o)),
     hostStates: (ws: WorkspaceId, subjects: string[]) => store.tx((tx) => hostStates(tx, ws, subjects)),
     limits: (tx: Tx, ws: WorkspaceId) => limitsIn(tx, ws, catalog(ws)),
+    // Autonomy read in a caller's own transaction: a check that gates authority reads the row, never the view. [R:core.settings-revisions]
+    autonomy: (tx: Tx, ws: WorkspaceId) => autonomyIn(tx, ws, catalog(ws)),
     // The sign-in policy, read where a session is issued: a committed switch binds the next sign-in.
     login: (tx: Tx, ws: WorkspaceId) => loginIn(tx, ws, catalog(ws)),
     gate,

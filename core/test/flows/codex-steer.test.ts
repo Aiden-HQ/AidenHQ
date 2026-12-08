@@ -258,6 +258,7 @@ test("the box's input routes answer only an agent box of the live attempt, for t
     codeHost: codeHostFor({ local: localCodeHost(tmpdir()) }),
     git: {} as never,
     listed: () => false,
+    tokenRefusal: async () => undefined,
     tools: {} as never,
     render: () => "",
     gateway: {} as never,
@@ -370,6 +371,19 @@ test("a run the watchdog stopped comes back as a retry on legacy's backoff, sayi
   const input = await l.q("select body from core.inputs where task_id = $1 and body->>'kind' = 'retry'", [task]);
   expect(input).toHaveLength(1);
 }, 60_000);
+
+test("a box that went away is replaced by one that resumes the thread its volume holds", async () => {
+  const { l, launcher } = await codexWorld({ running: true });
+  const aiden = await l.agent("aiden");
+  const task = await l.task(aiden, { title: "Go through the logs" });
+  const b = await box(l, task);
+  await until("the box runs", async () => (await l.q("select state from core.sandboxes where id = $1", [b.id]))[0]?.state === "running");
+  const spec = async () => (await l.q("select gen, spec from core.sandboxes where id = $1", [b.id]))[0];
+  expect((await spec())?.spec).not.toHaveProperty("replaced");
+  launcher.live.delete(b.id);
+  await until("a second generation starts", async () => Number((await spec())?.gen) === 2);
+  expect((await spec())?.spec).toMatchObject({ replaced: true });
+}, 40_000);
 
 test("an owner's Stop that came first stands: the watchdog stops nothing already stopping", async () => {
   const { l, launcher } = await codexWorld({ running: true, stallMs: 60_000 });

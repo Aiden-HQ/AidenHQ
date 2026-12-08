@@ -13,7 +13,7 @@ type Snap = { head: string; index: string; worktree: string; dirtyHash: string }
 
 type Checkpointer = {
   // At most one checkpoint per call: when HEAD or the dirty hash changed since the last one and `minMs` has passed, or when
-  // `maxMs` has passed without one. `final` takes one whenever anything changed since the last (always, when none was taken in this run).
+  // `maxMs` has passed without one. `final` always takes one: the harness's own state (its conversation) moves with no change to the repo, and a continuation resumes from it.
   tick(o: { final: boolean }): Promise<void>;
   latest(): number;
   // Whether the latest saved checkpoint holds the repo's current head and dirty hash.
@@ -86,7 +86,7 @@ export function checkpointer(o: { repo: string; out: string; stateDir: string; b
       const s = await snapshot();
       const changed = last === null || s.head !== last.head || s.dirtyHash !== last.dirtyHash;
       const age = Date.now() - lastAt;
-      if (final ? changed : (changed && age >= o.minMs) || age >= o.maxMs) await write(s);
+      if (final || (changed && age >= o.minMs) || age >= o.maxMs) await write(s);
     },
   };
 }

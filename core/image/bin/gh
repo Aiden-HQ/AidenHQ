@@ -2,7 +2,7 @@
 # gh wrapper ahead of the real gh on PATH (/usr/local/bin, before /usr/bin: any shell, login or not): hands the real gh a read token for the one repo the call names, asked of
 # the kernel per call (POST /git-token with the box's sandbox token), and only in that child's environment: never exported to the
 # shell, written to a file or printed. The repo is -R/--repo, a GitHub URL, `api repos/<org>/<repo>/...`, `repo <verb> <org/repo>`,
-# GH_REPO (the runner sets it to the session's repo), else a github origin. The token is the code host's, narrowed to that repo and
+# GH_REPO (the runner sets it to the session's repo), else a github origin or the runner's `aidenhq://<org>/<repo>` clone origin. The token is the code host's, narrowed to that repo and
 # to contents and pull requests, read only: a write from here is refused by GitHub, and writes go through the agent's github tools.
 # Repo-less calls and `auth`, `config` and the like run without a token, so nothing here can print one.
 real=/usr/bin/gh
@@ -40,7 +40,7 @@ repo="${named:-${found:-${GH_REPO:-}}}"
 repo="${repo#github.com/}"; repo="${repo%.git}"
 if [ -z "$repo" ]; then
   url=$(git remote get-url origin 2>/dev/null || true)
-  repo=$(printf '%s' "$url" | sed -n 's#^https://github.com/\([^/]*/[^/]*\)$#\1#p; s#^git@github.com:\(.*\)$#\1#p' | sed 's#\.git$##')
+  repo=$(printf '%s' "$url" | sed -n 's#^https://github.com/\([^/]*/[^/]*\)$#\1#p; s#^git@github.com:\(.*\)$#\1#p; s#^aidenhq://\([^/]*/[^/]*\)$#\1#p' | sed 's#\.git$##')
   [ -n "$repo" ] && export GH_REPO="$repo"
 fi
 if [ -n "$repo" ] && [ -z "${GH_TOKEN:-}" ]; then
