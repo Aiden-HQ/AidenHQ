@@ -20,6 +20,7 @@ const Card = z.object({
   filer: z.string().nullable(),
   filer_name: z.string().nullable(),
   reason: z.string().nullable(),
+  owner_reason: z.string().nullable(),
   decided_by: z.unknown(),
   via: z.string().nullable(),
   reached_owner_at: z.date(),
@@ -35,7 +36,10 @@ const Card = z.object({
 export async function ownerCards(tx: Tx, ws: string, after: string | undefined, limit: number) {
   const { rows } = await tx.query(
     `with c as (
-       select d.id::text as id, w.connection, w.tool, d.state, d.stale, t.number as task, g.key as filer, g.name as filer_name, d.reason, d.decided_by, d.via,
+       select d.id::text as id, w.connection, w.tool, d.state, d.stale, t.number as task, g.key as filer, g.name as filer_name,
+              -- The reviewer's reason is the opening's (the owner's decision overwrites the row's own); the owner's reason is theirs.
+              coalesce(o.body->>'reason', case when d.state = 'pending' then d.reason end) as reason,
+              case when d.state in ('approved', 'rejected') then d.reason end as owner_reason, d.decided_by, d.via,
               coalesce(o.at, w.created_at) as reached_owner_at, w.created_at, m.at as decided_at
        from core.decisions d join core.writes w on w.workspace_id = d.workspace_id and w.id = d.write_id
        left join core.tasks t on t.workspace_id = d.workspace_id and t.id = d.task_id
@@ -58,6 +62,7 @@ export async function ownerCards(tx: Tx, ws: string, after: string | undefined, 
       filed_by: x.filer,
       sentence: `${x.filer_name ?? "An agent"} wants to ${x.tool} on ${x.connection}`,
       reason: x.reason,
+      ...(x.owner_reason ? { owner_reason: x.owner_reason } : {}),
       decided_by: decider ? (x.via ? `the owner (${x.via})` : "the owner") : null,
       reached_owner_at: x.reached_owner_at.toISOString(),
       created_at: x.created_at.toISOString(),
@@ -121,6 +126,11 @@ export function dueList(i: DueInput): { due: Due[]; waiting: number } {
   return { due: picked.map(({ agent_key, agent_id, name, reasons, last_reviewed }) => ({ agent_key, agent_id, name, reasons, last_reviewed })), waiting: rows.length - picked.length };
 }
 
+const Flag = z.object({ agent_id: z.string(), key: z.string(), at: z.date() });
+const DueAgent = z.object({ id: z.string(), key: z.string(), name: z.string(), created: z.date().nullable() });
+const ReviewRow = z.object({ agent_id: z.string(), at: z.date(), outcome: z.enum(["reviewed", "inconclusive"]) });
+const AgentAt = z.object({ agent_id: z.string(), at: z.date() });
+const Recent = z.object({ agent_key: z.string(), at: z.date(), outcome: z.string(), findings: z.coerce.number(), filed: z.array(z.string()), note: z.string().nullable() });
 /** The health flags legacy's detector held per agent, read from the runs themselves: the agent's last 3 ended runs all failed
  * (`failing`), or one task's runs ended the same way 3 times within 30 minutes (`repeat`). Each at its newest run's end. */
 async function healthFlags(tx: Tx, ws: string, since: Date): Promise<{ agentId: string; at: string; key: string }[]> {
@@ -137,7 +147,7 @@ async function healthFlags(tx: Tx, ws: string, since: Date): Promise<{ agentId: 
        group by x.agent_id, t.number`,
     [ws, since],
   );
-  return rows.map((r) => ({ agentId: String(r.agent_id), key: String(r.key), at: (r.at as Date).toISOString() }));
+  return rows.map((r) => Flag.parse(r)).map((r) => ({ agentId: r.agent_id, key: r.key, at: r.at.toISOString() }));
 }
 
 /** The agents to review this run, as legacy's `coach_due`: enabled agents (the caller included), each one's age from its first
@@ -150,35 +160,40 @@ export async function coachDue(tx: Tx, ws: string, caller: string, now: Date) {
        from core.agents a where a.workspace_id = $1 and a.enabled order by a.key`,
       [ws],
     )
-  ).rows.map((r) => ({ id: String(r.id), key: String(r.key), name: String(r.name), createdAt: r.created instanceof Date ? r.created.toISOString() : null }));
+  ).rows.map((r) => DueAgent.parse(r)).map((r) => ({ id: r.id, key: r.key, name: r.name, createdAt: r.created?.toISOString() ?? null }));
   const reviews = (
     await tx.query("select agent_id, at, outcome from core.agent_reviews where workspace_id = $1 and by_agent = $2 and at > $3", [ws, caller, new Date(t - 2 * LOOKBACK)])
-  ).rows.map((r) => ({ agentId: String(r.agent_id), at: (r.at as Date).toISOString(), outcome: z.enum(["reviewed", "inconclusive"]).parse(r.outcome) }));
+  ).rows.map((r) => ReviewRow.parse(r)).map((r) => ({ agentId: r.agent_id, at: r.at.toISOString(), outcome: r.outcome }));
+  // A correction counts against the agent whose reply it corrects, else the task's agent when it was made.
   const corrections = (
     await tx.query(
-      "select t.assignee_agent_id as agent_id, c.at from core.corrections c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id where c.workspace_id = $1 and t.assignee_agent_id is not null and c.at > $2",
+      `select coalesce(r.author->>'agent', t.assignee_agent_id::text) as agent_id, c.at from core.corrections c
+       join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id
+       left join core.comments r on r.workspace_id = c.workspace_id and r.id = c.reply_id and r.author->>'kind' = 'agent'
+       where c.workspace_id = $1 and c.at > $2 and coalesce(r.author->>'agent', t.assignee_agent_id::text) is not null`,
       [ws, new Date(t - LOOKBACK)],
     )
-  ).rows.map((r) => ({ agentId: String(r.agent_id), at: (r.at as Date).toISOString() }));
+  ).rows.map((r) => AgentAt.parse(r)).map((r) => ({ agentId: r.agent_id, at: r.at.toISOString() }));
   const flags = await healthFlags(tx, ws, new Date(t - LOOKBACK));
   // The caller's own records of the last 7 days, newest first: what the weekly digest reports (legacy read its review-log task).
+  // The routine records at most 3 every 6 hours (84 a week), so 100 is the whole week; the note is cut short to keep it one reply.
   const recent = (
     await tx.query(
-      `select a.key as agent_key, r.at, r.outcome, r.findings, r.filed, r.note from core.agent_reviews r join core.agents a on a.workspace_id = r.workspace_id and a.id = r.agent_id
-       where r.workspace_id = $1 and r.by_agent = $2 and r.at > $3 order by r.at desc limit 50`,
+      `select a.key as agent_key, r.at, r.outcome, r.findings, r.filed, left(r.note, 120) as note from core.agent_reviews r join core.agents a on a.workspace_id = r.workspace_id and a.id = r.agent_id
+       where r.workspace_id = $1 and r.by_agent = $2 and r.at > $3 order by r.at desc limit 100`,
       [ws, caller, new Date(t - 7 * DAY)],
     )
-  ).rows.map((r) => ({ agent_key: String(r.agent_key), at: (r.at as Date).toISOString(), outcome: String(r.outcome), findings: Number(r.findings), filed: z.array(z.string()).parse(r.filed), note: r.note === null ? null : String(r.note) }));
+  ).rows.map((r) => Recent.parse(r)).map((r) => ({ ...r, at: r.at.toISOString() }));
   return { ...dueList({ agents, reviews, corrections, flags, now: t }), reviews_this_week: recent };
 }
 
-// `filed`: task references as legacy took them (WOR-12, #12, a number).
+// `filed`: task references as legacy took them (an identifier, a number with or without its hash).
 export const REF_ID = /^[A-Za-z0-9_.#/-]{1,80}$/;
-export type ReviewRecord = { agent_key: string; outcome: "reviewed" | "inconclusive"; findings: number; filed: string[]; window_from?: string | undefined; window_to?: string | undefined; note?: string | undefined };
+type ReviewRecord = { agent_key: string; outcome: "reviewed" | "inconclusive"; findings: number; filed: string[]; window_from?: string | undefined; window_to?: string | undefined; note?: string | undefined };
 
 /** One finished review on the caller's log, once per agent per run: a second record of the same agent in the same run is refused. */
 export async function recordReview(tx: Tx, ws: string, by: { agent: string; attempt: string }, r: ReviewRecord): Promise<{ recorded: true; agent_key: string; outcome: string } | { refused: string }> {
-  const a = (await tx.query("select id, key from core.agents where workspace_id = $1 and key = $2", [ws, r.agent_key.trim()])).rows[0];
+  const a = z.object({ id: z.string(), key: z.string() }).optional().parse((await tx.query("select id, key from core.agents where workspace_id = $1 and key = $2", [ws, r.agent_key.trim()])).rows[0]);
   if (!a) return { refused: `no agent with key "${r.agent_key.slice(0, 60)}"` };
   const iso = (v: string | undefined) => (v && !Number.isNaN(Date.parse(v)) ? new Date(v) : null);
   const note = r.note ? r.note.replace(/\s+/g, " ").replace(/<!--|-->/g, "").slice(0, 300) : null;
@@ -187,13 +202,15 @@ export async function recordReview(tx: Tx, ws: string, by: { agent: string; atte
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict do nothing`,
     [ws, a.id, by.attempt, by.agent, r.outcome, Math.max(0, Math.floor(r.findings)), r.filed, iso(r.window_from), iso(r.window_to), note],
   );
-  if (!ins.rowCount) return { refused: `this run already recorded its review of ${String(a.key)}: once per agent per run` };
-  return { recorded: true, agent_key: String(a.key), outcome: r.outcome };
+  if (!ins.rowCount) return { refused: `this run already recorded its review of ${a.key}: once per agent per run` };
+  return { recorded: true, agent_key: a.key, outcome: r.outcome };
 }
 
 // ---- The owner-task recheck (legacy detector.ts `ownerRecheck`).
 
 const RECHECK = { batch: 20, untouchedMs: 2 * DAY } as const;
+/** How long the event log keeps a task's events (the scheduler's retention). */
+const EVENTS_KEPT_MS = 14 * DAY;
 /** Labels of owner tasks that are not asks (reports, briefs, chats, settings changes, recurring work): never rechecked. */
 const NOT_ASKS = ["report", "daily-brief", "chat", "settings-change", "recurring"];
 const PR_LINK = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/g;
@@ -210,7 +227,8 @@ const askOf = (title: string): "merge" | "approve" | "review" => {
 
 const Recheck = z.object({ id: z.string(), number: z.coerce.number(), title: z.string(), body: z.string(), status: z.string(), updated_at: z.date(), created_at: z.date(), by_kind: z.string().nullable(), reopened_at: z.date().nullable() });
 const ELIGIBLE = `t.workspace_id = $1 and u.role = 'owner' and t.status in ('open', 'waiting_owner') and t.merged_into is null and t.schedule_id is null and t.chat_agent is null
-  and t.updated_at < $2 and not (t.labels && $3::text[])`;
+  and t.updated_at < $2 and not (t.labels && $3::text[])
+  and not exists (select 1 from core.snoozes z where z.workspace_id = t.workspace_id and z.user_id = u.id and z.ref = 'task:' || t.id::text and z.until > $4)`;
 
 /**
  * The next slice of the owner's open tasks to recheck: at most 20, each untouched for 48 hours, least recently checked first
@@ -219,7 +237,7 @@ const ELIGIBLE = `t.workspace_id = $1 and u.role = 'owner' and t.status in ('ope
  * `due` counts every task eligible now.
  */
 export async function ownerRecheck(tx: Tx, ws: string, now: Date) {
-  const params = [ws, new Date(now.getTime() - RECHECK.untouchedMs), NOT_ASKS];
+  const params = [ws, new Date(now.getTime() - RECHECK.untouchedMs), NOT_ASKS, now];
   const { rows } = await tx.query(
     `select t.id, t.number, left(t.title, 120) as title, t.body, t.status, t.updated_at, t.created_at, t.created_by->>'kind' as by_kind,
             (select max(l.at) from events.log l where l.workspace_id = t.workspace_id and l.task_id = t.id and l.kind = 'task.reopened') as reopened_at
@@ -252,7 +270,8 @@ export async function ownerRecheck(tx: Tx, ws: string, now: Date) {
       idle_days: Math.floor((now.getTime() - i.updated_at.getTime()) / DAY),
       filed_by: agentFiled ? "agent" : i.by_kind === "user" ? "user" : (i.by_kind ?? "unknown"),
       ...(i.reopened_at ? { reopened_at: i.reopened_at.toISOString() } : {}),
-      asked_at: (i.reopened_at ?? i.created_at).toISOString(),
+      // The event history is kept 14 days: an older task with no reopen in it may have been reopened before that, so its ask time is unknown.
+      asked_at: i.reopened_at ? i.reopened_at.toISOString() : now.getTime() - i.created_at.getTime() <= EVENTS_KEPT_MS ? i.created_at.toISOString() : null,
       ...(prs.length ? { prs, finishes: askOf(i.title) } : {}),
     };
   });

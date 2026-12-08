@@ -2,9 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { offeredCore } from "../../src/loop/index.ts";
-import { agentReview, createTask, fleetStatus } from "../../src/work/index.ts";
-import { blockedCycles, normalizeError, pingPong, repeatedFailures, spendSpike } from "../../src/work/fleet-detector.ts";
-import { coachDue, dueList, ownerCards, ownerRecheck, recordReview } from "../../src/work/fleet-steward.ts";
+import { agentReview, blockedCycles, coachDue, createTask, dueList, fleetStatus, normalizeError, ownerCards, ownerRecheck, pingPong, recordReview, repeatedFailures, spendSpike } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 
 // The legacy Fleet Steward's reads ported onto the core (the tool audit's Steward rows): the cards that reached the owner, the
@@ -136,10 +134,13 @@ test("owner_tasks_recheck takes 20 owner tasks untouched 48 hours, least recentl
   const review = await owner("Look at the deck", "No links here.");
   await owner("Daily brief", "A report.", ["report"]);
   const fresh = await w.tx((x) => createTask(x, { title: "fresh", body: "", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
+  // Snoozed by the owner: left out until its date, as on Home.
+  const snoozed = await owner("Later, please", "");
+  await w.q("insert into core.snoozes (workspace_id, user_id, ref, until) values ($1, $2, $3, now() + interval '2 days')", [w.ws, w.ownerId, `task:${snoozed}`]);
   const first = await w.tx((x) => ownerRecheck(x.tx, x.ws, new Date()));
   expect(first.due).toBe(2);
   expect(first.tasks.map((r) => r.task)).toEqual([await num(w, merge), await num(w, review)]);
-  expect(first.tasks[0]).toMatchObject({ status: "open", idle_days: 3, filed_by: "agent", finishes: "merge", prs: [{ repo: "acme/app", number: 12, asks: true }, { repo: "acme/app", number: 13 }] });
+  expect(first.tasks[0]).toMatchObject({ status: "open", idle_days: 3, filed_by: "agent", asked_at: expect.any(String), finishes: "merge", prs: [{ repo: "acme/app", number: 12, asks: true }, { repo: "acme/app", number: 13 }] });
   expect(first.tasks[1]).not.toHaveProperty("prs");
   expect(first.tasks.map((r) => r.task)).not.toContain(await num(w, fresh));
   // Both were checked; the one checked longer ago comes first next time.
@@ -187,6 +188,9 @@ test("fleet_status lists the detector's rules from the core's rows: shared failu
   expect(s.long_runs.items).toEqual([expect.objectContaining({ task: await num(w, long), agent: "b" })]);
   expect(s.duplicate_tasks.items).toEqual([{ agent: "a", title: expect.any(String), tasks: [await num(w, d1), await num(w, d2)] }]);
   expect(s.blocked_cycles.items).toEqual([{ tasks: [await num(w, x1), await num(w, x2)] }]);
+  // A run parked on the owner's answer waits by design: not a long run.
+  await w.q("update core.attempts set waiting = '{\"kind\":\"reply\"}' where task_id = $1 and state = 'running'", [long]);
+  expect((await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).long_runs.items).toEqual([]);
   expect(s.unanswered_chats.items).toEqual([expect.objectContaining({ task: await num(w, silent), agent: "a" })]);
 }, 90_000);
 
@@ -237,8 +241,8 @@ test("the detector's pure rules as legacy had them: spend spike, repeats, ping-p
   expect(normalizeError("HTTP 503 from api (req 4f3a2b1c9d) on ENG-42")).toBe("http 503 from api (req #) on #");
 });
 
-// Legacy Steward fix F5 (5c6a8d616, 2a05c59a2): owner-assigned and unowned tasks are not "stuck agent work".
-test("pinned F5: an owner's task untouched for hours is never listed as stuck agent work", async () => {
+// A legacy Steward fix, pinned: owner-assigned and unowned tasks are not "stuck agent work".
+test("pinned: an owner's task untouched for hours is never listed as stuck agent work", async () => {
   w = await world();
   const t = await w.tx((x) => createTask(x, { title: "the owner's own", body: "", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
   await w.q("update core.tasks set updated_at = now() - interval '5 hours' where id = $1", [t]);
@@ -246,8 +250,8 @@ test("pinned F5: an owner's task untouched for hours is never listed as stuck ag
   expect(s.stuck.items.map((i) => i.number)).not.toContain(await num(w, t));
 }, 30_000);
 
-// Legacy Steward fix F8 (1e2efe287 #855): a routine failing 3 times in a row is raised for the Steward to pause; a paused one is not raised.
-test("pinned F8: a routine whose last 3 runs failed is listed in failing_routines; paused, it is only in paused_routines", async () => {
+// A legacy Steward fix, pinned: a routine failing 3 times in a row is raised for the Steward to pause; a paused one is not raised.
+test("pinned: a routine whose last 3 runs failed is listed in failing_routines; paused, it is only in paused_routines", async () => {
   w = await world();
   const b = await w.agent("b");
   const sched = (await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key) values ($1, $2, '{\"title\":\"r\"}', '0 * * * *', 'UTC', now() + interval '1 hour', 'm', 'm.brief') returning id", [w.ws, b]))[0].id;
@@ -267,7 +271,7 @@ test("fleet_status {agent} reads the handbook a page at a time, with the whole m
   await w.agent("b");
   const handbook = `${"a".repeat(6_000)}${"b".repeat(6_000)}${"c".repeat(100)}`;
   await w.q("update core.agents set handbook = $1 where key = 'b'", [handbook]);
-  const read = (from: number) => w!.tx((x) => agentReview(x.tx, x.ws, "b", async () => "m".repeat(4_000), from));
+  const read = (from: number) => w!.tx((x) => agentReview(x.tx, x.ws, "b", { memory: async () => "m".repeat(4_000), from }));
   const first = await read(0);
   expect(first?.handbook).toBe(`${"a".repeat(6_000)}\n[cut: 6100 more characters, pass from=6000]`);
   expect(first?.handbook_chars).toBe(12_100);

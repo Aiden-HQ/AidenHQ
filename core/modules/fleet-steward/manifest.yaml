@@ -33,6 +33,7 @@ agents:
       - fleet-steward.handbook-prune
       - fleet-steward.knowledge-daily
       - fleet-steward.knowledge-lint
+      - fleet-steward.owner-recheck
       - fleet-steward.review-digest
       - fleet-steward.route-security-fix
       - tasks.delegate-work
@@ -82,9 +83,9 @@ routines:
     title: "Owner tasks: re-triage"
     agent: fleet-steward
     description: |
-      Now {{timestamp}}. Follow your owner-triage skill's recheck pass: call `owner_tasks_recheck` once (this run's slice of
-      the owner's tasks untouched for 48 hours), close each its source or PR shows handled, with the evidence, and cancel
-      duplicates. Then close this task with the counts and `due`.
+      Now {{timestamp}}. Follow your owner-recheck skill: call `owner_tasks_recheck` once (this run's slice of the owner's
+      tasks untouched for 48 hours), close each its source or PR shows handled, with the evidence, and cancel duplicates.
+      Then close this task with the counts and `due`.
     concurrency: skip_if_active
     schedules:
       - { schedule: "40 */6 * * *", timezone: "${settings.timezone}", label: "every 6 hours" }

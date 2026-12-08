@@ -323,7 +323,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
 const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), enabled: z.boolean(), handbook: z.string(), skills: z.array(z.string()), description: z.string() });
 const Run = z.object({ number: z.coerce.number(), state: z.string(), why: z.string().nullable(), ended_at: z.date().nullable() });
 /** The review read stays inside one tool reply: the handbook comes a page at a time from `from`, and says where the next starts. */
-export const HANDBOOK_PAGE = 6_000;
+const HANDBOOK_PAGE = 6_000;
 const page = (s: string, from: number) => {
   const end = from + HANDBOOK_PAGE;
   return end < s.length ? `${s.slice(from, end)}\n[cut: ${s.length - end} more characters, pass from=${end}]` : s.slice(from);
@@ -331,7 +331,8 @@ const page = (s: string, from: number) => {
 
 /** One agent as the settler reviews it: its definition, grants, latest runs and memory; undefined for an unknown key. `from`
  * pages the handbook (its first page by default); the memory comes whole (it is kept under its own limit). */
-export async function agentReview(tx: Tx, ws: string, key: string, memory: (agent: string) => Promise<string>, from = 0) {
+export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: (agent: string) => Promise<string>; from?: number }) {
+  const from = o.from ?? 0;
   const row = (await tx.query("select id, key, name, enabled, handbook, skills, description from core.agents where workspace_id = $1 and key = $2", [ws, key])).rows[0];
   if (!row) return undefined;
   const a = Profile.parse(row);
@@ -351,7 +352,7 @@ export async function agentReview(tx: Tx, ws: string, key: string, memory: (agen
     skills: a.skills,
     grants,
     runs: runs.rows.map((r) => Run.parse(r)),
-    memory: await memory(a.id),
+    memory: await o.memory(a.id),
   };
 }
 

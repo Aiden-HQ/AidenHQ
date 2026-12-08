@@ -17,9 +17,9 @@ const SHARED_FAIL = { n: 3, windowMs: 30 * MIN, lookups: 30 };
 const REPEAT_FAILS = { n: 3, spanMs: 30 * MIN, freshMs: HOUR };
 /** Runs of one task that alternate between two agents, all started within spanMs. */
 const PING_PONG = { n: 5, spanMs: 12 * HOUR };
-/** A run with no known timeout, running this long. */
+/** A run with no known timeout, running this long (a run parked on an answer or an approval waits by design: not one). */
 const STUCK_RUN_MS = 180 * MIN;
-/** n rejections by the reviewer on one task and tool within windowMs, with nothing approved since, quiet for quietMs. */
+/** n refusals on one task and tool within windowMs, with nothing let through since, quiet for quietMs (legacy: the reviewer's). */
 const REJECT_LOOP = { n: 5, windowMs: 7 * DAY, quietMs: HOUR };
 /** A write with the AI reviewer, undecided this long (a review normally takes seconds to a few minutes). */
 const REVIEW_STALL_MS = 15 * MIN;
@@ -47,7 +47,7 @@ export type DetectorLists = {
   repeat_failures: List<{ task: number; agent: string; ending: string; runs: number; since: Date }>;
   ping_pong: List<{ task: number; agents: string[]; runs: number; since: Date }>;
   long_runs: List<{ task: number; agent: string; since: Date }>;
-  reject_loops: List<{ task: number; tool: string; rejections: number; since: Date }>;
+  reject_loops: List<{ task: number; tool: string; rejections: number; last_reason: string | null; since: Date }>;
   review_stalls: List<{ task: number | null; tool: string; agent: string | null; since: Date }>;
   duplicate_tasks: List<{ agent: string; title: string; tasks: number[] }>;
   blocked_cycles: List<{ tasks: number[] }>;
@@ -102,26 +102,55 @@ export function pingPong(rows: z.infer<typeof Started>[]) {
   return out;
 }
 
-/** Tasks blocked on each other in a ring, each ring once. */
+/** Tasks blocked on each other in a ring: each strongly connected group of 2 or more (Tarjan's algorithm, linear in the edges),
+ * its tasks in order. */
 export function blockedCycles(edges: { task: number; blocker: number }[]) {
   const on = new Map<number, number[]>();
   for (const e of edges) on.set(e.task, [...(on.get(e.task) ?? []), e.blocker]);
-  const seen = new Set<string>();
+  const index = new Map<number, number>();
+  const low = new Map<number, number>();
+  const stack: number[] = [];
+  const onStack = new Set<number>();
   const out: { tasks: number[] }[] = [];
-  const walk = (start: number, at: number, path: number[]) => {
-    if (path.length > 10) return;
-    for (const next of on.get(at) ?? []) {
-      if (next === start) {
-        const key = [...path].sort((a, b) => a - b).join("+");
-        if (!seen.has(key)) {
-          seen.add(key);
-          out.push({ tasks: path });
+  let next = 0;
+  // Iterative, so a long chain never deepens the call stack.
+  for (const root of on.keys()) {
+    if (index.has(root)) continue;
+    const work: { v: number; i: number }[] = [{ v: root, i: 0 }];
+    index.set(root, next);
+    low.set(root, next++);
+    stack.push(root);
+    onStack.add(root);
+    while (work.length) {
+      const top = work[work.length - 1];
+      if (!top) break;
+      const ws = on.get(top.v) ?? [];
+      if (top.i < ws.length) {
+        const w = ws[top.i++] ?? top.v;
+        if (!index.has(w)) {
+          index.set(w, next);
+          low.set(w, next++);
+          stack.push(w);
+          onStack.add(w);
+          work.push({ v: w, i: 0 });
+        } else if (onStack.has(w)) low.set(top.v, Math.min(low.get(top.v) ?? 0, index.get(w) ?? 0));
+        continue;
+      }
+      work.pop();
+      const parent = work[work.length - 1];
+      if (parent) low.set(parent.v, Math.min(low.get(parent.v) ?? 0, low.get(top.v) ?? 0));
+      if (low.get(top.v) === index.get(top.v)) {
+        const group: number[] = [];
+        for (let x = stack.pop(); x !== undefined; x = stack.pop()) {
+          onStack.delete(x);
+          group.push(x);
+          if (x === top.v) break;
         }
-      } else if (!path.includes(next)) walk(start, next, [...path, next]);
+        if (group.length > 1) out.push({ tasks: group.sort((p, q) => p - q) });
+      }
     }
-  };
-  for (const start of on.keys()) walk(start, start, [start]);
-  return out;
+  }
+  return out.sort((p, q) => (p.tasks[0] ?? 0) - (q.tasks[0] ?? 0));
 }
 
 /** A day's billed spend above 2x the average of the 7 priced days before it, once at least 3 exist; yesterday and today (UTC) are both checked, and the worst day is the one listed. */
@@ -166,16 +195,19 @@ export async function detectorLists(tx: Tx, ws: string, now: Date): Promise<Dete
     await tx.query(
       `select t.number as task, a.key as agent, x.started_at as since from core.attempts x
        join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id join core.agents a on a.workspace_id = x.workspace_id and a.id = x.agent_id
-       where x.workspace_id = $1 and x.state = 'running' and x.started_at < $2 order by x.started_at limit ${LIMIT + 1}`,
+       where x.workspace_id = $1 and x.state = 'running' and x.waiting is null and x.started_at < $2 order by x.started_at limit ${LIMIT + 1}`,
       [ws, before(STUCK_RUN_MS)],
     )
   ).rows.map((r) => z.object({ task: z.coerce.number(), agent: z.string(), since: z.date() }).parse(r));
 
-  // A write the reviewer refused, on an open task, by tool: 5 in 7 days, the last over an hour ago, with no write of that tool on
+  // A write refused with no owner decision (by the AI reviewer, or a send-time check: the row alone can't tell them apart, so
+  // `last_reason` carries the newest refusal's words), on an open task, by tool: 5 in 7 days, the last over an hour ago, with no write of that tool on
   // the task since that got past review, and no word on the task since from the owner or another agent (a re-brief).
   const rejectLoops = (
     await tx.query(
-      `select t.number as task, r.connection || '.' || r.tool as tool, r.n as rejections, r.last as since from (
+      `select t.number as task, r.connection || '.' || r.tool as tool, r.n as rejections, r.last as since,
+         (select left(z.outcome #>> '{}', 300) from core.writes z where z.workspace_id = $1 and z.task_id = r.task_id and z.connection = r.connection and z.tool = r.tool and z.state = 'refused' order by z.updated_at desc limit 1) as last_reason
+       from (
          select w.task_id, w.connection, w.tool, count(*) as n, max(w.updated_at) as last from core.writes w
          where w.workspace_id = $1 and w.state = 'refused' and w.task_id is not null and w.updated_at > $2
            and not exists (select 1 from core.decisions d where d.workspace_id = w.workspace_id and d.write_id = w.id)
@@ -189,7 +221,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date): Promise<Dete
        order by r.last limit ${LIMIT + 1}`,
       [ws, before(REJECT_LOOP.windowMs), before(REJECT_LOOP.quietMs)],
     )
-  ).rows.map((r) => z.object({ task: z.coerce.number(), tool: z.string(), rejections: z.coerce.number(), since: z.date() }).parse(r));
+  ).rows.map((r) => z.object({ task: z.coerce.number(), tool: z.string(), rejections: z.coerce.number(), last_reason: z.string().nullable(), since: z.date() }).parse(r));
 
   const reviewStalls = (
     await tx.query(
@@ -239,18 +271,22 @@ export async function detectorLists(tx: Tx, ws: string, now: Date): Promise<Dete
   ).rows.map((r) => z.object({ task: z.coerce.number(), agent: z.string(), since: z.date() }).parse(r));
 
   const days = (
-    await tx.query("select day::text as day, sum(cost_usd) as usd from core.spend where workspace_id = $1 and status = 'settled' and day >= $2::date and cost_usd > 0 group by day", [ws, new Date(now.getTime() - 9 * DAY).toISOString().slice(0, 10)])
-  ).rows.map((r) => [String(r.day), Number(r.usd)] as const);
+    // Days in UTC from each call's own time: the ledger's `day` column is the inserting session's date.
+    await tx.query(
+      "select ((at at time zone 'UTC')::date)::text as day, sum(cost_usd) as usd from core.spend where workspace_id = $1 and status = 'settled' and at >= $2 and cost_usd > 0 group by 1",
+      [ws, new Date(Date.parse(`${new Date(now.getTime() - 9 * DAY).toISOString().slice(0, 10)}T00:00:00Z`))],
+    )
+  ).rows.map((r) => z.object({ day: z.string(), usd: z.coerce.number() }).parse(r)).map((r) => [r.day, r.usd] as const);
   const worst = spendSpike(new Map(days), now);
   const top = worst
     ? (
         await tx.query(
           `select coalesce(a.key, 'kernel') as agent, sum(s.cost_usd) as usd from core.spend s left join core.attempts x on x.workspace_id = s.workspace_id and x.id = s.attempt_id
            left join core.agents a on a.workspace_id = x.workspace_id and a.id = x.agent_id
-           where s.workspace_id = $1 and s.status = 'settled' and s.day = $2::date group by 1 order by 2 desc limit 3`,
+           where s.workspace_id = $1 and s.status = 'settled' and (s.at at time zone 'UTC')::date = $2::date group by 1 order by 2 desc limit 3`,
           [ws, worst.day],
         )
-      ).rows.map((r) => ({ agent: String(r.agent), usd: Math.round(Number(r.usd) * 100) / 100 }))
+      ).rows.map((r) => z.object({ agent: z.string(), usd: z.coerce.number() }).parse(r)).map((r) => ({ agent: r.agent, usd: Math.round(r.usd * 100) / 100 }))
     : [];
 
   return {

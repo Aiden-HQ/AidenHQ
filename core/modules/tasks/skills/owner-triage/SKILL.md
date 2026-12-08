@@ -34,23 +34,3 @@ A task stays open when the evidence is partial, ambiguous or unreadable: a messa
 ## Before preparing anything for a task
 
 Before you draft, research or pull data for an owner task, read it (`task_get`) and its source. When the source already shows it handled, close it on that evidence as above and stop: the run's result is the close.
-
-## The recheck pass (Fleet Steward)
-
-On the "Owner tasks: re-triage" run, every 6 hours, call `owner_tasks_recheck` once: it returns this run's slice, at most
-20 of the owner's open tasks untouched for 48 hours, least recently checked first, and marks them checked so the next run
-takes the next slice. For each task:
-
-1. A PR row with `asks: true` (the PR its filer put on its `PR:` line, an ask to review, approve or merge it): read it with
-   `pr_state`. It settles the ask when, at or after the task's `asked_at`, it merged, or, by its `finishes`, the owner
-   approved it (`approve`) or reviewed it at all (`review`); a merge ask closes only on the merge, and a comment or a request
-   for changes is neither. `task_get` it; still open and not reopened since, `task_close` it done citing the PR. That PR
-   closed without merging at or after `asked_at`: the ask is gone, `task_close` it cancelled citing it (unless the owner's
-   review already settled it).
-2. Otherwise `task_get` it, then read its source (the `Source:` link or marker) and, where it points elsewhere, the related
-   sources you can read: the conversation's later messages, the email thread, the calendar event, a linked issue or PR
-   (`pr_state`). Close it on evidence, cancel it when withdrawn or a duplicate, or leave it open, as above.
-3. Each source read once per run: tasks from the same conversation or repository share one read.
-
-Then `task_close` the run task with the counts: checked, closed, cancelled, left open (and `due`, the tasks still waiting
-their turn). The run does nothing else: placing and preparing tasks are their filers' and the chief of staff's.
