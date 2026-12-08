@@ -67,14 +67,3 @@ test("a task near its cap starts a run with what is left; one with nothing left 
   await spend(4, "more");
   expect(await x.db.store.tx((tx) => reserveEnvelope(tx, x.owner, "code:b", 5, limits))).toMatchObject({ kind: "refused", code: "task_limit" });
 });
-
-test("a standing run started on an earlier day counts only today's spend toward its cap", async () => {
-  const x = await setup();
-  const limits = { dayUsd: 100, monthUsd: 1000, taskUsd: 10, timezone: "UTC" };
-  // The run's window began two days ago; $10 was spent yesterday, inside that window but before today.
-  await x.db.owner.tx((tx) =>
-    tx.query("insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'run-1', 'yesterday', 'yesterday', 1, 'settled', 10, 10, date_trunc('day', now() at time zone 'UTC') at time zone 'UTC' - interval '1 hour')", [x.ws]),
-  );
-  const since = new Date(Date.now() - 2 * 86_400_000);
-  expect(await x.db.store.tx((tx) => reserveEnvelope(tx, { ...x.owner, since }, "standing", 5, limits))).toMatchObject({ id: expect.any(String) });
-});

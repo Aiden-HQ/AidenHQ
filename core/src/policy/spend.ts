@@ -119,11 +119,10 @@ async function reserve(store: Store, ref: AttemptRef, name: string, key: string,
   });
 }
 
-// What a task has spent toward its cap: its live spend since `since` (a standing task's day, which a run past midnight
-// starts afresh: the caller set the owner's zone; null for its whole life), and for a whole-life cap what retention pruned
-// and what the legacy install spent on it. `$1` is the workspace.
+// What a task has spent toward its cap: its live spend since `since` (a standing task's day; null for its whole life), and
+// for a whole-life cap what retention pruned and what the legacy install spent on it. `$1` is the workspace.
 const taskSpent = (task: string, since: string) => `((select coalesce(sum(${HELD}), 0) from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
-     where s.workspace_id = $1 and a.task_id = ${task} and (${since} is null or s.at >= greatest(${since}, date_trunc('day', now()))))
+     where s.workspace_id = $1 and a.task_id = ${task} and (${since} is null or s.at >= ${since}))
   + case when ${since} is null then coalesce((select usd from core.task_spend_pruned where workspace_id = $1 and task_id = ${task}), 0)
       + coalesce((select sum(usd) from core.spend_imported where workspace_id = $1 and task_id = ${task}), 0) else 0 end)`;
 

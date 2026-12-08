@@ -343,6 +343,19 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       const cut = [token, ...(r.redact ?? [])].filter((v): v is string => v !== undefined && v !== "");
       // Each value as sent, URL-encoded and JSON-escaped (a JSON answer that escapes a `/` or a `"` in it).
       const clean = (t: string) => cut.reduce((x, v) => x.split(v).join("<redacted>").split(encodeURIComponent(v)).join("<redacted>").split(JSON.stringify(v).slice(1, -1).replaceAll("/", "\\/")).join("<redacted>"), t);
+      // A JSON answer may carry the secret in an escaped form (`\/`, `\uXXXX`) the text scrub can't see: its decoded strings and keys are scrubbed too.
+      const cleanJson = (t: string) => {
+        if (!cut.length) return t;
+        let v: unknown;
+        try {
+          v = JSON.parse(t);
+        } catch {
+          return clean(t);
+        }
+        const walk = (x: unknown): unknown => (typeof x === "string" ? clean(x) : Array.isArray(x) ? x.map(walk) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, y]) => [clean(k), walk(y)])) : x);
+        const out = JSON.stringify(walk(v));
+        return out === JSON.stringify(v) ? clean(t) : out;
+      };
       const bytes = a.answer === "base64";
       const res = await d.net.request(r.url, { method: r.method, headers: r.headers, ...(r.body ? { body: r.body } : {}), timeoutMs: remaining(call), maxBytes: bytes ? FILE_MAX : MAX_BODY, signal: e.ctrl.signal }).catch((err: unknown) => {
         throw new Error(clean(errText(err)));
@@ -354,7 +367,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
       const text = res.body.toString("utf8");
       // A refused App token is dropped, so the next read mints a fresh one; this read is never sent again as the owner.
       if (r.app && (res.status === 401 || res.status === 403)) d.mints?.[r.app.identity]?.forget(r.app.target);
-      return { status: res.status, headers: cut.length ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers, body: clean(text), ...(r.app ? { app: r.app.id } : {}) };
+      return { status: res.status, headers: cut.length ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, clean(v)])) : res.headers, body: cleanJson(text), ...(r.app ? { app: r.app.id } : {}) };
     } finally {
       e.done();
     }

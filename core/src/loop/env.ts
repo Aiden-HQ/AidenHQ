@@ -81,18 +81,28 @@ function declared(models: Models, row: AgentRow, role: Role): AgentModels {
   const own = AgentModels.parse(row.models ?? {});
   const p = models.provider();
   const id = (row.model.trim() || "role:default").replace(/^openrouter\//, "");
-  if (own[p] || (id === "role:default" && !row.effort)) return own;
-  const roleAtEffort = (): AgentModels => (row.effort ? { ...own, [p]: { model: models.resolve(`role:${role}`).model, effort: row.effort } } : own);
-  if (!id.startsWith("role:") && p !== "openrouter") return roleAtEffort();
-  try {
-    const base = models.resolve(id === "role:default" ? `role:${role}` : id);
+  // A literal model id is OpenRouter's: on another provider only the declared effort applies, to the role's pick.
+  const rolePick = id === "role:default" || (!id.startsWith("role:") && p !== "openrouter");
+  if (own[p] || (rolePick && !row.effort)) return own;
+  const pick = (want: string) => {
+    const base = models.resolve(want);
     const picks = { ...own, [p]: { model: base.model, effort: row.effort || base.effort } };
     // Listed by the provider now, as the loop will ask.
     models.resolveAgent(picks, role);
     return picks;
+  };
+  try {
+    return pick(rolePick ? `role:${role}` : id);
   } catch (err) {
     if (!(err instanceof ModelError)) throw err;
     console.error(`loop: the agent's declared model ${id.slice(0, 120)} is not run (${err.message}): its role's pick runs`);
-    return roleAtEffort();
+    // The declared effort still stands on the role's pick.
+    if (!row.effort || rolePick) return own;
+    try {
+      return pick(`role:${role}`);
+    } catch (err2) {
+      if (!(err2 instanceof ModelError)) throw err2;
+      return own;
+    }
   }
 }
