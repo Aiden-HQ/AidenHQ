@@ -34,7 +34,8 @@ core() {
   info "system units: $sys"; info "user units: ${usr:-none}"
   extra="$(printf '%s\n' $sys $usr | grep -v -x -E 'aidenhq-(updater|vault|core-vault|public-fw|public-fw-reload|kernel-updates|graduation-vm)\.(service|path|timer)' | tr '\n' ' ')"
   [ -z "${extra// /}" ] && pass "only kept units remain" || bad "legacy units remain: $extra"
-  legacy_ctr="$(docker ps --format '{{.Names}}' | grep -E 'paperclip|aidenhq-board-1|-live-1|aidenhq-computer-|ci-runner|app-warehouse|aidenhq-(intake|dispatch|chat-lane|ship|grading)-' | tr '\n' ' ')"
+  # The release's own adapters are named like legacy's `*-live` services but run an image of the release's registry namespace: not legacy.
+  legacy_ctr="$(docker ps --format '{{.Names}} {{.Image}}' | grep -E '^(\S*paperclip|aidenhq-board-1|\S*-live-1|aidenhq-computer-|\S*ci-runner|app-warehouse|aidenhq-(intake|dispatch|chat-lane|ship|grading)-)' | grep -vE ' ghcr\.io/aiden-hq/(aidenhq-|ci-runner)' | awk '{print $1}' | tr '\n' ' ')"
   [ -z "$legacy_ctr" ] && pass "no legacy containers running" || bad "legacy containers running: $legacy_ctr"
   pgrep -u "$U" -f 'kernel/src/main|run-draining' >/dev/null && bad "a legacy kernel process runs" || pass "no legacy kernel process"
 
@@ -75,7 +76,11 @@ apps() {
     n="$(sqlq "select count(*) from core.apps where name = '$a'")" || return
     [ "$n" = 1 ] && pass "carried app $a exists" || bad "carried app $a is missing from core.apps"
   done
-  hosts="$(sqlq "select app || ' ' || host from core.app_access where host is not null order by app")" || return
+  # Every expected app needs its own host (a lost mapping must not hide behind another app that still answers); any other app with one is probed too.
+  hosts="$(sqlq "select app || ' ' || coalesce(host, '') from core.app_access order by app")" || return
+  for a in $want; do
+    grep -q "^$a ." <<<"$hosts" && pass "carried app $a has a host" || bad "carried app $a has no host in core.app_access"
+  done
   [ -n "$hosts" ] || { bad "no app has a host: nothing to open through the front"; return; }
   while read -r a h; do
     [ -n "$h" ] || continue
@@ -89,21 +94,26 @@ apps() {
 # healthy (its image build already proved the library loads), it holds the session's files open (TDLib's and whatsmeow's databases,
 # not a fresh empty one), it logged no halt or key error since it started, and the core knows the account.
 adapters() {
-  local svc c pid files age src
+  local svc c files age src
   for svc in telegram whatsapp; do
     c="$(docker ps --format '{{.Names}}' | grep -E "^aidenhq-${svc}-" | head -1)"
     if [ -z "$c" ]; then bad "$svc adapter container not running: foreign_enabled was not applied or the image did not start"; continue; fi
     [ "$(docker inspect -f '{{.State.Health.Status}}' "$c" 2>/dev/null)" = healthy ] && pass "$svc adapter healthy ($c)" || bad "$svc adapter not healthy: $(docker inspect -f '{{.State.Health.Status}}' "$c" 2>&1)"
-    pid="$(docker inspect -f '{{.State.Pid}}' "$c")"
     # Files the adapter process holds open inside its data folder (/data): the carried session, not an empty folder.
     src="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$c")"
     [ -n "$src" ] || { bad "$svc adapter has no /data mount"; continue; }
-    files="$(find /proc/"$pid"/fd -type l -lname "$src/*" 2>/dev/null | wc -l)"
+    # Any process of the container (WhatsApp's Go bridge is a child of the Node one): files held open inside the data mount.
+    files="$(for p in $(docker top "$c" -eo pid 2>/dev/null | tail -n +2); do find /proc/"$p"/fd -type l -lname "$src/*" 2>/dev/null; done | wc -l)"
     [ "${files:-0}" -gt 0 ] && pass "$svc adapter holds its session folder open ($files files)" || bad "$svc adapter has no file open in its data folder"
+    # WhatsApp's carried session is the bridge's own database (the Node process alone opens a cache even on an empty volume).
+    if [ "$svc" = whatsapp ]; then
+      [ -s "$src/wa/session.db" ] && pass "whatsapp's carried session database exists ($(stat -c %s "$src/wa/session.db") bytes)" || bad "no non-empty wa/session.db in the whatsapp data folder: the session did not carry"
+      for p in $(docker top "$c" -eo pid 2>/dev/null | tail -n +2); do find /proc/"$p"/fd -type l -lname "$src/wa/session.db*" 2>/dev/null; done | grep -q . && pass "the bridge holds the session database open" || bad "no process holds wa/session.db open"
+    fi
     docker logs "$c" 2>&1 | grep -qiE 'halted|revoked|wrong (database )?key|decrypt|database (is )?(locked|corrupt)|session expired|permission denied' \
       && bad "$svc adapter logged a halt, key or permission error: $(docker logs "$c" 2>&1 | grep -iE 'halted|revoked|wrong (database )?key|decrypt|database (is )?(locked|corrupt)|session expired|permission denied' | tail -1 | cut -c1-200)" \
       || pass "$svc adapter logged no halt, key or permission error"
-    age="$(docker logs "$c" 2>&1 | grep -c "adapter listening")"; [ "$age" -ge 1 ] && pass "$svc adapter reached listening" || bad "$svc adapter never logged listening"
+    age="$(docker logs "$c" 2>&1 | grep -c "$svc-adapter listening")"; [ "$age" -ge 1 ] && pass "$svc adapter reached listening" || bad "$svc adapter never logged '$svc-adapter listening'"
     [ "$(sqlq "select count(*) from core.source_accounts where source = '$svc'")" -ge 1 ] && pass "the core knows a $svc account" || bad "no $svc row in core.source_accounts (the session did not carry or the module is off)"
   done
   info "vendor attempts (dropped): $(bash "$NFT" counters | grep -iE 'telegram|meta' | tr '\n' ' ')"

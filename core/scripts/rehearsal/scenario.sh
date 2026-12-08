@@ -53,7 +53,9 @@ setup() {
     [ -n "$cron" ] && [ "$every" -le 60 ] 2>/dev/null && break
   done
   [ -n "${key:-}" ] && [ -n "${cron:-}" ] && [ "${every:-99}" -le 60 ] || die "no active routine with a */N (N <= 30) or hourly schedule: set SCENARIO_ROUTINE=<id> and edit nothing else"
-  slot="$(node -e 'const m=60000*+process.argv[1];console.log(new Date(Math.ceil((Date.now()+600000)/m)*m).toISOString().replace(".000",""))' "$every")"
+  # The next cron slot at least ten minutes away: `*/N` fires at the minutes of the hour that N divides (0, N, 2N ... below 60), `0 * * * *` at minute 0.
+  # (UTC minutes: the routine's zone must be a whole-hour offset, which every zone the fleet uses is.)
+  slot="$(node -e 'const e=+process.argv[1];let t=Math.ceil((Date.now()+600000)/60000)*60000;while(new Date(t).getUTCMinutes()%e!==0)t+=60000;console.log(new Date(t).toISOString().replace(".000",""))' "$every")"
   # 2. A pending owner decision: autonomy off for the filing only (grants.json is the kernel's live autonomy), restored on any exit.
   was="$(jq -c '.autonomy' "$GR")"
   autonomy() { jq --argjson a "$1" '.autonomy = $a' "$GR" > "$TMP" && cat "$TMP" > "$GR"; }
@@ -84,7 +86,7 @@ setup() {
 
 check() {
   [ -s "$F" ] || die "no $F: run setup before the cutover"
-  local bad=0 p b n2 n3 key slot k2 k3
+  local bad=0 p b n2 n3 key slot k2 k3 c0 c1
   pass() { echo "PASS $*"; }; fail() { echo "FAIL $*"; bad=1; }
   n2="$(jq -r .owner.nonce "$F")"; n3="$(jq -r .crash.nonce "$F")"; key="$(jq -r .routine.key "$F")"; slot="$(jq -r .routine.slot "$F")"
   k2="$(jq -r .owner.record "$F")"; k3="$(jq -r .crash.record "$F")"
@@ -94,13 +96,17 @@ check() {
   [ "$(sql "select count(*) from core.decisions d join core.writes w on w.workspace_id = d.workspace_id and w.id = d.write_id where $(m "$n2" "$k2" | sed 's/args::text/w.args::text/;s/origin::text/w.origin::text/') and d.state = 'pending'")" = 1 ] && pass "one pending owner decision for it" || fail "no single pending decision for the owner-decision write"
   # 3. Mid-send crash: it may have reached the vendor, so the core holds it unknown and never sends it again.
   [ "$(sql "select count(*) from core.writes where $(m "$n3" "$k3") and state = 'unknown'")" = 1 ] && pass "the crashed send is held unknown, once" || fail "the crashed send is not a single unknown write ($(sql "select state || '=' || count(*) from core.writes where $(m "$n3" "$k3") group by state" | tr '\n' ' '))"
+  c0="$(bash "$NFT" counters | awk -F'\t' '$1 == "c_slack" { print $2 }')"
   sleep 60
-  [ "$(sql "select count(*) from core.writes where $(m "$n3" "$k3") and state in ('sending','delivered')")" = 0 ] && pass "the crashed send was not sent again" || fail "the crashed send was sent again"
+  # Not resent: still the one unknown write, no replacement for the nonce, and no new connection attempt at Slack in the minute (a resend that failed against the lock would settle before any state query).
+  [ "$(sql "select count(*) from core.writes where $(m "$n3" "$k3")")" = 1 ] && [ "$(sql "select count(*) from core.writes where $(m "$n3" "$k3") and state = 'unknown'")" = 1 ] && pass "the crashed send is still the one unknown write" || fail "the crashed send is no longer a single unknown write"
+  c1="$(bash "$NFT" counters | awk -F'\t' '$1 == "c_slack" { print $2 }')"
+  [ "${c1:-0}" = "${c0:-0}" ] && pass "no new attempt at Slack while the send waited (c_slack $c1)" || fail "Slack was attempted again (c_slack $c0 -> $c1): the crashed send was resent"
   # 1. Due routine: its slot was inside the freeze, so the core fires it once, after good.
   p="$(sql "select to_char(last_slot at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') from core.schedules where key = '$key'")"
   [ -n "$p" ] && [[ "$p" > "$slot" || "$p" == "$slot" ]] && pass "routine $key fired its frozen slot $slot (last slot $p)" || fail "routine $key: last slot '${p:-none}' is before $slot (wait one more cron period and run check again)"
   b="$(sql "select count(*) from core.tasks t join core.schedules s on s.workspace_id = t.workspace_id where s.key = '$key' and t.created_at >= '$slot' and t.title = (s.task_template->>'title')")"
-  echo "INFO tasks the routine made since its slot: $b (one expected; a slot legacy fired before the freeze makes none here)"
+  [ "$b" = 1 ] && pass "the routine filed exactly one task for its frozen slot" || fail "the routine filed $b tasks since its slot $slot (exactly one expected)"
   echo "INFO vendor attempts (dropped): $(bash "$NFT" counters | tr '\n' ' ')"
   exit $bad
 }

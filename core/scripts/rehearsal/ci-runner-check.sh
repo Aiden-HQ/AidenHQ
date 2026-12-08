@@ -16,8 +16,9 @@ fail=0; pass() { echo "PASS $*"; }; bad() { echo "FAIL $*"; fail=1; }
 IMG="${REHEARSAL_CI_IMAGE:-$(docker images --format '{{.Repository}}@{{.Digest}}' | grep -E '/ci-runner@sha256' | head -1)}"
 [ -n "$IMG" ] || { echo "FAIL no ci-runner image on this host (set REHEARSAL_CI_IMAGE)"; exit 1; }
 NAME="rehearsal-ci-runner"; docker rm -f "$NAME" >/dev/null 2>&1
-F="$(mktemp)"; trap 'rm -f "$F"; docker rm -f "$NAME" >/dev/null 2>&1' EXIT
-umask 077; printf 'url=https://github.com/%s\ngroup=\nallowed=rehearsal-none/none\ntoken=%s\n' "$ORG" "$TOKEN" >"$F"; TOKEN=""
+# A private folder, a file the image's runner user can read once inside (docker cp makes it root-owned), as the launcher does.
+DIR="$(mktemp -d)"; F="$DIR/runner"; trap 'rm -rf "$DIR"; docker rm -f "$NAME" >/dev/null 2>&1' EXIT
+printf 'url=https://github.com/%s\ngroup=\nallowed=rehearsal-none/none\ntoken=%s\n' "$ORG" "$TOKEN" >"$F"; chmod 0644 "$F"; TOKEN=""
 docker create --name "$NAME" --runtime=runc --init --cap-drop ALL --security-opt no-new-privileges --memory 8g --memory-swap 8g --cpus 4 --pids-limit 2048 \
   --entrypoint /opt/aidenhq/start.sh "$IMG" >/dev/null || { echo "FAIL docker create"; exit 1; }
 docker cp "$F" "$NAME:/opt/aidenhq/start/runner" || { echo "FAIL could not place the start file"; exit 1; }

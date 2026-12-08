@@ -88,8 +88,11 @@ apply() {
   local counters=""
   for v in "${!VENDOR_NAMES[@]}" telegram meta; do counters+="  counter c_${v} { }
 "; done
-  nft delete table inet $T 2>/dev/null || true
+  # One transaction: the old table is replaced in the same commit that loads the new one, so a failed load keeps the previous policy and
+  # there is never an instant without filtering. (`table` first makes the delete valid when none exists.)
   nft -f - <<EOF
+table inet $T
+delete table inet $T
 table inet $T {
 $counters  counter c_drop { }
   set allow4 { type ipv4_addr; flags interval; auto-merge; }
@@ -100,7 +103,8 @@ $counters  counter c_drop { }
   set v_meta6 { type ipv6_addr; flags interval; elements = { $META6 } }
 $sets
   chain egress {
-    ct state established,related accept
+    # Replies to connections that came in (ssh to the VM) only: a connection this host opened before the lock is not carried over it.
+    ct state established,related ct direction reply accept
     ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, 169.254.0.0/16 } accept
     ip6 daddr { fc00::/7, fe80::/10, ::1 } accept
     ip daddr { 185.12.64.1, 185.12.64.2 } meta l4proto { tcp, udp } th dport 53 accept

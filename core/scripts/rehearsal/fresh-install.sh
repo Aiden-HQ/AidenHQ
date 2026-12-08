@@ -101,6 +101,9 @@ restore() {
   svc="${REHEARSAL_USER:-aidenhq}"; id -u "$svc" >/dev/null 2>&1 || useradd -m -s /bin/bash "$svc"
   IFS= read -r -s pw || true; [ -n "$pw" ] || { bad "PAPERCLIP_PASSWORD was not given on stdin"; done_; }
   bash "$NFT" apply open >/dev/null && pass "egress is open mode: vendors dropped and counted, builds allowed" || { bad "could not apply the open table"; done_; }
+  # The carried sessions have no key in the fresh vault except WhatsApp's, which needs none: its (Meta's) and Telegram's published ranges
+  # must be loaded and dropping before anything restored can start. A vendor outside those sets has no credential on this host at all.
+  for set in v_meta4 v_telegram4; do nft list set inet rehearsal "$set" 2>/dev/null | grep -q 'elements' || { bad "the $set range set is empty: not restoring a session-bearing backup"; done_; }; done
   curl -fsSL "https://github.com/$REPO/releases/download/$rel/install.sh" -o /root/install.sh || { bad "could not download $rel's install.sh"; done_; }
   PAPERCLIP_PASSWORD="$pw" AIDENHQ_USER="$svc" sh /root/install.sh --restore "$bk" --exposure local --non-interactive 2>&1 | tail -25 | sed 's/^/     /'
   [ "${PIPESTATUS[0]}" = 0 ] && pass "install.sh --restore exited 0" || { bad "install.sh --restore exited ${PIPESTATUS[0]}"; done_; }
