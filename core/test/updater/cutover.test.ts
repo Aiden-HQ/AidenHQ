@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { checkedProblems, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
+import { checkedProblems, CLAIMED_MS, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
 import { bundledManifests, connectionsPlan, modulesDir } from "../../src/cutover/index.ts";
 import { ciRunnerCounts, ciRunnersValue } from "../../src/updater/index.ts";
 import { TARGET, h, manifest, memFs } from "./world.ts";
@@ -26,7 +26,7 @@ type World = {
   clock: number;
   legacy: {
     units: Unit[]; extraUnits: string[]; containers: Box[]; frozen: boolean; locked: boolean;
-    warehouseRO: boolean; warehouseOthers: number; claimed: number; paperclipRO: boolean; vault: Map<string, string>; jobs: { id: string; running: boolean }[]; killed: string[];
+    warehouseRO: boolean; warehouseOthers: number; claimed: number; waiting: number; paperclipRO: boolean; vault: Map<string, string>; jobs: { id: string; running: boolean }[]; killed: string[];
     /** Legacy's ci module and instance settings, and the runner units whose container runs a job now. */
     ci: { enabled: boolean; fleetOrg: string | null; group: string }; busyRunners: string[];
   };
@@ -56,7 +56,7 @@ function world(): World {
       units: [unit("aidenhq-kernel.service", "user"), unit("aidenhq-computers.service", "user"), unit("prune-docker.timer", "user"), unit("aidenhq-backup.timer", "user", false, false), unit("aidenhq-ci-runner@1.service", "user"), unit("aidenhq-computer-net.service", "system")],
       extraUnits: [],
       containers: [box("c-board", "aidenhq", "board"), box("c-pc", "aidenhq", "paperclip"), box("c-slack", "aidenhq", "slack-live"), box("c-intake", "aidenhq", "intake-intake"), box("c-gate", "aidenhq", "gate"), box("c-wh", "app-warehouse", "postgres"), box("c-old", "aidenhq", "notion-sync", false)],
-      frozen: false, locked: false, warehouseRO: false, warehouseOthers: 3, claimed: 0, paperclipRO: false, vault: new Map([["slack_bot_token", "xoxb"]]), jobs: [], killed: [],
+      frozen: false, locked: false, warehouseRO: false, warehouseOthers: 3, claimed: 0, waiting: 0, paperclipRO: false, vault: new Map([["slack_bot_token", "xoxb"]]), jobs: [], killed: [],
       ci: { enabled: false, fleetOrg: null, group: "" }, busyRunners: [],
     },
     core: { mark: null, installed: false, running: new Set(), vault: new Map(), live: false, routed: 0, opened: new Set(), adopted: null, started: 0, layouts: 0, discards: 0, apps: [], copied: [] },
@@ -129,6 +129,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     freeze: (on) => call(`legacy.freeze ${on ? "on" : "off"}`, () => ((L.frozen = on), status())),
     status: () => call("legacy.status", status),
     runningJobs: () => call("legacy.runningJobs", () => L.jobs.filter((j) => j.running).map((j) => j.id)),
+    claimedWaiting: () => call("legacy.claimedWaiting", () => L.waiting),
     ciFacts: () => call("legacy.ciFacts", () => L.ci),
     // As the real host: up runner units stop unless their container runs a job (or `force`); stopped, never disabled.
     drainRunners: (force) => call(`legacy.drainRunners${force ? " force" : ""}`, () => {
@@ -661,6 +662,40 @@ describe("cutover", () => {
     const stop = callIndex(t.w.log, "legacy.stopWriters");
     expect(t.w.log.slice(callIndex(t.w.log, "legacy.freeze on"), stop).filter((l) => l === "legacy.status").length).toBeGreaterThan(1);
     expect(t.w.clock - started).toBeLessThan(DRAIN_MS);
+  });
+
+  test("a write still claimed once no job runs waits legacy's executor bound, not the drain's, and imports as unknown", async () => {
+    // An executor that died with the kernel, or a fleet op queued behind the apply lock the verb holds: it never settles.
+    const t = setup();
+    t.w.legacy.claimed = 1;
+    const said: string[] = [];
+    const started = t.w.clock;
+    const s = await cutover({ ...t.deps(), say: (l) => void said.push(l) }, ROOT, opts);
+    expect(s.phase).toBe("good");
+    expect(t.w.clock - started).toBeGreaterThanOrEqual(CLAIMED_MS);
+    expect(t.w.clock - started).toBeLessThan(CLAIMED_MS + 60_000);
+    expect(said.join("\n")).toContain("draining legacy: 0 job(s) running, 1 write(s) claimed");
+    expect(said.join("\n")).toContain("1 legacy write(s) still claimed 30 s after the last job ended");
+
+    // One whose executor reports a live wait (a merge waiting on checks) keeps the drain's own bound.
+    const u = setup();
+    u.w.legacy.claimed = 1;
+    u.w.legacy.waiting = 1;
+    const from = u.w.clock;
+    expect((await cutover(u.deps(), ROOT, opts)).phase).toBe("good");
+    expect(u.w.clock - from).toBeGreaterThanOrEqual(DRAIN_MS);
+
+    // A wait that clears after a minute starts the settle window then, not at the last job's end.
+    const v = setup();
+    v.w.legacy.claimed = 1;
+    v.w.legacy.waiting = 1;
+    const at = v.w.clock;
+    const d = v.deps();
+    const waiting = d.legacy.claimedWaiting;
+    d.legacy = { ...d.legacy, claimedWaiting: async () => ((v.w.clock - at >= 60_000 ? (v.w.legacy.waiting = 0) : null), waiting()) };
+    expect((await cutover(d, ROOT, opts)).phase).toBe("good");
+    expect(v.w.clock - at).toBeGreaterThanOrEqual(60_000 + CLAIMED_MS);
+    expect(v.w.clock - at).toBeLessThan(DRAIN_MS);
   });
 
   test("a reboot before resuming at verified re-enters at ingress_stopped", async () => {
