@@ -112,7 +112,7 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
     if (e.kind === "disposition") await disposition(tx, ws, subject, e.d, { key: k });
     else if (e.kind === "event") {
       const id = `${e.event}:${subject}:${String(e.body.from ?? "")}:${String(e.body.to ?? "")}`;
-      await append(tx, ws, { source: "core", sourceId: id, kind: e.event, actor: { kind: "system" }, body: { source: k.source, account: k.account, scope: k.scope, ...e.body } });
+      await append(tx, ws, { source: "core", sourceId: id, kind: e.event, actor: { kind: "system" }, body: { source: k.source, account: k.account, scope: k.scope, ...e.body }, at: ctx.now });
     } else if (e.kind === "ingest_run") {
       await tx.query(
         `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, error, status, total, fetched, finished, detail, next_at)
@@ -259,6 +259,9 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
           actor: { kind: "connector", connection: key.connection, externalId: e.author ?? "", attestedOwner: e.from_owner === true && ctx.attests },
           // The account is host-bound like the connection: the summons it opens is settled as that account.
           body: { ...e, connection: key.connection, account: key.account },
+          // The log's time is the kernel's clock, the one retention prunes by: the database's own would age a source's events
+          // out from under a clock that was moved (a test's frozen year), the moment retention next ran.
+          at: ctx.now,
         });
         if ("position" in res) appended++;
       }
