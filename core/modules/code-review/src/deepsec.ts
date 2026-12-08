@@ -38,7 +38,11 @@ export async function absorbDeepsec(ctx: HostApi, run: { repo: string; number: n
       // ignore: a file that isn't records is data, never the run's failure
       return;
     }
-    if (merged.length > INPUT_MAX) return;
+    // Records past what a check input holds can't be handed in again: none are kept, so the next run starts afresh rather than replaying a stale snapshot.
+    if (merged.length > INPUT_MAX) {
+      await tx.query("delete from deepsec_records where repo = $1", [run.repo]);
+      return;
+    }
     await tx.query("insert into deepsec_records (repo, data) values ($1, $2) on conflict (repo) do update set data = excluded.data, updated_at = now()", [run.repo, merged]);
   });
 }

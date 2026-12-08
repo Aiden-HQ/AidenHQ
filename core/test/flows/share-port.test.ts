@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { isRefusal, moduleRoutes } from "../../src/board/index.ts";
 import type { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import type { ModuleHost } from "../../src/modhost/index.ts";
-import { sharePort } from "../../src/runtime/share-port.ts";
+import { sharePort } from "../../src/runtime/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 
 // The Board's Share of a local module: the preview joins the library hub's export and the code host's destination, and Save files the
@@ -19,6 +19,7 @@ function setup(o: { exported?: unknown; tip?: unknown; write?: ToolResult } = {}
   const reads: Call[] = [];
   const writes: (Call & { key: string; user: UserId })[] = [];
   const host = {
+    registry: { ownerOf: (c: string) => ({ name: c === "github" ? "github" : "library-hub" }) },
     async readOwner(c: Call) {
       reads.push(c);
       return { kind: "ok", result: c.tool === "share_preview" ? (o.exported ?? { module: "notes", sha: SHA, digest: DIGEST, files: FILES }) : (o.tip ?? { tip: TIP, removes: ["notes/old.md"], conflict: null }) };
@@ -35,7 +36,7 @@ test("a preview shows the files whole, the tip it lands on and what it removes, 
   expect(await s.port.preview(ws, input)).toEqual({ ...input, source: SHA, base: TIP, digest: DIGEST, files: FILES, removes: ["notes/old.md"], findings: [], conflict: null });
   expect(s.reads.map((r) => `${r.connection}.${r.tool}`)).toEqual(["library_hub.share_preview", "github.publish_tip"]);
   expect(s.reads[0]?.args).toEqual({ module: "notes", whole: true });
-  expect(s.reads[1]?.args).toEqual({ repo: "me/market", ref: "main", module: "notes", paths: ["manifest.yaml", "agents/a/AGENTS.md"] });
+  expect(s.reads[1]?.args).toEqual({ repo: "me/market", ref: "main", module: "notes", paths: ["manifest.yaml", "agents/a/AGENTS.md"], bytes: expect.any(Number) });
 });
 
 test("a module the scan blocks previews its findings and never reaches the destination; a destination that refuses is a conflict", async () => {

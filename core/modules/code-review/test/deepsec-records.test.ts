@@ -121,3 +121,14 @@ test("records more than a check input holds are not handed in: the run starts af
   await h.db.owner.pool.query(`insert into ${T}.deepsec_records (repo, data) values ($1, $2)`, [REPO, "A".repeat(INPUT_MAX + 1)]);
   expect((await specOf(h, await deepsecAudit(h, A))).deepsec_data).toBe("");
 });
+
+test("records that grow past the cap are dropped, so the next run starts afresh instead of replaying a stale snapshot", async () => {
+  h = await reviewWorld({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }] }] } });
+  const first = await deepsecAudit(h, A);
+  await h.db.owner.pool.query(`insert into ${T}.deepsec_records (repo, data) values ($1, $2)`, [REPO, text({ records: { "src/a.ts": rec("src/a.ts", t1) } })]);
+  // A kept file whose merge is over the cap (incompressible text).
+  const big = Object.fromEntries(Array.from({ length: 4000 }, (_, i) => [`src/f${i}.ts`, rec(`src/f${i}.ts`, t2, { fileHash: createHash("sha256").update(String(i)).digest("hex"), findings: [{ title: Array.from({ length: 10 }, (_, k) => createHash("sha512").update(`x${i}-${k}`).digest("hex")).join("") }] })]));
+  keptFiles.set(await checkOf(h, first), text({ records: big, removed: [] }));
+  await finishCheck(h, first, { findings: [] });
+  expect(await stored(h)).toBeUndefined();
+});

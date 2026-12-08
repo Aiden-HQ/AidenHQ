@@ -129,6 +129,7 @@ const tipInput = z.object({
   ref: branchArg,
   module: z.string().regex(MODULE),
   paths: z.array(z.string().regex(/^(?!.*(^|\/)\.{1,2}(\/|$))[\w.-]+(\/[\w.-]+)*$/).max(500)).min(1).max(FILES_MAX).describe("the module's files the share carries"),
+  bytes: z.number().int().min(0).describe("the size of the files as `publish_module` would send them (JSON), checked against its limit"),
 });
 
 /** The Board's share preview reads the destination here (the same checks `publish_module` makes): the branch's tip the share would land on, the files it would drop from the module's folder, or why it can't go there. */
@@ -139,6 +140,7 @@ export const shareReads: Record<string, Read> = {
     async (a, { gh, ctx }) => {
       let tip: string | undefined;
       try {
+        if (a.bytes > BYTES_MAX) throw new Refused(`a shared module is at most ${BYTES_MAX} bytes in all`);
         const slug = await reachable({ repo: a.repo, files: [] }, gh, ctx);
         tip = await tipOf(slug, a.ref, gh);
         const { remove } = await layout({ module: a.module, base: tip, files: a.paths.map((path) => ({ path })) }, slug, gh);

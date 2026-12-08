@@ -12,8 +12,8 @@ import { gunzipSync, gzipSync } from "node:zlib";
 
 /** The most a check input may be (the kernel's CHECK_INPUT_MAX, 2 MiB of text): records past it are not handed in, and the run starts afresh (legacy's cap was 64 MiB). */
 export const INPUT_MAX = 2 * 1024 * 1024;
-/** The most a records file unpacks to. */
-const UNPACKED_MAX = 512 << 20;
+/** The most a records file unpacks to (the module's worker shares its memory with the other official modules). */
+const UNPACKED_MAX = 64 << 20;
 const recordPath = (p: unknown): p is string => typeof p === "string" && p.length > 0 && p.length <= 1000 && !/[\\\0]/.test(p) && !p.startsWith("/") && p.split("/").every((x) => x && x !== "." && x !== "..");
 
 /** When a record's scan stamped it (`lastScannedAt`, deepsec's ISO time; a run that leaves a fresh record without one is no time). */

@@ -20,7 +20,10 @@ type Read = { kind: string; result?: unknown; code?: string; why?: string; error
 const said = (r: Read) => (r.kind === "refused" ? `${r.why ?? r.code ?? "refused"}` : r.error ?? r.why ?? r.kind);
 
 export function sharePort(m: ModuleHost, writes: Pick<Writes, "ownerWrite">): SharePort {
+  // Only the official hub and GitHub module may attest to the files and the destination: another module that claimed a connection's name first never does.
+  const official = () => m.registry.ownerOf("library_hub")?.name === "library-hub" && m.registry.ownerOf("github")?.name === "github";
   const exported = async (module: string): Promise<z.infer<typeof Export> | Refusal> => {
+    if (!official()) return refuse("not_wired", "the module library and GitHub modules aren't both running");
     const got: Read = await m.readOwner({ connection: "library_hub", tool: "share_preview", args: { module, whole: true } });
     if (got.kind !== "ok") return refuse("share_unreadable", said(got).slice(0, 300));
     const x = Export.safeParse(got.result);
@@ -32,7 +35,7 @@ export function sharePort(m: ModuleHost, writes: Pick<Writes, "ownerWrite">): Sh
       if ("kind" in x) return x;
       const base = { module: a.module, repo: a.repo, ref: a.ref, source: x.sha };
       if ("findings" in x) return { ...base, base: "", digest: "", files: [], removes: [], findings: x.findings, conflict: null };
-      const dest: Read = await m.readOwner({ connection: "github", tool: "publish_tip", args: { repo: a.repo, ref: a.ref, module: a.module, paths: x.files.map((f) => f.path) } });
+      const dest: Read = await m.readOwner({ connection: "github", tool: "publish_tip", args: { repo: a.repo, ref: a.ref, module: a.module, paths: x.files.map((f) => f.path), bytes: Buffer.byteLength(JSON.stringify(x.files.map((f) => ({ path: f.path, text: f.text })))) } });
       if (dest.kind !== "ok") return refuse("destination_unreadable", said(dest).slice(0, 300));
       const tip = Tip.safeParse(dest.result);
       if (!tip.success) return refuse("destination_unreadable", "GitHub's answer was not in the form expected");
