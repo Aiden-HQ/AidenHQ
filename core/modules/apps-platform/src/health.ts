@@ -3,6 +3,7 @@ import type { HostApi } from "@aidenhq/core-sdk";
 import type { Effect as CallEffect } from "./previews.ts";
 import { CLAIM_STALE_S, close } from "./incidents.ts";
 import { reconcileTick } from "./reconcile.ts";
+import { FIRST_DEPLOY_S } from "./unready.ts";
 
 // What a look owes: the incidents it opens (calls of the module's own), and the chief of staff's alerts (tasks).
 type TaskEffect = { position: string; kind: "create_task"; agent: string; prefer: "fleet_ops"; title: string; body: string; markers: string[] };
@@ -21,6 +22,9 @@ const Look = z.array(
     status: z.object({ gen: z.number(), state: z.string(), healthy: z.boolean(), restarts: z.number(), exitCode: z.number().nullable(), oom: z.boolean() }).loose().nullable().optional(),
     stats: z.object({ mem_bytes: z.number(), mem_limit_bytes: z.number() }).loose().optional(),
     stateful: z.boolean().optional(),
+    // It is due an automatic first deploy (stateless, with a repository to build): only such an app can be "awaiting its first
+    // deploy" as a fault. A stateful app, or one that deploys only when asked, is never raised for having no generation.
+    first: z.boolean().optional(),
   }),
 );
 
@@ -71,7 +75,18 @@ async function look(ctx: HostApi, position: string, now: number): Promise<{ call
       [l.name, CLAIM_STALE_S],
     );
     const last = rows[0];
-    if (!last || last.busy === true || (last.state === "failed" && last.good !== true) || now - Number(last.at) < l.grace_sec * 1000) continue;
+    if (last) await ctx.db.query("delete from pending_first_deploy where app = $1", [l.name]);
+    // A declared app with no deploy on this core yet (a cutover starts a fresh history): it is unconfirmed, not down, but a
+    // first deploy that never lands must not sit unmonitored. Past FIRST_DEPLOY_S it is raised once (`first_deploy_stalled`),
+    // and a later first deploy's healthy look closes it like any other outage.
+    if (!last) {
+      // Only an app due an automatic first deploy can stall one; a launcher that cannot answer is the platform's fault, never it.
+      if (l.first !== true || l.fault !== undefined) continue;
+      if (!(await firstDeployStalled(ctx, l.name, now))) continue;
+      out.push({ position, kind: "call", connection: "apps", tool: "app_incident", args: { app: l.name, kind: "first_deploy_stalled", detail: `no first deploy landed within ${Math.round(FIRST_DEPLOY_S / 60)} min: the automatic first deploy is stuck (app_deploy shows why)` }, ref: `first-deploy:${l.name}:${position}` });
+      continue;
+    }
+    if (last.busy === true || (last.state === "failed" && last.good !== true) || now - Number(last.at) < l.grace_sec * 1000) continue;
     // A platform fault: unknown, no incident, nothing closed.
     if (l.fault !== undefined) continue;
     // A deploy no claim holds any more but still `starting`: a kernel restart cut it off after its start replaced the serving
@@ -104,13 +119,33 @@ async function look(ctx: HostApi, position: string, now: number): Promise<{ call
     await watch(ctx, l, seen, now);
     if (seen.ok) {
       await close(ctx, l.name, ["unhealthy", "exited"], Number(last.gen));
+      // The first deploy landed: a stalled-first-deploy incident (its `seen` generation was none) is over.
+      await close(ctx, l.name, ["first_deploy_stalled"]);
       // The newest generation proved healthy (a restart or rollback after a failed deploy): that incident's wait is over.
       if (last.state === "healthy") await close(ctx, l.name, ["deploy_failed", "rollback_failed"], Number(last.gen));
     } else if ((await ctx.db.query("select 1 from incidents where app = $1 and closed_at is null and published", [l.name])).rowCount === 0) {
       out.push({ position, kind: "call", connection: "apps", tool: "app_incident", args: { app: l.name, kind: seen.kind, detail: seen.why, gen: Number(last.gen) }, ref: `incident:${l.name}:${position}` });
     }
   }
+  // An app that is gone or no longer due a first deploy keeps no pending marker.
+  await ctx.db.query("delete from pending_first_deploy where app <> all($1::text[])", [looks.map((l) => l.name)]);
   return { calls: out, alerts: await alerts(ctx, position, looks, now) };
+}
+
+/**
+ * Whether an app with no deploy row has waited past FIRST_DEPLOY_S for its first. The window starts at the first look that saw
+ * it pending (pending_first_deploy), the raise is filed once (alerts_filed), and the first deploy's healthy look closes it like
+ * any other incident. Returns false when the look should say nothing.
+ */
+async function firstDeployStalled(ctx: HostApi, name: string, now: number): Promise<boolean> {
+  const { rows } = await ctx.db.query("insert into pending_first_deploy (app, since) values ($1, now()) on conflict (app) do update set since = pending_first_deploy.since returning since", [name]);
+  const first = rows[0];
+  const since = first?.since instanceof Date ? first.since.getTime() : typeof first?.since === "string" ? Date.parse(first.since) : Number(first?.since ?? now);
+  if (!Number.isFinite(since) || now - since < FIRST_DEPLOY_S * 1000) return false;
+  const key = `first-deploy-stalled:${name}`;
+  if ((await ctx.db.query("select 1 from alerts_filed where key = $1", [key])).rowCount) return false;
+  await ctx.db.query("insert into alerts_filed (key) values ($1) on conflict do nothing", [key]);
+  return true;
 }
 
 // The post-deploy watch (legacy loops.ts watchRollback): a healthy auto-deploy that starts failing within WATCH_MS, with the app's own

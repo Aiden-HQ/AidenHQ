@@ -6,6 +6,9 @@ import { statefulArgs } from "./stateful.ts";
 import { previewCheck } from "./previews.ts";
 import { appCheck, appView, pageCanary, webView } from "./render.ts";
 
+// What app_list and app_status answer (the tools' descriptions in data.ts): a declared app with no generation on this core yet is
+// `state: "pending"`; one whose module is not loaded is `state: "unknown"`. Neither is a confirmed outage.
+
 export default defineModule({
   tools: {
     apps: {

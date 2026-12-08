@@ -36,6 +36,8 @@ export async function appIncident(input: unknown, ctx: HostApi): Promise<unknown
     .union([
       z.object({ app: z.string().min(1).max(64), kind: z.enum(["unhealthy", "exited"]), detail: z.string().min(1).max(200), gen: z.number().int() }),
       z.object({ app: z.string().min(1).max(64), kind: z.literal("build_failed"), detail: z.string().min(1).max(200), gen: z.undefined().optional() }),
+      // A first deploy that never landed (the health tick past FIRST_DEPLOY_S): no generation to watch.
+      z.object({ app: z.string().min(1).max(64), kind: z.literal("first_deploy_stalled"), detail: z.string().min(1).max(200), gen: z.undefined().optional() }),
     ])
     .parse(input);
   // The generation the look saw is checked in the insert itself: stale, nothing opens (a row already waiting to be published still is).

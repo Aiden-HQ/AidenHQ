@@ -4,6 +4,7 @@ import type { HostApi } from "@aidenhq/core-sdk";
 import { LIVE_KEPT_MS } from "./builds.ts";
 import { summary } from "./checks.ts";
 import { checkApp, NoRenderer } from "./render.ts";
+import { awaiting, awaitingDetail, deployed, isNotReady } from "./unready.ts";
 
 // Deploy, restart and rollback (ported from apps-mcp deploy.ts): each is a new generation on the kernel's deploy port.
 // One operation per app runs at a time. A generation that never proves healthy within the app's grace is rolled back to
@@ -120,7 +121,11 @@ export async function list(ctx: HostApi): Promise<unknown> {
       const build = builds.get(name);
       builds.delete(name);
       const open = (await ctx.db.query("select kind, detail, opened_at::text as at from incidents where app = $1 and closed_at is null", [name])).rows[0];
-      return { ...a, status: await status(ctx, name), last: (await history(ctx, name))[0] ?? null, ...(open ? { incident: { kind: String(open.kind), detail: String(open.detail), at: String(open.at) } } : {}), ...(build ? { build } : {}) };
+      const past = await history(ctx, name);
+      // No generation on this core yet (a cutover starts a fresh deploy history): say pending, never `status: null`. An app
+      // whose module is not loaded is listed with its reason (the kernel's `state`/`detail`), unknown rather than missing.
+      const now = isMap(a) && a.state === "unknown" ? { state: "unknown", detail: String(a.detail ?? "") } : past.length ? await status(ctx, name) : awaiting(name);
+      return { ...a, status: now, last: past[0] ?? null, ...(open ? { incident: { kind: String(open.kind), detail: String(open.detail), at: String(open.at) } } : {}), ...(build ? { build } : {}) };
     }),
   );
   return [...listed, ...[...builds.values()].map((build) => ({ name: isMap(build) ? build.name : "", status: null, last: null, build_only: true, build }))];
@@ -130,14 +135,24 @@ export async function show(input: unknown, ctx: HostApi): Promise<unknown> {
   const name = nameOf(input);
   // Its open PRs' previews: reviewers may open them; nothing depends on them.
   // With its CPU and memory now (legacy app_status's stats).
-  const raw = await ctx.host("apps.status", { name, stats: true });
+  let raw: unknown;
+  try {
+    raw = await ctx.host("apps.status", { name, stats: true });
+  } catch (err) {
+    // An app the registry knows whose module is not loaded yet is unknown, not missing: name that state and its reason.
+    const why = message(err);
+    if (isNotReady(why)) return { name, status: { state: "unknown", detail: why }, deploys: await history(ctx, name) };
+    throw err;
+  }
   const now = statusOf(raw);
   if (now && isMap(raw) && isMap(raw.stats)) Object.assign(now, { stats: { cpu_pct: num(raw.stats.cpu_pct), mem_bytes: num(raw.stats.mem_bytes), mem_limit_bytes: num(raw.stats.mem_limit_bytes) } });
   // A multi-service app's services one by one.
   if (now && isMap(raw) && Array.isArray(raw.services)) Object.assign(now, { services: raw.services });
   const live = await ctx.host("apps.previews", {});
   const previews = (isMap(live) && Array.isArray(live.previews) ? live.previews : []).flatMap((p) => (isMap(p) && p.app === name ? [{ pr: p.pr, sha: p.sha, state: p.state, ...(p.url ? { url: p.url } : {}), ...(p.reason ? { reason: p.reason } : {}) }] : []));
-  return { name, status: now, deploys: await history(ctx, name), ...(previews.length ? { previews } : {}) };
+  const deploys = await history(ctx, name);
+  // An app the registry knows but with no generation here yet: pending first deploy, never `status: null` beside an empty history.
+  return { name, status: now ?? (deploys.length ? null : awaiting(name)), deploys, ...(previews.length ? { previews } : {}) };
 }
 
 // One service's newest lines, or every service's (legacy app_logs: `service`, `tail` 1-1000).
@@ -448,7 +463,11 @@ export async function restart(input: unknown, ctx: HostApi): Promise<unknown> {
   const shorter = shorterGrace(input);
   return exclusive(ctx, name, async (endsAt) => {
     const current = await healthy(ctx, name);
-    if (!current) return { ok: false, app: name, detail: `app ${name} has no healthy generation to restart: deploy it` };
+    if (!current) {
+      // Nothing here yet is not the same as nothing healthy: an app awaiting its first deploy says so.
+      if (!(await deployed(ctx, name))) return { ok: false, app: name, detail: `${awaitingDetail(name)}: app_restart starts once its first deploy lands` };
+      return { ok: false, app: name, detail: `app ${name} has no healthy generation to restart: deploy it` };
+    }
     const r = await run(ctx, name, { image: current.image, sha: current.sha, kind: "restart", checks: "none", shorter, endsAt, reserveS: RESERVE_S, run: current.run });
     if (!r.healthy) return recover(ctx, name, r, { shorter, endsAt });
     await close(ctx, name);

@@ -7,6 +7,7 @@ import type { Store } from "../store/index.ts";
 import { agentProbes, authorize, checkRead, METHODS } from "./app-api.ts";
 import { agentSigner } from "./app-identity.ts";
 import { errText } from "../kinds/index.ts";
+import { notReady } from "./app-unready.ts";
 
 // The apps platform's data host functions (phase 3b Task 9): reaching an app's own API (`app_query`, `app_api`), one-off
 // scripts, the people roles of a shared app, and the warehouse read agents' SQL runs as. Like the run path (apps.ts), the
@@ -63,12 +64,16 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   };
   const appOf = async (name: string) => {
     const { rows } = await d.store.pool.query(
-      `select a.name, a.owner, a.decl, a.address, a.gen from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+      `select a.name, a.owner, a.decl, a.address, a.gen, a.module, coalesce(m.enabled, false) as loaded_enabled, coalesce(m.state, 'missing') as module_state
+         from core.apps a left join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module
        where a.workspace_id = $1 and a.name = $2 and a.enabled`,
       [d.ws, name],
     );
     const r = rows[0];
     if (!r) throw new HostRefused(`no enabled app ${name}`);
+    // An app whose module is not loaded yet is unknown, not missing: name that, so a caller can tell it from a typo.
+    const unready = notReady(name, { module: String(r.module), enabled: r.loaded_enabled === true, state: String(r.module_state) });
+    if (unready) throw new HostRefused(unready);
     const decl = Declared.parse(r.decl);
     return { name: String(r.name), owner: String(r.owner), address: typeof r.address === "string" ? r.address : null, gen: r.gen === null ? null : Number(r.gen), ...(decl.api ? { api: decl.api } : {}), ...(decl.checks ? { checks: decl.checks } : {}) };
   };
@@ -83,7 +88,9 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   const Deliver = z.strictObject({ name: NAME, method: z.enum(METHODS), path: z.string().max(2000), body: z.unknown().optional(), role: z.enum(["admin", "member"]).optional() });
   // One request to the app as `agent`, signed for exactly that method and path; `hide` takes the token out of what came back.
   async function send(app: Awaited<ReturnType<typeof appOf>>, agent: string, req: { method: (typeof METHODS)[number]; path: string; body?: unknown; deadline: number }, role: "admin" | "member") {
-    if (!app.address || app.gen === null) throw new HostRefused(`app ${app.name} isn't running: deploy or restart it first`);
+    // An app with no generation on this core yet is not down: it awaits its first deploy (a cutover starts a fresh history).
+    if (app.gen === null) throw new HostRefused(`app ${app.name} has no deploy on this core yet: it awaits its first deploy, so it is not running yet (not a confirmed outage)`);
+    if (!app.address) throw new HostRefused(`app ${app.name} isn't running: deploy or restart it first`);
     const request = d.port.request;
     if (!request) throw new HostRefused("this install's deploy port cannot reach an app's API");
     const base = "http://app.invalid";

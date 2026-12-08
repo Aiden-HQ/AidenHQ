@@ -145,7 +145,7 @@ test("an app declared by a local module deploys with the spec the kernel assembl
   expect(await a.q("select address, gen from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: "10.232.0.2:8080", gen: 1 }]);
   expect(await a.events("app.deployed")).toHaveLength(1);
   expect(await a.read("app_status", { name: "dash" })).toMatchObject({ name: "dash", status: { gen: 1, healthy: true }, deploys: [{ gen: 1, image: digest(1), kind: "deploy", state: "healthy" }] });
-  expect(await a.read("app_list", {})).toMatchObject([{ name: "dash", module: "dash", owner: "dash-bot", status: { gen: 1 } }, { name: "pad", owner: "pad-bot", status: null }]);
+  expect(await a.read("app_list", {})).toMatchObject([{ name: "dash", module: "dash", owner: "dash-bot", status: { gen: 1 } }, { name: "pad", owner: "pad-bot", status: { state: "pending", detail: expect.stringContaining("awaiting its first deploy") } }]);
   expect(await a.read("app_logs", { name: "dash" })).toEqual({ log: "dash log" });
 
   // A restart is the same image at the next generation, with a fresh credential: the old one stops working once the new
@@ -386,7 +386,8 @@ test("a missing secret or a disabled app starts nothing, a switched-off app stop
   expect(a.fake.starts).toEqual([]);
   a.vault.put("apps/dash/DASH_SALT", "salt-value");
   await a.db.owner.pool.query("update core.modules set enabled = false where workspace_id = $1 and name = 'dash'", [a.ws]);
-  expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ ok: false, detail: expect.stringContaining("no enabled app dash") });
+  // A declared app whose module is switched off is not ready, never "does not exist".
+  expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ ok: false, detail: expect.stringContaining("app dash is not ready: its module dash is disabled") });
   expect(a.fake.starts).toEqual([]);
   // A running app whose module is switched off is stopped and leaves the gate (its data kept).
   await a.db.owner.pool.query("update core.modules set enabled = true where workspace_id = $1 and name = 'dash'", [a.ws]);
@@ -439,10 +440,10 @@ test("the owner's own page lists, reads and deploys every app, never as an agent
   expect(a.fake.starts).toHaveLength(1);
   const listed = await a.host.readOwner({ connection: "apps", tool: "app_list", args: {} });
   // Each row carries what the module declares for the page's Details (calls here), and no address while nothing shares or exposes it.
-  expect(listed).toMatchObject({ kind: "ok", result: [{ name: "dash", owner: "dash-bot", description: expect.any(String), calls: { apps: ["app_list"] }, status: { gen: 1 } }, { name: "pad", owner: "pad-bot", status: null }] });
+  expect(listed).toMatchObject({ kind: "ok", result: [{ name: "dash", owner: "dash-bot", description: expect.any(String), calls: { apps: ["app_list"] }, status: { gen: 1 } }, { name: "pad", owner: "pad-bot", status: { state: "pending" } }] });
   if (listed.kind !== "ok" || !Array.isArray(listed.result)) throw new Error("no list");
   expect(listed.result.map((r: { url?: string }) => r.url)).toEqual([undefined, undefined]);
-  expect(await a.host.readOwner({ connection: "apps", tool: "app_status", args: { name: "pad" } })).toMatchObject({ kind: "ok", result: { name: "pad", status: null } });
+  expect(await a.host.readOwner({ connection: "apps", tool: "app_status", args: { name: "pad" } })).toMatchObject({ kind: "ok", result: { name: "pad", status: { state: "pending" }, deploys: [] } });
   expect(await a.host.readOwner({ connection: "apps", tool: "app_logs", args: { name: "dash" } })).toMatchObject({ kind: "ok", result: { log: "dash log" } });
   expect(await press("app_restart", { name: "dash" }, "press-2")).toMatchObject({ kind: "ok", result: { ok: true, gen: 2 } });
   // An agent still acts only on what it owns: the owner's reach is not an agent's.
@@ -978,3 +979,92 @@ test("an agent's stateful deploy goes through the reviewer with the pinned diff;
   expect(seen).toHaveLength(2);
   expect(a.fake.starts).toHaveLength(1);
 }, 120_000);
+
+// A cutover starts a fresh deploy history (legacy-import drops the old `deploys`) and the reconcile pass files the first deploy
+// a minute or so later. In that window every read used to collapse "nothing here yet" into "it stopped": these pin the
+// unconfirmed/pending state instead, so a healthy app never reads as a confirmed outage.
+test("an app with no deploy on this core yet reads pending, and app_check/app_restart/app_view/app_query call it unconfirmed, never an outage", async () => {
+  const a = await runWorld();
+  h = a;
+  // `pad` is declared and enabled but has never deployed on this core.
+  const pending = { state: "pending", detail: expect.stringContaining("awaiting its first deploy") };
+  expect(await a.read("app_status", { name: "pad" })).toMatchObject({ name: "pad", status: pending, deploys: [] });
+  const listed = (await a.read("app_list", {})) as { name: string; status: unknown }[];
+  expect(listed.find((x) => x.name === "pad")).toMatchObject({ status: pending });
+  // app_check is unconfirmed: no hard "isn't running" finding, whatever the renderer's availability.
+  const checked = (await a.read("app_check", { name: "pad" })) as { ok: boolean; unconfirmed?: boolean; checks: { findings: { hard: boolean; what: string }[] }[] };
+  expect(checked.unconfirmed).toBe(true);
+  expect(checked.ok).toBe(false);
+  expect(checked.checks.flatMap((c) => c.findings).filter((f) => f.hard)).toEqual([]);
+  expect(JSON.stringify(checked)).toContain("awaits its first deploy");
+  expect(JSON.stringify(checked)).not.toContain("isn't running");
+  // app_restart refuses because the first deploy is still due, never "no healthy generation".
+  expect(await a.write("app_restart", { name: "pad" })).toMatchObject({ ok: false, detail: expect.stringContaining("awaits its first deploy") });
+  expect(JSON.stringify(await a.write("app_restart", { name: "pad" }))).not.toContain("no healthy generation");
+  // app_view, before it reaches the (unused) renderer, answers unconfirmed, not a refusal.
+  const viewed = await a.host.readAs({ module: "apps-platform", agent: "app-maintainer" }, { connection: "apps", tool: "app_view", args: { name: "pad" } }, "external");
+  if (viewed.kind !== "ok") throw new Error(`app_view: ${JSON.stringify(viewed)}`);
+  expect(viewed.result).toMatchObject({ app: "pad", unconfirmed: true, error: expect.stringContaining("awaits its first deploy") });
+  // The same for app_query (given a read API): it names the pending state, not a bare "isn't running".
+  await a.q(`update core.apps set decl = decl || '{"api":{"paths":["/api"],"callers":["dash-bot"],"reads":["/api"]}}'::jsonb where workspace_id = $1 and name = 'pad'`, [a.ws]);
+  const queried = await a.host.readAs({ module: "apps-platform", agent: "app-maintainer" }, { connection: "apps", tool: "app_query", args: { name: "pad", path: "/api/items" } }, "external");
+  expect(queried.kind === "refused" ? `${queried.code}: ${queried.why}` : JSON.stringify(queried)).toContain("awaits its first deploy");
+  // Nothing was started, and the reconcile pass still files its first deploy.
+  expect(a.fake.starts).toEqual([]);
+}, 60_000);
+
+test("a first deploy that never lands past the window raises an incident, and the first deploy that then lands closes it", async () => {
+  const a = await runWorld();
+  h = a;
+  // `pad` becomes a stateless app with a repository: one the reconcile pass is due to deploy first. An ask already waits on it
+  // (as if its build were under way), so the pass files nothing and the test drives the health look alone.
+  await a.q(`update core.apps set decl = decl || '{"own_repo":"example-org/pad","stateful":false}'::jsonb where workspace_id = $1 and name = 'pad'`, [a.ws]);
+  await mod(a, "insert into <m>.pending_deploys (app, req) values ('pad', 'waiting')");
+  const incidents = async () => (await mod(a, "select kind, closed_at is not null as closed from <m>.incidents order by id")) as { kind: string; closed: boolean }[];
+  // The first look marks the app pending, inside the window: no incident yet, and the app still reads pending.
+  const look = (position: string) => a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position, kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
+  const r = await look("h1");
+  if (!("ok" in r)) throw new Error(JSON.stringify(r));
+  expect(await incidents()).toEqual([]);
+  expect(await mod(a, "select app from <m>.pending_first_deploy where app = 'pad'")).toEqual([{ app: "pad" }]);
+  expect(await a.read("app_status", { name: "pad" })).toMatchObject({ status: { state: "pending" } });
+  // The window passes with no deploy: one `first_deploy_stalled` incident, and the next look does not open a second.
+  await mod(a, "update <m>.pending_first_deploy set since = now() - interval '11 minutes' where app = 'pad'");
+  const call = (await look("h2")) as { ok: boolean; value: { tool?: string; args?: Record<string, unknown> }[] };
+  const raised = call.value.find((c) => c.tool === "app_incident" && c.args?.kind === "first_deploy_stalled");
+  expect(raised).toBeDefined();
+  await a.write("app_incident", raised?.args ?? {});
+  expect(await incidents()).toEqual([{ kind: "first_deploy_stalled", closed: false }]);
+  await look("h3");
+  expect(await incidents()).toEqual([{ kind: "first_deploy_stalled", closed: false }]);
+  // Its first deploy lands and proves healthy: the incident closes, and the pending marker is gone.
+  await mod(a, "delete from <m>.pending_deploys where app = 'pad'");
+  expect(await a.write("app_deploy", { name: "pad" })).toMatchObject({ ok: true, app: "pad", gen: 1 });
+  const after = await look("h4");
+  if (!("ok" in after)) throw new Error(JSON.stringify(after));
+  expect(await incidents()).toEqual([{ kind: "first_deploy_stalled", closed: true }]);
+  expect(await mod(a, "select app from <m>.pending_first_deploy where app = 'pad'")).toEqual([]);
+}, 120_000);
+
+// The registry half: `core.modules m ... m.state = 'loaded'` used to inner-join an app away, so an enabled app whose module was
+// mid-rebuild read as `no enabled app` (and vanished from app_list). It is unknown/not-ready, and app_list says why.
+test("an enabled app whose module is not loaded reads unknown, not 'no enabled app', and app_list lists it with the reason", async () => {
+  const a = await runWorld();
+  h = a;
+  // A declared app that never deployed: its module is refused (mid-rebuild), not gone.
+  await a.q("update core.modules set state = 'refused', why = 'rebuilding' where workspace_id = $1 and name = 'dash'", [a.ws]);
+  const reason = "app pad is not ready: its module dash is not loaded (refused)";
+  expect(await a.read("app_status", { name: "pad" })).toMatchObject({ name: "pad", status: { state: "unknown", detail: reason }, deploys: [] });
+  const listed = (await a.read("app_list", {})) as { name: string; status: { state: string; detail: string } }[];
+  expect(listed.find((x) => x.name === "pad")).toMatchObject({ status: { state: "unknown", detail: reason } });
+  // It is not "does not exist": a made-up name still is.
+  const ghost = await a.host.readAs({ module: "apps-platform", agent: "app-maintainer" }, { connection: "apps", tool: "app_status", args: { name: "nope" } }, "external");
+  expect(ghost.kind).not.toBe("ok");
+  expect(JSON.stringify(ghost)).toContain("no enabled app nope");
+  // app_check reports it unconfirmed with the registry's reason, never the hard "isn't running" finding.
+  const checked = (await a.host.readAs({ module: "apps-platform", agent: "app-maintainer" }, { connection: "apps", tool: "app_check", args: { name: "pad" } }, "external")) as { kind: string; result?: { unconfirmed?: boolean; checks: { findings: { hard: boolean; what: string }[] }[] } };
+  if (checked.kind !== "ok" || !checked.result) throw new Error(`app_check: ${JSON.stringify(checked)}`);
+  expect(checked.result.unconfirmed).toBe(true);
+  expect(checked.result.checks.flatMap((c) => c.findings).filter((f) => f.hard)).toEqual([]);
+  expect(JSON.stringify(checked.result)).toContain("its module dash is not loaded");
+}, 60_000);

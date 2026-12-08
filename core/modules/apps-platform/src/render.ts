@@ -4,6 +4,7 @@ import kit from "../render/kit.cjs" with { type: "text" };
 import view from "../render/view.cjs" with { type: "text" };
 import { identityProbes, judgeAgent, judgeIdentity, judgePage, parseChecks, probeResult, summary, type PageFacts, type ProbeResult } from "./checks.ts";
 import { isMap } from "@aidenhq/core-sdk";
+import { awaitingDetail, deployed, isNotReady, isNotRunning } from "./unready.ts";
 
 // app_view, web_view and app_check (ported from apps-mcp view.ts and checks.ts): look at a page the way a person would, in
 // the kernel's renderer (`apps.render`: a one-shot hardened job of the computer image, GET only). app_view sees one of
@@ -79,7 +80,14 @@ export async function appView(input: unknown, ctx: HostApi): Promise<unknown> {
   const name = nameOf(a);
   const path = typeof a.path === "string" ? a.path : "/";
   const width = widthOf(a);
-  return { app: name, path, ...viewResult(await render(ctx, { target: { app: name, path }, script: VIEW_SCRIPT, input: { width, screenshot: a.screenshot === true }, timeout_s: VIEW_TIMEOUT_S })) };
+  try {
+    return { app: name, path, ...viewResult(await render(ctx, { target: { app: name, path }, script: VIEW_SCRIPT, input: { width, screenshot: a.screenshot === true }, timeout_s: VIEW_TIMEOUT_S })) };
+  } catch (err) {
+    // An app awaiting its first deploy has no address to look at: answer unconfirmed, never the kernel's "isn't running" as a fault.
+    const why = err instanceof Error ? err.message : String(err);
+    if (!isNotRunning(why)) throw err;
+    return { app: name, path, unconfirmed: true, error: (await deployed(ctx, name)) ? why : awaitingDetail(name) };
+  }
 }
 
 /** web_view: a public web page, from a network that reaches nothing but the public Internet. */
@@ -138,7 +146,21 @@ const NO_SCREENSHOT: string | undefined = undefined;
 /** The checks themselves, shared with a deploy's post-deploy gate (`timeoutS`: what that call has left; `identityOnly`: only the sign-in gate,
  * for a rollback target whose pages and agent API may predate a newer declaration; `until`: a deadline, in ms since epoch, for the queue, the job and the agent probe; `gen`: a generation not routed yet, reached directly). Throws NoRenderer on an install with no renderer. */
 export async function checkApp(ctx: HostApi, name: string, timeoutS = CHECK_TIMEOUT_S, identityOnly = false, until?: number, gen?: number) {
-  const f = factsOf(await ctx.host("apps.facts", { name, ...(gen === undefined ? {} : { gen }) }));
+  let raw: unknown;
+  try {
+    raw = await ctx.host("apps.facts", { name, ...(gen === undefined ? {} : { gen }) });
+  } catch (err) {
+    // An app its module declares but has not loaded yet is unknown, not down: report the registry's reason without a hard finding.
+    const why = err instanceof Error ? err.message : String(err);
+    if (!isNotReady(why)) throw err;
+    return { app: name, ok: false, unconfirmed: true, summary: why, checks: [{ probe: "health" as const, path: "containers", ok: false, findings: [{ hard: false, verdict: "unconfirmed" as const, what: why }] }], quality: { state: "unknown" as const, why }, note: NOTE, screenshot: NO_SCREENSHOT };
+  }
+  const f = factsOf(raw);
+  // A declared app with no deploy on this core yet is unconfirmed: nothing has failed, its first deploy is still due.
+  if (!f.running && !f.healthy && f.state === null && !(await deployed(ctx, name))) {
+    const why = awaitingDetail(name);
+    return { app: name, ok: false, unconfirmed: true, summary: why, checks: [{ probe: "health" as const, path: "containers", ok: false, findings: [{ hard: false, verdict: "unconfirmed" as const, what: why }] }], quality: { state: "unknown" as const, why }, note: NOTE, screenshot: NO_SCREENSHOT };
+  }
   // Never the health url's path: it can carry a token in its path or query, and this text lands in deploy records.
   const health = probeResult("health", f.health_path ? "*" : "containers", f.healthy || (!f.health_path && f.state === "running") ? [] : [{ hard: true, what: f.running ? "the app isn't answering healthy" : "the app isn't running: deploy or restart it" }]);
   if (!f.running) return { app: name, ok: false, summary: summary([health]), checks: [health], quality: { state: "unknown" as const, why: "the app isn't running" }, screenshot: NO_SCREENSHOT };

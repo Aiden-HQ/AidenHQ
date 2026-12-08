@@ -11,6 +11,7 @@ import { CANARY_SCRIPT, CANARY_TIMEOUT_MS, canaryOrigin, scrubHandoff } from "./
 import type { Store } from "../store/index.ts";
 import { bindLegacyGate } from "./apps-legacy.ts";
 import { BuildFailed, type AppImages } from "./app-images.ts";
+import { notReady } from "./app-unready.ts";
 
 // The apps platform's host functions (phase 3b Task 9): the declared apps run on the deploy port (`AppPort`, the
 // launcher's `app` kind). The app's spec is assembled here from its live declaration and the vault, never from the
@@ -186,15 +187,19 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     who.app !== undefined ? who.app === app.name : who.key === app.owner || who.module === call.module.name;
   const live = async (call: LiveCall, name: string): Promise<Decl> => {
     const { rows } = await d.store.pool.query(
-      `select a.decl, a.owner from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+      `select a.decl, a.owner, a.module, coalesce(m.enabled, false) as loaded_enabled, coalesce(m.state, 'missing') as module_state
+         from core.apps a left join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module
        where a.workspace_id = $1 and a.name = $2 and a.enabled`,
       [d.ws, name],
     );
-    if (!rows[0]) throw new HostRefused(`no enabled app ${name}`);
+    const row = rows[0];
+    if (!row) throw new HostRefused(`no enabled app ${name}`);
+    const unready = notReady(name, { module: String(row.module), enabled: row.loaded_enabled === true, state: String(row.module_state) });
+    if (unready) throw new HostRefused(unready);
     const who = await callerOf(call);
     if (who.app !== undefined && who.app !== name) throw new HostRefused(`app ${who.app} acts only on itself, not on app ${name}`);
-    if (!mayAct(call, who, { name, owner: String(rows[0].owner) })) throw new HostRefused(`only app ${name}'s owner (${String(rows[0].owner)}) or the apps platform's own agents act on it`);
-    return Decl.parse(rows[0].decl);
+    if (!mayAct(call, who, { name, owner: String(row.owner) })) throw new HostRefused(`only app ${name}'s owner (${String(row.owner)}) or the apps platform's own agents act on it`);
+    return Decl.parse(row.decl);
   };
   const add = <S extends z.ZodType>(name: string, args: S, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>) => host.registerHostFn(name, args, (call, a) => run(call, args.parse(a)), declared);
   const App = z.strictObject({ name: NAME });
@@ -204,8 +209,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   add("apps.list", z.strictObject({}), async (call) => {
     const who = await callerOf(call);
     const { rows } = await d.store.pool.query(
-      `select a.name, a.module, a.owner, a.decl from core.apps a
-         join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+      `select a.name, a.module, a.owner, a.decl, coalesce(m.enabled, false) as loaded_enabled, coalesce(m.state, 'missing') as module_state from core.apps a
+         left join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module
        where a.workspace_id = $1 and a.enabled order by a.name`,
       [d.ws],
     );
@@ -215,10 +220,13 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       const decl = Listed.safeParse(r.decl);
       const x = decl.success ? decl.data : {};
       const url = urls?.get(String(r.name));
+      // An enabled app whose module is not loaded is listed with its reason, never dropped: "not ready" is not "does not exist".
+      const unready = notReady(String(r.name), { module: String(r.module), enabled: r.loaded_enabled === true, state: String(r.module_state) });
       return {
         name: String(r.name),
         module: String(r.module),
         owner: String(r.owner),
+        ...(unready ? { state: "unknown" as const, detail: unready } : {}),
         title: x.title ?? String(r.name),
         description: x.description ?? "",
         ...(x.sources?.length ? { sources: x.sources } : {}),
@@ -251,7 +259,16 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     const looks = await Promise.all(
       rows.map(async (r) => {
         const decl = Decl.safeParse(r.decl);
-        const probe = { name: String(r.name), grace_sec: (decl.success ? decl.data.health?.grace_sec : undefined) ?? DEFAULT_GRACE_S, liveness: !(decl.success && decl.data.health?.url), stateful: decl.success && decl.data.stateful === true };
+        // `first`: it is due an automatic first deploy (stateless, with a repository to build), as the reconcile pass files
+        // one — an app that deploys only when asked is never "awaiting its first deploy" as a fault.
+        const repo = decl.success ? (decl.data.own_repo ?? decl.data.repo) : undefined;
+        const probe = {
+          name: String(r.name),
+          grace_sec: (decl.success ? decl.data.health?.grace_sec : undefined) ?? DEFAULT_GRACE_S,
+          liveness: !(decl.success && decl.data.health?.url),
+          stateful: decl.success && decl.data.stateful === true,
+          first: decl.success && !!repo && decl.data.stateful !== true,
+        };
         try {
           return { ...probe, status: await withTimeout(d.port.status(probe.name), "the launcher") };
         } catch (err) {
@@ -478,12 +495,15 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     if (who.app !== undefined && who.app !== name) throw new HostRefused(`app ${who.app} looks only at itself, not at app ${name}`);
     // A pull request preview (app-previews.ts) is looked at as its parent's declaration at its own address.
     const { rows } = await d.store.pool.query(
-      `select a.name, a.decl, case when p.name is null then a.address else p.address end as address from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+      `select a.name, a.decl, a.module, coalesce(m.enabled, false) as loaded_enabled, coalesce(m.state, 'missing') as module_state, case when p.name is null then a.address else p.address end as address
+         from core.apps a left join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module
          left join core.app_previews p on p.workspace_id = a.workspace_id and p.app = a.name and p.name = $2
        where a.workspace_id = $1 and (a.name = $2 or p.name is not null) and a.enabled`,
       [d.ws, name],
     );
     if (!rows[0]) throw new HostRefused(`no enabled app ${name}: app_list names them`);
+    const unready = notReady(name, { module: String(rows[0].module), enabled: rows[0].loaded_enabled === true, state: String(rows[0].module_state) });
+    if (unready) throw new HostRefused(unready);
     const candidate = gen === undefined ? undefined : await d.port.status(name);
     const mine = candidate && candidate.gen === gen && candidate.state === "running" ? candidate : undefined;
     const address = gen === undefined ? z.string().nullable().parse(rows[0].address) : (mine?.address ?? null);
@@ -549,7 +569,6 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     target: z.union([z.strictObject({ app: SEEN, path: z.string().max(2000), gen: z.number().int().positive().optional() }), z.strictObject({ url: z.string() })]),
   });
   add("apps.render", Render, async (call, a) => {
-    if (!d.jobs || !d.renderImage) throw new HostRefused("this install renders no pages: it has no computer image");
     let at: { url: string; origin: string; network: "boxes" | { app: string }; as?: { app: string; key: string } };
     if ("app" in a.target) {
       const path = (() => {
@@ -573,6 +592,9 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       }
       at = { url: u.href, origin: u.origin, network: "boxes" };
     }
+    // The app (and who may see it) is resolved first: an app awaiting its first deploy is told so even on an install that
+    // renders no pages, rather than the renderer's own absence hiding the app's state.
+    if (!d.jobs || !d.renderImage) throw new HostRefused("this install renders no pages: it has no computer image");
     if (JSON.stringify(a.input).length > JOB_INPUT_MAX - 4096) throw new HostRefused("the render's input is too large");
     const done = await slot(call, a.wait_until);
     let secret: string | undefined;
