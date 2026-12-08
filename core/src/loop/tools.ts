@@ -267,7 +267,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       if (p.unblock && !settler) return error("not_the_settler", "only the fleet's settler drops a task's blockers");
       // A chat or a feed belongs to its agent: hand the work over as a task under it instead.
       if (await standingTask(store, ws, t.id)) return error("standing_task", "a chat or a feed stays with its agent; create a task for the other agent instead");
-      const target = p.to === undefined ? undefined : await resolveHolder(store, ws, { agent: p.to }, a.agent, { owner: false });
+      const target = p.to === undefined ? undefined : await resolveHolder(store, ws, p.to, a.agent, { owner: false });
       if (target && !("found" in target)) return error(target.code, target.error);
       const to = target && "agent" in target.found ? target.found.agent : undefined;
       if (p.to === undefined && p.comment === undefined) return error("bad_args", "name the agent it goes to (`to`), or put it back in work with its agent with a `comment`");
