@@ -215,7 +215,7 @@ export class MultiWorkspace {
       this.clients.set(email, client);
       this.scopes.set(email, creds.scopes ?? []);
       this.clientIds.set(email, creds.client_id);
-      this.ws.set(email, new Workspace(client, calendarId));
+      this.ws.set(email, new Workspace(client, calendarId, calendarId === "primary" ? email : undefined));
     }
   }
 
