@@ -2,7 +2,7 @@
 // release only re-verifies, a newer one takes the upgrade path with the owner's authority, another mode switches. Every step is a
 // Host or Setup call, so the whole sequence is tested with fakes. No URL is printed that was not verified on its real route.
 import { type CoreManifest, type UpdaterState, runningOf, settled } from "./decide.ts";
-import { type Exposure } from "./compose.ts";
+import { type Exposure, originOf } from "./compose.ts";
 import { chooseDefault, type HostFacts, type Switch } from "./exposure.ts";
 import { Refused } from "./manifest.ts";
 import { Restart, SelfUpdated, repair, resume, runUpgrade, type Host } from "./run.ts";
@@ -260,16 +260,17 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
     d.say(`no route could be verified: ${route.hop}`);
     return 1;
   }
-  const url = route.url;
+  // The LAN variant is browsed at the LAN address its route verified 3121 on: the board's origin, so its writes pass the CSRF check.
+  const url = live.mode === "local" && live.lan ? originOf(live) : route.url;
 
   track.enter(4);
   const args = ["setup-link", ...(f.oneClick && f.setupTokenHash ? ["--hash", f.setupTokenHash] : []), ...(f.ownerEmail ? ["--email", f.ownerEmail] : []), ...(f.ownerName ? ["--name", f.ownerName] : [])];
   const out = (await d.kernel(args)).trim().split("\n").pop() ?? "";
-  // A local board's link is a localhost address: it opens on a laptop only through the tunnel, so the person is told so in words
+  // A loopback-only board's link is a localhost address: it opens on a laptop only through the tunnel, so the person is told so in words
   // before the machine lines (legacy setup's ending), or the link they open answers nothing.
-  const tunnel = live.mode === "local" ? await d.sshTunnel() : undefined;
+  const tunnel = live.mode === "local" && !live.lan ? await d.sshTunnel() : undefined;
   if (tunnel) {
-    d.say("The board's address is on this server only. On your laptop, open this tunnel first and leave it running (use the address you reach this server at, if it is another):");
+    d.say("The board listens on this server only. On your laptop, open this tunnel first and leave it running (use the address you reach this server at, if it is another):");
     d.say(`  ${tunnel}`);
     if (!f.oneClick) d.say(`Then open the setup link on the laptop (it works once): ${url}${out}`);
   }

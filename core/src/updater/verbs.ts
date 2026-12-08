@@ -21,7 +21,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         // The whole link at the board's own address (legacy `--link`), and for a local-only board the tunnel it opens through.
         const e = w.expo.read();
         console.log(`open ${originOf(e)}${out} (it works once, for 24 hours)`);
-        if (e.mode === "local" && !e.lan) console.log(`the board's address is on this server only: on the laptop, first run ${await w.installDeps({}).sshTunnel()}`);
+        if (e.mode === "local" && !e.lan) console.log(`the board listens on this server only: on the laptop, first run ${await w.installDeps({}).sshTunnel()}`);
         return 0;
       }
       case "reset": {
