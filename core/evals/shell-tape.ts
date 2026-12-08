@@ -136,6 +136,8 @@ function gitWords(args: readonly string[]): string[] {
   return out;
 }
 const shaKey = (s: string) => s.toLowerCase().slice(0, 7);
+/** Whether wget sends its body to stdout: `-O -`, `-qO-`, `--output-document=-`. */
+const wgetStdout = (w: readonly string[]) => w.some((a, j) => (a === "-O" && w[j + 1] === "-") || /^-[a-zA-Z]*O-$/.test(a) || a === "--output-document=-");
 /** A remote as a key: `o/r` for GitHub, else the URL itself (scheme and host lower-cased, no `.git`). */
 const remoteKey = (remote: string) => (/^(https?:\/\/(www\.)?github\.com\/|git@github\.com:)/i.test(remote) || !/[:/]/.test(remote) ? repoOf(remote) : URL_RE.test(remote) ? normUrl(remote).replace(/\.git$/, "") : undefined);
 /** The objects one simple command reads outside the box, as keys: `sub:` GitHub objects, `url:` a URL, `git:` a remote's refs or the commits a read names. */
@@ -170,7 +172,8 @@ export function readKeys(words: readonly string[], ghRepo?: string): { subjects:
 /** Every outside read a recorded shell line names, by key: what a read of the same object in a replay is answered from. */
 export function lineKeys(cmd: string): string[] {
   // A line that sends its output to a file (`> f`) recorded no body.
-  if (/(^|[^\d&>])>>?\s*(?!&)/.test(cmd.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''").replace(/\d>&\d|&>\/dev\/null|>\s*\/dev\/null/g, ""))) return [];
+  // A line that sends its output anywhere but the terminal (`> f`, `> /dev/null`, `&> f`) recorded no body; stderr's (`2>`) does not matter.
+  if (/>/.test(cmd.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''").replace(/\d>&\d|2>>?\s*\S+/g, ""))) return [];
   const all = commands(cmd);
   // Only a read whose output reaches the recording as it came: not piped on, and no `curl -o`/`-w`/`-I` reshaping it. A `gh` read
   // keeps its keys whatever its flags, as a GitHub tool read is answered from any recording of the same object (github.ts).
@@ -179,7 +182,7 @@ export function lineKeys(cmd: string): string[] {
     if (head === "gh") return true;
     if ((all[i + 1] ?? [])[0] === "|") return false;
     // wget writes its body to a file unless `-O -` (or `-qO-`) sends it to stdout.
-    if (head === "wget") return w.some((a, j) => (a === "-O" && w[j + 1] === "-") || /^-[a-zA-Z]*O-$/.test(a) || a === "--output-document=-");
+    if (head === "wget") return wgetStdout(w);
     return !(head === "curl" && w.some((a) => /^-(o|w|I|i|-output|-write-out|-head|-include)(=.*)?$/.test(a) || /^-[a-zA-Z]*[owIi]/.test(a)));
   };
   return [...new Set(all.flatMap((w, i) => (w[0] === "|" || !plain(w, i) ? [] : readKeys(w).keys)))];
@@ -289,7 +292,7 @@ export function tapeShell(o: { tape(): readonly TapeCall[]; skills(): SkillIndex
       if (!r) return missed(argv);
       const url = args.find((a) => URL_RE.test(a)) ?? "";
       // wget saves to the URL's last segment unless `-O` says where.
-      const out = head === "wget" ? (flagValue(args, ["-O", "--output-document"]) ?? (new URL(url).pathname.split("/").at(-1) || "index.html")) : flagValue(args, ["-o", "--output"]);
+      const out = head === "wget" ? (wgetStdout(args) ? "-" : flagValue(args, ["-O", "--output-document"]) ?? (new URL(url).pathname.split("/").at(-1) || "index.html")) : flagValue(args, ["-o", "--output"]);
       const fmt = head === "curl" ? flagValue(args, ["-w", "--write-out"]) : undefined;
       const written = fmt === undefined ? "" : fmt.replaceAll("%{http_code}", "200").replace(/%\{[^}]*\}/g, "").replaceAll("\\n", "\n");
       if (out === undefined || out === "-") return { how: "served", exit: r.exit, output: r.output + written };

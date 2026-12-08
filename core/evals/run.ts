@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, realpathSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, realpathSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -530,6 +530,9 @@ function codexReport(runs: readonly CaseRun[], loopSet: ReturnType<typeof scoreA
   };
 }
 
+// What a resumed case must hold to be taken as replayed.
+const Done = z.looseObject({ id: z.string(), writes: z.array(z.unknown()), actions: z.array(z.string()), misses: z.array(z.string()), effects: z.array(z.string()) });
+
 if (import.meta.main) {
   const { values } = parseArgs({
     options: { workload: { type: "string" }, from: { type: "string" }, to: { type: "string" }, model: { type: "string" }, limit: { type: "string" }, concurrency: { type: "string" }, coverage: { type: "boolean" }, dump: { type: "string" }, instance: { type: "string" }, runtime: { type: "string" }, judge: { type: "string" }, rejudge: { type: "string" } },
@@ -565,13 +568,20 @@ if (import.meta.main) {
   // Each agent case's replay as it ends, beside the dump: a re-run with the same `--dump` takes those and replays the rest.
   const partial = dump && !values.model?.includes(",") ? `${dump}.cases.ndjson` : undefined;
   const replayed = new Map<string, AidenReplay>();
+  // Its first line names the run it belongs to: a re-run with other settings never takes its cases.
+  const config = JSON.stringify({ workload, from: values.from, to: values.to, model: values.model ?? "default", runtime: runtime ?? "loop", instance: values.instance ?? null, judge: values.judge ?? null });
   if (partial && existsSync(partial)) {
-    for (const line of readFileSync(partial, "utf8").split("\n").filter(Boolean)) {
-      // as: our own file, written below from the replay's own result.
-      const r = JSON.parse(line) as AidenReplay;
-      replayed.set(r.id, r);
+    if (lstatSync(partial).isSymbolicLink()) throw new Error(`${partial} is a link: refusing it`);
+    const [head, ...lines] = readFileSync(partial, "utf8").split("\n");
+    if (head !== config) throw new Error(`${partial} is from a run with other settings: remove it, or run with the same ones`);
+    for (const line of lines) {
+      // A line cut short by a crash is the last one: the cases before it stand.
+      const r = Done.safeParse(parseJSON(line));
+      // as: our own file, each line written below from the replay's own result.
+      if (r.success) replayed.set(r.data.id, r.data as unknown as AidenReplay);
     }
-  }
+    writeFileSync(partial, `${[config, ...[...replayed.values()].map((r) => JSON.stringify(r))].join("\n")}\n`, { mode: 0o600 });
+  } else if (partial) writeFileSync(partial, `${config}\n`, { mode: 0o600, flag: "wx" });
   const reports = await runEval({
     ...(partial ? { replayed, onCase: (r: AidenReplay) => appendFileSync(partial, `${JSON.stringify(r)}\n`, { mode: 0o600 }) } : {}),
     ...(dump ? { onDetail: (d: unknown) => details.push(d) } : {}),
