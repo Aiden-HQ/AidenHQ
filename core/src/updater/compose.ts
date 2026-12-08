@@ -84,7 +84,7 @@ function appOriginOf(e: Exposure): string | undefined {
 }
 
 /** The module door's origin (a module's own web app, for AidenHQ admins: Primer), or none where a mode has no door (a LAN board is not on loopback). */
-export function doorOriginOf(e: Exposure): string | undefined {
+function doorOriginOf(e: Exposure): string | undefined {
   switch (e.mode) {
     case "local":
       return e.lan ? undefined : `http://localhost:${APPS_PORT}`;
