@@ -321,7 +321,7 @@ export function mcpPagesPort(routes: AnyRoute[], pages: PagesPort, origin: () =>
       // A tool that answered an MCP result keeps its envelope; any other answer is wrapped. A settings proposal stays inert: it is saved on the Board.
       const env = Envelope.safeParse(done.result);
       if (env.success) return { content: env.data.content, ...(env.data.structuredContent ? { structuredContent: env.data.structuredContent } : {}), ...(env.data.isError ? { isError: true } : {}) };
-      const note = done.proposal ? " This proposes a settings change that is not applied: the owner saves it on the Board." : "";
+      const note = done.proposal ? ` This proposes a settings change that is not applied: the owner makes it on the Board, ${origin()}/#/agents/m/${page}.` : "";
       return { content: [{ type: "text", text: `${JSON.stringify(done.result ?? null)}${note}` }], structuredContent: isMap(done.result) ? done.result : { result: done.result ?? null } };
     },
   };

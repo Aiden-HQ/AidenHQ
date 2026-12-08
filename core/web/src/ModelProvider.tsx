@@ -2,7 +2,7 @@
 // terms, its sign-in state and its Connect), and the model each role runs on for that provider. Choosing the provider and the
 // picks are settings: the card keeps a draft, saves once and can Undo. Signing in, reconnecting and the OpenRouter key act at
 // once, on this page, not on a Connections tile. Each provider keeps its own picks.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useEvents } from "./events";
 import { HttpStatusError, SignInRequired, type C, type Of } from "./kernel";
 import { providerApi, providerName, type ProviderTile, type Started } from "./kernel-provider";
@@ -62,26 +62,33 @@ function ProviderChoice({ value, set, tiles, owner, refresh, onSignIn }: { value
   // A device login finishes on the provider's side: check it every few seconds while its code is shown.
   const device = flow?.kind === "device" ? flow : null;
   const deviceTile = tiles.find((t) => t.id === device?.id);
+  // The poll belongs to this code, not to each refresh of the page's callbacks: they are read through refs so a connection event
+  // never restarts it or lets a second poll run beside one still out.
+  const refreshNow = useRef(refresh);
+  refreshNow.current = refresh;
+  const polling = useRef(false);
+  const code = device?.code;
+  const expiresAt = device?.expiresAt;
+  const tileId = deviceTile?.id;
   useEffect(() => {
-    if (!device || !deviceTile) return;
-    let inFlight = false;
+    if (!code || !tileId) return;
     // A poll still out when this sign-in is replaced or cancelled never touches the newer one.
     let live = true;
     const t = setInterval(() => {
-      if (inFlight || !live) return;
+      if (polling.current || !live) return;
       // The code is dead past its expiry: say so instead of showing it and asking the kernel every few seconds.
-      if (device.expiresAt !== undefined && Date.now() > device.expiresAt) return (clearInterval(t), setFlow(null), setNote("The code expired before it was approved. Start again for a new one."));
-      inFlight = true;
-      providerApi.test(deviceTile.id).then(
-        (r) => live && (r.state === "connected" || r.status === "connected") && (setFlow(null), void refresh()),
+      if (expiresAt !== undefined && Date.now() > expiresAt) return (clearInterval(t), setFlow(null), setNote("The code expired before it was approved. Start again for a new one."));
+      polling.current = true;
+      providerApi.test(tileId).then(
+        (r) => live && (r.state === "connected" || r.status === "connected") && (setFlow(null), void refreshNow.current()),
         // The kernel refused the sign-in (it expired, or OpenAI turned it down): that ends it, with the reason. A dropped request or a proxy's 5xx is tried again.
         (e: unknown) => {
           if (live && e instanceof HttpStatusError && e.status >= 400 && e.status < 500) (clearInterval(t), setFlow(null), setNote(e.message));
         },
-      ).finally(() => (inFlight = false));
+      ).finally(() => (polling.current = false));
     }, 3_000);
     return () => (live = false, clearInterval(t));
-  }, [device, deviceTile, refresh]);
+  }, [code, tileId, expiresAt]);
 
   // With nothing connected the banner holds the page's one primary Connect (the first provider's); the rows' are secondary.
   const none = !tiles.some((t) => t.view.state === "connected");

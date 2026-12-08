@@ -847,7 +847,7 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
       s.registerTool(
         opener,
         { description: `Show the owner the module page ${p.id} (module ${p.module}), where its features are configured.`, inputSchema: z.object({}), annotations: { readOnlyHint: true, openWorldHint: false }, _meta: { ui: { resourceUri: p.view, visibility: ["model"] } } },
-        async () => ({ content: [{ type: "text" as const, text: `The ${p.id} page is open.` }] }),
+        async () => ({ content: [{ type: "text" as const, text: `The ${p.id} page is open: ${origin}/#/agents/m/${p.id}` }] }),
       );
       for (const tool of p.tools) {
         s.registerTool(tool, { description: `Module page ${p.id}: ${tool}`, inputSchema: z.looseObject({}), _meta: { ui: { visibility: ["app"] } } }, async (args: Record<string, unknown>) =>
