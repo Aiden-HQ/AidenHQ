@@ -366,8 +366,11 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
     const tools = new Map<string, Set<string>>();
     for (const r of (await tx.query("select connection, tool from core.tools where workspace_id = $1", [ws])).rows.map((x) => z.object({ connection: z.string(), tool: z.string() }).parse(x)))
       tools.set(r.connection, (tools.get(r.connection) ?? new Set()).add(r.tool));
-    const ids = new Map<string, AgentId>();
-    for (const r of (await tx.query("select key, id from core.agents where workspace_id = $1", [ws])).rows.map((x) => z.object({ key: z.string(), id: AgentId }).parse(x))) ids.set(r.key, r.id);
+    // An agent's grants come from its module's manifest: one whose module is not loaded (off, refused, or none) holds none.
+    const ids = new Map<string, { id: AgentId; loaded: boolean }>();
+    const AgentLoaded = z.object({ key: z.string(), id: AgentId, loaded: z.boolean() });
+    const q = "select a.key, a.id, coalesce(m.enabled and m.state = 'loaded', false) as loaded from core.agents a left join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module where a.workspace_id = $1";
+    for (const r of (await tx.query(q, [ws])).rows.map((x) => AgentLoaded.parse(x))) ids.set(r.key, { id: r.id, loaded: r.loaded });
     const current = new Map<string, Set<string>>();
     for (const r of (await tx.query("select agent_id, connection, tool from core.grants where workspace_id = $1", [ws])).rows.map((x) => z.object({ agent_id: z.string(), connection: z.string(), tool: z.string() }).parse(x)))
       current.set(`${r.agent_id}\0${r.connection}`, (current.get(`${r.agent_id}\0${r.connection}`) ?? new Set()).add(r.tool));
@@ -384,13 +387,20 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
   // alone cannot tell a connection with no grants from one legacy never had.
   const legacyConns = legacyConnections(ctx.src.root, legacy);
   for (const g of Object.values(legacy.agents)) {
-    const agent = agents.get(g.key);
-    if (!agent) {
+    const found = agents.get(g.key);
+    if (!found) {
       counts.legacy++;
       dropped(counts, "no_agent");
       issues.push({ kind: "grant", ref: g.key, why: "no agent of this key in the new core: its grants are not carried" });
       continue;
     }
+    if (!found.loaded) {
+      counts.legacy++;
+      dropped(counts, "module_off");
+      issues.push({ kind: "grant", ref: g.key, why: "its module is not loaded in the new core: its grants are not carried (the module's manifest gives them once it is on)" });
+      continue;
+    }
+    const agent = found.id;
     const mine = new Map<string, Set<string>>();
     for (const [connection, tools] of Object.entries(g.tools)) {
       for (const tool of tools) {
