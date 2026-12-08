@@ -170,7 +170,7 @@ inputs are 16px (no zoom).
 ## Rules the lint enforces
 
 `bun run lint` in `core/web` (Oxlint with the Board's plugin `oxlint-plugin.mjs`, and stylelint; CI runs it): no raw colours
-or px font sizes outside `tokens.css`, and no browser dialogs.
+or px font sizes outside `tokens.css`, and no class the kit replaced (`legacy-classes.json`, each with what to use instead).
 
 ## Home
 
