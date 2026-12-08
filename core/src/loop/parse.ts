@@ -16,6 +16,7 @@ export type Planned = { kind: "run"; id: string; tool: ToolView; args: unknown }
 export type Parsed = Decided<Planned>;
 
 export const NO_REPLY = "NO_REPLY";
+const SILENT = /\n[ \t]*NO_REPLY$/;
 
 // The element names a model writes as a tool call when it leaks call markup into its text, the DSML spelling included.
 // The DSML prefix may carry spaces (`<｜DSML｜ invoke`), and its own wrapper is `calls`.
@@ -91,6 +92,13 @@ export function parse(t: ParseTurn, tools: readonly ToolView[]): Parsed {
       const text = t.text.trim();
       if (text === NO_REPLY) return { kind: "no_reply" };
       if (!text) return { kind: "malformed", why: "empty_final", detail: "the answer was empty" };
+      // Legacy's silent reply: words ending in a NO_REPLY line are the run's note on the task, never relayed to anyone.
+      const silent = SILENT.exec(text);
+      if (silent) {
+        const note = text.slice(0, silent.index).trim();
+        if (leaksMarkup(note)) return { kind: "malformed", why: "markup_in_final", detail: "the answer holds tool-call markup instead of a tool call" };
+        return { kind: "no_reply", note };
+      }
       if (leaksMarkup(text)) return { kind: "malformed", why: "markup_in_final", detail: "the answer holds tool-call markup instead of a tool call" };
       return { kind: "final", text };
     }

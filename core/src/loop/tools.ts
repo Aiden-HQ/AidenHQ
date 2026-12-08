@@ -87,10 +87,12 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     access: "write", fenced: false, status: true,
     text: "Comment on a task (by number; this task when omitted): its agent reads it as new input. The answer says when it starts no work there (only the task's asker, the owner or a fleet overseer start work). task_get reads a task's comments.",
     schema: z.object({ task: Num.optional(), body: z.string().min(1).max(20_000) }),
-    run: async ({ a, store, ws, name }, p) => {
+    run: async ({ e, a, store, ws, name }, p) => {
       const on = p.task === undefined ? a.task : (await store.tx((tx) => taskByNumber(tx, ws, p.task ?? 0)))?.id;
       if (!on) return error("unknown_task", `no task #${p.task}`);
       const starts = await a.comment(name, p.body, on);
+      // On the run's own task this comment is its one post: the final message would repeat it.
+      if (on === a.task && !e.standing) return ok("commented: that is this run's comment on its own task, so end with exactly NO_REPLY unless something new comes after it");
       return ok(starts ? "commented" : "commented, but it starts no work there: only that task's asker, the owner or a fleet overseer do. Ask them to pass it on if it should change the work.");
     },
   }),
@@ -134,8 +136,9 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       return ok(p.kind === "done" || p.kind === "info" ? "queued for the owner's next digest" : "queued for the owner's channels");
     },
   }),
+  // Legacy's grant: the chief of staff's and the settler's, the agents that speak to the owner for the fleet.
   notify_recent: coreTool({
-    access: "read", fenced: true,
+    access: "read", fenced: true, granted: true, settler: true,
     text: "What the owner was told in the last 14 days, from any agent or task, and what waits in their next digest: each notice's time, kind, text, task and state, newest first. A long history comes in pages: pass `more_before` back as `before`.",
     // `before`: the `more_before` of the previous page.
     schema: z.object({ before: z.string().regex(NOTICE_CURSOR, "before is the more_before of an earlier page").optional() }),

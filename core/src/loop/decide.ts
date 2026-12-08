@@ -1,5 +1,6 @@
 // Pure: a parsed turn and the loop's counter → the next action. A stop here is a malfunction (output that never
-// parses), not a cap on agents: it fails loudly to the requester. A run that goes nowhere is the progress guard's.
+// parses), not a cap on agents: it fails loudly to the requester. A refused call is not one: its error result goes back to
+// the model, as Codex answered a bad call, and a run that only repeats it is the progress guard's.
 
 const MALFORMED_MAX = 3;
 
@@ -7,14 +8,14 @@ const MALFORMED_MAX = 3;
 export type Parsed<C extends { kind: "run" | "reject" }> =
   | { kind: "tools"; calls: C[] }
   | { kind: "final"; text: string }
-  | { kind: "no_reply" }
+  | { kind: "no_reply"; note?: string }
   | { kind: "malformed"; why: "markup_in_final" | "empty_final" | "incomplete" | "bad_call_ids"; detail: string };
 
 export type LoopState = { malformedInARow: number };
 export type Action<C> =
-  | { kind: "run_tools"; calls: C[]; malformed: boolean }
+  | { kind: "run_tools"; calls: C[] }
   | { kind: "reply"; text: string }
-  | { kind: "stop_silent" }
+  | { kind: "stop_silent"; note?: string }
   | { kind: "correct"; turn: string }
   | { kind: "fail"; why: "malformed_output" };
 
@@ -25,15 +26,14 @@ const CORRECTION = {
 } as const;
 
 export function next<C extends { kind: "run" | "reject" }>(s: LoopState, p: Parsed<C>): Action<C> {
-  const malformed = p.kind === "malformed" || (p.kind === "tools" && p.calls.some((c) => c.kind === "reject"));
-  if (malformed && s.malformedInARow + 1 >= MALFORMED_MAX) return { kind: "fail", why: "malformed_output" };
+  if (p.kind === "malformed" && s.malformedInARow + 1 >= MALFORMED_MAX) return { kind: "fail", why: "malformed_output" };
   switch (p.kind) {
     case "tools":
-      return { kind: "run_tools", calls: p.calls, malformed };
+      return { kind: "run_tools", calls: p.calls };
     case "final":
       return { kind: "reply", text: p.text };
     case "no_reply":
-      return { kind: "stop_silent" };
+      return p.note ? { kind: "stop_silent", note: p.note } : { kind: "stop_silent" };
     case "malformed":
       return {
         kind: "correct",

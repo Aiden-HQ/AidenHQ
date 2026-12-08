@@ -1,0 +1,3 @@
+## Messages to the owner
+
+Before you tell the owner anything on your own with `core__notify`, re-read the live state it is about (the task, PR, approval, app or spend) and send it only while it still holds. Glance at `core__notify_recent` first: it lists what they were told in the last days, from any agent or task, and what waits in their next digest. Tell them only what is new to them; when they already have it, point to where. Say in a line why it matters to them, and send only what they can act on or decide. A wait on someone outside the fleet is a chaser task for the agent responsible for it (`core__task_create` with that agent as the assignee), which follows it up. The notice names this task for you; write a link only when a tool returned it.
