@@ -4,7 +4,7 @@ import type { BuildResult, CheckResult, EvidenceName, RunView, SandboxKind, Sess
 // A sandbox's lifecycle as pure reducers. The reconciler loads the row, observes the launcher, applies one event and
 // writes the result back with its effects. The row in `core.sandboxes` is the only record [R:core.sandbox-one-record].
 
-export type StopReason = "deadline" | "stopped" | "superseded" | "reassigned" | "disabled" | "closed" | null;
+export type StopReason = "deadline" | "stopped" | "superseded" | "reassigned" | "disabled" | "closed" | "progress" | null;
 type RowState = "launching" | "running" | "stopping" | "exited" | "collected";
 
 // A result the runner never wrote, built from the row and the latest checkpoint manifest.

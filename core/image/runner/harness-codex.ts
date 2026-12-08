@@ -1,6 +1,7 @@
 import type { SessionSpec } from "../../launcher/protocol.ts";
 import { killGroup } from "./proc.ts";
 import { saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
+import { clip, withArg } from "./steps.ts";
 
 // Off on OpenRouter: ChatGPT connectors, the desktop's browser and computer, OpenAI's image tool, memories, hooks and plugins
 // fetched from marketplaces (unpinned code).
@@ -29,7 +30,9 @@ export function codexArgv(spec: SessionSpec): string[] {
 // The items that are work done in the box: a command, a file change, a web search.
 const WORK_ITEMS = new Set(["commandExecution", "fileChange", "webSearch"]);
 type Turn = { id?: string; status?: string; error?: { message?: string } | null };
-type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: { type?: string; text?: string; command?: string; server?: string; tool?: string } } };
+type Item = { type?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[] };
+type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item } };
+const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((ok) => (signal.aborted ? ok() : (signal.addEventListener("abort", () => ok(), { once: true }), void setTimeout(ok, ms))));
 
 export const codex: Harness = {
   name: "codex",
@@ -39,6 +42,37 @@ export const codex: Harness = {
     let failure = "";
     let steps = 0;
     let seq = 0;
+    let turnId = "";
+    const step = o.step ?? o.progress;
+    // Comments handed to the turn and not yet read, and the acknowledgements in flight (a comment is read once its user message starts).
+    const unread: { id: string; text: string }[] = [];
+    let acks: Promise<void> = Promise.resolve();
+    const read = (content: { text?: string }[] | undefined) => {
+      const ids: string[] = [];
+      for (const c of content ?? []) {
+        const i = unread.findIndex((x) => x.text === c.text);
+        const [got] = i < 0 ? [] : unread.splice(i, 1);
+        if (got) ids.push(got.id);
+      }
+      const inbox = o.inbox;
+      if (!ids.length || !inbox) return;
+      step(ids.length > 1 ? `Reading ${ids.length} new comments` : "Reading a new comment");
+      toAck.push(...ids);
+      acks = acks.then(flush);
+    };
+    // The kernel keeps what was acknowledged; one it could not be told stays queued and goes with the next, and again as the turn ends.
+    const toAck: string[] = [];
+    const flush = async () => {
+      const inbox = o.inbox;
+      const ids = toAck.splice(0);
+      if (!ids.length || !inbox) return;
+      try {
+        await inbox.read(ids);
+      } catch (e) {
+        toAck.unshift(...ids);
+        o.progress(`a comment's acknowledgement failed: ${e instanceof Error ? e.message : e}`);
+      }
+    };
     const calls = new Map<number, { ok: (v: unknown) => void; no: (e: Error) => void }>();
     let turnDone: (t: Turn) => void = () => {};
     const turn = new Promise<Turn>((r) => (turnDone = r));
@@ -61,10 +95,14 @@ export const codex: Harness = {
           calls.delete(m.id);
           if (m.error) c?.no(new Error(m.error.message ?? JSON.stringify(m.error)));
           else c?.ok(m.result);
-        } else if (m.method === "turn/completed" && m.params?.turn) turnDone(m.params.turn);
+        } else if (m.method === "turn/started" && m.params?.turn?.id) turnId ||= m.params.turn.id;
+        else if (m.method === "turn/completed" && m.params?.turn) turnDone(m.params.turn);
         else if (m.method === "error" && m.params?.error) failure = JSON.stringify(m.params.error).slice(0, 500);
-        else if (m.method === "item/started" && m.params?.item?.type === "commandExecution" && m.params.item.command) o.progress(`running ${m.params.item.command.slice(0, 120)}`);
-        else if (m.method === "item/started" && m.params?.item?.type === "mcpToolCall") o.progress(`${m.params.item.server} ${m.params.item.tool}`);
+        else if (m.method === "item/started" && m.params?.item?.type === "userMessage") read(m.params.item.content);
+        else if (m.method === "item/started" && m.params?.item?.type === "commandExecution" && m.params.item.command) step(`Running ${clip(m.params.item.command, 120)}`);
+        else if (m.method === "item/started" && m.params?.item?.type === "mcpToolCall") step(withArg(`${m.params.item.server} · ${m.params.item.tool}`, m.params.item.arguments));
+        else if (m.method === "item/started" && m.params?.item?.type === "webSearch" && m.params.item.query) step(`Searching the web: ${clip(m.params.item.query, 120)}`);
+        else if (m.method === "item/completed" && m.params?.item?.type === "fileChange") step(`Editing ${(m.params.item.changes ?? []).map((c) => c.path).join(", ") || "files"}`);
         else if (m.method === "item/completed" && m.params?.item?.type === "agentMessage" && m.params.item.text?.trim()) said = m.params.item.text.trim();
       },
     });
@@ -86,6 +124,7 @@ export const codex: Harness = {
       });
     let session: string | null = o.resume;
     const end = proc.exited.then((code) => ({ exited: code }));
+    const polling = new AbortController();
     try {
       await call("initialize", { clientInfo: { name: "aidenhq", title: "AidenHQ", version: "1" }, capabilities: { experimentalApi: true } });
       proc.child.stdin?.write(`${JSON.stringify({ method: "initialized", params: {} })}\n`);
@@ -94,7 +133,10 @@ export const codex: Harness = {
       const id = threadId(started);
       session = id;
       saveSession(o.stateDir, id);
-      await call("turn/start", { threadId: id, input: [{ type: "text", text: o.prompt, text_elements: [] }] });
+      const begun = await call("turn/start", { threadId: id, input: [{ type: "text", text: o.prompt, text_elements: [] }] });
+      turnId ||= turnIdOf(begun);
+      // A comment that arrives while the turn runs steers it (legacy engine-codex): a refused steer (the turn just ended) waits for the next run.
+      void steering(id);
       const result = await Promise.race([turn, end]);
       if ("exited" in result) {
         if (proc.timedOut()) return { exit: "timeout", final: said, session };
@@ -106,11 +148,62 @@ export const codex: Harness = {
       if (proc.timedOut()) return { exit: "timeout", final: said, session };
       return { exit: "failed", final: e instanceof Error ? e.message : String(e), session };
     } finally {
+      polling.abort();
+      // What the turn read before it ended is acknowledged first: the run's finish counts those comments as answered.
+      let giveUp: ReturnType<typeof setTimeout> | undefined;
+      const settled = (async () => {
+        await acks;
+        for (let tries = 0; tries < 3 && toAck.length; tries++) {
+          await sleep(1000, new AbortController().signal);
+          await flush();
+        }
+      })();
+      await Promise.race([settled, new Promise<void>((ok) => (giveUp = setTimeout(ok, 30_000)))]);
+      clearTimeout(giveUp);
       proc.child.stdin?.end();
       killGroup(proc.child.pid, "SIGTERM");
     }
+
+    // The inbox is polled until the turn ends. A comment already handed to the turn is not handed again; a poll that fails never fails the run.
+    async function steering(thread: string) {
+      const inbox = o.inbox;
+      if (!inbox) return;
+      const sent = new Set<string>();
+      while (!polling.signal.aborted && !gone) {
+        let got: { id: string; text: string }[];
+        try {
+          got = await inbox.poll(AbortSignal.any([polling.signal, o.abort]));
+        } catch {
+          // ignore: the kernel may be restarting; the next poll asks again
+          await sleep(2000, polling.signal);
+          continue;
+        }
+        const fresh = got.filter((c) => !sent.has(c.id));
+        if (!fresh.length || !turnId) {
+          if (got.length) await sleep(1000, polling.signal);
+          continue;
+        }
+        for (const c of fresh) sent.add(c.id);
+        unread.push(...fresh);
+        try {
+          await call("turn/steer", { threadId: thread, expectedTurnId: turnId, input: fresh.map((c) => ({ type: "text", text: c.text, text_elements: [] })) });
+        } catch {
+          // ignore: Codex refused (the turn just ended or can't be steered): these stay owed to the next run
+          for (const c of fresh) {
+            sent.delete(c.id);
+            const i = unread.findIndex((x) => x.id === c.id);
+            if (i >= 0) unread.splice(i, 1);
+          }
+          await sleep(1000, polling.signal);
+        }
+      }
+    }
   },
 };
+
+function turnIdOf(r: unknown): string {
+  return typeof r === "object" && r !== null && "turn" in r && typeof r.turn === "object" && r.turn !== null && "id" in r.turn && typeof r.turn.id === "string" ? r.turn.id : "";
+}
 
 function threadId(r: unknown): string {
   if (typeof r === "object" && r !== null && "thread" in r && typeof r.thread === "object" && r.thread !== null && "id" in r.thread && typeof r.thread.id === "string") return r.thread.id;
