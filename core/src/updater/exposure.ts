@@ -169,15 +169,15 @@ async function firewallPort(ops: ExposureOps, paths: Paths, e: Exposure, port: n
   if (existsSync(marker)) {
     // ufw keeps its rules while it is disabled, so the rule is deleted either way. The marker stays until the rule is gone (or was
     // never there), so a failed delete is tried again at the next switch.
-    if (status.code === 0) {
-      const r = await ops.run(["ufw", "delete", "allow", `${port}/tcp`]);
-      if (r.code !== 0) {
-        // `ufw show added` lists the configured rules whether or not ufw is active.
-        const left = await ops.run(["ufw", "show", "added"]);
-        if (left.code !== 0 || new RegExp(`^ufw allow ${port}(/tcp)?\\s*$`, "m").test(left.out)) {
-          if (!active) return;
-          throw failed(`removing the ${port} rule from ufw`, r);
-        }
+    // `ufw status` failed: nothing is known of the rule, so the marker stays for the next switch.
+    if (status.code !== 0) return;
+    const r = await ops.run(["ufw", "delete", "allow", `${port}/tcp`]);
+    if (r.code !== 0) {
+      // `ufw show added` lists the configured rules whether or not ufw is active.
+      const left = await ops.run(["ufw", "show", "added"]);
+      if (left.code !== 0 || new RegExp(`^ufw allow ${port}(/tcp)?\\s*$`, "m").test(left.out)) {
+        if (!active) return;
+        throw failed(`removing the ${port} rule from ufw`, r);
       }
     }
     rmSync(marker, { force: true });
