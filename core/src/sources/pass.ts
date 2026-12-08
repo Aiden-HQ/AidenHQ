@@ -18,7 +18,7 @@ export function reactTarget(connection: string, react: string): { connection: st
   const dot = react.indexOf(".");
   return dot < 0 ? { connection, tool: react } : { connection: react.slice(0, dot), tool: react.slice(dot + 1) };
 }
-export type Summon = { react?: string | undefined; by_entry?: Record<string, string> | undefined; reply?: string | undefined; reply_by_entry?: Record<string, string> | undefined };
+export type Summon = { react?: string | undefined; by_entry?: Record<string, string> | undefined; reply?: string | undefined; reply_first?: string | undefined; reply_by_entry?: Record<string, string> | undefined };
 // A tool named for a conversation's entry point (exactly, or by a prefix ending in `*`: `slack:app:*` is every agent app's
 // entry), else the source's own.
 const byEntry = (by: Record<string, string> | undefined, own: string | undefined, entry: string | undefined): string | undefined => {
@@ -34,6 +34,10 @@ export const replyFor = (connection: string, summon: Summon, entry: string | und
   const reply = byEntry(summon.reply_by_entry, summon.reply, entry);
   return reply === undefined ? undefined : reactTarget(connection, reply);
 };
+// The write tried before `replyFor`'s, for a conversation with no entry point: the owner's own, answered by the source's app where it can
+// post and by `reply` where it can't.
+export const replyFirstFor = (connection: string, summon: Summon, entry: string | undefined): { connection: string; tool: string } | undefined =>
+  !entry && summon.reply_first !== undefined ? reactTarget(connection, summon.reply_first) : undefined;
 // Every reaction a source may send: the receipts the kernel allows it.
 export const reactions = (summon: Summon): string[] => [...(summon.react === undefined ? [] : [summon.react]), ...Object.values(summon.by_entry ?? {})];
 export type LoadedSource = { module: string; connection: string; decl: ParsedSourceDecl; listen: boolean; webhook?: SourceWebhook; reads: string[]; summon?: Summon;

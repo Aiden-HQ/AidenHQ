@@ -1,5 +1,6 @@
 // Summoning (the kernel's summon path, POST /summon/context|reply|react with the connection's key): an agent reads the conversation a summons came from, answers in it as the owner, and acknowledges it.
 // The owner's own chats (no `entry`) are done AS THE OWNER through slack-mcp's relay (slack-live never holds the user token): reads over its GET, reply and reaction over its two fixed-shape POSTs. Ids are slack-live's event ids (`<channel>:<ts>`, map.ts) so the kernel's echo guard compares like with like; a bare ts is accepted too.
+// Where the instance's bot can post (a public channel through chat:write.public, a private channel or group DM it is in), the owner's own chat is answered by that bot instead, under the agent's name and signed; where Slack turns the bot away (a DM, a conversation it is not in) the relay posts as the owner.
 // A conversation that came in through a bot (`slack:bot`, or `slack:app:<id>` an agent's own app) names its `entry`: context and 👀 use that bot's token, and a reply (`reply_as: "agent"`) is posted by that bot, under the agent's name for the instance bot (`username`, chat:write.customize) and as itself for an agent's own app. No signature: the kernel adds one only for a reply as the owner.
 import { BOT_ENTRY } from "./map.js";
 import { toSlackMrkdwn } from "./mrkdwn.js";
@@ -12,6 +13,8 @@ export class SummonError extends Error {
 type Json = Record<string, unknown>;
 type Agent = { key?: string; name?: string; emoji?: string };
 const BOT_HINT = "Add the bot scopes chat:write.customize and users:read to the Slack app (Update your bot app) and reinstall it.";
+/** What Slack answers when the bot cannot post in a conversation (or cannot post at all): nothing was posted, so the owner's account may answer instead. */
+const BOT_TURNED_AWAY = /^(channel_not_found|not_in_channel|is_archived|missing_scope|not_allowed_token_type|invalid_auth|token_expired|token_revoked|account_inactive|restricted_action|access_denied)$/;
 const EMOJI = /^:[a-z0-9_+'-]{1,50}:$/;
 const botCalls = (token: string, fetchFn: typeof fetch) => {
   const call = async (method: string, body: Json) => {
@@ -113,25 +116,35 @@ export function summon(o: { relay?: Relay; store: Pick<Kv, "get" | "set" | "del"
     // Before the lookups: nothing may await between the stored-id and in-flight checks and the post.
     if (!asAgent) await same();
     const bot = asAgent ? botCalls(botOf(entry!), fetchFn) : undefined;
+    // An owner chat tries the instance bot first, when one is connected.
+    const homeToken = asAgent ? undefined : o.bot?.(BOT_ENTRY);
+    const home = homeToken ? botCalls(homeToken, fetchFn) : undefined;
     const done = o.store.get(`summon_reply:${key}`);
     if (done) return { id: done };
     const running = inflight.get(key);
     if (running) return running;
     const rendered = toSlackMrkdwn(text, { labelled: true });
-    const persona = entry === BOT_ENTRY && asAgent ? { username: (agent.name ?? agent.key ?? "").slice(0, 80), ...(agent.emoji && EMOJI.test(agent.emoji) ? { icon_emoji: agent.emoji } : {}) } : {};
+    const persona = (entry === BOT_ENTRY && asAgent) || home ? { username: (agent.name ?? agent.key ?? "").slice(0, 80), ...(agent.emoji && EMOJI.test(agent.emoji) ? { icon_emoji: agent.emoji } : {}) } : {};
     const read: Api = bot ? bot.read : o.relay!.read;
     // The sender is verified, not guessed: the owner's user id, or the entry bot's own (auth.test), and its exact words.
     let botUser = "";
-    const mine = (m: Json) => (bot ? botUser !== "" && m.user === botUser : m.user === o.owner()) && m.text === rendered;
-    const post = (): Promise<Json> => (bot ? bot.write("chat.postMessage", { channel, text: rendered, unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}), ...persona }) : o.relay!.write("post-message", { channel, text: rendered, ...(thread ? { thread_ts: thread } : {}) }));
+    // Who the unsure post went as: the entry's bot, the instance bot on an owner chat, or the owner.
+    let sender: "bot" | "owner" = bot ? "bot" : "owner";
+    const mine = (m: Json) => (sender === "bot" ? botUser !== "" && m.user === botUser : m.user === o.owner()) && m.text === rendered;
+    const postBot = (b: ReturnType<typeof botCalls>): Promise<Json> => b.write("chat.postMessage", { channel, text: rendered, unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}), ...persona });
+    const postOwner = (): Promise<Json> => o.relay!.write("post-message", { channel, text: rendered, ...(thread ? { thread_ts: thread } : {}) });
     const p = (async () => {
       try {
         const pending = o.store.get(`summon_pending:${key}`);
         if (pending) {
-          const since = (JSON.parse(pending) as { at: number }).at / 1000 - 2; // our clock to Slack's: a little skew
+          const was = JSON.parse(pending) as { at: number; as?: "bot" | "owner" };
+          const since = was.at / 1000 - 2; // our clock to Slack's: a little skew
           let seen: Json | undefined;
-          if (bot) {
-            const me = await bot.write("auth.test", {});
+          if (!bot) sender = was.as === "bot" ? "bot" : "owner";
+          if (sender === "bot") {
+            const poster = bot ?? home;
+            if (!poster) throw new Error("the bot that sent the unsure post isn't connected, so it can't be checked");
+            const me = await poster.write("auth.test", {});
             if (me.ok !== true || !str(me.user_id)) throw new Error("couldn't verify the bot's identity to check the unsure post");
             botUser = String(me.user_id);
           }
@@ -151,8 +164,22 @@ export function summon(o: { relay?: Relay; store: Pick<Kv, "get" | "set" | "del"
             return { id };
           }
         }
-        o.store.set(`summon_pending:${key}`, JSON.stringify({ at: Date.now() }));
-        const r = await post();
+        const mark = (as: "bot" | "owner") => o.store.set(`summon_pending:${key}`, JSON.stringify({ at: Date.now(), as }));
+        let r: Json;
+        if (home) {
+          mark("bot");
+          sender = "bot";
+          r = await postBot(home);
+          // Slack turned the bot away (nothing was posted): the owner's account answers.
+          if (r.ok === false && typeof r.error === "string" && BOT_TURNED_AWAY.test(r.error)) {
+            mark("owner");
+            sender = "owner";
+            r = await postOwner();
+          }
+        } else {
+          mark(bot ? "bot" : "owner");
+          r = await (bot ? postBot(bot) : postOwner());
+        }
         if (r.ok !== true || !str(r.ts)) {
           // Slack's refusal proves nothing was posted, so nothing is pending. Any other error (internal_error, transport, unreadable answer) or a throw is uncertain: it stays pending.
           if (r.ok === false && typeof r.error === "string" && /^(channel_not_found|not_in_channel|is_archived|missing_scope|not_allowed_token_type|invalid_auth|token_expired|token_revoked|account_inactive|msg_too_long|no_text|restricted_action|access_denied)$/.test(r.error)) o.store.del(`summon_pending:${key}`);

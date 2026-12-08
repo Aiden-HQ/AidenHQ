@@ -446,7 +446,9 @@ const SourceEntry = z.strictObject({
   // `reply`: the signed write tool that posts a summoned agent's answer into the conversation it was summoned in (the kernel
   // composes its arguments: `account`, `conversation`, `message` and `text`); `reply_by_entry` names it per entry point, as
   // `by_entry` does the reaction. A conversation with no reply tool is answered only on its task.
-  summon: z.strictObject({ react: text.optional(), by_entry: z.record(text, text).optional(), reply: text.optional(), reply_by_entry: z.record(text, text).optional() }).optional(),
+  // `reply_first`: a tool tried before `reply` for a conversation with no entry point (the owner's own): where the vendor refuses it
+  // (Slack's bot, not in that channel), `reply` answers, so the bot answers wherever it can post and the owner's account only elsewhere.
+  summon: z.strictObject({ react: text.optional(), by_entry: z.record(text, text).optional(), reply: text.optional(), reply_first: text.optional(), reply_by_entry: z.record(text, text).optional() }).optional(),
   // `chats`: a conversation's messages are one chat with the agent, so each source thread (a Slack thread) opens its own chat
   // and the answer goes back there. A source without it (mail) files an ordinary task, whatever thread its `resource` names.
   chats: z.boolean().optional(),
@@ -908,7 +910,7 @@ export const Manifest = z.strictObject({
       if (!other?.tools.write.includes(react.slice(dot + 1))) fail(["sources", s, "summon", "react"], `${react} is not a write tool of a connection of this module`);
     }
     // A reply is a send to people: a write or destructive tool of a connection of this module (the source's own when bare).
-    for (const reply of [def.summon.reply, ...Object.values(def.summon.reply_by_entry ?? {})]) {
+    for (const reply of [def.summon.reply, def.summon.reply_first, ...Object.values(def.summon.reply_by_entry ?? {})]) {
       if (reply === undefined) continue;
       const dot = reply.indexOf(".");
       const c = dot > 0 ? m.connections?.[reply.slice(0, dot)] : m.connections?.[def.connection];

@@ -111,6 +111,45 @@ describe("the summon calls", () => {
     expect(posts[2]).not.toHaveProperty("thread_ts");
   });
 
+  describe("an owner chat is answered by the instance bot where it can post", () => {
+    const rig = (refuse: string[], relayPosts: Record<string, unknown>[] = []) => {
+      const calls: { method: string; body: Record<string, unknown> }[] = [];
+      const fetchFn = (async (url: string, init: { body: string }) => {
+        const method = String(url).split("/api/")[1] ?? "";
+        const body = JSON.parse(init.body) as Record<string, unknown>;
+        calls.push({ method, body });
+        const bad = method === "chat.postMessage" && refuse.includes(String(body.channel));
+        return new Response(JSON.stringify(bad ? { ok: false, error: "channel_not_found" } : { ok: true, ts: "50.1", user_id: "UBOT" }));
+      }) as unknown as typeof fetch;
+      const relay: Relay = { read: async () => ({ ok: true, messages: [] }), write: async (path, body) => (relayPosts.push({ path, ...body }), { ok: true, ts: "60.1" }) };
+      const api = summon({ relay, store: kv(openDb(":memory:")), owner: () => OWNER, signedIn: async () => OWNER, bot: (entry) => (entry === "slack:bot" ? "xoxb-1" : undefined), fetchFn });
+      return { api, calls, relayPosts };
+    };
+    const b = { resource: "C1", thread: "10.5", text: "Booked", key: "k1", agent: { key: "aria", name: "Aria" } };
+
+    it("a channel the bot can post in goes through the bot under the agent's name, and the owner's account posts nothing", async () => {
+      const { api, calls, relayPosts } = rig([]);
+      expect(await api.reply(b)).toEqual({ id: "C1:50.1" });
+      expect(calls).toEqual([{ method: "chat.postMessage", body: expect.objectContaining({ channel: "C1", thread_ts: "10.5", text: "Booked", username: "Aria" }) }]);
+      expect(relayPosts).toEqual([]);
+    });
+
+    it("a conversation the bot is turned away from (a DM, a channel it is not in) is posted from the owner's account", async () => {
+      const { api, calls, relayPosts } = rig(["D1"]);
+      expect(await api.reply({ ...b, resource: "D1", thread: undefined, key: "k2" })).toEqual({ id: "D1:60.1" });
+      expect(calls.map((c) => c.method)).toEqual(["chat.postMessage"]);
+      expect(relayPosts).toEqual([{ path: "post-message", channel: "D1", text: "Booked" }]);
+    });
+
+    it("without a bot token the owner's account answers, as before", async () => {
+      const relayPosts: Record<string, unknown>[] = [];
+      const relay: Relay = { read: async () => ({}), write: async (path, body) => (relayPosts.push({ path, ...body }), { ok: true, ts: "60.2" }) };
+      const api = summon({ relay, store: kv(openDb(":memory:")), owner: () => OWNER, signedIn: async () => OWNER, bot: () => undefined });
+      expect(await api.reply({ ...b, key: "k3" })).toEqual({ id: "C1:60.2" });
+      expect(relayPosts).toHaveLength(1);
+    });
+  });
+
   it("the signature link renders as Slack's, and agent text can't form mentions, broadcasts or raw links", () => {
     expect(toSlackMrkdwn("Sent by Aria from [AidenHQ](https://aidenhq.ai)", { labelled: true })).toBe("Sent by Aria from <https://aidenhq.ai|AidenHQ>");
     expect(toSlackMrkdwn("<!channel> <@U1> <https://evil.example|go> & [x](javascript:alert(1))", { labelled: true })).toBe("&lt;!channel&gt; &lt;@U1&gt; &lt;https://evil.example|go&gt; &amp; [x](javascript:alert(1))");
