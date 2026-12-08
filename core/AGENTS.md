@@ -140,12 +140,16 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   gets `core.agents.settler`. A question or failure nobody nearer answers (its delegator gone, or a schedule's or the system's
   task) goes to it (`src/work/requester.ts`), a subscriber's `create_task` with `prefer: fleet_ops` files for it (monitoring's
   alerts; the named agent while none is on), and it is offered `core.fleet_status` (`src/work/fleet.ts`; its `agent` review is the
-  settler's alone; its `deploy` is the updater's live status, `deployPort` in `src/lifecycle/updater-client.ts`) and may `task_assign` any open task. Every run carries the owner's decisions (`ownerDecisionsBlock` in `src/kinds`: the profile's "Owner decisions" lines, the newest kept past 6,000 characters), and `core.owner_profile` reads the whole profile.
+  settler's alone; its `deploy` is the updater's live status, `deployPort` in `src/lifecycle/updater-client.ts`) and may `task_assign` any open agent task (with
+  `comment`, and `unblock` to drop its blockers). Granted `core.fleet_operate` (`src/runtime/fleet-ops.ts`, legacy `fleet_steward.fleet_operate`), the settler stops a
+  task's live run (the task stays open) or restarts one of the modules' own compose services through the updater's `GET /services` and `POST /restart` (under its
+  lock): a destructive write the AI reviewer reads, checked for the settler at prepare and again at execute. Rollback is no op: a failed update rolls back by itself and a
+  healthy release is never downgraded. Every run carries the owner's decisions (`ownerDecisionsBlock` in `src/kinds`: the profile's "Owner decisions" lines, the newest kept past 6,000 characters), and `core.owner_profile` reads the whole profile.
 - Core task tools (`src/loop/tools.ts`, `src/loop/task-tools.ts`): every run has the task basics plus `task_update`, `task_schedule`,
   the files (`task_files`, `task_file_read`: text, a PDF as its text (poppler's pdftotext, run in the module workers' bwrap sandbox: no network, no vault, no kernel env), or a PNG/JPEG/GIF/WebP up to 5 MB the model sees as an `input_image` part after the call batch; `task_file_upload`), `task_block` (first-class blockers, `core.task_blockers`: the
   blocked task's agent runs again when the last one closes), `task_handoff`, `task_join` and `task_approvals`. The rest are granted
   per agent like any connection's tools (`core: [<tool>]`, rows written at start; a tool's `granted` and `settler` flags in `src/loop/tools.ts` and `src/loop/task-tools.ts`): the chief of staff's
-  fleet reads and `fleet_control`, `chat_open`, `task_stale`, and the Researcher's `task_recurring`,
+  fleet reads (`fleet_status`, `flow_report`: totals, the declared journeys and code churn over the last days) and `fleet_control`, `chat_open`, `task_stale`, and the Researcher's `task_recurring`,
   `task_merge` and `task_pass_on`. A tool that carries the owner's words (`task_pass_on`, `chat_open`,
   `fleet_control`'s quote) takes the id of the owner's own comment and copies it as theirs, never text from the agent. A module tool that does
   (the apps platform's `app_request_from_owner`: files the words as an in-app access request, which the app builder answers by id) reads them

@@ -33,20 +33,61 @@ export async function scanStatus(_input: unknown, ctx: HostApi): Promise<unknown
   return { last_pass: pass ? { recorded_at: pass.recorded_at, finished_at: pass.finished_at, written: pass.written, failure: pass.failure, notes: pass.notes } : null, open: Object.fromEntries(counts.map((c) => [String(c.severity), c.n])) };
 }
 
-/** Security Watch's verdict on one finding as it stands now; it lapses when the finding changes. */
-export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ finding_id: string; verdict: string }> {
-  const a = only(input, ["finding_id", "verdict", "reason"], "finding_verdict");
-  const id = need(a, "finding_id", 64);
+/** One call may record at most this many rows. */
+export const VERDICT_MAX_IDS = 200;
+
+/** The concrete finding ids a scope names: explicit ids checked to exist, or an exact package + version + vuln_id (optionally narrowed to targets) resolved in SQL. */
+async function resolveFindings(a: Record<string, unknown>, ctx: HostApi): Promise<string[]> {
+  const list = (key: string, max: number): string[] | undefined => {
+    const v = a[key];
+    if (v === undefined) return undefined;
+    const parsed = z.array(z.string().min(1).max(300)).min(1).max(max).safeParse(v);
+    if (!parsed.success) throw new Error(`${key} is a list of 1 to ${max} texts`);
+    return parsed.data;
+  };
+  const one = (key: string, max: number): string | undefined => (a[key] === undefined ? undefined : need(a, key, max));
+  const id = one("finding_id", 64);
+  const ids = list("finding_ids", VERDICT_MAX_IDS);
+  const [pkg, version, vuln] = [one("package", 300), one("version", 300), one("vuln_id", 100)];
+  const targets = list("targets", VERDICT_MAX_IDS);
+  const scoped = pkg !== undefined || version !== undefined || vuln !== undefined;
+  const explicit = id !== undefined ? [id] : ids;
+  if (id !== undefined && ids) throw new Error("give finding_id or finding_ids, not both");
+  if (explicit && scoped) throw new Error("give finding_id / finding_ids, or a package + version + vuln_id scope, not both");
+  if (scoped && (pkg === undefined || version === undefined || vuln === undefined)) throw new Error("an exact scope needs package, version and vuln_id together");
+  if (targets && !scoped) throw new Error("targets narrows the package + version + vuln_id scope; give that scope too");
+  if (explicit) {
+    const unique = [...new Set(explicit)];
+    if (unique.length > VERDICT_MAX_IDS) throw new Error(`${unique.length} finding ids is over the ${VERDICT_MAX_IDS} one call may record; split the group`);
+    const have = new Set((await ctx.db.query("select finding_id from findings where finding_id = any($1::text[])", [unique])).rows.map((r) => String(r.finding_id)));
+    const missing = unique.filter((x) => !have.has(x));
+    if (missing.length) throw new Error(`no finding ${missing.join(", ")}`);
+    return unique;
+  }
+  if (!scoped) throw new Error("give finding_id, finding_ids, or package + version + vuln_id");
+  const text = `${pkg} ${version} ${vuln}${targets ? ` on ${targets.join(", ")}` : ""}`;
+  // count(*) over () counts the whole match before the limit, so a refusal can say how many rows the scope reaches.
+  const r = await ctx.db.query(`select finding_id, count(*) over () as total from findings where package = $1 and version = $2 and vuln_id = $3${targets ? " and target = any($4::text[])" : ""} order by finding_id limit ${VERDICT_MAX_IDS + 1}`, targets ? [pkg, version, vuln, targets] : [pkg, version, vuln]);
+  const total = Number(r.rows[0]?.total ?? 0);
+  if (!total) throw new Error(`no finding matches ${text}`);
+  if (total > VERDICT_MAX_IDS) throw new Error(`${total} findings match ${text}, over the ${VERDICT_MAX_IDS} one call may record; narrow it with targets or finding_ids`);
+  return r.rows.map((x) => String(x.finding_id));
+}
+
+/** Security Watch's verdict on a finding, or a verified group, as it stands now; each row keeps its own at_* snapshot and the verdict lapses when its finding changes. */
+export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ finding_ids: string[]; count: number; verdict: string }> {
+  const a = only(input, ["finding_id", "finding_ids", "package", "version", "vuln_id", "targets", "verdict", "reason"], "finding_verdict");
   const verdict = need(a, "verdict", 20);
   if (!VERDICTS.includes(verdict)) throw new Error(`verdict is ${VERDICTS.join(" or ")}`);
   const reason = need(a, "reason", 2000);
+  const ids = await resolveFindings(a, ctx);
   const by = ctx.call.ref?.agent ?? "unknown";
-  const r = await ctx.db.query(
-    `with l as (select pg_advisory_xact_lock(hashtext('security.seq'))) update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, seq=nextval('seq'), changed_at=now() from l where finding_id=$1`,
-    [id, verdict, reason, String(by)],
+  // One statement over every resolved id: the group's verdicts land together or not at all.
+  await ctx.db.query(
+    `with l as (select pg_advisory_xact_lock(hashtext('security.seq'))) update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, seq=nextval('seq'), changed_at=now() from l where finding_id = any($1::text[])`,
+    [ids, verdict, reason, String(by)],
   );
-  if (!r.rowCount) throw new Error(`no finding ${id}`);
-  return { finding_id: id, verdict };
+  return { finding_ids: ids, count: ids.length, verdict };
 }
 
 /** The Red Teamer's report: the finding and its proof of concept. It takes no patch and writes to no code. */

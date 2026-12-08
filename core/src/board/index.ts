@@ -1,6 +1,7 @@
 export { InputError, isRaw, isRefusal, refusalBody, route, statusOf, type AnyRoute, type Ctx, type Method, type RawRoute, type Route, type Via } from "./route.ts";
 export { boardRoutes } from "./routes.ts";
 export { laneOf } from "./reads/tasks.ts";
+export { declaredJourneys, flow } from "./reads/flow.ts";
 export type { AfterSetupPort, BoardDeps, BoardPorts, ModelsPort, PageKeysPort, RegistryPort, SourcesPort, StatusFacts, StatusPort, TodayPort } from "./ports.ts";
 export { boardEventOf, sseRoutes, startHub, type StreamBus } from "./sse.ts";
 export { authRoutes } from "./auth-routes.ts";

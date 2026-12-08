@@ -85,7 +85,7 @@ test("security replay twice changes nothing", async () => {
 test("a finding that clears is resolved, one that comes back is present again, and a verdict lapses when the finding changes", async () => {
   h = await securityWorld();
   await tool(h, "security_record_scan", { result: result([finding()]) });
-  expect(await tool(h, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason: "reachable: the board terminates TLS with it" }, "security-watch")).toEqual({ ok: { finding_id: "f1", verdict: "confirmed" } });
+  expect(await tool(h, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason: "reachable: the board terminates TLS with it" }, "security-watch")).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
   expect(await rows(h, "select verdict, verdict_by from mod_security.findings")).toEqual([{ verdict: "confirmed", verdict_by: AGENT }]);
   // The same finding, a worse severity: the verdict no longer holds.
   await tool(h, "security_record_scan", { result: result([finding({ severity: "critical" })]) });
@@ -97,6 +97,38 @@ test("a finding that clears is resolved, one that comes back is present again, a
   expect(await rows(h, "select present, resolved_at from mod_security.findings")).toEqual([{ present: true, resolved_at: null }]);
   expect(await tool(h, "finding_verdict", { finding_id: "nope", verdict: "confirmed", reason: "x" }, "security-watch")).toEqual({ error: expect.stringContaining("no finding nope") });
   expect(await tool(h, "finding_verdict", { finding_id: "f1", verdict: "maybe", reason: "x" }, "security-watch")).toEqual({ error: expect.stringContaining("confirmed or not-affected") });
+});
+
+test("finding_verdict records one verdict over a verified group, each row keeping its own snapshot, and refuses a loose or empty scope without writing", async () => {
+  h = await securityWorld();
+  const two = (id: string, target: string, severity: string) => finding({ finding_id: id, target, severity, package: "ffmpeg", version: "7.1", vuln_id: "CVE-2026-0100" });
+  const batch = { finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:a:1", findings: [two("g1", "image:a:1", "critical")] }, { target: "image:b:2", findings: [two("g2", "image:b:2", "high")] }, { target: "host", findings: [two("g3", "host", "low")] }], zerowire: [] };
+  await tool(h, "security_record_scan", { result: batch });
+  const verdict = (a: Record<string, unknown>) => tool(h as HostWorld, "finding_verdict", { verdict: "not-affected", reason: "the build never links it", ...a }, "security-watch");
+  expect(await verdict({ finding_ids: ["g1", "g2", "g1"] })).toEqual({ ok: { finding_ids: ["g1", "g2"], count: 2, verdict: "not-affected" } });
+  expect(await rows(h, "select finding_id, verdict, at_severity, verdict_by from mod_security.findings order by finding_id")).toEqual([
+    { finding_id: "g1", verdict: "not-affected", at_severity: "critical", verdict_by: AGENT },
+    { finding_id: "g2", verdict: "not-affected", at_severity: "high", verdict_by: AGENT },
+    { finding_id: "g3", verdict: null, at_severity: null, verdict_by: null },
+  ]);
+  // The exact package + version + vuln_id scope, narrowed by targets.
+  expect(await verdict({ verdict: "confirmed", package: "ffmpeg", version: "7.1", vuln_id: "CVE-2026-0100", targets: ["host", "image:b:2"] })).toEqual({ ok: { finding_ids: ["g2", "g3"], count: 2, verdict: "confirmed" } });
+  expect(await rows(h, "select finding_id, verdict, at_severity from mod_security.findings order by finding_id")).toEqual([
+    { finding_id: "g1", verdict: "not-affected", at_severity: "critical" },
+    { finding_id: "g2", verdict: "confirmed", at_severity: "high" },
+    { finding_id: "g3", verdict: "confirmed", at_severity: "low" },
+  ]);
+  const refused = (a: Record<string, unknown>, why: string) => verdict(a).then((r) => expect(r).toEqual({ error: expect.stringContaining(why) }));
+  await refused({ package: "ffmpeg", version: "7.1", vuln_id: "CVE-0" }, "no finding matches ffmpeg 7.1 CVE-0");
+  await refused({ package: "ffmpeg", version: "7.1" }, "needs package, version and vuln_id together");
+  await refused({ finding_ids: ["g1"], package: "ffmpeg" }, "not both");
+  await refused({ targets: ["host"] }, "targets narrows");
+  await refused({}, "give finding_id");
+  // One unknown id refuses the whole set: the known row is not written either.
+  await tool(h, "security_record_scan", { result: result([finding({ finding_id: "g9", package: "zlib" })]) });
+  await refused({ finding_ids: ["g9", "nope"], verdict: "confirmed" }, "no finding nope");
+  expect(await rows(h, "select verdict from mod_security.findings where finding_id = 'g9'")).toEqual([{ verdict: null }]);
+  await refused({ finding_ids: Array.from({ length: 201 }, (_, i) => `x${i}`) }, "1 to 200");
 });
 
 test("a pass that scanned no target is recorded failed and keeps the findings it could not verify", async () => {

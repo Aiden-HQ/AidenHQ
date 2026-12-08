@@ -57,6 +57,7 @@ const prechecks: Record<string, (a: unknown, ctx: HostApi) => Promise<unknown>> 
   repo_create: (a, ctx) => ctx.host("codehost.local_create", { repo: repoOf(a), dry: true }),
   change_open: (a, ctx) => ctx.host("codehost.local_open", { ...opening(a), dry: true }),
   change_merge: (a, ctx) => merging(a, ctx, true),
+  change_close: (a, ctx) => ctx.host("codehost.local_close", { repo: repoOf(a), number: numberOf(a), dry: true }),
 };
 
 const repo = { type: "string", pattern: "^local/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$", description: "local/<name>" };
@@ -73,6 +74,10 @@ const DECLARED = {
     },
     change_state: {
       description: "A change request's state: { repo: local/<name>, number }. Returns its state, head, base, branch, title and whether its check is running, passed or failed on the head.",
+      input_schema: objectSchema({ repo, number }, ["repo", "number"]),
+    },
+    change_close: {
+      description: "Close an open change request without merging it: { repo: local/<name>, number }. Its branch stays; publishing it again and calling change_open opens a new change.",
       input_schema: objectSchema({ repo, number }, ["repo", "number"]),
     },
     change_merge: {
@@ -109,6 +114,10 @@ export default defineModule({
         const receipt = isMap(view) && isMap(view.receipt) ? view.receipt : undefined;
         const checks = !check ? "not started: open the change again" : receipt ? `${text(receipt.verdict)}: ${text(receipt.summary).slice(0, 300)}` : isMap(view) && view.state === "exited" ? "ended with no result: open the change again" : "running";
         return { change: url(repo, c.number), state: c.state, head: c.head, base: c.base, branch: c.branch, title: c.title, checks };
+      },
+      async change_close(a, ctx) {
+        const c = change(await ctx.host("codehost.local_close", { repo: repoOf(a), number: numberOf(a) }));
+        return { change: url(repoOf(a), c.number), state: c.state };
       },
       // Lands the change at the head asked for: the kernel lands it only while that is still the change's head and its change
       // check passed there, verified on its receipt.

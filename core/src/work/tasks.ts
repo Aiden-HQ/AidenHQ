@@ -391,13 +391,13 @@ export async function cancelRun(w: W, run: string) {
 }
 
 /**
- * The owner stops the task's live run: it ends as superseded (A7, with its open decisions and parked writes), its wait on
+ * The owner (or the fleet's settler, through its reviewed fleet_operate) stops the task's live run: it ends as superseded (A7, with its open decisions and parked writes), its wait on
  * the owner goes with it, and the input it was handling is acked. Input that arrived during the run stays owed and runs
  * next; with none, nothing runs until new input (the owner's next word).
  * Its in-flight spend settles the way every superseded run's does. False when nothing was running; refused while the
  * run waits on a delivery.
  */
-export async function stop(w: W, task: TaskId, by: Actor): Promise<boolean | Refusal> {
+export async function stop(w: W, task: TaskId, by: Actor, why = "stopped by the owner", only?: string[]): Promise<boolean | Refusal> {
   const t = await loadTask(w, task);
   const agent = agentOf(t.assignee);
   if (!agent) return false;
@@ -407,9 +407,11 @@ export async function stop(w: W, task: TaskId, by: Actor): Promise<boolean | Ref
   const held = await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 for no key update", [w.ws, agent, task]);
   const run = z.string().nullable().catch(null).parse(held.rows[0]?.live_run);
   if (!run) return false;
+  // `only`: a stop bound to the runs someone reviewed ends none other (the settler's fleet_operate).
+  if (only && !only.includes(run)) return false;
   // A delivery the run waits on is the owner's to resolve first: stopping would hide a send whose outcome is unknown.
   if (t.waiting?.kind === "delivery") return refuse("delivery_pending", "resolve the delivery this task waits on first");
-  await supersede(w, run, "stopped by the owner");
+  await supersede(w, run, why);
   // Its question to the owner goes with it (a decision's card is cancelled with the run).
   await w.tx.query(
     // A wait an engine replacement left naming the predecessor run is the stopped run's too: no live run can answer it.

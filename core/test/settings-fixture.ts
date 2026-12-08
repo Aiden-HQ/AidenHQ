@@ -1,6 +1,7 @@
 import type { AgentId } from "../src/kinds/index.ts";
 import { type ModuleFacts, type Organisation, type SettingsPorts, type UpdaterClient } from "../src/settings/index.ts";
 import type { Executor, ReviewHook, SendGate } from "../src/writes/index.ts";
+import type { FleetHost } from "../src/runtime/index.ts";
 import { world } from "./fixture.ts";
 
 type Validate = NonNullable<SettingsPorts["validate"]>;
@@ -24,7 +25,7 @@ export const moduleFacts = (name: string, o: Partial<ModuleFacts> = {}): ModuleF
  * `core.modules`), ceilings are per agent, and the module's own check is a
  * function the test sets. The runtime installed the core tools at start.
  */
-export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: ReviewHook; executor?: Executor; updater?: UpdaterClient; hostStartup?: boolean; attempts?: number; gate?: SendGate; ports?: Partial<SettingsPorts> } = {}) {
+export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: ReviewHook; executor?: Executor; updater?: UpdaterClient; hostStartup?: boolean; attempts?: number; gate?: SendGate; ports?: Partial<SettingsPorts>; fleetHost?: FleetHost } = {}) {
   const facts: ModuleFacts[] = [...(o.modules ?? [])];
   const ceilings = new Map<string, Set<string>>();
   const validateCalls: { module: string; input: unknown }[] = [];
@@ -38,7 +39,7 @@ export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: Revie
     validate: async (ws, module, input) => (validateCalls.push({ module, input }), validator(ws, module, input)),
     ...o.ports,
   };
-  const w = await world({ settings: ports, ...(o.review ? { review: o.review } : {}), ...(o.executor ? { executor: o.executor } : {}), ...(o.updater ? { updater: o.updater, ...(o.hostStartup ? { hostStartup: true } : {}) } : {}), ...(o.attempts ? { attempts: o.attempts } : {}), ...(o.gate ? { gate: o.gate } : {}) });
+  const w = await world({ settings: ports, ...(o.review ? { review: o.review } : {}), ...(o.executor ? { executor: o.executor } : {}), ...(o.updater ? { updater: o.updater, ...(o.hostStartup ? { hostStartup: true } : {}) } : {}), ...(o.attempts ? { attempts: o.attempts } : {}), ...(o.gate ? { gate: o.gate } : {}), ...(o.fleetHost ? { fleetHost: o.fleetHost } : {}) });
   const s = w.core.settings;
   return {
     ...w,

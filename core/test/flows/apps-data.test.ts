@@ -401,9 +401,11 @@ test("access requests and feedback reach the app builder, and roles change only 
   await a.q("update core.users set disabled_at = now() where workspace_id = $1 and email = 'ghost@x.test'", [a.ws]);
   expect(await set(ghost.body.id, "dev@x.test", "member")).toMatchObject({ ok: false, error: expect.stringContaining("ghost@x.test is not an admin of tracker now") });
   expect(await set("req_000000000000", "dev@x.test", "member")).toMatchObject({ ok: false, error: expect.stringContaining("no access request") });
-  const roles = (await a.read("app_roles", { name: "tracker" }, a.as("tracker-bot"))) as { default_role: string; roles: { email: string; role: string }[]; changes: { email: string; role: string | null; requested_by: string }[] };
+  const roles = (await a.read("app_roles", { name: "tracker" }, a.as("tracker-bot"))) as { default_role: string; roles: { name: string; meaning: string }[]; assignments: { email: string; role: string }[]; changes: { email: string; role: string | null; requested_by: string }[] };
   expect(roles.default_role).toBe("member");
-  expect(roles.roles).toEqual([{ email: "boss@x.test", role: "admin" }, { email: "dev@x.test", role: "member" }, { email: "ghost@x.test", role: "admin" }]);
+  expect(roles.roles.map((r) => r.name)).toEqual(["blocked", "member", "admin"]);
+  expect(roles.roles.every((r) => r.meaning.length > 0)).toBe(true);
+  expect(roles.assignments).toEqual([{ email: "boss@x.test", role: "admin" }, { email: "dev@x.test", role: "member" }, { email: "ghost@x.test", role: "admin" }]);
   expect(roles.changes).toMatchObject([{ email: "dev@x.test", role: "member", requested_by: "boss@x.test" }]);
   expect(await set(boss.body.id, "dev@x.test", null)).toMatchObject({ role: null, was: "member" });
   expect((await a.q("select 1 from core.app_roles where app = 'tracker' and email = 'dev@x.test'")).length).toBe(0);
@@ -459,7 +461,7 @@ test("a one-off script is a destructive write, and runs in the running container
   h = a;
   const run = (args: Record<string, unknown>, by = a.as("ledger-bot")) => a.direct("app_run_request", { name: "ledger", reason: "seed the demo rows", task: "WOR-1", ...args }, by);
   expect(await run({ script: "seed:demo" })).toMatchObject({ ok: true, value: { ok: true, app: "ledger", script: "seed:demo", exitCode: 0, output: "ran seed:demo" } });
-  expect(a.ran).toEqual([{ name: "ledger", gen: 3, script: "seed:demo", timeoutMs: 150_000 }]);
+  expect(a.ran).toEqual([{ name: "ledger", gen: 3, script: "seed:demo", timeoutMs: 240_000 }]);
   // Only the owner: another agent, the apps platform's own app builder, and a bad script name are refused before anything runs.
   expect(await run({ script: "seed:demo" }, a.as("reader-bot"))).toMatchObject({ value: { ok: false, error: expect.stringContaining("only ledger's owner (ledger-bot)") } });
   expect(await run({ script: "seed:demo" }, a.as("app-maintainer", "apps-platform"))).toMatchObject({ value: { ok: false, error: expect.stringContaining("only ledger's owner (ledger-bot)") } });
