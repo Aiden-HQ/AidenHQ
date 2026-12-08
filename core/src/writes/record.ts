@@ -272,6 +272,9 @@ function actorOf(o: Owner): Actor {
   }
 }
 
+/** How a refusal that is the owner's own decision on a write (rejected, expired, cancelled) begins its words. */
+export const OWNER_DECISION = "the owner's decision is ";
+
 export function createWrites(d: WriteDeps) {
   const { store } = d;
   const ports = d.ports ?? defaultPorts;
@@ -532,7 +535,7 @@ export function createWrites(d: WriteDeps) {
         dec = await read();
       }
       if (dec.state === "approved") return "go";
-      return { kind: "refused", code: dec.state, why: `the owner's decision is ${dec.state}` };
+      return { kind: "refused", code: dec.state, why: `${OWNER_DECISION}${dec.state}` };
     }
 
     // Only the owner's `resolveUnknown` ends this wait; past its deadline the task shows the owner and the run waits on.

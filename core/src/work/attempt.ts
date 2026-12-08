@@ -354,7 +354,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       const to = ReplyTarget.nullable().parse(await ctx.step(`${name}:to`, () => tx(async (w) => (await replyTo(w.tx, w.ws, i.task, i.agent)) ?? null)));
       if (!to) return undefined;
       // The kernel names the conversation and the message answered; the agent gives only the words.
-      return tool(name, { connection: to.connection, tool: to.tool, args: { ...(to.account ? { account: to.account } : {}), conversation: to.conversation, message: to.message, text } });
+      return tool(name, { connection: to.connection, tool: to.tool, args: { conversation: to.conversation, message: to.message, text }, ...(to.account ? { account: to.account } : {}) });
     },
     comment: (name, text, on) =>
       local(`comment:${name}`, async (w) => {

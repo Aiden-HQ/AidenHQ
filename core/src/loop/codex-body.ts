@@ -5,7 +5,7 @@ import { AgentModels } from "../models/index.ts";
 import { sandboxIdOf, type AgentRunAsk, type AgentRunEnd, type AgentRuns } from "../sandbox/index.ts";
 import type { AttemptBody, AttemptCtx } from "../work/index.ts";
 import { heldUnarmed, NO_WORK_RETRIES, NO_WORK_STOPPED } from "./body.ts";
-import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE, replyRefused } from "./chat.ts";
+import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
 import type { codexInbox } from "./codex-input.ts";
 import { RunState } from "./codex-tools.ts";
 import { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
@@ -154,6 +154,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       let followUp = false;
       let armedBefore = false;
       let prompt = { prompt: p.prompt, fullPrompt: p.fullPrompt };
+      // How often a summoned reply the conversation refused for its words went back (at most REPLY_TRIES).
+      let replyTries = 0;
       for (;;) {
         const end = await run(a, `codex:${turn}`, { ...ask, ...prompt });
         if ("kind" in end) {
@@ -223,16 +225,20 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         // A chat is told how its run failed where it asked (legacy's failure reply); a task gets the notice.
         if (chat && out.failed && out.notice) return { reply: out.notice, ...(out.close ? { close: out.close } : {}) };
         // A summoned task's answer goes into its conversation; what the conversation refuses goes back, on the same thread, to fix.
-        if (!chat && end.exit === "done" && out.reply) {
-          const r = await a.conversationReply(`codex:${turn}:reply`, out.reply);
-          if (r?.kind === "refused" && r.code !== "stale_authority") {
+        // Only the run's final words go out: never a report or a close note, and nothing for NO_REPLY.
+        const words = end.final.trim();
+        if (!chat && end.exit === "done" && !out.failed && words && words !== NO_REPLY && !SILENT.test(words)) {
+          const r = await a.conversationReply(`codex:${turn}:reply`, words);
+          if (replyFixable(r) && replyTries < REPLY_TRIES) {
+            replyTries++;
             carry();
             turn++;
             const back = replyRefused(`${r.code}: ${r.why}`);
             prompt = { prompt: back, fullPrompt: `${p.fullPrompt}\n\n${back}` };
             continue;
           }
-          if (r?.kind === "failed") await a.notice(`codex:${turn}:reply`, `The reply was not posted in the conversation: ${r.error.slice(0, 500)}`);
+          const note = replyNotPosted(r);
+          if (note) await a.notice(`codex:${turn}:reply`, note);
         }
         // A finished run's note goes with its outcome (finish posts it and tells a requesting agent); a failure notice goes now.
         const note = out.notice && !out.failed ? out.notice : undefined;

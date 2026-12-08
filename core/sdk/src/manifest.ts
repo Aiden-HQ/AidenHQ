@@ -889,6 +889,8 @@ export const Manifest = z.strictObject({
       const c = dot > 0 ? m.connections?.[reply.slice(0, dot)] : m.connections?.[def.connection];
       const tool = dot > 0 ? reply.slice(dot + 1) : reply;
       if (!c?.tools.write.includes(tool) && !c?.tools.destructive.includes(tool)) fail(["sources", s, "summon", "reply"], `${reply} is not a write tool of a connection of this module`);
+      // An agent's words to people always carry its signature: the kernel supplies `text`, and the tool must sign it.
+      else if (c.sends?.[tool]?.signs !== "text") fail(["sources", s, "summon", "reply"], `${reply} must declare sends.${tool}.signs: text`);
     }
   }
 

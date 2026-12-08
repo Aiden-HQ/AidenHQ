@@ -52,13 +52,14 @@ const ATTACHMENT_PAGE = 8_000;
 const NotifyArgs = z.object({
   ...AgentNotice.omit({ questions: true }).shape,
   task: Num.optional(),
-  questions: Questions.optional(),
+  // As `ask`'s, with each label trimmed: a blank option would be a one-tap answer with no words.
+  questions: z.array(z.object({ question: z.string().trim().min(1).max(300), options: z.array(z.string().trim().min(1).max(100)).min(1).max(5), multi: z.boolean().optional() })).min(1).max(4).optional(),
   detail: z.string().trim().min(1).max(2_000).optional(),
   actions: z.array(z.string().trim().min(1).max(40)).min(1).max(4).optional(),
 });
 const NOTICE_TEXT = 4_000;
 // The questions as text, for every channel: numbered, each option lettered, the first marked recommended.
-const spellOut = (q: z.infer<typeof Questions> | undefined): string =>
+const spellOut = (q: z.infer<typeof NotifyArgs>["questions"]): string =>
   (q ?? []).map((x, n) => [`\n\n**${n + 1}. ${x.question}**${x.multi ? " (pick any)" : ""}`, ...x.options.map((o, i) => `- ${String.fromCharCode(97 + i)}) ${o}${i === 0 ? " (recommended)" : ""}`)].join("\n")).join("");
 /** The notice a `notify` records: its words, the detail quoted and the questions spelled out under them, and its one-tap
  *  answers (the actions, else a single single-choice question's options). */
@@ -214,7 +215,8 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
           return null;
         }),
       );
-      const refused = z.object({ code: z.string(), why: z.string() }).nullable().parse(held);
+      // A step journaled before `task` existed holds the brake's words alone.
+      const refused = z.union([z.object({ code: z.string(), why: z.string() }), z.string().transform((why) => ({ code: "notify_limit", why }))]).nullable().parse(held);
       if (refused) return error(refused.code, refused.why);
       return ok(kind === "done" || kind === "info" ? "queued for the owner's next digest" : "queued for the owner's channels");
     },

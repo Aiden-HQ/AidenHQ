@@ -296,7 +296,6 @@ const SUMMON_REPLY_INPUT = {
     conversation: { type: "string", description: "the summoned conversation (the kernel's key)" },
     message: { type: "string", description: "the summoning message's id, <channel>:<ts>" },
     text: { type: "string", minLength: 1, maxLength: POST_MAX, description: "Slack mrkdwn" },
-    account: { type: "string", description: "the Slack sign-in the summons came through" },
   },
 };
 const REACTION_INPUT = {

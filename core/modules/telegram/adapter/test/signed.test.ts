@@ -153,13 +153,21 @@ test("each signed text tool needs the signature, the others only the authorizati
 
 test("the kernel's summoned reply answers the message it names, in its chat, signed", async () => {
   const w = world();
-  const args = { account: "a", conversation: "telegram_account|a|-1|", message: "-1:2", text: `the plan\n\n${SIG}` };
+  const args = { conversation: "telegram_account|a|-1|", message: "-1:2", text: `the plan\n\n${SIG}` };
   expect((await call(await w.client(), "telegram_summon_reply", args, w.sign("telegram_summon_reply", args))).outcome).toBe("delivered");
   const sent = w.td.calls.find((c) => c._ === "sendMessage") as unknown as { chat_id: number; reply_to?: { message_id?: number } } | undefined;
   expect(sent?.chat_id).toBe(-1);
   expect(sent?.reply_to?.message_id).toBe(2);
   const bare = { ...args, text: "the plan" };
   expect((await call(await w.client(), "telegram_summon_reply", bare, w.sign("telegram_summon_reply", bare, { effectKey: "k2" }))).outcome).toBe("refused");
+});
+
+test("a reply into a forum topic goes to the replied-to message's topic", async () => {
+  const w = world();
+  w.td.on("getMessage", { id: 2, is_outgoing: false, sender_id: { _: "messageSenderUser", user_id: 5 }, topic_id: { _: "messageTopicForum", forum_topic_id: 7 } });
+  const args = { conversation: "telegram_account|a|-1|", message: "-1:2", text: `the plan\n\n${SIG}` };
+  expect((await call(await w.client(), "telegram_summon_reply", args, w.sign("telegram_summon_reply", args))).outcome).toBe("delivered");
+  expect(w.td.calls.find((c) => c._ === "sendMessage")).toMatchObject({ topic_id: { _: "messageTopicForum", forum_topic_id: 7 } });
 });
 
 test("aidenhq_status answers from the ledger", async () => {

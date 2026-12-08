@@ -31,7 +31,7 @@ export const WRITES: Record<string, Write> = {
   telegram_summon_reply: {
     description: SUMMONED,
     decl: { signs: "text" },
-    input: z.strictObject({ account: z.string().max(200).optional(), conversation: z.string().max(500), message: eventMessage, text: messageText }),
+    input: z.strictObject({ conversation: z.string().max(500), message: eventMessage, text: messageText }),
     destructive: true,
     toSend: (a) => {
       const [chat = "", id = ""] = String(a.message).split(":");

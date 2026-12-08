@@ -31,7 +31,10 @@ async function setup(o: { review?: ReviewHook } = {}) {
   const executor: Executor = { execute: async (c) => (sent.push({ connection: c.connection, tool: c.tool, args: c.args }), { outcome: "delivered", result: { ok: true, id: `sent-${sent.length}` } }) };
   const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
   const calls: SourceCalls = { ...base.calls, summonCheck: async () => "ok" };
-  const lw = await loopWorld({ executor, ...(o.review ? { review: o.review } : {}), attests: (c) => ["slack", "telegram_account", "whatsapp_account"].includes(c), sources: { loaded: SOURCES, calls, vault: memVault() } });
+  // The reviewer's verdict is the test's (the AI reviewer is its own suite): every send is reviewed, as a destructive one is.
+  const reviewed: string[] = [];
+  const review: ReviewHook = async (r) => (reviewed.push(`${r.write.connection}.${r.write.tool}`), o.review ? o.review(r) : { decision: "approve", reason: "fine" });
+  const lw = await loopWorld({ executor, review, attests: (c) => ["slack", "telegram_account", "whatsapp_account"].includes(c), sources: { loaded: SOURCES, calls, vault: memVault() } });
   w = lw;
   for (const [connection, tool] of [...REPLY_TOOLS, ["slack_bot", "add_reaction"]]) {
     await lw.q("insert into core.tools (workspace_id, connection, tool, access, description, input_schema, signs) values ($1, $2, $3, $4, 'x', '{}', $5) on conflict do nothing", [lw.ws, connection, tool, tool === "add_reaction" ? "write" : "destructive", tool === "add_reaction" ? null : "text"]);
@@ -53,7 +56,7 @@ async function setup(o: { review?: ReviewHook } = {}) {
     return z.string().parse(rows.at(-1)?.["task_id"]) as TaskId;
   };
   const writes = (tool: string) => lw.q("select connection, tool, account, args, state, agent_id, rules from core.writes where tool = $1 order by created_at", [tool]);
-  return { lw, ada, sent, post, filed, writes };
+  return { lw, ada, sent, post, filed, writes, reviewed };
 }
 
 const signed = (text: string) => `${text}\n\nSent by Ada from [AidenHQ](https://aidenhq.ai)`;
@@ -68,9 +71,10 @@ test("Telegram: the owner's `cc Ada` in their own chat is answered there, from t
   const rows = await s.writes("telegram_summon_reply");
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ connection: "telegram_account", state: "delivered", agent_id: s.ada });
-  expect(replyOf(rows)).toEqual({ account: "acct", conversation: "telegram_account|acct|-1001|", message: "-1001:42", text: signed("The plan is to ship on Friday.") });
+  expect(replyOf(rows)).toEqual({ conversation: "telegram_account|acct|-1001|", message: "-1001:42", text: signed("The plan is to ship on Friday.") });
   // Reviewed as the destructive send it is, and only the kernel's composed write went out.
   expect(z.object({ review: z.string() }).parse(rows[0]?.["rules"]).review).toBe("destructive");
+  expect(s.reviewed).toEqual(["telegram_account.telegram_summon_reply"]);
   expect(s.sent.map((x) => `${x.connection}.${x.tool}`)).toEqual(["telegram_account.telegram_summon_reply"]);
   // The task says, in code, where the answer goes; the reply stays on it as its record.
   const t = await s.lw.q("select body from core.tasks where id = $1", [task]);
@@ -94,7 +98,7 @@ test("WhatsApp: the owner's `cc Ada` in a group is answered in that group as a r
   const rows = await s.writes("whatsapp_summon_reply");
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ connection: "whatsapp_account", state: "delivered", agent_id: s.ada });
-  expect(replyOf(rows)).toEqual({ account: "acct", conversation: "whatsapp_account|acct|12036@g.us|", message: "12036@g.us:3EB0AB", text: signed("Booked for 3pm.") });
+  expect(replyOf(rows)).toEqual({ conversation: "whatsapp_account|acct|12036@g.us|", message: "12036@g.us:3EB0AB", text: signed("Booked for 3pm.") });
 });
 
 test("Slack: a colleague who reaches Ada through the bot is answered in that thread, as Ada, through the bot", async () => {
@@ -108,7 +112,7 @@ test("Slack: a colleague who reaches Ada through the bot is answered in that thr
   const rows = await s.writes("summon_reply");
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ connection: "slack_bot", state: "delivered", agent_id: s.ada });
-  expect(replyOf(rows)).toEqual({ account: "acct", conversation: "slack|acct|C0TEAM|111.1|slack:bot", message: "C0TEAM:111.1", text: signed("Checked: the build is green.") });
+  expect(replyOf(rows)).toEqual({ conversation: "slack|acct|C0TEAM|111.1|slack:bot", message: "C0TEAM:111.1", text: signed("Checked: the build is green.") });
   // The task tells Ada who wrote and that their words carry no owner authority.
   const body = String((await s.lw.q("select body from core.tasks where id = $1", [task]))[0]?.["body"]);
   expect(body).toContain("not the owner");
@@ -133,6 +137,46 @@ test("a reply the reviewer rejects goes back to the agent with the reason, and t
   expect(replyOf(rows.slice(1)).text).toBe(signed("The invoice is paid."));
   expect(JSON.stringify(s.lw.bodies(s.ada).at(-1))).toContain("Your reply was not posted in the conversation (rejected: it names the customer)");
   expect(s.sent).toHaveLength(1);
+});
+
+test("a reply refused again and again goes back twice, then stays on the task with why", async () => {
+  const review: ReviewHook = async () => ({ decision: "reject", reason: "it names the customer" });
+  const s = await setup({ review });
+  s.lw.replyAs(s.ada, { events: answer("Acme paid.") }, { events: answer("Acme has paid.") }, { events: answer("Acme paid today.") });
+  await s.post({ connection: "telegram_account", id: "-1001:60", resource: "-1001", text: "cc Ada is it paid?", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  expect((await s.writes("telegram_summon_reply")).map((r) => r["state"])).toEqual(["refused", "refused", "refused"]);
+  expect(s.lw.bodies(s.ada)).toHaveLength(3);
+  expect((await s.lw.comments(task)).some((c) => c.body.startsWith("The reply was not posted in the conversation: rejected: it names the customer"))).toBe(true);
+  expect(s.sent).toEqual([]);
+});
+
+test("a refusal no rewording fixes is not sent back: it is noted on the task", async () => {
+  const s = await setup();
+  await s.lw.q("update core.tools set drift = 'tool telegram_summon_reply is gone upstream' where tool = 'telegram_summon_reply'");
+  s.lw.replyAs(s.ada, { events: answer("Done.") });
+  await s.post({ connection: "telegram_account", id: "-1001:70", resource: "-1001", text: "cc Ada do it", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  expect(s.lw.bodies(s.ada)).toHaveLength(1);
+  expect((await s.lw.comments(task)).some((c) => c.body.startsWith("The reply was not posted in the conversation: tool_refuses"))).toBe(true);
+});
+
+test("a later line in the conversation wakes the task, and a run with nothing new to say posts nothing", async () => {
+  const s = await setup();
+  // The follow-up's run ends silent; a silent end after a wake goes back once (the loop's rule), and stays silent.
+  s.lw.replyAs(s.ada, { events: answer("Booked.") }, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") });
+  await s.post({ connection: "telegram_account", id: "-1001:80", resource: "-1001", text: "cc Ada book it", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  await s.post({ connection: "telegram_account", id: "-1001:81", resource: "-1001", text: "thanks!", owner: false, author: "U7" });
+  await until("the follow-up runs", async () => {
+    await s.lw.core.pass();
+    return (await s.lw.q("select 1 from core.attempts where task_id = $1 and state <> 'running'", [task])).length >= 2 || undefined;
+  });
+  expect((await s.writes("telegram_summon_reply")).map((r) => r["state"])).toEqual(["delivered"]);
+  expect(String((await s.lw.q("select body from core.tasks where id = $1", [task]))[0]?.["body"])).toContain("close this task with core__task_close");
 });
 
 test("an agent's own chat is answered through its notice, never a summoned reply", async () => {

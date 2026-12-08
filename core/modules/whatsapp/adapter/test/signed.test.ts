@@ -142,7 +142,7 @@ test("each signed text tool needs the signature, the others only the authorizati
 
 test("the kernel's summoned reply quotes the message it names, in its chat, signed", async () => {
   const w = world();
-  const args = { account: "a", conversation: `whatsapp_account|a|${CHAT}|`, message: `${CHAT}:MINE`, text: `booked\n\n${SIG}` };
+  const args = { conversation: `whatsapp_account|a|${CHAT}|`, message: `${CHAT}:MINE`, text: `booked\n\n${SIG}` };
   expect((await call(await w.client(), "whatsapp_summon_reply", args, w.sign("whatsapp_summon_reply", args))).outcome).toBe("delivered");
   expect(w.wa.calls.find((c) => c.call === "send")).toMatchObject({ args: { chat: CHAT, quoted: "MINE" } });
   const bare = { ...args, text: "booked" };

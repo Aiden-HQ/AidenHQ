@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { applies, offeredCore, PromptApplies } from "../../src/loop/index.ts";
-import { validateDecl } from "../../src/sources/index.ts";
+import { replyFor, validateDecl } from "../../src/sources/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 
 // The product's real core/modules on a fresh database. A module's optional grant on a connection another module
@@ -222,6 +222,21 @@ describe("on the real modules' boot", () => {
     expect(sources?.gmail?.summon).toEqual({});
     expect(sources?.docs?.summon).toBeUndefined();
   });
+
+  // A summons in each chat source is answered where it was made: its reply tool is a destructive send that signs the text the
+  // kernel gives it, so the reviewer reads it and the task's own grant (signed tools only) lets any summoned agent make it.
+  test("Slack, Telegram and WhatsApp each name a signed, reviewed reply for their summons", async () => {
+    const h = shared();
+    expect(await notLoaded(h, ["slack", "telegram", "whatsapp"])).toEqual([]);
+    const cases = [["slack", "slack", "slack:bot", "slack_bot.summon_reply"], ["slack", "slack", "slack:app:A1", "slack_app.summon_reply"], ["telegram", "telegram", "", "telegram_account.telegram_summon_reply"], ["whatsapp", "whatsapp", "", "whatsapp_account.whatsapp_summon_reply"]] as const;
+    for (const [module, source, entry, want] of cases) {
+      const s = h.host.registry.modules.get(module)?.manifest.sources?.[source];
+      const to = s?.summon ? replyFor(s.connection, s.summon, entry || undefined) : undefined;
+      expect(to && `${to.connection}.${to.tool}`).toBe(want);
+      const row = (await h.q("select access, signs from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [h.ws, to?.connection, to?.tool]))[0];
+      expect(row).toEqual({ access: "destructive", signs: "text" });
+    }
+  }, 120_000);
 
   test("every tool a skill, handbook or routine names is offered to that agent", async () => {
     const w = shared();
