@@ -49,7 +49,13 @@ export async function startSettingsView(store: Store, catalogOf: (ws: WorkspaceI
     }
     for (const [ws, keys] of changed) for (const fn of listeners) fn(ws, keys);
   };
-  const reload = (only?: WorkspaceId) => void load(only).catch((err: unknown) => console.error("settings: reload failed", err));
+  const reloading = new Set<Promise<void>>();
+  const reload = (only?: WorkspaceId) => {
+    const p = load(only)
+      .catch((err: unknown) => console.error("settings: reload failed", err))
+      .finally(() => reloading.delete(p));
+    reloading.add(p);
+  };
   await load();
   // A setting whose `when` is unmet reads as its default; its saved value is kept for when the condition holds again.
   // A cycle of conditions reads as unmet.
@@ -75,6 +81,7 @@ export async function startSettingsView(store: Store, catalogOf: (ws: WorkspaceI
     async close() {
       clearInterval(timer);
       await sub.close();
+      await Promise.all(reloading);
     },
   };
 }

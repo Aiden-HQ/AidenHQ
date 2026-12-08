@@ -247,15 +247,21 @@ export async function startCore(
       })
     : undefined;
   loadedHost = host;
+  const settling = new Set<Promise<unknown>>();
   if (host) {
     const ws = host.registry.ws;
     bindSettingsHostFns(host, settings, ws);
     // A loaded module's own setting, saved: its connections read it again. The install's timezone: its routines move.
     const failed = (err: unknown) => console.error("runtime: applying a settings change to the modules failed", err);
+    // `close` waits for these before the store ends, so none outlives the pool.
+    const applying = (run: Promise<unknown>) => {
+      const p = run.catch(failed).finally(() => settling.delete(p));
+      settling.add(p);
+    };
     view.onChange((w, keys) => {
       if (w !== ws) return;
-      if (keys.includes("timezone")) void host.timezoneChanged().catch(failed);
-      if (keys.some((k) => host.registry.modules.has(settings.catalog(ws).decl(k)?.module ?? ""))) void host.settingsChanged().catch(failed);
+      if (keys.includes("timezone")) applying(host.timezoneChanged());
+      if (keys.some((k) => host.registry.modules.has(settings.catalog(ws).decl(k)?.module ?? ""))) applying(host.settingsChanged());
     });
   }
   const sb = deps.sandbox;
@@ -849,6 +855,7 @@ export async function startCore(
       await runners?.close();
       await writers?.hostApply.close();
       await view.close();
+      await Promise.all(settling);
       await writers?.consumer.close();
       await writers?.scheduler.close();
       await sourcesReconciling;
