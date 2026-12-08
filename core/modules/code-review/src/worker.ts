@@ -11,8 +11,76 @@ import { onHeadChanged, onPostOutcome, onPullRequest } from "./subscriber.ts";
 
 const COMBO = objectSchema({ engine: { enum: ["codex", "claude-code", "codegenie", "codex-native"] }, model: { type: "string" }, effort: { type: "string" } }, ["engine", "model", "effort"]);
 // The tools whose arguments an agent needs spelled out.
+const REPO = { type: "string", description: "owner/name" };
 const DECLARED = {
   code_review: {
+    code_review_config: {
+      description: "What code review is set to: the watched repos (each with its preset, class, drafts and forks switches and its tiers' combos per moment), any problem with the setting, and the engines a combo may name with the efforts each takes.",
+      input_schema: objectSchema({}),
+    },
+    code_review_overview: {
+      description: "The Reviews page's first read: each watched repo with its open pull requests (author, tier and why, the gate's verdict, whether the merge is blocked) and the important findings still open on each, and any problem with the setting.",
+      input_schema: objectSchema({}),
+    },
+    code_review_findings: {
+      description: "A pull request's findings, each with the id code_review_resolve takes and its outcome (open when none): { repo: owner/name, number, run? (one recorded review's own findings, with the head it reviewed) }. The merge's wait reason lists ids too, but cuts long lists.",
+      input_schema: objectSchema({ repo: REPO, number: { type: "integer" }, run: { type: "string", description: "a recorded review's run id (code_review_runs)" } }, ["repo", "number"]),
+    },
+    code_review_combos: {
+      description: "The reviews the gate runs on a change, for an Engineer's self-review: { repo: owner/name, base: the base branch, files: [{ path, previous?, additions, deletions }] } (the change from its merge base, renames detected). Returns { tier, ignore (the repo's globs), on_open, on_push }: the tier's mandatory combos { engine, model, effort } when a PR opens and on a push. A repo nobody watches gets the default entry's.",
+      input_schema: objectSchema(
+        {
+          repo: REPO,
+          base: { type: "string", description: "the base branch" },
+          files: { type: "array", maxItems: 201, items: objectSchema({ path: { type: "string" }, previous: { type: "string" }, additions: { type: "integer" }, deletions: { type: "integer" } }, ["path", "additions", "deletions"]) },
+        },
+        ["repo", "base", "files"],
+      ),
+    },
+    code_review_catalog: {
+      description: "Every ready-made reviewer a repo review may tick (id, name, what it does, lens, kind, the modes it runs in, whether it is recommended, its cost and what it needs): no arguments. code_review_available says which fit a repo's paths.",
+      input_schema: objectSchema({}),
+    },
+    code_review_available: {
+      description: "The catalog options a repo's file paths fit, which of them are ticked by default and why each other one cannot run: { paths: [the repo's file paths], mode? one_off (default, a whole-repo review) or continuous (pull requests) }.",
+      input_schema: objectSchema({ paths: { type: "array", items: { type: "string" }, description: "the repo's file paths" }, mode: { enum: ["one_off", "continuous"] } }, ["paths"]),
+    },
+    code_review_gate: {
+      description: "Whether a pull request's head may merge, the verdict the merge rule and the aidenhq/review status read: { repo: owner/name, number, head: the head's sha }. Returns pass or wait with each reason and what unblocks it, the head's risk tier and how many important findings are open.",
+      input_schema: objectSchema({ repo: REPO, number: { type: "integer" }, head: { type: "string", pattern: "^[0-9a-f]{7,64}$", description: "the head's commit sha" } }, ["repo", "number", "head"]),
+    },
+    code_review_resolve: {
+      description: "Close an open code review finding in code review's own store, with no GitHub write: { repo: owner/name, number, id (the finding's id: in the merge's wait reason, or `finding` on Aiden's thread in github_pr_threads), word: fixed | disputed | by design | won't fix, reason }. Say `fixed` only once the fix is published on the PR's branch, with what changed; `disputed` with why the finding is wrong (file:line). The next mandatory review reads your reason and reopens the finding only if it finds the fix or the reason unsafe. No role is needed beyond the grant; the call is recorded with your agent key.",
+      input_schema: objectSchema({ repo: REPO, number: { type: "integer" }, id: { type: "string" }, word: { enum: ["fixed", "disputed", "by design", "won't fix"] }, reason: { type: "string" } }, ["repo", "number", "id", "word", "reason"]),
+    },
+    code_review_dismiss: {
+      description: "The owner's dismissal of an open finding, with the owner's reason (it no longer holds the PR's merge; reported again later, it opens again): { repo, number, id, reason }. The owner's own call; an agent answers a finding with code_review_resolve.",
+      input_schema: objectSchema({ repo: REPO, number: { type: "integer" }, id: { type: "string" }, reason: { type: "string" } }, ["repo", "number", "id", "reason"]),
+    },
+    code_review_configure: {
+      description:
+        "Watch or unwatch repos, or tune one: { watch?: [{ repo: owner/name, preset?, repo_class?, drafts?, forks? }], unwatch?: [owner/name] }. A field left out keeps the repo's value (a repo not watched yet starts from the defaults). Each PR head gets a risk tier (skip, trivial, standard, sensitive) from the repo's rules; each tier runs its own combos when a PR opens or enters it (on_open) and on each push (on_push, up to push_rounds). Rules and by_tier are changed in the setting itself, not here. Refused whole when the result wouldn't validate. Watching or unwatching changes what gates a repo's merges, so only a request from the owner may: an agent's call is refused otherwise. A deeper look at one PR is code_review_run with the combos wanted, never a setting. Spend is bounded by the install-wide spend limits in Settings, not by code review.",
+      input_schema: objectSchema(
+        {
+          watch: { type: "array", items: objectSchema({ repo: REPO, preset: { enum: ["light", "standard", "thorough"] }, repo_class: { enum: ["critical", "standard", "sandbox"] }, drafts: { type: "boolean" }, forks: { enum: ["manual", "auto"] } }, ["repo"]), description: "repos to watch or change" },
+          unwatch: { type: "array", items: { type: "string" }, description: "repos (owner/name) to stop watching" },
+        },
+      ),
+    },
+    code_review_audit: {
+      description:
+        "A repository audit: one review run per lens over the whole tree at one commit: { repo: owner/name, commit: the full 40-character sha, lenses? (some of correctness, security, maintainability, performance, ui; default all), options? (catalog option ids, code_review_catalog lists them: each is its own run instead of the lenses), paths? (the repo's file paths, to check each option fits) }. Posts nothing and gates no merge. Returns each run's id; code_review_runs shows what each came to.",
+      input_schema: objectSchema(
+        {
+          repo: REPO,
+          commit: { type: "string", pattern: "^[0-9a-f]{40}$", description: "the full commit sha to review" },
+          lenses: { type: "array", items: { enum: ["correctness", "security", "maintainability", "performance", "ui"] } },
+          options: { type: "array", minItems: 1, items: { type: "string" }, description: "catalog option ids" },
+          paths: { type: "array", items: { type: "string" }, description: "the repo's file paths" },
+        },
+        ["repo", "commit"],
+      ),
+    },
     code_review_run: {
       description: "Review one pull request now: { pr_url, combos? (each { engine, model, effort } is its own review; default the repo's opening reviewers for the head's tier where the repo is watched, else one cheap review), focus? (what to look at, a short text), head? (the commit the review is for: refused when the PR is at another) }. Any open or merged PR the sign-in can read (a merged one is a backtest: its change is read against the base it merged onto). Each review posts to the PR like a watched repo's review and never gates its merge. Returns each run's id and status; one summary comes back to your task once every run has settled. Each combo's model is one the presets offer (any effort), or exactly a combo a watched repo runs: any other is the owner's to choose.",
       input_schema: objectSchema({ pr_url: { type: "string" }, combos: { type: "array", maxItems: 4, items: COMBO }, focus: { type: "string", maxLength: 300 }, head: { type: "string", pattern: "^[0-9a-f]{40}$" } }, ["pr_url"]),

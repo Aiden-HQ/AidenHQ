@@ -1,10 +1,40 @@
-import { defineModule } from "@aidenhq/core-sdk";
+import { defineModule, objectSchema } from "@aidenhq/core-sdk";
 import { sourceOp } from "./source.ts";
 import { onFinding } from "./subscriber.ts";
 import { findingVerdict, recordScan, scanStatus, securityAppAudit, securityAuditStarted, securityReport } from "./tools.ts";
 
+const DECLARED = {
+  security: {
+    scan_status: {
+      description: "When the security scanner's last pass was recorded and finished, how many rows it wrote, any failure and how many notes on what it could not verify, and the open findings by severity. Read the findings themselves with source_new.",
+      input_schema: objectSchema({}),
+    },
+    security_record_scan: {
+      description: "The scan recipe's one way in, for no agent: settles one pass of the scan into the module's findings and announces it once when it wrote anything. { result: the scan's result }.",
+      input_schema: objectSchema({ result: { type: "object", description: "the scan recipe's result" } }, ["result"]),
+    },
+    finding_verdict: {
+      description: "Record your verdict on one finding (from src_security.findings): not-affected (a false positive; drops out of source_new until the finding changes) or confirmed. `finding_id` names the row; one reason (the evidence, with links) is required. The verdict lapses when the finding changes. Only `security-watch` holds this.",
+      input_schema: objectSchema({ finding_id: { type: "string", maxLength: 64 }, verdict: { enum: ["not-affected", "confirmed"] }, reason: { type: "string", maxLength: 2000, description: "the evidence, with links" } }, ["finding_id", "verdict", "reason"]),
+    },
+    security_report: {
+      description: "The Red Teamer's report of what it broke: the finding and its proof of concept. { target, severity (critical, high, medium or low), title, proof, impact, suggested_fix? }. It takes no patch and writes to no code. Returns the report's number.",
+      input_schema: objectSchema({ target: { type: "string", maxLength: 200 }, severity: { enum: ["critical", "high", "medium", "low"] }, title: { type: "string", maxLength: 300 }, proof: { type: "string", maxLength: 20000 }, impact: { type: "string", maxLength: 4000 }, suggested_fix: { type: "string", maxLength: 4000 } }, ["target", "severity", "title", "proof", "impact"]),
+    },
+    security_app_audit: {
+      description: "One App Auditor step over the apps you name (from app_list): collects finished audits of the agents org's repos and records their findings, and returns what is due and any notes. { apps: [{ name, repo }] } (at most 200). Off while the App Auditor address is not set.",
+      input_schema: objectSchema({ apps: { type: "array", maxItems: 200, items: objectSchema({ name: { type: "string" }, repo: { type: "string", description: "owner/name" } }, ["name", "repo"]) } }, ["apps"]),
+    },
+    security_audit_started: {
+      description: "Record the job id an agent's start_vibe_audit returned for a repo, so the next security_app_audit step collects its findings. { repo: owner/name, job_id }.",
+      input_schema: objectSchema({ repo: { type: "string", description: "owner/name" }, job_id: { type: "string", maxLength: 200 } }, ["repo", "job_id"]),
+    },
+  },
+};
+
 export default defineModule({
   tools: { security: { scan_status: scanStatus, security_record_scan: recordScan, finding_verdict: findingVerdict, security_report: securityReport, security_app_audit: securityAppAudit, security_audit_started: securityAuditStarted } },
+  hooks: { tools: () => DECLARED },
   ops: {
     source: sourceOp,
     subscriber: (rest, input, ctx) => {

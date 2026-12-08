@@ -2,7 +2,7 @@
 // kernel runs every git command (`codehost.local_*`); this module keeps which check each change's head was asked for, and a
 // merge hands the kernel that check, which it verifies on the exact head before it lands anything. Every refusal is decided in
 // `hook:args`, before review, by the same host calls run dry: a write that gets past it acts.
-import { defineModule, text, type HostApi, isMap } from "@aidenhq/core-sdk";
+import { defineModule, objectSchema, text, type HostApi, isMap } from "@aidenhq/core-sdk";
 
 const CONNECTION = "codehost_local";
 const CHECK = "change";
@@ -59,6 +59,29 @@ const prechecks: Record<string, (a: unknown, ctx: HostApi) => Promise<unknown>> 
   change_merge: (a, ctx) => merging(a, ctx, true),
 };
 
+const repo = { type: "string", pattern: "^local/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$", description: "local/<name>" };
+const number = { type: "integer", minimum: 1, description: "the change's number" };
+const DECLARED = {
+  [CONNECTION]: {
+    repo_create: {
+      description: "Create a repository on this server (org `local`): { repo: local/<name> }. Returns whether it was newly created.",
+      input_schema: objectSchema({ repo }, ["repo"]),
+    },
+    change_open: {
+      description: "Open a change request from a branch you pushed to a local repository, or move the branch's open one to its tip: { repo: local/<name>, branch, title?, body? }. Its `change` check (secret scan, supply-chain checks, lint, tests and build) starts on that head. Returns the change's link, number, head and check.",
+      input_schema: objectSchema({ repo, branch: { type: "string" }, title: { type: "string" }, body: { type: "string" } }, ["repo", "branch"]),
+    },
+    change_state: {
+      description: "A change request's state: { repo: local/<name>, number }. Returns its state, head, base, branch, title and whether its check is running, passed or failed on the head.",
+      input_schema: objectSchema({ repo, number }, ["repo", "number"]),
+    },
+    change_merge: {
+      description: "Squash a change request onto the repository's default branch: { repo: local/<name>, number, head: the full sha of the head to merge (change_state gives it) }. It lands only while that is still the change's head and its check passed on exactly that head.",
+      input_schema: objectSchema({ repo, number, head: { type: "string", pattern: "^[0-9a-f]{40}$", description: "the full sha of the head to merge" } }, ["repo", "number", "head"]),
+    },
+  },
+};
+
 export default defineModule({
   tools: {
     [CONNECTION]: {
@@ -101,6 +124,7 @@ export default defineModule({
     },
   },
   hooks: {
+    tools: () => DECLARED,
     args: async (input, ctx) => {
       if (!isMap(input) || input.connection !== CONNECTION || typeof input.tool !== "string") return {};
       const check = prechecks[input.tool];

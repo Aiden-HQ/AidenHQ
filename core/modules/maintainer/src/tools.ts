@@ -5,7 +5,7 @@ import { github } from "./github.ts";
 // it through the github tool, `maintainer_configure` proposes one change as a typed settings change the owner saves from the
 // Maintainer page (the github module's own `hook:validate` holds the whole list to its rules). Nothing is filed here.
 
-const FIELDS = ["fixes", "security_prs", "triage", "features", "actions", "no_reply_days", "inactive_issue_days", "triage_cap_per_author_day", "fix_label", "trusted", "protected_labels"];
+export const FIELDS = ["fixes", "security_prs", "triage", "features", "actions", "no_reply_days", "inactive_issue_days", "triage_cap_per_author_day", "fix_label", "trusted", "protected_labels"];
 const Entry = z.record(z.string(), z.unknown());
 const Listed = z.object({ set: z.array(z.unknown()), repos: z.array(Entry), defaults: z.unknown() });
 const Change = z.strictObject({ edits: z.strictObject({ repos: z.record(z.string(), Entry) }).optional(), add: z.array(z.string().trim().regex(REPO_NAME, "a repo is owner/name, for example acme/api")).optional(), remove: z.union([z.string(), z.array(z.string())]).optional() });
