@@ -855,9 +855,9 @@ export async function startCore(
       await runners?.close();
       await writers?.hostApply.close();
       await view.close();
-      await Promise.all(settling);
       await writers?.consumer.close();
       await writers?.scheduler.close();
+      await Promise.all(settling);
       await sourcesReconciling;
       await started.close();
       await notices?.stop();
