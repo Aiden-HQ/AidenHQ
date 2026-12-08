@@ -15,7 +15,7 @@
 #                                                    is read from stdin, never argv. Vendors stay dropped: egress is `open` mode (builds work;
 #                                                    Telegram, Meta and every vendor API are dropped and counted) so a carried session
 #                                                    can never connect
-# Env: AIDENHQ_DISTRO_REPO (default Aiden-HQ/aidenhq-distro), REHEARSAL_USER (restore only: the legacy service user to create, default
+# Env: AIDENHQ_DISTRO_REPO (default Aiden-HQ/aidenhq-distro), REHEARSAL_INSTALL_SH (restore: a local install.sh to use), REHEARSAL_USER (restore only: the legacy service user to create, default
 # aidenhq), FRESH_TIMEOUT (seconds to wait for `good`, default 1500).
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -111,7 +111,9 @@ restore() {
   # The carried sessions have no key in the fresh vault except WhatsApp's, which needs none: its (Meta's) and Telegram's published ranges
   # must be loaded and dropping before anything restored can start. A vendor outside those sets has no credential on this host at all.
   for set in v_meta4 v_telegram4; do nft list set inet rehearsal "$set" 2>/dev/null | grep -q 'elements' || { bad "the $set range set is empty: not restoring a session-bearing backup"; done_; }; done
-  curl -fsSL "https://github.com/$REPO/releases/download/$rel/install.sh" -o /root/install.sh || { bad "could not download $rel's install.sh"; done_; }
+  # REHEARSAL_INSTALL_SH: an installer change to prove before it is cut (the release's own copy otherwise).
+  if [ -n "${REHEARSAL_INSTALL_SH:-}" ]; then cp "$REHEARSAL_INSTALL_SH" /root/install.sh && info "install.sh from $REHEARSAL_INSTALL_SH, not $rel's"
+  else curl -fsSL "https://github.com/$REPO/releases/download/$rel/install.sh" -o /root/install.sh || { bad "could not download $rel's install.sh"; done_; }; fi
   PAPERCLIP_PASSWORD="$pw" AIDENHQ_USER="$svc" sh /root/install.sh --restore "$bk" --exposure local --non-interactive 2>&1 | tail -25 | sed 's/^/     /'
   [ "${PIPESTATUS[0]}" = 0 ] && pass "install.sh --restore exited 0" || { bad "install.sh --restore exited ${PIPESTATUS[0]}"; done_; }
   pw=""
