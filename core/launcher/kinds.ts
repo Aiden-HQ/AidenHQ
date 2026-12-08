@@ -7,7 +7,8 @@ import { type AppService, type AppVolume, appRunId, containerName, LABEL, PLAN_L
 
 // `blankLabels`: labels the image carries that the app container must not (Docker Compose's), set empty. `ip`: an app
 // container's own address on its network.
-export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string; blankLabels?: string[]; ip?: string };
+// `imageVolumes`: the paths an app image declares as VOLUME, each kept as an anonymous volume of its service's own.
+export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string; blankLabels?: string[]; ip?: string; imageVolumes?: string[] };
 
 export const runDir = (state: string, id: string) => join(state, "runs", id);
 // One out folder per generation, made fresh by the launcher: a later generation never sees an earlier one's files.
@@ -23,9 +24,10 @@ export const secretsDir = (state: string, id: string, gen: number) => join(runDi
 export const appNetwork = (id: string) => `aidenhq-${id}`;
 export const appVolume = (id: string) => `aidenhq-${id}-data`;
 // A compose volume: a named one is `<run id>_<name>`, the name legacy compose gave it (project `app-<name>`), so an app keeps
-// the data legacy left; an anonymous one is the service's own at that path, kept across generations as compose kept it.
+// the data legacy left; an anonymous one (the file's, or a VOLUME of the image's) is the service's own at that path, kept
+// across generations as compose kept it (the main service's under no name, so naming it changes nothing). No run id holds `_`.
 export const composeVolume = (id: string, service: string, v: AppVolume) =>
-  v.name !== undefined ? `${id}_${v.name}` : `aidenhq-anon-${id}-${service}-${createHash("sha256").update(v.target).digest("hex").slice(0, 12)}`;
+  v.name !== undefined ? `${id}_${v.name}` : `aidenhq-anon-${id}_${createHash("sha256").update(`${service}\0${v.target}`).digest("hex").slice(0, 16)}`;
 // Another service's container: the generation's name and the service's after `_`, which no app name or generation holds.
 export const serviceContainer = (id: string, gen: number, service: string) => `${containerName(id, gen)}_${service}`;
 // A check's staged images, beside its context (an upload replaces `in/`) and removed with its containers.
@@ -174,17 +176,25 @@ type AppSpecOf = Extract<LaunchSpec, { kind: "app" }>;
 function appArgs(head: string[], at: { id: string; gen: number; spec: AppSpecOf; isMain: boolean }, one: One, c: Ctx): string[] {
   const { id, gen, spec, isMain } = at;
   const resolv = `${join(c.state, "resolv.conf")}:/etc/resolv.conf:ro`;
+  const key = isMain ? "" : one.name;
+  const declared = one.volumes ?? [];
+  // A stateful app's /data is its platform volume, unless its compose file mounts a volume there itself (legacy's data).
+  const data = isMain && spec.stateful && !declared.some((v) => v.target === "/data");
+  const mounts = [...declared, ...(c.imageVolumes ?? []).filter((t) => !declared.some((v) => v.target === t) && !(data && t === "/data")).map((target) => ({ target }))];
+  const h = isMain ? undefined : spec.services?.find((x) => x.name === one.name)?.health;
   return [
-    ...head, "--restart", one.restart ?? "unless-stopped", "--cap-drop", "ALL",
+    ...head, "--restart", isMain ? "unless-stopped" : (one.restart ?? "no"), "--cap-drop", "ALL",
     ...(spec.caps ?? []).flatMap((cap) => ["--cap-add", cap]),
     // The local driver rotates by default, so an app that runs for months never fills the disk with its logs.
     "--log-driver", "local",
     ...(c.ip ? ["--ip", c.ip] : []),
-    ...(c.hosts ?? []).flatMap((h) => ["--add-host", h]),
+    ...(c.hosts ?? []).flatMap((x) => ["--add-host", x]),
     ...(c.blankLabels ?? []).flatMap((k) => ["--label", `${k}=`]),
     ...Object.entries(one.env).flatMap(([k, x]) => ["-e", `${k}=${x}`]),
-    "-v", resolv, "-v", `${secretsDir(c.state, id, gen)}:/run/secrets:ro`, ...(isMain && spec.stateful ? ["-v", `${appVolume(id)}:/data`] : []),
-    ...(one.volumes ?? []).flatMap((v) => ["-v", `${composeVolume(id, one.name, v)}:${v.target}${v.readOnly ? ":ro" : ""}`]),
+    // Another service's own healthcheck (the main service's health is the platform's probe).
+    ...(h ? (h.cmd === null ? ["--no-healthcheck"] : ["--health-cmd", h.cmd, ...(h.interval ? ["--health-interval", h.interval] : []), ...(h.timeout ? ["--health-timeout", h.timeout] : []), ...(h.retries !== undefined ? ["--health-retries", String(h.retries)] : []), ...(h.startPeriod ? ["--health-start-period", h.startPeriod] : [])]) : []),
+    "-v", resolv, "-v", `${secretsDir(c.state, id, gen)}:/run/secrets:ro`, ...(data ? ["-v", `${appVolume(id)}:/data`] : []),
+    ...mounts.flatMap((v) => ["-v", `${composeVolume(id, key, v)}:${v.target}${"readOnly" in v && v.readOnly ? ":ro" : ""}`]),
     ...(one.readOnly ? ["--read-only"] : []), ...(one.tmpfs ?? []).flatMap((t) => ["--tmpfs", t]),
     ...(one.user ? ["--user", one.user] : []), ...(one.workdir ? ["-w", one.workdir] : []),
     // docker run takes one entrypoint word; the rest go before the command (Compose's own mapping).

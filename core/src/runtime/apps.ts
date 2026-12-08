@@ -125,7 +125,7 @@ export function runOf(r: ComposeRun | null | undefined, platform: Record<string,
   return {
     env: { ...r.env, ...platform },
     ...settings(r),
-    ...(r.service !== undefined && r.services?.length ? { service: r.service, services: r.services.map((x) => ({ name: x.name, image: x.image, env: { ...x.env, ...platform }, ...settings(x), ...(x.restart ? { restart: x.restart } : {}), ...(x.late ? { late: x.late } : {}) })) } : {}),
+    ...(r.service !== undefined && r.services?.length ? { service: r.service, services: r.services.map((x) => ({ name: x.name, image: x.image, env: { ...x.env, ...platform }, ...settings(x), ...(x.restart ? { restart: x.restart } : {}), ...(x.late ? { late: x.late } : {}), ...(x.wait ? { wait: x.wait } : {}), ...(x.health ? { health: x.health } : {}) })) } : {}),
   };
 }
 

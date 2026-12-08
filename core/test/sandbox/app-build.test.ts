@@ -303,7 +303,7 @@ test("a multi-service compose file runs every service: one build per folder, a p
     "    build: .",
     '    ports: ["8080:8080"]',
     '    environment: { PROBE: "cache:6379" }',
-    "    depends_on: [cache]",
+    "    depends_on: { cache: { condition: service_healthy } }",
     "  worker:",
     "    build: .",
     '    environment: { PORT: "9000", PROBE: "web:8080,cache:6379" }',
@@ -312,6 +312,9 @@ test("a multi-service compose file runs every service: one build per folder, a p
     "    image: oven/bun:1.4.5",
     `    command: ["bun", "-e", "require('node:net').createServer((s) => s.end()).listen(6379, '0.0.0.0')"]`,
     "    volumes: [cachedata:/cache, /scratch]",
+    "    healthcheck:",
+    `      test: ["CMD", "bun", "-e", "require('node:net').connect(6379, '127.0.0.1').on('connect', () => process.exit(0)).on('error', () => process.exit(1))"]`,
+    "      interval: 1s",
     "  debug:",
     "    image: oven/bun:1.4.5",
     "    profiles: [debug]",
@@ -332,6 +335,8 @@ test("a multi-service compose file runs every service: one build per folder, a p
   expect(run.services[1]?.image).toBe(img.image);
   expect(run.services[0]?.image).toMatch(/^oven\/bun@sha256:[0-9a-f]{64}$/);
   expect(run.services[0]?.volumes).toEqual([{ name: "cachedata", target: "/cache" }, { target: "/scratch" }]);
+  // web waits for the cache to be healthy by the cache's own healthcheck.
+  expect([run.services[0]?.wait, run.services[0]?.health?.interval, run.services[0]?.health?.cmd?.startsWith("'bun' '-e'")]).toEqual(["healthy", "1s", true]);
 
   const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
   await port.start(name, 1, { image: img.image, port: 8080, health: "/", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, secrets: {}, ...runOf(run, { AIDENHQ_APP: name }) });

@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import { parse } from "yaml";
 import { z } from "zod";
-import { APP_SERVICES_MAX, AppService, AppVolume, PinnedImage, ServiceName } from "../../launcher/protocol.ts";
+import { APP_SERVICES_MAX, AppHealthcheck, AppService, AppVolume, PinnedImage, ServiceName } from "../../launcher/protocol.ts";
 import { HostRefused } from "../modhost/index.ts";
 
 // An app folder's compose file, as legacy apps-mcp read it (`docker compose config --env-file /dev/null`, then its sandbox
@@ -28,7 +28,7 @@ const Settings = {
   volumes: z.array(Volume).max(16).optional(),
 };
 // Another service of the app, its image resolved (built here, or pulled and pinned by digest), as kept with the generation.
-export const ComposeService = z.strictObject({ name: ServiceName, image: PinnedImage, ...Settings, restart: AppService.shape.restart, late: z.literal(true).optional() });
+export const ComposeService = z.strictObject({ name: ServiceName, image: PinnedImage, ...Settings, restart: AppService.shape.restart, late: z.literal(true).optional(), wait: AppService.shape.wait, health: AppService.shape.health });
 export type ComposeService = z.infer<typeof ComposeService>;
 // The main service's settings (a single-service app's are only these), and a multi-service app's main name and others.
 export const ComposeRun = z.strictObject({
@@ -41,7 +41,7 @@ export const ComposeRun = z.strictObject({
 export type ComposeRun = z.infer<typeof ComposeRun>;
 type Run = Omit<ComposeRun, "service" | "services">;
 // One service as the file says it: built from a folder of the repository, or an image pulled by its reference.
-export type ComposePart = { name: string; build?: ComposeBuild; image?: string; run: Run; restart?: string; late?: true };
+export type ComposePart = { name: string; build?: ComposeBuild; image?: string; run: Run; restart?: string; late?: true; wait?: "healthy" | "completed"; health?: z.infer<typeof AppHealthcheck> };
 // The main service (the one publishing the app's port) and the others in the order they start.
 export type Compose = { main: ComposePart; others: ComposePart[] };
 
@@ -50,9 +50,10 @@ const TARGET = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const TMPFS_OPT = /^(rw|ro|nosuid|nodev|noexec|size=[0-9]+[kmg]?|mode=[0-7]{3,4})$/;
 // An image reference a service pulls (a tag or a digest): never an option to docker.
 const IMAGE_REF = /^[a-z0-9][A-Za-z0-9._/:@-]{0,254}$/;
-// The keys legacy's policy let through that are the platform's here (read and dropped), and the ones ported.
-const PLATFORM = new Set(["ports", "expose", "healthcheck", "labels", "cap_drop", "cap_add", "security_opt", "init", "stop_grace_period", "stop_signal", "deploy", "mem_limit", "memswap_limit", "cpus", "pids_limit", "networks", "hostname", "pull_policy", "ulimits", "shm_size", "tty", "stdin_open", "platform", "profiles", "dns", "runtime"]);
-const PORTED = new Set(["build", "image", "environment", "env_file", "read_only", "tmpfs", "command", "entrypoint", "user", "working_dir", "volumes", "depends_on", "restart"]);
+// The keys legacy's policy let through that are the platform's here (read and dropped), and the ones ported (a healthcheck is
+// the main service's platform's own: only the others' run).
+const PLATFORM = new Set(["ports", "expose", "labels", "cap_drop", "cap_add", "security_opt", "init", "stop_grace_period", "stop_signal", "deploy", "mem_limit", "memswap_limit", "cpus", "pids_limit", "networks", "hostname", "pull_policy", "ulimits", "shm_size", "tty", "stdin_open", "platform", "profiles", "dns", "runtime"]);
+const PORTED = new Set(["build", "image", "environment", "env_file", "read_only", "tmpfs", "command", "entrypoint", "user", "working_dir", "volumes", "depends_on", "restart", "healthcheck"]);
 const BUILD_KEYS = new Set(["context", "dockerfile", "args", "target"]);
 // A top-level volume's keys: a plain local volume of the app's own (legacy refused an external, named or driver-backed one).
 const VOLUME_KEYS = new Set(["driver", "labels"]);
@@ -195,13 +196,36 @@ function inRepo(from: string, p: string, what: string): string {
 /** An image reference as the Docker Hub resolves it: lower-cased, without its docker.io host aliases or library/ prefix (legacy). */
 const imageName = (ref: string): string => ref.toLowerCase().replace(/^(docker\.io|index\.docker\.io|registry-1\.docker\.io)\//, "").replace(/^library\//, "");
 
-// A list, or a map's keys (compose's two forms of depends_on).
-const names = (v: unknown, what: string): string[] => {
+// depends_on's two forms: a list of names, or a map of names to their condition (compose's default: started).
+type After = { name: string; condition: "started" | "healthy" | "completed" };
+const CONDITIONS: Record<string, After["condition"]> = { service_started: "started", service_healthy: "healthy", service_completed_successfully: "completed" };
+const afterOf = (v: unknown, what: string): After[] => {
   if (v === undefined || v === null) return [];
-  if (Array.isArray(v)) return v.map((x) => (typeof x === "string" ? x : refuse(`${what} holds a value that is not a service name`)));
-  if (typeof v === "object") return Object.keys(v);
-  return refuse(`${what} is not a list or a map`);
+  if (Array.isArray(v)) return v.map((x) => (typeof x === "string" ? { name: x, condition: "started" as const } : refuse(`${what} holds a value that is not a service name`)));
+  if (typeof v !== "object") return refuse(`${what} is not a list or a map`);
+  return Object.entries(v).map(([name, c]) => {
+    const raw = z.object({ condition: z.string().optional() }).loose().catch({}).parse(c ?? {}).condition ?? "service_started";
+    return { name, condition: CONDITIONS[raw] ?? refuse(`${what}: condition ${raw.slice(0, 40)} is not service_started, service_healthy or service_completed_successfully`) };
+  });
 };
+
+// A compose healthcheck as `docker run`'s flags take it: its command as one shell line (`CMD` arguments quoted), or none.
+const quote = (a: string) => `'${a.replaceAll("'", `'\\''`)}'`;
+function healthcheckOf(svc: string, v: unknown): z.infer<typeof AppHealthcheck> | undefined {
+  if (v === undefined || v === null) return undefined;
+  const h = z.object({ test: z.union([z.string(), z.array(z.string())]).optional(), disable: z.unknown().optional(), interval: z.string().optional(), timeout: z.string().optional(), retries: z.union([z.number(), z.string()]).optional(), start_period: z.string().optional() }).strict().safeParse(v);
+  if (!h.success) refuse(`${svc}: healthcheck \`${h.error.issues[0]?.path.join(".") ?? "a key"}\` is not supported`);
+  const d = h.data ?? {};
+  const t = d.test;
+  const cmd = d.disable === true || d.disable === "true" || (Array.isArray(t) && t[0] === "NONE") ? null
+    : typeof t === "string" ? t
+    : Array.isArray(t) && t[0] === "CMD-SHELL" ? t.slice(1).join(" ")
+    : Array.isArray(t) && t[0] === "CMD" ? t.slice(1).map(quote).join(" ")
+    : refuse(`${svc}: healthcheck test is not CMD, CMD-SHELL, NONE or a command line`);
+  const out = { cmd, ...(d.interval ? { interval: d.interval } : {}), ...(d.timeout ? { timeout: d.timeout } : {}), ...(d.retries !== undefined ? { retries: Number(d.retries) } : {}), ...(d.start_period ? { startPeriod: d.start_period } : {}) };
+  const ok = AppHealthcheck.safeParse(out);
+  return ok.success ? ok.data : refuse(`${svc}: healthcheck ${ok.error.issues[0]?.path.join(".") ?? ""}: ${ok.error.issues[0]?.message ?? "not allowed"}`);
+}
 
 /** One service's mounts: named and anonymous volumes, and long-form tmpfs ones. A host path is refused: an app's files come from its image. */
 function mounts(svc: string, v: unknown, declared: Set<string>): { volumes: z.infer<typeof Volume>[]; tmpfs: string[] } {
@@ -227,7 +251,7 @@ function mounts(svc: string, v: unknown, declared: Set<string>): { volumes: z.in
     const { type = "volume", source, target, read_only } = long.data ?? { target: "" };
     for (const k of Object.keys(long.data ?? {})) if (!["type", "source", "target", "read_only", "volume", "tmpfs"].includes(k)) refuse(`${svc}: volume \`${k}\` is not supported`);
     if (type === "tmpfs") tmpfs.push(target);
-    else if (type === "volume" && source === undefined) volumes.push({ target });
+    else if (type === "volume" && source === undefined) volumes.push({ target, ...(read_only === true || read_only === "true" ? { read_only: true as const } : {}) });
     else if (type === "volume" && source !== undefined) named(source, target, read_only === true || read_only === "true");
     else refuse(`${svc}: a ${type.slice(0, 20)} mount is not supported: an app's files come from its image; keep data in a named volume`);
   }
@@ -236,7 +260,7 @@ function mounts(svc: string, v: unknown, declared: Set<string>): { volumes: z.in
 }
 
 /** One service, from its declaration in the file at `dir`. */
-async function service(name: string, declared: Record<string, unknown>, dir: string, read: (path: string) => Promise<string | undefined>, volumeKeys: Set<string>): Promise<ComposePart & { after: string[]; port?: number }> {
+async function service(name: string, declared: Record<string, unknown>, dir: string, read: (path: string) => Promise<string | undefined>, volumeKeys: Set<string>): Promise<ComposePart & { after: After[]; port?: number }> {
   if (!ServiceName.safeParse(name).success) refuse(`service ${name.slice(0, 40)}: a service name is 1-63 of [A-Za-z0-9_.-]`);
   // edge-<app> names an app to the apps' door; a service name is a host name on the app's network too.
   if (name.startsWith("edge-")) refuse(`${name}: a service name starting with edge- is the platform's`);
@@ -322,7 +346,8 @@ async function service(name: string, declared: Record<string, unknown>, dir: str
   if (restart !== undefined && !AppService.shape.restart.safeParse(restart).success) refuse(`${name}: restart ${restart.slice(0, 40)} is not no, always, on-failure or unless-stopped`);
   const checked = z.strictObject(Settings).safeParse(run);
   if (!checked.success) refuse(`${name}: ${checked.error.issues[0]?.path.join(".") ?? "a value"}: ${checked.error.issues[0]?.message ?? "not allowed"}`);
-  return { name, ...(build ? { build } : {}), ...(image ? { image } : {}), run, ...(restart ? { restart } : {}), after: names(svc.depends_on, `${name}'s depends_on`), ...(port !== undefined ? { port } : {}) };
+  const health = healthcheckOf(name, svc.healthcheck);
+  return { name, ...(build ? { build } : {}), ...(image ? { image } : {}), run, ...(restart ? { restart } : {}), ...(health ? { health } : {}), after: afterOf(svc.depends_on, `${name}'s depends_on`), ...(port !== undefined ? { port } : {}) };
 }
 
 /**
@@ -353,17 +378,24 @@ export async function parseCompose(text: string, dir: string, read: (path: strin
   const main = publishing[0] ?? (all.length === 1 ? all[0] : all.find((s) => s.name === o.healthHost)) ?? refuse("no service publishes the app's port: publish the web service's port (ports: [\"<port>:<port>\"])");
   // depends_on orders the starts, as compose does (the platform's own health checks the app, not the file's healthcheck).
   const byName = new Map(all.map((s) => [s.name, s]));
-  for (const s of all) for (const a of s.after) if (!byName.has(a)) refuse(`${s.name} depends on ${a.slice(0, 40)}, which is not a service the app runs`);
+  for (const s of all) for (const { name: a } of s.after) if (!byName.has(a)) refuse(`${s.name} depends on ${a.slice(0, 40)}, which is not a service the app runs`);
   const order: string[] = [];
   const visit = (n: string, path: string[]) => {
     if (order.includes(n)) return;
     if (path.includes(n)) refuse(`depends_on goes round: ${[...path, n].join(" -> ")}`);
-    for (const a of byName.get(n)?.after ?? []) visit(a, [...path, n]);
+    for (const a of byName.get(n)?.after ?? []) visit(a.name, [...path, n]);
     order.push(n);
   };
   for (const s of all) visit(s.name, []);
-  const dependsOnMain = (n: string, seen = new Set<string>()): boolean => !seen.has(n) && (seen.add(n), (byName.get(n)?.after ?? []).some((a) => a === main.name || dependsOnMain(a, seen)));
-  const part = (s: (typeof all)[number]): ComposePart => ({ name: s.name, ...(s.build ? { build: s.build } : {}), ...(s.image ? { image: s.image } : {}), run: s.port !== undefined ? { ...s.run, port: s.port } : s.run, ...(s.restart && s !== main ? { restart: s.restart } : {}) });
+  const dependsOnMain = (n: string, seen = new Set<string>()): boolean => !seen.has(n) && (seen.add(n), (byName.get(n)?.after ?? []).some((a) => a.name === main.name || dependsOnMain(a.name, seen)));
+  // What later services wait for on each: its finishing well over its being healthy (the main service's health is the platform's).
+  const waits = new Map<string, "healthy" | "completed">();
+  for (const s of all) for (const a of s.after) if (a.condition !== "started" && waits.get(a.name) !== "completed") waits.set(a.name, a.condition);
+  const part = (s: (typeof all)[number]): ComposePart => {
+    if (s === main) return { name: s.name, ...(s.build ? { build: s.build } : {}), ...(s.image ? { image: s.image } : {}), run: s.port !== undefined ? { ...s.run, port: s.port } : s.run };
+    const wait = waits.get(s.name);
+    return { name: s.name, ...(s.build ? { build: s.build } : {}), ...(s.image ? { image: s.image } : {}), run: s.run, ...(s.restart ? { restart: s.restart } : {}), ...(s.health ? { health: s.health } : {}), ...(wait ? { wait } : {}) };
+  };
   const others = order.filter((n) => n !== main.name).map((n) => byName.get(n)).filter((s) => s !== undefined).map((s) => ({ ...part(s), ...(dependsOnMain(s.name) ? { late: true as const } : {}) }));
   return { main: part(main), others };
 }

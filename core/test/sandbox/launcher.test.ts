@@ -615,9 +615,11 @@ test("a multi-service app runs each service as a container of its generation: th
   const name = `${RUN}m`, img = appImage(7), port = apps(), id = `app-${name}`;
   // A volume legacy compose left for this app (its project and key): the new generation mounts it where it is.
   sh("docker", ["volume", "create", "--label", `com.docker.compose.project=${id}`, "--label", "com.docker.compose.volume=old", `${id}_old`]);
-  const spec = (services: AppSpec["services"]) => appSpec(img, { service: "web", volumes: [{ name: "store", target: "/store" }, { name: "old", target: "/old" }], env: { PROBE: "cache:9100,gate:7000" }, services });
+  const spec = (services: AppSpec["services"]) => appSpec(img, { service: "web", stateful: true, volumes: [{ name: "store", target: "/data" }, { name: "old", target: "/old" }], env: { PROBE: "cache:9100,gate:7000" }, services });
   const sidecars = (cacheImage = img): AppSpec["services"] => [
-    { name: "cache", image: cacheImage, env: { PORT: "9100", PROBE: "web:8080" }, volumes: [{ target: "/scratch" }] },
+    // A one-shot the rest wait for: it finishes well before they start, and counts as done, not down.
+    { name: "migrate", image: img, env: {}, entrypoint: ["bun", "-e", "console.log('migrated')"], wait: "completed" },
+    { name: "cache", image: cacheImage, env: { PORT: "9100", PROBE: "web:8080" }, volumes: [{ target: "/scratch" }], restart: "unless-stopped" },
     // It depends on web, so it starts after it, and finds it.
     { name: "worker", image: img, env: { PORT: "9000", PROBE: "web:8080,cache:9100,postgres:5432" }, late: true },
   ];
@@ -633,25 +635,30 @@ test("a multi-service app runs each service as a container of its generation: th
   expect(port.logs(name, { service: "nope" })).rejects.toThrow("no_service");
   const s = await until("every service to run", async () => {
     const x = await port.status(name);
-    return x?.state === "running" && x.services?.every((v) => v.state === "running") ? x : undefined;
+    return x?.state === "running" && x.services?.length === 4 ? x : undefined;
   });
-  expect(s.services?.map((v) => v.name)).toEqual(["web", "cache", "worker"]);
+  expect(s.services?.map((v) => [v.name, v.state])).toEqual([["web", "running"], ["migrate", "exited"], ["cache", "running"], ["worker", "running"]]);
+  expect(await port.logs(name, { service: "migrate" })).toContain("migrated");
   expect((await port.stats?.())?.[name]).toMatchObject({ mem_limit_bytes: 3 * 256 * 1024 * 1024 });
-  // Each service is hardened as the main one is.
-  for (const c of [appContainer(name, 1), `${appContainer(name, 1)}_cache`, `${appContainer(name, 1)}_worker`])
-    expect(sh("docker", ["inspect", "-f", "{{json .HostConfig.CapDrop}}|{{json .HostConfig.SecurityOpt}}|{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.Memory}}", c]).trim()).toMatch(/^\["(CAP_)?ALL"\]\|\["no-new-privileges"\]\|unless-stopped\|268435456$/);
+  // Each service is hardened as the main one is; a service keeps the file's restart policy (compose's default: none).
+  for (const [c, policy] of [[appContainer(name, 1), "unless-stopped"], [`${appContainer(name, 1)}_cache`, "unless-stopped"], [`${appContainer(name, 1)}_worker`, "no"]])
+    expect(sh("docker", ["inspect", "-f", "{{json .HostConfig.CapDrop}}|{{json .HostConfig.SecurityOpt}}|{{.HostConfig.RestartPolicy.Name}}|{{.HostConfig.Memory}}", c ?? ""]).trim()).toMatch(new RegExp(`^\\["(CAP_)?ALL"\\]\\|\\["no-new-privileges"\\]\\|${policy}\\|268435456$`));
   const volumes = () => sh("docker", ["volume", "ls", "-q"]).split("\n").filter((v) => v.includes(name)).sort();
-  expect(volumes()).toEqual([`${id}_old`, `${id}_store`, expect.stringMatching(new RegExp(`^aidenhq-anon-${id}-cache-[0-9a-f]{12}$`))].sort());
+  // The compose file's own volume at /data is mounted there, not the platform's (Docker takes one mount per path).
+  expect(sh("docker", ["inspect", "-f", '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}', appContainer(name, 1)]).trim()).toBe(`${id}_store`);
+  expect(volumes()).toEqual([`aidenhq-${id}-data`, `${id}_old`, `${id}_store`, expect.stringMatching(new RegExp(`^aidenhq-anon-${id}_[0-9a-f]{16}$`))].sort());
   // A new generation replaces every container and keeps every volume.
   await port.start(name, 2, spec(sidecars()));
-  expect(sh("docker", ["ps", "-a", "--format", "{{.Names}}", "--filter", `name=aidenhq-sbx-app-${name}-g`]).split("\n").filter(Boolean).sort()).toEqual([appContainer(name, 2), `${appContainer(name, 2)}_cache`, `${appContainer(name, 2)}_worker`]);
-  expect(volumes().length).toBe(3);
+  expect(sh("docker", ["ps", "-a", "--format", "{{.Names}}", "--filter", `name=aidenhq-sbx-app-${name}-g`]).split("\n").filter(Boolean).sort()).toEqual([appContainer(name, 2), `${appContainer(name, 2)}_cache`, `${appContainer(name, 2)}_migrate`, `${appContainer(name, 2)}_worker`]);
+  expect(volumes().length).toBe(4);
   // A replacement one of whose services does not start leaves every service of the running generation serving.
   expect(port.start(name, 3, spec(sidecars(appImage(8, "nosuchuser"))))).rejects.toThrow("docker_run_failed");
   expect(await until("generation 2 to run again", async () => {
     const x = await port.status(name);
-    return x?.state === "running" && x.services?.every((v) => v.state === "running") ? x : undefined;
+    return x?.state === "running" ? x : undefined;
   })).toMatchObject({ gen: 2 });
+  // Only what ran comes back: the finished one-shot is not run again.
+  expect(sh("docker", ["logs", `${appContainer(name, 2)}_migrate`]).match(/migrated/g)?.length).toBe(1);
   expect(sh("docker", ["ps", "-a", "--format", "{{.Names}}", "--filter", `name=aidenhq-sbx-app-${name}-g3`]).trim()).toBe("");
   // A service may not take a name the network's members or the app's own services hold.
   for (const bad of [[{ name: "gate", image: img, env: {} }], [{ name: "web", image: img, env: {} }]]) {

@@ -10,7 +10,7 @@ import { type Box, boxes, docker, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { claimAddresses, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, serviceArgs, serviceContainer, sessionSecrets } from "./kinds.ts";
-import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, PinnedImage, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, LABEL, PRODUCT_OUT_OF_SCOPE } from "./protocol.ts";
+import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, AppVolume, PinnedImage, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, LABEL, PRODUCT_OUT_OF_SCOPE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
 import { ciNetworkReady, runnerBusy, startRunner } from "./runner.ts";
@@ -63,6 +63,8 @@ const CKPT_FILES = ["state.bundle", "harness.tar", "manifest.json"];
 // A `docker run` may pull its image first.
 const RUN_MS = 10 * 60_000;
 const HEALTH_MS = 2000;
+// How long a start waits for a service others depend on to be healthy or finished (compose waited without a bound).
+const WAIT_MS = 120_000;
 // One `docker stats --format '{{json .}}'` line: "1.25%", "12.5MiB / 512MiB".
 const StatsLine = z.object({ Name: z.string(), CPUPerc: z.string(), MemUsage: z.string() });
 const UNITS: Record<string, number> = { B: 1, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12, KIB: 1024, MIB: 1024 ** 2, GIB: 1024 ** 3, TIB: 1024 ** 4 };
@@ -435,6 +437,8 @@ export function controlServer(cfg: Config, runtime: string) {
     const kept = have.filter((b) => b.kind === "app" && b.state !== "created" && b.gen < gen);
     // The replaced generation's addresses, taken by the new one only when nothing else is free: its main's last of all.
     const old = spec.kind === "app" ? await addressesOf(kept.filter((b) => b.state === "running"), appNetwork(id)) : new Map<string, string>();
+    // What a failed replacement starts again: only what ran before it.
+    const back = kept.filter((b) => b.state === "running");
     for (const b of kept) await stopBox(b.name);
     for (const b of have.filter((x) => !kept.includes(x))) await rmBox(b.name);
     const out = freshOut(id, gen, spec.kind);
@@ -467,11 +471,12 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     // A job on an app's network takes an address none of the app's containers holds, so a stopped service gets its own back.
     const onAppNet = spec.kind === "job" && spec.network !== "boxes" && "app" in spec.network ? appRunId(spec.network.app) : undefined;
+    // The replaced main's address stays out of reach: a route the gate still holds must never reach a new, unchecked container.
     const prev = latest(kept), prevMain = prev ? old.get(prev.name) : undefined;
-    const last = [...[...old.entries()].filter(([n]) => n !== prev?.name).map(([, ip]) => ip), ...(prevMain ? [prevMain] : [])];
+    const last = [...old.entries()].filter(([n]) => n !== prev?.name).map(([, ip]) => ip);
     const noAddress = (e: unknown) => new Problem(503, "busy", e instanceof Error ? e.message : String(e));
     const claim = spec.kind === "app"
-      ? await claimAddresses(appNetwork(id), 1 + (spec.services?.length ?? 0), { last }).catch((e: unknown) => restore(kept, noAddress(e)))
+      ? await claimAddresses(appNetwork(id), 1 + (spec.services?.length ?? 0), { last, reserved: prevMain ? [prevMain] : [] }).catch((e: unknown) => restore(back, noAddress(e)))
       : onAppNet ? await claimAddresses(appNetwork(onAppNet), 1, { reserved: [...(await addressesOf(await boxes(onAppNet), appNetwork(onAppNet), true)).values()] }).catch((e: unknown) => {
           throw noAddress(e);
         })
@@ -489,14 +494,17 @@ export function controlServer(cfg: Config, runtime: string) {
         const [mainIp = "", ...others] = claim?.ips ?? [];
         const services = spec.services ?? [];
         const hosts = [...app.hosts, ...(spec.service ? [`${spec.service}:${mainIp}`] : []), ...services.map((x, i) => `${x.name}:${others[i] ?? ""}`)];
-        const one = (x: (typeof services)[number], i: number) => run(serviceContainer(id, gen, x.name), serviceArgs(id, gen, { ...spec, one: x }, { ...base, hosts, blankLabels: app.blank.get(x.image) ?? [], ip: others[i] ?? "" }));
+        const one = async (x: (typeof services)[number], i: number) => {
+          await run(serviceContainer(id, gen, x.name), serviceArgs(id, gen, { ...spec, one: x }, { ...base, hosts, blankLabels: app.blank.get(x.image) ?? [], imageVolumes: app.volumes.get(x.image) ?? [], ip: others[i] ?? "" }));
+          if (x.wait) await waitFor(serviceContainer(id, gen, x.name), x.name, x.wait);
+        };
         for (const [i, x] of services.entries()) if (!x.late) await one(x, i);
-        await run(containerName(id, gen), runArgs(id, gen, spec, { ...base, hosts, blankLabels: app.blank.get(spec.image) ?? [], ip: mainIp }));
+        await run(containerName(id, gen), runArgs(id, gen, spec, { ...base, hosts, blankLabels: app.blank.get(spec.image) ?? [], imageVolumes: app.volumes.get(spec.image) ?? [], ip: mainIp }));
         for (const [i, x] of services.entries()) if (x.late) await one(x, i);
       } else await run(containerName(id, gen), runArgs(id, gen, spec, { ...base, ...(app ? { hosts: app.hosts } : {}), ...(claim ? { ip: claim.ips[0] ?? "" } : {}) }));
     } catch (e) {
       for (const n of made) await removeBox(n);
-      await restore(kept, e instanceof Refused ? new Problem(400, "refused", e.message) : e);
+      await restore(back, e instanceof Refused ? new Problem(400, "refused", e.message) : e);
     } finally {
       claim?.release();
       if (envFile) rmSync(envFile, { force: true });
@@ -508,14 +516,32 @@ export function controlServer(cfg: Config, runtime: string) {
     return view(now);
   }
 
-  // A replacement that did not start: the replaced generation (every container of it) starts again, and the failure stands.
-  async function restore(kept: Box[], e: unknown): Promise<never> {
-    const back = latest(kept);
-    for (const b of kept.filter((x) => x.gen === back?.gen).sort((a, b) => Number(a.service === null) - Number(b.service === null))) {
+  // A replacement that did not start: what the replaced generation ran starts again (its other services first, as they
+  // started), and the failure stands, saying what did not come back.
+  async function restore(running: Box[], e: unknown): Promise<never> {
+    const lost: string[] = [];
+    for (const b of [...running].sort((a, b) => Number(a.service === null) - Number(b.service === null))) {
       const r = await docker(["start", b.name], { timeoutMs: 30_000 });
-      if (r.exitCode !== 0) console.error(`launcher: restarting ${b.name} after a failed replacement failed: ${r.stderr.trim().slice(0, 300)}`);
+      if (r.exitCode !== 0) lost.push(`${b.name}: ${r.stderr.trim().slice(0, 200)}`);
     }
+    if (lost.length && e instanceof Problem) throw new Problem(e.status, e.code, `${e.message}; the running generation did not start again: ${lost.join("; ")}`);
     throw e;
+  }
+
+  // A service a later one waits on: healthy (its healthcheck) or finished well, within a bound, else the start fails.
+  async function waitFor(name: string, service: string, want: "healthy" | "completed") {
+    for (const end = Date.now() + WAIT_MS; ; await new Promise((r) => setTimeout(r, 1000))) {
+      const r = await docker(["inspect", "-f", "{{.State.Status}} {{.State.ExitCode}} {{if .State.Health}}{{.State.Health.Status}}{{end}}", name]);
+      const [status = "", code = "", health = ""] = r.stdout.trim().split(" ");
+      if (want === "completed" && status === "exited") {
+        if (code === "0") return;
+        throw new Problem(500, "docker_run_failed", `service ${service} exited ${code} before the services that wait on it could start`);
+      }
+      if (want === "healthy" && health === "healthy") return;
+      if (want === "healthy" && (health === "unhealthy" || (r.exitCode === 0 && !health))) throw new Problem(500, "docker_run_failed", `service ${service} ${health ? "is unhealthy" : "has no healthcheck"}, and a later service waits for it to be healthy`);
+      if (want === "healthy" && status === "exited") throw new Problem(500, "docker_run_failed", `service ${service} exited ${code} before it was healthy`);
+      if (Date.now() > end) throw new Problem(500, "docker_run_failed", `service ${service} was not ${want} within ${WAIT_MS / 1000} s`);
+    }
   }
 
   // Each container's address on `network`: the one it holds now, or (`fixed`) the one it was given to keep (a stopped one too).
@@ -571,7 +597,7 @@ export function controlServer(cfg: Config, runtime: string) {
     // inherits its image's labels. The launcher finds its boxes by its own labels, so an image carrying one is refused before
     // anything is replaced; Docker Compose's (a base image built by compose has them) are blanked at run, so the app never
     // passes for a release service (compose matches a project by its value).
-    const blank = new Map<string, string[]>();
+    const blank = new Map<string, string[]>(), volumes = new Map<string, string[]>();
     for (const image of new Set([spec.image, ...(spec.services ?? []).map((x) => x.image)])) {
       if ((await docker(["image", "inspect", image])).exitCode !== 0) {
         const p = await docker(["pull", image], { timeoutMs: RUN_MS });
@@ -582,12 +608,16 @@ export function controlServer(cfg: Config, runtime: string) {
       const taken = keys.find((k) => k.startsWith("aidenhq.") && !IMAGE_LABELS.has(k));
       if (labels.exitCode !== 0 || taken) throw new Problem(400, "refused", taken ? `image ${image} carries the label ${taken}, which only the launcher sets` : `image ${image} could not be read`);
       blank.set(image, keys.filter((k) => k.startsWith("com.docker.compose.")));
+      // The image's own VOLUME paths: each the service's anonymous volume, kept across generations as compose kept it.
+      const declared = await docker(["image", "inspect", "-f", "{{json .Config.Volumes}}", image]);
+      volumes.set(image, Object.keys(z.record(z.string(), z.unknown()).nullable().catch(null).parse(JSON.parse(declared.stdout.trim() || "null")) ?? {}).filter((t) => AppVolume.shape.target.safeParse(t).success));
     }
     const subnet = await ensureAppNetwork(appNetwork(id), id, cfg.apps.pool, cfg.apps.members);
     if (spec.stateful) await ensureVolume(id, appVolume(id));
-    for (const x of [{ name: spec.service ?? "", volumes: spec.volumes }, ...(spec.services ?? [])]) for (const v of x.volumes ?? []) await ensureVolume(id, composeVolume(id, x.name, v), v.name);
+    for (const [key, x] of [["", { image: spec.image, volumes: spec.volumes }] as const, ...(spec.services ?? []).map((x) => [x.name, x] as const)])
+      for (const v of [...(x.volumes ?? []), ...(volumes.get(x.image) ?? []).map((target): AppVolume => ({ target }))]) await ensureVolume(id, composeVolume(id, key, v), v.name);
     writeSecrets(id, gen, spec.secrets);
-    return { hosts: memberHosts(subnet, cfg.apps.members), blank };
+    return { hosts: memberHosts(subnet, cfg.apps.members), blank, volumes };
   }
 
   // A volume of the app's own: made with its label, or one it already holds. A named compose volume legacy compose made for
@@ -606,13 +636,16 @@ export function controlServer(cfg: Config, runtime: string) {
     if (l[EXTRA.app] !== id && !legacy) throw new Problem(409, "volume_taken", `volume ${name} is not this app's`);
   }
 
-  // Every volume the app holds (its own label, or legacy compose's project), removed with the app.
+  // Every volume the app holds (its own label, or a legacy compose volume it would adopt), removed with the app.
   async function appVolumes(id: string): Promise<string[]> {
     const out: string[] = [];
     for (const label of [`${EXTRA.app}=${id}`, `${COMPOSE_PROJECT}=${id}`]) {
-      const r = await docker(["volume", "ls", "-q", "--filter", `label=${label}`]);
+      const r = await docker(["volume", "ls", "--format", "{{.Name}} {{.Driver}}", "--filter", `label=${label}`]);
       if (r.exitCode !== 0) throw new Problem(500, "docker_volume_failed", r.stderr.trim());
-      out.push(...r.stdout.split("\n").filter(Boolean));
+      for (const line of r.stdout.split("\n").filter(Boolean)) {
+        const [name = "", driver = ""] = line.split(" ");
+        if (label.startsWith(EXTRA.app) || (name.startsWith(`${id}_`) && driver === "local")) out.push(name);
+      }
     }
     return [...new Set(out)];
   }
@@ -667,7 +700,11 @@ export function controlServer(cfg: Config, runtime: string) {
     const one = (name: string, x: Box | undefined) => ({ name, state: !x || x.state === "created" ? ("missing" as const) : x.state, restarts: x?.restarts ?? 0, exitCode: x?.exitCode ?? null, oom: x?.oom ?? false });
     const services = [one(main, b), ...expected.map((n) => one(n, all.find((x) => x.service === n)))];
     const done = (s: (typeof services)[number], n: string) => s.state === "exited" && s.exitCode === 0 && !/^(always|unless-stopped)$/.test(all.find((x) => x.service === n)?.policy ?? "unless-stopped");
-    const down = services.filter((s, i) => s.state !== "running" && !(i > 0 && done(s, s.name)));
+    // Docker's own word: a paused or restarting service is not up, though it counts as a running container.
+    const live = await docker(["inspect", "-f", "{{.Name}} {{.State.Status}}", ...all.map((x) => x.name)]);
+    const up = new Set(live.stdout.split("\n").flatMap((l) => (l.endsWith(" running") ? [l.slice(1, -" running".length)] : [])));
+    const nameOf = (i: number) => (i === 0 ? b.name : (all.find((x) => x.service === expected[i - 1])?.name ?? ""));
+    const down = services.filter((s, i) => !(s.state === "running" && up.has(nameOf(i))) && !(i > 0 && done(s, s.name)));
     const first = down[0];
     return {
       gen: b.gen, state: first?.state ?? "running", healthy: answers && !down.length, restarts: services.reduce((t, s) => t + s.restarts, 0),
@@ -901,9 +938,13 @@ export function controlServer(cfg: Config, runtime: string) {
     if (m === "POST" && p === "/app-pulls") {
       const ref = PullRef.parse(z.strictObject({ ref: z.string() }).parse(JSON.parse((await body(req, JSON_MAX)).toString("utf8"))).ref);
       if (PinnedImage.safeParse(ref).success) return json(res, 200, { image: ref });
-      const pulled = await docker(["pull", ref], { timeoutMs: RUN_MS });
-      if (pulled.exitCode !== 0) throw new Problem(502, "pull_failed", `pulling ${ref}: ${pulled.stderr.trim().slice(0, 300)}`);
-      const r = await docker(["image", "inspect", "-f", "{{json .RepoDigests}}", ref]);
+      // Pulled only when missing here (compose's own pull policy, legacy's).
+      let r = await docker(["image", "inspect", "-f", "{{json .RepoDigests}}", ref]);
+      if (r.exitCode !== 0) {
+        const pulled = await docker(["pull", ref], { timeoutMs: RUN_MS });
+        if (pulled.exitCode !== 0) throw new Problem(502, "pull_failed", `pulling ${ref}: ${pulled.stderr.trim().slice(0, 300)}`);
+        r = await docker(["image", "inspect", "-f", "{{json .RepoDigests}}", ref]);
+      }
       const digests = r.exitCode === 0 ? (z.array(z.string()).nullable().parse(JSON.parse(r.stdout.trim() || "null")) ?? []) : [];
       const repo = (x: string) => x.replace(/@.*$/, "").replace(/:[^/:]*$/, "").replace(/^(docker\.io|index\.docker\.io|registry-1\.docker\.io)\//, "").replace(/^library\//, "");
       const pinned = digests.find((d) => repo(d) === repo(ref));

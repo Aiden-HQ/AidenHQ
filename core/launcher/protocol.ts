@@ -156,8 +156,11 @@ const Settings = {
   volumes: z.array(AppVolume).max(16).optional(),
 };
 // Another service of a multi-service app (a worker, a cache, a database): its own container of the generation, on the app's
-// network only, with the app's limits, capabilities, isolation and secrets. `restart` is the file's (default the platform's
-// unless-stopped); `late`: it depends on the main service, so it starts after it.
+// network only, with the app's limits, capabilities, isolation and secrets. `restart` is the file's (compose's default: no);
+// `late`: it depends on the main service, so it starts after it; `wait`: a later service depends on it being healthy (its
+// `health`, or its image's own) or having finished well, so the start waits for that; `health`: its compose healthcheck.
+export const Duration = z.string().regex(/^([0-9]{1,6}(ns|us|ms|s|m|h))+$/, "a duration like 10s or 1m30s");
+export const AppHealthcheck = z.strictObject({ cmd: z.string().min(1).max(4096).nullable(), interval: Duration.optional(), timeout: Duration.optional(), retries: z.number().int().min(0).max(1000).optional(), startPeriod: Duration.optional() });
 export const AppService = z.strictObject({
   name: ServiceName,
   image: PinnedImage,
@@ -165,6 +168,8 @@ export const AppService = z.strictObject({
   ...Settings,
   restart: z.string().regex(/^(no|always|unless-stopped|on-failure(:[0-9]{1,3})?)$/).optional(),
   late: z.literal(true).optional(),
+  wait: z.enum(["healthy", "completed"]).optional(),
+  health: AppHealthcheck.optional(),
 });
 export type AppService = z.infer<typeof AppService>;
 // An app network's container addresses (appnet.ts) hold one generation's services and the page renders that join it.
