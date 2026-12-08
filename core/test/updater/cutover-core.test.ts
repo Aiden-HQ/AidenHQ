@@ -77,8 +77,8 @@ function legacyFake(): LegacyHost {
   };
 }
 
-function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: number; out: string; err: string } | undefined; hold?: (line: string) => Promise<void> | undefined } = {}) {
-  const { fail, hold } = o;
+function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: number; out: string; err: string } | undefined; now?: () => number } = {}) {
+  const fail = o.fail;
   const tmp = mkdtempSync(join(tmpdir(), "cutover-core-"));
   const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
   const roots = { etc: join(tmp, "etc"), home: join(tmp, "root"), run: join(tmp, "tmpfs") };
@@ -93,7 +93,6 @@ function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: numbe
   const exec: Exec = async (argv, o = {}) => {
     calls.push({ argv, phase, ...(o.env ? { env: o.env } : {}) });
     const line = argv.join(" ");
-    await hold?.(line);
     const failed = fail?.(line);
     if (failed) return failed;
     if (line.startsWith("systemd-creds has-tpm2")) return { code: 0, out: "no\n", err: "" };
@@ -117,6 +116,7 @@ function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: numbe
     paths, exec, apparmorDir: join(tmp, "apparmor"), computerNet: join(tmp, "computer-net.sh"), daemonFile: join(roots.etc, "docker", "daemon.json"),
     state: async () => ({ exposure: { mode: "local", lan: false }, launcher: true }),
     verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined,
+    ...(o.now ? { now: o.now } : {}),
   });
   let updaters = 0;
   let exposures = 0;
@@ -158,26 +158,22 @@ function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: numbe
 const BEFORE = new Set(["checked", "installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"]);
 
 describe("the new core's cutover adapter", () => {
-  test("the held kernel is prepared before the first stage asks its control socket", async () => {
-    // The first readiness probe stays pending until released: no import stage may start meanwhile.
-    let release = () => {};
-    const gate = new Promise<void>((r) => (release = r));
-    let held = false;
-    const t = setup({ hold: (line) => (!held && line.includes("kernel aidenhq prepared") ? ((held = true), gate) : undefined) });
+  test("no import stage runs until the held kernel is prepared", async () => {
+    const t = setup();
+    expect((await t.run()).phase).toBe("good");
     const line = (c: { argv: string[] }) => c.argv.join(" ");
-    const isPre = (c: { argv: string[] }) => c.argv.includes("--stage") && c.argv.includes("pre");
-    const done = t.run();
-    for (let i = 0; i < 500 && !held; i++) await new Promise((r) => setTimeout(r, 10));
-    expect(held).toBe(true);
-    await new Promise((r) => setTimeout(r, 100));
-    expect(t.calls.some(isPre)).toBe(false);
-    release();
-    expect((await done).phase).toBe("good");
     const up = t.calls.findIndex((c) => line(c).includes("up -d kernel"));
     const prepared = t.calls.findIndex((c, i) => i > up && line(c).includes("kernel aidenhq prepared"));
     expect(up).toBeGreaterThan(-1);
     expect(prepared).toBeGreaterThan(up);
-    expect(t.calls.findIndex(isPre)).toBeGreaterThan(prepared);
+    expect(t.calls.findIndex((c) => c.argv.includes("--stage") && c.argv.includes("pre"))).toBeGreaterThan(prepared);
+
+    // A held kernel that never gets prepared: its wait runs out (the clock jumps past it) and no stage ever asks its socket.
+    let clock = 0;
+    const never = setup({ fail: (l) => (l.includes("kernel aidenhq prepared") ? { code: 1, out: "", err: "not prepared" } : undefined), now: () => (clock += 3_600_000) });
+    expect((await never.run()).phase).not.toBe("good");
+    expect(never.calls.some((c) => line(c).includes("kernel aidenhq prepared"))).toBe(true);
+    expect(never.calls.some((c) => c.argv.includes("--stage"))).toBe(false);
   });
 
   test("legacy's app volume is copied read-only into the new app's own, before the tail and with the host's facts", async () => {
