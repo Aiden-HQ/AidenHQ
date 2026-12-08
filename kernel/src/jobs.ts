@@ -902,6 +902,17 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       stopRunning({ job: id }, "");
       return view(row(id)!);
     },
+    /**
+     * Settles an ended job: the dispatcher's acknowledgement, written when the kernel itself must stop following it (a routine
+     * range released past the grace still names it). A live job is refused like `ack`; a dispatcher already acked keeps its own.
+     */
+    settle(id: string) {
+      const r = row(id);
+      if (!r) return undefined;
+      if (r.state === "admitted" || r.state === "running") throw new Error(`job ${id} is still ${r.state}`);
+      db.prepare("UPDATE jobs SET acked = ? WHERE id = ? AND acked IS NULL").run(Date.now(), id);
+      return view(row(id)!);
+    },
     /** A followed run's turn state: `seen` when its engine reports turn boundaries itself (`turn` events), else asked-since-answered
      * (only meaningful for an engine that reports each result's cost); undefined for a run no watcher follows. */
     turnState: (id: string) => watchers.get(id)?.turnState(),

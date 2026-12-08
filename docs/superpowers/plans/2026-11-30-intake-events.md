@@ -375,7 +375,10 @@ A page runs in five steps:
       failure re-skips it rather than looping.
     - A fired range's run is ended once its job is gone and settled (or, with no job row, once `JOB_GRACE_MS` has passed and
       the task is not open), never while a wake for its task is queued. An ended job the dispatcher never acknowledged (its
-      outcome post keeps failing, so no ack follows) is released past `JOB_GRACE_MS`, with the job stopped first.
+      outcome post keeps failing, so no ack follows) is released past `JOB_GRACE_MS`, with the job stopped and settled first
+      (stop reaches only a live job, so the ended row is acknowledged too, leaving a dispatcher still retrying its post nothing
+      to follow). A reader's skip reopens in the same store transaction that checks it has no live range, so a wake cutting a
+      new range meanwhile cannot leave two.
   - `release(task)` returns a range whose task dispatch cancelled (as coalesced or stale) to `open`, with no try counted.
   - `bound(task): boolean`.
   - The `routine_events({ after?: number, ack?: number })` tool. Its description: "Read the events since this routine last

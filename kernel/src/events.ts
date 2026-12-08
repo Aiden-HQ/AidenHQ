@@ -130,6 +130,9 @@ export function createEvents(o: {
   issue: (id: string) => Promise<{ status: string } | undefined>;
   /** Stops a task's newest run (a no-op once it ended): a fired range released after the grace must have nothing posting into it. */
   stop?: (job: string) => unknown;
+  /** Settles an ended job (the dispatcher's `aidenhq` ack), so a dispatcher still retrying its outcome post finds it acknowledged and
+   * leaves it alone. `stop` alone never reaches an ended job: it only ends an admitted one or cancels a followed running one. */
+  settle?: (job: string) => unknown;
   /** The summon path (summon.ts): whether `module` attests its connection, and whether it takes an event (inside a kernel.db transaction). */
   summon?: { attests: (module: string, connection: string) => boolean; claim: (ev: SourceEvent, t: number) => boolean; claimed: () => void };
   now?: () => number; log?: Log;
@@ -704,7 +707,12 @@ export function createEvents(o: {
           // the next sweep: the range is not released under a run that may still post. A task that ended is left to dispatch, which
           // lets a run its own `task_finish` closed finish its final reply.
           if (!taskEnded && late && job.seen && job.id) {
-            try { o.stop?.(job.id); } catch (e) { log("events: a run could not be stopped; the range is held", { reader: g.reader, task: g.task, job: job.id, err: String(e instanceof Error ? e.message : e).slice(0, 200) }); continue; }
+            try {
+              o.stop?.(job.id);
+              // `stop` ends an admitted job or cancels a running one (settled once its watcher sees it end); an ended job it can't
+              // reach is settled here, so the dispatcher's retry sees it acknowledged and posts nothing into the range.
+              if (!job.live) o.settle?.(job.id);
+            } catch (e) { log("events: a run could not be stopped; the range is held", { reader: g.reader, task: g.task, job: job.id, err: String(e instanceof Error ? e.message : e).slice(0, 200) }); continue; }
           }
           // The awaits above may have overlapped a cancel or a scheduled run rebinding the range: decide on the row as it is now,
           // and only while it is still this task's fired range.
@@ -737,12 +745,12 @@ export function createEvents(o: {
           if (await store.call<RangeRow | undefined>("range.live", { reader: s })) continue;
           const g = skipped.filter((x) => x.reader === s && x.to_seq > pruned && x.tries <= RANGE_TRIES).sort((a, b) => a.at - b.at)[0];
           if (!g) continue;
-          const fresh = await store.call<RangeRow | undefined>("range.get", { id: g.id });
-          if (!fresh || fresh.state !== "skipped") continue;
-          // RANGE_TRIES + 1 marks the one replay: a second failure skips it past that, so no later sweep reopens it. A skip an
-          // earlier release wrote without its last try (it saved RANGE_TRIES - 1) comes in at or below RANGE_TRIES and is marked here.
-          await store.call("range.set", { id: g.id, set: { state: "open", task: null, tries: RANGE_TRIES + 1, at: now() } });
-          log("events: a skipped range is replayed", { reader: g.reader, from: g.from_seq, to: g.to_seq, tries: g.tries });
+          // The no-live check and the reopen are one store transaction: a wake cutting this reader a new range meanwhile makes the
+          // reopen a no-op (the row comes back live), never a second live range. RANGE_TRIES + 1 marks the one replay: a second
+          // failure skips it past that, so no later sweep reopens it. A skip an earlier release wrote without its last try (it saved
+          // RANGE_TRIES - 1) comes in at or below RANGE_TRIES and is marked here.
+          const opened = await store.call<RangeRow | null>("range.reopen", { id: g.id, tries: RANGE_TRIES + 1 });
+          if (opened?.state === "open") log("events: a skipped range is replayed", { reader: g.reader, from: g.from_seq, to: g.to_seq, tries: g.tries });
         }
         await api.sync();
       } finally { sweeping = false; }

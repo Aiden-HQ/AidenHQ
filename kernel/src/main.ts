@@ -200,8 +200,10 @@ const events = createEvents({
   subscriptions: () => Object.fromEntries(Object.entries(modulesFile().modules ?? {}).flatMap(([m, d]) => (d.subscribes ? [[m, d.subscribes]] : []))),
   run: runRoutine,
   // A run still live past the range's grace is stopped by the machinery before its range is released (empty `by`: dispatch retries
-  // the interrupted work later, as after a provider switch).
+  // the interrupted work later, as after a provider switch). An ended job `stopRunning` can't reach is settled here instead, so a
+  // dispatcher still retrying the job's outcome post finds it acknowledged and never posts or retries into the released range.
   stop: (job) => void jobs.stopRunning({ job }, ""),
+  settle: (job) => void jobs.settle(job),
   // The summon path (summon.ts, below): claims an owner's summons and its conversation's follow-ups before any routine sees them.
   summon: { attests: (m, c) => summon.attests(m, c), claim: (ev, t) => summon.claim(ev, t), claimed: () => setImmediate(pumpSummons) },
   routine: async (id) => {

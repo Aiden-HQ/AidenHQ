@@ -42,7 +42,14 @@ async function rig(o: { pending?: () => { events: number; bytes: number } } = {}
     store, db: kdb, grants: () => grants, subscriptions: () => subs,
     connections: () => ({ slack: { module: "slack", events: { reads: ["slack_read_channel"] } } as never, github: { module: "github", events: { reads: ["github_read"] } } as never }),
     run: async (routineId, key) => { runs.push({ routine: routineId, key }); return answer(key); },
-    stop: (id) => { stopped.push(id); kdb.prepare("UPDATE jobs SET state = 'cancelled' WHERE id = ?").run(id); },
+    // Production `stopRunning` only ends an admitted or followed running job; an ended job is settled by `settle` instead, as the
+    // dispatcher's ack would. The two are kept apart here as `jobs.ts` has them.
+    stop: (id) => {
+      stopped.push(id);
+      const r = kdb.prepare("SELECT state FROM jobs WHERE id = ?").get(id) as { state: string } | undefined;
+      if (r && ["admitted", "running"].includes(r.state)) kdb.prepare("UPDATE jobs SET state = 'cancelled' WHERE id = ?").run(id);
+    },
+    settle: (id) => void kdb.prepare("UPDATE jobs SET acked = ? WHERE id = ? AND acked IS NULL").run(1, id),
     routine: (id) => routineLookup(id),
     issue: async (id) => (issues.has(id) ? { status: issues.get(id)! } : undefined),
     summon: { attests: () => true, claim: () => false, claimed: () => {} },
@@ -395,10 +402,38 @@ test("an ended job the dispatcher never acknowledged is released after the grace
     r.tick(2 * 60_000);
     await r.events.sweep();
     assert.deepEqual(r.stopped, [`j-${task}`], "the stuck run is stopped before its range is released");
+    // `stopRunning` never reaches an ended job, so the kernel settles it too: a dispatcher still retrying the outcome post finds it
+    // acknowledged and posts nothing into the range a new run now holds.
+    const settled = r.kdb.prepare("SELECT state, acked FROM jobs WHERE id = ?").get(`j-${task}`) as { state: string; acked: number | null };
+    assert.deepEqual([settled.state, settled.acked != null], ["failed", true], "the ended job is settled, not cancelled");
     assert.equal(r.runs.length, 2, "the released range is dispatched to a new run");
     assert.match(r.runs[1]!.key, /:1$/, "the reopen counted a try");
     const live = await r.store.call<{ state: string; task: string | null }>("range.live", { reader: "routine:slack-triage" });
     assert.deepEqual([live.state, live.task], ["fired", `task-${r.runs[1]!.key}`]);
+  } finally { await r.done(); }
+});
+
+test("a skip reopens only while the reader has no live range: a wake's new range keeps it skipped", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ...Array.from({ length: 4 }, (_, i) => ev(`y${i}`)));
+    for (let i = 0; i < 3; i++) {
+      await r.events.wake();
+      r.issues.set(`task-${r.runs.at(-1)!.key}`, "cancelled");
+      await r.events.sweep();
+    }
+    const skipped = (await r.store.call<{ id: string; reader: string }[]>("range.list", { state: "skipped" }))[0]!;
+    // A wake cut the reader a fresh range in the same window a reopen would use: the reopen is one store transaction that checks the
+    // live range, so it leaves the skip alone and no second live row can appear (the unique live index would refuse one).
+    const g = await r.store.call<{ state: string }>("range.cut", { id: "cut-live", reader: skipped.reader, from: 5, to: 5 });
+    assert.equal(g.state, "open");
+    const busy = await r.store.call<{ state: string }>("range.reopen", { id: skipped.id, tries: 4 });
+    assert.equal(busy.state, "skipped", "with a live range the skip is not reopened");
+    assert.equal((await r.store.call<{ id: string } | undefined>("range.live", { reader: skipped.reader }))!.id, "cut-live", "the skip stays skipped under the live range");
+    await r.store.call("range.set", { id: "cut-live", set: { state: "done" } });
+    const free = await r.store.call<{ state: string }>("range.reopen", { id: skipped.id, tries: 4 });
+    assert.equal(free.state, "open", "with the reader free the skip reopens");
   } finally { await r.done(); }
 });
 
