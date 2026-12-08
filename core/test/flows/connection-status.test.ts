@@ -55,7 +55,7 @@ const glean: ConnectionDecl = {
 };
 const jira: ConnectionDecl = { name: "jira", module: "jira", title: "Jira", kind: "connection", signin: { id: "jira", label: "Jira", callbackPath: "/jira/callback", mode: "redirect", route: { via: "loopback", origin: "http://localhost:3121", why: "an ssh tunnel" } } };
 
-async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w: Awaited<ReturnType<typeof world>>) => ProviderSignin; setup?: SetupPort } = {}) {
+async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w: Awaited<ReturnType<typeof world>>) => ProviderSignin; setup?: SetupPort; access?: Record<string, Awaited<ReturnType<Signin["access"]>>> } = {}) {
   const shared: { set: { module: string; secret: string; value: string }[]; unset: { module: string; secret: string }[] }[] = [];
   const w = await world({
     settings: {
@@ -66,7 +66,7 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
   });
   const status: StatusPort = connectionStatusPort(w.core.store, w.core.settings);
   const saved: { module: string; secret: string; value: string }[] = [];
-  const signin = fakeSignin();
+  const signin = fakeSignin(o.access);
   const names = new Set(decls.map((d) => d.module).concat("models"));
   await w.db.owner.tx(async (tx) => {
     for (const m of names) await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded') on conflict do nothing", [w.ws, m]);
@@ -104,13 +104,13 @@ async function setup(decls: ConnectionDecl[] = [glean, jira], o: { provider?: (w
   return { w, routes, find, call, report, saved, shared, signin, status };
 }
 // 3a's sign-in, faked: it records each call and answers as a redirect sign-in would.
-function fakeSignin() {
+function fakeSignin(overrides: Record<string, Awaited<ReturnType<Signin["access"]>>> = {}) {
   const calls: string[] = [];
   const none = async () => refuse("not_wired", "no pairing here");
   const device: { attempt?: Awaited<ReturnType<Signin["device"]>>; asked?: string | undefined } = {};
   const port: Pick<Signin, "start" | "callback" | "check" | "device" | "status" | "disconnect" | "pairStatus" | "submit" | "cancel" | "access" | "primary"> = {
     // The organisation's read-only app is Jira's client here, and glean's grant already holds the `write` group.
-    access: async (connection) => (connection === "jira" ? { readOnly: true } : connection === "glean" ? { readOnly: false, granted: { default: ["write"], work: [] }, defaultAccount: "default" } : { readOnly: false }),
+    access: async (connection) => overrides[connection] ?? (connection === "jira" ? { readOnly: true } : connection === "glean" ? { readOnly: false, granted: { default: ["write"], work: [] }, defaultAccount: "default" } : { readOnly: false }),
     // As 3a's status for a request to `host`: the board's own callback from the board's host, the loopback address from any other.
     async status(connection, host) {
       const board = host === "board.test";
@@ -190,6 +190,41 @@ test("a tile says when the organisation's read-only app is the client, so the pi
   // Glean's grant holds the group already, so the picker starts ticked; Jira's organisation app is read only: nothing to pick, a plain Reconnect.
   expect(tiles.find((t) => t.name === "glean")?.signin).toMatchObject({ readOnly: false, groups: [{ ...group, on: true }], granted: { default: ["write"], work: [] } });
   expect(tiles.find((t) => t.name === "jira")?.signin).toMatchObject({ readOnly: true });
+});
+
+test("a Jira-shaped manifest whose write group is recommended reaches the tile ticked, and Connect with no group asks the always scopes only", async () => {
+  const write = { id: "write", label: "Change Jira issues and Confluence pages as you", scopes: ["write:jira:agent-interface", "write:confluence:agent-interface"], on: true };
+  const jiraWrite: ConnectionDecl = { ...jira, signin: { ...jira.signin!, groups: [write], offer: true } };
+  // No read-only organisation app here: Jira is the owner's own app and offers the write group.
+  const c = await setup([glean, jiraWrite], { access: { jira: { readOnly: false } } });
+  // The manifest's recommended group is ticked on the tile, so the picker starts with writes on and the owner can untick them.
+  expect((await listed_(c)).tiles.find((t) => t.name === "jira")?.signin).toMatchObject({ readOnly: false, groups: [write] });
+  // A Connect that names no group never asks a write: the kernel gets `groups: []` and starts with the always scopes only.
+  const started = await c.call("POST", "/api/connections/:id/connect", { params: { id: "jira" }, input: { groups: [], returnTo: "/#/connections" } });
+  expect(started.body).toEqual({ url: "https://vendor.test/authorize?c=jira" });
+  expect(c.signin.calls.at(-1)).toBe("start:jira:board.test:/#/connections:groups=");
+});
+
+test("a Reconnect starts the picker from the saved grant: a read-only grant leaves the recommended write group unticked", async () => {
+  const write = { id: "write", label: "Change Jira issues and Confluence pages as you", scopes: ["write:jira:agent-interface", "write:confluence:agent-interface"], on: true };
+  const jiraReadOnly = { ...jira, signin: { ...jira.signin!, groups: [write], offer: true } };
+  // The account's grant records only the always scopes, so no optional group is ticked: nothing is added that it doesn't hold.
+  const c = await setup([jiraReadOnly], { access: { jira: { readOnly: false, granted: { default: [] }, defaultAccount: "default" } } });
+  expect((await listed_(c)).tiles.find((t) => t.name === "jira")?.signin).toMatchObject({ readOnly: false, granted: { default: [] }, groups: [{ ...write, on: false }] });
+  const started = await c.call("POST", "/api/connections/:id/connect", { params: { id: "jira" }, input: { groups: [], returnTo: "/#/connections" } });
+  expect(started.body).toEqual({ url: "https://vendor.test/authorize?c=jira" });
+  expect(c.signin.calls.at(-1)).toBe("start:jira:board.test:/#/connections:groups=");
+});
+
+test("reconnecting an account that holds the write group starts the picker ticked from that account's own grant", async () => {
+  const write = { id: "write", label: "Change Jira issues and Confluence pages as you", scopes: ["write:jira:agent-interface", "write:confluence:agent-interface"], on: true };
+  const jiraMany = { ...jira, many: true, signin: { ...jira.signin!, groups: [write], offer: true } };
+  const c = await setup([jiraMany], { access: { jira: { readOnly: false, granted: { one: [], work: ["write"] }, defaultAccount: "one", accounts: ["one", "work"] } } });
+  const tile = (await listed_(c)).tiles.find((t) => t.name === "jira");
+  expect(tile?.signin).toMatchObject({ granted: { one: [], work: ["write"] }, groups: [{ ...write, on: false }] });
+  const reconnected = await c.call("POST", "/api/connections/:id/connect", { params: { id: "jira" }, input: { account: "work", groups: ["write"], returnTo: "/#/connections" } });
+  expect(reconnected.body).toEqual({ url: "https://vendor.test/authorize?c=jira" });
+  expect(c.signin.calls.at(-1)).toBe("start:jira:board.test:/#/connections:account=work:groups=write");
 });
 
 test("Connect passes the chosen scope groups, another account and the paste way; Test finishes a pasted sign-in", async () => {

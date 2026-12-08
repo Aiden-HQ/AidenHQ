@@ -458,6 +458,22 @@ describe("Connect asks what the product may do", () => {
     expect(calls).toEqual([]);
   });
 
+  it("a Jira-style write group starts ticked and unticking it sends an empty pick, so the sign-in asks the read scopes only", async () => {
+    stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
+    const jira = { id: "jira", label: "Jira", signin: { id: "jira", mode: "redirect" as const, offer: true, phone: false, groups: [{ id: "write", label: "Change Jira issues and Confluence pages as you", scopes: ["write:jira:agent-interface", "write:confluence:agent-interface"], on: true }], granted: {}, readOnly: false, many: false } };
+    const { el, calls } = await mount(createElement(ConnectButton, { c: jira }), { "POST /api/connections/jira/connect": () => ({ url: "https://auth.atlassian.com/authorize" }) });
+    await act(async () => button(el, "Connect").click());
+    await settle();
+    const box = document.querySelector<HTMLInputElement>("input[name=scope-group]")!;
+    expect([box.value, box.checked]).toEqual(["write", true]);
+    expect(document.body.textContent).toContain("Change Jira issues and Confluence pages as you");
+    await act(async () => box.click());
+    expect(document.body.textContent).toContain("Nothing extra ticked.");
+    await act(async () => button(document.body, "Continue").click());
+    await settle();
+    expect(calls.find((c) => c.path === "/api/connections/jira/connect")?.body).toMatchObject({ groups: [] });
+  });
+
   it("an organisation's read-only app asks nothing: Connect starts at once with no groups", async () => {
     stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
     const { el, calls } = await mount(createElement(ConnectButton, { c: outlook({ readOnly: true }) }), routes);
