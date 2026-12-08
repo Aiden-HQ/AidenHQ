@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { append } from "../../../src/events/index.ts";
 import { netPolicy } from "../../../src/modhost/index.ts";
-import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import { accountsSynced, hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
 import { CLAIM } from "../src/socket.ts";
 import envelopes from "./tapes/envelopes.json" with { type: "json" };
@@ -138,6 +138,7 @@ async function world(o: { conversations?: (auth: string | undefined, channel: st
   h.vault.put("secrets/slack/slack_live_app_token", APP_TOKEN);
   expect((await h.q("select state, why from core.modules where name = 'slack'"))[0]).toMatchObject({ state: "loaded" });
   await h.db.owner.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name in ('slack', 'slack_bot', 'slack_user')", [h.ws]);
+  await accountsSynced(h);
   // The source's schema is applied a moment after its module loads; an account can only be added once it is.
   const early = h;
   await until("the Slack source is declared", async () => (await early.q("select 1 from core.source_schemas where source = 'slack'")).length === 1);
