@@ -28,7 +28,7 @@ hits="$(docker run --rm --network none "${mounts[@]}" --entrypoint grep "$PG18" 
 [ "$rc" = 2 ] && ! grep -qv 'No such file or directory$' "$out/.scan.err" && rc=1
 [ "$rc" -le 1 ] || { echo "the key scan could not run (grep exit $rc): $(head -c 300 "$out/.scan.err" | sed -E 's/sk-or[^ ]*/<redacted>/g')" >&2; exit 1; }
 # The host's own paths, for the operator to remove.
-hits="$(sed -e "s#^/scan/data#$PWD/data#" -e "s#^/scan/runner#$runner#" <<<"$hits")"
+hits="$(while IFS= read -r l; do case "$l" in /scan/data/*) echo "$PWD/data${l#/scan/data}" ;; /scan/runner/*) echo "$runner${l#/scan/runner}" ;; ?*) echo "$l" ;; esac; done <<<"$hits")"
 rm -f "$out/.scan.err"
 if [ -n "$hits" ]; then printf '%s\n' "$hits" | head -20; echo "stop: a file outside the vault holds an OpenRouter key; remove it (shred -u), then back up again" >&2; exit 1; fi
 start=$(date +%s)

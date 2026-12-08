@@ -1037,6 +1037,10 @@ describe("legacy host commands", () => {
     const start = calls.find((c) => c.includes("start") && c.includes("aidenhq-kernel.service"));
     expect(start).toEqual(expect.arrayContaining(["aidenhq-kernel.service", "aidenhq-security-sbom.timer"]));
     expect(calls.some((c) => c.includes("start") && c.includes("aidenhq-security-sbom.service"))).toBe(false);
+    // A service started by hand while its timer was stopped: nothing else would resume it, so it is started.
+    calls.length = 0;
+    await host.restore({ units: [unit("aidenhq-backup.service"), { ...unit("aidenhq-backup.timer"), active: false }], containers: [] });
+    expect(calls.find((c) => c.includes("start"))).toEqual(expect.arrayContaining(["aidenhq-backup.service"]));
   });
 
   test("a runner Docker can't read counts as busy; a vanished one as idle", async () => {
