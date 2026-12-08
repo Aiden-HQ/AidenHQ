@@ -5,11 +5,9 @@
     "cloudflared": "docker.io/cloudflare/cloudflared@sha256:4955524aeaa379e154023d5a027c250f7b35041a2e7e950cf13f144bc9b9c5ba",
     "monitoring-node-exporter": "ghcr.io/aiden-hq/monitoring-node-exporter@sha256:c64813deb96799a16c747330ff24280733d12f30166ab76f4a22edfe24493f80",
     "monitoring-cadvisor": "ghcr.io/aiden-hq/monitoring-cadvisor@sha256:dd6539635934799a0a4e6e3039286b8079d2ac5cd2465a7046cab7d08e28f9da",
-    "monitoring-grafana": "ghcr.io/aiden-hq/monitoring-grafana@sha256:647f8a6456250cc8b843198d3d6b4547fca0e33f3cea051e3b9b6416bd69b84c",
     "monitoring-mcp-grafana": "ghcr.io/aiden-hq/monitoring-mcp-grafana@sha256:d52e07e8b6d6c8bc55c6c3ddab21ec295f24498f87a707f7374fe068a0caaa80",
     "primer-db": "ghcr.io/aiden-hq/primer-db@sha256:8658dbe69227fd70ca4e1eb22796e53ae58dc4b11784aa4760164aa5206c0c16",
     "primer-server": "ghcr.io/aiden-hq/primer-server@sha256:17463fc598e91ced132312c8075ca31e08442fee9a1fe30738af050836d8242a",
-    "server-manager-ssh": "ghcr.io/aiden-hq/server-manager-ssh@sha256:77031eaeffc969b3fe2c6c973802bde273f337f2ffff3e3eacabc7cf81c21421",
     "voice-whisper": "ghcr.io/aiden-hq/voice-whisper@sha256:e253970e72f9c5c270fb88163c1b48b4eb7de971d50737dfe05f28642692bd85"
   },
   "foreign": {
