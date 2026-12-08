@@ -37,6 +37,8 @@ type SandboxDeps = {
   listed(repo: string): boolean;
   // The repos a run's computer may also read (the instance repo too); absent, the same as `listed`.
   clone?(repo: string): boolean;
+  // Why this run gets no GitHub read token (legacy's caller checks), or undefined; absent, no check beyond the untrusted flag.
+  tokenRefusal?(c: SandboxCaller): Promise<string | undefined>;
   tools: ReadTools;
   render: RenderResult;
   // An agent box's MCP calls (ADR 0024), answered as the attempt that holds its work item.
@@ -181,6 +183,8 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       return status(400, "give the repository as org/name");
     }
     if (!(await repoScope(repo, d))) return status(403, `${repo} is not a repository this session may reach`);
+    const refused = await d.tokenRefusal?.(who.c);
+    if (refused) return status(403, refused);
     let minted: { token: string; expiresAt: Date };
     try {
       minted = await d.codeHost.token(repo, "pulls");

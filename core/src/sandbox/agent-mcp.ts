@@ -15,7 +15,8 @@ export type AgentCalls = {
   // Undefined while the attempt does not (yet, or any more) wait on this box: the box asks again.
   tools(caller: SandboxCaller & { ref: NonNullable<SandboxCaller["ref"]> }): Promise<AgentTool[] | undefined>;
   // `images`: data URLs a tool returned (a file read), shown to Codex beside its text.
-  call(caller: SandboxCaller & { ref: NonNullable<SandboxCaller["ref"]> }, name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean; images?: string[] }>;
+  // `id`: the MCP request's id, so a transport retry of the same call is the same step (answered from its journal, never done twice).
+  call(caller: SandboxCaller & { ref: NonNullable<SandboxCaller["ref"]> }, name: string, args: Record<string, unknown>, id?: string): Promise<{ text: string; isError: boolean; images?: string[] }>;
 };
 
 // One call at a time per box (per generation): the run's effects and its progress count follow the order Codex asked in.
@@ -52,13 +53,13 @@ export async function serveAgentMcp(caller: SandboxCaller, req: Request, o: { ca
   if (!listed) return retry();
   const server = new Server({ name: "aidenhq", version: "1" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listed.map((t) => ({ name: t.name, description: t.description, inputSchema: { type: "object", ...t.inputSchema } })) }));
-  server.setRequestHandler(CallToolRequestSchema, async (r) => {
+  server.setRequestHandler(CallToolRequestSchema, async (r, extra) => {
     const name = r.params.name;
     const out = await serial(`${caller.sandbox}:${caller.gen}`, async () => {
       const now = await o.again();
       if (!now || now.kind !== "session" || now.gen !== caller.gen || !now.ref) return { text: "error: stale_authority: this run no longer holds its task; retry shortly", isError: true, untrusted: true };
       const at = { ...now, ref: now.ref };
-      return { ...(await o.calls.call(at, name, r.params.arguments ?? {})), untrusted: at.untrusted, at };
+      return { ...(await o.calls.call(at, name, r.params.arguments ?? {}, String(extra.requestId))), untrusted: at.untrusted, at };
     });
     // A result is released only while the token still resolves to the attempt that ran it, and a task marked untrusted while a
     // call ran gets nothing back from a tool an untrusted run is not offered. The core's acknowledgement of its own write always

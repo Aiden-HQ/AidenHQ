@@ -27,3 +27,4 @@ export { serveAgentMcp, type AgentCalls, type AgentTool } from "./agent-mcp.ts";
 export { INPUT_WAIT_MS, serveAck, serveInput, type AgentInbox, type AgentInput } from "./agent-input.ts";
 export { agentRuns, agentVolume, mentionedRepos, THREAD_RUNS, type AgentRunAsk, type AgentRunEnd, type AgentRuns, type Named } from "./agent-run.ts";
 export { stallJudge, WINDOW_MS, type Step } from "./stall.ts";
+export { gitTokenGate } from "./token-gate.ts";

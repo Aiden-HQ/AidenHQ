@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { errText, inputValidator, type AttemptRef } from "../kinds/index.ts";
 import type { AgentCalls, AgentTool } from "../sandbox/index.ts";
@@ -35,6 +35,8 @@ export const RunState = z.object({
   advice: z.number().int().default(0),
   // Why the box was stopped for making no progress (the reconciler's watchdog), the words its notice carries.
   stalled: z.string().optional(),
+  // The calls whose effect on this state is applied (their step names): a retried request is not applied twice.
+  applied: z.array(z.string()).optional(),
   // The comments the box's turn has read (steered into it mid-run), by generation: the run's work item covers them once the box ends done.
   read: z.object({ gen: z.number().int(), ids: z.array(z.string()) }).optional(),
 });
@@ -64,7 +66,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     async tools(caller) {
       return (await offered(caller))?.tools.map(asMcp);
     },
-    async call(caller, name, args) {
+    async call(caller, name, args, id) {
       const got = await offered(caller);
       if (!got) return STALE;
       const { a, tools } = got;
@@ -80,8 +82,9 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       env.counters.advice = before.advice;
       // Each call is its own step, never replayed: a second call is a second action, as a call to legacy's MCP was.
       let r: Awaited<ReturnType<typeof runCall>>;
+      // A retried request (the same id, tool and arguments, in this box generation) is the same step, so it never files a second child or comment.
+      const step = id === undefined ? `mcp:${randomUUID()}` : `mcp:${caller.sandbox}:${caller.gen}:${id}:${createHash("sha256").update(JSON.stringify([name, args])).digest("hex").slice(0, 16)}`;
       try {
-        const step = `mcp:${randomUUID()}`;
         r = isAsk(tool) ? await askLater(a, step, AskArgs.parse(parsed.data)) : await runCall(env, { beating: (fn) => fn(), waiting: (fn) => fn() }, { name: step, tool, args: parsed.data, detach: true });
       } catch (e) {
         // The attempt lost the task (fenced, reassigned, closed) or a step failed: the call is answered, never left hanging.
@@ -93,6 +96,11 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         const { rows } = await tx.query("select run_state from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 for update", [caller.ws, caller.sandbox, caller.gen]);
         if (!rows[0]) return;
         const s = RunState.parse(rows[0]?.run_state ?? {});
+        // A call answered from its journal (a retried request) changes nothing a second time.
+        if (id !== undefined) {
+          if (s.applied?.includes(step)) return;
+          s.applied = [...(s.applied ?? []), step].slice(-200);
+        }
         // The latest close stands whole: a later one with no note drops an earlier note.
         if (r.close) {
           s.close = r.close;

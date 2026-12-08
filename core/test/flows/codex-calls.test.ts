@@ -91,6 +91,20 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
   expect(await state()).toEqual({ close: "cancelled", worked: true, created: 0, advice: 0 });
 }, 30_000);
 
+test("a retried MCP request is the same step: it files and says nothing a second time", async () => {
+  w = await loopWorld({ executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
+  const l = w;
+  const { ac, caller, task, onBox } = await waiting(l);
+  await onBox();
+  const said = () => l.comments(task as TaskId).then((cs) => cs.filter((c) => c.body === "once").length);
+  expect((await ac.call(caller(), "core__task_comment", { body: "once" }, "7")).isError).toBe(false);
+  expect((await ac.call(caller(), "core__task_comment", { body: "once" }, "7")).isError).toBe(false);
+  expect(await said()).toBe(1);
+  // Another request, even with the same words, is another call.
+  await ac.call(caller(), "core__task_comment", { body: "once" }, "8");
+  expect(await said()).toBe(2);
+}, 30_000);
+
 test("an untrusted run gets only the core's tools, and a run that lost its task acts on nothing", async () => {
   const sent: string[] = [];
   w = await loopWorld({ executor: { execute: async (x) => (sent.push(x.tool), { outcome: "delivered", result: "ok" }) } });

@@ -230,8 +230,10 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const checkpoint = read?.checkpoint?.n ?? null;
     const moved = await store.tx(async (tx) => {
       // An agent run keeps no checkpoint (its volume is its state): its relaunch starts from the same spec.
-      const parsed = relaunch && r.kind === "session" && checkpoint !== null ? SessionSpec.parse(r.spec) : undefined;
-      const spec = parsed && parsed.mode !== "agent" ? { ...parsed, resumeFrom: { sandbox: r.id, checkpoint } } : undefined;
+      const parsed = relaunch && r.kind === "session" ? SessionSpec.parse(r.spec) : undefined;
+      // A code session's replacement resumes from its checkpoint; an agent's resumes the thread its volume holds, which a `fresh` spec
+      // would forget (`fresh` itself stays: it marks where the thread began).
+      const spec = parsed?.mode === "agent" ? { ...parsed, replaced: true } : parsed && checkpoint !== null ? { ...parsed, resumeFrom: { sandbox: r.id, checkpoint } } : undefined;
       const u = await tx.query(
         `update core.sandboxes set state = $4, gen = $5, relaunches = $6, stop_reason = $7, updated_at = now(),
            started_at = case when $4 = 'running' then coalesce(started_at, now()) else started_at end,
