@@ -1,4 +1,5 @@
 import { z, type HostApi } from "@aidenhq/core-sdk";
+import { parseRef } from "./client.ts";
 import { entriesOf } from "./maintained.ts";
 import { configOf } from "./source-op.ts";
 
@@ -11,7 +12,7 @@ const KEYS = ["github_product_repo", "maintainer_repos", "github_orgs", "github_
 const SLUG = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const strings = (v: unknown): string[] => z.array(z.string()).catch([]).parse(v);
 
-export async function knownRepos(ctx: HostApi): Promise<{ repos: string[]; orgs: string[] }> {
+async function knownRepos(ctx: HostApi): Promise<{ repos: string[]; orgs: string[] }> {
   const got = z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: [...KEYS] }));
   const v = (k: (typeof KEYS)[number]) => got[k]?.value;
   const maintained = entriesOf(v("maintainer_repos")).map((e) => (typeof e === "string" ? e : z.object({ repo: z.string() }).catch({ repo: "" }).parse(e).repo));
@@ -23,13 +24,17 @@ export async function knownRepos(ctx: HostApi): Promise<{ repos: string[]; orgs:
   return { repos: dedupe(all), orgs: dedupe([...strings(v("github_orgs")), ...fleet]) };
 }
 
-/** The repository a read's arguments name: `repo`, a URL or owner/repo#n, or a search's `repo:` qualifier. */
+/** The repository a read's arguments name, as the read resolves it: a URL or owner/repo#n first, then `repo`, else a search's `repo:` qualifier. */
 export function repoOf(input: unknown): string | undefined {
-  const a = z.looseObject({ repo: z.string().optional(), url: z.string().optional(), query: z.string().optional() }).catch({}).parse(input);
+  const a = z.looseObject({ repo: z.string().optional(), url: z.string().optional(), number: z.number().optional(), query: z.string().optional() }).catch({}).parse(input);
+  try {
+    const r = parseRef(a);
+    return `${r.owner}/${r.repo}`;
+  } catch {
+    // Not an issue or pull request reference: a repository read, or a search.
+  }
   const named = a.repo?.trim().replace(/^https?:\/\/(?:www\.)?github\.com\//, "").replace(/\/$/, "");
   if (named && SLUG.test(named)) return named;
-  const url = a.url?.trim().match(/^(?:https?:\/\/(?:www\.)?github\.com\/)?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:\/(?:issues|pull)\/|#)\d/);
-  if (url?.[1]) return url[1];
   return a.query?.match(/(?:^|\s)repo:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/)?.[1];
 }
 

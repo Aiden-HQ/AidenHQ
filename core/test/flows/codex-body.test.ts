@@ -151,12 +151,14 @@ test("a final that wrote a tool call as DSML markup goes back once saying the ca
   const leak = '<｜DSML｜ calls>\n<｜DSML｜ invoke name="mcp__aidenhq__core__task_comment">\n<｜DSML｜ parameter name="body" string="true">Reopened</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>';
   const task = await l.task(agent, { title: "Nudge the fix" });
   const first = await box(l, task, 1);
-  await ends(l, first, { exit: "done", final: `Posting the nudge.\n\n${leak}`, harnessSession: "t" });
+  // The leaking turn had closed its task: the close stands through the turn sent back.
+  await ends(l, first, { exit: "done", final: `Posting the nudge.\n\n${leak}`, harnessSession: "t" }, { close: "done", closeNote: "Nudged.", worked: true, created: 0 });
   const second = await box(l, task, 2);
   expect(second.spec.prompt).toStartWith("Your last answer held tool-call markup as text, so that call was not run.");
   await ends(l, second, { exit: "done", final: "Nudged the fix on its task.", harnessSession: "t", steps: 1 });
   await l.settled(task);
   expect((await l.comments(task)).map((c) => c.body)).toEqual(["Nudged the fix on its task."]);
+  expect((await l.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe("done");
 
   // A second leak ends the run with a notice that says so; the markup is never posted.
   const t2 = await l.task(agent, { title: "Again" });

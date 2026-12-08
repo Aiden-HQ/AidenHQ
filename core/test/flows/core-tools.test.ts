@@ -463,7 +463,9 @@ test("a comment with reopen takes up a closed task the agent delegated, refuses 
   // The reopened task woke its agent with the comment; the other stays done.
   await w.settled(child, 2);
   expect((await w.q("select status from core.tasks where id = $1", [theirs]))[0]?.status).toBe("done");
-  expect(JSON.stringify(inputOf(w.bodies(worker).at(-1)))).toContain("One more pass, please.");
+  // The comment is the woken run's own input (its request), not only history.
+  const woke = await w.q("select c.body from core.inputs i join core.comments c on c.id = i.comment_id where i.task_id = $1", [child]);
+  expect(woke.map((r) => r.body)).toContain("One more pass, please.");
 });
 
 test("a standing task only ends the turn", async () => {

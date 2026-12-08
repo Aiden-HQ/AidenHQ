@@ -90,23 +90,29 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     run: async ({ a, store, ws, name }, p) => {
       const t = p.task === undefined ? { id: a.task, number: 0, status: "open" } : await store.tx((tx) => taskByNumber(tx, ws, p.task ?? 0));
       if (!t) return error("unknown_task", `no task #${p.task}`);
-      const closed = t.status === "done" || t.status === "cancelled";
-      // Legacy's `reopen`: a closed task the caller delegated opens again, the comment its new input. [legacy tasks-mcp task_comment]
-      if (p.reopen && closed) {
-        const delegated = await store.tx((tx) =>
-          tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and (parent_id = $3 or (created_by->>'kind' = 'agent' and created_by->>'agent' = $4::text))", [ws, t.id, a.task, a.agent]),
-        );
-        if (!delegated.rowCount) return error("not_delegated", `task #${t.number} is not one you delegated (one you created, or a task under this one): file a new task for anything still wanted`);
-        await a.act(`${name}:reopen`, async (w, by) => {
+      // Legacy's `reopen`: a closed task the caller delegated opens again, the comment its new request. One keyed action, the
+      // status read under the task's lock, so a retry replays its first answer. [legacy tasks-mcp task_comment]
+      if (p.reopen) {
+        const said = await a.act(name, async (w, by) => {
+          const { rows } = await w.tx.query(
+            `select status, (parent_id = $3 or (created_by->>'kind' = 'agent' and created_by->>'agent' = $4::text)) as delegated
+             from core.tasks where workspace_id = $1 and id = $2 for no key update`,
+            [ws, t.id, a.task, a.agent],
+          );
+          const r = z.object({ status: z.string(), delegated: z.boolean().nullable() }).parse(rows[0]);
+          const shut = r.status === "done" || r.status === "cancelled";
+          if (shut && !r.delegated) return { error: `task #${t.number} is not one you delegated (one you created, or a task under this one): file a new task for anything still wanted` };
+          // Opened first, so the comment that follows is the assignee's new request, as any delegator's comment is.
+          if (shut) await reopen(w, t.id, { by: by.actor, authority: by.authority });
           await comment(w, t.id, { body: p.body, by: by.actor, effect: by.effect });
-          await reopen(w, t.id, { by: by.actor, authority: by.authority });
-          return true;
+          return { ok: shut ? `commented, and task #${t.number} is open again: its agent is woken with your comment` : "commented" };
         });
-        return ok(`commented, and task #${t.number} is open again: its agent is woken with your comment`);
+        const r = z.object({ ok: z.string() }).or(z.object({ error: z.string() })).parse(said);
+        return "ok" in r ? ok(r.ok) : error("not_delegated", r.error);
       }
       const starts = await a.comment(name, p.body, t.id);
       // A closed task stays closed unless the comment carried the owner's word (which reopens it): the answer says which.
-      const still = closed && (await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and status in ('done', 'cancelled')", [ws, t.id]))).rowCount;
+      const still = (t.status === "done" || t.status === "cancelled") && (await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and status in ('done', 'cancelled')", [ws, t.id]))).rowCount;
       if (still) return ok(`commented, but task #${t.number} is ${t.status} and stays closed; to take it up again, comment with \`reopen: true\` on a task you delegated, or file a new task`);
       return ok(starts ? "commented" : "commented, but it starts no work there: only that task's asker, the owner or a fleet overseer do. Ask them to pass it on if it should change the work.");
     },

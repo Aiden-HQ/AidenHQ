@@ -146,7 +146,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     try {
       let turn = 1;
       let nudged = 0;
-      let markup = false;
+      // What a turn sent back for its markup asked for (a close, its note, a report): the next turn's state carries it.
+      let markup: Pick<RunState, "close" | "closeNote" | "reported"> | undefined;
       let prompt = { prompt: p.prompt, fullPrompt: p.fullPrompt };
       for (;;) {
         const end = await run(a, `codex:${turn}`, { ...ask, ...prompt });
@@ -156,10 +157,11 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           await a.notice(`refused:${turn}`, said);
           return {};
         }
-        const state = RunState.parse(end.runState ?? {});
+        const own = RunState.parse(end.runState ?? {});
+        const state = markup ? { ...own, close: own.close ?? markup.close, closeNote: own.closeNote ?? markup.closeNote, reported: [markup.reported, own.reported].filter(Boolean).join("\n\n") || undefined } : own;
         if (end.exit === "done" && leaksMarkup(end.final)) {
           if (!markup) {
-            markup = true;
+            markup = { close: state.close, closeNote: state.closeNote, reported: state.reported };
             turn++;
             prompt = { prompt: MARKUP_CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${MARKUP_CONTINUE}` };
             continue;

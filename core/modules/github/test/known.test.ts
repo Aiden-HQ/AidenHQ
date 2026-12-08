@@ -20,8 +20,9 @@ test("a failed read on a repo the settings don't name lists the ones they do; a 
 
   const guessed = await w.call("github_issue_read", { repo: "acmehq/product", number: 7 });
   expect(guessed).toMatchObject({ kind: "failed", error: expect.stringContaining("acmehq/product is not a repository this install names (it names the repositories Acme-HQ/Product, acme-hq/api; and the organizations acme-labs)") });
-  // A search's repo: qualifier and a URL are read the same way.
-  expect(await w.call("github_issue_read", { url: "https://github.com/acmehq/product/pull/7" })).toMatchObject({ kind: "failed", error: expect.stringContaining("acmehq/product is not a repository this install names") });
+  // A URL is the repository the read used, whatever `repo` says; a search names it with `repo:`.
+  expect(await w.call("github_issue_read", { url: "https://github.com/acmehq/product/pull/7", repo: "Acme-HQ/Product" })).toMatchObject({ kind: "failed", error: expect.stringContaining("acmehq/product is not a repository this install names") });
+  expect(await w.call("github_search_issues", { query: "repo:acmehq/product is:pr" })).toMatchObject({ kind: "failed", error: expect.stringContaining("acmehq/product is not a repository this install names") });
 
   // Named in any case (GitHub's names are case-insensitive), or in a named org: GitHub's own answer, with no list.
   for (const repo of ["acme-hq/product", "Acme-Labs/tools"]) {
