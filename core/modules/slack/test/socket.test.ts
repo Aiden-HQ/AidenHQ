@@ -300,7 +300,7 @@ test("an agent posts as its own app, as itself only, and a replaced token that i
   await until("the app is proven", async () => (await x.db.owner.pool.query("select 1 from mod_slack.agent_apps where agent = 'ada'")).rowCount === 1);
   const ada = await x.agent("ada");
   const bo = await x.agent("bo");
-  for (const agent of [ada, bo]) for (const tool of ["post", "add_reaction"]) await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack_app', $3)", [x.ws, agent, tool]);
+  for (const agent of [ada, bo]) for (const tool of ["post", "add_reaction", "summon_reply"]) await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack_app', $3)", [x.ws, agent, tool]);
   const call = async (agent: typeof ada, tool: string, args: unknown) => {
     let result: unknown;
     x.bodies.set(agent, async (a) => ((result = await a.tool(tool, { connection: "slack_app", tool, args })), {}));
@@ -316,6 +316,15 @@ test("an agent posts as its own app, as itself only, and a replaced token that i
   expect(await call(bo, "post", { channel: "C1ABCDEF", text: "hi", account: "ada" })).toMatchObject({ kind: "refused" });
   // The acknowledgement is the kernel's: an agent never reacts as an app.
   expect(await call(ada, "add_reaction", { message: "C1ABCDEF:1701000900.000100", conversation: "slack|default|C1ABCDEF||slack:app:A2APP" })).toMatchObject({ kind: "refused" });
+  // A summoned reply in a conversation Ada's app received goes as her app, into that DM; on another agent's task it is refused.
+  const summoned = { conversation: "slack|default|D5ABCDEF||slack:app:A2APP", message: "D5ABCDEF:1701000900.000100", text: "Paid on Monday." };
+  expect(await call(ada, "summon_reply", summoned)).toMatchObject({ kind: "ok" });
+  expect(api.posts.at(-1)?.auth).toBe(`Bearer ${APPS.ada?.bot_token}`);
+  expect(api.posts.at(-1)?.body).toMatchObject({ channel: "D5ABCDEF" });
+  expect(String(api.posts.at(-1)?.body.text)).toStartWith("Paid on Monday.\n\n");
+  expect(await call(bo, "summon_reply", summoned)).toMatchObject({ kind: "refused" });
+  // A message outside the conversation it names is refused.
+  expect(await call(ada, "summon_reply", { ...summoned, message: "D9ABCDEF:1701000900.000100" })).toMatchObject({ kind: "refused" });
   // Taken off the list, an agent's post is refused at once, before the grant it derived is seeded away.
   await saveSetting(x, "slack_agent_apps", []);
   await until("the unlisted agent's post is refused", async () => ((await call(ada, "post", { channel: "C1ABCDEF", text: "gone" })) as { kind: string }).kind === "refused", 15_000);

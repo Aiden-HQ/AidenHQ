@@ -115,7 +115,7 @@ test("every write tool the server registers is in the guarded table, and none ru
   const reads = ["telegram_owner", "telegram_list_chats", "telegram_read_chat", "telegram_search", "telegram_get_message", "telegram_chat_info", "telegram_notices", STATUS_TOOL, "aidenhq_account"];
   const signin = tools.map((t) => t.name).filter((n) => n.startsWith("aidenhq_pair_") || n === "aidenhq_unpair");
   const writes = tools.map((t) => t.name).filter((n) => ![...reads, ...signin].includes(n));
-  expect(writes.sort()).toEqual(["telegram_block_user", "telegram_delete_incoming", "telegram_delete_own", "telegram_edit_own", "telegram_forward", "telegram_react", "telegram_reply", "telegram_save_draft", "telegram_send"]);
+  expect(writes.sort()).toEqual(["telegram_block_user", "telegram_delete_incoming", "telegram_delete_own", "telegram_edit_own", "telegram_forward", "telegram_react", "telegram_reply", "telegram_save_draft", "telegram_send", "telegram_summon_reply"]);
   const args: Record<string, Record<string, unknown>> = {
     telegram_block_user: { chat_id: "-1" },
     telegram_delete_incoming: { chat_id: "-1", message_id: "2" },
@@ -126,6 +126,7 @@ test("every write tool the server registers is in the guarded table, and none ru
     telegram_reply: { chat_id: "-1", reply_to_message_id: "2", text: "x" },
     telegram_save_draft: { chat_id: "-1", text: "x" },
     telegram_send: { chat_id: "-1", text: "x" },
+    telegram_summon_reply: { conversation: "telegram_account|a|-1|", message: "-1:2", text: "x" },
   };
   for (const name of writes) expect(await call(c, name, args[name]!), name).toMatchObject({ outcome: "refused" });
   expect(vendorCalls(w)).toBe(0);
@@ -148,6 +149,25 @@ test("each signed text tool needs the signature, the others only the authorizati
     const args = { ...bare, ...(name === "telegram_reply" ? { reply_to_message_id: "2" } : {}), ...(name === "telegram_edit_own" ? { message_id: "2" } : {}) };
     expect((await call(c, name, args, w.sign(name, args, { effectKey: `k${n++}` }))).outcome, name).toBe("refused");
   }
+});
+
+test("the kernel's summoned reply answers the message it names, in its chat, signed", async () => {
+  const w = world();
+  const args = { conversation: "telegram_account|a|-1|", message: "-1:2", text: `the plan\n\n${SIG}` };
+  expect((await call(await w.client(), "telegram_summon_reply", args, w.sign("telegram_summon_reply", args))).outcome).toBe("delivered");
+  const sent = w.td.calls.find((c) => c._ === "sendMessage") as unknown as { chat_id: number; reply_to?: { message_id?: number } } | undefined;
+  expect(sent?.chat_id).toBe(-1);
+  expect(sent?.reply_to?.message_id).toBe(2);
+  const bare = { ...args, text: "the plan" };
+  expect((await call(await w.client(), "telegram_summon_reply", bare, w.sign("telegram_summon_reply", bare, { effectKey: "k2" }))).outcome).toBe("refused");
+});
+
+test("a reply into a forum topic goes to the replied-to message's topic", async () => {
+  const w = world();
+  w.td.on("getMessage", { id: 2, is_outgoing: false, sender_id: { _: "messageSenderUser", user_id: 5 }, topic_id: { _: "messageTopicForum", forum_topic_id: 7 } });
+  const args = { conversation: "telegram_account|a|-1|", message: "-1:2", text: `the plan\n\n${SIG}` };
+  expect((await call(await w.client(), "telegram_summon_reply", args, w.sign("telegram_summon_reply", args))).outcome).toBe("delivered");
+  expect(w.td.calls.find((c) => c._ === "sendMessage")).toMatchObject({ topic_id: { _: "messageTopicForum", forum_topic_id: 7 } });
 });
 
 test("aidenhq_status answers from the ledger", async () => {

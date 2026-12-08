@@ -75,6 +75,24 @@ function addReaction(input: unknown): PlanResult {
   return { requests: [{ method: "POST", path: "/reactions.add", headers: { "content-type": "application/json; charset=utf-8" }, body: reactionOf(argsOf(input)) }] };
 }
 
+// The kernel's summoned reply (`sources.slack.summon.reply_by_entry`): the agent's answer in the conversation the summons came in
+// by, under the summoning message's thread (a DM's top-level message is answered on the DM). The kernel names the conversation
+// and the message; the agent gives only the words, signed by the kernel.
+function summonReply(input: unknown, username?: string): PlanResult {
+  const a = argsOf(input);
+  const parts = (str(a, "message") ?? "").split(":");
+  const [channel, ts] = [parts.at(-2) ?? "", parts.at(-1) ?? ""];
+  if (!/^[CGD][A-Z0-9]+$/.test(channel) || !TS.test(ts)) throw new Refused("message is a message id, <channel>:<ts>");
+  const conversation = (str(a, "conversation") ?? "").split("|");
+  if ((conversation[2] ?? "").split(":").at(-1) !== channel) throw new Refused("that message is not in the conversation");
+  const thread = conversation[3] || undefined;
+  return slackPost({ channel, text: str(a, "text") ?? "", ...(thread ? { thread_ts: thread } : {}) }, username);
+}
+async function botSummonReply(input: unknown, ctx: HostApi): Promise<PlanResult> {
+  const who = z.object({ name: z.string().min(1) }).safeParse(await ctx.host("agent.key", {}).catch(() => undefined));
+  return summonReply(input, who.success ? who.data.name.slice(0, 80) : undefined);
+}
+
 // --- An agent's own Slack app: its bot reacts and posts as itself, through the `slack_app` connection. The account of a write is
 // the agent's entry of the secret `slack_agent_apps` (its bot token, sent by the kernel); this hook pins it from who is asking.
 // The kernel runs it when the write is decided and again right before it is sent.
@@ -97,6 +115,15 @@ async function appArgs(input: unknown, ctx: HostApi) {
     agent = typeof row?.agent === "string" ? row.agent : undefined;
     if (!agent) return refuse("that conversation did not come in through an agent's own Slack app");
     if ((conversation.split("|")[2] ?? "").split(":").at(-1) !== (str(args, "message") ?? "").split(":").at(-2)) return refuse("that message is not in the conversation");
+  } else if (i.tool === "summon_reply") {
+    // The kernel's summoned reply for a conversation that came in through an agent's own app: that app answers, and only for its
+    // own agent's task.
+    const entry = entryOf(str(args, "conversation") ?? "");
+    const row = entry.startsWith(APP_ENTRY) ? (await ctx.db.query("select agent from agent_apps where app_id = $1 and state = 'connected'", [entry.slice(APP_ENTRY.length)])).rows[0] : undefined;
+    agent = typeof row?.agent === "string" ? row.agent : undefined;
+    if (!agent) return refuse("that conversation did not come in through an agent's own Slack app that is still connected");
+    const who = z.object({ key: z.string() }).safeParse(await ctx.host("agent.key", {}).catch(() => undefined));
+    if (!who.success || who.data.key !== agent) return refuse("that conversation's Slack app is another agent's");
   } else if (i.tool === "send_notice") {
     // The kernel's notice into a DM thread this app received: the account is the app its entry names (`slack:app:<id>`), the
     // only bot in that DM. An app with no connected entry refuses, so the reply never falls back to a timeline post.
@@ -279,6 +306,16 @@ const APP_INPUT = {
   },
 };
 
+const SUMMON_REPLY_INPUT = {
+  type: "object" as const,
+  required: ["conversation", "message", "text"],
+  additionalProperties: false,
+  properties: {
+    conversation: { type: "string", description: "the summoned conversation (the kernel's key)" },
+    message: { type: "string", description: "the summoning message's id, <channel>:<ts>" },
+    text: { type: "string", minLength: 1, maxLength: POST_MAX, description: "Slack mrkdwn" },
+  },
+};
 const REACTION_INPUT = {
   type: "object" as const,
   required: ["message"],
@@ -307,6 +344,10 @@ const TOOLS = {
       },
     },
     send_notice: { description: "A notice to the owner's own Slack DM with the bot, or into a thread the owner asked in (the kernel's notice queue sends these).", input_schema: NOTICE },
+    summon_reply: {
+      description: "The kernel's own: a summoned agent's answer in the Slack conversation it was summoned in, threaded under the summoning message. Agents never call it; their final message on a summoned task is the reply.",
+      input_schema: SUMMON_REPLY_INPUT,
+    },
     add_reaction: {
       description: "React on a Slack message as the instance's bot (the kernel's acknowledgement 👀 of a summons that came in through the bot; the bot must be in the conversation). `message` is the message id, <channel>:<ts>.",
       input_schema: REACTION_INPUT,
@@ -319,6 +360,10 @@ const TOOLS = {
     },
   },
   slack_app: {
+    summon_reply: {
+      description: "The kernel's own: a summoned agent's answer in the Slack conversation it was summoned in, threaded under the summoning message. Agents never call it; their final message on a summoned task is the reply.",
+      input_schema: SUMMON_REPLY_INPUT,
+    },
     add_reaction: {
       description: "React on a Slack message as an agent's own Slack app (the kernel's acknowledgement 👀 of a summons that came in through that app). `message` is the message id, <channel>:<ts>; `conversation` is the summoned conversation's key.",
       input_schema: REACTION_INPUT,
@@ -385,9 +430,9 @@ export default defineModule({
     legacy_import: legacyImport,
   },
   plans: {
-    slack_bot: { slack_post: botPost, send_notice: sendNotice, add_reaction: addReaction },
+    slack_bot: { slack_post: botPost, send_notice: sendNotice, add_reaction: addReaction, summon_reply: botSummonReply },
     slack_user: { add_reaction: addReaction },
-    slack_app: { post: (i: unknown) => slackPost(i), send_notice: sendNotice, add_reaction: addReaction },
+    slack_app: { post: (i: unknown) => slackPost(i), send_notice: sendNotice, add_reaction: addReaction, summon_reply: (i: unknown) => summonReply(i) },
     slack_config: { create_app: createApp, update_app: updateApp },
   },
   tools: {

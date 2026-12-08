@@ -225,6 +225,8 @@ export function createToolHost(d: Deps): ToolHost {
     if (account === undefined && o.c.transport.kind === "adapter" && d.adapterAccount) {
       account = await d.adapterAccount(c.connection).catch(() => undefined);
       if (account === undefined) return refuse("not_connected", `${c.connection} is signed out or its adapter is down: a write could not be tied to the account it is approved for`);
+      // A call the kernel bound to an account (the one a summons came in on) goes only as that account.
+      if (c.account !== undefined && c.account !== account) return refuse("account_changed", `${c.connection} is signed in as another account than the one this conversation came in on`);
     }
     // A vendor MCP server knows nothing of the kernel's accounts: the selector the catalog added is taken off.
     if (o.c.accounts === "many" && o.c.transport.kind === "mcp" && isMap(args) && isSelector(row.input_schema)) args = Object.fromEntries(Object.entries(args).filter(([k]) => k !== "account"));

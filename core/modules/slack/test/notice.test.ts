@@ -38,7 +38,7 @@ function root(): string {
 }
 
 // Every `chat.postMessage` the fake Slack received, with the token it was sent as: `auth.test` calls share the vendor.
-const posts: { authorization: string | undefined; body: { channel: string; thread_ts?: string; text: string } }[] = [];
+const posts: { authorization: string | undefined; body: { channel: string; thread_ts?: string; text: string; username?: string } }[] = [];
 const body = () => z.object({ channel: z.string(), thread_ts: z.string().optional(), text: z.string() }).parse(posts.at(-1)?.body);
 let n = 0;
 const notice = (x: HostWorld, n2: OwnerNotice) => x.db.store.tx((tx) => recordNotice(tx, x.ws, { source: "core", key: `n:${++n}`, actor: { kind: "system" }, notice: n2 }));
@@ -65,6 +65,8 @@ test("a notice goes to the owner's DM, and a threaded reply to that thread's cha
       },
     },
     credentials: { "slack_bot/default": { authorization: "Bearer xoxb-test" }, "slack_app/ada": { authorization: "Bearer xoxb-ada" } },
+    // An agent's post is reviewed: the verdict is the test's.
+    review: async () => ({ decision: "approve" as const, reason: "test" }),
   });
   const x = h;
   await x.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'slack_bot'", [x.ws]);
@@ -97,4 +99,18 @@ test("a notice goes to the owner's DM, and a threaded reply to that thread's cha
   await until("the app's threaded reply is sent", async () => (await pass(x), posts.length === posted + 1));
   expect(body()).toMatchObject({ channel: "D0ADA123", thread_ts: "1712345678.999999", text: "Answered here." });
   expect(posts.at(-1)?.authorization).toBe("Bearer xoxb-ada");
+
+  // A summoned reply through the bot (someone reached Ada there): in the summons' thread, under Ada's name, signed for her.
+  const ada = await x.agent("ada");
+  await x.q("update core.agents set name = 'Ada' where id = $1", [ada]);
+  await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack_bot', 'summon_reply')", [x.ws, ada]);
+  let result: unknown;
+  x.bodies.set(ada, async (a) => ((result = await a.tool("reply", { connection: "slack_bot", tool: "summon_reply", args: { conversation: "slack|default|C0TEAM123|1712345678.123456|slack:bot", message: "C0TEAM123:1712345678.200000", text: "The build is green." } })), {}));
+  const before = posts.length;
+  await x.task(ada);
+  expect(await until("the summoned reply", async () => result, 20_000)).toMatchObject({ kind: "ok" });
+  expect(posts).toHaveLength(before + 1);
+  expect(posts.at(-1)?.body).toMatchObject({ channel: "C0TEAM123", thread_ts: "1712345678.123456", username: "Ada" });
+  expect(body().text).toStartWith("The build is green.\n\n");
+  expect(posts.at(-1)?.authorization).toBe("Bearer xoxb-test");
 }, 60_000);

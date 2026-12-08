@@ -79,7 +79,7 @@ export function buildServer(d: ServerDeps): McpServer {
         toolResult(
           await d.guard.send(name, w.decl, { args, meta: extra._meta }, async () => {
             if (!action) throw new Error(`${name} has no dispatch`);
-            return d.send.dispatch(action, args as WriteArgs); // as: the write schema (writes.ts) is the one the tool was registered with
+            return d.send.dispatch(action, w.toSend ? w.toSend(args) : (args as WriteArgs)); // as: the write schema (writes.ts) is the one the tool was registered with
           }),
         ),
     );

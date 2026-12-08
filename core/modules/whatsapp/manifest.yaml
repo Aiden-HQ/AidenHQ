@@ -28,6 +28,7 @@ connections:
       destructive:
         - whatsapp_send
         - whatsapp_reply
+        - whatsapp_summon_reply
         - whatsapp_react
         - whatsapp_forward
         - whatsapp_edit_own
@@ -42,6 +43,9 @@ connections:
       whatsapp_send:
         signs: text
       whatsapp_reply:
+        signs: text
+      # The kernel's summoned reply (sources.whatsapp.summon.reply): bound to the conversation, never an agent's own call.
+      whatsapp_summon_reply:
         signs: text
       whatsapp_react:
         none: an emoji reaction carries no message text
@@ -83,8 +87,9 @@ legacy_import:
 worker: { entry: src/worker.ts }
 sources:
   # `cc <agent>` from the owner's own chats files the agent's task at once: the chats an exclusion names are never stored, so no event
-  # of one reaches the router, and the agent answers through the signed `whatsapp_reply`.
-  whatsapp: { connection: whatsapp_account, reads: [whatsapp_read_chat, whatsapp_get_message], summon: {} }
+  # of one reaches the router, and the agent's final message is posted there, from the owner's account and signed, as a reply to the
+  # summoning message (`whatsapp_summon_reply`).
+  whatsapp: { connection: whatsapp_account, reads: [whatsapp_read_chat, whatsapp_get_message], summon: { reply: whatsapp_summon_reply } }
 # What the owner writes in their Aiden group is their message to Aiden, not a chat to triage.
 subscribes:
   whatsapp_account:
