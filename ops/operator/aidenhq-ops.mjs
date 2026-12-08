@@ -288,7 +288,7 @@ async function forms(argv, headersOnly = false) {
     say(`== ${plain(x.task.identifier)} (waiting_owner) ${plain(x.since).slice(0, 16)}`);
     if (headersOnly) continue;
     say(shown(x.question?.text, 700));
-    for (const q of x.questions ?? []) say(`  Q: ${q.question}  [${(q.options ?? []).join(" | ")}]`);
+    for (const q of x.questions ?? []) say(`  Q: ${shown(q.question, 300)}  [${(q.options ?? []).map((o) => shown(o, 120)).join(" | ")}]`);
   }
 }
 
