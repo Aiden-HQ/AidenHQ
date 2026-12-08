@@ -123,7 +123,7 @@ function parseGrype(target: string, out: any): Row[] {
 }
 
 /** Writes one clean scan of a target for one tool: its rows present, earlier present rows now gone marked present = false, and last_seen bumped outside upsert (a daily re-sighting must not re-deliver the row to source_new). */
-async function syncTarget(store: SourceStore, target: string, tool: string, rows: Row[], now = new Date(), fresh = true): Promise<number> {
+async function syncTarget(store: SourceStore, target: string, tool: string, rows: Row[], now = new Date(), fresh = true, excludedRoots: string[] = []): Promise<number> {
   let written = 0;
   const seen = new Set<string>();
   for (const { epss: _e, epss_percentile: _p, ...r } of rows) {
@@ -140,20 +140,60 @@ async function syncTarget(store: SourceStore, target: string, tool: string, rows
          AND (f.epss IS DISTINCT FROM n.epss OR f.epss_percentile IS DISTINCT FROM n.pct)`,
       [target, tool, scored.map((r) => r.package), scored.map((r) => r.version), scored.map((r) => r.vuln_id), scored.map((r) => r.epss), scored.map((r) => r.epss_percentile)],
     );
-  written += await resolveGone(store, target, tool, seen, now, fresh);
+  written += await resolveGone(store, target, tool, seen, now, fresh, excludedRoots);
   await store.pool.query(`UPDATE src_security.finding SET last_seen = $3 WHERE target = $1 AND tool = $2 AND present`, [target, tool, now]);
   return written;
 }
 
-async function resolveGone(store: SourceStore, target: string, tool: string, keep: Set<string>, now: Date, fresh: boolean): Promise<number> {
+async function resolveGone(store: SourceStore, target: string, tool: string, keep: Set<string>, now: Date, fresh: boolean, excludedRoots: string[]): Promise<number> {
   // A fresh clean scan of this target is proof for every row it does not report, including a row a previous pass settled out of scope: the target came back and no longer carries it. A stale batch settles only present rows, as before.
-  const cur = await store.pool.query(`SELECT package, version, vuln_id FROM src_security.finding WHERE target = $1 AND tool = $2 AND (present OR ($3 AND out_of_scope_reason IS NOT NULL))`, [target, tool, fresh]);
+  // A row resolved although every location sat under a root this pass excluded was never checked (a pass that covered less while reading as clean); a fresh pass re-selects it so the scope loss is written over that false resolution.
+  const cur = await store.pool.query(
+    `SELECT package, version, vuln_id, locations, present, out_of_scope_reason, url FROM src_security.finding
+      WHERE target = $1 AND tool = $2
+        AND (present OR ($3 AND out_of_scope_reason IS NOT NULL)
+          OR ($3 AND $4 AND out_of_scope_reason IS NULL AND resolved_reason IS NULL AND cardinality(locations) > 0))`,
+    [target, tool, fresh, fresh && excludedRoots.length > 0],
+  );
   let n = 0;
-  for (const r of cur.rows as { package: string; version: string; vuln_id: string }[]) {
+  for (const r of cur.rows) {
     if (keep.has(`${r.package}|${r.version}|${r.vuln_id}`)) continue;
+    const excluded = excludedReason(target, rowLocations(r), excludedRoots);
+    if (excluded) {
+      // Scope loss, not remediation: the same settled shape and tracked transitions retireTarget writes. A row being repaired keeps its original resolved_at.
+      if (!r.present && r.out_of_scope_reason === excluded) continue;
+      const settled = await store.upsert(
+        FINDING,
+        { target, package: r.package, version: r.version, vuln_id: r.vuln_id, present: false, ...(r.present ? { resolved_at: now } : {}), resolved_reason: excluded, out_of_scope_reason: excluded, url: r.url },
+        { baseline: false },
+      );
+      if (settled !== "same") n++;
+      continue;
+    }
+    // A row re-selected for repair whose locations are not all excluded was genuinely resolved: leave that resolution alone.
+    if (!r.present && r.out_of_scope_reason == null) continue;
     if ((await store.upsert(FINDING, { target, package: r.package, version: r.version, vuln_id: r.vuln_id, present: false, resolved_at: now, resolved_reason: null, out_of_scope_reason: null }, { baseline: false })) !== "same") n++;
   }
   return n;
+}
+
+/** syft's `--exclude` patterns are relative to the scan root (`./home/**`), so compare them with a finding's path made root-relative too. */
+const excludedBy = (path: string, pattern: string): boolean => {
+  const glob = pattern.replace(/^\.\//, "");
+  const re = new RegExp(`^${glob.replace(/[.+^${}()|[\]\\?]/g, "\\$&").replace(/\*\*\//g, "\u0000").replace(/\*\*/g, "\u0001").replace(/\*/g, "[^/]*").replace(/\u0000/g, "(?:.*/)?").replace(/\u0001/g, ".*")}$`);
+  return re.test(path.replace(/^\.?\//, ""));
+};
+
+/**
+ * Why a finding a clean scan no longer reports may simply have been under a root the writer excluded (syft never looked there), or null when the row names no
+ * locations or any location sits outside every excluded root: that disappearance is a real absence.
+ */
+function excludedReason(target: string, locations: string[], excludedRoots: string[]): string | null {
+  if (!excludedRoots.length || !locations.length) return null;
+  if (!locations.every((p) => excludedRoots.some((root) => excludedBy(p, root)))) return null;
+  const covering = excludedRoots.filter((root) => locations.some((p) => excludedBy(p, root)));
+  const shown = covering.map((root) => (root.startsWith("./") ? `/${root.slice(2)}` : root));
+  return `out of scope: ${shown.join(", ")} ${covering.length === 1 ? "is" : "are"} excluded from the ${target} scan`;
 }
 
 /** Retired image targets and the live target that replaced them: cross-repository renames (Slack, codehost, MCP) only, since nothing in a batch shows which repository took over another. A tag renamed in the same repository needs no entry. */
@@ -171,7 +211,9 @@ const RETIRED_TARGETS: Readonly<Record<string, string>> = {
 
 export interface Batch {
   finishedAt: Date | null; // null: no batch yet
-  targets: { target: string; file?: string; error?: string; commit?: string; outOfScope?: string }[]; // commit: the checkout's git HEAD; outOfScope: why the writer deliberately left it unscanned
+  targets: {
+    target: string; file?: string; error?: string; commit?: string; outOfScope?: string; excludedRoots?: string[];
+  }[]; // commit: the checkout's git HEAD; outOfScope: why the writer deliberately left it unscanned; excludedRoots: the syft --exclude patterns its scan was given
   // True only for a batch whose writer listed every configured image as well as every running one: absence proves an image retired only then.
   imagesComplete?: boolean;
   // Its SBOM files' paths are valid only while this is open (readSbomBatch pins one generation); the pass closes it.
@@ -180,9 +222,28 @@ export interface Batch {
 
 export function parseTargets(text: string, dir: string, path = (f: string) => join(dir, f)): Batch["targets"] {
   return text.split("\n").filter(Boolean).map((line) => {
-    const [target = "", f = "", error = "", commit = "", outOfScope = ""] = line.split("\t");
-    return { target, ...(f && f !== "-" ? { file: path(f) } : {}), ...(error ? { error } : {}), ...(commit ? { commit } : {}), ...(outOfScope ? { outOfScope } : {}) };
+    const [target = "", f = "", error = "", commit = "", outOfScope = "", excluded = ""] = line.split("\t");
+    const excludedRoots = parseExcludedRoots(excluded);
+    return {
+      target,
+      ...(f && f !== "-" ? { file: path(f) } : {}),
+      ...(error ? { error } : {}),
+      ...(commit ? { commit } : {}),
+      ...(outOfScope ? { outOfScope } : {}),
+      ...(excludedRoots.length ? { excludedRoots } : {}),
+    };
   }).filter((t) => t.target);
+}
+
+/** The sixth column's JSON array, as the writer emits it: a line written before that column, or a malformed one, names no excluded roots. */
+function parseExcludedRoots(text: string): string[] {
+  if (!text) return [];
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === "string" && p.length > 0) : [];
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -516,7 +577,7 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
           }
         }
         const rows = [...byKey.values()];
-        const n = await syncTarget(store, target, "grype", rows, new Date(now()), fresh);
+        const n = await syncTarget(store, target, "grype", rows, new Date(now()), fresh, [...new Set(members.flatMap((t) => t.excludedRoots ?? []))]);
         clean.set(target, rows);
         return n;
       }, runMeta({ commit: members.find((t) => t.commit)?.commit }, Math.max(1_000, PASS_DEADLINE_MS - (now() - start))));

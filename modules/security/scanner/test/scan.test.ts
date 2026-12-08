@@ -79,7 +79,12 @@ function fakeStore(failIngestInsert = { value: false }) {
     if (sql.includes("SELECT package, version, vuln_id, url FROM src_security.finding")) return { rows: all.filter((r) => r.target === p[0] && r.tool === "grype" && r.present).map((r) => ({ package: r.package, version: r.version, vuln_id: r.vuln_id, url: r.url ?? null })) };
     if (sql.includes("out_of_scope_reason IS NOT NULL")) {
       const fresh = p[2] === true;
-      return { rows: all.filter((r) => r.target === p[0] && r.tool === p[1] && (r.present || (fresh && r.out_of_scope_reason != null))).map((r) => ({ package: r.package, version: r.version, vuln_id: r.vuln_id })) };
+      const repair = fresh && p[3] === true;
+      return {
+        rows: all
+          .filter((r) => r.target === p[0] && r.tool === p[1] && (r.present || (fresh && r.out_of_scope_reason != null) || (repair && r.out_of_scope_reason == null && r.resolved_reason == null && (r.locations ?? []).length > 0)))
+          .map((r) => ({ package: r.package, version: r.version, vuln_id: r.vuln_id, locations: r.locations ?? [], present: r.present, out_of_scope_reason: r.out_of_scope_reason ?? null })),
+      };
     }
     if (sql.includes("SET epss")) for (const r of all) {
       const i = r.target === p[0] && r.tool === p[1] ? (p[2] as string[]).findIndex((pkg, j) => pkg === r.package && p[3][j] === r.version && p[4][j] === r.vuln_id) : -1;
@@ -91,6 +96,8 @@ function fakeStore(failIngestInsert = { value: false }) {
   }
   return { store: store as unknown as SourceStore, rows, runs, changes, scopes, attempts, failIngestInsert };
 }
+
+const FINDING_SEED = { name: "finding", key: ["target", "package", "version", "vuln_id"], cols: { target: "text", package: "text", version: "text", vuln_id: "text", tool: "text", locations: "text[]", present: "boolean", resolved_at: "timestamptz", resolved_reason: "text", out_of_scope_reason: "text", url: "text" }, tracked: [] } as never;
 
 const match = (pkg: string, version: string, id: string, path: string, fixed = "1.2.4") => ({
   vulnerability: { id, severity: "High", fix: { versions: [fixed], state: "fixed" }, dataSource: `https://nvd.nist.gov/vuln/detail/${id}`, cvss: [{ metrics: { baseScore: 7.5 } }] },
@@ -520,6 +527,68 @@ it("src_security: a retired target carries an out-of-scope reason (never resolve
   now += 86_400_000;
   await scanPass(store, deps(`repo:product\t-\t\t\tproduct: fixes arrive by upgrading\n${board}\tboard-back.json\t\t`));
   expect(rows.get("repo:product|lodash|4.17.20|CVE-2021-23337")).toMatchObject({ present: false, out_of_scope_reason: "product: fixes arrive by upgrading" });
+});
+
+it("src_security: a host finding whose only locations are under a root the pass excluded is settled out of scope, never resolved", async () => {
+  // The writer excludes roots from the host scan (the homes, this instance's own checkouts, the product's kernel exports) but still
+  // publishes host as a clean target. syft cannot report what it never looked at, so a finding under one of those roots is
+  // coverage loss, not a fix: it must carry out_of_scope_reason, and a row an earlier pass wrongly resolved that way is repaired
+  // on the next clean pass. A location outside every excluded root stays a real resolution.
+  const { store, rows } = fakeStore();
+  const root = mkdtempSync(join(tmpdir(), "scanner-host-"));
+  writeFileSync(join(root, "host.json"), JSON.stringify({ matches: [] }));
+  const now = Date.parse("2026-12-08T10:23:09Z");
+  const excluded = "./opt/aidenhq/kernel/**";
+  const seed = async (pkg: string, locations: string[], x: Record<string, unknown> = {}) =>
+    void (await store.upsert(FINDING_SEED, { target: "host", package: pkg, version: "1.0.0", vuln_id: `CVE-2026-${pkg}`, tool: "grype", locations, present: true, resolved_at: null, resolved_reason: null, out_of_scope_reason: null, url: null, ...x }, { baseline: true }));
+  // Only under an excluded root: gone means the pass did not look.
+  await seed("tar", ["/opt/aidenhq/kernel/a/.deepsec/tar.lock"]);
+  // Outside the excluded roots: gone means resolved.
+  await seed("cross-spawn", ["/usr/lib/node_modules/cross-spawn/package-lock.json"]);
+  // Any location outside: resolved, since the pass did look there.
+  await seed("ws", ["/opt/aidenhq/kernel/b/.deepsec/ws.lock", "/srv/app/package-lock.json"]);
+  // No locations at all: today's behaviour, resolved.
+  await seed("npm", []);
+  // Already mis-settled by the old rule (present=false, resolved_at set, no reason), locations under the excluded root: repaired.
+  await seed("go-module", ["/opt/aidenhq/kernel/c/.deepsec/go.sum"], { present: false, resolved_at: new Date("2026-12-04T10:56:19Z") });
+  // Already resolved with a location outside: left as it was.
+  await seed("curl", ["/usr/bin/curl"], { present: false, resolved_at: new Date("2026-12-04T10:56:19Z") });
+
+  const deps = {
+    dbUpdate: async () => undefined,
+    readBatch: async (): Promise<Batch> => ({
+      finishedAt: new Date(now - 3_600_000),
+      targets: parseTargets(`host\thost.json\t\t\t\t${JSON.stringify([excluded, "./home/**"])}`, root),
+      imagesComplete: true,
+    }),
+    grype: async () => ({ matches: [] }),
+    now: () => now,
+  };
+  await scanPass(store, deps);
+
+  const row = (pkg: string) => rows.get(`host|${pkg}|1.0.0|CVE-2026-${pkg}`)!;
+  // Scope loss: out_of_scope_reason names the root (retireTarget's convention: resolved_reason carries the same text).
+  const under = row("tar");
+  expect(under).toMatchObject({ present: false, out_of_scope_reason: expect.stringMatching(/^out of scope: \/opt\/aidenhq\/kernel\/\*\* is excluded from the host scan$/) });
+  expect(under).toMatchObject({ resolved_reason: under.out_of_scope_reason as string });
+  expect(under.resolved_at).toEqual(new Date(now));
+  // The mis-settled row is repaired to the same out-of-scope state, keeping the date it was first (wrongly) settled.
+  const repaired = row("go-module");
+  expect(repaired).toMatchObject({ present: false, out_of_scope_reason: expect.stringContaining("/opt/aidenhq/kernel/** is excluded from the host scan") });
+  expect(repaired.resolved_at).toEqual(new Date("2026-12-04T10:56:19Z"));
+  // A row with any location outside the roots (or none at all) is resolved: present false, no out-of-scope reason.
+  for (const pkg of ["cross-spawn", "ws", "npm"]) expect(row(pkg)).toMatchObject({ present: false, resolved_at: new Date(now), resolved_reason: null, out_of_scope_reason: null });
+  // A row already resolved outside the roots keeps its resolution and its date.
+  expect(row("curl")).toMatchObject({ present: false, resolved_at: new Date("2026-12-04T10:56:19Z"), resolved_reason: null, out_of_scope_reason: null });
+  rmSync(root, { recursive: true, force: true });
+});
+
+it("src_security: the targets index reads the host's excluded roots and tolerates a line written before the column", () => {
+  const [host, legacy] = parseTargets(`host\thost.json\t\t\t\t["./home/**","**/node_modules/**"]\nrepo:product\trepo.json\t\tdeadbeef`, "/sbom");
+  expect(host?.excludedRoots).toEqual(["./home/**", "**/node_modules/**"]);
+  // A five-column line (an older batch) and a malformed sixth column carry no excluded roots: those rows settle as before.
+  expect(legacy?.excludedRoots).toBeUndefined();
+  expect(parseTargets('host\thost.json\t\t\t\tnot-json', "/sbom")[0]?.excludedRoots).toBeUndefined();
 });
 
 it("src_security: the upgrade backfill re-delivers historical retirements as a change (new seq and a change row)", () => {

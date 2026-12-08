@@ -33,10 +33,12 @@
 # product repo's owner can fix them, and this instance gets those fixes by upgrading.
 # It runs here, not in the scanner, because these need the Docker socket and the host's root filesystem, which the
 # long-running scanner never gets. Output: <data>/modules/security/sbom/current/targets.tsv (target, file, error, commit,
-# out-of-scope reason) and one syft-json per target; the scanner (read-only mount) matches a new batch within the hour. commit is the checkout's
-# git HEAD for repo:product, repo:instance and an app: checkout that is a repo of its own (empty otherwise, because an app
-# checkout sits inside this one and git would answer with the product's HEAD). One target failing is a line with its error,
-# never the batch.
+# out-of-scope reason, excluded roots) and one syft-json per target; the scanner (read-only mount) matches a new batch within the
+# hour. commit is the checkout's git HEAD for repo:product, repo:instance and an app: checkout that is a repo of its own (empty
+# otherwise, because an app checkout sits inside this one and git would answer with the product's HEAD). The sixth column is a
+# JSON array of the syft --exclude patterns a scanned target was given (today the host target): a finding under one of them was
+# never looked at, so its disappearance is coverage loss, not a fix, and the scanner settles it out of scope. One target
+# failing is a line with its error, never the batch.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 set -a; [ -f .env ] && . ./.env; set +a
@@ -187,7 +189,9 @@ scanner_container() { [ "$(docker inspect -f '{{index .Config.Labels "aidenhq.on
 n=0
 # scan <target> <commit> [docker mount args...] -- <syft source> [syft args...]
 # With want_plat set (os/arch), the image syft read must be that platform: a daemon that resolved another variant is a line.
+# scan_excluded names the syft --exclude patterns the target's clean row carries in its sixth column (empty: none).
 want_plat=""
+scan_excluded=""
 scan() {
   local target="$1" commit="$2"; shift 2
   local mounts=()
@@ -214,7 +218,7 @@ scan() {
       rm -f "$next/$f"
       printf '%s\t-\t%s\t%s\n' "$target" "syft read ${got:-an unknown platform}, not the running $want_plat" "$commit" >> "$next/targets.tsv"
     else
-      printf '%s\t%s\t\t%s\n' "$target" "$f" "$commit" >> "$next/targets.tsv"
+      printf '%s\t%s\t\t%s\t\t%s\n' "$target" "$f" "$commit" "$scan_excluded" >> "$next/targets.tsv"
     fi
   else
     scanner_container "$name" && docker rm -f "$name" >/dev/null 2>&1 || true
@@ -273,6 +277,9 @@ case "$exportdir" in "$PWD"/*) : ;; /*) host_excludes+=("./${exportdir#/}/**") ;
 [ "$scan_product" = true ] || host_excludes+=('./opt/aidenhq/kernel/**')
 host_args=()
 for p in "${host_excludes[@]}"; do host_args+=(--exclude "$p"); done
+# The host row publishes what its scan left out (the sixth column), so the scanner tells a finding under an excluded root from
+# one the host no longer has: syft cannot report what it never looked at.
+scan_excluded="$(jq -nc --args '$ARGS.positional' "${host_excludes[@]}")"
 # --- The image survey, under the apply lock ---
 # Between an apply's `docker compose build` and its recreate every rebuilt tag names the new image while its container
 # still runs the old one, so the targets are enumerated and every image id resolved here, with the lock held, and the
@@ -517,6 +524,7 @@ scan_container() { # <key> <container id>
   discard_tree "$root"
 }
 scan host "" -v /:/host:ro -- dir:/host "${host_args[@]}"
+scan_excluded=""
 for i in "${!q_key[@]}"; do
   if [ "${q_mode[$i]}" = container ]; then
     for cid in ${q_ref[$i]}; do scan_container "${q_key[$i]}" "$cid"; done
