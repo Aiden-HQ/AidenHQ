@@ -229,7 +229,7 @@ const CODE_TOOLS = [
     access: "destructive",
     fenced: true,
     description:
-      "Change your own skills and routines: `changes` is a list of skill / skills / routine_def changes, `why` the evidence. It becomes a commit on the instance's local `library` module that the AI reviewer reads first, and the module is pinned at it once it lands (a change that did not take effect says so).",
+      "Change your own skills and routines: `changes` is a list of skill / skills / routine_def changes, `why` the evidence. It becomes a commit on the instance's local `library` module (a routine your own module already declares is edited in that module) that the AI reviewer reads first, and the module is pinned at it once it lands (a change that did not take effect says so).",
     schema: LIBRARY_SCHEMA,
   },
   { tool: "push_reviewed", access: "destructive", fenced: true, description: "Push a finished session whose push needs the AI reviewer (a default-branch push in the agents org, a change under .github/).", schema: PUSH_SCHEMA },

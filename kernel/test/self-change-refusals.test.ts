@@ -10,7 +10,9 @@ import { planFiles } from "../src/settings-change.ts";
 import { kernel } from "./helpers.ts";
 import { RC, COS, rig } from "./self-change-rig.ts";
 
-test("V2: every self-change refusal comes before any branch; the live grants row decides", async (t) => {
+// Each refusal is a full self-change: a fetch, two compiles and a plan, about a quarter second; the list is long enough that
+// the 5 s default is close, so it gets its own ceiling (the e2e test's reason).
+test("V2: every self-change refusal comes before any branch; the live grants row decides", { timeout: 60_000 }, async (t) => {
   const { k, call, branches, applies, self } = await rig(t);
   const skillText = "---\nname: nudge\ndescription: How to nudge a reviewer kindly.\n---\n\nAsk once, with the PR link.\n";
   const n0 = applies().length;
@@ -25,6 +27,14 @@ test("V2: every self-change refusal comes before any branch; the live grants row
   await refused("chaser", [{ kind: "skills", agent: "chief-of-staff", remove: ["tasks.delegate-work"] }], /review-chaser changes only itself/);
   await refused("chaser", [{ kind: "routine_def", key: "sweep", routine: { title: "Mine", description: "Sweep, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine review-chaser-sweep belongs to chief-of-staff/);
   await refused("daily", [{ kind: "routine_def", key: "brief", routine: { title: "Mine", description: "Brief, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine key daily-brief is a product routine/);
+  // A key with `_` is the seed compile's own shape (an "Improve <name>" routine): it joins the same way and another agent's routine stays theirs.
+  await refused("chaser", [{ kind: "routine_def", key: "held_key", routine: { title: "Mine", description: "Read it, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine review-chaser-held_key belongs to chief-of-staff/);
+  // The 40-character cap stays: a 41-character key is refused before any branch.
+  await refused("chaser", [{ kind: "routine_def", key: "a".repeat(41), routine: { title: "Long", description: "Read it, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /isn't a routine key/);
+  // A `_`-keyed routine another agent holds in a local module stays that agent's: the entry's `agent` (daily) decides, so chaser is refused.
+  await refused("chaser", [{ kind: "routine_def", key: "held_local", routine: { title: "Mine", description: "Read it, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine review-chaser-held_local belongs to daily/);
+  // A dormant declaration (`when` names a module not run, so the compile leaves it out) is still daily's: chaser may not take it.
+  await refused("chaser", [{ kind: "routine_def", key: "dormant", routine: { title: "Mine", description: "Read it, then close this task.", schedules: [{ schedule: "every day at 10am", label: "x" }] } }], /routine review-chaser-dormant belongs to daily/);
   await refused("chaser", [{ kind: "profile", text: "# Owner\n" }], /only kernel.fleet-admin \(Aiden\) changes the owner profile: ask Aiden/);
   await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "---\nname: Review Chaser\n---\n# Review Chaser\n" }], /a handbook has no frontmatter/);
   // A rules change replaces the whole handbook: a section-only payload is refused at the instance main, before any branch.
