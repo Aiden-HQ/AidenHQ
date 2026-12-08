@@ -32,11 +32,11 @@ groups:
         annotations:
           summary: "the kernel killed {{ $value | humanize }} process(es) for memory in the last 10 minutes"
       - alert: HostMetricsStale
-        expr: time() - node_textfile_mtime_seconds{file!~".*/units\\.prom"} > 300
+        expr: time() - node_textfile_mtime_seconds > 300
         for: 5m
         labels: { severity: warning }
         annotations:
-          summary: "textfile {{ $labels.file }} not rewritten for over 5 minutes (the runner or the gateway)"
+          summary: "textfile {{ $labels.file }} not rewritten for over 5 minutes (the updater writes units.prom and containers.prom, the kernel its own)"
       # units.prom and containers.prom are the updater's (src/updater/host-metrics.ts, every 30 s). A stopped service is the updater's health
       # loop's, told to the operator as a `host.alert` (the module's second subscriber), so no rule here repeats it.
   - name: services
@@ -99,10 +99,10 @@ groups:
           )
       - record: aidenhq:cpu_cores:by_source
         labels: { source: ci_runners }
-        expr: sum(aidenhq:container_cpu_cores{name=~"aidenhq-ci-runner.*"}) or vector(0)
+        expr: sum(aidenhq:container_cpu_cores{name=~"aidenhq-sbx-ci-.*"}) or vector(0)
       - record: aidenhq:cpu_cores:by_source
         labels: { source: computer_boxes }
-        expr: sum(aidenhq:container_cpu_cores{name=~"aidenhq-computer-.*"}) or vector(0)
+        expr: sum(aidenhq:container_cpu_cores{name=~"aidenhq-sbx-(job|session)-.*"}) or vector(0)
       - record: aidenhq:cpu_cores:by_source
         labels: { source: paperclip }
         expr: sum(aidenhq:container_cpu_cores{service="paperclip"}) or vector(0)

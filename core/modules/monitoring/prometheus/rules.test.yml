@@ -151,6 +151,24 @@ tests:
             exp_annotations:
               summary: "container aidenhq-launcher-1 (aidenhq/launcher) is restarting or unhealthy"
 
+  # The unit snapshot stops updating (systemctl failing) while the container one keeps going: the stale file is told.
+  - name: a stale unit snapshot reads as HostMetricsStale
+    interval: 1m
+    input_series:
+      - series: 'node_textfile_mtime_seconds{file="/textfile/units.prom"}'
+        values: '0x45'
+      - series: 'node_textfile_mtime_seconds{file="/textfile/containers.prom"}'
+        values: '0+60x45'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: HostMetricsStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              file: /textfile/units.prom
+            exp_annotations:
+              summary: "textfile /textfile/units.prom not rewritten for over 5 minutes (the updater writes units.prom and containers.prom, the kernel its own)"
+
   # A failed unit of the host's own systemd (the updater runs as root, so scope="system").
   - name: a failed system unit reads as UnitFailed
     interval: 1m
