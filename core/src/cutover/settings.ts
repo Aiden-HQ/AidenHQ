@@ -354,7 +354,7 @@ export const GRANT_KEPT = "grant_kept";
  * the agent's run, so legacy (which made them in code with no grant) never listed them: narrowing to legacy's grants would refuse
  * every one of them.
  */
-export function moduleCalls(manifests: Iterable<Manifest>): Map<string, Set<string>> {
+function moduleCalls(manifests: Iterable<Manifest>): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>();
   for (const m of manifests) {
     const as = m.calls?.["as"];

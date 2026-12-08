@@ -31,7 +31,7 @@ export const identityStep: ImportStep = { name: "identity", stage: "final", run:
 export const pairingsStep: ImportStep = { name: "pairings", stage: "final", run: importPairings };
 // A migrated install is an existing setup: Home never shows it Get started (or its recommended first teammate), and the
 // routines a new install runs once after setup are not owed (legacy ran its own).
-export const onboardedStep: ImportStep = {
+const onboardedStep: ImportStep = {
   name: "onboarded",
   stage: "final",
   run: async (ctx) => {

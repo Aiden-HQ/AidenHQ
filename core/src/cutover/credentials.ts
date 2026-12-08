@@ -454,7 +454,7 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
 // ---- verification
 
 /** The import report's words for a sign-in legacy itself had signed out (its row: kind `connection`, ref `<connection>/<account>`). */
-export const LEGACY_SIGNED_OUT = "legacy itself had it signed out";
+const LEGACY_SIGNED_OUT = "legacy itself had it signed out";
 /** The `<connection>/<account>` refs the import named as signed out in legacy: probing them only asks the vendor what legacy knew. */
 export async function legacySignedOut(store: StepCtx["store"], ws: StepCtx["ws"]): Promise<Set<string>> {
   const { rows } = await store.pool.query("select ref from cutover.report where workspace_id = $1 and kind = 'connection' and starts_with(why, $2)", [ws, LEGACY_SIGNED_OUT]);
