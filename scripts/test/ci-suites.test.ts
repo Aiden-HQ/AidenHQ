@@ -67,14 +67,24 @@ test("a docs-only or contributor-markdown change selects the lint suite, which r
 });
 
 test("a PR that touches a slow test file adds it to the fast pool", () => {
-  // google.test.ts (113 s) is over 3 s, so the fast tier leaves it out; a PR that edits it must still run it.
+  // google.test.ts (113 s) is over 3 s, so the fast tier leaves it out; a PR that edits it must still run it. Fixed timings around
+  // the cutoff pin the rule, not how fast a particular suite happens to run: only the touched slow file comes back.
+  const fixed = { "test/flows/google.test.ts": 4000, "test/flows/plain.test.ts": 2000, "modules/design/test/design.test.ts": 9000 };
+  assert.deepEqual(slowFor(fixed, ["core/test/flows/google.test.ts"], roots), ["test/flows/google.test.ts"]);
+  // An untouched slow file of the same module stays out: only what the change can break is added.
+  assert.deepEqual(slowFor(fixed, ["core/test/flows/plain.test.ts"], roots), []);
+  // google.test.ts is over 3 s in the real list too, and a change touching it selects it from there.
+  assert.ok(timings["test/flows/google.test.ts"]! > 3000);
   assert.deepEqual(slowFor(timings, ["core/test/flows/google.test.ts"], roots), ["test/flows/google.test.ts"]);
 });
 
 test("a PR that touches a module anywhere adds that module's slow test files", () => {
   // A change to core/modules/design/manifest.yaml, not its test dir, must still run design.test.ts (64 s).
   assert.deepEqual(slowFor(timings, ["core/modules/design/manifest.yaml"], roots), ["modules/design/test/design.test.ts", "modules/design/test/legacy-import.test.ts"]);
-  // A changed file of an untouched module, or of the root modules/ tree (not core's), adds nothing.
+  // The module's source, not only its manifest, selects its suite and the flow test named for it: gmail-writes.ts is the restore
+  // regression, google.test.ts loads the module end to end.
+  assert.ok(slowFor(timings, ["core/modules/google/src/gmail-writes.ts"], roots).includes("test/flows/google.test.ts"));
+  // A changed file of an untouched module adds nothing, and neither does the root modules/ tree (not core's modules).
   assert.deepEqual(slowFor(timings, ["core/modules/design/manifest.yaml"], roots).filter((f) => f.startsWith("modules/google/")), []);
   assert.deepEqual(slowFor(timings, ["modules/design/manifest.yaml"], roots), []);
 });

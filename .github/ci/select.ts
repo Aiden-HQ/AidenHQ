@@ -81,16 +81,26 @@ export function plan(tests: (Test & { job?: string })[]) {
  * The slow core-pg files a change can break, core-relative: every file `timings` records over 3 s, under one of `roots` (the fast
  * tier's test roots from core/package.json), that the diff touches, and every such file of a module the diff touches anywhere
  * under core/modules/<name>/ (a manifest or a source file breaks the module's suite as surely as its test dir does: a manifest once
- * added a tool with no stand-in in the world its suite builds). The roots keep the restart and bench tiers (which run only on
- * main) out of a PR leg. `null` files are a diff that can't be computed: every slow file, so a change fails closed instead of
- * skipping what it can't see. `files` are repo-relative, as `git diff --name-only` from the root prints them.
+ * added a tool with no stand-in in the world its suite builds). A flow test named for a module (test/flows/<name>.test.ts, or
+ * <name>-<topic>.test.ts) loads that module end to end, so a change to the module's source adds it too. The roots keep the restart
+ * and bench tiers (which run only on main) out of a PR leg. `null` files are a diff that can't be computed: every slow file, so a
+ * change fails closed instead of skipping what it can't see. `files` are repo-relative, as `git diff --name-only` from the root
+ * prints them.
  */
 const SLOW_MS = 3000;
+// A change is repo-relative (`core/modules/<name>/…`); a slow module file is core-relative (`modules/<name>/…`).
+const changedModule = (f: string) => /^core\/modules\/([^/]+)\//.exec(f)?.[1];
+const slowModule = (f: string) => /^modules\/([^/]+)\//.exec(f)?.[1];
 export function slowFor(timings: Record<string, number>, files: string[] | null, roots: string[]): string[] {
   const slow = Object.entries(timings).filter(([f, ms]) => ms > SLOW_MS && roots.some((r) => under(f, r))).map(([f]) => f);
   if (files === null) return slow.sort();
-  const touched = new Set(files.map((f) => /^core\/modules\/([^/]+)\//.exec(f)?.[1]).filter((m): m is string => m !== undefined));
-  return slow.filter((f) => files.includes(`core/${f}`) || touched.has(/^modules\/([^/]+)\//.exec(f)?.[1] ?? "")).sort();
+  const touched = new Set(files.map(changedModule).filter((m): m is string => m !== undefined));
+  const flowOf = (f: string) => /^test\/flows\/(.+)\.test\.ts$/.exec(f)?.[1];
+  const flowOfTouchedModule = (f: string) => {
+    const flow = flowOf(f);
+    return flow !== undefined && [...touched].some((m) => flow === m || flow.startsWith(`${m}-`));
+  };
+  return slow.filter((f) => files.includes(`core/${f}`) || touched.has(slowModule(f) ?? "") || flowOfTouchedModule(f)).sort();
 }
 
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20 }).trim();

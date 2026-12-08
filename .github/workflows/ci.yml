@@ -155,35 +155,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # A PR's merge commit and its first parent (main now): the diff base .github/ci/base.sh reads for the slow files.
-          fetch-depth: 2
           persist-credentials: false
       - id: bun
         uses: ./.github/actions/bun
         with:
           cache: core-pg
-      # A merge train's base is main, which the PR checkout (depth 2) has not fetched as a ref; checks fetches it the same way.
-      - name: Fetch main for a merge train
-        if: startsWith(github.ref, 'refs/heads/merge-train/')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git -c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
-      # The slow files this change can break, from its base (base.sh; a base that can't be had adds every slow file). They join
-      # the fast tier's one pool below: a PR that touches no slow file and no module dir adds nothing, so it is today's list.
+      # The slow files this change can break, from its base (base.sh; a base that can't be had adds every slow file). checks
+      # computes them once, so all four legs shard one pool: a leg that fetched main at a different moment (a merge train) could
+      # otherwise see a different base and drop a file the others expect it to run. A PR that touches no slow file and no module
+      # dir adds nothing, so the fast list is today's; a push to main runs the slow tier and adds nothing.
       - name: Slow files this change can break
         id: slow
         env:
+          SLOW: ${{ needs.checks.outputs.slow }}
           LEG: ${{ matrix.leg }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          HEAD_SHA: ${{ github.sha }}
         run: |
-          # A push to main runs the slow tier (every file): nothing to add, and the 10-minute timeout stands.
-          if [ "$GITHUB_REF" = refs/heads/main ]; then : > "$RUNNER_TEMP/slow-added"; else
-            BASE=$(bash .github/ci/base.sh)
-            export BASE HEAD="$HEAD_SHA"
-            bun .github/ci/select.ts slow > "$RUNNER_TEMP/slow-added"
-          fi
+          printf '%s' "$SLOW" > "$RUNNER_TEMP/slow-added"
           echo "Added to a fast leg: $(tr '\n' ' ' < "$RUNNER_TEMP/slow-added")"
           # The phase 5 gate needs the web's build and a Chromium. bun's --shard picks which leg carries it, so every leg installs the
           # browser when the diff adds it (they run side by side, so it costs one install's wall time, not four).
@@ -338,6 +325,7 @@ jobs:
       services: ${{ steps.find.outputs.services }}
       contexts: ${{ steps.find.outputs.contexts }}
       suites: ${{ steps.tests.outputs.suites }}
+      slow: ${{ steps.tests.outputs.slow }}
       slowtimeout: ${{ steps.tests.outputs.slowtimeout }}
       eval: ${{ steps.eval.outputs.eval }}
       eval_key: ${{ steps.eval.outputs.eval_key }}
@@ -382,16 +370,19 @@ jobs:
           # core-pg's PR legs add the slow files this change can break. The shard deals them out, but a ceiling that assumed an
           # even spread could be beaten when one leg got several: the timeout stands as if one leg ran every added file and the
           # heaviest twice over (their recorded times summed, plus 12 minutes for setup, the fast tier and the gate's web build).
-          # A push to main runs the all-* slow tier, whose 10 minutes stay, and no added file keeps today's 10.
-          slow=$(node .github/ci/select.ts slow)
-          case "$GITHUB_REF" in
-            refs/heads/main) echo "slowtimeout=10" >> "$GITHUB_OUTPUT" ;;
-            *)
-              read -r minutes < <(printf '%s\n' "$slow" | jq -R -s --slurpfile t core/test/timings.json '
-                split("\n") | map(select(length > 0) | sub("^\\./"; "")) | map($t[0].files[.] // 0)
-                | if length == 0 then 10 else ((add + max + 59999) / 60000 | floor) + 12 end')
-              echo "slowtimeout=$minutes" >> "$GITHUB_OUTPUT" ;;
-          esac
+          # A push to main runs the all-* slow tier, whose 10 minutes stay, and no added file keeps today's 10. The list goes to
+          # core-pg's legs (one pool), so it is computed here, once.
+          slow=""
+          [ "$GITHUB_REF" = refs/heads/main ] || slow=$(node .github/ci/select.ts slow)
+          {
+            echo "slow<<CI_SLOW"
+            printf '%s\n' "$slow"
+            echo "CI_SLOW"
+          } >> "$GITHUB_OUTPUT"
+          read -r minutes < <(printf '%s\n' "$slow" | jq -R -s --slurpfile t core/test/timings.json '
+            split("\n") | map(select(length > 0) | sub("^\\./"; "")) | map($t[0].files[.] // 0)
+            | if length == 0 then 10 else ((add + max + 59999) / 60000 | floor) + 12 end')
+          echo "slowtimeout=$minutes" >> "$GITHUB_OUTPUT"
 
       # Whether the change touches the AI reviewer's code (REVIEWER_CODE in evalgate.ts, the one list), read from the PR's
       # base (main for a merge train) so a PR can't take itself off it; a push to main reads its own.
