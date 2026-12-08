@@ -96,7 +96,13 @@
   const repos = () => [...Object.keys(cfg.repos), ...(cur && !Object.keys(cfg.repos).some((r) => same(r, cur.repo)) && cur.repo !== "defaults" ? [cur.repo] : [])];
   const inFleet = (repo) => cfg.fleet.some((f) => { const [a, b] = f.toLowerCase().split("/"), [r, n] = repo.toLowerCase().split("/"); return (a === "*" || a === r) && (b === "*" || b === n); });
   const draftOf = (repo) => (cur && same(cur.repo, repo) && cur.change !== null ? cur.change : {});
-  const val = (repo, field) => (field === "by_tier" ? overTiers(effOf(repo).by_tier, draftOf(repo).by_tier) : field in draftOf(repo) ? draftOf(repo)[field] : field === "preset" ? presetOf(repo) : effOf(repo)[field]);
+  const val = (repo, field) => (field in draftOf(repo) ? draftOf(repo)[field] : field === "preset" ? presetOf(repo) : effOf(repo)[field]);
+  // A tier's approval as saving would resolve it: the draft's own choice, else the saved one, else the defaults' own (for a repo that
+  // follows them), else the preset the repo will have then (the draft's, when it changes the preset).
+  const approveOf = (repo, tier) => {
+    const e = entryOf(repo), d = cfg.setting.defaults, follows = e.preset === undefined && draftOf(repo).preset === undefined;
+    return draftOf(repo).by_tier?.[tier]?.approve ?? e.by_tier?.[tier]?.approve ?? (follows && d && typeof d === "object" ? d.by_tier?.[tier]?.approve : undefined) ?? cfg.presets[val(repo, "preset")].by_tier[tier].approve;
+  };
   // One tier's approval: the draft keeps every tier it already changed, and the change names only this tier's field.
   const setApprove = (repo, tier, x) => change(repo, { by_tier: { ...draftOf(repo).by_tier, [tier]: { ...draftOf(repo).by_tier?.[tier], approve: x } } });
 
@@ -164,7 +170,7 @@
         srow("Limits", [limits(repo)], h("span", { className: "soft", textContent: "Set by the preset" }))),
       sec("Approval by risk tier",
         h("p", { className: "sintro" }, "Code review gives each PR a risk tier. Off leaves approval to a person; Report only says in Ship's report what it would approve; On has Ship's App approve once code review has passed the PR."),
-        ...TIERS.map(([tier, title, desc]) => srow(`${title} PRs`, [desc], seg(repo, `approve:${tier}`, APPROVE, v("by_tier")[tier]?.approve ?? "off", (x) => setApprove(repo, tier, x), `Approval of ${title.toLowerCase()} PRs (${repo})`)))),
+        ...TIERS.map(([tier, title, desc]) => srow(`${title} PRs`, [desc], seg(repo, `approve:${tier}`, APPROVE, approveOf(repo, tier), (x) => setApprove(repo, tier, x), `Approval of ${title.toLowerCase()} PRs (${repo})`)))),
       sec("Repair",
         srow("Rebase", ["When Ship brings a PR's branch up to its base."], seg(repo, "rebase", [["conflict", "On conflict"], ["behind", "When behind"]], v("rebase"), (x) => change(repo, { rebase: x }))),
         srow("Ship may fix", ["Merge conflicts, failing checks, and review comments."], editor({ kind: "checks", label: `Ship may fix (${repo})`, f: `${repo}|fix`, value: v("fix"), values: ["conflicts", "ci", "review"], titles: { conflicts: "Merge conflicts", ci: "Failing checks", review: "Review comments" }, set: (x) => change(repo, { fix: x }) }))),

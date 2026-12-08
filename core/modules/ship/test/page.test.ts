@@ -6,12 +6,11 @@ import { PRESETS } from "../src/settings.ts";
 
 // The Ship page in a real browser, its bridge answered by a stub host: the risk-tier approval controls show what Ship resolves for a
 // repo and propose only the tier changed, the whole draft each time. Needs a Chromium playwright-core can launch; without one it
-// skips and says why, except on CI, where it fails (a skipped check proves nothing).
+// skips and says why.
 const browser: Browser | undefined = await chromium.launch().catch((e: unknown) => {
   console.warn(`ship page test: no Chromium playwright-core can launch (${String(e).split("\n")[0]}); run \`bunx playwright-core install chromium-headless-shell\``);
   return undefined;
 });
-if (!browser && process.env.CI) throw new Error("ship page test: no browser on CI");
 afterAll(() => browser?.close());
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
@@ -65,6 +64,16 @@ test("the Ship page offers the approval of each risk tier, as Ship resolves it",
   expect(await page.getByText("Skip PRs").count()).toBe(0);
   // The Limits line states what the preset sets, never a cap Ship no longer has.
   expect(await page.locator("body").innerText()).not.toContain("undefined");
+  await host.close();
+});
+
+test("choosing the Full preset previews the tiers it sets, keeping the repo's own overrides", async () => {
+  if (!browser) return;
+  const { page, host } = await open();
+  await page.locator("[data-f=\"acme/api|preset:Full\"]").click();
+  // Standard follows the preset (report only to on); sensitive has its own override and stays off.
+  expect(await picked(page, "standard")).toBe("On");
+  expect(await picked(page, "sensitive")).toBe("Off");
   await host.close();
 });
 

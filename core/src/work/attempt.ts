@@ -286,8 +286,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               // the last of the owner's words came from, as legacy routed a reply by the words its turn read.
               const seen = (await w.tx.query(`${SNAPSHOT} where wi.workspace_id = $1 and wi.id = $2 order by n.revision`, [w.ws, i.item])).rows.map((r) => Input.parse(r));
               // A chat the owner summoned in their own account was answered there as the owner (the run's reply write): no notice too.
+              const asked = await askedBy(w, { task: i.task, origKey: ctx.origKey }, seen);
               const posted = deps.replyTo ? await deps.replyTo(w.tx, w.ws, i.task, i.agent) : undefined;
-              if (!(posted?.chat && answersFromAccount(posted, seen))) await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt, origKey: ctx.origKey }, seen, out.reply, actor);
+              if (!(posted?.chat && asked?.kind === "connector" && asked.connection === posted.chat)) await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt, origKey: ctx.origKey }, seen, out.reply, actor, asked);
             }
             if (out.note) await notice(w, i.task, { body: out.note, by: actor, effectKey: effectKey(i.item, "finish:note"), item: i.item });
             const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
@@ -359,12 +360,17 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       // different write under the same step, which the write record refuses as a conflict.
       const to = await tx((w) => replyTo(w.tx, w.ws, i.task, i.agent));
       if (!to) return undefined;
-      // An owner's chat answers from their account only where they wrote (a chat they continue on the Board answers there).
-      if (to.chat && !answersFromAccount(to, inputs)) return undefined;
+      // An owner's chat answers from their account only where they wrote (a chat they continue on the Board, or answer an `ask` on it,
+      // answers there): the same word the finish step's notice follows.
+      if (to.chat) {
+        const asked = await tx((w) => askedBy(w, { task: i.task, origKey: ctx.origKey }, inputs));
+        if (!(asked?.kind === "connector" && asked.connection === to.chat)) return undefined;
+      }
       // A claim with no account names no sign-in to answer as: nothing goes out as whichever is linked now.
       if (!to.account) return { kind: "refused", code: "no_account", why: "the conversation's claim names no account to answer as" };
       // The kernel names the conversation and the message answered; the agent gives only the words.
-      return tool(name, { connection: to.connection, tool: to.tool, args: { conversation: to.conversation, message: to.message, text }, account: to.account });
+      // A chat never suspends on the write's approval or delivery: a self-task holds the wait.
+      return tool(name, { connection: to.connection, tool: to.tool, args: { conversation: to.conversation, message: to.message, text }, account: to.account, ...(to.chat ? { detachDelivery: true } : {}) });
     },
     comment: (name, text, on) =>
       local(`comment:${name}`, async (w) => {
@@ -614,9 +620,6 @@ function askedOn(inputs: Input[]): string | undefined {
   return asked?.kind === "connector" ? asked.connection : undefined;
 }
 
-// Whether an owner's chat is answered from their own account for these inputs: their last word came in on that connection.
-const answersFromAccount = (to: Pick<ReplyTarget, "chat">, inputs: Input[]) => askedOn(inputs) === to.chat;
-
 async function chatWorking(w: W, r: { agent: AgentId; task: TaskId; attempt: string }, connection: string) {
   // Any of the agent's chats, its main-timeline one and a thread's: the owner sees "typing…" where they wrote.
   const chat = await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and chat_agent = $3", [w.ws, r.task, r.agent]);
@@ -631,7 +634,9 @@ const NOTICE_MAX = 4_000;
 // once (a run no word of theirs started answers where they last wrote there). A chat the owner keeps on the Board stays there.
 // One notice per run.
 const ownerWord = (a: Actor) => a.kind === "user" || (a.kind === "connector" && a.attestedOwner === true);
-async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string; origKey: string }, inputs: Input[], reply: string, actor: Actor) {
+// The owner's word this run answers, as a channel's actor: their answer to its `ask` (the stored answer's sender), else the last of
+// the inputs it answers, else where they last wrote on the chat. Undefined when the Board is where they spoke.
+async function askedBy(w: W, r: { task: TaskId; origKey: string }, inputs: Input[]): Promise<Actor | undefined> {
   const answered = await w.tx.query("select payload->'sender' as sender from core.wait_results where workspace_id = $1 and starts_with(wait, $2 || ':reply:') and payload ? 'sender' order by at desc limit 1", [w.ws, r.origKey]);
   const answer = Actor.safeParse(answered.rows[0]?.sender);
   // A run the owner's word did not start (their reminder, a wait's answer) answers where they last wrote on this chat.
@@ -641,7 +646,9 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
     const a = Actor.safeParse(rows[0]?.author);
     return a.success && ownerWord(a.data) ? a.data : undefined;
   };
-  const asked = answer.success && ownerWord(answer.data) ? answer.data : (inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender ?? (await last()));
+  return answer.success && ownerWord(answer.data) ? answer.data : (inputs.findLast((n) => n.authority === "owner" && ownerWord(n.sender))?.sender ?? (await last()));
+}
+async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string; origKey: string }, inputs: Input[], reply: string, actor: Actor, asked: Actor | undefined) {
   if (asked?.kind !== "connector") return;
   // Any of the agent's chats answers on its connection: the DM's one (`agents.chat_task`) and a thread's. A task, or a chat
   // since reassigned, does not.

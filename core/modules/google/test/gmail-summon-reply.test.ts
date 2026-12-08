@@ -6,6 +6,7 @@ import { parse } from "yaml";
 import { checkPlan } from "../../../src/modhost/index.ts";
 import { type Api, GoogleApiError, type Google, GOOGLE } from "../src/client.ts";
 import { gmailWrites } from "../src/gmail-writes.ts";
+import { agentSend } from "../src/mail-map.ts";
 
 // A summoned agent's answer by email: a reply-all to the message that summoned it, in its thread, with the recipients frozen from that
 // message by the args hook (never the caller's), from the agent's own address for mail that reached one and from the account otherwise.
@@ -73,6 +74,18 @@ test("a conversation at the agent's address: the hook freezes a reply-all from t
   const spec = { signs: sends!.signs!, verify: sends!.verify! };
   expect(await checkPlan(c, { tool: spec, plan: plan as never, args: filled, allowHttp: true })).toBeUndefined();
   expect(await checkPlan(c, { tool: spec, plan: plan as never, args: { ...filled, to: ["other@ext.com"] }, allowHttp: true })).toContain("To");
+});
+
+test("a reply carries the agent-send mark, so even one too long to keep its signature is never the owner's words", async () => {
+  const a = { ...AT_ADDRESS("m1"), text: `${"word ".repeat(1200)}\n\nSent by Ada` };
+  const { ctx } = setup({ conversations: [a.conversation] });
+  const text = rawOf(await tool.plan(await tool.args!(a, ctx), ctx));
+  const header = /X-AidenHQ-Token: ([0-9a-f]{32})\r\n/.exec(text)?.[1];
+  expect(header).toBeDefined();
+  // As the mailbox's own sent copy, the mail feed's own test reads it as an agent's send.
+  expect(agentSend({ id: "s1", threadId: "t1", labelIds: ["SENT"], payload: { headers: [{ name: "X-AidenHQ-Token", value: header! }] } })).toBe(true);
+  // The same reply planned again is the same mail (a retried intent hashes the same).
+  expect(rawOf(await tool.plan(await tool.args!(a, ctx), ctx))).toBe(text);
 });
 
 test("the owner's own mailbox is answered from the account: to the people the owner wrote to, the owner when it was to themselves", async () => {

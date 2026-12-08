@@ -3,7 +3,8 @@ import { write } from "./calendar-writes.ts";
 import { GoogleApiError, request, Refused, type Google } from "./client.ts";
 import { threadMessageIds } from "./gmail.ts";
 import { GmailMessage, header } from "./mail.ts";
-import { fromOwner, isEmail, mailboxesIn, mayUse, parseAddresses } from "./mail-map.ts";
+import { createHash } from "node:crypto";
+import { fromOwner, isEmail, mailboxesIn, mayUse, parseAddresses, SEND_HEADER } from "./mail-map.ts";
 import { account, type Ctx, type Write } from "./tool.ts";
 
 // Gmail drafts, sends and label changes as plans. A change to messages names exactly the ids the agent read (batchModify), never
@@ -72,11 +73,12 @@ function encoded(v: string): string {
 }
 
 /** The RFC 822 message Gmail's API takes as `raw` (base64url): plain text, UTF-8. Gmail sets From to the signed-in account. */
-export function mimeMessage(m: { from?: string | undefined; to: string[]; cc?: string[] | undefined; bcc?: string[] | undefined; subject: string; body: string; inReplyTo?: string | undefined; references?: string | undefined }): string {
+export function mimeMessage(m: { agentToken?: string | undefined; from?: string | undefined; to: string[]; cc?: string[] | undefined; bcc?: string[] | undefined; subject: string; body: string; inReplyTo?: string | undefined; references?: string | undefined }): string {
   // Long headers are folded (a line break then a space) so no line passes the 998-character limit.
   const list = (name: string, xs: string[]) => xs.map((x) => oneLine(name, x)).join(`,${FOLD}`);
   const lines = [
     ...(m.from ? [`From: ${oneLine("From", m.from)}`] : []),
+    ...(m.agentToken ? [`${SEND_HEADER}: ${oneLine(SEND_HEADER, m.agentToken)}`] : []),
     `To: ${list("To", m.to)}`,
     ...(m.cc?.length ? [`Cc: ${list("Cc", m.cc)}`] : []),
     ...(m.bcc?.length ? [`Bcc: ${list("Bcc", m.bcc)}`] : []),
@@ -322,6 +324,8 @@ export const gmailWrites: Record<string, Write> = {
       const name = at.address ? z.object({ name: z.string() }).safeParse(await c.ctx.host("agent.key", {}).catch(() => undefined)) : undefined;
       const raw = mimeMessage({
         ...(at.address ? { from: fromHeader(name?.success ? name.data.name : undefined, at.address) } : {}),
+        // The mark the mail feed reads as an agent's own send, so a reply too long to keep its signature never returns as the owner's words.
+        agentToken: createHash("sha256").update(`${a.conversation}\0${a.message}\0${a.text}`).digest("hex").slice(0, 32),
         to: a.to, cc: a.cc, subject: /^re:/i.test(subject) ? subject : `Re: ${subject || "(no subject)"}`, body: a.text,
         ...(msgId ? { inReplyTo: msgId } : {}), references: [header(m, "References"), msgId].filter(Boolean).join(" ") || undefined,
       });
