@@ -6,7 +6,7 @@ import { AgentId, AttemptId, TaskId, WorkspaceId } from "../../src/kinds/index.t
 import { indexTask, search } from "../../src/board/index.ts";
 import { EMBEDDING_MODEL } from "../../src/models/index.ts";
 import { loadSkills } from "../../src/loop/index.ts";
-import { forget, note } from "../../src/memory/index.ts";
+import { forget, MEMORY_MAX, note, read, rewrite } from "../../src/memory/index.ts";
 import { DECISIONS_MAX, ownerDecisionsBlock } from "../../src/kinds/index.ts";
 import { close, comment, createTask, enqueue } from "../../src/work/index.ts";
 import { markUntrusted } from "../../src/sandbox/index.ts";
@@ -142,6 +142,34 @@ test("memory refuses what today refuses", async () => {
   expect(await w.tx((x) => forget(x.tx, ws, agent, "the owner flies", key()))).toEqual({ ok: true, forgotten: 1 });
   expect(await w.tx((x) => forget(x.tx, ws, agent, "flies on fridays", key()))).toEqual({ ok: true, forgotten: 1 });
   expect(await noted("The owner flies on Fridays")).toMatchObject({ code: "forgotten" });
+});
+
+test("a full memory refuses a note, and a rewrite against the read digest compacts it; a dropped fact stays forgotten", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  const ws = w.ws;
+  let n = 0;
+  const key = () => ({ attempt: `x${n}`, effectKey: `k${n++}`, item: "item" });
+  const noted = (fact: string) => w?.tx((x) => note(x.tx, ws, agent, { fact, src: "WOR-1", day: "2026-12-06" }, key()));
+  for (let i = 0; ; i++) {
+    const r = await noted(`Fact number ${i}: ${"detail ".repeat(60)}`);
+    if (r && "code" in r) {
+      expect(r.code).toBe("memory_full");
+      break;
+    }
+  }
+  const m = await w.tx((x) => read(x.tx, ws, agent));
+  expect(m.size).toBeLessThanOrEqual(MEMORY_MAX);
+  const [first, second, ...rest] = m.facts;
+  if (!first || !second) throw new Error("no facts");
+  // Merge the first two into one line, keep the rest but the last, which is dropped.
+  const facts = [{ date: first.date, src: first.src, fact: "Facts 0 and 1 were the same detail." }, ...rest.slice(0, -1)];
+  expect(await w.tx((x) => rewrite(x.tx, ws, agent, { facts, digest: "stale" }, key()))).toMatchObject({ code: "memory_changed" });
+  expect(await w.tx((x) => rewrite(x.tx, ws, agent, { facts, digest: m.digest }, key()))).toMatchObject({ ok: true, forgotten: 3 });
+  // A kept line keeps its place; a new one is the newest.
+  expect((await w.tx((x) => read(x.tx, ws, agent))).facts.map((f) => f.fact)).toEqual([...rest.slice(0, -1), facts[0]].map((f) => String(f?.fact)));
+  expect(await noted(String(rest.at(-1)?.fact))).toMatchObject({ code: "forgotten" });
+  expect(await noted("A new fact fits now.")).toEqual({ ok: true });
 });
 
 test("a recipe run's core tools are its uses", async () => {

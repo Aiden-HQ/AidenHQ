@@ -4,7 +4,8 @@ import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/i
 import type { Tx } from "../store/index.ts";
 
 // Agent memory as rows, with the checks and limits of kernel/src/memory.ts. The view is what a work item's context
-// shows, fenced as data; `note` and `forget` are the agent's only writes, each once per effect key.
+// shows, fenced as data; `note`, `forget` and `rewrite` are the agent's only writes, each once per effect key. Memory holds
+// MEMORY_MAX characters of lines, as legacy: a note past it is refused, and the agent compacts with `rewrite`.
 export const MEMORY_MAX = 4096;
 const FACT_MAX = 500;
 const SOURCE_MAX = 300;
@@ -42,6 +43,25 @@ export const refusal = (fact: string): string | undefined => REFUSE.find(([re]) 
 
 const Row = z.object({ fact: z.string(), src: z.string(), day: z.string() });
 
+const lineOf = (m: { day: string; src: string; fact: string }) => `- (${m.day}, src: ${m.src}) ${m.fact}`;
+const sizeOf = (lines: { day: string; src: string; fact: string }[]) => lines.reduce((n, m, i) => n + lineOf(m).length + (i ? 1 : 0), 0);
+const FULL = `memory is full (${MEMORY_MAX} characters): compact it with memory_rewrite (merge, fix or drop lines) or drop a stale line with memory_forget, then note again`;
+
+async function live(tx: Tx, ws: WorkspaceId, agent: AgentId): Promise<{ id: string; day: string; src: string; fact: string }[]> {
+  const { rows } = await tx.query(
+    "select id, fact, src, to_char(day, 'YYYY-MM-DD') as day from core.memory where workspace_id = $1 and agent_id = $2 and forgotten_at is null order by at, id",
+    [ws, agent],
+  );
+  return rows.map((r) => z.object({ id: z.string(), fact: z.string(), src: z.string(), day: z.string() }).parse(r));
+}
+const digestOf = (lines: { day: string; src: string; fact: string }[]) => createHash("sha256").update(JSON.stringify(lines.map(lineOf))).digest("hex").slice(0, 16);
+
+/** The agent's whole memory, oldest first, with its size and the digest `rewrite` checks (legacy memory_read). */
+export async function read(tx: Tx, ws: WorkspaceId, agent: AgentId): Promise<{ facts: { date: string; src: string; fact: string }[]; size: number; max: number; digest: string }> {
+  const lines = await live(tx, ws, agent);
+  return { facts: lines.map((m) => ({ date: m.day, src: m.src, fact: m.fact })), size: sizeOf(lines), max: MEMORY_MAX, digest: digestOf(lines) };
+}
+
 /** The agent's live facts, newest first, one line each, cut at MEMORY_MAX characters on a whole line. */
 export async function view(tx: Tx, ws: WorkspaceId, agent: AgentId): Promise<string> {
   const { rows } = await tx.query(
@@ -52,7 +72,7 @@ export async function view(tx: Tx, ws: WorkspaceId, agent: AgentId): Promise<str
   let size = 0;
   for (const r of rows) {
     const m = Row.parse(r);
-    const line = `- (${m.day}, src: ${m.src}) ${m.fact}`;
+    const line = lineOf(m);
     size += line.length + (lines.length ? 1 : 0);
     if (size > MEMORY_MAX) break;
     lines.push(line);
@@ -87,7 +107,7 @@ const Answer = z.union([z.object({ ok: z.literal(true) }), z.object({ kind: z.li
 export async function note(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: string; src: string; day: string }, w: Write): Promise<{ ok: true } | Refusal> {
   const c = await claim(tx, ws, w);
   if (!c.fresh) return Answer.parse(c.result);
-  const answer = await check(tx, ws, agent, n);
+  const answer = (await check(tx, ws, agent, n)) ?? (sizeOf([...(await live(tx, ws, agent)), { day: n.day, src: redactLine(n.src), fact: redactLine(n.fact) }]) > MEMORY_MAX ? refuse("memory_full", FULL) : undefined);
   if (!answer) {
     await tx.query("insert into core.memory (workspace_id, agent_id, fact, src, day) values ($1, $2, $3, $4, $5)", [ws, agent, redactLine(n.fact), redactLine(n.src), n.day]);
   }
@@ -98,15 +118,22 @@ export async function note(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: s
 
 const redactLine = (t: string) => redact(t.replace(/\s+/g, " ").trim());
 
-async function check(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: string; src: string }): Promise<Refusal | undefined> {
-  const fact = redactLine(n.fact);
-  const src = redactLine(n.src);
+// A line's own checks: its size, its source and its shape.
+function lineRefusal(fact: string, src: string): Refusal | undefined {
   if (!fact || fact.length > FACT_MAX) return refuse("bad_fact", `a fact is one statement of at most ${FACT_MAX} characters`);
   if (!src || src.length > SOURCE_MAX) return refuse("bad_source", `a source is required, at most ${SOURCE_MAX} characters`);
   if (!SOURCE.test(src)) return refuse("bad_source", "a source is a task (#12) or an https: link");
   // A task-number source is not a heading.
   const why = refusal(fact) ?? (/^#\d+$/.test(src) ? undefined : refusal(src));
   if (why) return refuse("refused", `${why}. Memory holds facts and lessons as plain statements; a standing rule goes in your handbook.`);
+  return undefined;
+}
+
+async function check(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: string; src: string }): Promise<Refusal | undefined> {
+  const fact = redactLine(n.fact);
+  const src = redactLine(n.src);
+  const bad = lineRefusal(fact, src);
+  if (bad) return bad;
   const gone = await tx.query("select 1 from core.memory_tombstones where workspace_id = $1 and agent_id = $2 and mark = $3", [ws, agent, mark(fact)]);
   if (gone.rowCount) return refuse("forgotten", "that fact was forgotten and stays forgotten");
   const { rows } = await tx.query("select fact from core.memory where workspace_id = $1 and agent_id = $2 and forgotten_at is null", [ws, agent]);
@@ -139,6 +166,48 @@ export async function forget(tx: Tx, ws: WorkspaceId, agent: AgentId, match: str
   }
   await record(tx, ws, w, result);
   return result;
+}
+
+/**
+ * Replaces the agent's memory with `facts` to compact it (legacy memory_rewrite): a line kept unchanged stays as it is, a new
+ * or changed line passes a note's checks and keeps its date, and every line left out is forgotten for good. `digest` is the
+ * one `read` returned: a memory that changed since is refused, so a rewrite never drops a line it did not see.
+ */
+export async function rewrite(tx: Tx, ws: WorkspaceId, agent: AgentId, r: { facts: { date: string; src: string; fact: string }[]; digest: string }, w: Write): Promise<{ ok: true; size: number; forgotten: number } | Refusal> {
+  const c = await claim(tx, ws, w);
+  const Rewrote = z.union([z.object({ ok: z.literal(true), size: z.number(), forgotten: z.number() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() })]);
+  if (!c.fresh) return Rewrote.parse(c.result);
+  const result = await rewriteOnce(tx, ws, agent, r);
+  await record(tx, ws, w, result);
+  return result;
+}
+
+async function rewriteOnce(tx: Tx, ws: WorkspaceId, agent: AgentId, r: { facts: { date: string; src: string; fact: string }[]; digest: string }): Promise<{ ok: true; size: number; forgotten: number } | Refusal> {
+  const now = await live(tx, ws, agent);
+  if (r.digest !== digestOf(now)) return refuse("memory_changed", "memory changed since you read it: memory_read again, then rewrite");
+  const next: { id?: string; day: string; src: string; fact: string }[] = [];
+  for (const raw of r.facts) {
+    const kept = now.find((m) => m.day === raw.date && m.src === raw.src && m.fact === raw.fact);
+    const l = kept ?? { day: raw.date, src: redactLine(raw.src), fact: redactLine(raw.fact) };
+    if (!kept) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(l.day) || Number.isNaN(Date.parse(l.day))) return refuse("bad_date", `"${l.fact.slice(0, 60)}" needs its date as YYYY-MM-DD`);
+      const bad = lineRefusal(l.fact, l.src);
+      if (bad) return bad;
+      const gone = await tx.query("select 1 from core.memory_tombstones where workspace_id = $1 and agent_id = $2 and mark = $3", [ws, agent, mark(l.fact)]);
+      if (gone.rowCount) return refuse("forgotten", `"${l.fact.slice(0, 60)}" was forgotten and stays forgotten`);
+    }
+    if (next.some((x) => norm(x.fact) === norm(l.fact))) return refuse("duplicate", `"${l.fact.slice(0, 60)}" is listed twice`);
+    next.push(l);
+  }
+  if (sizeOf(next) > MEMORY_MAX) return refuse("memory_full", `the rewrite is ${sizeOf(next)} characters, over ${MEMORY_MAX}: merge or drop more lines`);
+  const dropped = now.filter((m) => !next.some((x) => x.id === m.id));
+  for (const m of dropped) {
+    await tx.query("update core.memory set forgotten_at = now() where workspace_id = $1 and id = $2", [ws, m.id]);
+    // A line merged into a new one is not forgotten as a fact: only a fact no line carries any more stays out.
+    if (!next.some((x) => norm(x.fact) === norm(m.fact))) await tx.query("insert into core.memory_tombstones (workspace_id, agent_id, mark) values ($1, $2, $3) on conflict do nothing", [ws, agent, mark(m.fact)]);
+  }
+  for (const l of next) if (!l.id) await tx.query("insert into core.memory (workspace_id, agent_id, fact, src, day) values ($1, $2, $3, $4, $5)", [ws, agent, l.fact, l.src, l.day]);
+  return { ok: true, size: sizeOf(next), forgotten: dropped.length };
 }
 
 /**
