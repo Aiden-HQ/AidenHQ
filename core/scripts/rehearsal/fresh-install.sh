@@ -64,16 +64,17 @@ cdelta() {
 }
 
 online() {
-  local rel="${1:?online <core-release>}" url="https://github.com/$REPO/releases/download/$1/install.sh"
+  local rel="${1:?online <core-release>}" irc url="https://github.com/$REPO/releases/download/$1/install.sh"
   [ -e /var/lib/aidenhq ] && { bad "this host already has AidenHQ data (a fresh VM is needed)"; done_; }
   bash "$NFT" apply open >/dev/null 2>&1 || info "no egress table (not applied): the VM is open anyway"
   curl -fsSL "$url" -o /root/install.sh && pass "downloaded $rel's own install.sh" || { bad "could not download $url"; done_; }
   track_phases /root/phases.txt & local tp=$!
   sh /root/install.sh --exposure local --no-tailscale --non-interactive 2>&1 | tail -15 | redact | sed 's/^/     /'
-  [ "${PIPESTATUS[0]}" = 0 ] && pass "install.sh exited 0" || bad "install.sh exited ${PIPESTATUS[0]}"
+  irc=${PIPESTATUS[0]}; [ "$irc" = 0 ] && pass "install.sh exited 0" || bad "install.sh exited $irc"
   sleep 2; kill "$tp" 2>/dev/null; wait "$tp" 2>/dev/null
   while read -r l; do info "phase $l"; done </root/phases.txt
   info "phases seen: $(awk '{printf "%s ", $2}' /root/phases.txt)"
+  [ "$irc" = 0 ] || done_   # a failed install never reaches good: waiting out FRESH_TIMEOUT would only delay (and interleave) the verdict
   wait_good "$rel" && { ready; link; }
   # The same release again: `aidenhq-updater update` refuses a release that is not newer (core/src/updater/run.ts), so the no-op is the
   # installer itself, which for the running release only re-verifies (core/src/updater/install.ts, "the same release only re-verifies").
@@ -101,7 +102,7 @@ wipe() {
 }
 
 mirror() {
-  local dir rel inst c0 c1 d rc
+  local dir rel inst c0 c1 d rc irc
   dir="$(cd "${1:?mirror <mirror-dir>}" && pwd)" || exit 2
   rel="$(basename "$(ls "$dir"/core-*.json 2>/dev/null | head -1)" .json)"; [ -n "$rel" ] || { bad "$dir has no core-*.json"; done_; }
   inst="$dir/install.sh"; [ -r "$inst" ] || { bad "$dir has no install.sh"; done_; }
@@ -111,8 +112,12 @@ mirror() {
   bash "$NFT" apply offline >/dev/null && pass "egress is offline: nothing but local addresses, DNS and NTP leaves" || { bad "could not apply the offline table"; done_; }
   c0="$(bash "$NFT" counters)" && grep -q '^c_drop	' <<<"$c0" || { bad "no egress counters before the install"; done_; }
   # The installer's own words name a missing host package; the release's pins are installed with the host by the wipe's predecessor.
+  track_phases /root/phases.txt & local tp=$!
   sh "$inst" --mirror "$dir" --exposure local --no-tailscale --non-interactive 2>&1 | tail -20 | redact | sed 's/^/     /'
-  [ "${PIPESTATUS[0]}" = 0 ] && pass "install.sh --mirror exited 0" || bad "install.sh --mirror exited ${PIPESTATUS[0]}"
+  irc=${PIPESTATUS[0]}; [ "$irc" = 0 ] && pass "install.sh --mirror exited 0" || bad "install.sh --mirror exited $irc"
+  sleep 2; kill "$tp" 2>/dev/null; wait "$tp" 2>/dev/null
+  while read -r l; do info "phase $l"; done </root/phases.txt
+  [ "$irc" = 0 ] || done_
   wait_good "$rel" && { ready; link; }
   c1="$(bash "$NFT" counters)" || c1=""
   d="$(cdelta "$c0" "$c1")"; rc=$?
