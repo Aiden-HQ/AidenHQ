@@ -24,7 +24,7 @@ check writes its own report into `review/routes/`.
 For a pass (a task titled "UI review pass: …"), read `references/testing-pass.md` first: its resume steps and `--commit` flags apply to the first capture.
 
 - **A repo or a PR:** the repo is at `/workspace/<name>`; start it as its `AGENTS.md` or README says, on seed, fixture
-  or demo data and a local port (never a real database). For a PR, take the PR's head with `aidenhq ship checkout <PR link> <head sha>` (it lands on `ship-pr-<n>`; if it can't be fetched, review the default branch and say so in the notes), check it out and add
+  or demo data and a local port (never a real database). For a PR, take the PR's head with `aidenhq ship checkout <PR link> <head sha>` (it lands on `ship-pr-<n>`; a head it can't fetch, such as a fork's, is not reviewed: don't capture the default branch under the PR, finish the run with notes saying the head was unavailable), check it out and add
   the base beside it (`git -C /workspace/<name> worktree add /workspace/base <base sha>`: the default branch's history is in the
   checkout; a PR into another branch whose base isn't there is reviewed at its head alone, said in the notes), install each as the repo says and run each server from its own folder on its own port.
 - **No repo (a URL):** review the URL as given. A live URL is read only: the engine captures and hovers, never clicks, and

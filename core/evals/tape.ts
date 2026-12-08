@@ -919,6 +919,8 @@ export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], se
     // The state before the first batch: what the first run's effects are measured against.
     const start = await snapshot();
     const alerts: { run: string; n: number }[] = [];
+    // The standing task's boxes share one volume, so each box's timings include the earlier ones': each run keeps its own.
+    let timed = 0;
     let stopped = false;
     for (const c of cases) {
       // A batch still running after the quiet limit would read the next batch's tape: the rest of the window is not run.
@@ -945,6 +947,12 @@ export async function replayIntake(d: ReplayDeps, cases: readonly EvalCase[], se
           }),
         ),
       );
+      const last = runs.at(-1);
+      if (last?.toolMs) {
+        const all = last.toolMs;
+        last.toolMs = all.slice(timed);
+        timed = all.length;
+      }
       after[c.id] = await snapshot();
       alerts.push({ run: c.id, n: (await alerted()) - before });
     }
