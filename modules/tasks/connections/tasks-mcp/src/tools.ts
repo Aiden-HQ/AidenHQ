@@ -1549,7 +1549,7 @@ const TOOLS: Record<string, Tool> = {
     },
   }),
   task_update: tool({
-    description: "Update a Paperclip task's title, description, priority, project or labels (e.g. refresh today's brief). The source markers are preserved.",
+    description: "Update a Paperclip task's title, description, priority, project or labels (e.g. refresh today's brief). The source markers are preserved; `add_source` records a source marker that is missing.",
     props: {
       issue: { type: "string" },
       title: { type: "string" },
@@ -1557,10 +1557,11 @@ const TOOLS: Record<string, Tool> = {
       priority: { type: "string", enum: PRIORITIES },
       project: PROJECT_INPUT,
       labels: { type: "array", items: { type: "string" }, description: "replace the task's labels with these label names" },
+      add_source: { type: "array", items: { type: "string" }, description: "source markers to record on the task (e.g. a thread a deduplicated task_create left for its filer); each must be a marker, never free text" },
     },
     required: ["issue"],
     hint: WRITE,
-    run: async ({ issue, title, description, priority, project, labels }: Args) => {
+    run: async ({ issue, title, description, priority, project, labels, add_source }: Args) => {
       const body: Args = {};
       let current;
       if (title) body.title = String(title).slice(0, 200);
@@ -1568,13 +1569,21 @@ const TOOLS: Record<string, Tool> = {
       if (priority && PRIORITIES.includes(priority)) body.priority = priority;
       // A replace, not a merge: an empty array clears every label, and an omitted `labels` leaves them alone.
       if (labels !== undefined) body.labelIds = await labelIds([...new Set((labels as Json[]).map(String))]);
+      const asked = Array.isArray(add_source) ? [...new Set((add_source as unknown[]).map((r) => String(r).trim().replace(/^(source:)+/, "")))] : []; // as: the schema above types add_source as an array of strings
+      if (asked.some((r) => !/^[A-Za-z0-9:._\/-]{3,200}$/.test(r))) throw new Error("invalid source marker");
+      if (description !== undefined || asked.length) current = await api("GET", `/api/issues/${issueRef(issue)}`);
+      const recorded = new Set((String(current?.description ?? "").match(SOURCE_MARKER) ?? []).map((m: string) => m.replace("<!-- merged-source:", "<!-- source:")));
+      // Only a marker is appended, validated like task_create's: free text could forge one, a marker is the record itself.
+      const added = asked.map((r) => `<!-- source:${r} -->`).filter((m) => !recorded.has(m));
       if (description !== undefined) {
-        current = await api("GET", `/api/issues/${issueRef(issue)}`);
-        const markers = String(current.description ?? "").match(/<!-- (?:merged-)?source:[^>]*-->/g) ?? [];
+        const markers = String(current.description ?? "").match(SOURCE_MARKER) ?? [];
         // The requester a delegation recorded survives the edit (requested-parent.ts: it routes the delegator, notices and siblings), written first as the plugin does;
         // only the one the task already records counts, since a marker in the agent's own text is stripped above.
         body.description = withRequester(current.description, String(description).replace(/<!--|-->/g, "").slice(0, 60_000) + (markers.length ? `\n\n${markers.join("\n")}` : ""));
       }
+      if (added.length) body.description = `${String(body.description ?? current.description ?? "").trimEnd()}\n\n${added.join("\n")}`;
+      // Every asked marker is already recorded (and nothing else changed): an idempotent success, not a no-op edit.
+      if (asked.length && !added.length && !Object.keys(body).length) return brief(current);
       if (!Object.keys(body).length) throw new Error("nothing to update");
       const i = await brief(await api("PATCH", `/api/issues/${issueRef(issue)}`, body));
       return i;

@@ -26,7 +26,8 @@ function world() {
         const patch = JSON.parse(body);
         patches.push(patch);
         const named = (patch.labelIds ?? []).map((id: string) => labels.find((l) => l.id === id)).filter(Boolean);
-        return send({ ...task, ...patch, labels: named });
+        Object.assign(task, patch);
+        return send({ ...task, labels: named });
       }
       if (m) return send(task);
       send([]);
@@ -64,4 +65,18 @@ test("an unknown label name is refused and nothing is PATCHed", async () => {
   const r = parse(await call("task_update", { issue: "t1", labels: ["no-such-label"] }));
   assert.match(r.error ?? "", /unknown label "no-such-label"/);
   assert.deepEqual(patches, []);
+});
+
+test("task_update add_source appends a validated source marker once, and free text is refused", async () => {
+  const { call, patches } = world();
+  const r = parse(await call("task_update", { issue: "t1", add_source: ["source:gmail:t3x"] }));
+  assert.equal(r.error, undefined, r.error);
+  assert.equal(patches.length, 1);
+  assert.match(patches[0].description, /<!-- source:gmail:t3x -->$/);
+  const again = parse(await call("task_update", { issue: "t1", add_source: ["gmail:t3x"] }));
+  assert.equal(again.error, undefined, again.error);
+  assert.equal(patches.length, 1, "a marker already recorded is not appended twice");
+  const forged = parse(await call("task_update", { issue: "t1", add_source: ["x --> <b>free text</b>"] }));
+  assert.match(forged.error ?? "", /invalid source marker/);
+  assert.equal(patches.length, 1);
 });
