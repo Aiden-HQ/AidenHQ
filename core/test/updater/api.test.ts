@@ -3,14 +3,15 @@ import { mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModuleServiceSpec } from "../../src/kinds/index.ts";
-import { Refused, RestartUnknown, applyConfig, configStore, createApi, exposureStore, fileStore, serveSocket, type ApiDeps, type Available, type Config, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { CheckDeferred, createUpdateLoop, updaterClient, type FullClient } from "../../src/lifecycle/index.ts";
+import { RateLimited, Refused, RestartUnknown, applyConfig, configStore, createApi, exposureStore, fileStore, serveSocket, type ApiDeps, type Available, type Config, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
 import { PREVIOUS, TARGET, h, memFs, state } from "./world.ts";
 
 const DIR = "/var/lib/aidenhq/updater";
 const SHA = h("9");
 const forbidden = ["POST /update", "GET /nope", "POST /shell", "GET /file?path=/etc/passwd"];
 
-function setup(o: { verify?: ApiDeps["verify"]; lock?: ApiDeps["lock"]; run?: () => Promise<void>; now?: () => Date; restart?: ApiDeps["restart"] } = {}) {
+function setup(o: { check?: ApiDeps["check"]; verify?: ApiDeps["verify"]; lock?: ApiDeps["lock"]; run?: () => Promise<void>; now?: () => Date; restart?: ApiDeps["restart"] } = {}) {
   const log: string[] = [];
   const fs = memFs(log);
   fs.files.set(`${DIR}/state.json`, JSON.stringify(state("good", { to: PREVIOUS, from: null, settled: true })));
@@ -31,7 +32,7 @@ function setup(o: { verify?: ApiDeps["verify"]; lock?: ApiDeps["lock"]; run?: ()
       await o.run?.();
       return state("good", { to: m, from: PREVIOUS, settled: true });
     },
-    check: async () => (avail = { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "auto", notes: [], manifest: { release: TARGET.release } }),
+    check: o.check ?? (async () => (avail = { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "auto", notes: [], manifest: { release: TARGET.release } })),
     available: () => avail,
     config: async (c) => ({ revision: c.revision, state: "applied" }),
     disk: async () => ({ free: 100e9, reserve: 15e9 }),
@@ -454,4 +455,32 @@ test("app hostnames in other zones change only the tunnel's routes: no exposure 
   expect((await quiet.push({ revision: "r3", exposure: "local", app_hosts: ["bad host", "xn--80ak6aa92e.xn--p1ai"] })).state).toBe("applied");
   expect((await quiet.push({ ...cf, revision: "r4", app_hosts: ["xn--80ak6aa92e.xn--p1ai"] })).state).toBe("applied");
   expect(quiet.exposure.read()).toEqual({ mode: "cloudflare", domain: "example.test", hosts: ["xn--80ak6aa92e.xn--p1ai"] });
+});
+
+test("a spent GitHub budget answers 429 with the reset time; the kernel's loop checks again then, not an hour later", async () => {
+  const resetAt = Date.now() + 20 * 60_000;
+  const w = setup({ check: async () => Promise.reject(new RateLimited("GitHub's rate limit for this server is used up: it resets soon", resetAt)) });
+  const r = await w.call("POST", "/check");
+  expect(r.status).toBe(429);
+  expect(r.body).toMatchObject({ error: "rate_limited", retry_at: resetAt });
+  expect(r.body.why).toContain("rate limit");
+  const client = updaterClient(async (method, path, body) => {
+    const res = await w.api.fetch(new Request(`http://updater${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
+    return { status: res.status, body: await res.json() };
+  });
+  const e = await client.check().catch((x: unknown) => x);
+  expect(e).toBeInstanceOf(CheckDeferred);
+  expect((e as CheckDeferred).retryAt).toBe(resetAt);
+  // The loop polls every minute and checks hourly: a deferred check is due again at the reset.
+  let checks = 0;
+  let clock = new Date("2026-12-07T10:00:00Z");
+  const stub = { ...client, state: client.state, check: async () => (checks++, checks === 1 ? Promise.reject(new CheckDeferred("spent", clock.getTime() + 20 * 60_000)) : ({ available: null } as never)) } as unknown as FullClient;
+  const loop = createUpdateLoop({ client: { ...stub, state: async () => ({ alerts: [], phase: "none", settled: false, running: null, running_kernel: null, previous: null }) as never }, review: async () => ({ decision: "approve", reason: "" }), owner: { once: async () => undefined }, host: { alert: async () => true }, deployed: async () => undefined, refusals: { has: async () => false, add: async () => undefined, latest: async () => undefined, clear: async () => undefined }, autoUpdate: () => false, timezone: () => "UTC", now: () => clock });
+  await expect(loop.tick()).rejects.toBeInstanceOf(CheckDeferred);
+  clock = new Date(clock.getTime() + 10 * 60_000);
+  await loop.tick();
+  expect(checks).toBe(1);
+  clock = new Date(clock.getTime() + 11 * 60_000);
+  await loop.tick();
+  expect(checks).toBe(2);
 });

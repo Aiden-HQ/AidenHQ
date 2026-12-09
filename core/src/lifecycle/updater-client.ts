@@ -48,6 +48,15 @@ export function deployPort(client: Pick<FullClient, "state">): DeployPort {
   };
 }
 
+/** The updater could not check for updates because GitHub's API budget is spent: not a failure of the update line, retried at `retryAt` (epoch ms). */
+export class CheckDeferred extends Error {
+  retryAt: number;
+  constructor(message: string, retryAt: number) {
+    super(message);
+    this.retryAt = retryAt;
+  }
+}
+
 /** The client over the socket; `fetcher` is Bun's `fetch` with the socket path (tests pass a handler instead). */
 export function updaterClient(call: (method: string, path: string, body?: unknown) => Promise<{ status: number; body: unknown }>): FullClient {
   const must = async (method: string, path: string, body?: unknown) => {
@@ -74,7 +83,12 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
       return { revision, state: "failed", detail: `the updater refused the settings (${r.status})` };
     },
     async check() {
-      return UpdaterStatus.parse((await must("POST", "/check")).body);
+      const r = await must("POST", "/check");
+      if (r.status === 429) {
+        const b = z.object({ why: z.string(), retry_at: z.number() }).safeParse(r.body);
+        throw new CheckDeferred(b.success ? b.data.why : "GitHub's rate limit is used up", b.success ? b.data.retry_at : Date.now() + HOUR_MS);
+      }
+      return UpdaterStatus.parse(r.body);
     },
     async update(o) {
       const r = await must("POST", "/update", o);
@@ -203,7 +217,11 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       const t = d.now().getTime();
       if (t - lastCheck >= HOUR_MS) {
         lastCheck = t;
-        s = await d.client.check();
+        // A spent GitHub budget is tried again when it resets, not an hour from now.
+        s = await d.client.check().catch((e: unknown) => {
+          if (e instanceof CheckDeferred) lastCheck = Math.min(t, e.retryAt - HOUR_MS);
+          throw e;
+        });
         await consider(s, false);
       }
     },
