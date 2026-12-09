@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 // (JSON array of names); prints the legacy paths and exits 1 when there are some and the label is missing.
 const LEGACY_TREE = ["kernel/", "modules/", "services/"] as const;
 // Sources under the legacy tree that current CI and scripts/sync-shared.ts still read (the supply-chain scripts, the published SDK): editing them is not a legacy edit.
-const SHARED = ["modules/ci/template/", "kernel/sdk/"] as const;
+// Also the Dockerfiles of images core pins by digest (core/release-pins.json) that no core workflow builds: they are the live build source, so a security fix edits them.
+const SHARED = ["modules/ci/template/", "kernel/sdk/", "modules/voice/whisper/", "modules/primer/db/"] as const;
 export const LABEL = "legacy";
 
 export const legacyPaths = (files: readonly string[]): string[] => files.filter((f) => LEGACY_TREE.some((p) => f.startsWith(p)) && !SHARED.some((p) => f.startsWith(p)));
