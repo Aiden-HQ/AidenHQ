@@ -10,6 +10,6 @@ export default legacyImport("aria", async (run) => {
   const suggestion = text ? State.parse(JSON.parse(text)).suggestion : undefined;
   if (!suggestion) return { counts: {} };
   const { at, ...body } = suggestion;
-  const { rowCount } = await run.db.query("insert into suggestion (id, body, at) values (true, $1::jsonb, $2) on conflict (id) do nothing", [JSON.stringify(body), at]);
-  return { counts: { suggestion: rowCount } };
+  await run.db.query("insert into suggestion (id, body, at) values (true, $1::jsonb, $2) on conflict (id) do nothing", [JSON.stringify(body), at]);
+  return { counts: { suggestion: { read: 1, carried: 1 } } };
 });

@@ -81,7 +81,12 @@ test("legacy state imports and re-imports idempotently", async () => {
   const tokens = () => h!.q("select app, hash, next from core.app_tokens where workspace_id = $1 order by app", [h!.ws]);
   const before = await tokens();
   const first = await run(h, mini.root, { "app-task:dash": number });
-  expect(first).toMatchObject({ ok: true, value: { counts: { app_roles: 3, app_defaults: 2, app_tasks: 1, previews: 1 } } });
+  // Every legacy row is carried or skipped with why: two refused roles and the removed app's role, default and preview.
+  expect(first).toMatchObject({ ok: true, value: { counts: {
+    app_roles: { read: 6, carried: 3, skipped: { "an address or a role the gate does not accept": 2, "an app no longer declared": 1 } },
+    app_defaults: { read: 3, carried: 2, skipped: { "an app no longer declared": 1 } },
+    previews: { carried: 1 },
+  } } });
   // A preview's PR note carries (its comment and head), so the next pass rewrites legacy's comment; the removed app's does not.
   expect((await h.db.owner.pool.query('select name, app, pr, repo, said, comment from "mod_apps-platform".previews order by name')).rows).toEqual([{ name: "dash-pr-3", app: "dash", pr: 3, repo: null, said: `${"d".repeat(40)}:carried`, comment: "4242" }]);
   const value = (first as { value: { obligations: { key: string; state: string; file: string }[]; dropped: { table: string; why: string }[] } }).value;
@@ -116,7 +121,8 @@ test("legacy state imports and re-imports idempotently", async () => {
   // Legacy tokens are never copied, and the import mints none: the new core mints a fresh one when the app starts.
   expect(await tokens()).toEqual(before);
   const again = await run(h, mini.root, { "app-task:dash": number });
-  expect(again).toMatchObject({ ok: true, value: { counts: { app_roles: 0, app_defaults: 0, app_tasks: 0, previews: 0 } } });
+  // A re-run finds every row already there: the same rows carried.
+  expect(again).toMatchObject({ ok: true, value: { counts: { app_roles: { carried: 3 }, app_defaults: { carried: 2 }, previews: { carried: 1 } } } });
   expect((again as { value: { obligations: unknown[] } }).value.obligations).toHaveLength(7);
   expect((await live(h)).roles).toHaveLength(3);
 }, 60_000);
@@ -137,7 +143,7 @@ test("an install without the stores imports nothing", async () => {
   const mini = buildLegacyMini({ stores: [ACCOUNTS_DB, APPS_DB] });
   close = () => mini.close();
   const r = await run(h, mini.root);
-  expect(r).toMatchObject({ ok: true, value: { counts: { app_roles: 0, app_defaults: 0, app_tasks: 0 }, obligations: [] } });
+  expect(r).toMatchObject({ ok: true, value: { counts: { app_roles: { read: 0, carried: 0 }, app_defaults: { read: 0, carried: 0 } }, obligations: [] } });
 }, 60_000);
 
 test("the gate host function answers only the apps platform's legacy import", async () => {
@@ -148,7 +154,7 @@ test("the gate host function answers only the apps platform's legacy import", as
     await expect(legacyGate(d, call, args)).rejects.toThrow("answers only the apps platform's own legacy import");
   expect(await h.q("select count(*)::int as n from core.app_roles where workspace_id = $1", [h.ws])).toEqual([{ n: 0 }]);
   await expect(legacyGate(d, { op: "legacy_import:apps-platform", module: { name: "apps-platform" } }, { apps: [{ name: "dash", roles: [], extra: 1 }] })).rejects.toThrow();
-  expect(await legacyGate(d, { op: "legacy_import:apps-platform", module: { name: "apps-platform" } }, args)).toEqual({ dash: { declared: true, calls: true, stateful: true, roles: 1, refused_roles: 0, default: 0, task: 0 } });
+  expect(await legacyGate(d, { op: "legacy_import:apps-platform", module: { name: "apps-platform" } }, args)).toEqual({ dash: { declared: true, calls: true, stateful: true, roles: 1, refused_roles: 0, default: 0, refused_default: 0, task: 0 } });
 }, 60_000);
 
 test("the warehouse's people and identity links carry as legacy holds them, and re-import to the same", async () => {
@@ -180,7 +186,7 @@ test("the warehouse's people and identity links carry as legacy holds them, and 
     { source: "slack", source_user_id: "U1", person_id: 7, status: "approved", decided_by: "fleet-steward", decision_reason: "same email on Slack and Jira", decided: true, email: "ada@example.test" },
     { source: "slack", source_user_id: "U2", person_id: 40, status: "rejected", decided_by: "fleet-steward", decision_reason: "a shared mailbox", decided: true, email: "bob@example.test" },
   ];
-  expect(await legacyInvoke(h, "apps-platform", mini.root, [ACCOUNTS_DB, APPS_DB], {}, warehouse)).toMatchObject({ ok: true, value: { counts: { person: 2, person_identity: 4 } } });
+  expect(await legacyInvoke(h, "apps-platform", mini.root, [ACCOUNTS_DB, APPS_DB], {}, warehouse)).toMatchObject({ ok: true, value: { counts: { person: { read: 2, carried: 2 }, person_identity: { read: 4, carried: 4 } } } });
   expect(await rows()).toEqual(want);
   // A re-run makes the same rows again, whatever was written meanwhile.
   await mod("update <m>.person_identity set status = 'approved' where source_user_id = 'g2'");

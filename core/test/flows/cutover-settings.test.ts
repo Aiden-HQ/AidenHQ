@@ -682,7 +682,8 @@ test("an organisation the new catalogue lacks is listed, not carried", async () 
   expect(await x.w.value("organisation")).toBe("");
   expect(x.vault.values).toEqual(OWN);
   expect(report.counts.organisation).toMatchObject({ legacy: 1, imported: 0 });
-  expect(report.listed).toEqual([expect.objectContaining({ kind: "setting", ref: "organisation" })]);
+  expect(report.listed.filter((l) => l.kind !== "skipped")).toEqual([expect.objectContaining({ kind: "setting", ref: "organisation" })]);
+  expect(report.listed).toContainEqual({ kind: "skipped", ref: "tail.organisation: refused", why: "1 legacy row not carried" });
 });
 
 test("a legacy board that chose no organisation carries none", async () => {

@@ -15,6 +15,7 @@ import { DROP_REASONS } from "./map.ts";
 import { companies } from "./tasks.ts";
 import { GrantsJson, instanceDir, legacyConnections, legacyOffered, newInCore, ownerGrants, readJson, renamed } from "./settings.ts";
 import { warehouseDiff } from "./warehouse.ts";
+import { STEPS } from "./import.ts";
 import { runProblems } from "./runs.ts";
 import { LEGACY_VAPID, Vapid } from "./vault.ts";
 
@@ -35,8 +36,8 @@ const KERNEL = "data/kernel/kernel.db";
 const EVENTS = "data/kernel/events.db";
 const PUSH = "data/modules/channel-push/push/push.sqlite";
 const PAIRING = "data/modules/slack/slack-live/slack-live.sqlite";
-// The steps whose counts are one legacy row to one imported or dropped row. The others report effects (a grant saved, a
-// setting kept as the manifest has it, a module's counts) whose drops are listed in the report instead.
+// The steps whose counts are exactly one legacy row to one imported or dropped row, each drop for a reason on the allow-list.
+// Every other step (and each kind a step reports) may carry more than it read (a default it also wrote), never less.
 const ROW_FOR_ROW = ["pre.warehouse", "final.identity", "final.agents", "final.tasks", "tail.events", "tail.routing", "tail.readers", "tail.scopes", "tail.warehouse", "tail.runs"];
 const MAX_LISTED = 20;
 
@@ -46,24 +47,34 @@ type Check = (c: Ctx) => Promise<string[]>;
 const Id = z.object({ id: z.string() });
 const Pair = z.object({ a: z.string(), b: z.string() });
 const Num = z.object({ n: z.coerce.number() });
-const Counts = z.record(z.string(), z.object({ legacy: z.number(), imported: z.number(), dropped: z.record(z.string(), z.number()) }));
+const Count = z.object({ legacy: z.number(), imported: z.number(), dropped: z.record(z.string(), z.number()) });
+const Counts = z.record(z.string(), Count.extend({ kinds: z.record(z.string(), Count).optional() }));
 
-// Every stage ran, and each row-for-row step accounted for every legacy row, with only decided drop reasons.
+/** Whether one count accounts for every legacy row it read: carried (written or matched) or skipped with a reason. */
+function unaccounted(name: string, n: z.infer<typeof Count>, exact: boolean): string[] {
+  const dropped = Object.values(n.dropped).reduce((a, b) => a + b, 0);
+  if (exact && n.legacy !== n.imported + dropped) return [`${name}: legacy ${n.legacy} is not imported ${n.imported} + dropped ${dropped}`];
+  return n.legacy > n.imported + dropped ? [`${name}: read ${n.legacy} legacy rows and accounted for ${n.imported + dropped} (carried ${n.imported}, skipped ${dropped}): ${n.legacy - n.imported - dropped} lost`] : [];
+}
+
+// Every import step completed and accounted for every legacy row it read, each kind it reports too: carried, or skipped with a
+// reason the report lists. The row-for-row steps balance exactly, with only decided drop reasons.
 const counts: Check = async (c) => {
   const runs = await c.rows(z.object({ stage: z.string(), counts: Counts }), "select stage, counts from cutover.runs where workspace_id = $1 and ended_at is not null order by started_at", [c.ws]);
   // A step run again (`only`) replaces its earlier counts; a step that never completed is a problem.
   const latest = new Map<string, z.infer<typeof Counts>[string]>();
   for (const r of runs) for (const [step, n] of Object.entries(r.counts)) latest.set(`${r.stage}.${step}`, n);
   const problems: string[] = [];
-  for (const name of ROW_FOR_ROW) {
+  for (const name of new Set(STEPS.map((s) => `${s.stage}.${s.name}`))) {
     const n = latest.get(name);
     if (!n) {
       problems.push(`${name}: never completed`);
       continue;
     }
-    const dropped = Object.values(n.dropped).reduce((a, b) => a + b, 0);
-    if (n.legacy !== n.imported + dropped) problems.push(`${name}: legacy ${n.legacy} is not imported ${n.imported} + dropped ${dropped}`);
-    for (const why of Object.keys(n.dropped)) if (!DROP_REASONS.includes(why)) problems.push(`${name}: drop reason "${why}" is not on the allow-list`);
+    const exact = ROW_FOR_ROW.includes(name);
+    problems.push(...unaccounted(name, n, exact));
+    for (const [kind, k] of Object.entries(n.kinds ?? {})) problems.push(...unaccounted(`${name} ${kind}`, k, false));
+    if (exact) for (const why of Object.keys(n.dropped)) if (!DROP_REASONS.includes(why)) problems.push(`${name}: drop reason "${why}" is not on the allow-list`);
   }
   return problems;
 };

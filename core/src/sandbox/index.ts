@@ -5,6 +5,7 @@ export { codeHostFor, githubCodeHost, localCodeHost, repoScope, type CodeHost } 
 export { gitCache, stagedRef, type GitCache } from "./git.ts";
 export { globRe, KeptEntry } from "./repair.ts";
 export { type GatewayDeps } from "./gateway.ts";
+export { runCanary, type CanaryDeps, type CanaryProblem, type CanaryReport, type CanaryTarget } from "./canary.ts";
 export { readTools } from "./tools.ts";
 export { launcherApps } from "./apps.ts";
 export { desiredRunners, mintRunnerToken, RunnerPlan, startRunners, type Mint, type RunnerDeps } from "./runners.ts";

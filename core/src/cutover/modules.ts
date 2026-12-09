@@ -21,7 +21,7 @@ import type { Counts, ModuleImports, StepCtx } from "./step.ts";
 export const legacyImportOp = (module: string) => `legacy_import:${module}`;
 
 const Result = z.object({
-  counts: z.record(z.string(), z.number()),
+  counts: z.record(z.string(), z.object({ read: z.number().int().nonnegative(), carried: z.number().int().nonnegative(), skipped: z.record(z.string(), z.number().int().nonnegative()).default({}) })),
   cursors: z
     .array(
       z.object({
@@ -95,7 +95,8 @@ export function snapshot(from: string, to: string, tables: string[] | "all"): vo
   }
 }
 
-async function idmaps(ctx: StepCtx): Promise<{ tasks: Record<string, string>; numbers: Record<string, string>; agents: Record<string, string>; markers: Record<string, string>; keys: Record<string, string>; identifiers: Record<string, string> }> {
+type IdmapCtx = Pick<StepCtx, "owner" | "ws"> & { src: Pick<StepCtx["src"], "pcSchema"> };
+async function idmaps(ctx: IdmapCtx): Promise<{ tasks: Record<string, string>; numbers: Record<string, string>; agents: Record<string, string>; markers: Record<string, string>; keys: Record<string, string>; identifiers: Record<string, string> }> {
   const { rows } = await ctx.owner.pool.query("select kind, legacy_id, new_id from cutover.idmap where workspace_id = $1 and kind in ($2, $3)", [ctx.ws, KIND.task, KIND.agent]);
   const of = (kind: string) => Object.fromEntries(rows.filter((r) => r.kind === kind).map((r) => [String(r.legacy_id), String(r.new_id)]));
   const tasks = of(KIND.task);
@@ -123,11 +124,13 @@ const Row = z.object({ row: z.string() });
 /**
  * Stages each named legacy warehouse table that exists as a read-only file in the module's slot (`<dir>/warehouse/<table>`: one
  * JSON row a line in a SQLite table `rows`, times in ISO and UTC), so no row travels in the worker call. A table the new core also
- * has is the warehouse copy's (`warehouseTail`), never handed over. Answers each staged table's path as the worker sees it.
+ * has is the warehouse copy's (`warehouseTail`), never handed over. Answers each staged table's path as the worker sees it, and
+ * the tables missing from a schema that holds other tables in legacy's warehouse.
  */
-async function stageWarehouse(owner: StepCtx["owner"], url: string, tables: readonly string[], dir: string, at: string): Promise<Record<string, string>> {
+async function stageWarehouse(owner: StepCtx["owner"], url: string, tables: readonly string[], dir: string, at: string): Promise<{ staged: Record<string, string>; absent: string[] }> {
   const out: Record<string, string> = {};
-  if (!tables.length) return out;
+  const absent: string[] = [];
+  if (!tables.length) return { staged: out, absent };
   const wh = readOnlyPg(url, { timezone: "UTC", datestyle: "ISO" });
   try {
     for (const t of tables) {
@@ -136,7 +139,12 @@ async function stageWarehouse(owner: StepCtx["owner"], url: string, tables: read
       if ((await owner.pool.query("select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = $1 and c.relname = $2 and c.relkind in ('r', 'p')", [schema, name])).rowCount) continue;
       const qual = `${pg.escapeIdentifier(schema)}.${pg.escapeIdentifier(name)}`;
       const [has] = await wh.rows(z.object({ ok: z.boolean() }), "select to_regclass($1) is not null as ok", [qual]);
-      if (!has?.ok) continue;
+      if (!has?.ok) {
+        // Its schema holds other tables: the source was set up (its writer makes its tables together), and this one is gone.
+        const [set] = await wh.rows(z.object({ ok: z.boolean() }), "select exists (select 1 from pg_tables where schemaname = $1) as ok", [schema]);
+        if (set?.ok) absent.push(t);
+        continue;
+      }
       mkdirSync(join(dir, "warehouse"), { recursive: true });
       const db = new DatabaseSync(join(dir, "warehouse", t));
       try {
@@ -150,10 +158,23 @@ async function stageWarehouse(owner: StepCtx["owner"], url: string, tables: read
       }
       out[t] = `${at}/warehouse/${t}`;
     }
-    return out;
+    return { staged: out, absent };
   } finally {
     await wh.end();
   }
+}
+
+/**
+ * A module's declared warehouse tables, staged. A table of the module's own source missing from a source legacy set up: its rows
+ * went somewhere the import cannot see, so the import stops rather than carry nothing and call it done. A source never set up (no
+ * schema, or an empty one) has none.
+ */
+async function stageModuleWarehouse(ctx: Pick<StepCtx, "owner" | "ws">, url: string, module: string, tables: readonly string[], dir: string, at: string): Promise<Record<string, string>> {
+  const { staged, absent } = await stageWarehouse(ctx.owner, url, tables, dir, at);
+  const own = new Set((await ctx.owner.pool.query("select schema from core.source_schemas where workspace_id = $1 and module = $2", [ctx.ws, module])).rows.map((r) => String(r.schema)));
+  const lost = absent.filter((t) => own.has(t.split(".")[0] ?? ""));
+  if (lost.length) throw new Error(`module ${module}'s legacy source ${lost.join(", ")} is missing from legacy's warehouse, whose ${lost.map((t) => t.split(".")[0]).join(", ")} schema holds the source's other tables: nothing of it can be carried`);
+  return staged;
 }
 
 /** Runs every loaded module's `legacy_import` over snapshots of the legacy tables it owns and the warehouse tables it declares. */
@@ -191,9 +212,9 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
     const off = !stage && (await ctx.store.pool.query("select 1 from core.modules where workspace_id = $1 and name = $2 and not (enabled and state = 'loaded')", [ctx.ws, module])).rowCount;
     if (off) {
       await ctx.store.tx(async (tx) => {
-        for (const s of stores) await listed(tx, ctx.ws, "tail", { kind: "module-store", ref: s.rel, why: `module ${module} is not loaded: not imported (the store stays in legacy's data)` });
+        for (const ref of [...stores.map((s) => s.rel), ...tables]) await listed(tx, ctx.ws, "tail", { kind: "module-store", ref, why: `module ${module} is not loaded: not imported (the store stays in legacy's data)` });
       });
-      counts.dropped.module_off = (counts.dropped.module_off ?? 0) + stores.length;
+      counts.dropped.module_off = (counts.dropped.module_off ?? 0) + stores.length + tables.length;
       continue;
     }
     for (const s of stores) if (!declares(declared, s.rel)) throw new Error(`module ${module} owns legacy store ${s.rel} but declares no legacy_import for it`);
@@ -206,7 +227,7 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
         snapshot(join(ctx.src.root, s.rel), join(dir, s.rel), s.tables);
         return { rel: s.rel, path: `${stage.at}/${module}/${s.rel}` };
       });
-      const warehouse = await stageWarehouse(ctx.owner, ctx.src.warehouseUrl, tables, dir, `${stage.at}/${module}`);
+      const warehouse = await stageModuleWarehouse(ctx, ctx.src.warehouseUrl, module, tables, dir, `${stage.at}/${module}`);
       const out = await port.invoke(module, { files, idmap: maps, warehouse });
       if (!("ok" in out)) throw new Error(`module ${module}'s legacy import failed (${out.error}): ${out.why}`);
       const r = Result.parse(out.value);
@@ -215,9 +236,14 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
         const owner = await ctx.store.pool.query("select module from core.source_schemas where workspace_id = $1 and source = $2", [ctx.ws, c.source]);
         if (owner.rows[0]?.module !== module) throw new Error(`module ${module} returned a cursor for source ${c.source}, which belongs to ${String(owner.rows[0]?.module ?? "no module")}`);
       }
-      const total = Object.values(r.counts).reduce((a, b) => a + b, 0);
-      counts.legacy += total;
-      counts.imported += total;
+      // Each kind as the module accounted for it; verification fails a kind whose carried and skipped rows fall short of those read.
+      const kinds = (counts.kinds ??= {});
+      for (const [kind, c] of Object.entries(r.counts)) {
+        kinds[`${module}.${kind}`] = { legacy: c.read, imported: c.carried, dropped: c.skipped };
+        counts.legacy += c.read;
+        counts.imported += c.carried;
+        for (const [why, n] of Object.entries(c.skipped)) counts.dropped[`${module}.${kind}: ${why}`] = (counts.dropped[`${module}.${kind}: ${why}`] ?? 0) + n;
+      }
       await ctx.store.tx(async (tx) => {
         for (const d of r.dropped) {
           counts.dropped[`${module}.${d.table}`] = (counts.dropped[`${module}.${d.table}`] ?? 0) + 1;
@@ -264,6 +290,36 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
     }
   }
   return counts;
+}
+
+/**
+ * One module's import of its declared legacy warehouse tables, run again on an install already moved (the kernel open): for a table
+ * its cutover had no declaration for or did not stage, read from a copy of legacy's warehouse at `warehouseUrl`. Only a module whose
+ * import reads warehouse tables alone, and only its counts and notes come back: carried cursors, work and owed items belong to the
+ * cutover itself, so a module that returns any stops the run by name. The module's op is idempotent, as at the cutover.
+ */
+export async function reimportModuleWarehouse(ctx: IdmapCtx & { modules: ModuleImports; warehouseUrl: string }, module: string): Promise<{ counts: z.infer<typeof Result>["counts"]; notes: string[] }> {
+  const tables = ctx.modules.warehouse()[module] ?? [];
+  if (!tables.length) throw new Error(`module ${module} declares no legacy warehouse tables (or is not an official module)`);
+  if (ctx.modules.files(module)?.length) throw new Error(`module ${module}'s legacy import also reads legacy files: only the cutover runs it`);
+  const stage = ctx.modules.stage(module);
+  if (!stage) throw new Error(`module ${module} is not loaded: its legacy warehouse tables cannot be imported`);
+  const dir = join(stage.dir, module);
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    const warehouse = await stageModuleWarehouse(ctx, ctx.warehouseUrl, module, tables, dir, `${stage.at}/${module}`);
+    const out = await ctx.modules.invoke(module, { files: [], idmap: await idmaps(ctx), warehouse });
+    if (!("ok" in out)) throw new Error(`module ${module}'s legacy import failed (${out.error}): ${out.why}`);
+    const r = Result.parse(out.value);
+    const owed = [r.cursors.length && "source cursors", r.work.length && "work", r.obligations.length && "owed items"].filter(Boolean);
+    if (owed.length) throw new Error(`module ${module}'s legacy import returned ${owed.join(", ")}, which only the cutover carries`);
+    // No verification follows a re-run: a kind that lost rows fails it here, by name.
+    const short = Object.entries(r.counts).filter(([, c]) => c.read > c.carried + Object.values(c.skipped).reduce((a, b) => a + b, 0));
+    if (short.length) throw new Error(`module ${module}'s legacy import read more rows than it carried or skipped: ${short.map(([k, c]) => `${k} read ${c.read}, carried ${c.carried}`).join("; ")}`);
+    return { counts: r.counts, notes: [...r.notes, ...r.dropped.map((d) => `dropped ${d.table}: ${d.why}`)] };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /** The module host as the import uses it: each loaded module's declared legacy files, its worker's read-only slot and its op. */

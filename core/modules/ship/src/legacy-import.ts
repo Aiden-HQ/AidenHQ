@@ -1,7 +1,7 @@
 // Ship's cutover import: the legacy service's state.json keeps one record per adopted PR. Each becomes an `adoptions` row (its
 // hand-off generation, how it was handed over, hold, wake and round counts, the merge asked) and the fixes already asked of the
 // Engineer at its head, so a PR in flight carries on without a second hand-off, a repeated fix or a reset cap.
-import { legacyImport, z, type LegacyResult } from "@aidenhq/core-sdk";
+import { legacyImport, tally, z, type LegacyResult } from "@aidenhq/core-sdk";
 
 export const SHIP_STATE = "data/modules/ship/ship/state.json";
 
@@ -39,10 +39,10 @@ function stateOf(r: z.infer<typeof Record_>): "active" | "stopped" | "held" | "c
 
 export default legacyImport("ship", async (run) => {
   const text = run.file(SHIP_STATE);
-  const counts: Record<string, number> = {};
-  if (!text) return { counts };
-  const n = (table: string, k: number) => void (counts[table] = (counts[table] ?? 0) + k);
+  const t = tally();
+  if (!text) return { counts: t.counts };
   const records = State.parse(JSON.parse(text)).records;
+  t.read("records", Object.keys(records).length);
   let malformed = 0;
   let titleFixes = 0;
   let handedBack = 0;
@@ -51,11 +51,13 @@ export default legacyImport("ship", async (run) => {
       const parsed = Record_.safeParse(raw);
       if (!parsed.success) {
         malformed++;
+        t.skipped("records", "not in the legacy shape (no repo or number)");
         continue;
       }
       const r = parsed.data;
       if (r.hold?.kind === "handed_back") {
         handedBack++;
+        t.skipped("records", "handed back: Ship adopts the PR again only on a fresh hand-off");
         continue;
       }
       const repo = r.repo.toLowerCase();
@@ -71,7 +73,8 @@ export default legacyImport("ship", async (run) => {
          values ($1, $2, $3, $4, $5, $6, $7, $8, case when $8::text is null then null else 'stall' end, $9, case when $9::text is null then null else now() end, $10, $11, $12, $13, $14) on conflict (repo, number) do nothing`,
         [repo, r.number, stateOf(r), via, head, r.generation, via === "task" ? null : (r.trigger.actor ?? null), r.hold?.kind === "stalled" ? r.hold.reason : null, r.merge?.head ?? null, r.fork === true, task, r.counters?.wakes ?? 0, r.counters?.rounds ?? 0, r.trigger.at ?? new Date(0).toISOString()],
       );
-      n("adoptions", added.rowCount);
+      t.carried("records");
+      // Already there (a re-run): its fixes went in with it.
       if (!added.rowCount) continue;
       // The fixes asked at the counters' head: each act is one fix of that head and generation.
       const asked = new Set<string>();
@@ -83,11 +86,11 @@ export default legacyImport("ship", async (run) => {
         const kind = FIX.find(([prefix]) => act === prefix || act.startsWith(`${prefix}:`))?.[1];
         if (!kind || !head || asked.has(kind)) continue;
         asked.add(kind);
-        n("fixes", (await q.query("insert into fixes (marker, repo, number, head, generation, task) values ($1, $2, $3, $4, $5, $6) on conflict do nothing", [`ship:fix:${repo}#${r.number}:${head}:g${r.generation}:${kind}`, repo, r.number, head, r.generation, fixTask])).rowCount);
+        await q.query("insert into fixes (marker, repo, number, head, generation, task) values ($1, $2, $3, $4, $5, $6) on conflict do nothing", [`ship:fix:${repo}#${r.number}:${head}:g${r.generation}:${kind}`, repo, r.number, head, r.generation, fixTask]);
       }
       // The CI-round cap counts this generation's `:ci` fixes: the legacy count of rounds is kept as that many fixes.
       for (let i = asked.has("ci") ? 1 : 0; i < (r.counters?.ci ?? 0); i++)
-        n("fixes", (await q.query("insert into fixes (marker, repo, number, head, generation) values ($1, $2, $3, $4, $5) on conflict do nothing", [`ship:fix:${repo}#${r.number}:imported-${i + 1}:g${r.generation}:ci`, repo, r.number, `imported-${i + 1}`, r.generation])).rowCount);
+        await q.query("insert into fixes (marker, repo, number, head, generation) values ($1, $2, $3, $4, $5) on conflict do nothing", [`ship:fix:${repo}#${r.number}:imported-${i + 1}:g${r.generation}:ci`, repo, r.number, `imported-${i + 1}`, r.generation]);
     }
   });
   const dropped: NonNullable<LegacyResult["dropped"]> = [
@@ -101,5 +104,5 @@ export default legacyImport("ship", async (run) => {
   if (titleFixes) dropped.push({ table: "records.counters.acted", why: `${titleFixes} title-only wake(s): the new Ship files no title fixes` });
   if (handedBack) dropped.push({ table: "records.hold", why: `${handedBack} hand-back(s): a person took the PR; Ship adopts it again only on a fresh hand-off` });
   if (malformed) dropped.push({ table: "records", why: `${malformed} record(s) not in the legacy shape (no repo or number)` });
-  return { counts, dropped };
+  return { counts: t.counts, dropped };
 });
