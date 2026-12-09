@@ -78,8 +78,8 @@ async function sourceDecls(host: HostApi["host"]): Promise<SourceDecl[]> {
 
 export async function markers(q: Query, convs: string[]): Promise<Map<string, Marker>> {
   if (!convs.length) return new Map();
-  const { rows } = await q("select conv, task, key, author, open from markers where conv = any($1)", [convs]);
-  return new Map(rows.map((r) => [String(r.conv), { conv: String(r.conv), task: String(r.task), key: s(r.key) ?? null, author: s(r.author) ?? null, open: r.open === true }]));
+  const { rows } = await q("select m.conv, m.task, m.key, m.author, m.open, exists (select 1 from alerts a where a.conv = m.conv) as alerted from markers m where m.conv = any($1)", [convs]);
+  return new Map(rows.map((r) => [String(r.conv), { conv: String(r.conv), task: String(r.task), key: s(r.key) ?? null, author: s(r.author) ?? null, open: r.open === true, alerted: r.alerted === true }]));
 }
 
 type Member = { key: string; enabled: boolean; reads: string[] };

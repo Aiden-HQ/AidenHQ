@@ -15,6 +15,9 @@ export const LEARN_RUN = 20;
 const LEARN_WINDOW_MS = 14 * 864e5;
 const PROPOSAL_MS = 864e5;
 const PAGE_CHARS = 6000;
+// One alert per conversation in this window (the legacy notify's alert window); a later message that changes the ask alerts again.
+const ALERT_WINDOW_MS = 60 * 60_000;
+const ALERT_TEXT_MAX = 1_000;
 const KEY = /^[\w.-]+\|(author|resource)\|.{1,200}$/;
 const ACTION = /^(drop|route:owner|route:[a-z0-9][a-z0-9_-]{0,40})$/;
 
@@ -30,13 +33,13 @@ const ownerOnly = (ctx: HostApi, name: string) => {
 };
 
 /** When the owner, or a bot, wrote in the conversation after this item: the answer that makes an ask stale. */
-async function answeredAfter(q: Query, c: string, self: Ev): Promise<string | undefined> {
+async function answeredAfter(q: Query, c: string, self: Ev, o: { bots: boolean } = { bots: true }): Promise<string | undefined> {
   const at = messageAt(self);
   if (!Number.isFinite(at)) return undefined;
   const { rows } = await q("select ev from items where conv = $1 union all select ev from replies where conv = $1", [c]);
   const later = rows
     .map((r) => asEv(r.ev))
-    .filter((e): e is Ev => e !== undefined && (fromOwner(e) || e.bot === true))
+    .filter((e): e is Ev => e !== undefined && (fromOwner(e) || (o.bots && e.bot === true)))
     .map(messageAt)
     .filter((t) => Number.isFinite(t) && t > at);
   return later.length ? new Date(Math.max(...later)).toISOString() : undefined;
@@ -79,7 +82,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
   });
 }
 
-type Decision = { item: string; outcome: Outcome; agent?: string; task?: string };
+type Decision = { item: string; outcome: Outcome; agent?: string; task?: string; text?: string; changed?: true };
 
 function decisionsOf(a: Record<string, unknown>): Decision[] {
   const ds = Array.isArray(a.decisions) ? a.decisions : fail("decisions is required: an array of { item, outcome } with at least one entry");
@@ -87,14 +90,17 @@ function decisionsOf(a: Record<string, unknown>): Decision[] {
   if (ds.length > BATCH_ITEMS) fail(`decisions holds at most ${BATCH_ITEMS} entries; got ${ds.length}`);
   return ds.map((d) => {
     const outcome = OUTCOMES.find((o) => isMap(d) && d.outcome === o);
-    if (!isMap(d) || typeof d.item !== "string" || !outcome) return fail("each decision is { item, outcome: nothing|owner|agent|alert|note|closed, agent?, task? }");
+    if (!isMap(d) || typeof d.item !== "string" || !outcome) return fail("each decision is { item, outcome: nothing|owner|agent|alert|note|closed, agent?, task?, text?, changed? }");
     const agent = typeof d.agent === "string" ? d.agent : undefined;
     // A task by its number, as the core's task tools name it.
     const task = typeof d.task === "number" || (typeof d.task === "string" && /^\d+$/.test(d.task)) ? String(d.task) : undefined;
     if (outcome === "agent" && !agent) fail(`${d.item}: an agent outcome names the agent`);
-    if ((outcome === "note" || outcome === "owner" || outcome === "agent") && !task) fail(`${d.item}: ${outcome} names its task`);
+    if ((outcome === "note" || outcome === "owner" || outcome === "agent" || outcome === "alert") && !task) fail(`${d.item}: ${outcome} names its task`);
     if (d.task !== undefined && task === undefined) fail(`${d.item}: task is the task's number`);
-    return { item: d.item, outcome, ...(agent ? { agent } : {}), ...(task ? { task } : {}) };
+    // The alert's one line (what, who, what is needed): code adds the item's link and sends it.
+    const text = typeof d.text === "string" ? d.text.trim().slice(0, ALERT_TEXT_MAX) : "";
+    if (outcome === "alert" && !text) fail(`${d.item}: an alert gives its one-line text (what, who, what is needed)`);
+    return { item: d.item, outcome, ...(agent ? { agent } : {}), ...(task ? { task } : {}), ...(outcome === "alert" ? { text } : {}), ...(outcome === "alert" && d.changed === true ? { changed: true as const } : {}) };
   });
 }
 
@@ -122,7 +128,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
   const ds = decisionsOf(a);
   return ctx.db.tx(async ({ query: q }) => {
     const c = await base(ctx, q);
-    const out: { decided: number; already: string[]; unknown: string[]; close: string[]; propose: { key: string; action: string }[] } = { decided: 0, already: [], unknown: [], close: [], propose: [] };
+    const out: { decided: number; already: string[]; unknown: string[]; close: string[]; propose: { key: string; action: string }[]; quiet?: string[]; refused?: { item: string; why: string }[] } = { decided: 0, already: [], unknown: [], close: [], propose: [] };
     const keys: string[] = [];
     const now = Date.now();
     for (const d of ds) {
@@ -139,9 +145,18 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       }
       const cv = String(row.conv);
       // An ask the owner already answered in the thread files nothing.
-      const stale = d.outcome === "owner" && (await answeredAfter(q, cv, ev)) !== undefined;
+      // A bot's later message answers an ask, never an alert: only the owner's own word settles one.
+      const stale = (d.outcome === "owner" || d.outcome === "alert") && (await answeredAfter(q, cv, ev, { bots: d.outcome === "owner" })) !== undefined;
       const kept: Outcome = stale ? "nothing" : d.outcome;
       const outcome = kept === "agent" && d.agent ? `agent:${d.agent}` : kept;
+      // The alert goes first: one the owner's notice limit refuses leaves its item waiting, and the others stand.
+      if (!stale && d.outcome === "alert" && d.text) {
+        const refused = await alert(q, ctx, out, { item: d.item, conv: cv, ev, text: d.text, changed: d.changed === true });
+        if (refused) {
+          (out.refused ??= []).push({ item: d.item, why: refused });
+          continue;
+        }
+      }
       await q("update items set state = 'decided', outcome = $2 where id = $1", [d.item, outcome]);
       // A pin names the owner who reacted: it teaches no rule and no sender key.
       const senderKeys = isPin(ev) ? [] : keysOf(ev, c);
@@ -176,6 +191,29 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
     for (const p of out.propose) await q("insert into proposals (key, state) values ($1, 'proposed') on conflict (key) do update set state = 'proposed', after = now()", [p.key]);
     return out;
   });
+}
+
+/**
+ * The alert for an `alert` outcome, sent by code and keyed by the item's source conversation (never a key the model
+ * built): one an hour per conversation. A later message in that hour that the agent did not mark as changing the ask is
+ * listed in `quiet` and sends nothing; its conversation's task already holds the thread. Each alert's key names its item,
+ * so a retry of one is one notice and two alerts of one conversation are two. A send the kernel refuses (the owner's
+ * notice limit) comes back as its reason, and nothing is recorded.
+ */
+async function alert(q: Query, ctx: HostApi, out: { quiet?: string[] }, a: { item: string; conv: string; ev: Ev; text: string; changed: boolean }): Promise<string | undefined> {
+  await q("select pg_advisory_xact_lock(hashtext($1))", [`intake.alert:${a.conv}`]);
+  const last = (await q("select at from alerts where conv = $1", [a.conv])).rows[0];
+  if (last && !a.changed && Date.now() - ms(last.at) < ALERT_WINDOW_MS) {
+    (out.quiet ??= []).push(a.item);
+    return undefined;
+  }
+  try {
+    await ctx.notify(a.ev.url && !a.text.includes(a.ev.url) ? `${a.text} ${a.ev.url}` : a.text, { key: `alert:${a.item}`, kind: "alert" });
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+  await q("insert into alerts (conv, item) values ($1, $2) on conflict (conv) do update set item = excluded.item, at = now()", [a.conv, a.item]);
+  return undefined;
 }
 
 type Day0Item = { resource: string; id: string; thread?: string; author?: string; author_name?: string; text: string; url?: string; at: string; open: "ask" | "waiting" };
