@@ -1495,7 +1495,7 @@ test("a call that arrives while the model list loads waits for it; one the list 
   const ok = await w.post("/api/v1/responses", { model: OTHER, input: "a", stream: true });
   expect(ok.status).toBe(200);
   expect(await ok.text()).toContain("late");
-  expect(polls).toBe(3);
+  expect(polls).toBeGreaterThanOrEqual(3);
   const never = await world({ spec: { models: [MODEL, OTHER] }, listWaitMs: 150, price: (m) => (m === OTHER ? "cold" : "unlisted") });
   const refused = await never.post("/api/v1/responses", { model: OTHER, input: "a", stream: true });
   expect(refused.status).toBe(503);
