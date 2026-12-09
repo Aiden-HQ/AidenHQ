@@ -558,6 +558,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       }
       const t = m.manifest.connections?.[connection]?.transport;
       if ((t?.kind === "mcp" || t?.kind === "http") && typeof t.auth === "object" && "credential" in t.auth) return refuse("no_signin", `${connection} signs in through ${t.auth.credential}: disconnect that one`);
+      if ((t?.kind === "mcp" || t?.kind === "http") && typeof t.auth === "object" && "secret_map" in t.auth) return refuse("no_signin", `${connection} has no sign-in: remove its entry from its secret map`);
       const account = await accountFor(connection, which);
       if (typeof account !== "string") return account;
       devices.get(`${connection}/${account}`)?.cancel();
