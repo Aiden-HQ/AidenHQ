@@ -35,7 +35,7 @@ test("a comment write asks pull_requests too: GitHub refuses an issues-only toke
   expect(need("POST", "/repos/acme/api/issues/7/comments")).toEqual({ issues: "write", pull_requests: "write" });
   expect(need("PATCH", "/repos/acme/api/issues/comments/99")).toEqual({ issues: "write", pull_requests: "write" });
   expect(need("GET", "/repos/acme/api/issues/7/comments")).toEqual({ issues: "read" });
-  expect(need("POST", "/repos/acme/api/issues/7/labels")).toEqual({ issues: "write" });
+  expect(need("POST", "/repos/acme/api/issues/7/labels")).toEqual({ issues: "write", pull_requests: "write" });
 });
 
 test("pr_merge's verifier reaches the async merge API only for a stack ask, at the head, with the queue action and nothing else", () => {

@@ -83,6 +83,7 @@ Each write names an op, and each op the permissions an App installation must hol
 | `pr` | pull_requests | PRs, reviews, review comments, replies, resolves, approvals |
 | (core) opening a PR | pull_requests, contents | GitHub refuses a token that cannot read the repo's refs (422 "not all refs are readable"), so the open's route asks contents too |
 | (core) a comment write | issues, pull_requests | a PR's conversation is the issue-comments API, and GitHub refuses an issues-only token on a PR (403 "Resource not accessible by integration"); the path can't tell a PR from an issue, so POST, PATCH and DELETE of a comment ask both |
+| (core) a label write on a PR | issues, pull_requests | a PR's labels are the issue-labels API, refused the same way for an issues-only token; the path can't tell a PR from an issue, so POST, PUT and DELETE of a label ask both |
 | `dequeue` | pull_requests | leaving the merge queue |
 | `issue` | issues | issues, labels, conversation comments, notices |
 | `status` | statuses | commit statuses |

@@ -71,6 +71,8 @@ connections:
         # A comment on a pull request is an issue comment to GitHub's API, and a token that holds only `issues` is refused on a PR (403 "Resource not
         # accessible by integration"); the path can't tell a PR from an issue, so a comment write asks both.
         - { path: "/repos/[^/]+/[^/]+/issues/(?:\\d+/comments|comments/\\d+)", methods: [POST, PATCH, DELETE], permission: [issues, pull_requests] }
+        # A pull request's labels are issue labels to GitHub's API, refused the same way for a token that holds only `issues`; a label write asks both.
+        - { path: "/repos/[^/]+/[^/]+/issues/\\d+/labels(?:/.*)?", methods: [POST, PUT, DELETE], permission: [issues, pull_requests] }
         - { path: "/repos/[^/]+/[^/]+/(?:issues|labels|milestones)(?:/.*)?", permission: issues }
         - { path: "/repos/[^/]+/[^/]+/(?:commits/[^/]+/)?check-(?:runs|suites)(?:/.*)?", permission: checks }
         - { path: "/repos/[^/]+/[^/]+/(?:statuses/[^/]+|commits/[^/]+/status(?:es)?)", permission: statuses }
