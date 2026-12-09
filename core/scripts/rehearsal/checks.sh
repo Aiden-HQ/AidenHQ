@@ -55,9 +55,17 @@ core() {
   info "imported report rows: $(sqlq "select count(*) from cutover.report")"
   info "vendor attempts (dropped): $(bash "$NFT" counters | tr '\n' ' ')"
 
-  # Grafana's Viewer token is minted after good (legacy's Grafana database is not carried).
-  local g; g="$(grep -h -E 'cutover: .*grafana|Grafana.s Viewer token' /srv/rehearsal/cutover-run-*.log 2>/dev/null | tail -1)"
-  [ -n "$g" ] && info "grafana: $g" || bad "no Grafana Viewer token line in the cutover log"
+  # Grafana's Viewer token: the updater makes it once monitoring's Grafana is up (legacy's Grafana database is not carried), within a
+  # few rounds of its 60 s loop. The check is the state: a token in the vault that Grafana itself accepts, when monitoring placed a Grafana (placed, not running: a crashed Grafana fails here).
+  local V=/var/lib/aidenhq/secrets gt i
+  if [ -n "$(docker ps -aq --filter label=com.docker.compose.service=monitoring-grafana)" ]; then
+    for i in $(seq 1 30); do
+      gt="$(cat "$V/grafana_service_account_token" 2>/dev/null)"
+      [ -n "$gt" ] && printf 'Authorization: Bearer %s\n' "$gt" | curl -fsS -o /dev/null -H @- http://127.0.0.1:3131/api/user 2>/dev/null && break
+      gt=""; sleep 10
+    done
+    [ -n "$gt" ] && pass "grafana: the Viewer token in the vault is accepted by Grafana" || bad "grafana: no Viewer token Grafana accepts after 5 minutes (journalctl -u aidenhq-updater | grep -i grafana)"
+  else info "grafana: monitoring is not placed here, so no local Grafana"; fi
 
   # The instance repo: a local remote only (nothing here can push to GitHub's instance repo).
   local d remotes
