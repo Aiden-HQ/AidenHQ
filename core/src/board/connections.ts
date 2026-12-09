@@ -462,8 +462,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const checked = await d.signin.check(id);
       const { rows } = await store.pool.query("select status, problem from core.connections where workspace_id = $1 and name = $2", [ctx.ws, id]);
       const row = z.object({ status: z.string(), problem: z.string().nullable() }).parse(rows[0]);
-      // A wait or an outage is not a stored status: say what the check found, and a link that held reads as a problem until it passes.
-      return { state: "checked" as const, status: !checked.ok && checked.outage !== true && row.status === "connected" ? "problem" : row.status, problem: checked.ok ? row.problem : checked.problem };
+      // The status is the row's ([R:core.connection-status]). Surface the check's own problem when it says more than the row:
+      // a link that held, a check still in progress, or a vendor outage. A connection never connected is not a problem.
+      const live = !checked.ok && (checked.outage === true || checked.waiting === true || row.status === "connected" || row.status === "problem");
+      return { state: "checked" as const, status: row.status, problem: live ? checked.problem : row.problem };
     },
   });
 

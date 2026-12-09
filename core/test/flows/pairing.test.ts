@@ -196,7 +196,7 @@ test("Test reports an adapter that can't be reached without downgrading a link t
   await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
   fake.s.tg.unreachable = true;
   const out = await call("POST", TEST, { id: "pair_tg" });
-  expect(out.body).toMatchObject({ state: "checked", status: "problem", problem: expect.stringContaining("still starting") });
+  expect(out.body).toMatchObject({ state: "checked", status: "connected", problem: expect.stringContaining("still starting") });
   expect((await row("pair_tg")).status).toBe("connected");
 });
 
@@ -241,11 +241,11 @@ test("a reconnecting adapter's check waits without downgrading a link that held"
   fake.s.tg.step = "reconnecting"; // a carried session still reconnecting
   await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
   const out = await call("POST", TEST, { id: "pair_tg" });
-  expect(out.body).toMatchObject({ state: "checked", status: "problem", problem: expect.stringContaining("reconnecting") });
+  expect(out.body).toMatchObject({ state: "checked", status: "connected", problem: expect.stringContaining("reconnecting") });
   expect((await row("pair_tg")).status).toBe("connected");
   fake.s.tg.step = "qr"; // the owner started pairing again over the link that held
   const step = await call("POST", TEST, { id: "pair_tg" });
-  expect(step.body).toMatchObject({ state: "checked", status: "problem", problem: expect.stringContaining("waiting for its sign-in step") });
+  expect(step.body).toMatchObject({ state: "checked", status: "connected", problem: expect.stringContaining("waiting for its sign-in step") });
   expect((await row("pair_tg")).status).toBe("connected");
 });
 
