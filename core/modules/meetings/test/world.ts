@@ -27,7 +27,8 @@ const read = () => ({ events: [] });
 export default { tools: { google_workspace: {
   calendar_list_events: read,
   calendar_get_event: read,
-  drive_list_meeting_documents: () => ({ files: [] }),
+  // What Drive lists as changed: the transcript and its Gemini notes, at the time their reads report.
+  drive_list_meeting_documents: () => ({ files: ["doc-1", "doc-notes", "doc-gone"].map((id) => ({ id, name: id, mimeType: "application/vnd.google-apps.document", modifiedTime: "2026-12-07T06:50:00Z", version: "3" })) }),
   drive_read_file: (a) => {
     if (a.id === "doc-1") return a.offset === 0
       ? { file: file("doc-1", ${JSON.stringify(DOC_TITLE)}), revision: "r1", text: T.slice(0, half), truncated: true, next_offset: half }
@@ -43,6 +44,7 @@ export default { tools: { google_workspace: {
     if (a.id === "doc-weekly") return { file: { ...file("doc-weekly", "Launch review (2026-11-30 10:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T06:50:00Z" }, revision: "r1", text: "This week: the beta ships on Monday.", truncated: false };
     // Notes saved the day after their meeting, attached to it, a file reused the next day, and an all-stopword title.
     if (a.id === "doc-attached") return { file: { ...file("doc-attached", "Cascade session (2026-12-06 14:57 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T07:26:00Z" }, revision: "r1", text: "Cascade session notes: the rollout plan is agreed.", truncated: false };
+    if (a.id === "doc-recurring") return { file: { ...file("doc-recurring", "Global BD Priority (2026-12-06 14:57 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T07:26:00Z" }, revision: "r1", text: "Global BD Priority notes: the pipeline review is agreed.", truncated: false };
     if (a.id === "doc-reused") {
       reusedReads++;
       return reusedReads === 1
@@ -55,6 +57,8 @@ export default { tools: { google_workspace: {
     }
     if (a.id === "doc-sync") return { file: { ...file("doc-sync", "Weekly Sync (2026-12-06 14:00 GMT+04:00) - Notes by Gemini"), modifiedTime: "2026-12-07T10:00:00Z" }, revision: "r1", text: "Dana Example and Bob Example joined. Next day notes.", truncated: false };
     if (a.id === "doc-empty") return { file: file("doc-empty", "Untitled - Notes by Gemini"), revision: "r1", text: "", truncated: false };
+    if (a.id === "doc-gone") throw new Error("Google API 404: File not found");
+    if (a.id === "doc-limited") throw new Error("Google API 403: User rate limit exceeded");
     throw new Error("no such file");
   },
 } } };`;

@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { fileVault } from "../../src/modhost/index.ts";
 import { computersOpts, repoSettings } from "../../src/runtime/index.ts";
-import { importLegacy, type ImportReport } from "../../src/cutover/index.ts";
+import { importLegacy, legacyOffered, newInCore, stageCopy, verifyImport, type ImportReport } from "../../src/cutover/index.ts";
 import { AgentId, TaskId, type AgentId as AgentIdT } from "../../src/kinds/index.ts";
 import { reserveKeyed } from "../../src/policy/index.ts";
 import { pendingStep, startScheduler, type PendingState } from "../../src/work/index.ts";
@@ -77,6 +77,40 @@ test("the owner's profile and decisions carry from the instance repo's owner/pro
   const x = await open({ profile });
   await x.run();
   expect(await x.w.value("owner_profile")).toBe(profile);
+});
+
+// The cutover imports a staged copy of legacy, never the live checkout: the profile must travel in it (the owner's standing decisions
+// once never reached the core because the copy staged only instance.yaml and apps.yaml).
+test("the staged copy carries the owner's profile; the import saves it and the verification names a core that lacks it", async () => {
+  const profile = "Sudo is allowed on the host.\n\n## Owner decisions\n\n- No Friday deploys. (2026-12-01)\n- Releases wait for the owner. (2026-12-02)\n";
+  const x = await open({ profile });
+  const staged = mkdtempSync(join(tmpdir(), "legacy-staged-"));
+  await stageCopy({ from: x.root, to: staged, now: new Date() });
+  expect(readFileSync(join(staged, "instance/owner/profile.md"), "utf8")).toBe(profile);
+  const src = { root: staged, pcSchema: "cutover_pc", warehouseUrl: x.w.db.url };
+  const check = async () => (await verifyImport(x.w.db.owner, src)).checks.find((c) => c.name === "profile");
+  expect(await check()).toMatchObject({ ok: false });
+  await importLegacy(x.w.core.store, x.w.db.owner, src, "final", { now: () => new Date(), settings: x.w.s, only: ["settings"] });
+  expect(await x.w.value("owner_profile")).toBe(profile);
+  expect(await check()).toMatchObject({ ok: true });
+  // Carried by the import: the startup repair is marked done, so it never restores a decision the owner removes later.
+  expect((await x.w.q("select 1 from cutover.report where kind = 'repair' and ref = 'owner_profile'")).length).toBe(1);
+  await x.w.q("delete from core.settings where workspace_id = $1 and key = 'owner_profile'", [x.w.ws]);
+  expect((await check())?.detail).toContain("owner_profile");
+});
+
+test("the staged copy carries the profile as the pinned instance commit holds it", async () => {
+  const x = await open({ profile: "## Owner decisions\n\n- At the commit. (2026-12-01)\n" });
+  const inst = readFileSync(join(x.root, ".env"), "utf8").match(/AIDENHQ_INSTANCE_DIR=(.*)/)?.[1] ?? "";
+  const git = (...a: string[]) => expect(Bun.spawnSync(["git", "-C", inst, "-c", "user.name=t", "-c", "user.email=t@t", ...a]).exitCode).toBe(0);
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-q", "-m", "x");
+  const sha = Bun.spawnSync(["git", "-C", inst, "rev-parse", "HEAD"]).stdout.toString().trim();
+  write(join(inst, "owner/profile.md"), "## Owner decisions\n\n- Edited after the commit. (2026-12-02)\n");
+  const staged = mkdtempSync(join(tmpdir(), "legacy-staged-"));
+  await stageCopy({ from: x.root, to: staged, now: new Date(), instanceSha: sha });
+  expect(readFileSync(join(staged, "instance/owner/profile.md"), "utf8")).toContain("At the commit");
 });
 
 test("a numeric chat id a legacy list held unquoted is carried as text", async () => {
@@ -251,6 +285,36 @@ test("a legacy module's own default grant is not carried as the owner's: the man
   await x.run();
   expect((await x.w.q("select tool from core.grants where agent_id = $1 order by tool", [a])).map((r) => r.tool)).toEqual(["read1", "write1"]);
   expect((await x.w.q("select 1 from core.revisions")).length).toBe(0);
+});
+
+test("an owner's old list narrows only what legacy offered: a tool new in the core stays granted, through the staged copy, and verification accepts it", async () => {
+  const x = await open({ instance: "overrides:\n  agents:\n    scout:\n      connections:\n        conn?: [read1]\n" });
+  await x.w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'scouting', 'official', '', 'loaded')", [x.w.ws]);
+  const a: AgentIdT = await x.w.agent("scout", false, "scouting");
+  await x.w.tool("conn", "read1", "read");
+  await x.w.tool("conn", "write1", "write");
+  await x.w.tool("conn", "learn1", "destructive");
+  await x.w.grantTools(a, "conn", ["read1", "write1", "learn1"]);
+  // Legacy's own module offered read1 and write1; learn1 did not exist, so the owner's list could not have left it out.
+  write(join(x.root, "modules/scouting/module.yaml"), "name: scouting\nconnections:\n  conn:\n    tools:\n      read: [ read1 ]\n      write: [ write1 ]\n");
+  write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: { [randomUUID()]: { key: "scout", tools: { conn: ["read1"] } } }, routine_keys: {} }));
+  // The import reads the staged copy, as the cutover does: the module definitions travel in it.
+  const staged = mkdtempSync(join(tmpdir(), "legacy-staged-"));
+  await stageCopy({ from: x.root, to: staged, now: new Date() });
+  expect(readFileSync(join(staged, "modules/scouting/module.yaml"), "utf8")).toContain("write: [ write1 ]");
+  const r = await importLegacy(x.w.core.store, x.w.db.owner, { root: staged, pcSchema: "cutover_pc", warehouseUrl: x.w.db.url }, "final", { now: () => new Date(), settings: x.w.s, only: ["grants"] });
+  expect(r.listed.map((l) => l.ref)).not.toContain("scout:conn.learn1");
+  const granted = async () => (await x.w.q("select tool from core.grants where agent_id = $1 order by tool", [a])).map((g) => g.tool);
+  expect(await granted()).toEqual(["learn1", "read1"]);
+  // The verification, which refuses an effective grant wider than the legacy one, accepts the new tool and still refuses an old one the owner left out.
+  const wider = async () => (await verifyImport(x.w.db.owner, { root: staged, pcSchema: "cutover_pc", warehouseUrl: x.w.db.url })).checks.map((c) => c.detail).join(" ");
+  expect(await wider()).not.toContain("wider than its legacy grants");
+  await x.w.grantTools(a, "conn", ["read1", "write1", "learn1"]);
+  expect(await wider()).toContain("grant scout conn.write1: wider than its legacy grants");
+  // A tool the owner's list left out that legacy did offer stays revoked, and one a legacy tool was renamed into is not new.
+  expect(newInCore(legacyOffered(staged), "conn", "write1")).toBe(false);
+  expect(newInCore(legacyOffered(staged), "conn", "learn1")).toBe(true);
+  expect(newInCore(legacyOffered(staged), "other", "anything")).toBe(false);
 });
 
 test("each schedule line stands where its own legacy trigger stood; a trigger that never fired starts as a new line", async () => {

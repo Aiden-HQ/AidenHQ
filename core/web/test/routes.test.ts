@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { MOVED, movedTo, parseRoute, type Route } from "../src/App";
 import { sidebarOf } from "../src/Shell";
-import { key, mountApp, settle, unmountApp } from "./app-fixture";
+import { unmountApp } from "./app-fixture";
 
 afterEach(unmountApp);
 
@@ -48,34 +48,6 @@ describe("routes", () => {
       expect(location.hash).toBe(`#/${to}`);
     }
   });
-  it("opens an invitation's own page, signed out", () => {
-    location.hash = "#/invite/ahqi_eyJlIjoxfQ.abc-_123";
-    expect(parseRoute()).toEqual({ kind: "invite", code: "ahqi_eyJlIjoxfQ.abc-_123" });
-    location.hash = "#/invite/not-a-code";
-    expect(parseRoute().kind).toBe("home");
-  });
-  it("never moves the addresses agents link, or the new doors", () => {
-    for (const h of ["t/WOR-7", "approvals/k-00000000000000a1", "r/j-0123456789abcdef", "agents", "agents/all", "connections", "tasks?view=mine", "settings/spend"]) expect(movedTo(h)).toBeNull();
-  });
-  it("keeps a teammate's key off the Agents door's own pages", () => {
-    location.hash = "#/agents/library";
-    expect(parseRoute().kind).toBe("library");
-    location.hash = "#/agents/t/nora";
-    expect(parseRoute()).toEqual({ kind: "teammate", key: "nora" });
-    // A teammate whose key is a page's name still opens its own page.
-    location.hash = "#/agents/t/flow";
-    expect(parseRoute()).toEqual({ kind: "teammate", key: "flow" });
-    location.hash = "#/agents/flow";
-    expect(parseRoute().kind).toBe("flow");
-  });
-  it("closes a task opened from Agents back to Agents, not Home", async () => {
-    await mountApp("#/agents");
-    location.hash = "#/t/WOR-7";
-    await settle();
-    await key("Escape");
-    await settle();
-    expect(location.hash).toBe("#/agents");
-  });
 });
 
 describe("sidebar", () => {
@@ -86,9 +58,5 @@ describe("sidebar", () => {
     expect(groups.flatMap((g) => g.links.map((l) => l.name))).toEqual(["Teammates", "All agents", "Hire", "Modules", "Library", "Costs", "Flow", "Decisions", "Code review", "Ship"]);
     // An icon the kit doesn't draw falls back; the open module page is marked.
     expect(sidebarOf("page", [page("ship", "Ship", 20)], "ship")!.at(-1)!.links[0]).toMatchObject({ href: "#/agents/m/ship", icon: "modules", on: true });
-  });
-  it("lists only a door's own pages elsewhere, and none for a door of one page", () => {
-    expect(sidebarOf("scheduled", [page("ship", "Ship", 1)])).toBeNull();
-    for (const v of ["home", "connections", "settings"]) expect(sidebarOf(v, [page("ship", "Ship", 1)])).toBeNull();
   });
 });

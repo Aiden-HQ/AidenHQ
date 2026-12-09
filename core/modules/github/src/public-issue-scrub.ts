@@ -1,9 +1,7 @@
-// The owner-data scrub of a public product issue: one implementation for the kernel (which rewrites a legacy report before the
-// reviewer reads it), github-mcp (which files it) and the core GitHub module (which files it in the new core). Two layers: the
+// The owner-data scrub of a public product issue, which the core GitHub module applies before it files one. Two layers: the
 // owner's own terms (compile's owner_terms) and classes of data no product issue needs (emails, IPs outside loopback and
 // documentation ranges, control-plane and chat ids, credentials). `scrubText` rewrites matches; anything it cannot reach
 // (entities, tags, look-alikes) still refuses the whole write.
-// No imports: each consumer holds a byte-identical copy (scripts/sync-shared.ts), so no two of them can drift apart.
 
 /** The product-issue tool's field maxima: what its schema files, and what a rewrite may never grow a field past. */
 export const REPORT_MAX = { title: 256, body: 20_000, reproduction: 4_000, log: 8_000 } as const;

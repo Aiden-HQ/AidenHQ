@@ -94,3 +94,14 @@ export function openTd(o: { apiId: number; apiHash: string; dir: string; key: st
   };
 }
 
+/** Loads every chat of one list into TDLib's memory (it ends with a 404 once all are loaded). TDLib answers getChat only for a chat it has loaded: a fresh start has none. */
+export async function loadChatList(td: TdClient, list: { _: string }): Promise<void> {
+  for (;;) {
+    try {
+      await td.invoke({ _: "loadChats", chat_list: list, limit: 100 });
+    } catch (err) {
+      if (err instanceof TdError && err.code === 404) return;
+      throw err;
+    }
+  }
+}

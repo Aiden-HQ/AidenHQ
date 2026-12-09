@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { nextSlot } from "../schedule/index.ts";
@@ -47,6 +47,39 @@ export function legacyConnections(root: string, legacy: z.infer<typeof GrantsJso
   const installed = z.object({ mcp_servers: z.record(z.string(), z.unknown()).optional() }).parse(existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : {});
   return new Set([...Object.keys(installed.mcp_servers ?? {}), ...Object.values(legacy.agents).flatMap((g) => Object.keys(g.tools))]);
 }
+/**
+ * The tools each connection offered in legacy, from every `modules/<name>/module.yaml` of the legacy checkout and of the instance
+ * repository: read, write, destructive and named tools alike. A connection absent here is one legacy's files do not describe.
+ */
+export function legacyOffered(root: string): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  const dirs = [join(root, "modules"), ...[instanceDir(root)].flatMap((d) => (d ? [join(d, "modules")] : []))];
+  for (const dir of dirs) {
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir)) {
+      const file = join(dir, name, "module.yaml");
+      if (!existsSync(file)) continue;
+      const doc = z.object({ connections: z.record(z.string(), z.object({ tools: z.record(z.string(), z.unknown()).optional() }).loose()).optional() }).loose().safeParse(Bun.YAML.parse(readFileSync(file, "utf8")));
+      if (!doc.success) continue;
+      for (const [connection, c] of Object.entries(doc.data.connections ?? {})) {
+        const set = out.get(connection) ?? new Set<string>();
+        for (const list of Object.values(c.tools ?? {})) if (Array.isArray(list)) for (const t of list) if (typeof t === "string") set.add(t);
+        out.set(connection, set);
+      }
+    }
+  }
+  return out;
+}
+const RENAME_TARGETS = new Set(Object.values(TOOL_RENAMES));
+/**
+ * A tool the manifest gives that legacy's own definition of the connection never offered, and that no legacy tool was renamed into:
+ * new in the core, so an owner's list (made before it existed) cannot have left it out. The import keeps it granted and the
+ * verification accepts it.
+ */
+export const newInCore = (offered: Map<string, Set<string>>, connection: string, tool: string): boolean => {
+  const old = offered.get(connection);
+  return old !== undefined && !old.has(tool) && !RENAME_TARGETS.has(key(connection, tool));
+};
 const RENAMED_CONNECTIONS: Record<string, string> = { "server-manager": "server_manager" };
 /**
  * The grants the owner made themselves: an agent's connection that `overrides.agents.<key>.connections` names (a `name?` key is
@@ -391,8 +424,12 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   if (profile && existsSync(profile)) {
     counts.legacy++;
     const r = await saveIfDiffers(ctx, { kind: "setting", key: "owner_profile" }, readFileSync(profile, "utf8"));
+    // Carried: the startup repair (profile-repair.ts) has nothing to do, so it never puts back a decision the owner removes later.
+    if (r === "saved" || r === "same") await ctx.owner.pool.query("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'repair', 'owner_profile', 'carried by the import', $2) on conflict do nothing", [ctx.ws, ctx.stage]);
     if (r === "saved") counts.imported++;
     else if (typeof r === "object" && "refused" in r) list("setting", "owner_profile", r.refused, "refused");
+    // Never silent: the new core holds no such setting, and verification's `profile` check fails on it.
+    else if (typeof r === "object") list("setting", "owner_profile", "the new core declares no owner profile: the instance's profile is not carried", "refused");
   }
 
   // The shared apps' front door: legacy kept it in `edge` (scripts/edge.ts), the new core in settings of its own. Legacy's
@@ -517,6 +554,7 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
   // alone cannot tell a connection with no grants from one legacy never had.
   const legacyConns = legacyConnections(ctx.src.root, legacy);
   const owners = ownerGrants(ctx.src.root);
+  const offered = legacyOffered(ctx.src.root);
   for (const g of Object.values(legacy.agents)) {
     const found = agents.get(g.key);
     if (!found) {
@@ -569,6 +607,10 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
       const has = held.get(`${agent}\0${connection}`) ?? new Set<string>();
       // Never wider than the new manifests give: a legacy tool beyond them is listed and not carried.
       const tools = new Set([...all].filter((t) => has.has(t)));
+      // A tool the manifest gives that legacy's own definition of the connection never offered is new in the core, so the owner's list
+      // (made before it existed) cannot have left it out: it stays granted. Narrowing it away would hide it from the agent for good
+      // (Intake's `intake_rule_learn` was cut off this way).
+      for (const t of has) if (!all.has(t) && newInCore(offered, connection, t)) tools.add(t);
       for (const t of all) {
         if (has.has(t)) continue;
         dropped(counts, "beyond_manifest");

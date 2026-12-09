@@ -104,7 +104,8 @@ const boss = (agent: AgentId): Actor => ({ kind: "agent", agent, attempt: Attemp
 // The box ends as the runner reports it.
 async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Record<string, unknown>) {
   await l.tx(async (t) => {
-    await t.tx.query("update core.sandboxes set state = 'exited', result = $2, ended_at = now() where id = $1", [b.id, JSON.stringify(result)]);
+    // The turn made a tool call (a run on fresh work that made none goes back once).
+    await t.tx.query(`update core.sandboxes set state = 'exited', result = $2, run_state = coalesce(run_state, '{}'::jsonb) || '{"calls": 1}', ended_at = now() where id = $1`, [b.id, JSON.stringify(result)]);
     await resumeWait(t, b.wait, { exited: true });
   });
 }

@@ -1,3 +1,4 @@
+import { OnlyIf } from "@aidenhq/core-sdk";
 import pg from "pg";
 import { z } from "zod";
 import { append, prune } from "../events/index.ts";
@@ -15,6 +16,8 @@ import { routineModel } from "./routine-model.ts";
 
 const DAY = 86_400_000;
 const STALE_DAYS = 14;
+/** How long a routine's pre-check may take before its slot runs without an answer. */
+const CHECK_MS = 60_000;
 /** How long spend rows (and the other run records) are kept: the Board's cost windows reach no further. */
 export const RECORD_DAYS = 62;
 const Key = z.object({ workspace_id: WorkspaceId, agent_id: AgentId, task_id: TaskId });
@@ -23,7 +26,7 @@ const StaleKey = z.object({ workspace_id: WorkspaceId, id: TaskId });
 const RunRow = z.object({ fence: z.number(), authority: Authority });
 // `settings`: each setting the body names (`${settings.<key>}`) with its declared default, so a run reads the saved value.
 // `authority`: a task made recurring keeps the authority it was made with; a routine's runs are the owner's.
-const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional(), authority: Authority.optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), only_if: z.literal("open_work").optional() });
+const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional(), authority: Authority.optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), only_if: OnlyIf.optional() });
 const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string().nullable(), tz: z.string().nullable(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean(), module: z.string().nullable(), key: z.string().nullable() });
 const OneOff = z.object({ id: z.uuid(), agent_id: AgentId, key: z.string(), task_template: Template, tz: z.string().nullable() });
 
@@ -235,6 +238,31 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     }
   };
 
+  // `only_if: { tool, nonempty }`: false when the routine's tool pre-check answered that there is nothing to do. A schedule without one,
+  // a paused one, a disabled agent, a connection it needs that is not connected, an absent port and every failure of the check say nothing, and the slot files.
+  const precheck = async (ws: WorkspaceId, id: string): Promise<boolean | undefined> => {
+    if (!deps.due) return undefined;
+    const { rows } = await store.pool.query(
+      `select s.agent_id, s.task_template->'only_if' as only_if from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
+       where s.workspace_id = $1 and s.id = $2 and not s.paused and a.enabled
+         and not exists (select 1 from unnest(s.needs) n where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected'))`,
+      [ws, id],
+    );
+    const only = OnlyIf.safeParse(rows[0]?.only_if);
+    if (!only.success || only.data === "open_work") return undefined;
+    // Bounded: a pass waits on this one check, and a check that does not answer in time says nothing.
+    const timer = Promise.withResolvers<undefined>();
+    const late = setTimeout(() => timer.reject(new Error(`no answer in ${CHECK_MS / 1000} s`)), CHECK_MS);
+    try {
+      return await Promise.race([deps.due(AgentId.parse(rows[0]?.agent_id), only.data), timer.promise]);
+    } catch (err) {
+      console.error(`scheduler: the check of schedule ${id} failed, its slot runs`, err);
+      return undefined;
+    } finally {
+      clearTimeout(late);
+    }
+  };
+
   // Every missed slot fires once: the schedule row is locked, each slot files one task, and the cursor moves with it.
   // A slot passes without a task while the schedule is paused, its agent is disabled, or any connection the routine
   // needs is not connected: catch-up covers downtime, never time the routine was turned off.
@@ -242,6 +270,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     const now = deps.now();
     const { rows } = await store.pool.query("select workspace_id, id from core.schedules where next_at <= $1", [now]);
     for (const r of rows.map((x) => Key.pick({ workspace_id: true }).extend({ id: z.uuid() }).parse(x))) {
+      // A tool pre-check (Drive, a vendor) runs once for the pass, before the row's lock is taken: it can take seconds.
+      const checked = await precheck(r.workspace_id, r.id);
       await inWs(r.workspace_id, async (w) => {
         const locked = await w.tx.query("select * from core.schedules where workspace_id = $1 and id = $2 and next_at <= $3 for update skip locked", [w.ws, r.id, now]);
         if (!locked.rowCount) return;
@@ -263,6 +293,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
           if (running) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "an earlier run is still active" } });
           else if (!files) dropped.push(slot);
           else if (s.task_template.only_if === "open_work" && !(await hasOpenWork(w, s.agent_id))) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "the agent has no open work" } });
+          else if (checked === false) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "its check found nothing to do" } });
           else {
             await fileRun(w, s, { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString() } });
             if (skipping) running = true;

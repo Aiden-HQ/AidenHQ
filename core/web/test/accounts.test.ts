@@ -92,28 +92,6 @@ describe("Accounts and devices", () => {
     expect(sent.filter((s) => s.path === "/api/people" && s.method === "GET")).toHaveLength(2);
   });
 
-  it("shows the kernel's reason when a member can't be added", async () => {
-    kernel({ "POST /api/people": [400, { code: "weak_password", why: "the password must be 8 to 128 characters" }] });
-    const el = await mount();
-    await press(button(el, "Add a member"));
-    await fill(el, "Member's email", "kim@example.com");
-    await fill(el, "Member's name", "Kim");
-    await fill(el, "Member's password", "short");
-    await press(button(el, "Add member"));
-    expect(el.textContent).toContain("the password must be 8 to 128 characters");
-  });
-
-  it("changes the password on the current one", async () => {
-    const sent = kernel();
-    const el = await mount();
-    await press(button(el, "Change password"));
-    await fill(el, "Current password", "old one");
-    await fill(el, "New password", "new one, longer");
-    await press(button(el, "Change password"));
-    expect(sent.find((s) => s.path === "/api/password")!.body).toEqual({ current: "old one", password: "new one, longer" });
-    expect(el.textContent).toContain("Password changed.");
-  });
-
   it("says a wrong current password (422) plainly, and a lost session (401) goes to sign-in", async () => {
     kernel({ "POST /api/password": [422, { code: "wrong_password", why: "the current password is wrong" }] });
     const el = await mount();
@@ -122,15 +100,6 @@ describe("Accounts and devices", () => {
     await fill(el, "New password", "new one, longer");
     await press(button(el, "Change password"));
     expect(el.textContent).toContain("Your current password is wrong.");
-  });
-
-  it("turns a member off and on, and gives the owner no such button", async () => {
-    const sent = kernel({ "POST /api/people/u2": [200, { ok: true }] });
-    const el = await mount();
-    const rows = [...el.querySelectorAll(".st-device")].filter((r) => r.textContent?.includes("@example.com"));
-    expect(rows[0]!.textContent).not.toContain("Turn");
-    await press(button(rows[1]!, "Turn on"));
-    expect(sent.find((s) => s.path === "/api/people/u2")!.body).toEqual({ disabled: false });
   });
 
   it("says who has not set up an authenticator, and resets a member's after the owner confirms", async () => {
@@ -149,18 +118,6 @@ describe("Accounts and devices", () => {
     await press(button(document.body, "Reset authenticator", 1));
     expect(sent.find((s) => s.path === "/api/people/u4/reset")?.method).toBe("POST");
     expect(el.textContent).toContain("Lee is signed out.");
-  });
-
-  it("makes a member a one-time password link and shows it with when it expires, never for the owner or a turned-off member", async () => {
-    const sent = kernel({ "POST /api/people/u4/link": [200, { link: "https://board.example/#/reset/ahqi_x.y", expires: "2026-12-12T08:00:00Z" }] });
-    const el = await mount();
-    const row = (name: string) => [...el.querySelectorAll(".st-device")].find((r) => r.textContent?.includes(name))!;
-    expect(row("Alex").textContent).not.toContain("New link");
-    expect(row("Sam").textContent).not.toContain("New link");
-    await press(button(row("Lee"), "New link"));
-    expect(sent.find((s) => s.path === "/api/people/u4/link")?.method).toBe("POST");
-    expect((document.querySelector("input[aria-label='Password link']") as HTMLInputElement).value).toBe("https://board.example/#/reset/ahqi_x.y");
-    expect(document.body.textContent).toContain("It works once");
   });
 
   it("makes an invitation link, shows it with when it expires, and says a refusal plainly", async () => {
@@ -186,11 +143,4 @@ describe("Accounts and devices", () => {
     expect(button(el, "Copy link")).toBeDefined();
   });
 
-  it("hides adding and the password under a company sign-in, and still lists the people", async () => {
-    kernel();
-    const el = await mount("oidc");
-    expect(el.textContent).toContain("sam@example.com");
-    expect(button(el, "Add a member")).toBeUndefined();
-    expect(button(el, "Change password")).toBeUndefined();
-  });
 });

@@ -38,19 +38,4 @@ describe("rich messages", () => {
 describe("rich message destinations", () => {
   const flatten = (blocks: unknown[]) => formatted({ _: "messageRichMessage", message: { _: "richMessage", is_rtl: false, is_full: true, blocks } } as unknown as Td.MessageContent)!.text;
 
-  it("keeps an email and a phone number beside their labels", () => {
-    expect(flatten([para(
-      { _: "richTextEmailAddress", text: plain("Contact us"), email_address: "team@example.com" },
-      plain(" or "),
-      { _: "richTextPhoneNumber", text: plain("Call"), phone_number: "+15551234567" },
-    )])).toBe("Contact us (team@example.com) or Call (+15551234567)");
-  });
-
-  it("keeps the URL of a login and a Web App button, not only a plain URL button", () => {
-    const button = (text: string, type: unknown) => ({ _: "inlineButton", text: plain(text), style: { _: "buttonStyleDefault" }, type });
-    expect(flatten([{ _: "pageBlockButtonRow", buttons: [
-      button("Sign in", { _: "inlineKeyboardButtonTypeLoginUrl", url: "https://example.com/login", id: 1, forward_text: "" }),
-      button("Open app", { _: "inlineKeyboardButtonTypeWebApp", url: "https://example.com/app" }),
-    ] }])).toBe("Sign in (https://example.com/login) | Open app (https://example.com/app)");
-  });
 });

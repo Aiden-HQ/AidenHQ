@@ -177,6 +177,20 @@ export function inputValidator(schema: Record<string, unknown>): z.ZodType | { u
   return v;
 }
 
+/**
+ * Glean's search tools require a `_user_goal` (the user's request, for its own telemetry): a model is never asked for it, since it
+ * cannot know what Glean wants and a call without it fails. The schema a model sees leaves it out (`withoutGoalArg`) and the module
+ * host fills it in on the call (`wantsGoalArg`), from the call's own query.
+ */
+export const GOAL_ARG = "_user_goal";
+export const wantsGoalArg = (schema: unknown): boolean => isMap(schema) && isMap(schema.properties) && Object.hasOwn(schema.properties, GOAL_ARG);
+export function withoutGoalArg(schema: Record<string, unknown>): Record<string, unknown> {
+  if (!wantsGoalArg(schema) || !isMap(schema.properties)) return schema;
+  const rest = Object.fromEntries(Object.entries(schema).filter(([k]) => k !== "properties" && k !== "required"));
+  const required = Array.isArray(schema.required) ? schema.required.filter((k) => k !== GOAL_ARG) : [];
+  return { ...rest, properties: Object.fromEntries(Object.entries(schema.properties).filter(([k]) => k !== GOAL_ARG)), ...(required.length ? { required } : {}) };
+}
+
 /** Why a catalog tool can't be offered to a model, if it can't: its model name, or an input schema it has but can't be read. */
 export function toolUnavailable(connection: string, tool: string, schema: unknown): string | undefined {
   const name = modelToolName(connection, tool);
@@ -230,7 +244,7 @@ export const LOCAL_ARCHIVE = `${LEGACY_ARCHIVE}/local-modules`;
 export const DECISIONS_HEAD = /^#{1,6}\s+Owner decisions\s*$/i;
 export const DECISIONS_HEADING = /^#{1,6}\s/;
 /** The decision lines under the profile's "Owner decisions" heading, as written (each a `- ` line). */
-function ownerDecisions(profile: string): string[] {
+export function ownerDecisions(profile: string): string[] {
   const lines = profile.split("\n");
   const head = lines.findIndex((l) => DECISIONS_HEAD.test(l));
   if (head < 0) return [];

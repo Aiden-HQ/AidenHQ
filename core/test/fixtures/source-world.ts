@@ -155,7 +155,10 @@ export async function sourceWorld(o: {
   const api = w.core.sources;
   if (!api) throw new Error("the sources runner is not wired");
   const scopes = () => w.q("select scope, state, live_run, next_at, polled_at, last_error from core.source_scopes order by scope");
-  // Every scope started, none running, none due: the pass that was owed has run.
+  // Every scope started, none running, none due: the pass that was owed has run. While a scope is due and idle, the pass that
+  // would start it runs now (the account's first pass, the clock moved) instead of at the next backstop: one scheduler pass at
+  // a time, and only while work is owed, never per poll.
+  let passing: Promise<void> | undefined;
   const settle = (o: { failures?: boolean } = {}) =>
     until("every scope idle", async () => {
       const rows = await scopes();
@@ -164,6 +167,9 @@ export async function sourceWorld(o: {
       if (o.failures && rows.some((s) => s.last_error !== null && s.live_run === null)) return rows;
       const failed = rows.find((s) => s.last_error !== null && s.live_run === null && s.next_at !== null && new Date(String(s.next_at)).getTime() > t);
       if (failed) bump(new Date(String(failed.next_at)).getTime() - t + 1000);
+      const t2 = now().getTime();
+      const owed = rows.some((s) => s.live_run === null && s.state !== "retired" && s.next_at !== null && new Date(String(s.next_at)).getTime() <= t2);
+      if (owed && !passing) passing = w.core.pass().finally(() => void (passing = undefined));
       return !failed && rows.length > 0 && rows.every((s) => s.live_run === null && s.state !== "starting" && (s.state === "retired" || (s.polled_at !== null && (s.next_at === null || new Date(String(s.next_at)).getTime() > t)))) && rows;
     }, settleMs);
   return {
@@ -185,7 +191,6 @@ export async function sourceWorld(o: {
     // `failures`: a scope that failed counts as done (its backoff is not skipped), for a test of the failure itself.
     async advance(ms: number, o: { failures?: boolean } = {}) {
       bump(ms);
-      await Bun.sleep(50);
       await settle(o);
     },
     // The vendor columns of a table (never the host's), typed as a golden file writes them.

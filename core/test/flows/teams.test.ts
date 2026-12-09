@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { z } from "zod";
 import { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
@@ -12,13 +12,18 @@ import { hostWorld, type HostWorld } from "../modhost-world.ts";
 // least loaded one.
 
 let w: World | undefined;
-let h: HostWorld | undefined;
 afterEach(async () => {
   await w?.close();
-  await h?.close();
   w = undefined;
-  h = undefined;
 });
+// The module host with every official module loads once: the two tests that need it share it (each saves the whole team setting).
+let h: HostWorld;
+beforeAll(async () => {
+  h = await hostWorld({ dirs: { official: real } });
+}, 180_000);
+afterAll(async () => {
+  await h?.close();
+}, 30_000);
 
 const real = new URL("../../modules/", import.meta.url).pathname;
 const system = { kind: "system" } as const;
@@ -38,7 +43,6 @@ const grantsOf = (x: World | HostWorld, agent: string) => x.q("select connection
 const assignee = (x: World, task: TaskId) => x.q("select assignee_agent_id as a from core.tasks where id = $1", [task]).then((r) => String(r[0]?.a));
 
 test("saving a team makes its members agents copied from the template, kept through a republish; a dropped member stops", async () => {
-  h = await hostWorld({ dirs: { official: real } });
   const x = h;
   expect(await saveTeams(x.core.settings, x.ws, ENGINEERING({ kenji: { name: "Kenji", handbook: "You own the API." }, amara: { name: "Amara", max_parallel: 2 } }))).toMatchObject({ revision: expect.any(String) });
   const eng = await agentRow(x, "engineer");
@@ -77,7 +81,6 @@ test("saving a team makes its members agents copied from the template, kept thro
 }, 180_000);
 
 test("a team's defaults and members may describe themselves; a member's text follows the defaults, then the template", async () => {
-  h = await hostWorld({ dirs: { official: real } });
   const x = h;
   const text = async (key: string) => (await x.q("select title, description from core.agents where key = $1", [key]))[0];
   expect(await saveTeams(x.core.settings, x.ws, { engineering: { template: "engineering.engineer", defaults: { description: "Owns the API." }, members: { kenji: { name: "Kenji", title: "API owner" }, amara: { name: "Amara", description: "Owns the web app." } } } })).toMatchObject({ revision: expect.any(String) });

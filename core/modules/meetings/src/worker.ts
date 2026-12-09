@@ -52,6 +52,11 @@ export const DECLARED = {
         "The meeting sources waiting for work, oldest first, each with its next_step: a Drive revision to match (fetch calendar events in its calendar_window as its drive_account, then meeting_match), a matched one to publish, or one waiting on the owner's choice. Page with after = next.",
       input_schema: objectSchema({ after: { type: "integer", minimum: 0 } }),
     },
+    meetings_due: {
+      description:
+        "What the meeting scan has to do now: `files` are the Meet documents Drive lists as changed in the last two days that are not registered at that change yet (register each with source_register_drive_document; `more` counts those beyond the list), and `work` counts the sources registered and waiting for matching or publishing (meetings_scan lists them). Reviews waiting on the owner are not counted: each has its own task. `accounts_failed` names an account Drive would not list.",
+      input_schema: objectSchema({}),
+    },
     source_register_drive_document: {
       description:
         "Register a Google Meet transcript or Gemini notes document: Meetings reads it whole from Drive (every page of one revision, as you) and keeps that revision as a source. A new revision of a file replaces its earlier ones still waiting. Answers the source with its next_step.",

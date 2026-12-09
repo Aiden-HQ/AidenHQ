@@ -39,8 +39,8 @@ agents:
       - tasks.delegate-work
       - tasks.owner-triage
     effort: high
-    # It reads every agent's evidence and untrusted text, so it holds no public write; its one write is person_identity_decide
-    # (an internal record of a proposed link). Product bugs go to the Maintainer.
+    # It reads every agent's evidence and untrusted text, so its public writes are narrow: a label on an issue or pull
+    # request, and person_identity_decide (an internal record of a proposed link). Product bugs go to the Maintainer.
     connections:
       # Pausing a looping routine narrows authority (change_settings); resuming it widens it, so the AI reviewer reads it.
       # fleet_operate (stop a run, restart a module's service) is the settler's alone; the AI reviewer reads each one.
@@ -52,7 +52,8 @@ agents:
       # Reads, plus one write: person_identity_decide confirms or rejects a proposed identity link (the grant is the librarian role).
       apps?: [app_list, app_status, app_logs, app_view, warehouse_query, person_identity_decide]
       # Where the product-bug issues the Maintainer filed stand; the prefilled link when no Maintainer can file one.
-      github?: [github_product_issue_status, github_issue_list, github_issue_read, github_wait]
+      # github_issue_label: the label a gate waits on (e.g. `legacy` on a pull request), which it decides itself.
+      github?: [github_product_issue_status, github_issue_list, github_issue_read, github_wait, github_issue_label]
       github_report_link?: [github_issue_link]
       ship?: [ship_status]
       security?: [scan_status]

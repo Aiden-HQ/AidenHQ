@@ -1,4 +1,5 @@
 import { defineModule, objectSchema, isMap } from "@aidenhq/core-sdk";
+import page from "../page/page.html" with { type: "text" };
 import { listProblems } from "../service/src/config.ts";
 import { serverManagerTools } from "./tools.ts";
 import { onDue, source } from "./upkeep.ts";
@@ -39,6 +40,11 @@ export default defineModule({
   tools: { server_manager: serverManagerTools },
   ops: {
     source,
+    // `page:server-manager`, the Servers page as an MCP Apps resource (the frame inlines the shared page kit at its markers).
+    page: (rest) => {
+      if (rest !== "server-manager") throw new Error(`server-manager has no page ${rest}`);
+      return { contents: [{ uri: "ui://server-manager/page", mimeType: "text/html;profile=mcp-app", text: page }] };
+    },
     subscriber: (rest, input, ctx) => {
       if (rest !== "server-manager.on_due") throw new Error(`server-manager has no subscriber ${rest}`);
       return onDue(input, ctx);
