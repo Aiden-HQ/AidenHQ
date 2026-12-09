@@ -1,6 +1,7 @@
 // The scan's trigger and its pass, against the module's real store with the kernel's host functions scripted: a round starts
 // only after the legacy findings are carried in, runs one check per target, and is recorded once as one pass.
 import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
 import type { HostWorld } from "../../../test/modhost-world.ts";
@@ -8,6 +9,7 @@ import { packResult } from "../recipe/scan.ts";
 import { advance, recordRound } from "../src/rounds.ts";
 import { seedRows, seedState, seedStep } from "../src/seed.ts";
 import { securityWorld } from "./world.ts";
+import { legacyInvoke } from "../../../test/legacy-stage.ts";
 
 let h: HostWorld | undefined;
 afterEach(async () => {
@@ -158,7 +160,7 @@ test("scan_status says why no pass exists", async () => {
   s.release();
 });
 
-test("legacy's findings are carried so the first scan is no news: ids, verdicts and old change times stand, and the mirror is not sent them again", async () => {
+test("legacy's findings are carried so the first scan is no news: ids, verdicts and old change times stand, and only a carried verdict is news to the mirror", async () => {
   h = await securityWorld();
   const s = await store(h);
   const old = "2026-12-01T03:00:00.000Z";
@@ -173,9 +175,10 @@ test("legacy's findings are carried so the first scan is no news: ids, verdicts 
   expect(await seedStep(ctx, read)).toBe(true);
   expect((await seedState(s.query)).done).toBe(true);
   const got = (await s.query("select finding_id, seq, verdict, at_severity, changed_at from findings order by finding_id")).rows;
+  // The row carrying legacy's verdict is news to the mirror; the one without keeps sequence 0.
   expect(got).toEqual([
     { finding_id: "h1", seq: "0", verdict: null, at_severity: null, changed_at: old },
-    { finding_id: "image:a-f1", seq: "0", verdict: "not-affected", at_severity: "high", changed_at: old },
+    { finding_id: "image:a-f1", seq: "1", verdict: "not-affected", at_severity: "high", changed_at: old },
   ]);
   // Again changes nothing; a second import of the same rows adds none.
   expect(await seedStep(ctx, read)).toBe(true);
@@ -218,6 +221,46 @@ test("a legacy verdict that still stood is carried onto its finding, and a lapse
     { finding_id: "none", verdict: null, verdict_reason: null, at_severity: null },
     { finding_id: "old", verdict: null, verdict_reason: null, at_severity: null },
   ]);
+  s.release();
+});
+
+test("a legacy verdict the seed applies moves its row for the mirror; a row it does not apply keeps its place", async () => {
+  h = await securityWorld();
+  const s = await store(h);
+  const old = "2026-12-01T03:00:00.000Z";
+  const row = (id: string) => ({ finding_id: id, target: "image:a", package: id, version: "1", vuln_id: `CVE-${id}`, severity: "high", fixed_version: null, fix_state: null, present: true, ingested_at: old });
+  await seedRows(s.query, [row("kept"), row("none")]);
+  // The mirror's cursor stands at the highest sequence it has fetched; the seed's rows arrived at 0.
+  await s.query("select setval('seq', 500)");
+  await s.query("insert into legacy_verdicts (finding_id, verdict, reason, by_agent, decided_at, at_severity, at_present) values ('kept', 'not-affected', 'unreachable', 'security-watch', now(), 'high', true)");
+  await seedRows(s.query, [row("kept"), row("none")]);
+  // Only the row that took the verdict moves; its change time stays legacy's, so the mirror carries it as history.
+  expect((await s.query("select finding_id, verdict, seq::text as seq, changed_at from findings order by finding_id")).rows).toEqual([
+    { finding_id: "kept", verdict: "not-affected", seq: "501", changed_at: old },
+    { finding_id: "none", verdict: null, seq: "0", changed_at: old },
+  ]);
+  // A store seeded before that fix holds its verdicts at 0: the migration moves those, and only those, once.
+  await s.query("update findings set seq = 0");
+  await s.query(readFileSync(new URL("../migrations/0007_seeded_verdict_seq.sql", import.meta.url), "utf8"));
+  expect((await s.query("select finding_id, seq::text as seq from findings order by finding_id")).rows).toEqual([
+    { finding_id: "kept", seq: "502" },
+    { finding_id: "none", seq: "0" },
+  ]);
+  await s.query(readFileSync(new URL("../migrations/0007_seeded_verdict_seq.sql", import.meta.url), "utf8"));
+  expect((await s.query("select seq::text as seq from findings where finding_id = 'kept'")).rows).toEqual([{ seq: "502" }]);
+  s.release();
+});
+
+test("an install whose cutover did not stage src_security.verdict reports it, and a staged one imports its rows", async () => {
+  h = await securityWorld();
+  const s = await store(h);
+  expect(await legacyInvoke(h, "security", "/nonexistent", [])).toMatchObject({
+    ok: true,
+    value: { counts: { verdict: 0 }, dropped: [{ table: "src_security.verdict", why: expect.stringContaining("not staged") }] },
+  });
+  const verdict = { finding_id: "f1", verdict: "confirmed", reason: "reachable", by_agent: "security-watch", decided_at: "2026-12-01T00:00:00.000Z", at_severity: "high", at_fixed_version: null, at_fix_state: null, at_present: true };
+  expect(await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [verdict] })).toMatchObject({ ok: true, value: { counts: { verdict: 1 } } });
+  expect((await s.query("select finding_id, verdict from legacy_verdicts")).rows).toEqual([{ finding_id: "f1", verdict: "confirmed" }]);
   s.release();
 });
 
