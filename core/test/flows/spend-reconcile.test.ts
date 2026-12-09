@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { AgentId, AttemptId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
-import { cappedTasks, openTaskSpend, reserveEnvelope, settleEstimates, type GenerationLookup, type Limits } from "../../src/policy/index.ts";
+import { cappedTasks, openTaskSpend, reserveEnvelope, settleEstimates, spent, type GenerationLookup, type Limits } from "../../src/policy/index.ts";
 import { resumeCapped } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { withDb } from "../harness.ts";
@@ -84,6 +84,21 @@ test("a task's cap counts settled spend and running calls, never a stale reserva
   await x.db.owner.tx((tx) => tx.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, 'run-2', $2, $3, 's2', 'w1', 'owner', 1)", [x.ws, x.agent, x.task]));
   const attempt = { ws: x.ws, agent: x.agent, task: x.task, attempt: AttemptId.parse("run-2"), fence: 1, authority: "owner" as const };
   expect(await x.db.store.tx((tx) => reserveEnvelope(tx, { workItem: "w1", attempt }, "code:a", 5, limits))).toHaveProperty("id");
+});
+
+test("the install's day and the board's spend count what a task's cap counts: settled spend and running calls, no stale reservation or unpriced estimate", async () => {
+  const x = await setup();
+  const limits: Limits = { dayUsd: 50, monthUsd: 500 };
+  const day = async () => (await x.db.store.tx((tx) => spent(tx, x.ws, limits))).spentDay;
+  await x.row("real", "settled", { cost: 0.06 });
+  await x.row("unpriced", "estimated", { cost: 5 });
+  await x.row("keyed-running", "reserved", { reserved: 1, attempt: false });
+  await x.row("keyed-abandoned", "reserved", { reserved: 4, attempt: false, age: "1 hour" });
+  await x.row("running", "reserved", { reserved: 5 });
+  expect(await day()).toBeCloseTo(6.06, 5);
+  // The attempt ended: its open reservation holds nothing, in the day as in the task.
+  await x.db.owner.tx((tx) => tx.query("update core.attempts set state = 'failed'"));
+  expect(await day()).toBeCloseTo(1.06, 5);
 });
 
 test("a task refused at its cap runs again by itself once what the cap counts falls back under it", async () => {

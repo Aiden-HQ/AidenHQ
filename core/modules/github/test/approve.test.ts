@@ -1,16 +1,15 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import type { AppMint } from "../../../src/modhost/index.ts";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
-import { githubWorld, type GithubWorld } from "../../../test/github-world.ts";
+import { githubPool, type GithubWorld } from "../../../test/github-world.ts";
 
 // The App's approving review (legacy `github.approve`) on the App-only connection: bound to the head, its id recorded, its earlier
 // approvals on other heads dismissed, never sent as the owner. Synthetic data against a fake GitHub.
 
 let g: GithubWorld | undefined;
-afterEach(async () => {
-  await g?.close();
-  g = undefined;
-}, 30_000);
+// One world per configuration, reset between tests (a boot is a second): each test owns its tasks, repos and branches.
+const pool = githubPool();
+afterAll(() => pool.closeAll(), 30_000);
 
 const HEAD = "a".repeat(40);
 const OLD = "c".repeat(40);
@@ -45,7 +44,7 @@ const rows = async (w: GithubWorld) => (await w.h.db.owner.pool.query("select re
 const seed = (w: GithubWorld) => w.h.db.owner.pool.query("insert into mod_github.app_approvals (repo, number, review_id, head) values ('acme/api', 7, 55, $1), ('acme/api', 7, 56, $1)", [OLD]);
 
 test("an approval is the App's review at the head, dismissing its own earlier ones on other heads, recorded once GitHub confirmed it", async () => {
-  g = await githubWorld({ publish: {}, app: mint(true), stubs: { "code-review": REVIEW("pass") } });
+  g = await pool.get("w9047a3", { publish: {}, app: mint(true), stubs: { "code-review": REVIEW("pass") } });
   const w = g;
   answers(w, { reviews: { "56": { state: "DISMISSED" } } });
   await seed(w);
@@ -63,7 +62,7 @@ test("an approval is the App's review at the head, dismissing its own earlier on
 }, 90_000);
 
 test("an agent's run never files an approval, even holding the tool: only Ship's own filing does", async () => {
-  g = await githubWorld({ publish: {}, app: mint(true), stubs: { "code-review": REVIEW("pass") } });
+  g = await pool.get("w9047a3", { publish: {}, app: mint(true), stubs: { "code-review": REVIEW("pass") } });
   const w = g;
   answers(w);
   const result = await w.call("pr_approve", { repo: "acme/api", number: 7, head: HEAD, ask: "ship:1" }, CONN);
@@ -71,8 +70,38 @@ test("an agent's run never files an approval, even holding the tool: only Ship's
   expect(sent(w)).toEqual([]);
 }, 90_000);
 
+test("a review lookup that failed keeps the record and stops the write, and where the App can't send it nothing goes as the owner", async () => {
+  g = await pool.get("w9047a3", { publish: {}, app: mint(true), stubs: { "code-review": REVIEW("pass") } });
+  const w = g;
+  answers(w, { reviews: { "55": { status: 502 } } });
+  await seed(w);
+  expect((await approve(w, {})).kind).not.toBe("ok");
+  expect(sent(w)).toHaveLength(0);
+  expect(await rows(w)).toEqual([["55", OLD], ["56", OLD]]);
+  // The App isn't installed on the repo: the write is refused (no sign-in is ever used), never filed as the owner.
+  g = await pool.get("w9aa1d2", { publish: {}, app: mint(false), stubs: { "code-review": REVIEW("pass") } });
+  const v = g;
+  answers(v);
+  expect(await approve(v, {})).toMatchObject({ kind: "refused" });
+  expect(sent(v)).toHaveLength(0);
+}, 90_000);
+
+test("a PR the App opened is never approved by it, and GitHub's own answer for another bot's PR is left to GitHub", async () => {
+  g = await pool.get("w9047a3", { publish: {}, app: mint(true), stubs: { "code-review": REVIEW("pass") } });
+  const w = g;
+  answers(w, { pr: { ...pull(), user: { type: "Bot" } } as never });
+  // Opened through the module (its own record of the open): needs a person, nothing sent.
+  await w.h.db.owner.pool.query("insert into mod_github.pr_tasks (repo, number, branch, task_id) values ('acme/api', 7, 'agent/x', gen_random_uuid())");
+  expect(await approve(w, {})).toMatchObject({ kind: "refused", why: expect.stringContaining("needs a person (the GitHub App opened it)") });
+  expect(sent(w)).toHaveLength(0);
+  // A bot's PR the module didn't open (Dependabot's) is the App's to approve.
+  await w.h.db.owner.pool.query("delete from mod_github.pr_tasks");
+  expect(await approve(w, {})).toMatchObject({ kind: "ok" });
+  expect(sent(w).map((r) => [r.method, path(r)])).toEqual([["POST", "/repos/acme/api/pulls/7/reviews"]]);
+}, 90_000);
+
 test("an approval waits on code review's pass at that head and the hold label, and a stale App approval is dismissed alone on request", async () => {
-  g = await githubWorld({ publish: {}, app: mint(true), stubs: { "code-review": REVIEW("wait") } });
+  g = await pool.get("we86be9", { publish: {}, app: mint(true), stubs: { "code-review": REVIEW("wait") } });
   const w = g;
   answers(w);
   expect(await approve(w, {})).toMatchObject({ kind: "refused", why: expect.stringContaining("code review hasn't passed") });
@@ -87,35 +116,4 @@ test("an approval waits on code review's pass at that head and the hold label, a
   // The dismissed records are gone, and the dismissal recorded no approval of its own.
   expect(await rows(w)).toEqual([]);
   expect(await approve(w, { dismiss_only: true })).toMatchObject({ kind: "refused", why: expect.stringContaining("no App approval") });
-}, 90_000);
-
-test("a review lookup that failed keeps the record and stops the write, and where the App can't send it nothing goes as the owner", async () => {
-  g = await githubWorld({ publish: {}, app: mint(true), stubs: { "code-review": REVIEW("pass") } });
-  const w = g;
-  answers(w, { reviews: { "55": { status: 502 } } });
-  await seed(w);
-  expect((await approve(w, {})).kind).not.toBe("ok");
-  expect(sent(w)).toHaveLength(0);
-  expect(await rows(w)).toEqual([["55", OLD], ["56", OLD]]);
-  await g.close();
-  // The App isn't installed on the repo: the write is refused (no sign-in is ever used), never filed as the owner.
-  g = await githubWorld({ publish: {}, app: mint(false), stubs: { "code-review": REVIEW("pass") } });
-  const v = g;
-  answers(v);
-  expect(await approve(v, {})).toMatchObject({ kind: "refused" });
-  expect(sent(v)).toHaveLength(0);
-}, 90_000);
-
-test("a PR the App opened is never approved by it, and GitHub's own answer for another bot's PR is left to GitHub", async () => {
-  g = await githubWorld({ publish: {}, app: mint(true), stubs: { "code-review": REVIEW("pass") } });
-  const w = g;
-  answers(w, { pr: { ...pull(), user: { type: "Bot" } } as never });
-  // Opened through the module (its own record of the open): needs a person, nothing sent.
-  await w.h.db.owner.pool.query("insert into mod_github.pr_tasks (repo, number, branch, task_id) values ('acme/api', 7, 'agent/x', gen_random_uuid())");
-  expect(await approve(w, {})).toMatchObject({ kind: "refused", why: expect.stringContaining("needs a person (the GitHub App opened it)") });
-  expect(sent(w)).toHaveLength(0);
-  // A bot's PR the module didn't open (Dependabot's) is the App's to approve.
-  await w.h.db.owner.pool.query("delete from mod_github.pr_tasks");
-  expect(await approve(w, {})).toMatchObject({ kind: "ok" });
-  expect(sent(w).map((r) => [r.method, path(r)])).toEqual([["POST", "/repos/acme/api/pulls/7/reviews"]]);
 }, 90_000);

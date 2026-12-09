@@ -1,19 +1,18 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
-import { githubWorld, type GithubWorld } from "../../../test/github-world.ts";
+import { githubPool, type GithubWorld } from "../../../test/github-world.ts";
 
 // A search that names no repo, org or user covers every owner the install watches, whichever agent asks. Synthetic data.
 
 let g: GithubWorld | undefined;
-afterEach(async () => {
-  await g?.close();
-  g = undefined;
-}, 30_000);
+// One world per configuration, reset between tests (a boot is a second): each test owns its tasks, repos and branches.
+const pool = githubPool();
+afterAll(() => pool.closeAll(), 30_000);
 
 const q = (r: Seen) => new URL(`https://x${r.path}`).searchParams.get("q");
 
 test("an unscoped search covers the watched owners, a scoped one is sent as asked, and an org blocked by SSO is left out and said", async () => {
-  g = await githubWorld();
+  g = await pool.get("bare");
   const w = g;
   await w.setting("github_orgs", ["Acme"]);
   await w.setting("github_repos", ["beta/api", "acme/web"]);

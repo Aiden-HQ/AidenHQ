@@ -38,10 +38,10 @@ async function box(l: LoopWorld, task: TaskId, n: number) {
   const r = (await l.q("select id, wait, gen from core.sandboxes where task_id = $1 order by created_at desc limit 1", [task]))[0];
   return { id: SandboxId.parse(r?.id), wait: String(r?.wait), gen: Number(r?.gen) };
 }
-// The box ends as the runner reports it.
-async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Record<string, unknown>, runState?: Record<string, unknown>) {
+// The box ends as the runner reports it; a run that says nothing of its calls made one.
+async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Record<string, unknown>, runState: Record<string, unknown> = { calls: 1 }) {
   await l.tx(async (t) => {
-    await t.tx.query("update core.sandboxes set state = 'exited', result = $2, run_state = $3, ended_at = now() where id = $1", [b.id, JSON.stringify(result), runState ? JSON.stringify(runState) : null]);
+    await t.tx.query("update core.sandboxes set state = 'exited', result = $2, run_state = $3, ended_at = now() where id = $1", [b.id, JSON.stringify(result), JSON.stringify(runState)]);
     await resumeWait(t, b.wait, { exited: true });
   });
 }
@@ -92,7 +92,7 @@ test("a final promising a follow-up is not sent back when a module holds a wait 
   const asked: string[] = [];
   w = await loopWorld({ waits: async (task) => (asked.push(task), true) });
   const agent = await w.agent("a");
-  w.replyAs(agent, { events: answer("Merged, not live yet: I'll check again once it deploys.") });
+  w.replyAs(agent, { events: calls(fnCall("r1", "core__task_get", "{}")) }, { events: answer("Merged, not live yet: I'll check again once it deploys.") });
   const task = await w.task(agent);
   await w.settled(task);
   expect(asked).toEqual([task]);
@@ -265,7 +265,7 @@ test("child done reaches the requester", async () => {
   const aiden = await w.agent("aiden");
   const b = await w.agent("b");
   w.replyAs(aiden, { events: calls(fnCall("c1", "core__task_create", JSON.stringify({ title: "look it up", body: "Find the answer.", assignee: { agent: "b" } }))) }, { events: answer("Filed it.") }, { events: answer("B says 42.") });
-  w.replyAs(b, { events: answer("The answer is 42.") });
+  w.replyAs(b, { events: calls(fnCall("b1", "core__task_get", "{}")) }, { events: answer("The answer is 42.") });
   const mine = await w.task(aiden, { title: "standing" });
   await w.settled(mine);
   const child = await childOf(w, mine);

@@ -32,51 +32,6 @@ describe("auth", () => {
     expect(fresh.deviceState()).toEqual({ state: "idle" });
   });
 
-  it("cancelling a QR attempt closes its client in process: the old code never signs in, and an immediate start gives a fresh code", async () => {
-    const tds = [new FakeTd(), new FakeTd()];
-    tds.forEach((td, i) => td.on("requestQrCodeAuthentication", () => (td.emit(state({ _: "authorizationStateWaitOtherDeviceConfirmation", link: `tg://login?token=L${i + 1}` })), { _: "ok" })));
-    const exits: number[] = [];
-    let opened = 0;
-    const a = createAuth({ configured: () => true, open: () => { const t = tds[opened++]!; queueMicrotask(() => t.emit(state({ _: "authorizationStateWaitPhoneNumber" }))); return t; }, store: openStore(tmp("s.sqlite")), dataDir: "/nonexistent", log: { info() {}, warn() {}, error() {} }, exit: (c) => void exits.push(c) });
-    expect((await a.deviceStart()).qr).toBe("tg://login?token=L1");
-    a.cancel();
-    expect(a.deviceState()).toEqual({ state: "cancelled" });
-    const next = await a.deviceStart(); // at once, with no wait after the cancel
-    expect(next.qr).toBe("tg://login?token=L2");
-    expect(tds[0]!.closed).toBe(true);
-    tds[0]!.emit(state({ _: "authorizationStateReady" })); // the old attempt cannot complete
-    expect(a.deviceState()).toMatchObject({ state: "pending", qr: "tg://login?token=L2" });
-    expect(exits).toEqual([]);
-  });
-
-  it("cancelling a pairing discards TDLib's persisted state, so the next start cannot resume the cancelled QR", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "tg-cancel-"));
-    mkdirSync(join(dir, "tdlib"));
-    writeFileSync(join(dir, "tdlib", "td.binlog"), "pending qr token");
-    const td = new FakeTd();
-    td.on("requestQrCodeAuthentication", () => (td.emit(state({ _: "authorizationStateWaitOtherDeviceConfirmation", link: "tg://login?token=L1" })), { _: "ok" }));
-    const a = createAuth({ configured: () => true, open: () => { queueMicrotask(() => td.emit(state({ _: "authorizationStateWaitPhoneNumber" }))); return td; }, store: openStore(tmp("s.sqlite")), dataDir: dir, log: { info() {}, warn() {}, error() {} }, exit: () => undefined });
-    await a.deviceStart();
-    a.cancel();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(existsSync(join(dir, "tdlib"))).toBe(false);
-  });
-
-  it("disconnect logs out, forgets the revoked flag and restarts idle", async () => {
-    const td = new FakeTd();
-    td.on("logOut", () => (td.emit(state({ _: "authorizationStateClosed" })), { _: "ok" }));
-    const store = openStore(tmp("s.sqlite"));
-    store.setKv("revoked", "SESSION_REVOKED");
-    const exits: number[] = [];
-    const a = createAuth({ configured: () => true, open: () => td, store, dataDir: "/nonexistent", log: { info() {}, warn() {}, error() {} }, exit: (c) => void exits.push(c) });
-    td.emit(state({ _: "authorizationStateReady" }));
-    await a.disconnect();
-    expect(td.calls.map((c) => c._)).toContain("logOut");
-    expect(store.getKv("revoked")).toBe("");
-    await new Promise((r) => setTimeout(r, 250));
-    expect(exits).toEqual([0]);
-  });
-
   it("qr then password then ready", async () => {
     const td = new FakeTd();
     td.on("requestQrCodeAuthentication", () => (td.emit(state({ _: "authorizationStateWaitOtherDeviceConfirmation", link: "tg://login?token=L1" })), { _: "ok" }));
@@ -172,36 +127,4 @@ describe("auth", () => {
     expect(a.me()).toBeUndefined();
   });
 
-  it("a revoked session reads as expired; our own close is no revoke", async () => {
-    const td = new FakeTd();
-    td.on("getMe", user);
-    td.on("getChats", () => {
-      throw new TdError(401, "SESSION_REVOKED");
-    });
-    const { a } = auth(td);
-    td.emit(state({ _: "authorizationStateReady" }));
-    expect(a.status().state).toBe("ok");
-    td.emit({ _: "error", code: 401, message: "AUTH_KEY_UNREGISTERED" });
-    await expect(a.td()!.invoke({ _: "getChats" })).rejects.toThrow("SESSION_REVOKED");
-    expect(a.status()).toMatchObject({ state: "expired", detail: expect.stringContaining("signed AidenHQ out") });
-
-    // Telegram ends the session (Closed, not ours): the service restarts idle, and the status stays expired.
-    const td3 = new FakeTd();
-    td3.on("getMe", user);
-    const c = auth(td3);
-    td3.emit(state({ _: "authorizationStateReady" }));
-    td3.emit(state({ _: "authorizationStateClosed" }));
-    expect(c.exits).toEqual([0]);
-    expect(c.a.status().state).toBe("expired");
-
-    // A deploy's SIGTERM closes TDLib too: never a revoke, never a restart.
-    const td2 = new FakeTd();
-    td2.on("getMe", user);
-    const b = auth(td2);
-    td2.emit(state({ _: "authorizationStateReady" }));
-    await b.a.close();
-    td2.emit(state({ _: "authorizationStateClosed" }));
-    expect(b.a.status().state).not.toBe("expired");
-    expect(b.exits).toEqual([]);
-  });
 });

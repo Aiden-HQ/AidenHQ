@@ -148,6 +148,7 @@ export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin"
     [d.ws],
   );
   const failed: { connection: string; problem: string; waiting?: true }[] = [];
+  const end = Date.now() + (o.ownWaitMs ?? OWN_WAIT_MS);
   // A connection whose main account legacy itself had signed out is not asked again: it needs connecting, as the report says.
   const signedOut = await legacySignedOut(d.store.pool, d.ws);
   const mains = new Set((await d.store.pool.query("select connection, account from core.connection_accounts where workspace_id = $1 and is_default", [d.ws])).rows.map((r) => `${String(r.connection)}/${String(r.account)}`));
@@ -169,9 +170,8 @@ export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin"
       }
     }
     let r = await d.signin.check(name);
-    // A connection whose check says waiting (a carried adapter reconnecting, or an adapter still starting) is asked again, as is a
-    // module's own mcp service until the updater places it after open. A definite failure is named at once.
-    for (const end = Date.now() + (o.ownWaitMs ?? OWN_WAIT_MS); !r.ok && (r.waiting === true || d.signin.ownService(name)) && Date.now() < end; ) {
+    // A waiting check (a reconnecting adapter, or a module's own mcp service the updater places after open) is asked again; a definite failure is named at once.
+    for (; !r.ok && (r.waiting === true || d.signin.ownService(name)) && Date.now() < end; ) {
       await Bun.sleep(o.pollMs ?? 10_000);
       r = await d.signin.check(name);
     }

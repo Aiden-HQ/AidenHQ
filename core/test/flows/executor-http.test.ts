@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { createDecipheriv, createECDH, createPublicKey, hkdfSync, randomBytes, verify } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,15 +14,6 @@ import { until } from "../until.ts";
 
 // The `http` arm of the one executor, and the render check in front of it: a module's plan is checked against the
 // signed arguments, then the kernel sends exactly the stored requests.
-
-let h: HostWorld | undefined;
-let vendor: Awaited<ReturnType<typeof fakeHttp>> | undefined;
-afterEach(async () => {
-  await h?.close();
-  await vendor?.close();
-  h = undefined;
-  vendor = undefined;
-}, 30_000);
 
 const SIGNATURE = "Sent by mailer from [AidenHQ](https://aidenhq.ai)";
 const TOKEN = "123456:SECRET-bot-token";
@@ -133,7 +124,12 @@ connections:
   writeFileSync(join(dir, "src", "main.ts"), WORKER);
 }
 
-async function setup() {
+// One world and one vendor for the file: each test starts from the vendor's default answer and an empty record, and
+// reads only its own tasks' writes.
+let h: HostWorld;
+let vendor: Awaited<ReturnType<typeof fakeHttp>>;
+let agent: AgentId;
+beforeAll(async () => {
   vendor = await fakeHttp();
   const root = mkdtempSync(join(tmpdir(), "ahq-exhttp-"));
   module(root, vendor.url);
@@ -147,9 +143,20 @@ async function setup() {
   await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name in ('exhttp', 'exmail', 'expush', 'expin')", [w.ws]);
   await w.host.credentials.put("tgbot", "default", { access_token: TOKEN });
   await w.host.refresh();
-  const agent = await w.agent("mailer");
+  agent = await w.agent("mailer");
   await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, c, t from (values ('exhttp','post_note'),('exhttp','share_sheet'),('exhttp','make_sheet'),('exhttp','steal'),('exhttp','echo_ref'),('exhttp','host_ref'),('exmail','send_mail'),('exmail','send_raw'),('exhttp','move_event'),('exhttp','drop_event'),('exhttp','share_quiet'),('exhttp','upload'),('exhttp','mark'),('exhttp','rsvp'),('exhttp','graph_mail'),('exhttp','scoped_post'),('exmail','hold_mail'),('tgbot','send_notice'),('expush','push_notice'),('expin','pin_head')) v(c, t)", [w.ws, agent]);
-  return { w, v: vendor, agent };
+}, 60_000);
+afterAll(async () => {
+  await h?.close();
+  await vendor?.close();
+}, 30_000);
+afterEach(() => {
+  vendor.seen.length = 0;
+  vendor.state.answer = () => ({ status: 200, body: {} });
+});
+
+async function setup() {
+  return { w: h, v: vendor, agent };
 }
 
 async function call(w: HostWorld, agent: AgentId, c: { connection: string; tool: string; args: unknown }): Promise<{ result: ToolResult; task: TaskId }> {

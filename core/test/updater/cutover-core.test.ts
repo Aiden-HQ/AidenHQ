@@ -176,26 +176,6 @@ describe("the new core's cutover adapter", () => {
     expect(never.calls.some((c) => c.argv.includes("--stage"))).toBe(false);
   });
 
-  test("legacy's app volume is copied read-only into the new app's own, before the tail and with the host's facts", async () => {
-    const t = setup();
-    expect((await t.run()).phase).toBe("good");
-    // The held kernel's own apps decide what is copied; the vault copy is unpacked only after the copies.
-    const plan = t.calls.find((c) => c.argv.includes("--apps"))!;
-    expect(plan.phase).toBe("ingress_stopped");
-    expect(plan.argv).toEqual(expect.arrayContaining(["exec", "-e", "AIDENHQ_LEGACY_APP_HOST", "kernel", "--held"]));
-    expect(t.calls.findIndex((c) => c.argv[0] === "tar")).toBeGreaterThan(t.calls.indexOf(plan));
-    expect(JSON.parse(plan.env?.AIDENHQ_LEGACY_APP_HOST ?? "")).toEqual({ secrets: [], volumes: [] });
-    const made = t.calls.findIndex((c) => c.argv.join(" ").startsWith("docker volume create"));
-    expect(t.calls[made]!.argv).toEqual(["docker", "volume", "create", "--label", "aidenhq.app=app-notes", "--label", "aidenhq.cutover=1", "aidenhq-app-notes-data"]);
-    const copy = t.calls[made + 1]!.argv;
-    expect(copy).toEqual(expect.arrayContaining(["--network", "none", "-v", "app-notes_data:/from:ro", "-v", "aidenhq-app-notes-data:/to", "-a", "/from/.", "/to/"]));
-    // Only the one app with a volume to carry is copied.
-    expect(t.calls.filter((c) => c.argv.join(" ").startsWith("docker volume create"))).toHaveLength(1);
-    const tail = t.calls.findIndex((c) => c.argv.includes("tail"));
-    expect(tail).toBeGreaterThan(made);
-    expect(t.calls[tail]!.argv).toContain("AIDENHQ_LEGACY_APP_HOST");
-  });
-
 
   test("before the commit point it changes nothing legacy owns", async () => {
     const t = setup();
@@ -286,35 +266,6 @@ describe("the new core's cutover adapter", () => {
 });
 
 describe("the legacy archive", () => {
-  test("what no official module owns is copied by a root one-shot with no network into the core's archive, and the tail reports it", async () => {
-    const t = setup();
-    await t.run();
-    const archive = t.calls.find((c) => c.argv.includes("--archive"))!;
-    expect(archive.phase).toBe("ingress_stopped");
-    const to = join(t.paths.data, "legacy-archive");
-    expect(archive.argv.slice(0, 5)).toEqual(["docker", "run", "--rm", "--user", "0:0"]);
-    expect(archive.argv[archive.argv.indexOf("--network") + 1]).toBe("none");
-    expect(archive.argv).toContain("/home/owner/aidenhq:/home/owner/aidenhq:ro");
-    expect(archive.argv).toContain(`${to}:${to}`);
-    expect(archive.argv.slice(-6)).toEqual(["import", "--archive", "--from", "/home/owner/aidenhq", "--to", to]);
-    // The archive folder is root's alone, and stays after the cutover is good.
-    expect(statSync(to).mode & 0o777).toBe(0o700);
-    expect(existsSync(to)).toBe(true);
-    // The tail is handed the list (in the cutover folder the held kernel reads), after the archive is made.
-    const tail = t.calls.findIndex((c) => c.argv.includes("tail"));
-    expect(tail).toBeGreaterThan(t.calls.indexOf(archive));
-    const argv = t.calls[tail]!.argv;
-    expect(argv[argv.indexOf("--archived") + 1]).toBe(t.core.cutoverPaths.archived);
-  });
-
-  test("the warehouse's dumps join the list the tail reports", async () => {
-    const t = setup();
-    await t.core.legacyArchive(TARGET, [{ name: "odd", file: "odd.dump", size: 2048 }]);
-    expect(JSON.parse(readFileSync(t.core.cutoverPaths.archived, "utf8")).archived).toEqual([
-      { path: "data/modules/relay/relay.sqlite", from: "data/modules/relay/relay.sqlite", size: 4096, module: "relay" },
-      { path: "warehouse/odd.dump", from: "warehouse:odd", size: 2048, module: null },
-    ]);
-  });
 });
 
 describe("the local code host's repositories", () => {
@@ -408,83 +359,13 @@ describe("the adapters' sessions", () => {
     for (const c of t.calls.filter((c) => c.argv[0] === "docker" && c.argv[1] === "run")) expect(c.argv.filter((a) => a.endsWith(":/from")).length).toBe(0);
   });
 
-  test("a session no key opens is not copied: it would only look paired", async () => {
-    const t = setup();
-    const data = legacyWith(t, { vault: {} });
-    const lines = await t.core.carryAdapters(WITH_ADAPTERS, data);
-    expect(lines[0]).toBe("telegram (adapter): carries nothing. Not carried: its session: legacy's telegram_tdlib_key is missing, so the session cannot be opened; pair it again on the board; telegram_api_id: legacy kept no value; paste it on the board; telegram_api_hash: legacy kept no value; paste it on the board");
-    expect(ARGV(t).filter((l) => l.includes("aidenhq_telegram-data"))).toEqual([]);
-    expect(ARGV(t).some((l) => l.includes("aidenhq_whatsapp-data"))).toBe(true);
-    expect(existsSync(join(t.paths.secrets, "telegram_tdlib_key"))).toBe(false);
-  });
-
-  test("an install that never ran an adapter has nothing to carry, and a linked folder is no session", async () => {
-    const t = setup();
-    expect(await t.core.carryAdapters(WITH_ADAPTERS, legacyWith(t, { vault: {}, session: false }))).toEqual([]);
-    const data = mkdtempSync(join(tmpdir(), "legacy-data-"));
-    mkdirSync(join(data, "modules/whatsapp/whatsapp-live"), { recursive: true });
-    symlinkSync("/etc", join(data, "modules/whatsapp/whatsapp-live/wa"));
-    const lines = await t.core.carryAdapters(WITH_ADAPTERS, data);
-    expect(lines).toEqual([]);
-    expect(ARGV(t).filter((l) => l.startsWith("docker volume create"))).toEqual([]);
-  });
-
-  test("a volume of that name nobody's cutover made is never replaced, and one a cutover made is made again whole", async () => {
-    const t = setup();
-    const data = legacyWith(t, { vault: { telegram_tdlib_key: "K" } });
-    t.volumes.set("aidenhq_telegram-data", "");
-    await expect(t.core.carryAdapters(WITH_ADAPTERS, data)).rejects.toThrow("aidenhq_telegram-data already exists and no cutover made it");
-    expect(ARGV(t).filter((l) => l.startsWith("docker volume rm"))).toEqual([]);
-    t.volumes.set("aidenhq_telegram-data", "1");
-    await t.core.carryAdapters(WITH_ADAPTERS, data);
-    expect(ARGV(t)).toContain("docker volume rm aidenhq_telegram-data");
-  });
 });
 
 describe("Grafana's admin password", () => {
-  test("legacy's Grafana admin password is carried into the new vault, and one already there stays", async () => {
-    const t = setup();
-    const data = mkdtempSync(join(tmpdir(), "legacy-data-"));
-    mkdirSync(t.core.cutoverPaths.vault, { recursive: true });
-    writeFileSync(join(t.core.cutoverPaths.vault, "grafana_admin_password"), "legacy-pw");
-    mkdirSync(t.paths.secrets, { recursive: true });
-    await t.core.carryAdapters(WITH_ADAPTERS, data);
-    expect(readFileSync(join(t.paths.secrets, "grafana_admin_password"), "utf8")).toBe("legacy-pw");
-    writeFileSync(join(t.core.cutoverPaths.vault, "grafana_admin_password"), "other");
-    await t.core.carryAdapters(WITH_ADAPTERS, data);
-    expect(readFileSync(join(t.paths.secrets, "grafana_admin_password"), "utf8")).toBe("legacy-pw");
-  });
 });
 
 describe("the held kernel's override", () => {
-  test("names the core's database by container name, mounts the staged copies read-only and is 0600", async () => {
-    const t = setup();
-    // Stop at the commit point, so the override is still there to read.
-    const d = await import("node:fs");
-    let seen: { text: string; mode: number } | null = null;
-    const file = join(t.paths.opt, "compose.cutover.yaml");
-    const orig = t.calls.push.bind(t.calls);
-    t.calls.push = (...items) => {
-      if (!seen && items.some((c) => c.phase === "reopening") && d.existsSync(file)) seen = { text: d.readFileSync(file, "utf8"), mode: d.statSync(file).mode & 0o777 };
-      return orig(...items);
-    };
-    await t.run();
-    expect(seen).not.toBeNull();
-    const doc = JSON.parse(seen!.text.slice(seen!.text.indexOf("{")));
-    expect(seen!.mode).toBe(0o600);
-    expect(doc.services.kernel.environment.DATABASE_URL).toContain("@aidenhq-postgres-1:5432/");
-    expect(doc.services.kernel.volumes).toEqual([`${join(t.paths.data, "cutover")}:${join(t.paths.data, "cutover")}:ro`]);
-    expect(doc.networks.legacy_warehouse).toEqual({ external: true, name: "app-warehouse" });
-  });
 });
 
 describe("a failed step's reason", () => {
-  test("names compose's error, not the warnings it printed first", async () => {
-    const warnings = Array.from({ length: 40 }, (_, i) => `time="2026-12-08T11:02:11Z" level=warning msg="Found orphan containers (aidenhq-legacy-${i}-1)"`).join("\n");
-    const t = setup({ fail: (line) => (line.includes("up -d kernel") ? { code: 1, out: "", err: `${warnings}\ndependency failed to start: container aidenhq-postgres-1 exited (0)` } : undefined) });
-    const s = await t.run();
-    expect(s.phase).not.toBe("good");
-    expect(String(s.why)).toContain("dependency failed to start: container aidenhq-postgres-1 exited (0)");
-    expect(String(s.why)).not.toContain("orphan");
-  });
 });

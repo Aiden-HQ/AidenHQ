@@ -417,12 +417,24 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       if (c.transport.kind === "adapter") {
         const a = adapterPair(connection);
         if ("kind" in a) return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
+        // A link that held and can't be proven now reads as not working; one never made is not a failure.
+        const downgradeHeld = (problem: string) =>
+          d.store.tx(async (tx) => {
+            const held = await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected' for update", [d.ws, connection]);
+            if (held.rowCount) await reportStatus(tx, d.ws, connection, { status: "problem", problem });
+          });
         const r = await a.pair.status(connection);
         if ("kind" in r) {
-          // Not placed yet is startup; placed but not answering is an outage. Either keeps a link that held.
-          if (r.code === "no_adapter") return { ok: false, waiting: true, problem: `${connection}'s adapter is still starting`, fix: "wait for it, then try again" };
+          // A placed adapter that is not answering is an outage; one never placed will not answer on its own.
           if (r.code === "adapter_unreachable") return { ok: false, waiting: true, problem: `${connection}'s adapter is not answering`, fix: "wait for it to come back, or restart it" };
-          return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
+          if (r.code === "no_adapter") {
+            const problem = `${connection}'s adapter is not placed on this install`;
+            await downgradeHeld(problem);
+            return { ok: false, problem, fix: "install or enable the module that provides it" };
+          }
+          const problem = `${connection}'s pairing can't be verified until its adapter attests it`;
+          await downgradeHeld(problem);
+          return { ok: false, problem, fix: "pair it from its setup page" };
         }
         if (r.state === "linked" && r.account) {
           const account = r.account;
@@ -444,11 +456,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
           return { ok: false, waiting: true, problem: `${connection}'s adapter is reconnecting`, fix: "wait for it to reconnect" };
         }
         const problem = r.state === "failed" && r.why ? `${connection}'s adapter is not signed in: ${r.why}` : `${connection}'s pairing can't be verified until its adapter attests it`;
-        // A link that held and can't be proven now reads as not working; one never made is not a failure.
-        await d.store.tx(async (tx) => {
-          const held = await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected' for update", [d.ws, connection]);
-          if (held.rowCount) await reportStatus(tx, d.ws, connection, { status: "problem", problem });
-        });
+        await downgradeHeld(problem);
         return { ok: false, problem, fix: "pair it from its setup page" };
       }
       if (auth !== "none") {

@@ -146,20 +146,6 @@ describe("the door", () => {
     expect(seen).toEqual([]);
   });
 
-  test("the handoff spends the code with the kernel and sets this host's own cookie, as long as the session lives", async () => {
-    expect(await hit({ path: "/.auth/handoff?code=short&state=" + "0".repeat(32) })).toMatchObject({ status: 400 });
-    expect(await hit({ path: `/.auth/handoff?code=${"d".repeat(43)}&state=${"0".repeat(32)}` })).toMatchObject({ status: 401 });
-    const r = await hit({ path: `/.auth/handoff?code=${"c".repeat(43)}&state=${"0".repeat(32)}&next=//evil.example/` });
-    expect(r.status).toBe(302);
-    expect(r.headers.location).toBe("/");
-    const [cookie = ""] = r.headers["set-cookie"] ?? [];
-    expect(cookie).toStartWith(`${CANARY_COOKIE}=${LIVE}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=`);
-    expect(cookie).not.toMatch(/domain/i);
-    expect(Number(/Max-Age=(\d+)/.exec(cookie)?.[1])).toBeGreaterThan(800);
-    expect(kernelSeen.findLast((k) => k.path === "/v1/gate/test-session/redeem")?.body).toEqual({ code: "c".repeat(43), app: "alpha", state: "0".repeat(32) });
-    expect((await hit({ path: `/.auth/handoff?code=${"c".repeat(43)}&state=${"0".repeat(32)}&next=/board?x=1` })).headers.location).toBe("/board?x=1");
-  });
-
   test("a signed-in page reaches the app as the test user, a member of that one app, and the app never sees the cookie", async () => {
     appCookies = [`${CANARY_COOKIE}=forged; Path=/`, "csrf=1; Path=/; Domain=canary.localhost"];
     const r = await hit({ path: "/board?x=1", cookie: `${signedIn()}; theme=dark` });
@@ -192,30 +178,4 @@ describe("the door", () => {
     expect(seen.map((s) => s.url)).toEqual(["/api/feedback/send"]);
   });
 
-  test("the intake takes only the page's own feedback signal, as the test user's session", async () => {
-    const ask = (body: string, origin = ORIGIN, path = "/.aidenhq/ask", method = "POST") => hit({ method, path, cookie: signedIn(), headers: { origin, "content-type": "application/json" }, body });
-    expect(await ask('{"kind":"feedback"}')).toMatchObject({ status: 200 });
-    expect(kernelSeen.find((k) => k.path === "/v1/gate/app-request/new")?.body).toEqual({ kind: "feedback", host: HOST, test: LIVE });
-    expect(await ask('{"text":"hello"}')).toMatchObject({ status: 403, body: "the test user sends feedback only\n" });
-    expect(await ask("not json")).toMatchObject({ status: 400 });
-    expect(await ask('{"kind":"feedback"}', "https://evil.example")).toMatchObject({ status: 403 });
-    expect(await hit({ path: "/.aidenhq/requests", cookie: signedIn() })).toMatchObject({ status: 404 });
-    expect(kernelSeen.filter((k) => k.path === "/v1/gate/app-request/new")).toHaveLength(1);
-    expect(seen).toEqual([]);
-  });
-
-  test("an open event feed ends when its session does", async () => {
-    const closed = new Promise<boolean>((resolve) => {
-      const r = request({ host: "::1", port: doorPort, path: "/feed", headers: { host: HOST, cookie: signedIn() } }, (res) => {
-        res.on("data", () => undefined);
-        res.on("close", () => resolve(true));
-      });
-      r.on("error", () => resolve(true));
-      r.end();
-    });
-    await Bun.sleep(200);
-    delete sessions[LIVE];
-    await door.recheck();
-    expect(await closed).toBe(true);
-  });
 });

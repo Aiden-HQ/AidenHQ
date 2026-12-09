@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { comment, conversationChat, createTask, resumeWait, settleChat, sideChat, startChat, type Conversation } from "../../src/work/index.ts";
-import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
 // An agent has many chats: each is its own task with its own run and thread, treated as owner chat; one can be settled
@@ -156,7 +156,7 @@ test("a side chat is linked to its task, shows the task as data, and never wakes
   w = await loopWorld();
   const lead = await w.agent("chief-of-staff");
   const worker = await w.agent("worker");
-  w.replyAs(worker, { events: answer("Done: shipped it.") });
+  w.replyAs(worker, { events: calls(fnCall("r0", "core__task_get", "{}")) }, { events: answer("Done: shipped it.") });
   const task = await w.task(worker, { title: "Ship the report" });
   await w.settled(task, 1);
   const before = await w.q("select count(*)::int as n from core.attempts where task_id = $1", [task]);

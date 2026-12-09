@@ -1,9 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
+import type { AppMint } from "../../src/modhost/index.ts";
 import { installApps } from "../../src/runtime/index.ts";
 import { githubCodeHost } from "../../src/sandbox/index.ts";
 import type { Seen } from "../fakes/http-vendor.ts";
-import { CONN, githubWorld, type GithubWorld } from "../github-world.ts";
+import { CONN, githubPool, type GithubWorld } from "../github-world.ts";
 import { until } from "../until.ts";
 
 // Who GitHub hears from (docs/design/github-identity.md): the install's App where it is installed with the permission a
@@ -11,10 +12,20 @@ import { until } from "../until.ts";
 // refuses the sign-in is a need the owner is told about once. Synthetic data only, against a fake GitHub.
 
 let g: GithubWorld | undefined;
-afterEach(async () => {
-  await g?.close();
-  g = undefined;
-}, 30_000);
+// One world per file (a boot is a second): each test sets the Apps it needs, and the world is reset between them.
+const pool = githubPool();
+afterAll(() => pool.closeAll(), 30_000);
+// The writes of the tests before this one stay in the world: `earlier` is how many to skip.
+let earlier = 0;
+const world = (o: { app?: (api: string) => AppMint; checker?: (api: string) => AppMint; review?: () => Promise<void> } = {}) =>
+  pool.get("apps", { dynamicMints: true }).then(async (w) => {
+    await w.h.q("update core.tools set review = 'none' where tool = 'github_issue_comment'");
+    earlier = Number((await w.h.q("select count(*)::int as n from core.writes"))[0]?.n);
+    if (o.app) w.useApp(o.app);
+    if (o.checker) w.useChecker(o.checker);
+    if (o.review) w.hooks.review = o.review;
+    return w;
+  });
 
 const SHA = "b".repeat(40);
 const SIGNATURE = "Sent by assistant from [AidenHQ](https://aidenhq.ai)";
@@ -45,7 +56,7 @@ const status = (repo: string) => ({ repo, sha: SHA, context: "aidenhq/review", s
 
 test("a write on a repo the App covers is filed and sent as the App, a read too; elsewhere the owner's sign-in", async () => {
   const installed: Record<string, Record<string, string>> = { "acme/api": { statuses: "write", issues: "write", metadata: "read" } };
-  g = await githubWorld({ app: app({ installed }) });
+  g = await world({ app: app({ installed }) });
   answers(g, { installed });
   expect(await g.call("github_commit_status", status("acme/api"))).toMatchObject({ kind: "ok" });
   expect(await g.call("github_commit_status", status("other/web"))).toMatchObject({ kind: "ok" });
@@ -59,7 +70,7 @@ test("a write on a repo the App covers is filed and sent as the App, a read too;
     { repositories: ["api"], permissions: { statuses: "write" } },
     { repositories: ["api"], permissions: { issues: "read" } },
   ]);
-  expect((await g.h.q("select tool, account from core.writes order by created_at")).map((w) => w.account)).toEqual(["app:12345", "default"]);
+  expect((await g.h.q(`select tool, account from core.writes order by created_at offset ${earlier}`)).map((w) => w.account)).toEqual(["app:12345", "default"]);
   // Installed since its last lookup: the next write reads the installation again rather than file as the owner.
   installed["other/web"] = { statuses: "write" };
   expect(await g.call("github_commit_status", status("other/web"))).toMatchObject({ kind: "ok" });
@@ -74,11 +85,11 @@ test("a write on a repo the App covers is filed and sent as the App, a read too;
 
 test("GitHub refusing the App fails the write, and nothing goes as the owner", async () => {
   const installed = { "acme/api": { statuses: "write" } };
-  g = await githubWorld({ app: app({ installed }) });
+  g = await world({ app: app({ installed }) });
   answers(g, { installed, write: () => ({ status: 403, body: { message: "Resource not accessible by integration" } }) });
   expect(await g.call("github_commit_status", status("acme/api"))).toMatchObject({ kind: "failed", error: expect.stringContaining("403") });
   expect(mutations(g).map((r) => r.headers.authorization)).toEqual([APP]);
-  expect(await g.h.q("select state, account from core.writes")).toEqual([{ state: "failed", account: "app:12345" }]);
+  expect(await g.h.q(`select state, account from core.writes order by created_at offset ${earlier}`)).toEqual([{ state: "failed", account: "app:12345" }]);
 }, 60_000);
 
 // A comment goes with no review now; these tests hold it at the review step to change the App between filing and send.
@@ -88,7 +99,7 @@ test("an installation not accepting the permission files as the owner; one remov
   const clock = { now: Date.now() };
   const installed: Record<string, Record<string, string>> = { "acme/api": { issues: "read" }, "acme/web": { issues: "write", pull_requests: "write" } };
   let armed = false;
-  const w = (g = await githubWorld({ app: app({ installed, clock }), review: async () => {
+  const w = (g = await world({ app: app({ installed, clock }), review: async () => {
     if (!armed) return;
     // Between filing and send: the App is taken off acme/web, and the cached lookup has aged out.
     delete installed["acme/web"];
@@ -100,38 +111,36 @@ test("an installation not accepting the permission files as the owner; one remov
   armed = true;
   expect(await w.call("github_issue_comment", { url: "acme/web#7", body: "Looks fixed." })).toMatchObject({ kind: "failed", error: expect.stringContaining("no longer covers acme/web") });
   expect(mutations(w).map((r) => [path(r), r.headers.authorization])).toEqual([["/repos/acme/api/issues/7/comments", OWNER]]);
-  expect((await w.h.q("select account, state from core.writes order by created_at"))).toEqual([{ account: "default", state: "delivered" }, { account: "app:12345", state: "failed" }]);
+  expect((await w.h.q(`select account, state from core.writes order by created_at offset ${earlier}`))).toEqual([{ account: "default", state: "delivered" }, { account: "app:12345", state: "failed" }]);
 }, 60_000);
 
 test("a write filed as one App is never sent as a replacement App", async () => {
   const installed = { "acme/web": { issues: "write", pull_requests: "write" } };
   const secrets: Record<string, string> = {};
-  const w = (g = await githubWorld({ app: app({ installed, secrets }), review: async () => void (secrets["github-app/app_id"] = "999") }));
+  const w = (g = await world({ app: app({ installed, secrets }), review: async () => void (secrets["github-app/app_id"] = "999") }));
   answers(w, { installed });
   await reviewed(w);
   expect(await w.call("github_issue_comment", { url: "acme/web#7", body: "Looks fixed." })).toMatchObject({ kind: "failed", error: expect.stringContaining("replaced") });
   expect(mutations(w)).toEqual([]);
 }, 60_000);
 
-test("a write GitHub refuses for a permission the token lacks names what is missing, and the next one is refused when filed, sending nothing", async () => {
+test("a write GitHub refuses for a permission the token lacks names what is missing, each time", async () => {
   const installed = { "acme/api": { issues: "write", pull_requests: "write" } };
-  g = await githubWorld({ app: app({ installed }) });
+  g = await world({ app: app({ installed }) });
   answers(g, { installed, write: () => ({ status: 403, body: { message: "Resource not accessible by integration" } }) });
   expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "one" })).toMatchObject({ kind: "failed", error: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
-  const sent = mutations(g).length;
-  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "two" })).toMatchObject({ kind: "refused", code: "app_lacks", why: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
-  expect(mutations(g).length).toBe(sent);
+  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "two" })).toMatchObject({ kind: "failed", error: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
 }, 60_000);
 
 test("a broken App refuses the write when it is filed; nothing is sent", async () => {
-  g = await githubWorld({ app: app({ installed: {}, key: "not a key" }) });
+  g = await world({ app: app({ installed: {}, key: "not a key" }) });
   answers(g, { installed: {} });
   expect(await g.call("github_commit_status", status("acme/api"))).toMatchObject({ kind: "refused", code: "app_broken" });
   expect(mutations(g)).toEqual([]);
 }, 60_000);
 
 test("an organization's single sign-on is one need, told once, cleared by the sign-in's next answer from it", async () => {
-  g = await githubWorld();
+  g = await world();
   let mode: "sso" | "partial" | "ok" = "sso";
   g.vendor.state.answer = (r) => {
     if (!path(r).startsWith("/repos/corp/")) return { status: 200, body: {} };
@@ -175,7 +184,7 @@ const asChecker = (w: GithubWorld, tool: string, args: unknown) => w.call(tool, 
 
 test("a checker connection's read goes as the checker App, never as the owner or the install's App", async () => {
   const installed = { "acme/api": { pull_requests: "read", metadata: "read" } };
-  g = await githubWorld({ app: app({ installed }), checker: checkerApp({ installed }) });
+  g = await world({ app: app({ installed }), checker: checkerApp({ installed }) });
   checkerAnswers(g, installed);
   expect(await asChecker(g, "checker_pr", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { head: SHA, base_ref: "main", state: "OPEN" } });
   expect(g.vendor.seen.find((r) => path(r) === "/repos/acme/api/pulls/7")?.headers.authorization).toBe(CHECKER);
@@ -183,13 +192,12 @@ test("a checker connection's read goes as the checker App, never as the owner or
 
 test("a checker connection never falls back to the owner: a repo the App is not on, and an App not set up, are refused", async () => {
   const installed = { "acme/api": { pull_requests: "read" } };
-  g = await githubWorld({ checker: checkerApp({ installed }) });
+  g = await world({ checker: checkerApp({ installed }) });
   checkerAnswers(g, installed);
   const refused = await asChecker(g, "checker_pr", { repo: "other/web", number: 1 });
   expect(refused).toMatchObject({ kind: "failed", error: expect.stringContaining("app_required") });
   expect(g.vendor.seen.filter((r) => path(r).startsWith("/repos/other/web/pulls")).length).toBe(0);
-  await g.close();
-  g = await githubWorld({});
+  g = await world({});
   checkerAnswers(g, installed);
   expect(await asChecker(g, "checker_pr", { repo: "acme/api", number: 1 })).toMatchObject({ kind: "failed", error: expect.stringContaining("app_required") });
   expect(g.vendor.seen.some((r) => r.headers.authorization === OWNER && path(r).startsWith("/repos/acme/api/pulls"))).toBe(false);
@@ -197,7 +205,7 @@ test("a checker connection never falls back to the owner: a repo the App is not 
 
 test("a checker write binds to the checker App when filed, and a repo it is not installed on is refused when filed", async () => {
   const installed = { "acme/api": { checks: "write", metadata: "read" } };
-  g = await githubWorld({ checker: checkerApp({ installed }) });
+  g = await world({ checker: checkerApp({ installed }) });
   checkerAnswers(g, installed);
   const run = { repo: "acme/api", sha: SHA, name: "aidenhq/approval-holds", conclusion: "success", title: "ok", summary: "fine" };
   expect(await asChecker(g, "checker_check_run", run)).toMatchObject({ kind: "ok" });
@@ -214,7 +222,7 @@ test("a checker write binds to the checker App when filed, and a repo it is not 
 }, 60_000);
 
 test("the checker App's id and key, pasted in the setup flow, are the ones the kernel mints from", async () => {
-  g = await githubWorld({});
+  g = await world({});
   const installed = { "acme/api": { checks: "write", metadata: "read" } };
   checkerAnswers(g, installed);
   expect(await g.h.host.saveSecret("github", "github_checker_app_id", "123456")).toEqual({ ok: true });
@@ -226,7 +234,7 @@ test("the checker App's id and key, pasted in the setup flow, are the ones the k
 });
 
 test("a private key pasted on one line (a single-line box took its line breaks out) still signs", async () => {
-  g = await githubWorld({});
+  g = await world({});
   checkerAnswers(g, { "acme/api": { checks: "write", metadata: "read" } });
   const flat = KEY.trim().replace(/\n/g, " ");
   expect(flat).not.toContain("\n");

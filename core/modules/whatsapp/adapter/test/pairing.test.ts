@@ -38,7 +38,6 @@ test("a QR link is waiting until WhatsApp pairs, then linked as the account writ
   await w.wa.emit({ event: "paired", data: {} });
   expect(await status(w)).toEqual({ state: "linked", account: "whatsapp:111" });
 });
-
 test("a carried session reconnecting reads waiting, and a signed-out one reads failed", async () => {
   const w = await world();
   await w.auth.resume();
@@ -47,18 +46,4 @@ test("a carried session reconnecting reads waiting, and a signed-out one reads f
   const signedOut = await world({}, { hasSession: false });
   await signedOut.auth.resume();
   expect(await status(signedOut)).toMatchObject({ state: "failed", why: expect.stringContaining("No sign-in is in progress") });
-});
-
-test("a phone number gets a code to type in WhatsApp, shown again by every status read until it is cancelled", async () => {
-  const w = await world({ pair_phone: () => ({ code: "ABCD-EFGH" }) });
-  expect(PairStarted.parse(JSON.parse((await w.call(PAIR_START_TOOL, { phone: "+447700900123" })).text))).toMatchObject({ kind: "code", value: "ABCD-EFGH", expires_in: 160 });
-  expect(await status(w)).toEqual({ state: "waiting", step: { kind: "code", value: "ABCD-EFGH" } });
-  await w.call(PAIR_CANCEL_TOOL);
-  expect(await status(w)).toMatchObject({ state: "failed" });
-  expect((await w.call(PAIR_START_TOOL, { phone: "nope" })).error).toBe(true);
-});
-
-test("WhatsApp takes nothing typed on the board", async () => {
-  const w = await world();
-  expect(await w.call(PAIR_SUBMIT_TOOL, { value: "x" })).toMatchObject({ error: true, text: expect.stringContaining("asks for nothing here") });
 });

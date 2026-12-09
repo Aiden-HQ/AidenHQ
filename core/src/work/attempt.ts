@@ -78,7 +78,8 @@ export type AttemptCtx = {
   // The answer comes back as the journal holds it (unknown): the caller parses it.
   act(name: string, fn: (w: W, by: { actor: Actor; authority: Authority; effect: { key: string; item: string } }) => Promise<unknown>): Promise<unknown>;
   /** `operator`: the owner's operator posted the answer for them. */
-  ask(name: string, question: string): Promise<{ reply: string; operator?: true } | "expired">;
+  // `route`: the question's questionRoute and the subject its notice is about.
+  ask(name: string, question: string, route?: AskRoute): Promise<{ reply: string; operator?: true } | "expired">;
   // `pause`: the provider pause this sleep is (a plan limit), so the attempt's wait record says why it waits.
   sleepUntil(name: string, at: Date, pause?: { kind: "model"; state: "quota" | "auth"; message: string }): Promise<void>;
   // The work item's wait-name prefix: a wait `<origKey>:<kind>:<key>` is found by every retry and successor of the item.
@@ -482,7 +483,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
           await close(w, task, status, actor, key(`close:${name}`));
         }),
       )),
-    ask: (name, question) => ask(name, question),
+    ask: (name, question, route) => ask(name, question, route),
     origKey: ctx.origKey,
     async waitOn(name, o) {
       const wait = waitName(ctx.origKey, o.kind, name);
@@ -548,7 +549,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     }).then((v) => Filed.parse(v));
 
   // A2 then the reply wait; the answer lives in core.wait_results, so a retry or successor of the item finds it.
-  const ask = async (name: string, question: string): Promise<{ reply: string; operator?: true } | "expired"> => {
+  const ask = async (name: string, question: string, route?: AskRoute): Promise<{ reply: string; operator?: true } | "expired"> => {
     const wait = waitName(ctx.origKey, "reply", name);
     const stored = (w: W) => w.tx.query("select payload from core.wait_results where workspace_id = $1 and wait = $2", [w.ws, wait]).then((r) => (r.rows[0] ? Result.parse(r.rows[0].payload) : undefined));
     const asked = Asked.parse(
@@ -562,7 +563,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
           if (claim.fresh) {
             const asked = await comment(w, i.task, { body: question, by: actor });
             const body = { kind: "child.needs", child: i.task, number: await numberOf(w, i.task), question };
-            const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: askNotice(question, wait), by: actor, authority: ref.authority, noticeDirectOwner: false });
+            const requester = await tellRequester(w, i.task, { key: wait, item: i.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: { ...askNotice(question, wait), ...(route?.subject ? { subject: route.subject } : {}) }, by: actor, authority: ref.authority, noticeDirectOwner: false, ...(route ? { ownerCall: route.ownerCall } : {}) });
             rec = { requester, expiresAt: new Date(w.now().getTime() + replyExpiryMs).toISOString() };
             await recordEffect(w, k.key, asked, rec);
           } else rec = AskRecord.parse(claim.result);
@@ -730,6 +731,8 @@ async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: 
 // The notice an ask sends the owner: its words and the form's question (the Board's form marker never goes out) and, when it is
 // one question with options, those options (a channel offers them as one-tap answers; the numbered list carries them as words).
 // A form of several questions goes as their words, answered on the Board or in the owner's own words.
+/** How an agent's question is routed: whether it is a checked owner call, and what its notice is about. */
+export type AskRoute = { ownerCall: boolean; subject?: string };
 export function askNotice(question: string, wait: string): { kind: "decision"; text: string; dedupe_key: string; questions?: string[] } {
   const form = askForm(question);
   const asked = form.questions.filter((q) => q.question !== form.text);

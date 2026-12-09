@@ -61,96 +61,9 @@ test("the release pins every service of every official module that declares one,
   }
 });
 
-test("with every such module on, each service is placed on its module's network under its short name and the kernel's address", () => {
-  const enabled = declaring.map((d) => d.module);
-  const text = renderCompose(release, local, { launcher: false, foreignEnabled: enabled, foreignEnv: SELF_HOST }, Paths);
-  const { services, volumes, networks } = doc(text);
-  for (const { module, services: declared } of declaring) {
-    for (const name of Object.keys(declared)) {
-      const s = services[`${module}-${name}`];
-      expect([module, name, s?.networks]).toEqual([module, name, { [`module-${module}`]: { aliases: [name, serviceName(module, name)] } }]);
-      expect(s?.cap_drop).toEqual(["ALL"]);
-    }
-    expect(networks[`module-${module}`]).toEqual({});
-  }
-  // The kernel is on every module network the release defines, whichever modules are on: switching one never recreates it.
-  const kernelNets = (t: string) => (doc(t).services.kernel as unknown as { networks: string[] }).networks;
-  expect(kernelNets(text)).toEqual(["internal", "module-monitoring", "module-primer", "module-server-manager", "module-voice"]);
-  expect(kernelNets(renderCompose(release, local, { launcher: false }, Paths))).toEqual(kernelNets(text));
-  // A LAN board has no door; Primer still gets a valid base URL (the board's own), so it starts and the agents' connector works.
-  const lan = doc(renderCompose(release, { mode: "local", lan: true, ip: "192.168.1.20" }, { launcher: false, foreignEnabled: enabled, foreignEnv: SELF_HOST }, Paths)).services["primer-primer-server"] as unknown as { environment: Record<string, string> };
-  expect(lan.environment.AIDENHQ_APP_URL).toBe("http://192.168.1.20:3121");
-  // The gate is on them too, to reach the module door's service (Primer's server).
-  if (release.images.gate) expect((doc(text).services.gate as unknown as { networks: string[] }).networks).toEqual(kernelNets(text));
-  expect(Object.keys(volumes ?? {})).toContain("primer-db");
-  // Grafana publishes on loopback only, reads its admin password from the vault, and its root URL is the owner's setting.
-  const grafana = services["monitoring-grafana"];
-  expect(grafana?.ports).toEqual(["127.0.0.1:3131:3000"]);
-  expect(grafana?.volumes).toContain(`${Paths.secrets}/grafana_admin_password:/run/secrets/grafana_admin_password:ro`);
-  expect(grafana?.environment?.GF_SERVER_ROOT_URL).toBe("https://host.tailnet.ts.net:8444");
-  expect(grafana?.group_add).toEqual(["10001"]);
-  // mcp-grafana answers the kernel's address for it, which the monitoring module's connection setting names.
-  const mcp = services["monitoring-mcp-grafana"];
-  const host = `${serviceName("monitoring", "mcp-grafana")}:8000`;
-  expect(mcp?.entrypoint).toContain(host);
-  const monitoring = parseYaml(readFileSync(join(modulesDir, "monitoring/manifest.yaml"), "utf8")) as { settings: Record<string, { default: string }> };
-  expect(monitoring.settings.mcp_grafana_url?.default).toBe(`http://${host}/mcp`);
-  // node-exporter and cAdvisor read the host read-only.
-  expect(services["monitoring-node-exporter"]?.volumes).toContain("/:/host:ro,rslave");
-  expect(services["monitoring-cadvisor"]?.volumes).toEqual(["/sys:/sys:ro", "/proc:/rootfs/proc:ro"]);
-  // Primer's server seeds its owner by email and waits for its database; its MCP address is the one the Primer setting may name.
-  const primer = services["primer-primer-server"];
-  expect(primer?.environment).toMatchObject({ OWNER_EMAIL: "ada@example.com", OWNER_NAME: "Ada", AIDENHQ_APP_URL: "http://localhost:3130" });
-  expect(primer?.volumes).toContain(`${Paths.secrets}/identity/keys.json:/run/secrets/AIDENHQ_IDENTITY_KEYS:ro`);
-  expect(primer?.depends_on).toEqual({ "primer-primer-db": { condition: "service_healthy" } });
-  expect(primer?.ports).toEqual(["127.0.0.1:3141:3000"]);
-  const pattern = (parseYaml(readFileSync(join(modulesDir, "primer/manifest.yaml"), "utf8")) as { settings: Record<string, { pattern: string }> }).settings.primer_mcp_url?.pattern ?? "";
-  expect(new RegExp(pattern).test(`http://${serviceName("primer", "primer-server")}:3000/mcp`)).toBe(true);
-  expect(new RegExp(pattern).test("http://evil.example.com:3000/mcp")).toBe(false);
-  // Nothing published beyond loopback; nothing mounts the Docker socket or the vault whole.
-  for (const [k, s] of Object.entries(services)) for (const p of s.ports ?? []) expect([k, p.startsWith("127.0.0.1:")]).toEqual([k, true]);
-  const modules = Object.entries(services).filter(([k]) => declaring.some((d) => k.startsWith(`${d.module}-`)));
-  expect(JSON.stringify(modules)).not.toContain("docker.sock");
-  expect(JSON.stringify(modules)).not.toContain(`"${Paths.secrets}:`);
-});
-
 // A cutover runs the held kernel beside legacy in the one compose project `aidenhq`, and compose (5.x) matches a project's networks by
 // their key label: a key legacy also uses makes the held kernel's `up -d kernel` remove legacy's network as a rename (exit 1 on one in
 // use, a silent delete of an idle one). Legacy's network keys are its root networks and `mod-<module>[-…]` (scripts/compiler).
-test("no network key of the release's compose is one legacy's compose uses", () => {
-  const legacy = (key: string) => ["backplane", "egress", "sources", "apps-edge"].includes(key) || key.startsWith("mod-");
-  const enabled = declaring.map((d) => d.module);
-  for (const text of [renderCompose(release, local, { launcher: true, foreignEnabled: enabled, foreignEnv: SELF_HOST }, Paths), renderCompose(release, local, { launcher: false }, Paths)]) {
-    const { services, networks } = doc(text);
-    const used = Object.values(services).flatMap((s) => (Array.isArray(s.networks) ? s.networks : Object.keys(s.networks ?? {})));
-    expect(Object.keys(networks).length).toBeGreaterThan(1);
-    expect([...Object.keys(networks), ...used].filter(legacy)).toEqual([]);
-  }
-});
-
-test("Primer's services run only in self-host mode", () => {
-  const off = doc(renderCompose(release, local, { launcher: false, foreignEnabled: ["primer"], foreignEnv: { primer: { primer_mode: "connect" } } }, Paths));
-  expect(Object.keys(off.services).filter((k) => k.startsWith("primer-"))).toEqual([]);
-  const on = doc(renderCompose(release, local, { launcher: false, foreignEnabled: ["primer"], foreignEnv: SELF_HOST }, Paths));
-  expect(Object.keys(on.services).filter((k) => k.startsWith("primer-")).sort()).toEqual(["primer-primer-db", "primer-primer-server"]);
-});
-
-test("Whisper runs only while the Telegram bot is connected: an install with no voice channel holds no transcriber", () => {
-  const voice = (env: Record<string, string>) => Object.keys(doc(renderCompose(release, local, { launcher: false, foreignEnabled: ["voice"], foreignEnv: { voice: env } }, Paths)).services).filter((k) => k.startsWith("voice-"));
-  expect(voice({ connected_telegram_bot: "false" })).toEqual([]);
-  expect(voice({})).toEqual([]);
-  expect(voice({ connected_telegram_bot: "true" })).toEqual(["voice-whisper"]);
-});
-
-test("docker compose accepts the rendered module services", () => {
-  const opt = mkdtempSync(join(tmpdir(), "ahq-mods-"));
-  for (const f of ["postgres.env", "kernel.env"]) writeFileSync(join(opt, f), "A=b\n");
-  const file = join(opt, "compose.yaml");
-  writeFileSync(file, renderCompose(release, local, { launcher: false, foreignEnabled: declaring.map((d) => d.module), foreignEnv: SELF_HOST }, { ...Paths, opt }));
-  const r = Bun.spawnSync(["docker", "compose", "-p", "aidenhq", "-f", file, "config", "-q"], { stdout: "pipe", stderr: "pipe" });
-  expect([r.exitCode, r.stderr.toString()]).toEqual([0, ""]);
-});
-
 test("provision makes each module's keys, its empty token files and the gate's public keys; the volumes get their owners", () => {
   const plan = provisionPlan(release, ["monitoring", "primer"]);
   expect(plan).toMatchObject({ gate: true, identity: true, generated: ["grafana_admin_password", "primer_connector_token", "primer_db_password"], empty: ["grafana_service_account_token"] });

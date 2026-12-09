@@ -1,15 +1,14 @@
 // Intake on the real module host and Postgres: the subscriber handlers as phase 4's dispatcher calls them (rows written
 // once, effects bound to positions), and the agent's and owner's tools on mod_intake.
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
+import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
 import { intakeWorld, rows } from "./world.ts";
 
-let h: HostWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-});
+// One world for the file, emptied before each journey.
+const fresh = sharedWorld(() => intakeWorld(), async (w) => (await truncateModules(w, "intake"), await resetSettings(w)));
+let h: HostWorld;
 
 const T0 = "2026-12-06T10:00:00.000Z";
 let pos = 100;
@@ -40,7 +39,7 @@ const seedItem = (x: HostWorld, id: string, ev: Record<string, unknown>, conv = 
   sql(x, "insert into intake.items (id, conv, ev, at) values ($1, $2, $3, $4)", [id, conv, JSON.stringify(ev), T0]);
 
 test("a batch settles in code: rows written once, effects bound to positions and the same on a re-run", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   const task41 = randomUUID();
   await sql(h, "insert into intake.markers (conv, task, author) values ('gmail:t2', '41', 'eve@acme.com')");
   await sql(h, "insert into intake.tasks (number, id) values ('41', $1)", [task41]);
@@ -82,7 +81,7 @@ test("a batch settles in code: rows written once, effects bound to positions and
 }, 60_000);
 
 test("a held line is marked held and passed over by day 0; its released copy is triaged once", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   await sql(h, "insert into intake.day0 (connection, first) values ('slack', now())");
   const line = { resource: "C5", id: "C5:1765000003.000100", author: "U4", author_name: "Rae", text: "cc Engineer the deploy broke" };
   expect(await batch(h, [{ ...logged("slack", "message", line), route: "pending" }])).toEqual([]);
@@ -97,7 +96,7 @@ test("a held line is marked held and passed over by day 0; its released copy is 
 }, 60_000);
 
 test("the label back while its close waits supersedes the close", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   await sql(h, "insert into intake.markers (conv, task, key, account, name) values ('gmail:t6', '61', null, 'owner@example.com', 'Dana')");
   const change = (n: number, data: Record<string, unknown>) => logged("google_workspace", "label_change", { resource: "owner@example.com", id: `a:t6:label:${n}`, object: "owner@example.com:t6", data });
   await batch(h, [change(1, { removed: ["Aiden"] })]);
@@ -108,7 +107,7 @@ test("the label back while its close waits supersedes the close", async () => {
 }, 60_000);
 
 test("a closed task closes its conversations: the Gmail label clear is a call as inbox-agent, and the owner's early cancel becomes a rule", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   const id = randomUUID();
   await sql(h, "insert into intake.markers (conv, task, key, account, name) values ('gmail:t5', '52', 'google_workspace|author|dana@acme.com', 'owner@example.com', 'Dana'), ('gmail:label:t5', '52', null, null, null)");
   const created = logged("core", "task.created", { number: 52, markers: ["source:gmail:t5"] }, { taskId: id });
@@ -125,7 +124,7 @@ test("a closed task closes its conversations: the Gmail label clear is a call as
 }, 60_000);
 
 test("each label change on a thread is its own item, and the label back after a removal queues the filing again", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   const change = (n: number, data: Record<string, unknown>) => logged("google_workspace", "label_change", { resource: "owner@example.com", id: `a:t9:label:${n}`, object: "owner@example.com:t9", data });
   await batch(h, [change(1, { added: ["Aiden"] })]);
   await batch(h, [change(2, { removed: ["Aiden"] })]);
@@ -136,7 +135,7 @@ test("each label change on a thread is its own item, and the label back after a 
 }, 60_000);
 
 test("two tasks' runs never read the same item; a retry on the same task takes its claims over", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   await seedItem(h, "slack:c1", { connection: "slack", resource: "C1", id: "C1:1", kind: "message", author: "U1", at: T0 }, "slack:C1:1");
   const run = (attempt: string): Ref => ({ ws: h?.ws ?? "", agent: randomUUID(), task: randomUUID(), attempt, fence: 1, authority: "external" });
   const a = run("run-a");
@@ -149,7 +148,7 @@ test("two tasks' runs never read the same item; a retry on the same task takes i
 }, 60_000);
 
 test("an owner-authority run acts only on items whose event carried the owner's authority", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   await sql(h, "insert into intake.day0 (connection, first) values ('google_workspace', now())");
   const owners = { kind: "connector", connection: "google_workspace", externalId: "owner@example.com", attestedOwner: true };
   await batch(h, [mail("m21", { thread: "t21" }), logged("google_workspace", "message", { resource: "owner@example.com", id: "owner@example.com:m22", thread: "t22", author: "owner@example.com", text: "note to self: renew the lease" }, { actor: owners })]);
@@ -165,7 +164,7 @@ test("an owner-authority run acts only on items whose event carried the owner's 
 }, 60_000);
 
 test("day 0 is asked for again while it is not taken, at most hourly", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   const asks = (out: Effect[]) => out.filter((e) => e.kind === "enqueue" && (e.body as { kind?: string }).kind === "intake.day0").length;
   expect(asks(await batch(h, [mail("m31", { thread: "t31" })]))).toBe(1);
   expect(asks(await batch(h, [mail("m32", { thread: "t32" })]))).toBe(0);
@@ -177,7 +176,7 @@ test("day 0 is asked for again while it is not taken, at most hourly", async () 
 }, 60_000);
 
 test("recording a note on a conversation whose task already closed leaves it closed", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   await sql(h, "insert into intake.markers (conv, task, key, author, account, name, open) values ('gmail:t1', '71', null, 'dana@acme.com', 'owner@example.com', 'Dana', false)");
   await seedItem(h, "google_workspace:owner@example.com:m41", { connection: "google_workspace", resource: "owner@example.com", id: "owner@example.com:m41", thread: "t1", kind: "message", author: "dana@acme.com", at: T0 });
   expect((await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:owner@example.com:m41", outcome: "note", task: 71 }] })).ok).toMatchObject({ decided: 1 });
@@ -185,7 +184,7 @@ test("recording a note on a conversation whose task already closed leaves it clo
 }, 60_000);
 
 test("a sender rule routes to a teammate through the keyed task writer; a target that can't take it goes to judgment with the reason", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   expect(await h.q("select key, description from core.agents where key = 'engineer'")).toEqual([{ key: "engineer", description: "Fixes the apps it owns." }]);
   const rule = (key: string, action: string) => sql(h as HostWorld, "insert into intake.rules (origin, match, action, key, source) values ('owner', $1, $2, $3, $4)", [JSON.stringify(key.includes("|author|") ? { connection: key.split("|")[0], author: [key.split("|")[2]] } : { connection: key.split("|")[0], resource: [key.split("|")[2]] }), action, key, `page:${key}`]);
   await rule("slack|resource|C5", "route:engineer");
@@ -213,7 +212,7 @@ test("a sender rule routes to a teammate through the keyed task writer; a target
 }, 60_000);
 
 test("the owner's reassignment teaches a sender rule at once; one to a teammate who can't take it is recorded with the reason", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   await sql(h, "insert into intake.markers (conv, task, key, name) values ('slack:C1:1', '61', 'slack|author|U7', 'Una'), ('gmail:t6', '62', 'google_workspace|author|ops@acme.com', 'Ops')");
   const owner = { kind: "owner", user: randomUUID() };
   await batch(h, [logged("core", "task.assigned", { number: 61, to: "engineer", markers: [] }, { taskId: randomUUID(), actor: owner })], "on_task");
@@ -226,7 +225,7 @@ test("the owner's reassignment teaches a sender rule at once; one to a teammate 
 }, 60_000);
 
 test("a rule contribution routes as declared", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   const reply = (id: string) => logged("google_workspace", "calendar_reply", { resource: "owner@example.com", id: `owner@example.com:${id}`, thread: id, author: "dana@acme.com" });
   await batch(h, [reply("m7")]);
   expect(await sql(h, "select action, rule from intake.processed")).toEqual([{ action: "leave", rule: "module:calendar:leave-replies" }]);
@@ -237,7 +236,7 @@ test("a rule contribution routes as declared", async () => {
 }, 60_000);
 
 test("the agent's outcomes: a filed task becomes the conversation's, an answered ask files nothing, and twenty agreeing decisions propose a rule", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   const ev = (id: string, over: Record<string, unknown> = {}) => ({ connection: "google_workspace", resource: "owner@example.com", id, kind: "message", thread: "t1", author: "dana@acme.com", at: T0, ...over });
   await seedItem(h, "google_workspace:i1", ev("i1"));
   const items = await tool(h, "intake_items", {});
@@ -262,7 +261,7 @@ test("the agent's outcomes: a filed task becomes the conversation's, an answered
   expect(proposed).toMatchObject({ propose: expect.arrayContaining([{ key: "slack|author|U_BOT", action: "drop" }, { key: "slack|resource|C9", action: "drop" }]) });
   expect((await tool(h, "intake_rule_learn", { key: "slack|author|U_BOT", action: "route:owner" })).ok).toMatchObject({ ok: false });
   expect((await tool(h, "intake_rule_learn", { key: "slack|resource|C9", action: "drop" })).ok).toMatchObject({ ok: true });
-  expect((await tool(h, "intake_rules", {})).ok).toMatchObject({ rules: expect.arrayContaining([expect.objectContaining({ origin: "learned", action: "drop" })]) });
+  expect((await tool(h, "intake_rules", {})).ok).toMatchObject({ rules: expect.arrayContaining([expect.objectContaining({ origin: "learned", action: "drop" })]), oldest_items: expect.any(Array), sources: expect.any(Object) });
   // Twenty hand-offs of one sender to a teammate propose a learned route, checked against the directory before it activates.
   for (let i = 0; i < 20; i++) await seedItem(h, `slack:e${i}`, { connection: "slack", resource: "C8", id: `C8:${i}`, kind: "message", author: "U_REPORTER", at: T0 }, `slack:C8:${i}`);
   for (let i = 0; i < 20; i += 10) proposed = (await tool(h, "intake_decide", { decisions: Array.from({ length: 10 }, (_, j) => ({ item: `slack:e${i + j}`, outcome: "agent", agent: "engineer", task: 70 + i + j })) })).ok;
@@ -271,7 +270,7 @@ test("the agent's outcomes: a filed task becomes the conversation's, an answered
 }, 60_000);
 
 test("the owner's page tools refuse a call from an agent's attempt", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   const ref: Ref = { ws: h.ws, agent: randomUUID(), task: randomUUID(), attempt: "a1", fence: 1, authority: "owner" };
   expect(await tool(h, "intake_rule_add", { key: "slack|author|U1" }, ref)).toEqual({ error: expect.stringContaining("Refused: intake_rule_add is the owner's") });
   const added = await tool(h, "intake_rule_add", { key: "slack|author|U1" });
@@ -281,7 +280,7 @@ test("the owner's page tools refuse a call from an agent's attempt", async () =>
 }, 60_000);
 
 test("day 0 settles the newest items once and refuses a second take", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   const item = (n: number) => ({ resource: "C1", id: `C1:17650000${String(n).padStart(2, "0")}.000100`, text: `ask ${n}`, at: new Date(Date.parse(T0) - n * 60_000).toISOString(), open: "ask", author: "U2" });
   expect(await tool(h, "intake_day0", { connection: "slack", found: 1, items: [item(1)] })).toEqual({ error: expect.stringContaining("no day 0 waiting for slack") });
   await sql(h, "insert into intake.day0 (connection, first) values ('slack', $1)", [T0]);
@@ -294,7 +293,7 @@ test("day 0 settles the newest items once and refuses a second take", async () =
 }, 60_000);
 
 test("an alert is keyed by the item's conversation: one an hour, held back unless the ask changed, and files no task", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   const ev = (id: string) => ({ connection: "slack", resource: "C1", id: `C1:${id}`, kind: "message", thread: "1700.1", author: "U1", at: T0 });
   const run: Ref = { ws: h.ws, agent: randomUUID(), task: randomUUID(), attempt: "run-a", fence: 1, authority: "external" };
   const alert = (item: string, over: Record<string, unknown> = {}) => tool(h as HostWorld, "intake_decide", { decisions: [{ item, outcome: "alert", text: "Prod is down, Dana needs a call", ...over }] }, run);
@@ -324,7 +323,7 @@ test("an alert is keyed by the item's conversation: one an hour, held back unles
 }, 60_000);
 
 test("an alert on an item with a long id is sent, not refused for its key's length", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   const run: Ref = { ws: h.ws, agent: randomUUID(), task: randomUUID(), attempt: "run-a", fence: 1, authority: "external" };
   const item = `microsoft_365:owner@example.com:${"A".repeat(240)}`;
   await seedItem(h, item, { connection: "microsoft_365", resource: "owner@example.com", id: item, kind: "message", author: "x@example.com", at: T0 }, `microsoft_365:${"A".repeat(240)}`);
@@ -334,11 +333,39 @@ test("an alert on an item with a long id is sent, not refused for its key's leng
 }, 60_000);
 
 test("a repeat alert from an unthreaded chat counts over the chat, though each message is its own conversation", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   const run: Ref = { ws: h.ws, agent: randomUUID(), task: randomUUID(), attempt: "run-a", fence: 1, authority: "external" };
   const ev = (id: string) => ({ connection: "slack", resource: "D9", id: `D9:${id}`, kind: "message", author: "U1", at: T0 });
   for (const n of ["x", "y"]) await seedItem(h, `slack:${n}`, ev(n), `slack:D9:${n}`);
   await sql(h, "insert into intake.alerts (conv, item, at) values ('chat:slack:D9', 'slack:first', now() - interval '5 minutes')");
   const r = await tool(h as HostWorld, "intake_decide", { decisions: [{ item: "slack:y", outcome: "alert", text: "It is still down" }] }, run);
   expect(r).toEqual({ ok: { decided: 1, already: [], unknown: [], close: [], propose: [], quiet: ["slack:y"] } });
+}, 60_000);
+
+test("intake_decisions_recent lists what the agent decided and what the rules settled, newest first, whatever the order they arrived in", async () => {
+  h = await fresh();
+  const ev = (id: string, at: string, over: Record<string, unknown> = {}) => ({ connection: "google_workspace", resource: "owner@example.com", id, kind: "message", thread: id, author: "dana@acme.com", author_name: "Dana", text: `Words of ${id}`, at, ...over });
+  // The first item arrived first and is decided last: the newest decision is the one decided last, not the one that arrived last.
+  await seedItem(h, "google_workspace:old", ev("old", "2026-12-06T02:47:00.000Z"), "gmail:old");
+  await seedItem(h, "google_workspace:new", ev("new", "2026-12-06T06:14:00.000Z"), "gmail:new");
+  await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:new", outcome: "owner", task: 5 }] });
+  await new Promise((r) => setTimeout(r, 20));
+  await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:old", outcome: "nothing" }] });
+  await sql(h, "insert into intake.processed (object, action, rule, at) values ('slack:C1:9', 'drop', 'builtin:bots', now() - interval '1 hour')");
+  // Newer triage still waiting on the agent, or an item nobody acts on, is not a decision.
+  await sql(h, "insert into intake.processed (object, action) values ('gmail:waiting', 'judge'), ('slack:held', 'held')");
+  const r = await tool(h, "intake_decisions_recent", {});
+  if (!r.ok) throw new Error(JSON.stringify(r));
+  const list = (r.ok as { decisions: { by: string; item?: string; object?: string; outcome: string; from?: string; text?: string }[] }).decisions;
+  expect(list.map((d) => d.item ?? d.object)).toEqual(["google_workspace:old", "google_workspace:new", "slack:C1:9"]);
+  expect(list[1]).toMatchObject({ by: "agent", outcome: "owner", from: "Dana", text: "Words of new" });
+  expect(list[2]).toMatchObject({ by: "code", outcome: "drop", rule: "builtin:bots" });
+  expect(((await tool(h, "intake_decisions_recent", { n: 1 })).ok as { decisions: unknown[] }).decisions).toHaveLength(1);
+  // Pages are cut by size, never silently: the older rows come with `before`.
+  for (let i = 0; i < 49; i++) await sql(h, "insert into intake.processed (object, action, rule, at) values ($1, 'drop', $2, now() - interval '2 hours')", [`slack:C2:${i}`, "builtin:" + "x".repeat(300)]);
+  const page = (await tool(h, "intake_decisions_recent", { n: 50 })).ok as { decisions: { decided_at: string }[]; more_before?: string };
+  expect(page.more_before).toBe(page.decisions.at(-1)?.decided_at);
+  expect(JSON.stringify(page).length).toBeLessThan(11_000);
+  expect(((await tool(h, "intake_decisions_recent", { n: 50, before: page.more_before })).ok as { decisions: unknown[] }).decisions.length).toBeGreaterThan(0);
+  expect(await tool(h, "intake_decisions_recent", { since: "nope" })).toEqual({ error: expect.stringContaining("since is an ISO time") });
 }, 60_000);

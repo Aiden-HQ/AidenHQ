@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { buildLegacyMini } from "../../../test/fixtures/legacy-mini/index.ts";
 import { INTAKE_DB } from "../src/legacy-import.ts";
 import { intakeWorld, rows } from "./world.ts";
+import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
 import { legacyInvoke } from "../../../test/legacy-stage.ts";
 import { owedIn } from "../../../src/cutover/index.ts";
 
@@ -11,9 +12,9 @@ let h: IW | undefined;
 let close: (() => void) | undefined;
 afterEach(async () => {
   close?.();
-  await h?.close();
-  h = undefined;
 });
+// One world for the file, emptied before each journey.
+const fresh = sharedWorld(() => intakeWorld(), async (w) => (await truncateModules(w, "intake"), await resetSettings(w)));
 
 const ev = (id: string, text = "Can you sign off?") => JSON.stringify({ connection: "slack", resource: "C1", id, kind: "message", author: "U9", text });
 
@@ -44,7 +45,7 @@ const run = (x: IW, root: string) => legacyInvoke(x, "intake", root, [INTAKE_DB]
 const state = async (x: IW) => (await rows(x, "select (select count(*)::int from intake.rules) r, (select count(*)::int from intake.items) i, (select count(*)::int from intake.processed) p, (select count(*)::int from intake.decisions) d, (select count(*)::int from intake.proposals) pr, (select count(*)::int from intake.day0) d0, (select count(*)::int from intake.replies) rp, (select count(*)::int from intake.markers) m, (select count(*)::int from intake.tasks) t"))[0];
 
 test("legacy state imports and re-imports idempotently", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   const mini = legacy();
   const first = await run(h, mini.root);
   expect(first).toMatchObject({ ok: true, value: { counts: { rules: 1, proposals: 1, decisions: 1, processed: 1, replies: 1, markers: 1, day0: 1, pending: 2 } } });
@@ -60,7 +61,7 @@ test("legacy state imports and re-imports idempotently", async () => {
 });
 
 test("the imported backlog is filed once for judgment, and an owner's item keeps its flag", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   const mini = legacy();
   const at = Date.parse("2026-12-01T10:00:00Z");
   mini.insert(INTAKE_DB, "pending", { id: "slack:own", conv: "slack:C1:own", refs: JSON.stringify({ ...JSON.parse(ev("own")), from_owner: true }), bytes: 10, low: 0, state: "queued", batch: null, at });
@@ -72,7 +73,7 @@ test("the imported backlog is filed once for judgment, and an owner's item keeps
 
 // Verification compares each store's obligations, per state, with what the census counts as owed there: the port's must match.
 test("the owed items the port reports are exactly what the census counts for intake", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   const mini = legacy();
   const out = (await run(h, mini.root)) as { value: { obligations: { file: string; state: string }[] } };
   const reported = new Map<string, number>();
