@@ -12,7 +12,7 @@ import type { LoadedModule } from "./module.ts";
 
 export type { LoadedModule } from "./module.ts";
 import { writeApps } from "./apps.ts";
-import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, seedGrants, type DeclOpts } from "./declarations.ts";
+import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, seedGrants, settleRoutineNeeds, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { errText } from "../kinds/index.ts";
@@ -466,6 +466,7 @@ export async function settleDeclarations(store: Store, ws: WorkspaceId, modules:
     await lockDeclarations(tx, ws);
     const settled = { tx, ws, all: modules, admitted: modules, settled: true };
     await seedGrants(settled, seed);
+    await settleRoutineNeeds(settled);
     await refreshRecipes(settled);
   });
 }

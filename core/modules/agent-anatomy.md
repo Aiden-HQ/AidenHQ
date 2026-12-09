@@ -27,7 +27,7 @@ Part of the modules' `AGENTS.md` (building a module). Read this before changing 
   one five-field cron line (a date no month has is refused); a routine that needs several lines lists several schedules.
   Paperclip runs the clock, so the run happens even while the module's service is down.
   - A schedule the owner switches on starts `status: paused`. A routine whose work needs a connection declares
-    `needs: [<connection>]`: its schedules wait until that connection is ready (docs/design/featureful-start.md). On/off is the routine's live Resume/Pause, and the time is the `overrides.routines.<key>.schedules` field.
+    `needs: [<connection>]` (`name?` when the connection is optional): its schedules wait until that connection is ready (docs/design/featureful-start.md). On/off is the routine's live Resume/Pause, and the time is the `overrides.routines.<key>.schedules` field.
   - User-written instructions reach the run through `${settings.<key>}` in the routine's `description`.
   - Limits such as "at most N a night" go in that prompt or the skill, not in a code counter.
   - A service runs its own scheduler only for many dynamic slots that one fixed routine can't express: server-manager's

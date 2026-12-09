@@ -413,6 +413,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if (!("ok" in r)) return r;
       code.commit();
       registry.modules.set(m.name, m);
+      // A provider turned on, or one dropping its last connection, settles the optional needs of routines already declared.
+      await settleDeclarations(store, o.ws, registry.modules, decl.seed);
       skills = skillIndex();
       unfinished.add(m.name);
       await finish(m.name);

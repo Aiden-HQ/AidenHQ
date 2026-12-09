@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { composeServices, createHealth, diskUsage, fileStore, publicPing, type HealthDeps } from "../../src/updater/index.ts";
 import { memFs } from "./world.ts";
 
-function setup(o: { usage?: () => Promise<string>; free?: number[]; live?: () => boolean; ready?: boolean; deadman?: string | null; services?: () => { name: string; running: boolean; core: boolean }[]; reclaim?: () => Promise<void> } = {}) {
+function setup(o: { total?: number; usage?: () => Promise<string>; free?: number[]; live?: () => boolean; ready?: boolean; deadman?: string | null; services?: () => { name: string; running: boolean; core: boolean }[]; reclaim?: () => Promise<void> } = {}) {
   const log: string[] = [];
   const store = fileStore("/var/lib/aidenhq/updater", memFs(log));
   const clock = { t: 1_000_000 };
@@ -10,7 +10,7 @@ function setup(o: { usage?: () => Promise<string>; free?: number[]; live?: () =>
   const free = [...(o.free ?? [100e9])];
   const deps: HealthDeps = {
     store, now: () => clock.t,
-    disk: async () => ({ free: free.length > 1 ? (free.shift() ?? 0) : (free[0] ?? 0), reserve: 15e9 }),
+    disk: async () => ({ free: free.length > 1 ? (free.shift() ?? 0) : (free[0] ?? 0), reserve: 15e9, total: o.total ?? 100e9 }),
     prune: async () => void calls.push("prune"),
     live: async () => o.live?.() ?? true,
     ready: async () => o.ready ?? true,
@@ -166,4 +166,20 @@ test("Docker images in the containerd store are measured where that store lives,
   };
   const where = await diskUsage(run, { "launcher run folders": "/var/lib/aidenhq/launcher/runs", Postgres: "/var/lib/aidenhq/postgres", dumps: "/var/lib/aidenhq/dumps" }, 150e9, 10);
   expect(where).toBe("other 49 GB, images 40 GB, Docker volumes (agent workspaces, app data) (another filesystem) 40 GB, launcher run folders 30 GB, Postgres 20 GB, build cache 10 GB, containers 1.0 GB");
+});
+
+test("an empty breakdown reads as no breakdown", async () => {
+  const w = setup({ free: [30e9], usage: async () => "" });
+  await w.health.tick();
+  expect(w.health.usedBy()).toBeNull();
+});
+
+test("a crowded disk is measured for the fleet's read whether or not it is low, and the reading clears with the crowding", async () => {
+  const w = setup({ free: [30e9, 60e9], usage: async () => "launcher run folders 60 GB, other 10 GB" });
+  await w.health.tick();
+  // 70% used, well above the reserve: no alert, but the operator can read where the disk goes.
+  expect(w.health.usedBy()).toBe("launcher run folders 60 GB, other 10 GB");
+  expect(await w.alerts()).toEqual([]);
+  await w.at(16);
+  expect(w.health.usedBy()).toBeNull();
 });
