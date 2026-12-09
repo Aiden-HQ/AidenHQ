@@ -103,9 +103,16 @@ export function githubDoubtFacts(d: { codeHost: Pick<CodeHost, "as">; fetchImpl?
     });
     return { status: res.status, json: await res.json().catch(() => undefined) };
   };
+  // A repository the credential cannot see answers 404 to everything under it (an App not installed, the sign-in down), which is no
+  // proof that a pull request is missing: the repository is read first, and one that cannot be read is an error, never "none".
+  const seen = async (repo: string) => {
+    const r = await get(repo, "");
+    if (r.status !== 200) throw new Error(`GitHub said ${r.status} for ${repo}: it cannot be read, so its pull requests are not known`);
+  };
   const stateOf = (p: z.infer<typeof Pull>): PullState => (p.merged_at ? "merged" : p.state === "open" ? "open" : "closed");
   return {
     async pull(repo, q) {
+      await seen(repo);
       if ("number" in q) {
         const r = await get(repo, `/pulls/${q.number}`);
         if (r.status === 404) return "none";

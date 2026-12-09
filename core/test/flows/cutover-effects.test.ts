@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { importObligations, openGate, pgDumpSchema, postReport, settleDoubts, type DoubtFacts, type PullState, type StepCtx } from "../../src/cutover/index.ts";
+import { githubDoubtFacts, importObligations, openGate, pgDumpSchema, postReport, settleDoubts, type DoubtFacts, type PullState, type StepCtx } from "../../src/cutover/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { block } from "../../src/work/blockers.ts";
@@ -285,24 +285,23 @@ describe("cutover effects", () => {
     ]);
     expect((await s.w.q("select legacy_state, disposition from cutover.obligations order by key")).map((r) => [r.legacy_state, r.disposition])).toEqual([["channel_outbox", "imported"], ["digest", "imported"], ["digest", "imported"], ["waiting", "imported"], ["waiting", "imported"], ["waiting", "imported"]]);
   });
-  test("wakes and reminders long past run late, one a minute apart, never together and never dropped", async () => {
+  test("a wake or reminder more than a week past is history and listed; one within the week still runs", async () => {
     const s = await setup();
     const chat = await s.w.task(s.ada, { title: "chat" });
     await channelChat(s.w.q, s.ada, chat);
-    const weeks = Date.now() - 21 * 86_400_000;
-    for (const [i, k] of ["a", "b"].entries()) s.mini.insert(KERNEL, "wakes", { key: k, task: "pc-task", agent: "pc-ada", cause: `check ${k}`, at: weeks + i, state: "open", job: null, until: weeks + i });
-    for (const n of ["day check one", "day check two"]) s.mini.insert(LANE, "lane_wakes", { agent: "ada", due_at: weeks, note: n, task: null, created_at: 1, fired_at: null, done_at: null });
+    const days = (n: number) => Date.now() - n * 86_400_000;
+    s.mini.insert(KERNEL, "wakes", { key: "old", task: "pc-task", agent: "pc-ada", cause: "check the deploy", at: days(21), state: "open", job: null, until: days(21) });
+    s.mini.insert(KERNEL, "wakes", { key: "recent", task: "pc-task", agent: "pc-ada", cause: "check again", at: days(2), state: "open", job: null, until: days(2) });
+    s.mini.insert(LANE, "lane_wakes", { agent: "ada", due_at: days(21), note: "day check old", task: null, created_at: 1, fired_at: null, done_at: null });
+    s.mini.insert(LANE, "lane_wakes", { agent: "ada", due_at: days(1), note: "day check recent", task: null, created_at: 1, fired_at: null, done_at: null });
     await importObligations(s.ctx);
-    const wakes = await s.w.q("select key, due_at from core.wakes where key like 'import:wake:%' order by key");
-    const at = (k: string) => wakes.find((x) => x.key === `import:wake:${k}`)?.due_at.getTime() as number;
-    // Each late timed one follows the one before by a minute.
-    expect(at("b") - at("a")).toBe(60_000);
-    expect(at("a")).toBeLessThan(Date.now() + 5_000);
-    const due = (await s.w.q("select p.due_at from core.tasks t join core.pending p on p.task_id = t.id where t.title like 'day check%' order by t.title")).map((r) => r.due_at.getTime() as number);
-    expect(due).toHaveLength(2);
-    expect(due[1]! - due[0]!).toBe(60_000);
-    const [body] = await s.w.q("select body from core.tasks where title like 'day check one%'");
-    expect(body.body).toContain("it was due");
+    await importObligations(s.ctx);
+    expect((await s.w.q("select key from core.wakes where key like 'import:wake:%' order by key")).map((r) => r.key)).toEqual(["import:wake:recent"]);
+    expect((await s.w.q("select title from core.tasks where title like 'day check%'")).map((r) => r.title)).toEqual(["day check recent"]);
+    const report = await s.w.q("select kind, ref, why from cutover.report where kind in ('wake', 'reminder') order by kind");
+    expect(report.map((r) => r.kind)).toEqual(["reminder", "wake"]);
+    expect(report[1].why).toContain("check the deploy: it was due");
+    expect((await s.w.q("select disposition from cutover.obligations where key = 'import:wake:old' or key like 'import:lane-wake:%'")).map((r) => r.disposition).sort()).toEqual(["history", "history", "imported"]);
   });
 
   describe("an import's delivery doubts", () => {
@@ -361,5 +360,28 @@ describe("cutover effects", () => {
     expect((await s.w.q("select status from core.tasks where id = $1", [gates[0].id]))[0].status).toBe("done");
     expect(await s.w.q("select 1 from core.task_blockers where task_id = $1", [waiting])).toHaveLength(0);
     expect((await s.w.q("select body->>'kind' k from core.inputs where task_id = $1", [waiting])).map((r) => r.k)).toContain("unblocked");
+  });
+  describe("GitHub as the proof", () => {
+    const answers = (routes: Record<string, [number, unknown]>) =>
+      githubDoubtFacts({ codeHost: { as: async () => ({ token: "t", as: "app" as const }) }, api: "https://gh.test", fetchImpl: (async (url: string) => {
+        const [status, body] = routes[new URL(url).pathname + new URL(url).search] ?? [500, {}];
+        return new Response(JSON.stringify(body), { status });
+      }) as unknown as typeof fetch });
+
+    test("reads a pull request's state, and finds a merged one by its branch after the branch is gone", async () => {
+      const f = answers({
+        "/repos/o/r": [200, {}],
+        "/repos/o/r/pulls/7": [200, { number: 7, state: "closed", merged_at: "2026-11-01T00:00:00Z" }],
+        "/repos/o/r/pulls/8": [404, {}],
+        "/repos/o/r/pulls?state=all&per_page=5&head=o%3Agone": [200, [{ number: 3, state: "closed", merged_at: "x", head: { ref: "gone" } }]],
+        "/repos/o/r/pulls?state=all&per_page=5&head=o%3Anever": [200, []],
+      });
+      expect(await Promise.all([f.pull?.("o/r", { number: 7 }), f.pull?.("o/r", { number: 8 }), f.pull?.("o/r", { branch: "gone" }), f.pull?.("o/r", { branch: "never" })])).toEqual(["merged", "none", "merged", "none"]);
+    });
+
+    test("a repository the credential cannot see is an error, never proof that a pull request is missing", async () => {
+      const f = answers({ "/repos/o/priv": [404, {}], "/repos/o/priv/pulls/1": [404, {}] });
+      await expect(f.pull?.("o/priv", { number: 1 })).rejects.toThrow("cannot be read");
+    });
   });
 });

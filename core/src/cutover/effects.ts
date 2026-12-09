@@ -226,16 +226,13 @@ async function importRecords(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<
 }
 
 /**
- * When a legacy wake or reminder runs: a time still ahead keeps it; one already past (the freeze outlasted it, sometimes by weeks)
- * runs late, one `LATE_GAP_MS` after the one before it, so the fleet is not woken by dozens of them at one instant. Untimed work is
- * owed at once. A late one is never dropped: its reminder may still matter, and the agent that reads it sees how late it is.
+ * A timed wake or reminder more than the legacy record's week past its time is history: legacy would have run it long ago, so one
+ * still waiting had been abandoned there (or the freeze outlasted it), and running it now would wake agents for a moment that has
+ * passed (a cutover once started 22 three-week-old day checks within seconds). It is listed in the report with its time, so nothing
+ * is lost silently. One within the week runs at once, as legacy's own catch-up would.
  */
-const LATE_GAP_MS = 60_000;
-function lateness(now: Date): (due: Date | null | undefined) => Date {
-  let late = 0;
-  return (due) => (!due ? now : due.getTime() > now.getTime() ? due : new Date(now.getTime() + late++ * LATE_GAP_MS));
-}
-const overdue = (due: Date | null | undefined, now: Date): string => (due && due.getTime() <= now.getTime() ? ` (it was due ${due.toISOString().slice(0, 16).replace("T", " ")} UTC)` : "");
+const stale = (due: Date | null | undefined, now: Date): due is Date => !!due && now.getTime() - due.getTime() > TTL_MS;
+const staleWhy = (due: Date) => `it was due ${due.toISOString().slice(0, 10)}, long before the cutover: it is not run now`;
 
 const interrupted = (cause: string) => ({ kind: "import.interrupted", cause });
 
@@ -243,7 +240,6 @@ const interrupted = (cause: string) => ({ kind: "import.interrupted", cause });
 async function importOwed(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<void> {
   const { store, ws } = ctx;
   const now = ctx.now();
-  const runAt = lateness(now);
   const wakes = db.rows(Wake, "select key, task, agent, cause, at, state, job, until from wakes order by at");
   const jobs = db.rows(Job, "select id, task, agent, state, wake, authority, progress from jobs where state in ('admitted', 'running') order by at");
   counts.legacy += wakes.length + jobs.length;
@@ -260,13 +256,19 @@ async function importOwed(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<voi
       const agent = await agentOf(tx, ws, wk.agent);
       const task = await taskOf(tx, ws, wk.task);
       if (!agent || !task) return void (await obligation(tx, ws, { key, store: KERNEL, state: `wakes.${wk.state}`, disposition: "history", payload: { why: "its task or agent was not carried" } }));
+      if (stale(wk.until, now)) {
+        await listed(tx, ws, "tail", { kind: "wake", ref: wk.key, why: `${wk.cause.slice(0, 120)}: ${staleWhy(wk.until)}` });
+        await obligation(tx, ws, { key, store: KERNEL, state: `wakes.${wk.state}`, disposition: "history", task, payload: { why: "stale" } });
+        counts.imported++;
+        return;
+      }
       const authority = await wakeAuthority(tx, ws, db, wk.key);
       const w: W = { ...needWork(ctx), tx, ws };
-      // A timed wake keeps its time: it never fires early, and one past is late (see `lateness`). Any other is owed now.
+      // A timed wake keeps its time: it never fires early. Any other is owed now.
       // One delivery path whenever the tail runs: a wake with no time, or one already due, fires at once after reopen.
       // A wake an earlier run of this stage found covered stays covered: arming it in a later minute would deliver it twice.
       const settled = await tx.query("select 1 from cutover.obligations where workspace_id = $1 and key = $2 and disposition = 'history'", [ws, key]);
-      const armed = settled.rowCount ? false : await wake(w, { agent, task, due: runAt(wk.until), note: wk.cause, key, sender: SYSTEM, authority });
+      const armed = settled.rowCount ? false : await wake(w, { agent, task, due: wk.until && wk.until.getTime() > now.getTime() ? wk.until : now, note: wk.cause, key, sender: SYSTEM, authority });
       // The core keeps one wake per task, agent and minute: a second one is covered by the first, which runs the agent then.
       if (armed) await obligation(tx, ws, { key, store: KERNEL, state: `wakes.${wk.state}`, disposition: "imported", task, payload: { due: wk.until?.toISOString() ?? null } });
       else await obligation(tx, ws, { key, store: KERNEL, state: `wakes.${wk.state}`, disposition: "history", task, payload: { why: "covered by another wake on its task in the same minute" } });
@@ -367,7 +369,6 @@ async function importMoves(ctx: StepCtx, counts: Counts): Promise<void> {
 async function importLanes(ctx: StepCtx, counts: Counts): Promise<void> {
   const { store, ws } = ctx;
   const now = ctx.now();
-  const runAt = lateness(now);
   for (const [n, rel] of LANES.entries()) {
     const db = openSqlite(ctx.src.root, rel);
     if (!db) continue;
@@ -385,10 +386,16 @@ async function importLanes(ctx: StepCtx, counts: Counts): Promise<void> {
         const holder = named ? (await tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [ws, named])).rows[0]?.assignee_agent_id : undefined;
         const parent = named && holder ? named : (agent ? await chatOf(tx, ws, needWork(ctx), agent) : undefined);
         if (!agent || !parent) return void (await obligation(tx, ws, { key, store: rel, state: o.state, disposition: "history", payload: { why: "no chat or task to remind on" } }));
+        if (stale(due, now)) {
+          await listed(tx, ws, "tail", { kind: "reminder", ref: key, why: `${note.slice(0, 120)}: ${staleWhy(due)}` });
+          await obligation(tx, ws, { key, store: rel, state: o.state, disposition: "history", task: parent, payload: { why: "stale" } });
+          counts.imported++;
+          return;
+        }
         // A reminder on a named task wakes that task's agent on it; one on the chat is a self-task that reports the note there.
         // Neither can show a verified sender, so neither carries the owner's authority.
-        if (named && holder) await wake({ ...needWork(ctx), tx, ws }, { agent: AgentId.parse(holder), task: named, due: runAt(due), note: `${note}${overdue(due, now)}`, key, sender: SYSTEM, authority: "external" });
-        else await remind({ ...needWork(ctx), tx, ws }, { agent, parent, due: runAt(due), note, key, body: o.body ?? `${REMINDER}\n\nThe reminder: ${note}${overdue(due, now)}`, check: parent, by: SYSTEM, authority: "external" });
+        if (named && holder) await wake({ ...needWork(ctx), tx, ws }, { agent: AgentId.parse(holder), task: named, due: due ?? now, note, key, sender: SYSTEM, authority: "external" });
+        else await remind({ ...needWork(ctx), tx, ws }, { agent, parent, due: due ?? now, note, key, body: o.body ?? `${REMINDER}\n\nThe reminder: ${note}`, check: parent, by: SYSTEM, authority: "external" });
         await obligation(tx, ws, { key, store: rel, state: o.state, disposition: "imported", task: parent });
         counts.imported++;
       };
