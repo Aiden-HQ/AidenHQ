@@ -352,7 +352,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       tx,
       Ungranted,
       `select c.name as connection, c.module, c.status from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module and m.state = 'loaded' and m.enabled
-       where c.workspace_id = $1 and c.status <> 'disabled' and c.transport->>'kind' = 'mcp' and not exists (select 1 from core.grants g where g.workspace_id = c.workspace_id and g.connection = c.name)
+       where c.workspace_id = $1 and c.status <> 'disabled' and c.transport->>'kind' = 'mcp' and not exists (select 1 from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id and a.enabled where g.workspace_id = c.workspace_id and g.connection = c.name)
        order by c.name`,
       [ws],
     ),

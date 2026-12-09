@@ -179,8 +179,8 @@ export function ownerTool<S extends z.ZodObject>(d: { name: OwnerToolName; descr
     input,
     access: d.access,
     run(c, a) {
-      const parsed = input.safeParse(a);
-      return parsed.success ? d.run(c, parsed.data as z.infer<S>) : Promise.resolve(refuse("invalid_input", parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")));
+      const strict = input.safeParse(a);
+      return strict.success ? d.run(c, d.input.parse(a)) : Promise.resolve(refuse("invalid_input", strict.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")));
     },
   };
 }
