@@ -53,8 +53,9 @@ const BoxPublishArgs = z.object({ repo: z.string().min(1).max(200), branch: z.st
 const PUSH_TOOLS = new Set(["push", "push_reviewed", "publish", "publish_reviewed"]);
 const isBoxPublish = (tool: string) => tool === "publish" || tool === "publish_reviewed";
 // A reviewed push carries the diff it publishes, so the reviewer reads the code itself; `cut` marks one past DIFF_MAX.
-// `bases`: what the change was measured against (the default branch's merge base, null for the empty tree, and the
-// branch's tip), bound so a moved base re-decides rather than sends what nobody reviewed.
+// `bases`: what the change was measured against (the default branch's merge base, the branch tip with that merge
+// applied, null for the empty tree, and the branch's tip), bound so a moved base re-decides rather than sends what
+// nobody reviewed.
 const Prepared = z.object({ session: SandboxId, repo: z.string(), branch: z.string(), head: z.string(), remoteBefore: z.string().nullable(), bases: z.array(z.string().nullable()), workflows: z.boolean(), reviewed: z.boolean(), diff: z.string().optional() }).strict();
 const WriteRow = z.object({ task_id: z.string().nullable(), agent_id: z.string().nullable(), connection: z.string(), tool: z.string(), account: z.string().nullable(), args: z.unknown(), rendered: z.unknown().nullable(), digest: z.string() });
 const Row = z.object({ state: z.string(), task_id: z.string().nullable(), agent_id: z.string().nullable(), untrusted: z.boolean(), spec: z.unknown(), code_result: z.unknown().nullable(), result: z.unknown().nullable(), number: z.coerce.number() });
@@ -247,7 +248,12 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     if (fork) return fork;
     const defaultBranch = await d.codeHost.defaultBranch(repo);
     const mb = await git.mergeBase(repo, head, defaultBranch);
-    const bases = [mb, ...(remoteBefore && remoteBefore !== mb ? [remoteBefore] : [])];
+    // A merge of the default branch in this push brings its commits along: measuring from the branch's old tip too
+    // would count them as the push's change and cut the review. The old tip with that merge applied drops the
+    // upstream-only changes while keeping the branch's own changes (a revert included) in the review.
+    const merged = mb !== null && remoteBefore !== null && remoteBefore !== mb && (await git.mergedDefault(repo, remoteBefore, head, defaultBranch));
+    const mergedBase = merged && remoteBefore !== null && mb !== null ? await git.mergeTree(repo, remoteBefore, mb) : null;
+    const bases = merged && mergedBase ? [mb, mergedBase] : [mb, ...(remoteBefore && remoteBefore !== mb ? [remoteBefore] : [])];
     const [changes, defaultTip] = await Promise.all([git.publishes(repo, head, bases, DIFF_MAX), git.resolve(repo, `refs/heads/${defaultBranch}`)]);
     const instanceRepo = d.scope.instanceRepo(), productRepo = d.scope.productRepo();
     const state = {

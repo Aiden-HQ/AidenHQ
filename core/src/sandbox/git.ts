@@ -64,10 +64,16 @@ export type GitCache = {
   descends(repo: string, base: string, head: string): Promise<boolean>;
   // The merge base of `head` and the cached branch `onto`, or null when the branch does not exist or shares nothing.
   mergeBase(repo: string, head: string, onto: string): Promise<string | null>;
+  // Whether `from..head` holds a merge from `onto` that brings commits `from` lacks: the push merged the default branch,
+  // so its diff against `from` would count upstream files it only carries.
+  mergedDefault(repo: string, from: string, head: string, onto: string): Promise<boolean>;
+  // The tree of merging `b` into `a` in the cache, without a worktree (conflict markers kept), or null when git cannot.
+  mergeTree(repo: string, a: string, b: string): Promise<string | null>;
   // The merge base of two commits (each fetched by its sha if missing), or null when they share nothing.
   commonBase(repo: string, a: string, b: string): Promise<string | null>;
   // What `head` changes against each of `from` (commits; null: the empty tree): the paths, and the unified diff with
-  // every file's content (a binary one as a base85 patch), cut past `max` characters and never buffered past that. A failed diff throws.
+  // every file's content (a binary one as a base85 patch), each path once from the first base that changes it, cut past
+  // `max` characters and never buffered past that. A failed diff throws.
   publishes(repo: string, head: string, from: (string | null)[], max: number): Promise<{ files: string[]; diff: string; cut: boolean }>;
   // What `head` changes against `from` (null: the empty tree) in these paths only, as text (a binary file's bytes included, NUL
   // dropped), cut past `max` characters. A failed diff throws.
@@ -441,6 +447,27 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       const mb = (await git(repo, ["merge-base", head, `refs/heads/${onto}`])).out.toString("utf8").trim();
       return SHA.test(mb) ? mb : null;
     },
+    async mergedDefault(repo, from, head, onto) {
+      const ontoRef = `refs/heads/${onto}`;
+      if (!SHA.test(from) || !SHA.test(head) || !(await has(repo, ontoRef))) return false;
+      const merges = (await ok(repo, ["rev-list", "--merges", "--parents", `${from}..${head}`])).split("\n").filter(Boolean);
+      for (const line of merges) {
+        // The non-first parents are the merged sides; one already in `from` brought commits it already has.
+        for (const parent of line.trim().split(" ").slice(2)) {
+          if (!SHA.test(parent)) continue;
+          if ((await git(repo, ["merge-base", "--is-ancestor", parent, ontoRef])).code !== 0) continue;
+          if ((await git(repo, ["merge-base", "--is-ancestor", parent, from])).code !== 0) return true;
+        }
+      }
+      return false;
+    },
+    async mergeTree(repo, a, b) {
+      if (!SHA.test(a) || !SHA.test(b) || !(await has(repo, a)) || !(await has(repo, b))) return null;
+      // A conflicted merge exits 1 but still writes its tree (with conflict markers), so the review sees the resolution.
+      const r = await git(repo, ["merge-tree", "--write-tree", "--no-messages", a, b]);
+      const tree = r.out.toString("utf8").trim().split("\n")[0] ?? "";
+      return (r.code === 0 || r.code === 1) && SHA.test(tree) ? tree : null;
+    },
     async publishes(repo, head, from, max) {
       if (!SHA.test(head) || from.some((f) => f !== null && !SHA.test(f))) throw new Error("not a commit");
       const files = new Set<string>();
@@ -448,12 +475,14 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       let cut = false;
       for (const f of from) {
         // No renames: a file moved counts at both paths.
-        for (const p of (await ok(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", f ?? EMPTY_TREE, head])).split("\0")) if (p) files.add(p);
-        if (cut) continue;
+        const changed = (await ok(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", f ?? EMPTY_TREE, head])).split("\0").filter(Boolean);
+        const fresh = changed.filter((p) => !files.has(p));
+        for (const p of changed) files.add(p);
+        if (cut || !fresh.length) continue;
         const room = max - diff.length;
         // `--binary`: a binary file travels whole as a base85 patch, so the diff stays lossless and NUL-free (it is stored
         // in the write's jsonb args).
-        const d = await capped(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--binary", f ?? EMPTY_TREE, head], room);
+        const d = await capped(repo, ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--binary", f ?? EMPTY_TREE, head, "--", ...fresh], room);
         diff += d.text;
         cut = d.cut;
       }

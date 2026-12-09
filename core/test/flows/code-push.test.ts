@@ -413,6 +413,76 @@ test("a change to the branch's own tip is reviewed even when it matches the defa
   expect(await tip(r, branch)).toBe(from);
 }, 60_000);
 
+test("a reviewed push that merged a far-advanced default branch keeps its own changes", async () => {
+  const r = await setup({ review: "approve" });
+  const p = await pusher(r);
+  const branch = `agent/${p.number}/merged`;
+  // The branch's own tip has a .github file the default branch does not: deleting it is this push's change to review.
+  await git(r.work, "checkout", "-q", "-B", "topic", r.base);
+  await Bun.write(join(r.work, ".github/dependabot.yml"), "version: 2\n");
+  await git(r.work, "add", "-A");
+  await git(r.work, "commit", "-q", "-m", "branch dependabot");
+  const remoteBefore = await git(r.work, "rev-parse", "HEAD");
+  await git(r.work, "push", "-q", join(r.remotes, "demo.git"), `${remoteBefore}:refs/heads/${branch}`);
+  // The default branch advances far past it, with more than a reviewed diff may carry.
+  await git(r.work, "checkout", "-q", "-B", "main", r.base);
+  for (let i = 0; i < 220; i++) await Bun.write(join(r.work, `docs/upstream-${i}.txt`), `${"x".repeat(1024)}\n`);
+  await git(r.work, "add", "-A");
+  await git(r.work, "commit", "-q", "-m", "upstream");
+  await git(r.work, "push", "-q", join(r.remotes, "demo.git"), "main:refs/heads/main");
+  // The session's head merges that default branch, deletes the branch-only file and adds a workflow, so the push needs review.
+  await git(r.work, "checkout", "-q", "-B", "topic", remoteBefore);
+  await git(r.work, "merge", "-q", "--no-ff", "main", "-m", "merge main");
+  await git(r.work, "rm", "-q", ".github/dependabot.yml");
+  await git(r.work, "commit", "-q", "-m", "drop dependabot");
+  const merged = await git(r.work, "rev-parse", "HEAD");
+  // The session's base is reachable from a remote ref, so the kernel can fetch it by sha.
+  await git(r.work, "push", "-q", join(r.remotes, "demo.git"), "HEAD:refs/heads/merge-tmp");
+  const head = await session(r, { id: "sbx_merged", task: p.task, agent: p.agent, branch, from: merged, files: { ".github/workflows/ci.yml": "on: push\n" } });
+  await p.push({ name: "a", tool: "push_reviewed", session: "sbx_merged" });
+  expect(code(p.got.get("a"))).toBe("ok");
+  expect(await tip(r, branch)).toBe(head);
+  const seen = r.reviewed[0] as { reviewed: boolean; diff: string };
+  expect(seen.reviewed).toBe(true);
+  expect(seen.diff).toContain("dependabot.yml");
+  expect(seen.diff).toContain(".github/workflows/ci.yml");
+  expect(seen.diff).not.toContain("upstream-0.txt");
+}, 60_000);
+
+test("a branch's own changes stay reviewed when the push merged the default branch", async () => {
+  const r = await setup({ review: "approve" });
+  const p = await pusher(r);
+  const branch = `agent/${p.number}/tip-merged`;
+  // The branch's own tip has a workflow the default branch does not, and a file it later loses.
+  await git(r.work, "checkout", "-q", "-B", "topic", r.base);
+  await Bun.write(join(r.work, ".github/workflows/ci.yml"), "on: workflow_dispatch\n");
+  await Bun.write(join(r.work, ".github/dependabot.yml"), "version: 2\n");
+  await git(r.work, "add", "-A");
+  await git(r.work, "commit", "-q", "-m", "branch dependabot");
+  const remoteBefore = await git(r.work, "rev-parse", "HEAD");
+  await git(r.work, "push", "-q", join(r.remotes, "demo.git"), `${remoteBefore}:refs/heads/${branch}`);
+  await git(r.work, "checkout", "-q", "-B", "main", r.base);
+  await Bun.write(join(r.work, "UPSTREAM"), "x\n");
+  await git(r.work, "add", "-A");
+  await git(r.work, "commit", "-q", "-m", "upstream");
+  await git(r.work, "push", "-q", join(r.remotes, "demo.git"), "main:refs/heads/main");
+  // Merging that default branch and deleting the branch-only file is the push's change to review.
+  await git(r.work, "checkout", "-q", "-B", "topic", remoteBefore);
+  await git(r.work, "merge", "-q", "--no-ff", "main", "-m", "merge main");
+  await git(r.work, "rm", "-q", ".github/dependabot.yml");
+  await git(r.work, "commit", "-q", "-m", "drop dependabot");
+  const merged = await git(r.work, "rev-parse", "HEAD");
+  await git(r.work, "push", "-q", join(r.remotes, "demo.git"), "HEAD:refs/heads/merge-tmp");
+  const head = await session(r, { id: "sbx_tip_merged", task: p.task, agent: p.agent, branch, from: merged, files: { VERSION: "v1\n" } });
+  await p.push({ name: "a", tool: "push_reviewed", session: "sbx_tip_merged" });
+  expect(code(p.got.get("a"))).toBe("ok");
+  expect(await tip(r, branch)).toBe(head);
+  const seen = r.reviewed[0] as { reviewed: boolean; diff: string };
+  expect(seen.diff).toContain(".github/workflows/ci.yml");
+  expect(seen.diff).toContain("dependabot.yml");
+  expect(seen.diff).not.toContain("UPSTREAM");
+}, 60_000);
+
 test("a PR opened while the push waits in the queue stops it", async () => {
   // Prepare and execute see no PR; the last look inside the push queue sees one opened meanwhile.
   let n = 0;
