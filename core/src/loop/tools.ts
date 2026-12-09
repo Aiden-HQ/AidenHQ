@@ -9,7 +9,7 @@ import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../noti
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
 import { setBySql, type Store, type Tx } from "../store/index.ts";
-import { agentReview, assign, comment, fleetStatus, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
+import { agentReview, annotateClosedTasks, assign, comment, fleetStatus, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
 import { ownerHolder, resolveHolder } from "./assignee.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
@@ -134,7 +134,11 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       const held = named === undefined ? await ownerHolder(store, ws) : await resolveHolder(store, ws, named, a.agent);
       if (!("found" in held)) return error(held.code, held.error);
       const assignee = held.found;
-      const fields = { title: p.title, needsRequest: true as const, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}) };
+      // A task the owner holds is what they read (the daily brief is one): a closed task it names carries its status now.
+      const owned = "user" in assignee;
+      const title = owned ? await store.tx((tx) => annotateClosedTasks(tx, ws, p.title)) : p.title;
+      const body = owned && p.body ? await store.tx((tx) => annotateClosedTasks(tx, ws, p.body ?? "")) : p.body;
+      const fields = { title, needsRequest: true as const, ...(body ? { body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}) };
       // Idempotent per `marker`, as legacy: under the numbering lock, the task already carrying it comes back unchanged.
       let id: TaskId;
       if (p.marker) {
@@ -223,7 +227,13 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     schema: NotifyArgs,
     run: async ({ e, a, store, ws, name }, p) => {
       const kind = asked(p.questions)?.length ? "decision" : p.kind;
-      const notice = noticeOf(p, kind);
+      // A closed task the message names, in its words, detail or question texts, carries its status now (one-tap answers stay the owner's words).
+      const noted = await store.tx(async (tx) => {
+        const note = (t: string) => annotateClosedTasks(tx, ws, t);
+        const questions = p.questions && asked(p.questions) ? await Promise.all(asked(p.questions)?.map(async (q) => ({ ...q, question: await note(q.question) })) ?? []) : p.questions;
+        return { ...p, text: await note(p.text), ...(p.detail ? { detail: await note(p.detail) } : {}), ...(questions ? { questions } : {}) };
+      });
+      const notice = noticeOf(noted, kind);
       if ("tooLong" in notice) return error("too_long", `the message with its detail and questions is ${notice.tooLong} characters, over ${NOTICE_TEXT}: shorten the text or the detail`);
       // The brake is checked inside the step, so a replay of a notice already recorded is not counted against itself.
       const held = await a.step(name, () =>
