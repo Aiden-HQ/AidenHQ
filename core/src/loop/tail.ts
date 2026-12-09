@@ -62,6 +62,15 @@ export async function tailOf(tools: readonly ToolView[], use: () => Promise<Read
   return new Set(order.slice(DIRECT_TOOLS - TAIL_TOOLS.length).map(key));
 }
 
+/**
+ * The offered tools the agent's own words name (`<connection>.<tool>` keys): its instructions (prompts, handbook, rules) write a tool
+ * as `` `tool` ``, `connection__tool` or `connection.tool`. With the tools its manifest grants by name, the ranking's fallback before
+ * any calls are counted (a new install, a new agent).
+ */
+export function namedIn(text: string, tools: readonly ToolView[]): Set<string> {
+  return new Set(tools.filter((t) => text.includes(`\`${t.tool}\``) || text.includes(t.name) || text.includes(`${t.connection}.${t.tool}`)).map(key));
+}
+
 /** A tail tool's call: `call`, the real tool and its arguments; `answer`, find's or schema's reply; undefined: not a tail tool. */
 export function tailCall(offered: readonly ToolView[], listed: ReadonlySet<string>, name: string, args: Record<string, unknown>): { call: { view: ToolView | undefined; connection: string; tool: string; args: Record<string, unknown> } } | { answer: { text: string; isError: boolean }; miss?: string } | undefined {
   const t = TAIL_TOOLS.find((x) => x.name === name);

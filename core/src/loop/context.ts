@@ -11,7 +11,7 @@ import type { CoreToolView } from "./core-kit.ts";
 import { PromptApplies, render, suspends, ToolView, type Context, type Down, type Envelope, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
 import type { SkillIndex } from "./skills.ts";
 import { THREAD_BUDGET, THREAD_EACH } from "./fence.ts";
-import { tailOf, toolUse } from "./tail.ts";
+import { namedIn, tailOf, toolUse } from "./tail.ts";
 
 // The context shell: one read transaction loads what a work item's first attempt renders, and the rendered text is
 // persisted once per work item, so every attempt of the item (engine retries, P5, a contract successor) sends the same
@@ -140,9 +140,6 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   const held = new Set(granted.map((t) => `${t.connection}.${t.tool}`));
   const local = d.coreTools().filter((l) => !l.granted || (agent.settler && l.settler && !held.has(`core.${l.view.tool}`)));
   const tools = [...granted.filter(inScope), ...local.filter((l) => l.outcome || inScope(l.view)).map((l) => l.view)].filter((t) => !(chat && waits(t)));
-  // Past the direct cap, the least used go to the run's tail (tail.ts): ranked once, persisted with the item's context.
-  const tail = await tailOf(tools, () => toolUse(tx, ref.ws, ref.agent, at), d.declared?.().get(agent.key) ?? new Set());
-  const offered = tools.map((t) => (tail.has(`${t.connection}.${t.tool}`) ? { ...t, tail: true as const } : t));
   const names = new Set<string>();
   for (const t of tools) {
     if (names.has(t.name)) throw new Error(`two tools are offered as ${t.name}`);
@@ -159,6 +156,11 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     }
     return [{ module: p.module, id: p.id, text: p.text, first: p.first, applies: applies.data }];
   });
+
+  // Past the direct cap, the least used go to the run's tail (tail.ts): ranked once, persisted with the item's context.
+  const words = [d.prompts.rules.text, chat ? d.prompts.chat.text : d.prompts.loop.text, agent.handbook, agent.rules ?? "", ...modulePrompts.map((p) => p.text)].join("\n");
+  const tail = await tailOf(tools, () => toolUse(tx, ref.ws, ref.agent, at), new Set([...(d.declared?.().get(agent.key) ?? []), ...namedIn(words, tools)]));
+  const offered = tools.map((t) => (tail.has(`${t.connection}.${t.tool}`) ? { ...t, tail: true as const } : t));
 
   const t = own;
 

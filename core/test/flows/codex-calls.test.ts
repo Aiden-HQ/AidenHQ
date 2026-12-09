@@ -270,11 +270,13 @@ test("past the direct cap a run lists its most used tools and reaches the rest b
     for (let i = 0; i < DIRECT_TOOLS; i++) await l.tool(a, "gh", `t${String(i).padStart(2, "0")}`);
     // Called yesterday: it ranks ahead of every tool unused in the 30 days before today, core tools included.
     await l.q("insert into core.tool_use (workspace_id, agent_id, connection, tool, day, calls) values ($1, $2, 'gh', 't59', (now() at time zone 'utc')::date - 1, 3)", [l.ws, a]);
+    // Named in its handbook: before any calls are counted, it ranks ahead of the tools its words never name.
+    await l.q("update core.agents set handbook = 'Look a PR up with `t50`.' where id = $1", [a]);
   });
   await onBox();
   const names = (await ac.tools(caller()))?.map((t) => t.name) ?? [];
   expect(names).toHaveLength(DIRECT_TOOLS);
-  expect(names).toEqual(expect.arrayContaining(["gh__t59", "core__tool_call", "core__tool_find", "core__tool_schema"]));
+  expect(names).toEqual(expect.arrayContaining(["gh__t59", "gh__t50", "core__tool_call", "core__tool_find", "core__tool_schema"]));
   expect(names).not.toContain("gh__t58");
   // The rest are named in the run's instructions, persisted with its context, their words fenced as data.
   const [prefix] = await l.q("select p.instructions from core.context_prefixes p join core.contexts c on c.prefix_rev = p.rev and c.workspace_id = p.workspace_id where c.work_item = $1", [caller().item]);
