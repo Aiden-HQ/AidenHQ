@@ -549,7 +549,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     input: z.record(z.string(), z.unknown()),
     timeout_s: z.number().int().min(5).max(120),
     wait_until: z.number().int().positive().optional(),
-    target: z.union([z.strictObject({ app: SEEN, path: z.string().max(2000), gen: z.number().int().positive().optional() }), z.strictObject({ url: z.string() })]),
+    target: z.union([z.strictObject({ app: SEEN, tried: z.boolean().optional(), path: z.string().max(2000), gen: z.number().int().positive().optional() }), z.strictObject({ url: z.string() })]),
   });
   add("apps.render", Render, async (call, a) => {
     if (!d.jobs || !d.renderImage) throw new HostRefused("this install renders no pages: it has no computer image");
@@ -563,7 +563,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
         }
       })();
       const v = await viewer(call, a.target.app, a.target.gen);
-      if (!v.address) throw new HostRefused(v.gen === null ? `app ${a.target.app} ${firstDeployPending(v.decl)}` : `app ${a.target.app} isn't running: deploy or restart it first`);
+      if (!v.address) throw new HostRefused(v.gen === null ? `app ${a.target.app} ${firstDeployPending(v.decl, a.target.tried)}` : `app ${a.target.app} isn't running: deploy or restart it first`);
       const origin = `http://${v.address}`;
       at = { url: `${origin}${path}`, origin, network: { app: a.target.app }, as: { app: a.target.app, key: v.key } };
     } else {

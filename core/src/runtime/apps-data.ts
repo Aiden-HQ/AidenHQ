@@ -66,7 +66,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     } else if (call.by) return { key: call.by.agent, module: call.by.module, ...(call.by.app !== undefined ? { app: call.by.app } : {}) };
     throw new HostRefused("this call acts for no agent");
   };
-  const appOf = async (name: string, who: { app?: string }) => {
+  const appOf = async (name: string, who: { app?: string }, tried = false) => {
     const { rows } = await d.store.pool.query(
       `select a.name, a.owner, a.decl, a.address, a.gen from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
        where a.workspace_id = $1 and a.name = $2 and a.enabled`,
@@ -75,7 +75,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     const r = rows[0];
     if (!r) throw new HostRefused(await appGone(d.store, d.ws, name, () => who.app === undefined || who.app === name));
     const decl = Declared.parse(r.decl);
-    return { name: String(r.name), owner: String(r.owner), address: typeof r.address === "string" ? r.address : null, gen: r.gen === null ? null : Number(r.gen), pending: firstDeployPending(decl), ...(decl.api ? { api: decl.api } : {}), ...(decl.checks ? { checks: decl.checks } : {}) };
+    return { name: String(r.name), owner: String(r.owner), address: typeof r.address === "string" ? r.address : null, gen: r.gen === null ? null : Number(r.gen), pending: firstDeployPending(decl, tried), ...(decl.api ? { api: decl.api } : {}), ...(decl.checks ? { checks: decl.checks } : {}) };
   };
   // The app's owner, or the apps platform's own agents (the apps platform's rule for everything an app's people touch).
   const maintains = (call: LiveCall, who: { key: string; module: string; app?: string }, app: { name: string; owner: string }) => {
@@ -85,7 +85,8 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
 
   add("apps.who", z.strictObject({}), async (call) => whoOf(call));
 
-  const Deliver = z.strictObject({ name: NAME, method: z.enum(METHODS), path: z.string().max(2000), body: z.unknown().optional(), role: z.enum(["admin", "member"]).optional() });
+  // `tried`: the module's deploy history holds a deploy of the app (what its first-deploy answer must tell apart).
+  const Deliver = z.strictObject({ tried: z.boolean().optional(), name: NAME, method: z.enum(METHODS), path: z.string().max(2000), body: z.unknown().optional(), role: z.enum(["admin", "member"]).optional() });
   // One request to the app as `agent`, signed for exactly that method and path; `hide` takes the token out of what came back.
   async function send(app: Awaited<ReturnType<typeof appOf>>, agent: string, req: { method: (typeof METHODS)[number]; path: string; body?: unknown; deadline: number }, role: "admin" | "member") {
     if (app.gen === null) throw new HostRefused(`app ${app.name} ${app.pending}`);
@@ -130,9 +131,9 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   }
 
   // `app_query`: GET under the app's `api.reads`, as a read-only identity named for the calling agent, for any agent granted it.
-  add("apps.query", z.strictObject({ name: NAME, path: z.string().max(2000) }), async (call, a) => {
+  add("apps.query", z.strictObject({ tried: z.boolean().optional(), name: NAME, path: z.string().max(2000) }), async (call, a) => {
     const who = await whoOf(call);
-    const app = await appOf(a.name, who);
+    const app = await appOf(a.name, who, a.tried);
     try {
       checkRead({ name: app.name, ...(app.api ? { api: app.api } : {}) }, a.path);
     } catch (e) {
@@ -208,7 +209,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   add("apps.api", Deliver, (call, a) =>
     before(async () => {
       const who = await whoOf(call);
-      const app = await appOf(a.name, who);
+      const app = await appOf(a.name, who, a.tried);
       // An app's own call (through `calls`) acts for its owner on that app alone.
       if (who.app !== undefined && who.app !== a.name) throw new HostRefused(`app ${who.app} acts only on itself, not on app ${a.name}`);
       try {

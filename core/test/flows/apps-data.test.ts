@@ -191,6 +191,11 @@ test("an app no deploy has landed on, or whose module isn't loaded, reads as unk
   await a.q("update core.apps set decl = decl - 'repo' - 'own_repo' where workspace_id = $1 and name = 'tracker'", [a.ws]);
   expect(await a.write("app_restart", { name: "tracker" }, maint)).toMatchObject({ ok: false, detail: expect.stringContaining("does not deploy itself") });
   expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("does not deploy itself") });
+  // A first deploy that was attempted and failed is not "pending": waiting would not change it.
+  await a.mod("insert into <m>.deploys (app, gen, image, kind, state, detail) values ('tracker', 1, 'img', 'deploy', 'failed', 'health check failed')");
+  expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("its first deploy did not get running") });
+  expect(await a.read("app_query", { name: "tracker", path: "/api/read/items" }, maint).then(String, (e: unknown) => String(e))).toContain("its first deploy did not get running");
+  await a.mod("delete from <m>.deploys where app = 'tracker'");
   // A module that isn't loaded right now (restarting, refused) leaves its app unavailable and still listed, not "no enabled app".
   await a.q("update core.modules set state = 'refused', why = 'reload failed' where workspace_id = $1 and name = 'tracker'", [a.ws]);
   expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("module tracker isn't loaded") });

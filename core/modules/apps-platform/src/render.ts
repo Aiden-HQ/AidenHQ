@@ -49,7 +49,7 @@ const nameOf = (input: Record<string, unknown>) => {
 // caller with its own deadline (a deploy's check). Without it a render queues as long as its call lives.
 type Render = { target: { app: string; path: string } | { url: string }; script: string; input: Record<string, unknown>; timeout_s: number; wait_until?: number };
 const render = async (ctx: HostApi, r: Render): Promise<Rendered> => {
-  const o = await ctx.host("apps.render", r);
+  const o = await ctx.host("apps.render", "app" in r.target ? { ...r, target: { ...r.target, tried: !(await neverDeployed(ctx, r.target.app)) } } : r);
   if (!isMap(o)) throw new Error("apps.render gave no answer");
   return { result: o.result, timed_out: o.timed_out === true, log: str(o.log, 2000) };
 };
