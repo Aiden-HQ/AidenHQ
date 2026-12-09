@@ -180,7 +180,7 @@ export function controlServer(cfg: Config, runtime: string) {
   const hasResult = (b: Box) => (b.kind === "session" ? has(dir(b), "result.json") : b.state === "exited");
   // What the box's runner left of its top processes by memory (image/runner/sampler.ts): the box writes it, so it is read as a bounded, linkless file and checked.
   const topProcesses = (b: Box) => {
-    const top = z.array(z.string().max(400)).max(5).safeParse(readConfinedJson(dir(b), SAMPLE_FILE, 8 * 1024));
+    const top = z.array(z.string().max(400).regex(/^[^\u0000]*$/)).max(5).safeParse(readConfinedJson(dir(b), SAMPLE_FILE, 8 * 1024));
     return top.success && top.data.length ? { topProcesses: top.data } : {};
   };
   const view = (b: Box): RunView => ({ id: b.id, gen: b.gen, state: b.state === "created" ? "missing" : b.state, exitCode: b.exitCode, oom: b.oom, ...(b.oom && b.kind === "session" ? topProcesses(b) : {}), hasResult: hasResult(b), startedAt: b.startedAt, finishedAt: b.finishedAt, ...(b.kind === "runner" ? { config: b.config } : {}) });

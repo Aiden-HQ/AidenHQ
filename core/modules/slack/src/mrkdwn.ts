@@ -23,7 +23,8 @@ export function toSlackMrkdwn(text: string, o: { boardUrl?: string; labelled?: b
   const board = boardOrigin(o.boardUrl);
   // Block syntax (headers, tables, bullets, quotes) is read on whole lines; link destinations are set aside so emphasis can't touch them.
   const kept: string[] = [];
-  const hold = (t: string) => `\u0000${kept.push(t) - 1}\u0000`;
+  // A held link carries its label's and destination's held code spans in full, so the one restore below never meets a nested marker.
+  const hold = (t: string) => `\u0000${kept.push(t.replace(/\u0000(\d+)\u0000/g, (_, n: string) => kept[Number(n)]!)) - 1}\u0000`;
   const blocks = (part: string) =>
     part
       .split("\n")

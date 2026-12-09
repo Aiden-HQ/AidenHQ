@@ -11,7 +11,12 @@ const PS = `  PID  PGID   RSS COMMAND
 test("the sample reads the top rows by memory, with the header dropped and a token blanked", () => {
   const top = parseTop(PS);
   expect(top.map((p) => p.rss)).toEqual([3145728, 90000, 1000]);
-  expect(top[0]!.row).toBe("4242  4242 3145728 node /workspace/repo/build.js --token [redacted]");
+  expect(top[0]!.row).toBe("4242  4242 3145728 node /workspace/repo/build.js --token REDACTED");
+});
+
+test("secrets passed on a command line never reach the sample", () => {
+  const [p] = parseTop("5 5 100 deploy --password hunter2 API_KEY=abc123 --api-key=zzz");
+  expect(p!.row).not.toMatch(/hunter2|abc123|zzz/);
 });
 
 test("the recorded sample is the one with the largest top process, so a tick after the kill can't hide the allocator", () => {

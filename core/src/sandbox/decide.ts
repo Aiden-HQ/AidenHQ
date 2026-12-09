@@ -97,7 +97,8 @@ function observed(s: SandboxState, view: RunView | undefined, result: Completion
     return exit(s, { exit: "lost", why: view === undefined ? "missing" : "no_result", checkpoint: null });
   }
   // The runner's result stands even when Docker removed its container (the launcher reads it from the folder).
-  if (result && isSessionResult(result)) return exit(s, result);
+  // A runner that survived the kill keeps its own result, with the sampled processes beside its words.
+  if (result && isSessionResult(result)) return exit(s, view?.oom && view.topProcesses?.length && result.exit === "harness_failed" ? { ...result, why: [result.why, whyText({ why: "oom", top: view.topProcesses })].filter(Boolean).join("; ") } : result);
   if (view?.oom) return exit(s, { exit: "harness_failed", why: "oom", checkpoint, ...(view.topProcesses?.length ? { top: view.topProcesses } : {}) });
   if (s.relaunches < MAX_RELAUNCHES) {
     const gen = s.gen + 1;

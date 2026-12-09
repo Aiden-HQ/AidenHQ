@@ -108,6 +108,12 @@ test("an oom names the processes the runner sampled", () => {
   expect(whyText({ why: "no_result" })).toBe("no_result");
 });
 
+test("a runner that survived the kill keeps its result, with the sampled processes beside its words", () => {
+  const failed = result({ exit: "harness_failed", why: "the harness failed" });
+  const r = run(row(), [{ kind: "observed", view: view(1, "exited", { oom: true, hasResult: true, topProcesses: ["4242 4242 3145728 node x.js"] }), result: failed }]);
+  expect(r.effects).toContainEqual({ kind: "exited", result: { ...failed, why: expect.stringContaining("the harness failed; oom: the box was killed for memory") } });
+});
+
 test("a session result ends the session", () => {
   const done = result();
   const r = run(row(), [{ kind: "observed", view: view(1, "exited", { hasResult: true }), result: done }]);

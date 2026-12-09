@@ -123,8 +123,9 @@ function takesText(field: unknown, root: unknown, depth = 0): boolean {
 // Every drift about the read-only hint says "only reads", so a withdrawn hint is remembered through the tool going
 // missing and coming back.
 const READS = "only reads";
-// A write the vendor's list leaves out while it lists the connection's reads: the sign-in holds read access only, not the
-// vendor's removal of the tool. The connection's problem text says which of the two it is, and how to fix it.
+// A write the vendor's list leaves out while it lists the connection's reads: most likely a sign-in with read access only,
+// not the vendor's removal of the tool. The list says what the sign-in sees, not why, so the connection's problem text words
+// the fix as a try (reconnect with write access) and names the other cause.
 const HIDDEN = "is not offered to this sign-in";
 function drift(c: Connection, t: { tool: string; access: string; signs: string | null }, up: Listed | undefined, before: Listed | undefined, held: string | null, hidden: boolean): string | undefined {
   const sticky = t.access === "read" && c.read_hint === "trust" && (before?.annotations?.readOnlyHint === true || Boolean(held?.includes(READS)));
@@ -467,7 +468,7 @@ export function createToolHost(d: Deps): ToolHost {
       const hidden = all.filter((x) => x.includes(HIDDEN)).map((x) => x.replace(/^tool (\S+) .*$/, "$1"));
       const rest = all.filter((x) => !x.includes(HIDDEN));
       const parts = [
-        ...(hidden.length ? [`this sign-in grants read access only: ${hidden.length} write tool${hidden.length === 1 ? "" : "s"} (${hidden.slice(0, 5).join(", ")}${hidden.length > 5 ? ", ..." : ""}) ${hidden.length === 1 ? "is" : "are"} not offered to it. Reconnect ${name} and allow write access`] : []),
+        ...(hidden.length ? [`${hidden.length} write tool${hidden.length === 1 ? "" : "s"} (${hidden.slice(0, 5).join(", ")}${hidden.length > 5 ? ", ..." : ""}) not offered to this sign-in, which lists the read tools: it was probably granted read access only. Reconnect ${name} and allow write access; if they are still missing then, the vendor removed them`] : []),
         ...(rest.length ? [`${rest.join("; ")}. Update the module to the vendor's current tools, or wait for the vendor to restore them`] : []),
       ];
       const problem = `${DRIFT}${parts.join(". Also: ")}.`;

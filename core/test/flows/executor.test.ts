@@ -215,7 +215,7 @@ test("writes missing beside listed reads read as a read-only sign-in, not a vend
   expect(held.map((r) => r.drift)).toEqual(expect.arrayContaining(["tool send_message is not offered to this sign-in"]));
   expect(held.some((r) => String(r.drift).includes("gone upstream"))).toBe(false);
   const [conn] = await w.q("select problem from core.connections where name = 'exmail'");
-  expect(conn.problem).toContain("this sign-in grants read access only");
+  expect(conn.problem).toContain("it was probably granted read access only");
   expect(conn.problem).toContain("Reconnect exmail and allow write access");
   // One write the vendor drops while the others stay is the vendor's removal.
   v.state.tools = structuredClone(TOOLS).filter((t) => t.name !== "send_message");

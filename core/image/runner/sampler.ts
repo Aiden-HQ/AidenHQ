@@ -11,6 +11,11 @@ const KEEP = 3;
 const TOP = 3;
 const ROW = 300;
 
+// The legacy sampler's blanking: long-form secret options (`--token x`, `--password=x`) and `NAME_TOKEN=value` words.
+const SECRET_OPTION = /--(credential|token|password|passwd|pass|secret|api-key|apikey|auth|access-token|client-secret)[= ][^ ]*/g;
+const SECRET_WORD = /[A-Za-z0-9_]*(TOKEN|KEY|SECRET|PASSWORD|PASS)=[^ ]*/g;
+const blank = (s: string) => redact(s).replace(SECRET_OPTION, "--$1 REDACTED").replace(SECRET_WORD, "REDACTED");
+
 /** The processes `ps -eo pid,pgid,rss,args --sort=-rss` lists, largest first: header and malformed rows dropped, credentials blanked, rows cut. */
 export const parseTop = (text: string, top = TOP): { rss: number; row: string }[] =>
   text
@@ -18,7 +23,7 @@ export const parseTop = (text: string, top = TOP): { rss: number; row: string }[
     .map((l) => l.trim())
     .filter((l) => /^\d+\s+\d+\s+\d+\s/.test(l))
     .slice(0, top)
-    .map((l) => ({ rss: Number(l.split(/\s+/)[2]), row: redact(l).slice(0, ROW) }));
+    .map((l) => ({ rss: Number(l.split(/\s+/)[2]), row: blank(l).slice(0, ROW) }));
 
 /** The retained sample whose top process is largest, as the rows to record. */
 export const bestOf = (samples: { rss: number; row: string }[][]): string[] =>
