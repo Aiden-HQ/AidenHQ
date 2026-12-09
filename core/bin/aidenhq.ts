@@ -10,7 +10,9 @@
 //   open --release <r>          insert core_meta.reopened for <r> (idempotent) and wake the held kernel
 //   ready                       exit 0 when the kernel is open and ready
 //   sandbox-args official [-- <cmd...>]   print, as JSON, the bwrap argv the bundled worker's sandbox builds for <cmd>
-//   provision [--gate] [--generate f,..] [--empty f,..] [--shared f,..] [--identity-keys] [<adapter>...]   create the vault files a container mounts (adapter bearers, the send key, the gate's secret and key, module services' keys)
+//   provision [--gate] [--generate f,..] [--empty f,..] [--shared f,..] [--identity-keys] [--prune] [<adapter>...]   make the secrets a container needs
+//                               (the kernel's keys, adapter bearers, the send key, the gate's secret and key, module services' keys) and write each
+//                               mounted file from the vault; --prune removes the folder's other files the vault holds
 //   setup-link [--hash h] [--email e] [--name n]   a one-time /setup?token= path (--hash stores the caller's own token hash instead)
 //   reset <email>               end the account's sessions, clear its authenticator, print a setup link bound to its email
 //   verify --from <legacy root> [--pc-schema s] [--warehouse-url u | --no-warehouse]   check the imported core against the frozen legacy stores
@@ -162,7 +164,7 @@ switch (cmd) {
     const valued = new Set(["--generate", "--empty", "--shared"]);
     const list = (f: string) => (args[args.indexOf(f) + 1] ?? "").split(",").filter(Boolean);
     const adapters = args.filter((a, i) => !a.startsWith("--") && !valued.has(args[i - 1] ?? ""));
-    const made = await runProvision(process.env, { gate: args.includes("--gate"), adapters, generate: args.includes("--generate") ? list("--generate") : [], empty: args.includes("--empty") ? list("--empty") : [], shared: args.includes("--shared") ? list("--shared") : [], identityKeys: args.includes("--identity-keys") });
+    const made = await runProvision(process.env, { gate: args.includes("--gate"), adapters, generate: args.includes("--generate") ? list("--generate") : [], empty: args.includes("--empty") ? list("--empty") : [], shared: args.includes("--shared") ? list("--shared") : [], identityKeys: args.includes("--identity-keys"), prune: args.includes("--prune") });
     console.log(made.length ? `provisioned ${made.join(", ")}` : "nothing to provision");
     break;
   }

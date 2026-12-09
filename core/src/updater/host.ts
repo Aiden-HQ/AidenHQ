@@ -291,7 +291,9 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       if (!kernelImage) throw new Error(`${release.release} pins no kernel image`);
       const files = [...(plan.generated.length ? ["--generate", plan.generated.join(",")] : []), ...(plan.empty.length ? ["--empty", plan.empty.join(",")] : []), ...(plan.shared.length ? ["--shared", plan.shared.join(",")] : []), ...(plan.identity ? ["--identity-keys"] : [])];
       const key = masterKeyFile(paths);
-      await ok(["docker", "run", "--rm", "--user", `${UID}:${UID}`, "--network", network, "--env-file", join(paths.opt, "kernel.env"), "-e", `AIDENHQ_SECRETS=${paths.secrets}`, "-e", `AIDENHQ_MASTER_KEY_FILE=${key}`, "-v", `${paths.secrets}:${paths.secrets}`, "-v", `${key}:${key}:ro`, kernelImage, "provision", ...(plan.gate ? ["--gate"] : []), ...files, ...plan.adapters], "provisioning the vault files");
+      // Only once the old encrypted vault is gone from the folder is anything there a copy (`--prune`).
+      const prune = (await run(["mountpoint", "-q", paths.secrets])).code !== 0 ? ["--prune"] : [];
+      await ok(["docker", "run", "--rm", "--user", `${UID}:${UID}`, "--network", network, "--env-file", join(paths.opt, "kernel.env"), "-e", `AIDENHQ_SECRETS=${paths.secrets}`, "-e", `AIDENHQ_MASTER_KEY_FILE=${key}`, "-v", `${paths.secrets}:${paths.secrets}`, "-v", `${key}:${key}:ro`, kernelImage, "provision", ...(plan.gate ? ["--gate"] : []), ...files, ...prune, ...plan.adapters], "provisioning the vault files");
     }
     for (const v of volumeOwners(release, enabled)) await ownVolume(release, v);
     const workspace = plan.adapters.length ? await workspaceId() : undefined;
@@ -325,7 +327,6 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     writeWhole(composeFile, compose_);
     writeWhole(current, `${JSON.stringify(release)}\n`);
     for (const d of placed.disabled) await o.disabled?.(d.module, d.service, d.reason);
-    if (provision) await pruneSecretFiles(compose_).catch((e: unknown) => console.error("updater: removing unmounted secret files failed", e));
   }
 
   // Every service of the release but Postgres, stopped (the kernel drains in its grace period).
@@ -340,17 +341,6 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     if (has.out.trim() !== "t") return null;
     const r = await inPg(`psql -U ${USER} -d ${DB} -tAc "select name from core.secrets"`, "reading the vault's names");
     return new Set(r.out.split("\n").map((l) => l.trim()).filter(Boolean));
-  }
-
-  // The files folder keeps only what a container mounts: any other file whose secret the vault holds is a copy left on disk (one the
-  // vault took in, the old file vault's) and goes. Never while the old encrypted folder is mounted there: that is the old vault itself.
-  async function pruneSecretFiles(compose: string) {
-    if (!existsSync(paths.secrets) || (await run(["mountpoint", "-q", paths.secrets])).code === 0) return;
-    const names = await secretNames();
-    if (!names) return;
-    const doc = z.object({ services: z.record(z.string(), z.object({ volumes: z.array(z.string()).optional() })) }).parse(JSON.parse(compose.slice(HEADER.length)));
-    const mounted = new Set(Object.values(doc.services).flatMap((x) => x.volumes ?? []).filter((v) => v.startsWith(`${paths.secrets}/`)).map((v) => v.slice(paths.secrets.length + 1).split(":")[0]));
-    for (const name of secretFiles(paths.secrets)) if (!mounted.has(name) && names.has(name)) rmSync(join(paths.secrets, name), { force: true });
   }
 
   // Whether docker has the gVisor runtime registered (the installer's daemon.json does it when runsc is installed).

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runProvision } from "../src/lifecycle/index.ts";
 import { vaultWorld } from "./vault-world.ts";
@@ -37,6 +37,14 @@ test("provision makes the kernel's keys, the adapter's bearer, the send key pair
     v = await w.vault();
     expect([v.get("secrets/telegram/telegram_api_id"), v.get("telegram_tdlib_key")]).toEqual(["12345", tdlib]);
     expect(readFileSync(join(w.dir, "secrets/telegram/telegram_api_id"), "utf8")).toBe("12345");
+    await v.close();
+    // A file the vault took in that no container mounts goes with --prune; the mounted ones, and a file it holds no secret for, stay.
+    writeFileSync(join(w.dir, "auth_secret"), "from-the-installer");
+    writeFileSync(join(w.dir, "stray"), "");
+    await runProvision(w.env, { gate: true, adapters: [spec], prune: true });
+    expect(["auth_secret", "stray", "gate/secret", "secrets/telegram/telegram_api_id"].map((n) => existsSync(join(w.dir, n)))).toEqual([false, true, true, true]);
+    v = await w.vault();
+    expect(v.get("auth_secret")).toBe("from-the-installer");
     await v.close();
   } finally {
     await w.db.drop();

@@ -4,7 +4,7 @@
 // same code the kernel uses at first use, the apps gate's secret and key, module services' keys), and writes each mounted file
 // from the vault (empty while a pasted one is unset).
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
-import { chmodSync } from "node:fs";
+import { chmodSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { adapterKeys } from "../modhost/index.ts";
 import { withVault } from "./links.ts";
@@ -14,10 +14,14 @@ type Env = Record<string, string | undefined>;
 /** The secrets the kernel cannot start without besides `auth_secret` (the installer's, or a cutover's from the old install). */
 const KERNEL_KEYS = ["agent_token_key", "receipt_secret"];
 
-export function runProvision(env: Env, o: { gate: boolean; adapters: string[]; generate?: string[]; empty?: string[]; shared?: string[]; identityKeys?: boolean }): Promise<string[]> {
+/** `prune`: every other file of the folder whose secret the vault holds goes (a copy the vault took in, the installer's or a cutover's);
+ * never while the old encrypted vault is mounted there, so the updater asks for it only when it is not. */
+export function runProvision(env: Env, o: { gate: boolean; adapters: string[]; generate?: string[]; empty?: string[]; shared?: string[]; identityKeys?: boolean; prune?: boolean }): Promise<string[]> {
   const dir = env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets";
-  return withVault(env, (vault) => {
+  return withVault(env, (v) => {
     const made: string[] = [];
+    const mounted = new Set<string>();
+    const vault = { ...v, project: (name: string) => (mounted.add(name), v.project(name)) };
     const mint = (name: string, make: () => string) => {
       if (vault.get(name) === undefined) void vault.put(name, make());
     };
@@ -62,6 +66,7 @@ export function runProvision(env: Env, o: { gate: boolean; adapters: string[]; g
       chmodSync(join(dir, "identity/keys.json"), 0o640);
       made.push("identity keys");
     }
+    if (o.prune) for (const name of vault.list()) if (!mounted.has(name)) rmSync(join(dir, name), { force: true });
     return made;
   });
 }
