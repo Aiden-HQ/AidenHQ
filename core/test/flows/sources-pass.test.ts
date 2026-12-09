@@ -303,13 +303,44 @@ test("rate limit honours Retry-After, errors back off to 1 h", () =>
     const sc = await s.scope();
     const wait = new Date(sc.next_at).getTime() - s.now().getTime();
     expect(wait).toBeGreaterThan(2 * HOUR - MIN);
-    expect(sc.fails).toBe(1);
+    // A rate limit is the vendor's pacing, not a failure in a row: it is shown, and does not back the scope off.
+    expect(sc.fails).toBe(0);
+    expect(sc.last_error).toBe("rate limited");
     // The failed pass records the retry deadline it scheduled, so a fleet read does not call a vendor's wait a stall.
     const retry = (await s.w.q("select next_at < $1 as early from src_meta.ingest_run where source = 'test' and scope = 'acct/c1' and error is not null order by finished_at desc limit 1", [s.now()]))[0];
     expect(retry.early).toBe(false);
+    v.script.push(() => "throw");
+    s.w.clock.offsetMs += 2 * HOUR + 2 * MIN;
+    await until("a plain failure", async () => (await s.scope()).fails === 1 && (await s.scope()).live_run === null);
     expect(backoff(30, 60_000)).toBe(HOUR);
     expect(backoff(1, 60_000)).toBe(60_000);
     expect(backoff(3, 60_000, 1000)).toBe(240_000);
+  }), 30_000);
+
+test("a rate limit holds the account's other scopes for the same wait, and the next good page clears it", () =>
+  run({ scopes: ["c1", "c2", "c3"].map((scope) => ({ scope, retire: "keep" as const, requiredBy: ["intake"] })) }, async (s, v) => {
+    await s.connect();
+    for (const c of ["c1", "c2", "c3"]) await s.idle(c);
+    // Only c1 is due: the others would poll in 30 minutes.
+    await s.w.q("update core.source_scopes set next_at = now() + interval '30 minutes' where scope in ('c2', 'c3')");
+    await s.w.q("update core.source_scopes set next_at = now() where scope = 'c1'");
+    v.script.push(() => ({ rateLimited: { retryAfterMs: 2 * HOUR } }));
+    s.w.clock.offsetMs += MIN;
+    await until("c1 was limited", async () => (await s.scope("c1")).last_error === "rate limited");
+    for (const c of ["c1", "c2", "c3"]) expect(new Date((await s.scope(c)).next_at).getTime() - s.now().getTime()).toBeGreaterThan(2 * HOUR - 2 * MIN);
+    expect((await s.scope("c2")).last_error).toBeNull();
+  }), 30_000);
+
+test("a pause asked on a good page holds the account's other scopes too, and a sibling's pass does not end it early", () =>
+  run({ scopes: ["c1", "c2"].map((scope) => ({ scope, retire: "keep" as const, requiredBy: ["intake"] })) }, async (s, v) => {
+    await s.connect();
+    for (const c of ["c1", "c2"]) await s.idle(c);
+    await s.w.q("update core.source_scopes set next_at = now() + interval '30 minutes' where scope = 'c2'");
+    await s.w.q("update core.source_scopes set next_at = now() where scope = 'c1'");
+    v.script.push(() => ({ page: { items: [], done: true, unread: true, retryAfterMs: 2 * HOUR } }));
+    s.w.clock.offsetMs += MIN;
+    await until("c1 paused", async () => new Date((await s.scope("c1")).next_at).getTime() - s.now().getTime() > 2 * HOUR - 2 * MIN);
+    expect(new Date((await s.scope("c2")).next_at).getTime() - s.now().getTime()).toBeGreaterThan(2 * HOUR - 2 * MIN);
   }), 30_000);
 
 test("consecutive authorization refusals back off into one needs-authorization state; a good pass or a reconnect resumes", () =>
