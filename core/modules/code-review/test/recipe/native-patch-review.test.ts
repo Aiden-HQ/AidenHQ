@@ -202,6 +202,17 @@ test("what the caller typed never reaches an evidence line: a newline and a fake
   }
 });
 
+test("codex exiting 0 without a verdict keeps the engine's own error in the cause", { timeout: 240_000 }, async (t) => {
+  const { repo, base } = repoWith({ "a.txt": (v) => `a${v}\n` });
+  // The first request is refused (codex retries it), the second answers without a review verdict: codex exits 0 with its error event and no verdict.
+  const model = await endpoint([1], undefined, undefined, undefined, [], () => false, { failStatus: 403, answer: "I cannot review this." });
+  try {
+    const r = await review(repo, base, ["a.txt"], model);
+    if (!r) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
+    assert.match(String(r.cause ?? r.incomplete), /codex review gave no review: .*unexpected status 403 Forbidden: rejected/);
+  } finally { model.close(); }
+});
+
 test("a finding on a file the change deletes, or makes a link, is kept file-level; a path outside the change is dropped", () => {
   const { repo, base } = repoWith({ "gone.txt": (v) => (v ? "x\n" : "one\ntwo\nthree\n"), "l": (v) => (v ? "y\n" : "target\n") });
   sh(repo, "rm", "-q", "gone.txt"); rmSync(join(repo, "l")); symlinkSync("gone.txt", join(repo, "l")); sh(repo, "add", "."); sh(repo, "commit", "-qm", "delete and link");
