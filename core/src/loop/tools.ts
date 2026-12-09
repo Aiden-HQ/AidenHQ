@@ -118,7 +118,7 @@ function noticeOf(p: z.infer<typeof NotifyArgs>, kind: z.infer<typeof AgentNotic
 const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   task_create: coreTool({
     access: "write", fenced: false,
-    text: "Create a task for an agent (`assignee`: its key or name; `me` is yourself) or the owner (`assignee: \"owner\"`; left out, the task goes to the owner's board, for what the owner must read), with a clear title and what done looks like. First look for one already doing the work (task_search, with `closed: true` for finished ones): add to an open one with task_comment, and take up a closed one you asked for with task_comment and `reopen: true`. `markers` (such as source:<conversation>) let a later run find it with task_search. `marker` makes the filing idempotent, a stable key for the item (source:slack:<channel>:<ts>, brief:<date>): when a task already carries it (else one of `related_markers`, the markers of other tasks for the same item), open or, with `dedupe_closed: true`, done or cancelled, that task comes back (`deduplicated`) instead of a new one, so nothing the owner closed is filed again. `labels` file it with those labels. `priority` (none, low, medium, high, urgent) only when it is known; left out, the task has none. The task is filed as a child of this one; `parent` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.",
+    text: `Create a task for an agent (\`assignee\`: its key or name; \`me\` is yourself) or the owner (\`assignee: "owner"\`; left out, the task goes to the owner's board, for what the owner must read), with a clear title and what done looks like. First look for one already doing the work (task_search, with \`closed: true\` for finished ones): add to an open one with task_comment, and take up a closed one you asked for with task_comment and \`reopen: true\`. \`markers\` (such as source:<conversation>) let a later run find it with task_search. \`marker\` makes the filing idempotent, a stable key for the item (source:slack:<channel>:<ts>, brief:<date>): when a task already carries it (else one of \`related_markers\`, the markers of other tasks for the same item), open or, with \`dedupe_closed: true\`, done or cancelled, that task comes back (\`deduplicated\`) instead of a new one, so nothing the owner closed is filed again. \`labels\` file it with those labels. \`priority\` (none, low, medium, high, urgent) only when it is known; left out, the task has none. From the Fleet Steward or work under a task it holds or filed, a task for the owner needs ${OWNER_CALL_DOC.replace("Without it the Fleet Steward decides", "without it the Steward decides and acts itself")}. The task is filed as a child of this one; \`parent\` (a task number) files it under another of your tasks instead, such as the original task a check-in looks after.`,
     schema: z.object({
       title: z.string().min(1).max(200),
       body: z.string().max(20_000).optional(),
@@ -131,6 +131,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       labels: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
       priority: z.enum(PRIORITIES).optional(),
       parent: Num.optional(),
+      owner: OwnerCall.optional(),
     }),
     run: async ({ e, a, store, ws, name }, p) => {
       // As in legacy: the parent is this run's task or one assigned to the caller, never someone else's.
@@ -146,6 +147,11 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       const held = named === undefined ? await ownerHolder(store, ws) : await resolveHolder(store, ws, named, a.agent);
       if (!("found" in held)) return error(held.code, held.error);
       const assignee = held.found;
+      // A task on the owner's board from fleet work is the same word to the owner as a notice or a question: it passes the same gate.
+      if ("user" in assignee) {
+        const bad = await store.tx((tx) => ownerGate(tx, ws, { task: a.task, agent: a.agent, call: p.owner, asks: true }));
+        if (bad) return error(bad.code, bad.why);
+      }
       // The push gate, asked when the task is filed (security work only): a fix task for a repo whose security fix PRs are off would
       // be built and refused at its push. For an agent it is refused here, naming where the finding goes; for the owner (where the
       // refusal sends it) the task is filed as asked, deduplicated only by the agent's own `marker` (a repo is not a finding).

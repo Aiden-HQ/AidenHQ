@@ -189,6 +189,12 @@ test("an owner call reaches the owner only while live state backs it", async () 
         call("n6", "core__ask", { question: "Raise task_usd so #1 can publish?", owner: { class: "limit", setting: "task_usd", task: 1 } }),
         // One-tap answers ask something, whatever the kind says.
         call("n7", "core__notify", { kind: "info", text: "Add the legacy label to #3668?", actions: ["Add it", "Leave it"] }),
+        // A limit call names the capped task; the day and month limits page the owner from the core.
+        call("n8", "core__ask", { question: "Raise task_usd?", owner: { class: "limit", setting: "task_usd" } }),
+        call("n9", "core__ask", { question: "Raise the day limit?", owner: { class: "limit", setting: "spend_day_usd" } }),
+        // A task on the owner's board is the same word to the owner: the same gate.
+        call("n10", "core__task_create", { title: "Merge PR #7 by hand", assignee: "owner" }),
+        call("n11", "core__task_create", { title: "Reconnect mail", assignee: "owner", owner: { class: "access", connection: "github" } }),
       ),
     },
     { events: answer("Done.") },
@@ -206,6 +212,10 @@ test("an owner call reaches the owner only while live state backs it", async () 
   // Task #1 (this run's own) has spent nothing: its cap is not what holds it.
   expect(said[7]).toContain("not at the cap");
   expect(said[8]).toContain("not_owner_only");
+  expect(said[9]).toContain("task_required");
+  expect(said[10]).toContain("not_owner_only");
+  expect(said[11]).toContain("not_owner_only");
+  expect(said[12]).toContain("reports nothing the owner must fix");
   const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
   expect(told).toEqual([
     { text: "Slack lost its credential: reconnect it.", subject: "connection:slack" },
@@ -320,10 +330,11 @@ test("a decision deep in fleet work (a task an engineer filed under the Steward'
   expect(texts(l, iris).at(-1)).toContain("not_owner_only");
 
   // The same decision on the owner's own task reaches them: the owner asked for that work.
-  l.replyAs(iris, { events: calls(call("m2", "core__notify", { kind: "decision", text: "Deploy the calendar change now?" })) }, { events: answer("Asked.") });
+  l.replyAs(iris, { events: calls(call("m2", "core__notify", { kind: "decision", text: "Deploy the calendar change now?" }), call("m3", "core__task_create", { title: "Review the calendar change", assignee: "owner" })) }, { events: answer("Asked.") });
   const owners = await l.task(iris, { title: "Ship the calendar change" });
   await l.settled(owners);
-  expect(texts(l, iris).at(-1)).toContain("queued for the owner");
+  expect(texts(l, iris).at(-2)).toContain("queued for the owner");
+  expect(texts(l, iris).at(-1)).toContain("created task");
   expect((await l.events("notice.owner")).length).toBe(1);
 }, 30_000);
 

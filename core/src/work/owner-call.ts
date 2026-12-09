@@ -10,7 +10,7 @@ import type { Tx } from "../store/index.ts";
 //   access: a sign-in, credential, single sign-on or permission on a connection. It holds when the connection is not
 //     connected (and no page about it reached the owner since it last worked), reports the named `need`, or the named
 //     failing `write` on it is still the latest word on that write.
-//   limit: one of the owner's money limits (writers: owner). For `task_usd` naming a task, the task must really be at its cap.
+//   limit: `task_usd` raised for a named task, which must really be at its cap (the day and month limits page the owner from the core).
 //   grant: "no agent can do this", checked against the grants and always answered with the way that is not the owner's
 //     hands: the agents that hold the tool, a grant proposed through core.change_authority, or a product gap to file.
 //   security: a secret exposed or an agent outside its grants: an alert only, never a question. Lost data is the fleet's to
@@ -42,7 +42,7 @@ export const signinPageKey = (ws: WorkspaceId, signin: string): string => `core.
 
 /** One line for a tool's text: the field and its classes. */
 export const OWNER_CALL_DOC =
-  "`owner`: only when the owner alone can act, checked against live state: `{class: access, connection, need?, write?}` (a sign-in, credential, single sign-on or permission: the connection is not connected, reports `need`, or the failing `write` id is still its latest word), `{class: limit, setting, task?}` (their money limits) or `{class: grant, connection, tool}` (\"no agent can\": answered with who holds the tool, or how to get it), or on an alert with no answers `{class: security, signal: secret_exposed|outside_grants}`. Without it the Fleet Steward decides";
+  "`owner`: only when the owner alone can act, checked against live state: `{class: access, connection, need?, write?}` (a sign-in, credential, single sign-on or permission: the connection is not connected, reports `need`, or the failing `write` id is still its latest word), `{class: limit, setting: task_usd, task}` (a task at its cap; the day and month limits page the owner from the core) or `{class: grant, connection, tool}` (\"no agent can\": answered with who holds the tool, or how to get it), or on an alert with no answers `{class: security, signal: secret_exposed|outside_grants}`. Without it the Fleet Steward decides";
 
 const HEADROOM_USD = 1;
 const DAY_MS = 86_400_000;
@@ -70,7 +70,9 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
     return notOwners(held.length ? `${held.join(", ")} ${held.length > 1 ? "hold" : "holds"} ${named}: hand it to ${held.length > 1 ? "one of them" : "it"} with task_create` : `no agent holds ${named}: propose the grant with core.change_authority, whose review brings the owner what is theirs`);
   }
   if (call.class === "limit") {
-    if (call.setting !== "task_usd" || call.task === undefined) return undefined;
+    // The day and month limits are the core's to tell the owner about when reached; task_usd names the capped task, checked below.
+    if (call.setting !== "task_usd") return notOwners(`the core tells the owner itself when ${call.setting} is reached; nothing to ask`);
+    if (call.task === undefined) return refuse("task_required", "name the capped `task` (its number): raising task_usd matters only to a task that is at the cap");
     const t = (await tx.query("select id, chat_agent is not null or exists (select 1 from core.subscriptions b where b.workspace_id = $1 and b.task_id = t.id) as standing from core.tasks t where workspace_id = $1 and number = $2", [ws, call.task])).rows[0];
     if (!t) return refuse("unknown_task", `no task #${call.task}`);
     // A chat's or a feed's cap is per owner-day, which this whole-life count doesn't read: its call stands.
