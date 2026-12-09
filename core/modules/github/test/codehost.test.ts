@@ -1049,17 +1049,21 @@ test("a head's check contexts are read past the first hundred, so a re-run's new
   const first = { pageInfo: { hasNextPage: true, endCursor: "K1" }, nodes: [run("ci-required", 1, "FAILURE"), ...Array.from({ length: 99 }, (_, i) => run(`check-${i}`, 100 + i, "SUCCESS"))] };
   // The newer run of a name wins by its id; an informational red one on the same later page does not gate.
   const rest = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [run("ci-required", 500, "SUCCESS"), run("legacy-tree", 501, "FAILURE", false)] };
-  const state = (headAfter?: string) => {
+  const state = (headAfter?: string, moved = false) => {
     const s = mergeState({ checks: [] });
     const pr = s.data.repository.pullRequest;
-    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: headAfter === "K1" ? rest : first } } }] } } } } };
+    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, commits: { nodes: [{ commit: { oid: headAfter === "K1" && moved ? "b".repeat(40) : HEAD, statusCheckRollup: { contexts: headAfter === "K1" ? rest : first } } }] } } } } };
   };
+  let moved = false;
   w.vendor.state.answer = (r) => {
     if (path(r) !== "/graphql") return { status: 404 };
     const { headAfter } = z.object({ variables: z.object({ headAfter: z.string().nullish() }) }).parse(json(r)).variables;
-    return { status: 200, body: state(headAfter ?? undefined) };
+    return { status: 200, body: state(headAfter ?? undefined, moved) };
   };
   expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge", method: "squash", via: "direct" } } });
+  // A head that moved between pages leaves the rollup cut, so no other commit's checks judge it.
+  moved = true;
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "fail", why: expect.stringContaining("more than 100 checks on its head") } } });
 }, 60_000);
 
 test("a base's check contexts are read past the first hundred, so its aggregate gate on a later page is seen coming", async () => {
@@ -1071,7 +1075,7 @@ test("a base's check contexts are read past the first hundred, so its aggregate 
   const state = (baseAfter?: string) => {
     const s = mergeState({ checks: [{ name: "lint", conclusion: "SUCCESS" }] });
     const pr = s.data.repository.pullRequest;
-    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, baseRef: { target: { statusCheckRollup: { contexts: baseAfter === "B1" ? rest : first } } } } } } };
+    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, baseRef: { target: { oid: "c".repeat(40), statusCheckRollup: { contexts: baseAfter === "B1" ? rest : first } } } } } } };
   };
   w.vendor.state.answer = (r) => {
     if (path(r) !== "/graphql") return { status: 404 };

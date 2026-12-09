@@ -103,15 +103,16 @@ const CHECK_PAGES = 20;
 
 /** A rollup's check contexts read to their end (or `CHECK_PAGES` more pages): a re-run adds a context per attempt, so the
  *  newest run of a name may sit past the first hundred. A rollup left with `hasNextPage` is what the merge rule refuses on. */
-async function allContexts(gh: GitHub, at: { owner: string; name: string; number: number }, rollup: NonNullable<Rollup>, cursor: "headAfter" | "baseAfter"): Promise<NonNullable<Rollup>> {
+async function allContexts(gh: GitHub, at: { owner: string; name: string; number: number; oid?: string | null | undefined }, rollup: NonNullable<Rollup>, cursor: "headAfter" | "baseAfter"): Promise<NonNullable<Rollup>> {
   let contexts = rollup.contexts;
   for (let page = 0; page < CHECK_PAGES && contexts.pageInfo?.hasNextPage; page++) {
     const after = contexts.pageInfo?.endCursor;
     if (!after) break;
     const pr = MergeState.parse(await gh.graphql("merge_state", { ...at, [cursor]: after })).repository?.pullRequest;
-    const next = cursor === "headAfter" ? pr?.commits?.nodes[0]?.commit.statusCheckRollup?.contexts : pr?.baseRef?.target?.statusCheckRollup?.contexts;
-    if (!next) break;
-    contexts = { pageInfo: next.pageInfo ?? { hasNextPage: false }, nodes: [...contexts.nodes, ...next.nodes] };
+    const commit = cursor === "headAfter" ? pr?.commits?.nodes[0]?.commit : pr?.baseRef?.target;
+    // The branch moved between pages: mixing its checks in would judge one commit by another's. A cut rollup makes the rule refuse.
+    if (!commit?.statusCheckRollup || (at.oid && commit.oid !== at.oid)) break;
+    contexts = { pageInfo: commit.statusCheckRollup.contexts.pageInfo ?? { hasNextPage: false }, nodes: [...contexts.nodes, ...commit.statusCheckRollup.contexts.nodes] };
   }
   return { ...rollup, contexts };
 }
@@ -127,9 +128,9 @@ async function mergeStateOf(gh: GitHub, owner: string, name: string, number: num
     pr.latestOpinionatedReviews = { pageInfo: more.pageInfo ?? { hasNextPage: false }, nodes: [...pr.latestOpinionatedReviews.nodes, ...more.nodes] };
   }
   const head = pr?.commits?.nodes[0]?.commit;
-  if (head?.statusCheckRollup) head.statusCheckRollup = await allContexts(gh, { owner, name, number }, head.statusCheckRollup, "headAfter");
+  if (head?.statusCheckRollup) head.statusCheckRollup = await allContexts(gh, { owner, name, number, oid: head.oid }, head.statusCheckRollup, "headAfter");
   const base = pr?.baseRef?.target;
-  if (base?.statusCheckRollup) base.statusCheckRollup = await allContexts(gh, { owner, name, number }, base.statusCheckRollup, "baseAfter");
+  if (base?.statusCheckRollup) base.statusCheckRollup = await allContexts(gh, { owner, name, number, oid: base.oid }, base.statusCheckRollup, "baseAfter");
   if (!pr?.files?.pageInfo.hasNextPage) return state;
   const nodes: { path: string; changeType: string }[] = [];
   let page = 1;
