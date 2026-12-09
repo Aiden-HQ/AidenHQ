@@ -544,7 +544,7 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
 
 // ---- schedules
 
-const PcRoutine = z.object({ id: z.string(), status: z.string(), last_fired: z.date().nullable() });
+const PcRoutine = z.object({ id: z.string(), status: z.string(), triggers: z.array(z.object({ cron: z.string().nullable(), last_fired: z.coerce.date().nullable() })) });
 // A routine with no cron (an event or after-connect routine) has no slot to carry.
 const SchedRow = z.object({ id: z.uuid(), cron: z.string().nullable(), tz: z.string().nullable() }).loose();
 
@@ -563,7 +563,8 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
     (
       await tx.query(
         `select r.id::text as id, r.status,
-                (select max(t.last_fired_at) from ${pc}.routine_triggers t where t.routine_id = r.id and t.kind = 'schedule') as last_fired
+                coalesce((select json_agg(json_build_object('cron', t.cron_expression, 'last_fired', t.last_fired_at)) from ${pc}.routine_triggers t
+                          where t.routine_id = r.id and t.kind = 'schedule'), '[]') as triggers
          from ${pc}.routines r`,
       )
     ).rows.map((x) => PcRoutine.parse(x)),
@@ -604,9 +605,15 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
         const out = await saveIfDiffers(ctx, { kind: "schedule", schedule: s.id, field: "paused" }, true);
         if (typeof out === "object" && "refused" in out) issues.push({ kind: "schedule", ref: routineKey, why: out.refused });
       }
-      if (r.last_fired && s.cron && s.tz) {
-        const next = nextSlot(s.cron, s.tz, r.last_fired);
-        await ctx.store.tx((tx) => tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [ws, s.id, r.last_fired, next]));
+      // Each line stands where its own legacy trigger (the same cron) stood; a lone line, where the routine's lone trigger did. A
+      // trigger that never fired, or a line with none of its own, starts as a new line does.
+      // Legacy kept a replaced trigger (disabled, same cron): among those of one cron the latest firing is where the line stood.
+      const same = r.triggers.filter((t) => t.cron === s.cron);
+      const own = same.length ? same : lines.length === 1 && r.triggers.length === 1 ? r.triggers : [];
+      const fired = own.map((t) => t.last_fired).reduce<Date | null>((a, b) => (b && (!a || b > a) ? b : a), null);
+      if (fired && s.cron && s.tz) {
+        const next = nextSlot(s.cron, s.tz, fired);
+        await ctx.store.tx((tx) => tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [ws, s.id, fired, next]));
       }
     }
     counts.imported++;

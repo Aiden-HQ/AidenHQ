@@ -24,7 +24,12 @@ const REVIEW = (verdict: "pass" | "wait") => ({
 });
 const mint = (installed: boolean): ((api: string) => AppMint) => () => ({ token: async () => (installed ? { token: "app-token", app: "12345" } : undefined), forget() {} });
 const pull = (o: { head?: string; state?: string; labels?: string[] } = {}) => ({ state: o.state ?? "open", labels: (o.labels ?? []).map((name) => ({ name })), head: { sha: o.head ?? HEAD, repo: { full_name: "acme/api" } } });
-const approve = (w: GithubWorld, args: Record<string, unknown>) => w.call("pr_approve", { repo: "acme/api", number: 7, head: HEAD, ask: "ship:1", ...args }, CONN);
+// Ship's own filing: a module call made as its agent (the world's agent stands in as Ship's), never an agent's run.
+let filed = 0;
+const approve = async (w: GithubWorld, args: Record<string, unknown>) => {
+  await w.h.q("update core.agents set module = 'ship' where id = $1", [w.agent]);
+  return w.h.core.writes.moduleWrite(w.h.ws, { module: "ship", agent: "assistant", authority: "external", key: `approve-${++filed}`, gated: true, connection: CONN, tool: "pr_approve", args: { repo: "acme/api", number: 7, head: HEAD, ask: "ship:1", ...args } });
+};
 // GitHub as the test plays it: the PR, and each review by id with its state.
 const answers = (w: GithubWorld, o: { pr?: ReturnType<typeof pull>; reviews?: Record<string, { status?: number; state?: string }> } = {}) => {
   w.vendor.state.answer = (r) => {
@@ -55,6 +60,15 @@ test("an approval is the App's review at the head, dismissing its own earlier on
   // A PR that moved on is never approved at the old head.
   expect(await approve(w, { head: "d".repeat(40) })).toMatchObject({ kind: "refused", why: expect.stringContaining("moved") });
   expect(sent(w)).toHaveLength(2);
+}, 90_000);
+
+test("an agent's run never files an approval, even holding the tool: only Ship's own filing does", async () => {
+  g = await githubWorld({ publish: {}, app: mint(true), stubs: { "code-review": REVIEW("pass") } });
+  const w = g;
+  answers(w);
+  const result = await w.call("pr_approve", { repo: "acme/api", number: 7, head: HEAD, ask: "ship:1" }, CONN);
+  expect(result).toMatchObject({ kind: "refused", why: expect.stringContaining("never an agent run's") });
+  expect(sent(w)).toEqual([]);
 }, 90_000);
 
 test("an approval waits on code review's pass at that head and the hold label, and a stale App approval is dismissed alone on request", async () => {

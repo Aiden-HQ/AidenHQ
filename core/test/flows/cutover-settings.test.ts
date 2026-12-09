@@ -253,6 +253,27 @@ test("a legacy module's own default grant is not carried as the owner's: the man
   expect((await x.w.q("select 1 from core.revisions")).length).toBe(0);
 });
 
+test("each schedule line stands where its own legacy trigger stood; a trigger that never fired starts as a new line", async () => {
+  const x = await open();
+  const a = await x.w.agent("cron");
+  const far = new Date("3000-01-01T00:00:00Z");
+  const line = async (key: string, cron: string) =>
+    (await x.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, key, module, paused) values ($1, $2, '{}', $3, 'UTC', $4, $5, 'kit', true) returning id", [x.w.ws, a, cron, far, key]))[0].id as string;
+  const weekly = await line("kit.digest", "0 9 * * 5");
+  const daily = await line("kit.digest#2", "0 9 * * *");
+  const r = randomUUID();
+  const friday = new Date("2026-12-04T09:00:00Z");
+  await x.w.db.owner.tx(async (tx) => {
+    await tx.query("insert into cutover_pc.routines (id, status) values ($1, 'paused')", [r]);
+    await tx.query("insert into cutover_pc.routine_triggers (id, routine_id, kind, enabled, cron_expression, last_fired_at) values ($1, $2, 'schedule', true, '0 9 * * 5', $3), ($4, $2, 'schedule', true, '0 9 * * *', null)", [randomUUID(), r, friday, randomUUID()]);
+  });
+  write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: {}, routine_keys: { [r]: "digest" } }));
+  await x.run();
+  const at = async (id: string) => (await x.w.q("select last_slot from core.schedules where id = $1", [id]))[0].last_slot;
+  expect(await at(weekly)).toEqual(friday);
+  expect(await at(daily)).toBeNull();
+});
+
 test("slots across the freeze fire exactly once", async () => {
   const x = await open();
   const a = await x.w.agent("cron");

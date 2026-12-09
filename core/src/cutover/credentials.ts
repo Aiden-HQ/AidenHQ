@@ -8,6 +8,7 @@ import { ADAPTER_ACCOUNT, BUILTIN_ACCOUNT, CARRIED_ACCOUNT } from "./connections
 import { KIND, listed } from "./idmap.ts";
 import { withSqlite } from "./legacy.ts";
 import { saveIfDiffers } from "./settings.ts";
+import type { Tx } from "../store/index.ts";
 import type { Binding, Counts, CredentialsPort, StepCtx } from "./step.ts";
 
 // The connections' sign-ins and pasted keys (plan Task 9's vault map, per connection). Legacy kept them in its vault: an OAuth
@@ -492,8 +493,8 @@ const LEGACY_SIGNED_OUT = "legacy itself had it signed out";
  * The `<connection>/<account>` refs the import named as signed out in legacy, still holding the sign-in it carried: probing them only
  * asks the vendor what legacy knew. An account the owner connected again since (its sign-in saved after the report named it) is not one.
  */
-export async function legacySignedOut(store: StepCtx["store"], ws: StepCtx["ws"]): Promise<Set<string>> {
-  const { rows } = await store.pool.query(
+export async function legacySignedOut(db: Pick<Tx, "query">, ws: StepCtx["ws"]): Promise<Set<string>> {
+  const { rows } = await db.query(
     `select r.ref from cutover.report r where r.workspace_id = $1 and r.kind = 'connection' and starts_with(r.why, $2)
        and not exists (select 1 from core.connection_accounts a where a.workspace_id = r.workspace_id and a.connection || '/' || a.account = r.ref and a.connected_at > r.at)`,
     [ws, LEGACY_SIGNED_OUT],
@@ -517,7 +518,7 @@ export const CarriedStates = z.object({ carried: z.array(CarriedState) });
 export async function carriedStates(d: { store: StepCtx["store"]; ws: StepCtx["ws"]; vault: { get(name: string): string | undefined }; port: CredentialsPort; tokenPath(connection: string, account: string): string; now(): Date }): Promise<CarriedState[]> {
   const { rows } = await d.store.pool.query("select new_id from cutover.idmap where workspace_id = $1 and kind = $2 order by new_id", [d.ws, KIND.credential]);
   const out: CarriedState[] = [];
-  const signedOut = await legacySignedOut(d.store, d.ws);
+  const signedOut = await legacySignedOut(d.store.pool, d.ws);
   for (const ref of new Set(rows.map((r) => String(r.new_id)))) {
     const [connection = "", account = ""] = ref.split("/");
     const state = (problem: string | undefined, probe: CarriedState["probe"]): CarriedState => ({ connection, account, ...(problem ? { problem } : {}), probe });

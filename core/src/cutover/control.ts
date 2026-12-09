@@ -148,14 +148,24 @@ export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin"
   );
   const failed: { connection: string; problem: string }[] = [];
   // A connection whose main account legacy itself had signed out is not asked again: it needs connecting, as the report says.
-  const signedOut = await legacySignedOut(d.store, d.ws);
+  const signedOut = await legacySignedOut(d.store.pool, d.ws);
   const mains = new Set((await d.store.pool.query("select connection, account from core.connection_accounts where workspace_id = $1 and is_default", [d.ws])).rows.map((r) => `${String(r.connection)}/${String(r.account)}`));
   for (const name of rows.map((r) => String(r.name)).filter((n) => d.signin.serves(n))) {
-    if ([...signedOut].some((ref) => ref.startsWith(`${name}/`) && mains.has(ref))) {
+    const out = [...signedOut].find((ref) => ref.startsWith(`${name}/`) && mains.has(ref));
+    if (out) {
       const problem = "legacy itself had it signed out: connect it again";
-      await d.store.tx((tx) => reportStatus(tx, d.ws, name, { status: "needs_connect", problem }));
-      failed.push({ connection: name, problem });
-      continue;
+      // Asked again as the status is written: the owner may have connected it again while earlier checks ran.
+      const still = await d.store.tx(async (tx) => {
+        // The connection row first, as a sign-in's save takes it: a reconnect either committed before this read or waits for the write.
+        await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 for update", [d.ws, name]);
+        if (!(await legacySignedOut(tx, d.ws)).has(out)) return false;
+        await reportStatus(tx, d.ws, name, { status: "needs_connect", problem });
+        return true;
+      });
+      if (still) {
+        failed.push({ connection: name, problem });
+        continue;
+      }
     }
     let r = await d.signin.check(name);
     // A connection to its module's own service is checked once that service has started (the updater places it after open): it is

@@ -115,8 +115,11 @@ export async function runKernel(env: Env): Promise<void> {
   });
   // The pasted key the Connections door saves: checked on its own (a provider built around the candidate), then kept.
   const keyed = openrouter.key;
+  // One sign-in state for the process (a Claude login's generation, keys saving): the Board, first run and the cutover's check
+  // all reach the same workspace's rows, so a sign-out on one is seen by a check another began.
+  let signins: ReturnType<typeof providerSignin> | undefined;
   const provider = (store: Store) =>
-    providerSignin({
+    (signins ??= providerSignin({
       store,
       credentials: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) },
       now: () => Date.now(),
@@ -124,7 +127,7 @@ export async function runKernel(env: Env): Promise<void> {
       // A new or removed login: the warm process started on the old one goes.
       ...(claudeBox ? { claude: { spawn: claudeBox.spawn, changed: () => claude?.close?.() } } : {}),
       ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })) } } } : {}),
-    });
+    }));
   // The agents org, the instance repo and the product repo are the owner's settings (the github module's `github_fleet_org` and
   // `github_product_repo`, the core's `instance_repo`), read live like every setting.
   const repos = repoSettings((k) => view?.get(ws, k));
