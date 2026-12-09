@@ -66,7 +66,8 @@ test("a scan files one fix task per new finding", async () => {
   const effects = (await op(h, "subscriber:security.on_security", { events: batch })) as Record<string, unknown>[];
   // The medium finding waits for the weekly summary; each of the others gets one task, marked by its finding.
   expect(effects.map((e) => e.markers)).toEqual([[expect.stringMatching(/^finding-group:/), "finding:f1"], [expect.stringMatching(/^finding-group:/), "finding:f2"]]);
-  expect(effects[0]).toMatchObject({ kind: "create_task", agent: "security-watch", title: expect.stringContaining("CVE-2026-0001") });
+  expect(effects[0]).toMatchObject({ kind: "create_task", agent: "security-watch", title: expect.stringContaining("openssl 3.0.1") });
+  expect(String(effects[0]?.body)).toContain("Fixed in 3.0.2 for openssl 3.0.1");
   // A batch delivered again returns the same effects; a changed row or a repeat scan under new positions asks for nothing more:
   // the vulnerability's task was decided (and the kernel files nothing twice for the same marker).
   expect(effects.every((e) => e.once === true)).toBe(true);
@@ -100,6 +101,21 @@ test("one source package version files one fix task, whatever its vulnerabilitie
   const effects = (await op(h, "subscriber:security.on_security", { events: batch })) as Record<string, unknown>[];
   expect(effects.map((e) => (e.markers as string[])[1])).toEqual(["finding:k1", "finding:k4", "finding:n1", "finding:n2", "finding:n3", "finding:a1", "finding:a2"]);
   expect(effects[0]).toMatchObject({ title: expect.stringContaining("linux 7.0.0-48.48") });
+  const body = String(effects[0]?.body);
+  expect(body).toContain("package linux version 7.0.0-48.48");
+  expect(body).toContain("upstream=linux or upstream=linux%407.0.0-48.48");
+});
+
+test("a source package named only by another package's purl is in the task's query scope", async () => {
+  h = await fresh();
+  // libcurl4 names its source `upstream=curl`; the curl package itself carries no qualifier but shares the group.
+  const libcurl = announced({ ...finding({ finding_id: "u1", package: "libcurl4", version: "7.88.1-10", vuln_id: "CVE-2026-0401", purl: "pkg:deb/ubuntu/libcurl4@7.88.1-10?arch=amd64&upstream=curl" }), present: true });
+  const curl = announced({ ...finding({ finding_id: "u2", package: "curl", version: "7.88.1-10", vuln_id: "CVE-2026-0402" }), present: true });
+  const effects = (await op(h, "subscriber:security.on_security", { events: [libcurl, curl] })) as Record<string, unknown>[];
+  expect(effects).toHaveLength(1);
+  const body = String(effects[0]?.body);
+  expect(body).toContain("package curl version 7.88.1-10");
+  expect(body).toContain("upstream=curl or upstream=curl%407.88.1-10");
 });
 
 test("security replay twice changes nothing", async () => {

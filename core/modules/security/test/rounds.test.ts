@@ -257,6 +257,8 @@ test("a remediation's fix task is decided once however many targets and vulnerab
   // The day's cap files no more tasks (the rest wait in the source for the triage).
   for (let i = 0; i < 30; i++) await run([mk(`c${i}`, "host", "CVE-2026-1000", `pkg${i}`)]);
   expect((await s.query("select n from task_days")).rows).toEqual([{ n: 25 }]);
+  // The groups the cap stopped are released, so a day with a free slot can still file them.
+  expect((await s.query("select count(*)::int as n from task_groups")).rows).toEqual([{ n: 25 }]);
   s.release();
 });
 

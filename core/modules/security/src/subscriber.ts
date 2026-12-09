@@ -1,10 +1,5 @@
-// The fix task each new high or critical finding owes. Medium and low findings go to the weekly summary, as before.
-// One task per remediation, ever: a source package at one version (sourceOf), however many of its vulnerabilities, binary
-// packages and targets carry it (a kernel's 400 CVEs across its modules, perf and bpftool are one upgrade). The task carries the
-// markers `finding:<id>` (what the tasks carried over from legacy are keyed by) and `finding-group:<hash>`, and is filed `once`,
-// so a changed row, another vulnerability or target of the same source version, a repeat scan or a re-delivered batch files
-// nothing twice: Security Watch's triage of the source (it reads every new row) takes those. A day files at most `DAY_CAP`
-// tasks: a scan that finds more leaves the rest to that triage, never a flood of tasks.
+// The fix task each new high or critical finding owes; medium and low findings go to the weekly summary.
+// One per source package version, ever: what a claimed group or the day cap leaves is Security Watch's triage to cover.
 import { createHash } from "node:crypto";
 import { deliverOnce, isMap, text, type HostApi } from "@aidenhq/core-sdk";
 import { imageFix, imageNote } from "./image-source.ts";
@@ -12,8 +7,7 @@ import { imageFix, imageNote } from "./image-source.ts";
 const AGENT = "security-watch";
 const URGENT = new Set(["critical", "high"]);
 const DAY_CAP = 25;
-// The source a package is built from, at its version: a distro package's purl names it (`upstream=linux@7.0.0-48.48`, or
-// `upstream=curl` at the package's own version); any other package is its own source. An undecodable qualifier counts as absent.
+// The source a package is built from: a distro purl's `upstream=name[@version]`, else the package itself at its version.
 function sourceOf(d: Record<string, unknown>): { name: string; version: string } {
   const raw = /[?&]upstream=([^&]+)/.exec(text(d.purl))?.[1];
   let up = "";
@@ -25,8 +19,7 @@ function sourceOf(d: Record<string, unknown>): { name: string; version: string }
   const [name, version] = up.split("@");
   return { name: name || text(d.package), version: version || text(d.version) };
 }
-// Keyed by ecosystem too (two ecosystems can share a name and version). A finding with no version (an App Auditor row) names no
-// upgrade, so it is its own group.
+// Keyed by ecosystem, since two can share a name and version; a versionless row (an App Auditor finding) names no upgrade.
 const groupOf = (d: Record<string, unknown>, s: { name: string; version: string }): string =>
   createHash("sha256").update(s.version ? `${text(d.pkg_type)}|${s.name}|${s.version}` : `finding|${text(d.finding_id)}`).digest("hex").slice(0, 16);
 
@@ -37,15 +30,16 @@ export type Effect = { position: string; kind: "create_task"; agent: string; tit
 
 function taskFor(d: Record<string, unknown>, src: { name: string; version: string }): { title: string; body: string } {
   const where = `${text(d.package)} ${text(d.version)} in ${text(d.target)}`;
-  const fix = text(d.fixed_version) ? `Fixed in ${text(d.fixed_version)}.` : `No fix is published (${text(d.fix_state) || "unknown"}).`;
+  const fix = text(d.fixed_version) ? `Fixed in ${text(d.fixed_version)} for ${text(d.package)} ${text(d.version)}.` : `No fix is published for ${text(d.package)} ${text(d.version)} (${text(d.fix_state) || "unknown"}).`;
+  const purls = src.version ? [src.name, `${src.name}@${src.version}`].map((s) => `upstream=${encodeURIComponent(s)}`).join(" or ") : "";
   return {
-    title: `Security: ${text(d.severity)} ${text(d.vuln_id)} in ${[src.name, src.version].filter(Boolean).join(" ")} (${text(d.target)})`.slice(0, 200),
+    title: src.version ? `Security: critical or high findings in ${src.name} ${src.version} (${text(d.target)})`.slice(0, 200) : `Security: ${text(d.severity)} ${text(d.vuln_id)} in ${where}`.slice(0, 200),
     body: [
       `${text(d.severity)} finding ${text(d.vuln_id)} (finding ${text(d.finding_id)}): ${where}. ${fix}`,
       text(d.url) ? `Advisory: ${text(d.url)}` : "",
       text(d.target).startsWith("image:") ? imageNote(text(d.target), true) : "",
       src.version
-        ? `This task stands for every critical or high finding of ${src.name} ${src.version}${text(d.pkg_type) ? ` (${text(d.pkg_type)})` : ""}, on any package built from it and any target: no other is filed. Query src_security.findings for the present ones (${text(d.pkg_type) ? `pkg_type ${text(d.pkg_type)}: ` : ""}package ${text(d.package)} version ${text(d.version)}, and every package whose purl names upstream=${src.name} at ${src.version}) and file one fix task for the upgrade that clears them.`
+        ? `This task stands for every critical or high finding of ${src.name} ${src.version}${text(d.pkg_type) ? ` (${text(d.pkg_type)})` : ""}, on any package built from it and any target; the subscriber files no other, and Security Watch's triage covers later rows. Query src_security.findings for the present ones (${text(d.pkg_type) ? `pkg_type ${text(d.pkg_type)}: ` : ""}package ${src.name} version ${src.version}, or a purl naming its source (${purls})) and file one fix task for the upgrade that clears them.`
         : "",
       "Verify it as your handbook's \"Each run\" says, record the verdict with finding_verdict, and file one fix task for the remediation. Close this task with the outcome.",
     ].filter(Boolean).join("\n\n"),
@@ -83,11 +77,14 @@ export async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]>
         }
         const src = sourceOf(d);
         const group = groupOf(d, src);
-        // A group is claimed once, ever (another vulnerability, package or target of the same source version is the same remediation), and only a new group counts against the
-        // day; both are decided here and kept with the effect, so a re-delivered batch repeats the same answer.
+        // A group is claimed once, ever; only a new group counts against the day.
         if (!(await query("insert into task_groups (grp) values ($1) on conflict do nothing", [group])).rowCount) return [];
         const day = await query("insert into task_days (day, n) values (current_date, 1) on conflict (day) do update set n = task_days.n + 1 where task_days.n < $1 returning n", [DAY_CAP]);
-        if (!day.rowCount) return [];
+        if (!day.rowCount) {
+          // A capped day releases the claim, so a free slot later can still file this group.
+          await query("delete from task_groups where grp = $1", [group]);
+          return [];
+        }
         const t = taskFor(d, src);
         return [{ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`finding-group:${group}`, `finding:${id}`], once: true }];
       });
