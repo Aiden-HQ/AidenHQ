@@ -734,6 +734,10 @@ async function onGithub(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise
 
 /** Most pending events one work pass takes: each may read GitHub. */
 const PENDING_PER_PASS = 50;
+/** The effects after which a pass takes no more pending events. */
+const PENDING_EFFECTS = 200;
+/** Failures after which a pending event is dropped. */
+const PENDING_TRIES = 3;
 
 /**
  * The work pass's first part (duties.ts `onTick`, on the tick or Ship's own `ship.due`): the events the event path left pending,
@@ -748,7 +752,8 @@ export async function drainPending(q: Query, ctx: HostApi, position: string, cfg
   const stuck = new Set<string>();
   for (const r of rows) {
     const repo = String(r.repo), n = Number(r.number), key = prKey(repo, n);
-    if (!roomFor(ctx)) break;
+    // Room for the rounds after, and within a reply's 500 effects (a round may add dozens).
+    if (!roomFor(ctx) || out.length >= PENDING_EFFECTS) break;
     if (stuck.has(key)) continue;
     // Each item's reads come before its writes (the opening's facts, a hand-off's access and fork, a start's state), so a read
     // that fails leaves nothing half done; the item waits a minute, as a vendor failure in the tick's other parts does.
@@ -759,8 +764,13 @@ export async function drainPending(q: Query, ctx: HostApi, position: string, cfg
       out.push(...mine.map((x) => ({ ...x, position })));
     } catch (err) {
       stuck.add(key);
-      console.error(`ship: pending ${r.kind} ${String(r.position)} on ${key} failed and waits a minute: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
-      await q("update pending set ready_at = now() + interval '1 minute' where position = $1 and repo = $2 and number = $3", [r.position, repo, n]);
+      // A third failure drops the event, as the kernel poisons an event a handler fails three times, so the PR's later events go on.
+      const why = err instanceof Error ? err.message.slice(0, 300) : String(err);
+      const left = await q("update pending set tries = tries + 1, ready_at = now() + interval '1 minute' where position = $1 and repo = $2 and number = $3 returning tries", [r.position, repo, n]);
+      if (Number(left.rows[0]?.tries) >= PENDING_TRIES) {
+        await q("delete from pending where position = $1 and repo = $2 and number = $3", [r.position, repo, n]);
+        console.error(`ship: pending ${r.kind} ${String(r.position)} on ${key} failed ${PENDING_TRIES} times and is dropped: ${why}`);
+      } else console.error(`ship: pending ${r.kind} ${String(r.position)} on ${key} failed and waits a minute: ${why}`);
     }
   }
   return out;

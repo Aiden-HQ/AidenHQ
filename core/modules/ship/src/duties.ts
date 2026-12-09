@@ -155,7 +155,10 @@ async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt:
   if (!repos.length) return [];
   const { rows } = await q(
     `update adoptions a set rounded_at = now() from (
-       select a.repo, a.number, a.rounded_at as prior from adoptions a where a.repo = any($1) and (a.state = 'active' or (a.state = 'held' and a.held_for = 'repair') or (a.state <> 'closed' and a.rounded_at = ${PUT_OFF}))
+       select a.repo, a.number, a.rounded_at as prior from adoptions a where a.repo = any($1)
+         -- A PR with events still pending is rounded once they have landed (a hand-back among them must come first).
+         and not exists (select 1 from pending p where p.repo = a.repo and p.number = a.number)
+         and (a.state = 'active' or (a.state = 'held' and a.held_for = 'repair') or (a.state <> 'closed' and a.rounded_at = ${PUT_OFF}))
          and (a.merge_asked_at < now() - interval '${MERGE_WAIT}' or a.rounded_at is null or a.rounded_at < now() - interval '30 minutes'
               or exists (select 1 from asks k where k.repo = a.repo and k.number = a.number and k.head = a.head and k.kind = 'rerun' and k.at < now() - interval '3 minutes' and (a.rounded_at is null or a.rounded_at < k.at + interval '3 minutes'))
               or exists (select 1 from repairs p where p.repo = a.repo and p.number = a.number and p.head = a.head and p.phase in ('check', 'apply') and p.started_at < now() - interval '5 minutes'))
@@ -168,7 +171,16 @@ async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt:
   const unreached = async (prs: { repo: string; number: number }[]) => void (await q(`update adoptions set rounded_at = ${PUT_OFF} where (repo, number) in (select * from unnest($1::text[], $2::int[]))`, [prs.map((p) => p.repo), prs.map((p) => p.number)]));
   // In the order picked (a round can be cut short by the call's room, subscriber.ts `again`): the longest waiting first.
   rows.sort((x, y) => (x.prior === null ? -1 : y.prior === null ? 1 : new Date(String(x.prior)).getTime() - new Date(String(y.prior)).getTime()));
-  return each("the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), (pr) => again(q, ctx, position, pr, cfg, true), halt, unreached);
+  const putOff = new Set(rows.filter((r) => r.prior !== null && new Date(String(r.prior)).getTime() === 0).map((r) => `${String(r.repo)}#${String(r.number)}`));
+  return each("the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), async (pr) => {
+    try {
+      return await again(q, ctx, position, pr, cfg, true);
+    } catch (err) {
+      // A round an event put off stays due when its read fails (a held PR is rounded only while put off): the next pass tries again.
+      if (putOff.has(`${pr.repo}#${pr.number}`)) await unreached([pr]);
+      throw err;
+    }
+  }, halt, unreached);
 }
 
 /** The tick's handler, and `ship.due`'s (`asked`: the event handlers' ask, which runs no daily duty): the pending events land

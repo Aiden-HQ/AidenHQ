@@ -9,6 +9,7 @@ create table pending (
   kind text not null,
   body jsonb not null,
   ready_at timestamptz not null default now(),
+  tries integer not null default 0,
   primary key (position, repo, number)
 );
 create index pending_pr on pending (repo, number);
