@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -1142,6 +1142,93 @@ describe("device sign-in", () => {
     expect((await call("POST", "/auth/device/cancel")).body).toEqual({ ok: true });
     expect((await call("GET", "/auth/device")).body).toEqual({ state: "cancelled" });
     p.close();
+  });
+
+  it("resolves a device endpoint and client id once, at sign-in, and saves the resolved client", async () => {
+    const dir = tmp();
+    let resolvedEndpoints = 0, resolvedIds = 0;
+    const issuers: string[] = [];
+    const bodies: URLSearchParams[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      bodies.push(new URLSearchParams(String(init?.body ?? "")));
+      if (url === "https://auth.example.com/device") return Response.json({ device_code: "dc", user_code: "U-1", verification_uri: "https://auth.example.com/device", expires_in: 900, interval: 5 });
+      if (url === "https://auth.example.com/token") return Response.json({ access_token: "at", refresh_token: "rt", expires_in: 3600 });
+      return new Response("", { status: 404 });
+    }) as unknown as typeof fetch;
+    const auth = oauth({
+      name: "Acme",
+      mcpUrl: "https://mcp.example.com/mcp",
+      stateDir: dir,
+      endpoints,
+      fetchImpl,
+      wait: async () => {},
+      device: {
+        endpoint: async (issuer) => (resolvedEndpoints += 1, issuers.push(issuer), "https://auth.example.com/device"),
+        client_id: async (issuer) => (resolvedIds += 1, issuers.push(issuer), "c-resolved"),
+        scopes: ["read", "write", "share"],
+      },
+    });
+    expect(await auth.device!.start()).toMatchObject({ user_code: "U-1" });
+    await until(() => existsSync(join(dir, "token.json")));
+    expect([resolvedEndpoints, resolvedIds]).toEqual([1, 1]);
+    expect(issuers).toEqual(["https://auth.example.com", "https://auth.example.com"]);
+    expect(bodies[0]!.get("client_id")).toBe("c-resolved");
+    expect(bodies[0]!.get("scope")).toBe("read write share");
+    expect(bodies.at(-1)!.get("client_id")).toBe("c-resolved");
+    expect(JSON.parse(readFileSync(join(dir, "token.json"), "utf8")).client_id).toBe("c-resolved");
+  });
+});
+
+describe("a per-call caller header", () => {
+  it("travels on each call of one shared session, and on the executor path's own call", async () => {
+    const seenHeaders: (string | undefined)[] = [];
+    const vendor = createServer(async (req, res) => {
+      const header = req.headers["primer-agent"] as string | undefined;
+      const server = new Server({ name: "vendor", version: "1" }, { capabilities: { tools: {} } });
+      server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [{ name: "who", inputSchema: { type: "object" as const } }] }));
+      server.setRequestHandler(CallToolRequestSchema, async () => {
+        seenHeaders.push(header);
+        return { content: [{ type: "text", text: header ?? "none" }] };
+      });
+      const t = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+      res.on("close", () => void t.close());
+      await server.connect(t);
+      await t.handleRequest(req, res);
+    });
+    const up = await listen(vendor);
+    const p = createVendorProxy({
+      name: "Primer",
+      upstream: new URL(`${up}/mcp`),
+      auth: staticAuth(),
+      log,
+      serviceKey: "svc",
+      caller: async (req) => {
+        const key = String(req.headers["x-aidenhq-caller"] ?? "");
+        return key ? { key, name: key } : {};
+      },
+      callerHeaders: (c) => {
+        const key = (c as { key?: string }).key;
+        return key ? { "Primer-Agent": `${key}; label="${key}"` } : undefined;
+      },
+      instructions: "",
+      stateDir: tmp(),
+    });
+    const base = await listen(p);
+    const call = (who?: string) =>
+      fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: { authorization: "Bearer svc", "content-type": "application/json", accept: "application/json, text/event-stream", ...(who ? { "x-aidenhq-caller": who } : {}) },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "who", arguments: {} } }),
+      }).then((r) => r.json() as Promise<any>);
+    expect((await call("researcher")).result.content[0].text).toBe('researcher; label="researcher"');
+    expect((await call("writer")).result.content[0].text).toBe('writer; label="writer"');
+    expect((await call()).result.content[0].text).toBe("none");
+    // The executor path calls with its requester explicitly: its header is the requester's, not a session's.
+    const direct = await p.call("who", {}, false, { key: "padd", name: "padd" });
+    expect((direct.content as { text?: string }[])[0]!.text).toBe('padd; label="padd"');
+    expect(seenHeaders.at(-1)).toBe('padd; label="padd"');
+    p.close();
+    vendor.close();
   });
 });
 

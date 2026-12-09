@@ -4,15 +4,19 @@
 // connector's own Primer identity), wakes that agent's task with a fixed notice naming only ids and whether the author is the
 // owner (never a name or the body: the agent reads them through the fenced Primer tools). Dispatch delivers the notice into the
 // agent's live run, or starts the next.
-// - Who: the connector's identity comes from Primer once (GET /api/me). The owner is the person its agent identity acts via
-//   (viaUserId, self-host); "by the owner" in a notice is set here in code, by author id. In connect mode the connector signs
-//   in as the owner, so its tools' comments (any agent's) carry the owner's id: every author there is "someone else".
+// - Who: Primer records each write's provenance (`via`): a person's own session (`kind: "session"`), or one of their
+//   authorizations (an OAuth grant or API key), optionally naming the acting agent. "By the owner" is that own act
+//   (session, or a grant holding `decide`) by the principal the connector acts for; the connector signs in as an owner's
+//   authorization, so its agents' writes are "by someone else", and so is another person's own act on a shared document.
+//   A Primer old enough to have no `via` (the bundled one) falls back to GET /api/me's `viaUserId`, kept only for that compatibility.
 // - Coalesced: after a wake, more comments and edits on that document within COALESCE_MS wake nobody (a burst is one wake);
 //   the agent's next version or reply on the document ends that, and whatever arrived meanwhile and is still unaddressed gets
 //   one wake then. An owner's comment always wakes: its notice is the only place that says it is the owner's.
-// - Echo: the connector acts as the owner in Primer, so its own replies arrive as comments too. Every connector write runs
-//   through guard(), which records the comment ids its receipt names; events are held while a write is in flight (the event
-//   can beat the receipt), then checked against those ids. Never by author.
+// - Echo: every connector write runs through guard(), which records the comment ids its receipt names; events are held while
+//   a write is in flight (the event can beat the receipt), then checked against those ids. An event whose provenance names
+//   the connector's own authorization (GET /api/authorizations: a bearer sees only itself) is its own write too, never a wake.
+// - Lifecycle: Primer's own rows carry `audience: "readers"` (clients may write the `primer` namespace but never that
+//   audience), so the audience, not the namespace, tells them apart. The scope=me stream includes them by default.
 // - Closed task: the kernel answers {closed}; the connector files one "Revisions: <title>" task for the owning agent (kernel
 //   tasks route, keyed by the document so a retry is the same task), keeps it in its state and wakes that next time.
 // - Batches: comments not yet addressed are pending; a version the connector publishes covers the comments that were pending
@@ -30,6 +34,7 @@ export interface Kernel {
 interface DocState { pending: string[]; batches: { version?: string; comments: string[] }[]; revisions?: number; threads?: Record<string, string>; woken?: number; quiet?: string[] }
 interface Identity { self: string; owner?: string; agent: boolean }
 interface State { cursor?: string; created: string[]; processed: string[]; docs: Record<string, DocState> }
+interface Event { id?: string; type: string; data: Record<string, unknown>; audience?: string; namespace?: string; via?: unknown; author?: string }
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -39,6 +44,7 @@ const KEEP = 5000; // ids remembered (created, processed): far more than a strea
 const READ = /^primer_(whoami|resolve_url|get_|list_|find_)/;
 const permanent = (e: unknown) => [400, 403, 404, 409, 422].includes(Number((e as { status?: number }).status));
 const id = (v: unknown) => (typeof v === "string" && ID.test(v) ? v : undefined);
+const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 export const COALESCE_MS = 5 * 60_000;
 
 function createdIds(text: string): string[] {
@@ -87,16 +93,80 @@ export function createSubscriber(o: {
     renameSync(`${o.stateFile}.tmp`, o.stateFile);
   };
   const doc = (d: string) => (st.docs[d] ??= { pending: [], batches: [] });
-  let me: Identity | undefined;
-  async function identity(): Promise<Identity | undefined> {
-    if (me) return me;
+  let me: { token: string; identity: Identity } | undefined;
+  // The connector's own authorization: learned from GET /api/authorizations, where a bearer sees only itself. Kept per
+  // token, so a reconnect (a new grant) asks again; a network or 5xx failure is not cached.
+  let own: { token: string; id?: string; settled?: boolean } | undefined;
+  async function ownAuthId(): Promise<string | undefined> {
+    let headers: Record<string, string>;
     try {
-      const r = await f(`${o.primer}/api/me`, { headers: await o.headers(), signal: AbortSignal.timeout(10_000) });
-      const j = r.ok ? ((await r.json()) as { id?: unknown; kind?: unknown; viaUserId?: unknown }) : undefined;
-      const self = id(j?.id);
-      if (self) me = { self, owner: id(j?.viaUserId), agent: j?.kind === "agent" };
+      headers = await o.headers();
+    } catch {
+      return undefined; // not signed in yet: a later event asks again
+    }
+    const token = headers.authorization ?? JSON.stringify(headers);
+    if (own?.token === token && (own.id || own.settled)) return own.id;
+    try {
+      const r = await f(`${o.primer}/api/authorizations`, { headers, signal: AbortSignal.timeout(10_000) });
+      // An old Primer has no such route: there is no authorization identity to learn, now or later.
+      if (r.status === 404) {
+        own = { token, settled: true };
+        return undefined;
+      }
+      if (!r.ok) return undefined;
+      const j = await r.json();
+      const list = isRecord(j) && Array.isArray(j.authorizations) ? j.authorizations : [];
+      // A bearer sees only its own; a session sees every one, and none of them is a single connector identity.
+      const first = list.length === 1 ? list[0] : undefined;
+      const found = isRecord(first) ? id(first.id) : undefined;
+      own = { token, ...(found ? { id: found } : {}), settled: true };
+      return found;
+    } catch {
+      return undefined;
+    }
+  }
+  const viaOf = (v: unknown): Record<string, unknown> | undefined => (isRecord(v) ? v : undefined);
+  /** The row's provenance says whether the acting principal wrote it as themselves (a session, or a grant holding `decide`);
+   * a row from before provenance carries none, and is read by the old /api/me rule below. */
+  const ownActOf = (row: Event): boolean | undefined => {
+    const via = viaOf(row.via);
+    return via ? via.kind === "session" || via.ownAct === true : undefined;
+  };
+  /** A write through the connector's own authorization: its own echo, never a wake. */
+  async function echo(row: Event): Promise<boolean> {
+    const via = viaOf(row.via);
+    if (!via || typeof via.authId !== "string") return false;
+    const auth = await ownAuthId();
+    return auth !== undefined && via.authId === auth;
+  }
+  async function byOwner(row: Event): Promise<boolean> {
+    const act = ownActOf(row);
+    if (act === false) return false;
+    const who = await identity();
+    const author = id(row.data.author_id) ?? id(row.author);
+    // A session (or a grant holding `decide`) is the owner's own word only on the principal the connector acts for:
+    // another person's session or grant on a shared document is still someone else. Before provenance (the bundled
+    // Primer), the person the connector's agent identity acts via is the owner.
+    if (act === undefined) return who?.owner !== undefined && author !== undefined && who.owner === author;
+    return who?.self !== undefined && author !== undefined && who.self === author;
+  }
+  // Who the connector signs in as, per token so a reconnect as another principal asks again.
+  async function identity(): Promise<Identity | undefined> {
+    let headers: Record<string, string>;
+    try {
+      headers = await o.headers();
+    } catch {
+      return undefined;
+    }
+    const token = headers.authorization ?? JSON.stringify(headers);
+    if (me?.token === token) return me.identity;
+    try {
+      const r = await f(`${o.primer}/api/me`, { headers, signal: AbortSignal.timeout(10_000) });
+      const j = r.ok ? await r.json() : undefined;
+      const self = isRecord(j) ? id(j.id) : undefined;
+      if (self && isRecord(j)) me = { token, identity: { self, owner: id(j.viaUserId), agent: j.kind === "agent" } };
     } catch { /* ignore: not now: the next event asks again */ }
-    return me;
+    return me?.token === token ? me.identity : undefined;
   }
   let inflight = 0;
   let drained: (() => void)[] = [];
@@ -175,14 +245,18 @@ export function createSubscriber(o: {
 
   const coalescing = (s: DocState) => s.woken !== undefined && now() - s.woken < COALESCE_MS;
 
-  async function comment(p: Record<string, unknown>) {
+  async function comment(p: Record<string, unknown>, row: Event) {
     const d = id(p.document_id), c = id(p.comment_id), thread = id(p.thread_id);
     if (!d || !c) return;
     await idle();
     if (st.created.includes(c) || st.processed.includes(c)) return;
     if (!o.owner(d)) return;
-    const who = (await identity())?.owner;
-    const owner = who !== undefined && who === p.author_id;
+    if (await echo(row)) {
+      st.processed.push(c);
+      save();
+      return;
+    }
+    const owner = await byOwner(row);
     const s = doc(d);
     if (!s.pending.includes(c)) s.pending.push(c);
     if (thread) (s.threads ??= {})[c] = thread;
@@ -194,27 +268,34 @@ export function createSubscriber(o: {
     o.log(target ? "comment wake" : "comment coalesced", { document: d, thread, comment: c, task: target });
   }
 
-  async function version(p: Record<string, unknown>) {
+  async function version(p: Record<string, unknown>, row: Event) {
     const d = id(p.document_id), v = id(p.version_id);
     if (!d || !v || p.automatic !== true) return;
     await idle();
     const key = `edit:${v}`;
     if (st.processed.includes(key) || !o.owner(d)) return;
-    const me = await identity();
-    // The connector's own live edits (an agent identity of its own; in connect mode it is the owner and edits nothing live).
-    if (me?.agent && p.author_id === me.self) return;
+    if (await echo(row)) return;
+    const via = viaOf(row.via);
+    // Primer before provenance (the bundled one): its own live edits, by the agent identity it signs in as.
+    if (!via) {
+      const who = await identity();
+      if (who?.agent && id(p.author_id) === who.self) return;
+    }
     const s = doc(d);
     let target: string | undefined;
     if (coalescing(s)) (s.quiet ??= []).push(key);
-    else target = await wake(d, editNotice(d, v, me?.owner !== undefined && me.owner === p.author_id));
+    else target = await wake(d, editNotice(d, v, await byOwner(row)));
     st.processed.push(key);
     save();
     o.log(target ? "edit wake" : "edit coalesced", { document: d, version: v, task: target });
   }
 
-  async function handle(ev: { id?: string; type: string; data: Record<string, unknown> }) {
-    if (ev.type === "primer.comment.created") await comment(ev.data);
-    if (ev.type === "primer.version.published") await version(ev.data);
+  async function handle(ev: Event) {
+    // Primer's lifecycle rows are the ones with the server-only `readers` audience; clients may write the `primer`
+    // namespace. Only a frame with no audience at all (an older Primer's stream) falls back to the namespace.
+    const lifecycle = ev.audience !== undefined ? ev.audience === "readers" : ev.namespace === "primer" || ev.type.startsWith("primer.");
+    if (lifecycle && ev.type === "primer.comment.created") await comment(ev.data, ev);
+    if (lifecycle && ev.type === "primer.version.published") await version(ev.data, ev);
     if (ev.id) { st.cursor = ev.id; save(); }
   }
 
@@ -231,12 +312,21 @@ export function createSubscriber(o: {
         for await (const ev of sse(res.body)) {
           let data: Record<string, unknown>;
           try { data = JSON.parse(ev.data); } catch { continue; }
-          // `event: primer.comment.created` with the payload as data, or Primer's event row {namespace, type, payload, documentId}.
+          // `event: primer.comment.created` with the payload as data, or Primer's event row {namespace, type, payload, documentId, audience, via}.
           const t = typeof data.type === "string" ? data.type : "";
-          const type = ev.event ?? (typeof data.namespace === "string" && !t.startsWith(`${data.namespace}.`) ? `${data.namespace}.${t}` : t);
+          const namespace = typeof data.namespace === "string" ? data.namespace : undefined;
+          const type = ev.event ?? (namespace && !t.startsWith(`${namespace}.`) ? `${namespace}.${t}` : t);
           const payload = { ...(typeof data.documentId === "string" ? { document_id: data.documentId } : {}), ...((data.payload && typeof data.payload === "object" ? data.payload : data) as Record<string, unknown>) };
-          await handle({ id: ev.id, type, data: payload });
-          o.capture?.(ev, me?.self ?? "");
+          await handle({
+            id: ev.id,
+            type,
+            data: payload,
+            ...(typeof data.audience === "string" ? { audience: data.audience } : {}),
+            ...(namespace ? { namespace } : {}),
+            via: data.via,
+            ...(typeof data.authorId === "string" ? { author: data.authorId } : {}),
+          });
+          o.capture?.(ev, me?.identity.self ?? "");
           wait = 1000; // only an event handled resets the backoff: a stream that closes at once, or an event that keeps failing, doesn't hammer
         }
       } catch (e) {
