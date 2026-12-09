@@ -331,7 +331,7 @@ test("a pass in flight takes a box that commits during it before its next tracke
   await pass;
 });
 
-test("a finished check's and build's run folders are purged an hour after their containers went, a check's kept file stored first", async () => {
+test("a finished run's folder is purged an hour after its containers went once nothing reads it again, a check's kept file stored first", async () => {
   const launcher = stubLauncher();
   const x = await setup(launcher);
   launcher.files.set("/runs/chk-old/files/keep", "the pass");
@@ -343,13 +343,33 @@ test("a finished check's and build's run folders are purged an hour after their 
     ] as const)
       await t.query("insert into core.sandboxes (workspace_id, id, kind, state, spec, gen, ended_at, removed_at) values ($1, $2, $3, $4, '{}', 1, now(), now() - make_interval(mins => $5::int))", [x.ws, id, kind, state, removed]);
   });
+  // Sessions: an agent's collected run, and coding sessions of an open task and of one closed two hours ago.
+  const a: AgentId = await x.agent("eng");
+  const open = await x.task(a, { title: "open" });
+  const closed = await x.task(a, { title: "closed" });
+  await x.settled(open);
+  await x.settled(closed);
+  await x.db.owner.tx(async (t) => {
+    await t.query("update core.tasks set status = 'done', updated_at = now() - interval '2 hours' where workspace_id = $1 and id = $2", [x.ws, closed]);
+    for (const [id, task, spec] of [["sbx-agent", open, { mode: "agent" }], ["sbx-code-open", open, {}], ["sbx-code-closed", closed, {}]] as const) {
+      await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [x.ws, `wi-${id}`, a, task]);
+      await t.query(
+        "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, gen, ended_at, removed_at) values ($1, $2, 'session', $3, $4, $5, 'collected', $6, 1, now(), now() - interval '90 minutes')",
+        [x.ws, id, `wi-${id}`, a, task, JSON.stringify(spec)],
+      );
+    }
+  });
   // Only a check that ended with its receipt has its kept file served, so only its file is stored.
   await x.q("update core.sandboxes set receipt = '{}' where id = 'chk-old'");
   launcher.files.set("/runs/chk-bare/files/keep", "no receipt, never served");
   launcher.calls.length = 0;
   await x.core.sandbox?.pass();
   const deletes = launcher.calls.filter((c) => c.call.startsWith("DELETE /runs/")).map((c) => c.call).sort();
-  expect(deletes).toEqual(["DELETE /runs/bld-old?gen=1&purge=1", "DELETE /runs/chk-bare?gen=1&purge=1", "DELETE /runs/chk-new?gen=1&remove=1", "DELETE /runs/chk-old?gen=1&purge=1"]);
+  // A coding session of an open task keeps its folder (push and continue read its checkpoint).
+  expect(deletes).toEqual([
+    "DELETE /runs/bld-old?gen=1&purge=1", "DELETE /runs/chk-bare?gen=1&purge=1", "DELETE /runs/chk-new?gen=1&remove=1", "DELETE /runs/chk-old?gen=1&purge=1",
+    "DELETE /runs/sbx-agent?gen=1&purge=1", "DELETE /runs/sbx-code-closed?gen=1&purge=1",
+  ]);
   // The launcher no longer has the folder: the kept file is served from the row, and a check that kept none has none.
   launcher.files.clear();
   expect(new TextDecoder().decode((await storedKept(x.core.store, x.ws, SandboxId.parse("chk-old")))?.kept)).toBe("the pass");

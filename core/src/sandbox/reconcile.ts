@@ -467,9 +467,11 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     await append(tx, r.workspace_id, { source: "core", sourceId: `${kind}:${r.id}:${String(body["gen"] ?? "")}`, kind, actor: { kind: "system" }, ...(r.task_id ? { taskId: r.task_id } : {}), body: { sandbox: r.id, ...body } });
   }
 
-  // A finished run's containers go at once (collect reads only its row and folder). A check's or build's folder goes an hour
-  // after that (PURGE_AFTER_MS), a few per pass so a backlog never holds up launches: the kernel read its result when it exited, and a check's kept file is stored on its row first,
-  // where `checks.kept` finds it once the folder is gone. A session's folder stays for `continue` and push until retention.
+  // A finished run's containers go at once (collect reads only its row and folder). Its folder goes an hour after that
+  // (PURGE_AFTER_MS), a few per pass so a backlog never holds up launches, once nothing reads it again: a check or build
+  // (the kernel read its result when it exited; a check's kept file is stored on its row first, where `checks.kept` finds
+  // it), an agent's collected run (its publish reads the uploaded branch and its next run the volume, never the folder), and
+  // a coding session's once its task closed (push and `continue` read its checkpoint until then; a later `continue` is refused).
   async function removeFinished() {
     const { rows } = await store.pool.query("select workspace_id, id, gen from core.sandboxes where state in ('exited', 'collected') and removed_at is null limit 50");
     for (const r of rows) {
@@ -481,7 +483,12 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       }
     }
     const done = await store.pool.query(
-      "select workspace_id, id, kind, gen, receipt is not null as served from core.sandboxes where kind in ('check', 'build') and state = 'exited' and purged_at is null and removed_at < $1 limit 10",
+      `select s.workspace_id, s.id, s.kind, s.gen, s.receipt is not null as served from core.sandboxes s
+       left join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id
+       where s.purged_at is null and s.removed_at < $1 and (
+         (s.kind in ('check', 'build') and s.state = 'exited')
+         or (s.kind = 'session' and s.state = 'collected' and (s.spec->>'mode' = 'agent' or (t.status in ('done', 'cancelled') and t.updated_at < $1))))
+       limit 10`,
       [new Date(d.now().getTime() - PURGE_AFTER_MS)],
     );
     for (const r of done.rows) {

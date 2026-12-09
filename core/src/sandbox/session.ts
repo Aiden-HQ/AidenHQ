@@ -111,6 +111,7 @@ const Row = z.object({
   deadline_at: z.date().nullable(),
   provider: z.string(),
   stop_reason: z.string().nullable(),
+  purged_at: z.date().nullable(),
 });
 const Exited = z.object({ exited: z.literal(true) });
 const Launched = z.union([z.object({ id: SandboxId, deadline: z.string() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() })]);
@@ -127,7 +128,7 @@ export const branchName = (b: string) => b.length <= 200 && BRANCH.test(b) && b 
 const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
 const loadRow = async (tx: Tx, ws: WorkspaceId, id: string, lock = false) => {
   const { rows } = await tx.query(
-    `select id, state, task_id, agent_id, spec, untrusted, result, code_result, envelope::text as envelope, relaunches, deadline_at, provider, stop_reason
+    `select id, state, task_id, agent_id, spec, untrusted, result, code_result, envelope::text as envelope, relaunches, deadline_at, provider, stop_reason, purged_at
      from core.sandboxes where workspace_id = $1 and id = $2 and kind = 'session'${lock ? " for update" : ""}`,
     [ws, id],
   );
@@ -349,6 +350,8 @@ export function codeSession(d: SessionDeps): CodeSession {
         if (!prev || !spec.success || prev.task_id !== a.task || prev.agent_id !== a.agent || spec.data.repo !== args.repo || prev.state !== "collected") {
           return refuse("not_your_session", "continue names a finished session of this task, by this agent, on this repo");
         }
+        // Its folder went when its task closed (reconcile removeFinished): what it pushed is on the branch.
+        if (prev.purged_at) return refuse("nothing_to_continue", "that session's saved work was cleared when its task closed: start a new session on the branch");
         if (spec.data.branch !== args.branch) return refuse("continue_branch", `that session worked on \`${spec.data.branch}\`: continue it there`);
         prevUntrusted = prev.untrusted;
         continuedOn = spec.data.harness;
