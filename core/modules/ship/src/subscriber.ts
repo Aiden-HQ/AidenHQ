@@ -5,8 +5,8 @@
 //              stops it; the fleet's own task PRs and Dependabot's (by the repo's setting) are adopted when opened. A fork's
 //              PR is adopted only where its author lets maintainers push.
 //   round      an adopted PR's facts decide (round.ts): code-made writes go as Ship's own calls, a fix is a keyed task for the
-//              Engineer (box work), a green PR is merged through the code host's gated `pr_merge`, a hold tells
-//              a person. A member's PR gets a new status note each time its status changes; none is edited.
+//              Engineer (box work, one at a time per PR), a green PR is merged through the code host's gated `pr_merge`, a
+//              hold tells a person. A member's PR gets a new status note each time its status changes; none is edited.
 //   re-round   a fix task that ended, a resync of the repo, or the code host's own PR change rounds the PR again.
 //   tick       the daily duties (quiet PRs, the branch sweep) and the PRs waiting on time (duties.ts).
 //   work pass  the event handlers are database work only: an event that reads GitHub (an opening, a hand-off, a fix task's start)
@@ -95,7 +95,7 @@ async function adoption(q: Query, repo: string, number: number): Promise<Row | u
   return r ? RowSchema.parse(r) : undefined;
 }
 
-/** One task per head and hand-off generation (a new hand-off may ask again): the marker names every fix it covers. */
+/** One task per head and hand-off generation (a new hand-off may ask again), and none while an earlier one is at work: the marker names every fix it covers. */
 const markerPrefix = (repo: string, n: number, at: { head: string; generation: number }) => `ship:fix:${repo.toLowerCase()}#${n}:${at.head}:g${at.generation}:`;
 const markerOf = (repo: string, n: number, at: { head: string; generation: number }, fixes: Fix[]) => `${markerPrefix(repo, n, at)}${fixes.join("+")}`;
 const url = (repo: string, n: number) => `https://github.com/${repo}/pull/${n}`;
@@ -237,7 +237,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
           // Kept with the fixes, so the task filed under it is one the push gate lets push to the PR.
           const marker = `ship:dependabot:${repo}#${n}`;
           const g = (await adoption(q, repo, n))?.generation ?? 1;
-          if ((await q("insert into fixes (marker, repo, number, head, generation) values ($1, $2, $3, $4, $5) on conflict do nothing returning marker", [marker, repo, n, e.data.head ?? "", g])).rowCount)
+          if ((await q("insert into fixes (marker, repo, number, head, generation, filed) values ($1, $2, $3, $4, $5, true) on conflict do nothing returning marker", [marker, repo, n, e.data.head ?? "", g])).rowCount)
             out.push({ position: e.position, kind: "create_task", agent: ENGINEER, title: `Ship: take the Dependabot bump ${e.repo}#${n}`, body: `Dependabot opened ${url(e.repo, n)}. Follow your dependabot skill to get it green and published.`, markers: [marker, `dependabot:${repo}/${n}`] });
         }
       } else if (s.handoff === "all" && !e.bot && e.data.fork !== true) await adopt(q, e, n, "label", e.author);
@@ -364,10 +364,20 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     r = { ...r, state: "active", held_for: null, held_kind: null };
   }
   const at = { head: f.head, generation: r.generation };
+  // A task the kernel refused to create (no enabled Engineer) would keep the PR waiting forever: drop it so the fix is asked again.
+  const dropped = await q("delete from fixes where repo = $1 and number = $2 and filed and task is null and not ended and at < now() - interval '10 minutes' returning marker", [repo, n]);
+  // Filing the fix spent a wake and a round; a row no task ever linked must give them back, so its retry is not judged on the cap.
+  if (dropped.rowCount) {
+    await q("update adoptions set wakes = greatest(wakes - $1, 0), rounds = greatest(rounds - $1, 0) where repo = $2 and number = $3", [dropped.rowCount, repo, n]);
+    r = (await adoption(q, repo, n)) ?? r;
+  }
+  // One fix at a time on a PR's branch, whatever it covers and at whatever head or hand-off it was asked (any push moves the head).
+  // A row with no task yet is the brief window of its create; only a row Ship filed counts, never an import with a closed task.
+  const busy = (await q("select 1 from fixes where repo = $1 and number = $2 and filed and not ended and (task is not null or at > now() - interval '10 minutes')", [repo, n])).rowCount > 0;
   // A conflict gets Ship's own repair first (src/repair.ts): no agent and no review. The Engineer gets what it leaves.
   let leftover: string | undefined;
   // A stacked PR moves onto the default branch first: its conflicts are repaired against the base it ends on.
-  if (r.state === "active" && f.state === "open" && !cfg.paused && !r.fork && !f.draft && !f.retarget && !f.labels.includes(s.stop_label) && s.fix.includes("conflicts")) {
+  if (!busy && r.state === "active" && f.state === "open" && !cfg.paused && !r.fork && !f.draft && !f.retarget && !f.labels.includes(s.stop_label) && s.fix.includes("conflicts")) {
     const rep = await repairConflict(q, ctx, { repo: e.repo, number: n, head: f.head, generation: r.generation, dirty: f.dirty }, s);
     if (rep.kind === "apply") return [...out, { position: e.position, kind: "call", ...rep.call, ref: repairRef(e.repo, n, f.head) }];
     if (rep.kind === "hold") return hold(q, e, n, r, { kind: "hold", hold: "stall", why: rep.why }, out);
@@ -389,10 +399,11 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   }
   const partial = { carry, carryHead: r.carry_head, threads: { before: ids(taken.filter((x) => x.head !== f.head && x.ended === true)), here: waiting.length ? { ids: ids(waiting), ended: waiting.every((x) => x.ended === true) } : null } };
   const wantedFixes = f.state === "open" ? wantedAll(s, leftover ? { ...f, dirty: true } : f, partial) : [];
-  // A task asked at this head for any of what is wanted now: waited for, or ended with nothing pushed (a kind no task covers is asked for).
-  const asked = wantedFixes.length ? (await q("select marker, ended from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and marker like 'ship:fix:%'", [repo, n, f.head, r.generation])).rows : [];
+  // A Ship-filed task asked at this head for any of what is wanted now: waited for, or ended with nothing pushed (a kind no task
+  // covers is asked for). An imported row's task may have closed before the import, so it never makes the round wait.
+  const asked = wantedFixes.length ? (await q("select marker, ended from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and filed and marker like 'ship:fix:%'", [repo, n, f.head, r.generation])).rows : [];
   const covering = asked.filter((x) => String(x.marker).slice(markerPrefix(e.repo, n, at).length).split("+").some((k) => wantedFixes.some((w) => w === k)));
-  const fixRow = covering.length ? { ended: covering.every((x) => x.ended === true) } : undefined;
+  const fixRow = busy ? { ended: false } : covering.length ? { ended: covering.every((x) => x.ended === true) } : undefined;
   const asks = (await q("select kind, tries, landed, (extract(epoch from now() - at) * 1000)::float8 as age from asks where repo = $1 and number = $2 and head = $3", [repo, n, f.head])).rows;
   const ci = (await q("select count(*)::int as n from fixes where repo = $1 and number = $2 and generation = $3 and marker ~ ':(\\w+\\+)*ci(\\+\\w+)*$'", [repo, n, r.generation])).rows[0];
   const book: Book = {
@@ -408,6 +419,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     mergeAsks: r.merge_asked === f.head ? r.merge_asks : 0,
     retargeted: r.retargeted,
     fixAsked: fixRow ? { ended: fixRow.ended === true } : null,
+    busy,
     ...partial,
     fork: r.fork,
     headAgeMs: r.head_age,
@@ -463,7 +475,8 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   if (d.kind === "ask" && d.ask === "retarget") await q("update adoptions set retargeted = true where repo = $1 and number = $2", [repo, n]);
   if (d.kind === "fix") {
     const task = fixTask(e, n, at, d.fixes, s, f, d.fixes.includes("conflicts") ? leftover : undefined);
-    const first = await q("insert into fixes (marker, repo, number, head, generation, threads) values ($1, $2, $3, $4, $5, $6) on conflict do nothing returning marker", [task.markers[0], repo, n, f.head, r.generation, JSON.stringify(d.fixes.includes("review") ? f.threads.map((t) => t.comment) : [])]);
+    // An imported row at the same marker is superseded: the fix is filed afresh, so its task is created and linked again.
+    const first = await q("insert into fixes (marker, repo, number, head, generation, threads, filed) values ($1, $2, $3, $4, $5, $6, true) on conflict (marker) do update set filed = true, task = null, ended = false, at = now(), threads = excluded.threads where fixes.filed = false returning marker", [task.markers[0], repo, n, f.head, r.generation, JSON.stringify(d.fixes.includes("review") ? f.threads.map((t) => t.comment) : [])]);
     if (first.rowCount) {
       await q("update adoptions set wakes = wakes + 1, rounds = rounds + 1 where repo = $1 and number = $2", [repo, n]);
       // The one smaller retry of the approval check is asked at this head: a later head that still fails is dismissed.
@@ -542,7 +555,7 @@ async function hold(q: Query, e: Ev, n: number, r: Row, d: Extract<Decision, { k
   return [...out, ...(await note(q, e, n, r, said))];
 }
 
-const CoreEv = z.object({ position: z.string(), kind: z.string(), taskId: z.string().optional(), body: z.object({ markers: z.array(z.string()).default([]) }).loose() });
+const CoreEv = z.object({ position: z.string(), kind: z.string(), taskId: z.string().optional(), body: z.object({ markers: z.array(z.string()).default([]) }).loose().nullish().transform((v) => v ?? { markers: [] }) });
 
 /** The core's task events: a task carrying one of Ship's markers is that fix's task; one that ended rounds its PR again. */
 async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<Effect[]> {
@@ -562,11 +575,25 @@ async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<E
     for (const m of e.data.body.markers) if (m.startsWith("ship:fix:") || m.startsWith("ship:dependabot:")) await q("update fixes set task = $2 where marker = $1 and task is null", [m, id]);
     return [];
   }
+  // A reopened task is at work again: its fix no longer ended, so the PR waits for it rather than merging or filing a second one.
+  if (e.data.kind === "task.reopened") {
+    // Only when no newer fix is at work on the same PR: the push gate admits one task at a time, so an older reopened task stays ended.
+    // A newer row filed but not yet linked is at work too: the round waits for it in its first minutes.
+    const { rows } = await q("update fixes set ended = false where task = $1 and ended and not exists (select 1 from fixes o where o.repo = fixes.repo and o.number = fixes.number and o.filed and not o.ended and (o.task <> $1 or o.task is null and o.at > now() - interval '10 minutes')) returning repo, number", [id]);
+    // A cap or stall hold was about this fix: it resumes with the task, so the engineer's push is not refused and the PR waits.
+    await q("update adoptions a set state = 'active', held_kind = null, held_why = null from fixes f where f.task = $1 and f.repo = a.repo and f.number = a.number and a.state = 'held' and a.held_kind in ('cap', 'stall') and a.held_for is distinct from 'reapprove'", [id]);
+    return rounds(q, ctx, e.data.position, rows, cfg);
+  }
   if (e.data.kind === "attempt.started") return onStarted(q, e.data.position, id);
   if (e.data.kind !== "task.done" && e.data.kind !== "task.cancelled") return [];
   const { rows } = await q("update fixes set ended = true where task = $1 and not ended returning repo, number", [id]);
+  return rounds(q, ctx, e.data.position, rows, cfg);
+}
+
+/** A round of each PR the task events named, once each. */
+async function rounds(q: Query, ctx: HostApi, position: string, rows: Record<string, unknown>[], cfg: Cfg): Promise<Effect[]> {
   const out: Effect[] = [];
-  for (const pr of new Map(rows.map((x) => [`${x.repo}#${x.number}`, { repo: String(x.repo), number: Number(x.number) }])).values()) out.push(...(await again(q, ctx, e.data.position, pr, cfg)));
+  for (const pr of new Map(rows.map((x) => [`${x.repo}#${x.number}`, { repo: String(x.repo), number: Number(x.number) }])).values()) out.push(...(await again(q, ctx, position, pr, cfg)));
   return out;
 }
 

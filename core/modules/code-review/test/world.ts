@@ -41,7 +41,7 @@ worker: { entry: src/main.ts }`,
 const ans = async (ctx) => (await ctx.db.query("select f from answers")).rows[0].f;
 export default { tools: { github: {
   // A list answers for every PR; a path is read at each call, as \`{ "<repo>#<number>": [file, …] }\` (the evals' replay rewrites it per event).
-  github_pr_files: async (a, ctx) => { const FILES = (await ans(ctx)).files; return { files: Array.isArray(FILES) ? FILES : JSON.parse(readFileSync(FILES, "utf8"))[String(a.repo).toLowerCase() + "#" + a.number] ?? [] }; },
+  github_pr_files: async (a, ctx) => { await ctx.db.query("insert into reads (tool) values ('github_pr_files')"); const FILES = (await ans(ctx)).files; return { files: Array.isArray(FILES) ? FILES : JSON.parse(readFileSync(FILES, "utf8"))[String(a.repo).toLowerCase() + "#" + a.number] ?? [] }; },
   repo_permission: (a) => ({ member: a.login === "maya" }),
   repo_head: (a) => ({ repo: a.repo, branch: "main", sha: a.ref ?? "f".repeat(40), truncated: false, paths: [["src/a.ts", "package.json"][a.from ?? 0]], ...((a.from ?? 0) === 0 ? { next_from: 1 } : {}) }),
   github_pr_threads: async (_a, ctx) => (await ans(ctx)).threads, github_issue_read: async (_a, ctx) => (await ans(ctx)).pr, github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}), pr_setup: () => ({}),
@@ -86,7 +86,7 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
     mkdirSync(join(dir, name, "src"), { recursive: true });
     if (name === "github") {
       mkdirSync(join(dir, name, "migrations"), { recursive: true });
-      writeFileSync(join(dir, name, "migrations", "0001_stub.sql"), "create table answers (f jsonb not null);\n");
+      writeFileSync(join(dir, name, "migrations", "0001_stub.sql"), "create table answers (f jsonb not null);\n-- Each GitHub read the module made, so a test can see the event path makes none.\ncreate table reads (tool text not null);\n");
     }
     writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     writeFileSync(join(dir, name, "src", "main.ts"), (s.main ?? "export default { tools: {} };\n"));
@@ -152,6 +152,24 @@ export async function finishCheck(h: HostWorld, run: string, review: unknown, o:
 
 let ticks = 0;
 /** The module's tick, delivered as the kernel's scheduler does on the module's own subscription. Returns what it filed. */
+let duePosition = 700_000;
+const noEmit = (v: unknown) => (Array.isArray(v) ? v.filter((e) => !(typeof e === "object" && e !== null && "kind" in e && e.kind === "emit")) : v);
+/** The work pass an event handler asks for with its `code-review.due` (the live subscription would run it next). */
+export async function workPass(h: HostWorld): Promise<unknown[]> {
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(duePosition++), kind: "code-review.due", body: {} }] }, 20_000, {});
+  if (!("ok" in res)) throw new Error(res.why);
+  const out = noEmit(res.value);
+  return Array.isArray(out) ? out : [];
+}
+
+/** A batch of pull request events, then the work pass it asked for: the effects of both, the pass's after the batch's. */
+export async function deliverPr(h: HostWorld, events: unknown[]): Promise<unknown[]> {
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, 20_000, {});
+  if (!("ok" in res)) throw new Error(res.why);
+  const first = noEmit(res.value);
+  return [...(Array.isArray(first) ? first : []), ...(await workPass(h))];
+}
+
 /** `deadlineMs`: how long the tick's call has (the kernel gives 30 s). */
 export async function tick(h: HostWorld, deadlineMs = 20_000): Promise<unknown> {
   const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(800_000 + ticks++), kind: "code-review.tick", body: { name: "heal" } }] }, deadlineMs, {});

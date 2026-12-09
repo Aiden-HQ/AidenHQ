@@ -5,7 +5,7 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { render } from "../src/post.ts";
 import { runId } from "../src/state.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { finishCheck, newRuns, postOutcome, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { deliverPr, finishCheck, newRuns, postOutcome, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -18,13 +18,12 @@ const FILES = [{ filename: "src/a.ts", additions: 20, deletions: 5 }];
 const GATE = { engine: "codex", model: "m/gate", effort: "low", mandatory: true };
 const WATCHED = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE] } } }] };
 
-let pos = 7_000;
+// Far above the event log's own positions: a handler keeps its deliveries by position, live ones included.
+let pos = 13_000_000;
 const pr = (number: number, head: string, over: Record<string, unknown> = {}) => ({ number, head, base: "e".repeat(40), base_ref: "main", author: "dev", author_kind: "owner", draft: false, fork: false, ...over });
 const event = (kind: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ position: String(pos++), kind, body: { resource: REPO, author: "dev", data, ...extra } });
 async function deliver(x: HostWorld, ...events: ReturnType<typeof event>[]): Promise<unknown[]> {
-  const r = await x.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, 20_000, {});
-  if (!("ok" in r)) throw new Error(r.why);
-  return r.value as unknown[];
+  return deliverPr(x, events);
 }
 const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 const gate = async (x: HostWorld, number: number, head: string) => {
