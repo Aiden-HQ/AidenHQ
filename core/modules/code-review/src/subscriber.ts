@@ -207,7 +207,8 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
     [p.repo, p.number, p.head, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged, p.base, intentOf(e), !closed && !overtaken, moment],
   );
   if (closed) await closeRuns(tx, p);
-  return { retargeted: !closed && done.rows[0]?.retargeted === true };
+  // Only a retarget marked due gets a pending status: an overtaken head is never classified again, so it is left as it is.
+  return { retargeted: !closed && !overtaken && done.rows[0]?.retargeted === true };
 }
 
 /** The work pass for one due PR at its current head: the head's tier (GitHub's file list), superseded runs of older heads, and the reviews its moment asks for. */
@@ -463,13 +464,12 @@ function overtaken(events: Delivered[], e: Delivered): boolean {
  * them announced. Each one the module's rows don't match is handled as the event it missed: a PR it never saw as opened, a closed
  * one as reopened, a moved head as a push, a draft marked ready or made a draft again, a retarget (legacy's reconcile). So at a repo's first look (newly watched, or watched again) every open PR with no record gets its opening review once.
  */
-async function onResync(tx: Tx, entry: Entry | undefined, e: Delivered): Promise<CallEffect[]> {
+async function onResync(tx: Tx, entry: Entry | undefined, e: Delivered): Promise<void> {
   const b = isMap(e.body) ? e.body : {};
   const repo = text(b.resource).toLowerCase();
   const open = isMap(b.data) && Array.isArray(b.data.open) ? b.data.open.filter(isMap) : [];
-  if (!entry || !open.length) return [];
+  if (!entry || !open.length) return;
   const rows = new Map((await tx.query("select number, head, open, draft, base_ref from prs where repo = $1", [repo])).rows.map((r) => [Number(r.number), r]));
-  const out: CallEffect[] = [];
   for (const p of open) {
     if (typeof p.number !== "number" || typeof p.head !== "string") continue;
     const row = rows.get(p.number);
@@ -481,11 +481,11 @@ async function onResync(tx: Tx, entry: Entry | undefined, e: Delivered): Promise
       : row.base_ref !== text(p.base_ref) ? "pull_request.edited"
       : undefined;
     if (!kind) continue;
-    out.push(...(await onEvent(tx, entry, { position: e.position, kind, body: { resource: repo, author: text(p.author), data: p } }, false)));
+    // A resync may name a thousand PRs: its retargets' statuses follow from the work pass, within a reply's effects.
+    await onEvent(tx, entry, { position: e.position, kind, body: { resource: repo, author: text(p.author), data: p } }, false);
     // A PR never seen opened gets its title and description as its opening event would carry them (read by the work pass): the review reads them as the PR's intent.
     if (kind === "pull_request.opened") await tx.query("update due set intent = true where repo = $1 and number = $2", [repo, p.number]);
   }
-  return out;
 }
 
 export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect | Emit)[]> {
@@ -498,7 +498,10 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
     const byResource = COMMENTS.has(e.kind) || e.kind === "github.resync";
     const repo = byResource ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
     const entry = entryOf(cfg, repo ?? "");
-    if (e.kind === "github.resync") return onResync(tx, entry, e);
+    if (e.kind === "github.resync") {
+      await onResync(tx, entry, e);
+      return [];
+    }
     if (!COMMENTS.has(e.kind)) return onEvent(tx, entry, e, overtaken(events, e));
     // A comment on a watched repo is handled by the work pass, in log order: an answer or `aiden review` may read GitHub.
     if (entry && entry.repo === repo) await tx.query("insert into inbox (position, kind, body) values ($1, $2, $3) on conflict do nothing", [e.position, e.kind, JSON.stringify(e.body)]);
