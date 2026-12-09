@@ -6,7 +6,7 @@ import type { SourceCalls } from "../../src/sources/index.ts";
 // next fetches (a dead cursor, a rate limit, a crash, a page with a lost range) and `log` records every call in order.
 // `item`, when set, is what the vendor lists for it as is (the captured replay's items); otherwise a message or user row.
 export type VItem = { id: string; at: number; scope: string; text?: string; deleted?: boolean; seq: number; item?: Item };
-type Intercept = (from: FetchFrom, mode: "live" | "history") => FetchResult | "throw" | undefined;
+type Intercept = (from: FetchFrom, mode: "live" | "history") => FetchResult | "throw" | undefined | Promise<FetchResult | "throw" | undefined>;
 
 export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pageSize?: number; now: () => Date }) {
   const pageSize = o.pageSize ?? 2;
@@ -49,7 +49,7 @@ export function fakeVendor(o: { cursor: "time" | "token"; overlapMs: number; pag
     },
     async fetch(_src, _account, scope, from, mode): Promise<FetchResult> {
       v.log.push(`fetch:${scope}:${mode}:${JSON.stringify(from)}`);
-      const hit = v.script.shift()?.(from, mode);
+      const hit = await v.script.shift()?.(from, mode);
       if (hit === "throw") throw new Error("the vendor connection dropped");
       if (hit) return hit;
       const mine = v.items.filter((i) => i.scope === scope);
