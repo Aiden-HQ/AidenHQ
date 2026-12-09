@@ -102,3 +102,32 @@ it("the Slack row links to both the sign-in page and the advanced page", async (
   expect(hrefs).toContain("#/setup/slack?path=advanced");
   expect(document.querySelector("dialog")?.textContent).toContain("Aiden's Slack bot");
 });
+
+it("the bot row's Set up opens the bot's page, not the sign-in page that already reads connected", async () => {
+  const bot: ConnectionsData = {
+    ...conns,
+    connections: [
+      { ...conns.connections[0]!, signIn: { id: "slack", state: "ok", configured: true, since: "2026-12-05T00:00:00.000Z" } },
+      { name: "slack_live", module: "slack", kind: "connection", transport: "http slack-live:8089", tools: { read: 2, write: 1 }, grants: [], setup: "Set it up on the board.", probe: { ok: false, detail: "Bot not set up: Slack triage and 📌 tasks need it." } },
+    ],
+  } as ConnectionsData;
+  const done = { ...flows, flows: [{ ...flows.flows[0]!, present: { slack_client_id: true }, signedIn: true, done: true }] };
+  stubGlobal("EventSource", FakeEventSource);
+  stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path === "/api/settings/connections") return json(bot);
+      if (path === "/api/setup-flows") return json(done);
+      if (path === "/api/organisations") return json({ organisations: [], suggested: null, chosen: null });
+      return { ok: false, status: 404, text: async () => JSON.stringify({ error: `no route ${path}` }) };
+    }),
+  );
+  location.hash = "#/settings/connections";
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  root = createRoot(el);
+  await act(async () => root!.render(createElement(ConnectionsPage, { conns: bot, can: { signIn: true }, refresh: false, onRefresh: () => {}, onSignIn: () => {} })));
+  await settle();
+  const setups = [...el.querySelectorAll<HTMLAnchorElement>("a.btn")].map((a) => [a.textContent, a.getAttribute("href")]);
+  expect(setups).toContainEqual(["Set up", "#/setup/slack?path=advanced"]);
+});
