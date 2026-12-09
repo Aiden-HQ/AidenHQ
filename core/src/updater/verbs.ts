@@ -48,7 +48,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
       case "update": {
         const release = args[0];
         if (!release) throw new Error("usage: aidenhq-updater update <release>");
-        const { manifest, sha256 } = await w.verified(release, true, true);
+        const { manifest, sha256 } = await w.verified(release, true);
         const end = await withLock(w.dir, () => runUpgrade(w.host, w.store, manifest, { origin: "cli", manifestSha256: sha256 }));
         console.log(`${manifest.release}: ${end.phase}${end.why ? ` (${end.why})` : ""}`);
         return end.phase === "good" ? 0 : 1;

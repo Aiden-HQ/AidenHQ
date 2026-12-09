@@ -4,6 +4,7 @@ import pg from "pg";
 import type { Config } from "../config/index.ts";
 
 export { setBySql } from "./set-by.ts";
+export { sourceEmpty, type RowsQuery } from "./source-probe.ts";
 export type Tx = pg.PoolClient;
 export type Listener = { notify(payload: string): void; reconnected(): void };
 export type Store = {

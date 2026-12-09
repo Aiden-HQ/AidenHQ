@@ -140,6 +140,11 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
 
 // `key`, when the disposition is about one scope: recovery and Board find it by that key, never by its subject text.
 export async function disposition(tx: Tx, ws: WorkspaceId, subject: string, d: Disposition | { outcome: "too_large" | "invalid_item" | "refused"; why: string; detail: Record<string, Json> }, o: { sourceId?: string; kind?: "source" | "event"; key?: Pick<SourceKey, "source" | "account" | "scope"> } = {}) {
+  // A scope's retirement record is the latest one: an older one answers no board or resync read, and keeping each cycle
+  // would accumulate them forever (retention keeps every `retired` row).
+  if (d.outcome === "retired" && o.key) {
+    await tx.query("delete from core.dispositions where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'retired'", [ws, o.key.source, o.key.account, o.key.scope]);
+  }
   await tx.query("insert into core.dispositions (workspace_id, subject_kind, subject, source_id, outcome, why, detail, source, account, scope) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", [
     ws, o.kind ?? "source", subject, o.sourceId ?? null, d.outcome, d.why, JSON.stringify(d.detail), o.key?.source ?? null, o.key?.account ?? null, o.key?.scope ?? null,
   ]);

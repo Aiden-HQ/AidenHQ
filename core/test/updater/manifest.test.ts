@@ -1,15 +1,17 @@
-// Release verification (security-critical, spec 4.13 and the plan's "Release manifest"): each failed check refuses with its
-// own reason, and a newer format asks for a self-update only after the release's origin is proven.
+// Release discovery and verification (security-critical, docs/design/core-releases.md): the distro's main is the trust root, so
+// an install takes only what the stable channel names, reads each manifest from main, never moves to an older release, and takes
+// images only from the official namespace or their pinned upstream. Each refusal has its own reason.
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { CoreManifest, RateLimited, Refused, fetchPublished, github, verifyManifest, type VerifyCtx } from "../../src/updater/index.ts";
-import { KERNEL, RUNNING_KERNEL, RUN_URL, TAG_COMMIT, h, manifest, sha256, source, world, type GitHubWorld } from "./world.ts";
+import { CoreManifest, RateLimited, Refused, fetchPublished, fileStore, github, readChannel, verifyManifest, wire, type VerifyCtx } from "../../src/updater/index.ts";
+import { h, manifest, sha256, source, state } from "./world.ts";
 
-const ctx = (w: GitHubWorld, o: Partial<VerifyCtx> = {}): VerifyCtx => ({
-  source: source(w), assetSha256: sha256(JSON.stringify(w.asset)), runningKernel: RUNNING_KERNEL, explicit: false, origin: "cli", review: null, ...o,
-});
-const refusal = async (w: GitHubWorld, o: Partial<VerifyCtx> = {}) => {
+const ctx = (o: Partial<VerifyCtx> = {}): VerifyCtx => ({ assetSha256: h("8"), running: "core-2026.12.13", origin: "cli", review: null, ...o });
+const refusal = (raw: unknown, o: Partial<VerifyCtx> = {}) => {
   try {
-    await verifyManifest(w.asset, ctx(w, o));
+    verifyManifest(raw, ctx(o));
   } catch (e) {
     expect(e).toBeInstanceOf(Refused);
     return e instanceof Error ? e.message : "";
@@ -18,54 +20,39 @@ const refusal = async (w: GitHubWorld, o: Partial<VerifyCtx> = {}) => {
 };
 
 describe("verifyManifest", () => {
-  test("each failed check refuses with a distinct reason", async () => {
-    const base = world();
+  test("each failed check refuses with a distinct reason", () => {
     const reasons = [
-      [/not the file at its tag/, await refusal(world({ asset: { ...base.asset, images: { ...manifest().images, aidenhq: `ghcr.io/aiden-hq/aidenhq@sha256:${h("0")}` } } }))],
-      [/tag commit 333333333333 is not on Aiden-HQ\/aidenhq-distro main/, await refusal(world({ tagOnMain: false }))],
-      [/kernel 222222222222 is not on Aiden-HQ\/AidenHQ main/, await refusal(world({ kernelOnMain: false }))],
-      [/does not descend from the running kernel/, await refusal(world({ descends: false }))],
-      [/no tested stamp/, await refusal(world({ asset: base.file }))],
-      [/does not name a successful release-core run/, await refusal(world({ run: { ...base.run, path: ".github/workflows/release.yml" } }))],
-      [/images\.voice is outside ghcr\.io\/aiden-hq\//, await refusal((() => {
-        const { tested: _t, ...file } = manifest({ images: { ...manifest().images, voice: `docker.io/someone/whisper@sha256:${h("7")}` } });
-        return world({ file, asset: { ...file, tested: RUN_URL } });
-      })())],
-      [/is a pre-release/, await refusal(world({ prerelease: true }))],
-      [/has no update review/, await refusal(base, { origin: "kernel" })],
-      [/review names another manifest/, await refusal(base, { origin: "kernel", review: { manifestSha256: h("8") } })],
-      [/ci-required .* is not green/, await refusal(world({ ciGreen: false }))],
+      [/older than the running core-2026.12.21: downgrades are refused/, refusal(manifest(), { running: "core-2026.12.21" })],
+      [/has no update review/, refusal(manifest(), { origin: "kernel" })],
+      [/review names another manifest/, refusal(manifest(), { origin: "kernel", review: { manifestSha256: h("7") } })],
+      [/images\.voice is outside ghcr\.io\/aiden-hq\//, refusal(manifest({ images: { ...manifest().images, voice: `docker.io/someone/whisper@sha256:${h("7")}` } }))],
+      [/names no kernel or updater binaries/, refusal({ ...manifest(), updater: { "linux-amd64": `sha256:${h("d")}` } })],
+      [/manifest is invalid/, refusal({ ...manifest(), schema: -1 })],
+      [/does not name a core release/, refusal({ ...manifest(), release: "2026.12.20" })],
     ] as const;
     for (const [re, msg] of reasons) expect(msg).toMatch(re);
     expect(new Set(reasons.map(([, m]) => m)).size).toBe(reasons.length);
   });
 
-  test("the tested stamp must be the tag's own successful run on the tag's commit", async () => {
-    const base = world();
-    for (const run of [{ ...base.run, head_sha: h("4", 40) }, { ...base.run, conclusion: "failure" }, { ...base.run, event: "workflow_dispatch", head_branch: "main" }, { ...base.run, event: "push", head_branch: "core-2026.12.13" }, { ...base.run, event: "schedule" },
-      // A dispatch on a branch named like the tag: the tag-only jobs were skipped, and the run still says success.
-      { ...base.run, jobs: { verify: "skipped", publish: "skipped", latest: "skipped" } }, { ...base.run, jobs: {} }]) {
-      expect(await refusal(world({ run }))).toMatch(/does not name a successful release-core run/);
-    }
-    expect(await verifyManifest(base.asset, ctx(world({ run: { ...base.run, event: "push" } })))).toMatchObject({ release: "core-2026.12.20" });
+  test("the running release again is a repair, a fresh host takes any, and the kernel's review must name these bytes", () => {
+    expect(verifyManifest(manifest(), ctx({ running: "core-2026.12.20" }))).toMatchObject({ release: "core-2026.12.20" });
+    expect(verifyManifest(manifest(), ctx({ running: null }))).toMatchObject({ release: "core-2026.12.20" });
+    expect(verifyManifest(manifest(), ctx({ origin: "kernel", review: { manifestSha256: h("8") } }))).toMatchObject({ release: "core-2026.12.20" });
   });
 
-  test("an upstream image is accepted only from its key's own repository", async () => {
-    const withImages = (images: Record<string, string>) => {
-      const { tested: _t, ...file } = manifest({ images });
-      return world({ file, asset: { ...file, tested: RUN_URL } });
-    };
-    expect(await refusal(withImages({ ...manifest().images, postgres: `docker.io/someone/postgres@sha256:${h("b")}` }))).toMatch(/images\.postgres is outside/);
-    const stock = withImages({ ...manifest().images, postgres: `docker.io/library/postgres@sha256:${h("d")}` });
-    expect(await verifyManifest(stock.asset, ctx(stock))).toMatchObject({ release: "core-2026.12.20" });
-    expect(await refusal(withImages({ ...manifest().images, caddy: `docker.io/pgvector/pgvector@sha256:${h("c")}` }))).toMatch(/images\.caddy is outside/);
-    const fine = withImages({ ...manifest().images, "voice-whisper": `ghcr.io/aiden-hq/voice-whisper@sha256:${h("7")}` });
-    expect(await verifyManifest(fine.asset, ctx(fine))).toMatchObject({ release: "core-2026.12.20" });
+  test("a newer format asks for a self-update, and only once its kernel and updater digests are named", () => {
+    const next = { ...manifest(), format: 2, shape: "new" };
+    expect(verifyManifest(next, ctx())).toEqual({ needsSelfUpdate: true, release: "core-2026.12.20", updater: manifest().updater });
+    expect(refusal({ ...next, updater: {} })).toMatch(/names no kernel or updater/);
+    expect(refusal({ ...next, release: "core-2026.12.1" })).toMatch(/downgrades are refused/);
   });
 
-  test("a tampered key is caught even when the manifest schema would drop it", async () => {
-    const w = world();
-    expect(await refusal(world({ asset: { ...w.asset, extra: "injected" } }))).toMatch(/not the file at its tag/);
+  test("an upstream image is accepted only from its key's own repository", () => {
+    const withImages = (o: Record<string, string>) => manifest({ images: { ...manifest().images, ...o } });
+    expect(refusal(withImages({ postgres: `docker.io/someone/postgres@sha256:${h("b")}` }))).toMatch(/images\.postgres is outside/);
+    expect(verifyManifest(withImages({ postgres: `docker.io/library/postgres@sha256:${h("d")}` }), ctx())).toMatchObject({ release: "core-2026.12.20" });
+    expect(refusal(withImages({ caddy: `docker.io/pgvector/pgvector@sha256:${h("c")}` }))).toMatch(/images\.caddy is outside/);
+    expect(verifyManifest(withImages({ "voice-whisper": `ghcr.io/aiden-hq/voice-whisper@sha256:${h("7")}` }), ctx())).toMatchObject({ release: "core-2026.12.20" });
   });
 });
 
@@ -94,62 +81,97 @@ describe("CoreManifest matches the distro's validateManifest", () => {
   });
 });
 
-describe("github() and fetchPublished", () => {
-  const D = "https://api.github.com/repos/Aiden-HQ/aidenhq-distro";
-  const P = "https://api.github.com/repos/Aiden-HQ/AidenHQ";
-  const routes: Record<string, unknown> = {
-    [`${D}/git/ref/tags/core-2026.12.20`]: { object: { type: "tag", sha: h("5", 40) } },
-    [`${D}/git/tags/${h("5", 40)}`]: { object: { type: "commit", sha: TAG_COMMIT } },
-    [`${D}/compare/${TAG_COMMIT}...main`]: { status: "ahead" },
-    [`${P}/compare/${KERNEL}...main`]: { status: "diverged" },
-    [`${P}/compare/${RUNNING_KERNEL}...${KERNEL}`]: { status: "identical" },
-    [`${D}/releases/tags/core-2026.12.20`]: { draft: false, prerelease: true },
-    // Attempt 2 re-ran only latest, which had failed in attempt 1.
-    [`${D}/actions/runs/42/jobs?filter=all&per_page=100`]: { jobs: [
-      { name: "latest", conclusion: "success", run_attempt: 2 }, { name: "verify", conclusion: "success", run_attempt: 1 },
-      { name: "publish", conclusion: "success", run_attempt: 1 }, { name: "latest", conclusion: "failure", run_attempt: 1 },
-    ] },
-    [`${D}/actions/runs/42`]: { path: ".github/workflows/release-core.yml", head_sha: TAG_COMMIT, head_branch: "core-2026.12.20", event: "workflow_dispatch", status: "completed", conclusion: "success" },
-    [`${P}/commits/${KERNEL}/check-runs?check_name=ci-required&per_page=20`]: { check_runs: [
-      { app: { slug: "github-actions" }, status: "completed", conclusion: "failure", started_at: "2026-12-05T00:00:00Z" },
-      { app: { slug: "github-actions" }, status: "completed", conclusion: "success", started_at: "2026-12-06T00:00:00Z" },
-    ] },
-    // A newer green check of the same name from another app does not count.
-    [`${P}/commits/${RUNNING_KERNEL}/check-runs?check_name=ci-required&per_page=20`]: { check_runs: [
-      { app: { slug: "github-actions" }, status: "completed", conclusion: "failure", started_at: "2026-12-05T00:00:00Z" },
-      { app: { slug: "some-other-app" }, status: "completed", conclusion: "success", started_at: "2026-12-06T00:00:00Z" },
-    ] },
-  };
+describe("github(), the channel and fetchPublished", () => {
+  const MAIN = "https://raw.githubusercontent.com/Aiden-HQ/aidenhq-distro/main/core";
+  const seen: string[] = [];
   const get: typeof fetch = Object.assign(async (input: string | URL | Request) => {
     const url = String(input);
-    if (url === `https://raw.githubusercontent.com/Aiden-HQ/aidenhq-distro/${TAG_COMMIT}/core/releases/core-2026.12.20.json`) return new Response('{"release":"core-2026.12.20"}');
-    if (url === "https://github.com/Aiden-HQ/aidenhq-distro/releases/download/core-2026.12.20/core-2026.12.20.json") return new Response('{"release":"core-2026.12.20"}');
-    if (url === "https://github.com/Aiden-HQ/aidenhq-distro/releases/download/core-2026.12.21/core-2026.12.21.json") return new Response('{"release":"core-2026.12.20"}');
-    if (url === `${D}/actions/runs/500`) return new Response("busy", { status: 500 });
-    return url in routes ? Response.json(routes[url]) : new Response("not found", { status: 404 });
+    seen.push(url);
+    if (url === `${MAIN}/stable.json`) return new Response('{"newest":"core-2026.12.20","stops":["core-2026.12.8.12"],"later":"ignored"}');
+    if (url === `${MAIN}/releases/core-2026.12.20.json`) return new Response('{"release":"core-2026.12.20"}');
+    if (url === `${MAIN}/releases/core-2026.12.21.json`) return new Response('{"release":"core-2026.12.20"}');
+    if (url === `${MAIN}/releases/core-2026.12.22.json`) return new Response("slow down", { status: 429, headers: { "retry-after": "60" } });
+    // Cut, but its publishing failed: the manifest is on main, the release has no assets.
+    if (url === `${MAIN}/releases/core-2026.12.24.json`) return new Response('{"release":"core-2026.12.24"}');
+    if (url === "https://github.com/Aiden-HQ/aidenhq-distro/releases/download/core-2026.12.20/core-2026.12.20.json") return new Response("{}");
+    if (url === "https://github.com/Aiden-HQ/aidenhq-distro/releases/download/core-2026.12.20/aidenhq-updater-linux-amd64") return new Response("bin");
+    return new Response("not found", { status: 404 });
   }, { preconnect: () => {} });
 
-  test("fetchPublished hashes the asset's bytes and refuses a name that is not a core release", async () => {
-    const got = await fetchPublished(github(get), "core-2026.12.20");
+  test("reads the channel and each manifest from the distro's main, assets from the release, and never the API", async () => {
+    const gh = github(get);
+    expect(await readChannel(gh)).toEqual({ newest: "core-2026.12.20", stops: ["core-2026.12.8.12"] });
+    const got = await fetchPublished(gh, "core-2026.12.20");
     expect(got).toEqual({ raw: { release: "core-2026.12.20" }, sha256: sha256('{"release":"core-2026.12.20"}') });
-    await expect(fetchPublished(github(get), "../../evil")).rejects.toBeInstanceOf(Refused);
-    await expect(fetchPublished(github(get), "core-2026.12.21")).rejects.toThrow(/names another release/);
+    expect(new TextDecoder().decode(await gh.asset("core-2026.12.20", "aidenhq-updater-linux-amd64"))).toBe("bin");
+    expect(seen.some((u) => u.includes("api.github.com"))).toBe(false);
   });
 
-  test("the token goes to the API only; an unchanged API answer is asked again by ETag and a 304 is served from memory", async () => {
-    const seen: { url: string; headers: Record<string, string> }[] = [];
-    const etagged: typeof fetch = Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
-      const headers = (init?.headers ?? {}) as Record<string, string>;
-      seen.push({ url: String(input), headers });
-      if (String(input).includes("api.github.com")) return headers["if-none-match"] === '"v1"' ? new Response(null, { status: 304 }) : Response.json([{ tag_name: "core-2026.12.20", draft: false, prerelease: false }], { headers: { etag: '"v1"' } });
-      return new Response("bytes");
-    }, { preconnect: () => {} });
-    const gh = github(etagged, { token: "tkn" });
-    expect(await gh.graduated()).toEqual(["core-2026.12.20"]);
-    expect(await gh.graduated()).toEqual(["core-2026.12.20"]);
-    expect(seen[0]?.headers.authorization).toBe("Bearer tkn");
-    expect(seen[1]?.headers["if-none-match"]).toBe('"v1"');
-    await gh.asset("core-2026.12.20", "core-2026.12.20.json");
-    expect(seen[2]?.headers.authorization).toBeUndefined();
+  test("refuses a name that is not a core release, a manifest naming another release, a release never cut or never published, and a missing asset", async () => {
+    const gh = github(get);
+    await expect(fetchPublished(gh, "core-2026.12.24")).rejects.toThrow(/not published yet/);
+    await expect(fetchPublished(gh, "../../evil")).rejects.toBeInstanceOf(Refused);
+    await expect(fetchPublished(gh, "core-2026.12.21")).rejects.toThrow(/names another release/);
+    await expect(fetchPublished(gh, "core-2026.12.23")).rejects.toThrow(/was never cut/);
+    await expect(gh.asset("core-2026.12.23", "aidenhq-updater-linux-amd64")).rejects.toBeInstanceOf(Refused);
+  });
+
+  test("a rate limit is a wait, not a refusal; no channel file is an empty channel, a broken one is refused", async () => {
+    await expect(fetchPublished(github(get), "core-2026.12.22")).rejects.toBeInstanceOf(RateLimited);
+    expect(await readChannel(source())).toEqual({ newest: null, stops: [] });
+    expect(await readChannel(source({ channel: { newest: null, stops: [] } }))).toEqual({ newest: null, stops: [] });
+    expect(await readChannel(source({ channel: { newest: null, stops: ["core-2026.12.8.12"] } }))).toEqual({ newest: null, stops: [] });
+    await expect(readChannel(source({ channel: { newest: "latest", stops: [] } }))).rejects.toBeInstanceOf(Refused);
+  });
+});
+
+describe("discovery: the stable channel decides what an install takes", () => {
+  const STOP = manifest({ release: "core-2026.12.15", schema: 18 });
+  const NEWEST = manifest({ release: "core-2026.12.20", min_from: "core-2026.12.15", schema: 19 });
+  const manifests = { [STOP.release]: STOP, [NEWEST.release]: NEWEST, "core-2026.12.21": manifest({ release: "core-2026.12.21" }) };
+  const updater = (channel: unknown, running?: string, unpublished: string[] = []) => {
+    const dir = mkdtempSync(join(tmpdir(), "channel-"));
+    const w = wire({ source: source({ channel, manifests, unpublished }), dir, say: () => {} });
+    return { w, ready: running ? fileStore(dir).write(state("good", { settled: true, to: manifest({ release: running }) })) : Promise.resolve() };
+  };
+
+  test("a host before a stop takes the stop, then the newest; a cut the channel does not name is never offered", async () => {
+    const before = updater({ newest: NEWEST.release, stops: [STOP.release] }, "core-2026.12.13");
+    await before.ready;
+    expect((await before.w.api.check())?.release).toBe("core-2026.12.15");
+    const after = updater({ newest: NEWEST.release, stops: [STOP.release] }, "core-2026.12.15");
+    await after.ready;
+    expect((await after.w.api.check())?.release).toBe("core-2026.12.20");
+    const current = updater({ newest: NEWEST.release, stops: [STOP.release] }, "core-2026.12.20");
+    await current.ready;
+    expect(await current.w.api.check()).toBeNull();
+    // A listed release whose publishing failed is skipped: the host takes the stop it can.
+    const broken = updater({ newest: NEWEST.release, stops: [STOP.release] }, "core-2026.12.15", [NEWEST.release]);
+    await broken.ready;
+    expect(await broken.w.api.check()).toBeNull();
+  });
+
+  test("a listed stop is never skipped, even when a later release asks for less; the installer repairs a named release", async () => {
+    const LOWER = manifest({ release: "core-2026.12.21", min_from: null, schema: 19 });
+    const all = { ...manifests, [LOWER.release]: LOWER, "core-2026.12.22": manifest({ release: "core-2026.12.22" }) };
+    const make = (channel: unknown, running: string) => {
+      const dir = mkdtempSync(join(tmpdir(), "channel-"));
+      return { w: wire({ source: source({ channel, manifests: all }), dir, say: () => {} }), ready: fileStore(dir).write(state("good", { settled: true, to: manifest({ release: running }) })) };
+    };
+    const skip = make({ newest: LOWER.release, stops: [STOP.release] }, "core-2026.12.13");
+    await skip.ready;
+    expect((await skip.w.api.check())?.release).toBe("core-2026.12.15");
+    const named = make({ newest: NEWEST.release, stops: [STOP.release] }, "core-2026.12.22");
+    await named.ready;
+    expect((await named.w.newest(true)).manifest.release).toBe("core-2026.12.22");
+  });
+
+  test("nothing promoted yet is no update and a fresh install is told to name a release; a fresh install takes the newest", async () => {
+    const empty = updater(undefined, "core-2026.12.13");
+    await empty.ready;
+    expect(await empty.w.api.check()).toBeNull();
+    expect(await updater({ newest: NEWEST.release, stops: [STOP.release] }).w.api.check()).toBeNull();
+    await expect(updater({ newest: null, stops: [] }).w.newest(true)).rejects.toThrow(/name one with --release/);
+    expect((await updater({ newest: NEWEST.release, stops: [STOP.release] }).w.newest(true)).manifest.release).toBe("core-2026.12.20");
   });
 });

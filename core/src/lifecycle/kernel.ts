@@ -11,7 +11,7 @@ import { adapterClient, detectSandbox, isolatedRunner, markSignedOut, netPolicy,
 import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { catalogsLoaded, configuredModels, mountCanary, startCanary, startCore } from "../runtime/index.ts";
+import { catalogsLoaded, configuredModels, hostSources, mountCanary, startCanary, startCore } from "../runtime/index.ts";
 import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
@@ -264,7 +264,15 @@ export async function runKernel(env: Env): Promise<void> {
   const host = core.modules;
   const control = host
     ? serveCutover(controlSocket(env), {
-        ws, store: core.store, owner: cutoverOwner, settings: core.settings, writes: core.writes, modules: hostImports(host), vault, vaultDir: env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets",
+        ws, store: core.store, owner: cutoverOwner, settings: core.settings, writes: core.writes,
+        // A served source's schema exists before the warehouse pre-copy: the copy refuses a table it has no target for.
+        // A declaration that fails stops the copy, since an unapplied source would not be known to be served and its rows skipped.
+        modules: hostImports(host, async () => {
+          const failed = new Set<string>();
+          await hostSources(host, { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store: core.store, vault }, ws, undefined, failed);
+          if (failed.size) throw new Error(`sources: ${[...failed].join(", ")} did not load; the warehouse copy stops so their legacy rows are not dropped`);
+        }),
+        vault, vaultDir: env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets",
         credentials: hostCredentials(host),
         localPins: { place: (name, from) => placeLocal(library.root, name, from), load: () => host.converge() },
         signin: {

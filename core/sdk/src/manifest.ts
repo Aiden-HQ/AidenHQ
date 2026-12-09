@@ -403,6 +403,9 @@ const Signin = z.strictObject({
 const SetupFlow = z.strictObject({
   id: name,
   label: text,
+  // The settings this way fits (`slack_events: socket` vs `http`): a way whose `when` does not hold for the module's settings now
+  // is not offered, and a connection whose secret several ways paste opens the one that fits.
+  when: z.record(name, SettingScalar).optional(),
   steps: z.array(z.strictObject({
     id: name,
     kind: z.enum(["paste", "choose", "action", "wait"]),
@@ -849,7 +852,12 @@ export const Manifest = z.strictObject({
     if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
     if (RESERVED_AGENT_KEYS.has(key)) fail(["agents", key], `an agent key can't be one of the board's page names (${[...RESERVED_AGENT_KEYS].join(", ")})`);
   }
-  for (const [fi, f] of (m.setup_flows ?? []).entries())
+  for (const [fi, f] of (m.setup_flows ?? []).entries()) {
+    for (const [k, want] of Object.entries(f.when ?? {})) {
+      const d = m.settings?.[k];
+      if (!d) fail(["setup_flows", fi, "when", k], `when names no setting of this module: ${k}`);
+      else if (d.values !== undefined && !d.values.some((v) => v === want)) fail(["setup_flows", fi, "when", k], `when ${k}: ${String(want)} is not one of its values (${d.values.map(String).join(", ")})`);
+    }
     for (const [si, st] of f.steps.entries()) {
       if ((st.link !== undefined || st.confirm !== undefined) && (st.kind !== "wait" || st.pairs !== undefined)) fail(["setup_flows", fi, "steps", si], "link and confirm belong to a wait step that does not pair");
       if (st.pairs === undefined) {
@@ -860,6 +868,7 @@ export const Manifest = z.strictObject({
       else if (m.connections?.[st.pairs]?.attests !== true) fail(["setup_flows", fi, "steps", si, "pairs"], `${st.pairs} must be one of this module's attesting connections`);
       if (st.pending_on !== undefined && !Object.hasOwn(m.connections ?? {}, st.pending_on)) fail(["setup_flows", fi, "steps", si, "pending_on"], `${st.pending_on} must be one of this module's connections`);
     }
+  }
   for (const [name, c] of Object.entries(m.connections ?? {}))
     for (const k of ["pair_link", "pair_stalled"] as const) {
       const [other, tool] = c[k]?.split(".") ?? [];

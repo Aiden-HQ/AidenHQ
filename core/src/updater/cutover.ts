@@ -422,8 +422,8 @@ export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsP
 }
 
 /**
- * The root verb. The release is named (core releases are not `latest` until our instance has soaked) and verified like any
- * explicit update. The importer derives each legacy event connection's source and account from the release's manifests;
+ * The root verb. The release is named and verified like any explicit update. The importer derives each legacy event
+ * connection's source and account from the release's manifests;
  * `--connections <file>` overrides an entry.
  */
 export async function cutoverCli(o: { root: string; release: string; owner?: string; connections?: string; rollback: boolean; dryRun: boolean }): Promise<number> {
@@ -431,10 +431,10 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
   try {
     const root = realpathSync(o.root);
     const source = github();
-    // A published release, checked end to end: only a new attempt (and a dry run) needs one.
+    // A cut release, checked end to end: only a new attempt (and a dry run) needs one.
     const verified = async () => {
       const published = await fetchPublished(source, o.release);
-      const m = await verifyManifest(published.raw, { source, assetSha256: published.sha256, runningKernel: null, explicit: true, origin: "cli", review: null });
+      const m = verifyManifest(published.raw, { assetSha256: published.sha256, running: null, origin: "cli", review: null });
       if ("needsSelfUpdate" in m) throw new Refused(`${o.release} needs a newer updater: run the installer for it first`);
       return { manifest: m, sha256: published.sha256 };
     };

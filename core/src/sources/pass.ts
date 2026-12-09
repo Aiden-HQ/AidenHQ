@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { FetchResult, ScopeDecl, StartResult, type AuthNeed, type Cursor, type Envelope, type FetchFrom, type Manifest, type ParsedSourceDecl } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
+import { append, lockHead } from "../events/index.ts";
 import { errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition, type LoadedScope } from "./commit.ts";
 import { accountLimit, fetchFrom, OPEN_PASSES, RATE_LIMIT_MIN_MS, repairSince, required, walkOf, type ScopeEvent, type Walk } from "./decide.ts";
 
@@ -468,10 +470,11 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
   }
 }
 
-// Hourly upkeep beside the due pass: dispositions keep 62 days, except an unresolved uncovered range, which the owner's
-// resync still needs.
+// Hourly upkeep beside the due pass: dispositions keep 62 days, except an unresolved uncovered range (the owner's resync
+// still needs it) and a scope's retirement (its reason and whether bulk ingest dropped it stay readable until it is declared
+// again, which is what the board and the owner's resync read).
 export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">): Promise<void> {
-  await deps.store.pool.query("delete from core.dispositions where at < $1 and not (outcome = 'window_expired' and resolved_at is null)", [new Date(deps.now().getTime() - RETAIN_DISPOSITIONS_MS)]);
+  await deps.store.pool.query("delete from core.dispositions where at < $1 and outcome <> 'retired' and not (outcome = 'window_expired' and resolved_at is null)", [new Date(deps.now().getTime() - RETAIN_DISPOSITIONS_MS)]);
 }
 
 // Applies the scopes the source declares now (hourly, on connect and on reconnect): S1 for a new one, S11 for a retired
@@ -517,7 +520,22 @@ export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source
       const s = await loadScope(tx, ws, key, { lock: true });
       // Dropped by the bulk rule: stop and keep the rows. No longer declared at all: retire as the source asked.
       const purge = !declaredNames.has(scope) && s?.retire === "purge";
-      await transition(tx, ws, key, s, { kind: "retired", purge }, { decl: src.decl, now });
+      const bulk = declaredNames.has(scope);
+      await transition(tx, ws, key, s, { kind: "retired", purge, bulk, ...(bulk ? { why: "bulk ingest is off: the connection keeps only what its features need" } : {}) }, { decl: src.decl, now });
+    }
+    // A retirement recorded before it carried the bulk marker: a scope the source still declares and bulk-off leaves out
+    // is bulk-retired, so the Board must list it and Resync must find it. Its reason comes from the declaration and the
+    // policy now, not from a marker only a new retirement has.
+    if (!bulk) {
+      const retired = await tx.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and state = 'retired' order by scope", [ws, source, account]);
+      for (const scope of retired.rows.map((r) => String(r.scope)).filter((sc) => declaredNames.has(sc))) {
+        await tx.query(
+          `update core.dispositions set detail = detail || '{"bulk": true}'::jsonb
+           where id = (select id from core.dispositions where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'retired' order by at desc limit 1)
+             and not (detail ? 'bulk')`,
+          [ws, source, account, scope],
+        );
+      }
     }
     // A scope the bulk rule retired with its rows kept still owes its purge once it is no longer declared at all.
     const owed = await tx.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and state = 'retired' and retire = 'purge'", [ws, source, account]);
@@ -663,7 +681,9 @@ export async function disconnectAccount(deps: SourcesDeps, ws: WorkspaceId, sour
 }
 
 // S7: an owner's resync. From `needs_resync` the live feed restarts from now and the uncovered range is walked silently;
-// from a running scope with an unresolved `window_expired`, only that range is walked.
+// from a running scope with an unresolved `window_expired`, only that range is walked. A retired scope (the bulk rule left
+// it out) or one whose source tables hold no rows re-baselines instead: its own cursor when it has one, and the source's
+// history walk.
 export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, scope: string): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) return refuse("unknown_source", `source ${source} is not loaded`);
@@ -683,23 +703,107 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
     [ws, key.source, key.account, key.scope],
   );
   const range = z.object({ from: z.string(), to: z.string() }).safeParse(open.rows[0]?.detail);
-  if (!range.success) return refuse("nothing_to_resync", "the scope has no uncovered range");
-  const live = s.state === "needs_resync" ? await startCursor(deps, src, key, "now", CALL_MS) : null;
-  if (live && "windowExpired" in live) return refuse("vendor_refused", "the vendor refused a cursor from now");
-  // When part of the range has aged out of the vendor, the rest is walked from what it still lists and the original
-  // range stays recorded, unresolved, as the gap.
-  let from = range.data.from;
-  let history = await startCursor(deps, src, key, new Date(from), CALL_MS);
-  if ("windowExpired" in history) {
-    from = history.windowExpired.earliest;
-    history = await startCursor(deps, src, key, new Date(from), CALL_MS);
-    if ("windowExpired" in history) return refuse("window_expired", `the vendor can list only from ${history.windowExpired.earliest}`);
+  // A retired scope cannot take the gap transition; an empty one still walks an unresolved gap first, because the range is
+  // the one thing the vendor already said it can no longer list.
+  const retired = s.state === "retired";
+  const empty = !retired && (s.state === "live" || s.state === "history") ? (await sourceEmpty(deps.store.pool, ws, source)).empty : false;
+  // An empty scope that walks history needs bulk writes whether it re-baselines or walks a gap first.
+  let restoreBulk = empty && s.historyDays > 0;
+  // The bulk intent is restored in the same transaction as the resync, taking the connection row before the event head:
+  // the order reportStatus and the ingest toggle take them, so a status write cannot deadlock it.
+  const Connection = z.object({ module: z.string(), bulk_ingest: z.boolean() });
+  const lockConnection = async (tx: Tx) => {
+    if (!restoreBulk) return undefined;
+    const { rows } = await tx.query("select module, bulk_ingest from core.connections where workspace_id = $1 and name = $2 for update", [ws, src.connection]);
+    return rows[0] ? Connection.parse(rows[0]) : undefined;
+  };
+  const restoreBulkIntent = async (tx: Tx, conn: z.infer<typeof Connection> | undefined) => {
+    if (!conn || conn.bulk_ingest === true) return;
+    await tx.query("update core.connections set bulk_ingest = true where workspace_id = $1 and name = $2", [ws, src.connection]);
+    await append(tx, ws, { source: "connections", sourceId: `${src.connection}:ingest:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: src.connection, module: conn.module, bulkIngest: true } });
+  };
+  if (!retired && range.success) {
+    const live = s.state === "needs_resync" ? await startCursor(deps, src, key, "now", CALL_MS) : null;
+    if (live && "windowExpired" in live) return refuse("vendor_refused", "the vendor refused a cursor from now");
+    // When part of the range has aged out of the vendor, the rest is walked from what it still lists and the original
+    // range stays recorded, unresolved, as the gap.
+    let from = range.data.from;
+    let history = await startCursor(deps, src, key, new Date(from), CALL_MS);
+    if ("windowExpired" in history) {
+      from = history.windowExpired.earliest;
+      history = await startCursor(deps, src, key, new Date(from), CALL_MS);
+      if ("windowExpired" in history) return refuse("window_expired", `the vendor can list only from ${history.windowExpired.earliest}`);
+    }
+    if (Date.parse(from) >= Date.parse(range.data.to)) return refuse("window_expired", `the vendor can list only from ${from}, after the uncovered range ends`);
+    const r = await deps.store.tx(async (tx) => {
+      const conn = await lockConnection(tx);
+      if (restoreBulk) await lockHead(tx, ws);
+      const locked = await loadScope(tx, ws, key, { lock: true });
+      if (!locked) return refuse("superseded", "the scope was removed while the resync ran");
+      if (locked.liveRun !== null) return refuse("superseded", "a pass is running on the scope: resync after it ends");
+      const step = await transition(tx, ws, key, locked, { kind: "resync", live, history, from, to: range.data.to }, { decl: src.decl, now: deps.now() });
+      if ("kind" in step || !restoreBulk) return step;
+      await restoreBulkIntent(tx, conn);
+      return step;
+    });
+    if ("kind" in r) return r;
+    return;
   }
-  if (Date.parse(from) >= Date.parse(range.data.to)) return refuse("window_expired", `the vendor can list only from ${from}, after the uncovered range ends`);
-  const h = history;
-  const r = await deps.store.tx(async (tx) =>
-    transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "resync", live, history: h, from, to: range.data.to }, { decl: src.decl, now: deps.now() }),
-  );
+  if (!retired && !empty) return refuse("nothing_to_resync", s.state === "needs_resync" ? "the scope has no uncovered range to resync" : "the scope has no uncovered range and its tables hold rows");
+  // Pressing Resync on a retired scope is the owner asking to read it again, so the ingestion intent the bulk rule dropped
+  // is restored with it; otherwise the next reconcile would retire it at once.
+  // An empty scope that walks history needs those writes too: its tables declared none of the enabled features, so the
+  // history walk would read rows `writesOf` discards.
+  if (retired) {
+    // A scope the source no longer declares has nothing to rebuild: the Board still lists it from its old retirement record,
+    // and reviving it would let the scheduler read a repository the owner removed from coverage.
+    const declared = z.array(ScopeDecl).parse(await deps.calls.scopes(src, account, CALL_MS));
+    if (!declared.some((d) => d.scope === scope)) return refuse("not_declared", `the source no longer declares ${scope}: it stays retired`);
+    const why = await deps.store.pool.query(
+      "select detail->>'bulk' as bulk from core.dispositions where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'retired' order by at desc limit 1",
+      [ws, key.source, key.account, key.scope],
+    );
+    restoreBulk = why.rows[0]?.bulk === "true";
+  }
+  const now = deps.now();
+  // A scope with no live cursor starts one from now; one that has a cursor keeps it under the row lock below. Reading the
+  // kept cursor there, not here, means a pass that commits a page during the vendor calls is not overwritten by a stale one.
+  const fresh = s.live === null ? await startCursor(deps, src, key, "now", CALL_MS, now) : null;
+  if (fresh && "windowExpired" in fresh) return refuse("vendor_refused", "the vendor refused a cursor from now");
+  let from = new Date(now.getTime() - s.historyDays * DAY).toISOString();
+  let history: Cursor | null = null;
+  if (s.historyDays > 0) {
+    let started = await startCursor(deps, src, key, new Date(from), CALL_MS, now);
+    if ("windowExpired" in started) {
+      from = started.windowExpired.earliest;
+      started = await startCursor(deps, src, key, new Date(from), CALL_MS, now);
+      if ("windowExpired" in started) return refuse("window_expired", `the vendor can list only from ${started.windowExpired.earliest}`);
+    }
+    if (Date.parse(from) >= now.getTime()) return refuse("window_expired", `the vendor can list only from ${from}, after now`);
+    history = started;
+  }
+  const r = await deps.store.tx(async (tx) => {
+    const conn = await lockConnection(tx);
+    if (restoreBulk) await lockHead(tx, ws);
+    // Keep the scope's own live position when it has one: the history walk fills the window, and a fresh cursor from now
+    // would silently skip anything that arrived since the last poll. Its `liveSince` and module state go with it, or that
+    // item is stored as baseline and never reaches its subscribers (or, for a branch tip the module tracked, read as a first sight).
+    const locked = await loadScope(tx, ws, key, { lock: true });
+    // A reconcile may have retired the scope while the vendor calls ran: only a resync that began on a retired scope revives it.
+    if (!locked) return refuse("superseded", "the scope was removed while the resync ran");
+    if (!retired && locked.state === "retired") return refuse("superseded", "the scope was retired while the resync ran");
+    if (locked.liveRun !== null) return refuse("superseded", "a pass is running on the scope: resync after it ends");
+    const kept = locked.live !== null;
+    const live = locked.live ?? s.live ?? fresh;
+    if (!live) throw new Error(`resync ${source}/${account}/${scope}: no live cursor to rebuild from`);
+    const liveSince = kept ? (locked.liveSince ?? now) : now;
+    const step = await transition(tx, ws, key, locked, { kind: "rebuild", live, history, liveSince, from, to: now.toISOString(), kept }, { decl: src.decl, now, ...(kept ? {} : { moduleState: {} }) });
+    if ("kind" in step || !restoreBulk) return step;
+    // The rebuild committed in this transaction: only now restore the bulk intent, and tell the Connections page as its own
+    // toggle does, so the "Ingest everything" switch does not stay off while the connection is ingesting.
+    await restoreBulkIntent(tx, conn);
+    return step;
+  });
   if ("kind" in r) return r;
 }
 
