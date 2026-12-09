@@ -16,8 +16,12 @@ test("a legacy edit passes only with the legacy label; a core-only change needs 
   expect(verdict(["kernel/src/a.ts", "core/src/a.ts"], ["ship", "legacy"]).ok).toBe(true);
 });
 
+test("a filename with a newline stays one path", () => {
+  expect(verdict(["core/a\nmodules/x.ts"], []).ok).toBe(true);
+});
+
 test("the CLI exits 1 naming the legacy paths, and 0 once the label is there", () => {
-  const run = (labels: string[]) => spawnSync("node", [script], { input: "core/a.ts\nmodules/slack/x.ts\n", env: { ...process.env, LABELS: JSON.stringify(labels) }, encoding: "utf8" });
+  const run = (labels: string[]) => spawnSync("node", [script], { input: JSON.stringify(["core/a.ts", "modules/slack/x.ts"]), env: { ...process.env, LABELS: JSON.stringify(labels) }, encoding: "utf8" });
   const bad = run([]);
   expect(bad.status).toBe(1);
   expect(bad.stderr).toContain("modules/slack/x.ts");

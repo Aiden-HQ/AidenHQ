@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 // The `legacy-tree` check's rule: the live product is core/, so a change to the retired legacy tree must be a deliberate patch of a
-// legacy release, which the `legacy` label says. Reads the changed paths on stdin (one per line) and the PR's labels in LABELS
+// legacy release, which the `legacy` label says. Reads the changed paths on stdin (a JSON array) and the PR's labels in LABELS
 // (JSON array of names); prints the legacy paths and exits 1 when there are some and the label is missing.
 const LEGACY_TREE = ["kernel/", "modules/", "services/"] as const;
 export const LABEL = "legacy";
@@ -15,7 +15,8 @@ export function verdict(files: readonly string[], labels: readonly string[]): { 
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const files = readFileSync(0, "utf8").split("\n").filter(Boolean);
+  const parsed: unknown = JSON.parse(readFileSync(0, "utf8"));
+  const files = Array.isArray(parsed) ? parsed.filter((f): f is string => typeof f === "string") : [];
   const labels: unknown = JSON.parse(process.env.LABELS ?? "[]");
   const v = verdict(files, Array.isArray(labels) ? labels.filter((l): l is string => typeof l === "string") : []);
   if (!v.ok) {

@@ -22,7 +22,7 @@ never in this file.
 The live product is `core/` (Postgres 18, TypeScript on Bun; see `core/CLAUDE.md`), released as `core-*` since the 2026-12-08 cutover.
 Build, fix and test there: a module is `core/modules/<m>/`, and its handbooks, skills and prompts live under it.
 `kernel/`, `modules/` and `services/` are the retired legacy tree: the Paperclip-era product, kept only so installs still on a
-legacy release can be patched until they upgrade. A bug report that cites a path outside `core/` is about that tree: check whether
+legacy release can be patched until they upgrade. A bug report that cites a path under those is about that tree: check whether
 `core/` still has the bug (`git grep` the symbol under `core/`) and fix it there. A PR that edits the legacy tree fails the
 `legacy-tree` check unless it carries the `legacy` label, which means "this patches a legacy release on purpose"
 (`.github/ci/legacy-tree.ts`; add a label only for that).
