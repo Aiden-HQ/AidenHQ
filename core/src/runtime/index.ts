@@ -30,7 +30,7 @@ import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders } from "./providers.ts";
 import { boxAppSessions } from "./app-sessions.ts";
 import { bindBoxOps } from "./box-ops.ts";
-import { bindCodeHostFns, bindCreateCheckFn, bindRepairFn, moduleFacts, publicationRecorder, reviewModelsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
+import { bindCodeHostFns, bindCreateCheckFn, bindDeployBranches, bindRepairFn, moduleFacts, publicationRecorder, reviewModelsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
 import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
 import { moduleWaits } from "./task-waits.ts";
@@ -380,7 +380,6 @@ export async function startCore(
   const sourceList = new Map<string, LoadedSource>();
   if (host) bindOwnerWords(host, { store, ws: host.registry.ws, work: base });
   if (host) registerSourceOps(host);
-  if (host) cutover?.registerLegacyImport(host);
   // The apps gate's view of the install (its route table, who a visitor is): the deployed apps' keys and addresses come from it too.
   const gateDeps: GateDeps | undefined = host && deps.modules
     ? { store, ws: host.registry.ws, vault: deps.modules.vault, ...(appSessions ? { boxSession: appSessions.check } : {}), signin: () => deps.board?.origin ?? http?.url ?? "", ...(deps.appsGate?.appOrigin ? { appOrigin: deps.appsGate.appOrigin } : {}), ...(deps.appsGate?.doorOrigin ? { doorOrigin: deps.appsGate.doorOrigin } : {}), setting: (k) => view.get(host.registry.ws, k), session: (c) => identity.session(c) }
@@ -401,10 +400,11 @@ export async function startCore(
     const moduleWrite: AppsHost["moduleWrite"] = async (w) => (writes ? writes.moduleWrite(ws, { ...w, authority: "external" }) : Promise.reject(new Error("the kernel's writes are not up yet")));
     const filed: AppsHost["filed"] = async (module, key) => ((await store.pool.query("select 1 from core.writes where workspace_id = $1 and effect_key = $2", [ws, moduleEffectKey(module, key)])).rowCount ?? 0) > 0;
     const appsHost = { identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), setting: g.setting, ...deps.apps, ...(images ? { images } : {}), moduleWrite, filed, closed: () => closing, ws, store, vault: g.vault, database: db };
-    appsPart.bindAppHostFns(host, appsHost);
+    const bound = appsPart.bindAppHostFns(host, appsHost);
+    bindDeployBranches(host, bound.deployBranches);
     appsPart.bindPreviewHostFns(host, appsHost);
   } else if (host) {
-    appsPart?.bindNoAppHostFns(host);
+    bindDeployBranches(host, async () => []);
   }
   const srcCfg = deps.sources ?? (host && deps.modules ? { ws: host.registry.ws, vault: deps.modules.vault, calls: workerSourceCalls(host), loaded: [] } : undefined);
   // `<module>/<source>` of each source whose declaration failed (a worker still starting): read again on a later reconcile pass.

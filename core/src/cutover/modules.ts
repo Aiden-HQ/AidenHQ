@@ -17,11 +17,8 @@ import type { Counts, ModuleImports, StepCtx } from "./step.ts";
 // comes back: counts, source cursors, dropped tables with their reasons, and owed items. A re-run changes nothing, because
 // the op is idempotent and every owed item is keyed.
 
-/** The op namespace a module host registers for it: one op per module, named `legacy_import:<module>`. */
-const LEGACY_IMPORT_OP = /^[a-z0-9][a-z0-9_-]*$/;
+/** One op per module, named `legacy_import:<module>` (the module host's `legacy_import` namespace, runtime/sources.ts). */
 export const legacyImportOp = (module: string) => `legacy_import:${module}`;
-/** Registers the op namespace on a module host, so a module's `legacy_import:<module>` call is accepted. */
-export const registerLegacyImport = (host: { registerOpNamespace(prefix: string, rest: z.ZodType): void }) => host.registerOpNamespace("legacy_import", z.string().regex(LEGACY_IMPORT_OP));
 
 const Result = z.object({
   counts: z.record(z.string(), z.number()),

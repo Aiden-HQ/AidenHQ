@@ -3,7 +3,7 @@ import { appImages, launcherBuilds } from "./app-images.ts";
 import { bindPreviewHostFns } from "./app-previews.ts";
 import { mountAppRequests } from "./app-requests.ts";
 import { bindAppDataHostFns } from "./apps-data.ts";
-import { bindAppHostFns, bindNoAppHostFns, retireApps } from "./apps.ts";
+import { bindAppHostFns, retireApps } from "./apps.ts";
 
 export { confinement, Decl as AppDecl, retireApps, runOf, type AppImages, type AppsHost } from "./apps.ts";
 export { appImages, BuildFailed, launcherBuilds, type AppImage, type AppSource } from "./app-images.ts";
@@ -11,5 +11,5 @@ export { CANARY_DISCOVERY, CANARY_SCRIPT } from "./canary.ts";
 export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
 
 /** The apps platform as the kernel composes it (`startCore`'s `parts.apps`). */
-export const appsPart = { appImages, launcherBuilds, bindAppHostFns, bindNoAppHostFns, bindPreviewHostFns, bindAppDataHostFns, mountAppRequests, retireApps };
+export const appsPart = { appImages, launcherBuilds, bindAppHostFns, bindPreviewHostFns, bindAppDataHostFns, mountAppRequests, retireApps };
 export type AppsPart = typeof appsPart;
