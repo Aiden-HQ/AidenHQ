@@ -271,7 +271,7 @@ export function createApi(d: ApiDeps): (method: string, path: string, body: stri
     }
     if (method === "PUT" && p === "/keys") {
       // The owner's private keys as the kernel sends them from the vault: this set replaces what the service holds.
-      const body = parseBody(text);
+      const body = text.trim() ? parseBody(text) : undefined;
       if (!body || !Object.values(body).every((v) => typeof v === "string")) return bad("the body is a JSON object of key name to private key");
       return reply(200, { ...d.keys.replace(Object.fromEntries(Object.entries(body).map(([k, v]) => [k, String(v)]))), keys: d.keys.names() });
     }

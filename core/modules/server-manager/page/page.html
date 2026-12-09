@@ -205,9 +205,8 @@
     advBtn.addEventListener("click", () => { adv ? advOpen.delete(name) : advOpen.add(name); redraw(); });
     const sec = (title, hint, ...rows) => h("div", { className: "sec" }, h("div", { className: "sech" }, h("h3", { textContent: title }), hint ? h("small", { textContent: hint }) : null), ...rows);
     const keyRow = h("div", { className: "st", textContent: "Key" });
-    const isSet = (cfg.keys ?? []).includes(d.key);
     const keyVal = h("span", { className: "sd" }, "The name of the private key this server signs in with. The key itself is set in the Sign-ins panel below this page.");
-    const keyName = h("strong", { textContent: d.key ? `${d.key} (${isSet ? "key is set" : "no key stored yet"})` : "not picked" });
+    const keyName = h("strong", { textContent: d.key || "not picked" });
     return [
       sec("Connection", null,
         srow("Address", ["The host name or address this module connects to, with ", code("user"), " and the port."], addrField(name, d.address, (v, live) => change(name, { address: v }, live))),

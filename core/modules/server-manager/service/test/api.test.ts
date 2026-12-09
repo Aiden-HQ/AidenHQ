@@ -328,6 +328,7 @@ test("no request carries a command, keys are set and cleared by name, and a re-p
     const s = service(h, [ONE], false);
     assert.equal((await s.call("GET", "/machines")).body.keys.length, 0);
     assert.equal((await s.call("PUT", "/keys", "not json")).status, 400);
+    assert.equal((await s.call("PUT", "/keys", "")).status, 400, "an empty body never clears the keys");
     assert.equal((await s.call("PUT", "/keys", JSON.stringify({ a: 1 }))).status, 400);
     const set = await s.call("PUT", "/keys", JSON.stringify({ "vm-one-key": KEY, spare: "not a key" }));
     assert.equal(set.status, 200);

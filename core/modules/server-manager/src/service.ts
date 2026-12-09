@@ -37,7 +37,10 @@ const synced = new WeakSet<HostApi["call"]>();
 /** The owner's keys, from the vault to the service: the kernel builds the body from the module's `servers_keys` secret, so the worker never reads one. Once per call. */
 export async function syncKeys(ctx: HostApi): Promise<void> {
   if (synced.has(ctx.call)) return;
-  ok(await svc(ctx, "PUT", "/keys", undefined, { secret: "servers_keys", field: "private_key" }), "sending the keys to the SSH service");
+  const r = ok(await svc(ctx, "PUT", "/keys", undefined, { secret: "servers_keys", field: "private_key" }), "sending the keys to the SSH service");
+  // A saved key the service cannot use is said by name (never its text): the machine would otherwise keep signing in with the old one.
+  const refused = Array.isArray(r.refused) ? r.refused.filter(isMap).map((e) => `${String(e.key)}: ${String(e.error)}`) : [];
+  if (refused.length) throw new Error(`the SSH service refused ${refused.join("; ")}: set the key again in the Sign-ins panel`);
   synced.add(ctx.call);
 }
 

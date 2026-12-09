@@ -296,6 +296,7 @@ test("the owner's private key reaches the service from the vault alone: no write
   }
   // A clear is refused while a saved machine names the key, and goes through once none does.
   expect(await w.core.settings.checkSecret(w.ws, { module: "server-manager", ...secret, op: "clear" })).toMatchObject({ code: "invalid", why: expect.stringContaining("still used by vm-one") });
+  expect(await w.core.settings.checkSecret(w.ws, { module: "server-manager", name: "servers_keys", op: "clear" })).toMatchObject({ code: "invalid", why: expect.stringContaining("still used by vm-one") });
   w.vault.vault.put(KEYS_SECRET, JSON.stringify({}));
   await check();
   expect(x.seen.filter((c) => c.method === "PUT" && c.path === "/keys").length).toBeGreaterThan(1);
