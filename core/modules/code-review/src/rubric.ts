@@ -51,7 +51,8 @@ export function waitsOn(cfg: TierCfg, rounds: number, runs: Run[], head: string)
   const opening = cfg.on_open.filter((c) => c.mandatory);
   const standing = openOnlyPr(cfg, rounds);
   const atHead = newest(runs.filter((r) => r.head === head));
-  const open = opening.map((c) => ({ c, r: newest(runs.filter((r) => r.moment === "open" && sameCombo(r, c)))[0] }));
+  // An opening review whose post GitHub refused at an earlier head was never seen: it is missing, and is queued again at this head.
+  const open = opening.map((c) => ({ c, r: newest(runs.filter((r) => r.moment === "open" && sameCombo(r, c) && !(r.posted === "refused" && r.head !== head)))[0] }));
   // An opening review still running or being posted holds the head even when push rounds remain: its findings gate once posted.
   const unsettled = (r: Run) => r.status === "queued" || r.status === "running" || (r.status === "done" && r.posted !== "posted");
   const kept = open.flatMap((o) => (o.r && (standing || unsettled(o.r)) ? [o.r] : []));
@@ -95,9 +96,9 @@ export function verdict(f: Facts): Verdict {
     const spend = SPEND_LIMIT.test(r.why ?? "");
     if (r.status === "queued" || r.status === "running") reasons.push({ code: spend ? "spend_limit" : "running", text: spend ? `install spend limit reached: the mandatory review of ${short(f.head)} can't run` : `the mandatory review of ${short(f.head)} is ${r.status}`, unblock: spend ? "raise the spend limit in Settings, or wait for it to reset" : "it resumes by itself when the review finishes" });
     else if (r.status === "done" && r.posted !== "posted") reasons.push(r.posted === "refused"
-      ? { code: "not_posted", text: `the mandatory review of ${short(f.head)} finished but wasn't posted (${(r.why ?? "refused").slice(0, 200)})`, unblock: "comment `aiden review` on the pull request to run it again" }
+      ? { code: "not_posted", text: `the mandatory review of ${short(r.head)} finished but wasn't posted (${(r.why ?? "refused").slice(0, 200)})`, unblock: "it runs again by itself; `aiden review` on the pull request runs it now" }
       : { code: "running", text: `the mandatory review of ${short(f.head)} is being posted to GitHub`, unblock: "it resumes by itself once the post lands" });
-    else if (r.status === "failed") reasons.push({ code: "failed", text: `the mandatory review of ${short(f.head)} failed past its retries (${(r.why ?? "").slice(0, 200)})`, unblock: "comment `aiden review` on the pull request to run it again" });
+    else if (r.status === "failed") reasons.push({ code: "failed", text: `the mandatory review of ${short(r.head)} failed (${(r.why ?? "").slice(0, 200)})`, unblock: "it runs again by itself, sooner after a first failure and then less often; `aiden review` on the pull request runs it now" });
     else if (r.status === "skipped") reasons.push({ code: "not_reviewed", text: `${short(f.head)} hasn't been reviewed by every mandatory reviewer (${(r.why ?? "").slice(0, 200)})`, unblock: "say `aiden review` on the pull request" });
   }
   if (f.open.length) findings();

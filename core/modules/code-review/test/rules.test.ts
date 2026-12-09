@@ -80,7 +80,7 @@ test("the commit status says pass, what is open, what cannot run, or that a revi
   expect(of(facts())).toEqual({ state: "success", description: "code review passed" });
   expect(of(facts({ tier: { name: "skip", cfg: entry.tiers.skip }, runs: [] }))).toEqual({ state: "success", description: "code review not required for this change" });
   expect(of(facts({ open: [{ id: "f", title: "bug", path: "a.ts", line: 1 }, { id: "g", title: "bug", path: "a.ts", line: 2 }] }))).toEqual({ state: "failure", description: "2 important findings open" });
-  expect(of(facts({ runs: [run({ status: "failed", posted: null, why: "no finder finished" })] }))).toMatchObject({ state: "failure", description: expect.stringContaining("failed past its retries") });
+  expect(of(facts({ runs: [run({ status: "failed", posted: null, why: "no finder finished" })] }))).toMatchObject({ state: "failure", description: expect.stringContaining("failed (no finder finished)") });
   expect(of(facts({ runs: [run({ status: "running", posted: null })] }))).toEqual({ state: "pending", description: "code review is running" });
   // Nothing is known about an unwatched repo, a head the module has not seen, a moved head or a tier still being read.
   expect(of(facts({ watched: false, configErrors: ["x"] }))).toBeUndefined();
