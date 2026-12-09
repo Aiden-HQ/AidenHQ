@@ -227,9 +227,13 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     schema: NotifyArgs,
     run: async ({ e, a, store, ws, name }, p) => {
       const kind = asked(p.questions)?.length ? "decision" : p.kind;
-      // A closed task the message names carries its status now.
-      const [text, detail] = await store.tx(async (tx) => [await annotateClosedTasks(tx, ws, p.text), p.detail ? await annotateClosedTasks(tx, ws, p.detail) : undefined] as const);
-      const notice = noticeOf({ ...p, text, ...(detail ? { detail } : {}) }, kind);
+      // A closed task the message names, in its words, detail or question texts, carries its status now (one-tap answers stay the owner's words).
+      const noted = await store.tx(async (tx) => {
+        const note = (t: string) => annotateClosedTasks(tx, ws, t);
+        const questions = p.questions && asked(p.questions) ? await Promise.all(asked(p.questions)?.map(async (q) => ({ ...q, question: await note(q.question) })) ?? []) : p.questions;
+        return { ...p, text: await note(p.text), ...(p.detail ? { detail: await note(p.detail) } : {}), ...(questions ? { questions } : {}) };
+      });
+      const notice = noticeOf(noted, kind);
       if ("tooLong" in notice) return error("too_long", `the message with its detail and questions is ${notice.tooLong} characters, over ${NOTICE_TEXT}: shorten the text or the detail`);
       // The brake is checked inside the step, so a replay of a notice already recorded is not counted against itself.
       const held = await a.step(name, () =>
