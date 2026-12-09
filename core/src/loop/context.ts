@@ -344,9 +344,9 @@ export async function contextStep(a: AttemptCtx, store: Store, d: ContextDeps): 
 }
 
 /**
- * The persisted request parts of a work item [R:core.context-per-item]. Its tools are read per call: the persisted list less
- * those of a connection that needs connecting or is disabled now (their calls can only fail, and each one is a function in the
- * model request, which OpenRouter loses arguments from at TOOL_SEARCH_LIMIT), so a reconnect brings them back on the next read.
+ * What the item's first attempt persisted, with the tools of a connection that needs connecting or is disabled left out, read
+ * per call: their calls can only fail, each is a function in the model request (OpenRouter loses arguments from
+ * TOOL_SEARCH_LIMIT), and a reconnect brings them back on the next read. [R:core.context-per-item]
  */
 export async function readContext(tx: Tx, ref: Ref): Promise<{ instructions: string; tools: ToolView[]; input: Item[]; at: Date }> {
   const workItem = (await itemOf(tx, ref)).work_item;
