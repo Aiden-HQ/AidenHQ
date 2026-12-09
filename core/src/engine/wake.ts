@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Absurd, ClaimedTask } from "absurd-sdk";
 import type { Store } from "../store/index.ts";
+import { liveKicks } from "../work/loop.ts";
 
 export const WAKE = "core_wake";
 
@@ -22,6 +23,7 @@ export async function wakeLoop(
     wake?.();
   };
   const listener = await store.listen(WAKE, { notify: kick, reconnected: kick });
+  liveKicks.add(kick);
   const inflight = new Set<Promise<void>>();
   const idle = () =>
     new Promise<void>((resolve) => {
@@ -59,6 +61,7 @@ export async function wakeLoop(
   })();
   // `pause` only stops claiming (a drain on SIGTERM); `stop` also waits for in-flight steps.
   const pause = () => {
+    liveKicks.delete(kick);
     running = false;
     wake?.();
   };
