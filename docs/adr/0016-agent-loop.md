@@ -16,7 +16,7 @@ already has a durable attempt (phase 1), a persisted context per work item (ADR 
 - Every model call and tool call is an engine step with a positional name (`[R:core.loop-steps]`). A rerun replays the
   stored outputs, so nothing is bought or sent twice. The reply, `child.done` and the own-task close commit in `finish`.
   Superseded (2026-12-09): a reply wakes the requester only when its child closes, fails or asks; a reply from a child
-  that stays open is held as `child.progress` for the requester's next wake (`[R:core.loop-steps]`). A parent woken on
+  that stays open wakes no one and reaches the requester with the close (`[R:core.loop-steps]`). A parent woken on
   every progress reply ran ~530 times in one day, mostly to say nothing changed.
 - Model output is parsed strictly and never repaired (`[R:core.strict-output]`). This replaces the lane's ~600 lines of
   markup scrubbing.

@@ -6,7 +6,6 @@ import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
 import { requesterOf } from "./requester.ts";
-import { HELD } from "./decide.ts";
 import { annotateClosedTasks } from "./stale-refs.ts";
 import { recordNotice } from "../events/index.ts";
 import {
@@ -91,8 +90,8 @@ export type AttemptCtx = {
   // write of this attempt: the tool's review and the agent's signature apply). Undefined when the task answers nowhere else.
   conversationReply(name: string, text: string): Promise<ToolResult | undefined>;
 };
-// `reply` is posted once by finish, and reaches an agent requester: as `child.done` when the run closes its task, else as
-// `child.progress`, held (`HELD`) for the requester's next wake. `close` closes the attempt's own task at finish, the only point where
+// `reply` is posted once by finish, and reaches an agent requester as `child.done` when the run closes its task, with what the
+// child said while it stayed open. `close` closes the attempt's own task at finish, the only point where
 // that cannot refuse its own outcome.
 // `note` (legacy's silent reply) is posted on the task by finish too, relayed to no channel, and reaches the requester as `reply` does.
 // `unfinished`: the run did not finish (its box was stopped, timed out or its harness failed) and says why: the attempt is
@@ -302,6 +301,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           tx(async (w): Promise<Outcome> => {
             await lockTask(w.tx, ref);
             if (out.close) await lockQuestions(w, i.task);
+            // What the child said on its task before this run's answer: the requester hears it with the close, not reply by reply.
+            const earlier = out.close ? await saidBefore(w, i.task, i.agent) : [];
             const ended: Outcome = out.unfinished === undefined ? { kind: "done" } : { kind: "failed", why: out.unfinished };
             const done = await w.tx.query(
               `update core.attempts a set state = $5, outcome = $6, why = $7, waiting = null, ended_at = $4
@@ -324,22 +325,23 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             }
             if (out.note) await notice(w, i.task, { body: out.note, by: actor, effectKey: effectKey(i.item, "finish:note"), item: i.item });
             const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
-            // The requesting agent hears in this same transaction when the child closes with an answer or, from a child that did not
-            // finish, that it failed (as `end` tells it, under the same key), so it never waits on a child that stopped. A reply from a
-            // child that stays open (its close deferred for newer input included) is progress: held, so it wakes no one and the
-            // requester's next wake reads it. A child ending NO_REPLY tells nobody.
             // After P3, and only when nothing newer is owed: input that arrived during the run is the next item's, and closing
             // now would ack it unread.
             const closing = out.close !== undefined && next.revision <= next.acked;
+            // The requesting agent is woken in this same transaction when the child closes, with its answer and what it said before, or,
+            // from a child that did not finish, that it failed (as `end` tells it, under the same key), so it never waits on a child
+            // that stopped. A reply from a child that stays open wakes no one: it reaches the requester with the close. A child that
+            // closes having said nothing tells nobody.
             const answer = out.reply || out.note;
-            const requester = answer || ended.kind === "failed" ? await requesterOf(w, i.task) : undefined;
+            const told = closing && (answer || earlier.length > 0);
+            const requester = told || ended.kind === "failed" ? await requesterOf(w, i.task) : undefined;
             if (requester?.kind === "agent") {
               if (ended.kind === "failed") {
                 const body = { kind: "child.failed", child: i.task, number: await numberOf(w, i.task), why: ended.why };
                 await enqueue(w, { agent: requester.agent, task: requester.task, key: `failed:${ref.attempt}`, input: { sender: actor, authority: ref.authority, body } });
-              } else if (answer) {
-                const body = { kind: closing ? "child.done" : "child.progress", child: i.task, reply: answer };
-                await enqueue(w, { agent: requester.agent, task: requester.task, key: `done:${i.item}`, ...(closing ? {} : { due: HELD }), input: { sender: actor, authority: ref.authority, body } });
+              } else if (told) {
+                const body = { kind: "child.done", child: i.task, ...(answer ? { reply: answer } : {}), ...(earlier.length ? { earlier } : {}) };
+                await enqueue(w, { agent: requester.agent, task: requester.task, key: `done:${i.item}`, input: { sender: actor, authority: ref.authority, body } });
               }
             }
             if (closing && out.close) await close(w, i.task, out.close, actor);
@@ -751,4 +753,16 @@ export function askNotice(question: string, wait: string): { kind: "decision"; t
   // Options only beside the whole question: a clipped one is answered where it is read whole.
   // Its own wait is its sameness: the same words asked again with other choices are a new question, never the queue's repeat.
   return { kind: "decision", text, dedupe_key: wait.slice(0, 200), ...(options.length && whole.length === text.length ? { questions: options } : {}) };
+}
+
+// How many of a child's earlier replies its close carries, newest kept.
+const EARLIER_MAX = 10;
+/** The child's own replies on its task so far, oldest first (the newest EARLIER_MAX). */
+async function saidBefore(w: W, task: TaskId, agent: AgentId): Promise<string[]> {
+  const { rows } = await w.tx.query(
+    `select body from core.comments where workspace_id = $1 and task_id = $2 and kind = 'comment' and author->>'kind' = 'agent' and author->>'agent' = $3::text
+     order by at desc, id desc limit ${EARLIER_MAX}`,
+    [w.ws, task, agent],
+  );
+  return rows.map((r) => z.string().parse(r.body)).reverse();
 }

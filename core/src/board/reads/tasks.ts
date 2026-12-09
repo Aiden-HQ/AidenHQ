@@ -67,7 +67,7 @@ export type Row = z.infer<typeof Row>;
 export const CARD = `select t.id, t.number, t.title, t.body, t.status, t.priority, t.labels, t.assignee_agent_id, t.assignee_user_id, g.name as agent_name,
     (select f.name from core.agents f where f.workspace_id = t.workspace_id and f.id::text = t.created_by->>'agent') as filed_by,
     t.created_at, t.updated_at, t.bucket, t.bucket_since::text as bucket_since, t.plan_on::text as plan_on, t.executor, t.project_id, t.parent_id, t.schedule_id, t.merged_into,
-    p.live_run, coalesce(p.revision > p.acked and p.due_at <= now(), false) as owed, coalesce(p.failed_rev is not null and p.live_run is null, false) as failed,
+    p.live_run, coalesce(p.revision > p.acked, false) as owed, coalesce(p.failed_rev is not null and p.live_run is null, false) as failed,
     r.state as run_state, r.started_at as run_started,
     (select count(*) from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and c.status in ('open', 'waiting_owner')) as open_children,
     (select count(*) from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id) as blockers,

@@ -283,12 +283,7 @@ test("a child's progress replies wake its requester once, when it closes", async
   await w.core.pass();
   expect((await w.attempts(ptask)).length).toBe(2);
   const told = seen[1]?.filter((b) => z.object({ child: z.literal(kid) }).safeParse(b).success);
-  expect(told).toEqual([
-    { kind: "child.progress", child: kid, reply: "progress 1" },
-    { kind: "child.progress", child: kid, reply: "progress 2" },
-    { kind: "child.progress", child: kid, reply: "progress 3" },
-    { kind: "child.done", child: kid, reply: "final" },
-  ]);
+  expect(told).toEqual([{ kind: "child.done", child: kid, reply: "final", earlier: ["progress 1", "progress 2", "progress 3"] }]);
 });
 
 test("failed reply only after the last retry", async () => {

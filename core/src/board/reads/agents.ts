@@ -61,7 +61,7 @@ const ROSTER = `select g.id, g.key, g.name, g.model, g.reports_to, g.enabled, g.
     ${revsSql("g.workspace_id", "'agent:' || g.id", AGENT_FIELDS)} as revs,
     (select count(*) from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running' and a.waiting is null) as running,
     (select count(*) from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running' and a.waiting is not null) as parked,
-    (select count(*) from core.pending p where p.workspace_id = g.workspace_id and p.agent_id = g.id and p.revision > p.acked and p.due_at <= now() and (p.failed_rev is null or p.revision > p.failed_rev)
+    (select count(*) from core.pending p where p.workspace_id = g.workspace_id and p.agent_id = g.id and p.revision > p.acked and (p.failed_rev is null or p.revision > p.failed_rev)
        and not exists (select 1 from core.attempts a where a.workspace_id = p.workspace_id and a.id = p.live_run and a.state = 'running')) as queued,
     (select count(*) from core.pending p where p.workspace_id = g.workspace_id and p.agent_id = g.id and p.failed_rev is not null and p.live_run is null) as failing,
     (select min(a.started_at) from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running') as working_since,

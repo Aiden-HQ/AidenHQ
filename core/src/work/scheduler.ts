@@ -10,7 +10,6 @@ import { end } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
 import { TICK } from "./subscribe.ts";
 import { plan } from "./board.ts";
-import { HELD } from "./decide.ts";
 import { rebalance } from "./rebalance.ts";
 import { applyPending, authorityFor, createTask, emit, fireWake, type W, type WorkDeps } from "./tasks.ts";
 import { routineModel } from "./routine-model.ts";
@@ -76,8 +75,8 @@ async function active(w: W, schedule: string): Promise<boolean> {
     `select 1 from core.schedules s join core.schedules me on me.workspace_id = s.workspace_id and me.module = s.module and split_part(me.key, '#', 1) = split_part(s.key, '#', 1)
        join core.tasks t on t.workspace_id = s.workspace_id and t.schedule_id = s.id join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
      where me.workspace_id = $1 and me.id = $2 and t.status in ('open', 'waiting_owner')
-       and (p.live_run is not null or (p.revision > p.acked and p.due_at < $3 and (p.failed_rev is null or p.revision > p.failed_rev))) limit 1`,
-    [w.ws, schedule, HELD],
+       and (p.live_run is not null or (p.revision > p.acked and (p.failed_rev is null or p.revision > p.failed_rev))) limit 1`,
+    [w.ws, schedule],
   );
   return (rowCount ?? 0) > 0;
 }
