@@ -485,9 +485,9 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
   const started = await startQueued(ctx, last);
   const tail = last && (started.posts.length || started.heads.length)
     ? await ctx.db.tx(async (tx) => {
-        const effects = [...started.posts, ...(started.heads.length ? await statusFor(ctx, started.heads, last, tx) : [])];
-        await storeTail(tx, last, effects);
-        return effects;
+        const statuses = started.heads.length ? await statusFor(ctx, started.heads, last, tx) : [];
+        if (statuses.length) await storeTail(tx, last, statuses);
+        return [...statuses, ...started.posts];
       })
     : started.posts;
   // A push superseded a one-off's run: its ask may have settled.
@@ -565,9 +565,9 @@ async function onTick(ctx: HostApi, position: string): Promise<CallEffect[]> {
   const started = await startQueued(ctx, position);
   const tail = started.posts.length || started.heads.length
     ? await ctx.db.tx(async (tx) => {
-        const effects = [...started.posts, ...(started.heads.length ? await statusFor(ctx, started.heads, position, tx) : [])];
-        await storeTail(tx, position, effects);
-        return effects;
+        const statuses = started.heads.length ? await statusFor(ctx, started.heads, position, tx) : [];
+        if (statuses.length) await storeTail(tx, position, statuses);
+        return [...statuses, ...started.posts];
       })
     : started.posts;
   return [...out, ...tail];
@@ -594,6 +594,14 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<(Call
     }
     if (b.tool === "pr_setup") {
       if (b.ref.startsWith("setup:")) await setupOutcome(ctx, b.ref.slice("setup:".length), b);
+      continue;
+    }
+    if (b.tool === "github_issue_comment" && b.ref.startsWith("cause:")) {
+      // A cause comment GitHub refused keeps no claim, so the next status write files it again; an unknown one may have landed.
+      if (b.outcome === "failed" || b.outcome === "refused") {
+        const run = b.ref.slice("cause:".length);
+        await ctx.db.tx((tx) => tx.query("update runs set cause_position = null where id = $1 and cause_position = $2", [run, text(b.position)]));
+      }
       continue;
     }
     if (b.tool !== "github_pr_review") continue;
@@ -653,9 +661,9 @@ export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effe
   const started = await startQueued(ctx, position);
   const tail = position && (started.posts.length || started.heads.length)
     ? await ctx.db.tx(async (tx) => {
-        const effects = [...started.posts, ...(started.heads.length ? await statusFor(ctx, started.heads, position, tx) : [])];
-        await storeTail(tx, position, effects);
-        return effects;
+        const statuses = started.heads.length ? await statusFor(ctx, started.heads, position, tx) : [];
+        if (statuses.length) await storeTail(tx, position, statuses);
+        return [...statuses, ...started.posts];
       })
     : started.posts;
   out.push(...tail);

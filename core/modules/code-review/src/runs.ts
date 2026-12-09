@@ -7,7 +7,7 @@ import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
 import { entryOf } from "./config.ts";
 import { loadConfig } from "./settings.ts";
-import { postOf } from "./post.ts";
+import { LINE, postOf } from "./post.ts";
 import { isCall, statusCall, type CallEffect } from "./status.ts";
 import { reportHealth } from "./health.ts";
 import { failRun, recordReview, type Tx } from "./state.ts";
@@ -195,41 +195,84 @@ async function owedPost(ctx: HostApi, run: string, position: string): Promise<Ca
   return claim === position ? postOf(ctx, run, position) : [];
 }
 
+/** A post-like call a replay must not repeat once its outcome is known; a status or a cause comment is not one. */
+function isPost(x: CallEffect): boolean {
+  return x.tool === "github_pr_review" || x.tool === "github_pr_line_comment" || x.tool === "pr_setup";
+}
+
+/** Whether a post-like call already happened: a review or line comment whose run is no longer waiting to post, or an answered setup request. */
+async function settledPost(ctx: HostApi, x: CallEffect): Promise<boolean> {
+  const asked = x.tool === "pr_setup" && x.ref?.startsWith("setup:") ? x.ref.slice("setup:".length) : undefined;
+  if (asked !== undefined) return (await ctx.db.tx(async (tx) => (await tx.query("select 1 from setups where repo = $1 and answer <> 'asking'", [asked])).rowCount > 0));
+  const run = x.ref?.split(LINE)[0];
+  return (x.tool === "github_pr_review" || x.tool === "github_pr_line_comment") && run !== undefined && (await ctx.db.tx(async (tx) => (await tx.query("select 1 from runs where id = $1 and posted = 'pending'", [run])).rowCount === 0));
+}
+
 /** `check.finished` (the kernel's, a trigger only): each of this module's runs whose check it names is settled from the kernel's record. */
 export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(CallEffect | Comment)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
-  const out: (CallEffect | Comment)[] = [];
+  // Each position's statuses and causes come before its posts, so a replay that drops a settled post cannot shift a cause's ordinal.
+  type Bucket = { statuses: CallEffect[]; posts: CallEffect[]; tailPosts: CallEffect[]; stored: boolean; kept: CallEffect[] };
+  const buckets = new Map<string, Bucket>();
+  const order: string[] = [];
+  const bucket = (position: string): Bucket => {
+    let b = buckets.get(position);
+    if (!b) { b = { statuses: [], posts: [], tailPosts: [], stored: false, kept: [] }; buckets.set(position, b); order.push(position); }
+    return b;
+  };
+  let last: string | undefined;
   for (const e of events) {
     const position = text(e.position);
     const check = isMap(e.body) ? text(e.body.sandbox) : "";
     if (!position || !check) continue;
+    last = position;
     const prior = await ctx.db.tx(async (tx) => (await tx.query("select effects from deliveries where position = $1", [position])).rows[0]);
+    const b = bucket(position);
     if (prior) {
-      // A replay returns the stored effects in their first order: the kernel keys each call by its ordinal, so dropping a settled post would shift a later cause's key; the same key's write record keeps it from being sent twice.
-      out.push(...(Array.isArray(prior.effects) ? prior.effects.filter(isCall) : []));
+      // A stored row defines its calls' ordinals, so it is returned in that order minus a post GitHub already settled; a
+      // manual replay files fresh keys, so returning a settled post would post it twice.
+      b.stored = true;
+      for (const x of Array.isArray(prior.effects) ? prior.effects.filter(isCall) : []) if (!(isPost(x) && (await settledPost(ctx, x)))) b.kept.push(x);
       continue;
     }
     const r = await ctx.db.tx(async (tx) => (await tx.query("select id, repo, number, head, check_hash, status, posted, receipt from runs where check_id = $1", [check])).rows[0]);
     const run = r ? { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head), check, hash: text(r.check_hash) } : undefined;
     // A run already settled from this check (a delivery replayed after its record) only owes its post again.
     const posts = !run ? [] : r?.status === "running" ? await settle(ctx, run, position) : r?.status === "done" && r.posted === "pending" && r.receipt ? await owedPost(ctx, run.id, position) : [];
-    // Status first, so a cause is claimed before its run's post; the row keeps this order for the replay.
-    const mine = await ctx.db.tx(async (tx) => {
-      const effects = [...(run ? await statusFor(ctx, [run], position, tx) : []), ...posts];
-      await tx.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [position, JSON.stringify(effects)]);
-      return effects;
-    });
-    out.push(...mine);
+    // The claim and the row commit together, so a retried delivery replays this delivery's cause.
+    b.statuses.push(...(await ctx.db.tx(async (tx) => {
+      const statuses = run ? await statusFor(ctx, [run], position, tx) : [];
+      await tx.query("insert into deliveries (position, effects) values ($1, $2::jsonb) on conflict do nothing", [position, JSON.stringify([...statuses, ...posts])]);
+      return statuses;
+    })));
+    b.posts.push(...posts);
   }
-  const last = events.at(-1) ? text(events.at(-1)?.position) || undefined : undefined;
   const started = await startQueued(ctx, last);
-  const tail = last && (started.posts.length || started.heads.length)
-    ? await ctx.db.tx(async (tx) => {
-        const effects = [...started.posts, ...(started.heads.length ? await statusFor(ctx, started.heads, last, tx) : [])];
-        await storeTail(tx, last, effects);
-        return effects;
-      })
-    : started.posts;
-  out.push(...tail, ...(await toldAsks(ctx, events.map((e) => text(e.position)).filter(Boolean))));
+  if (last) {
+    const b = buckets.get(last)!;
+    if (b.stored) {
+      // A replay normally starts nothing; when it does, its effects are appended where this order already holds them.
+      if (started.heads.length || started.posts.length) {
+        b.kept.push(...(await ctx.db.tx(async (tx) => {
+          const statuses = started.heads.length ? await statusFor(ctx, started.heads, last, tx) : [];
+          if (statuses.length) await storeTail(tx, last, statuses);
+          return [...statuses, ...started.posts];
+        })));
+      }
+    } else if (started.heads.length || started.posts.length) {
+      // The tail's causes go before this position's posts, and its row is rewritten in that order with the claims.
+      await ctx.db.tx(async (tx) => {
+        b.statuses.push(...(started.heads.length ? await statusFor(ctx, started.heads, last, tx) : []));
+        b.tailPosts.push(...started.posts);
+        await tx.query("update deliveries set effects = $2::jsonb where position = $1", [last, JSON.stringify([...b.statuses, ...b.posts])]);
+      });
+    }
+  }
+  const out: (CallEffect | Comment)[] = [];
+  for (const p of order) {
+    const b = buckets.get(p)!;
+    out.push(...(b.stored ? b.kept : [...b.statuses, ...b.posts, ...b.tailPosts]));
+  }
+  out.push(...(await toldAsks(ctx, events.map((e) => text(e.position)).filter(Boolean))));
   return out;
 }
