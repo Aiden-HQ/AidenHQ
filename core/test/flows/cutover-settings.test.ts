@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { fileVault } from "../../src/modhost/index.ts";
-import { computersOpts, repoSettings } from "../../src/runtime/index.ts";
+import { computersOpts, repoSettings } from "../../src/code/index.ts";
 import { importLegacy, legacyOffered, newInCore, stageCopy, verifyImport, type ImportReport } from "../../src/cutover/index.ts";
 import { AgentId, TaskId, type AgentId as AgentIdT } from "../../src/kinds/index.ts";
 import { reserveKeyed } from "../../src/policy/index.ts";
 import { pendingStep, startScheduler, type PendingState } from "../../src/work/index.ts";
 import { buildLegacyMini, paperclipSnapshot, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
 import { fakeVault, moduleFacts, orgPorts, OWN, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
-import { resetChecks, sharedWorld } from "../shared-world.ts";
+import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 
 let mini: LegacyMini | undefined;
@@ -20,19 +20,12 @@ afterEach(() => {
   mini = undefined;
 });
 
-// The file's worlds, one open at a time (the tests that switch organisations come last): the Paperclip snapshot's tables stand in both. A test starts from how
-// they booted: no modules, grants, schedules or import record, and the snapshot's tables (the ones a test fills) empty.
-const PAPERCLIP = ["agents", "routines", "routine_triggers"].map((t) => `"cutover_pc"."${t}"`);
-const CUTOVER = ["deferred_fks", "idmap", "obligations", "report", "runs", "seqmap"].map((t) => `cutover.${t}`);
-// What these journeys write: agents and their grants, modules, schedules, the tasks a schedule files, the settings' revisions and the import's own record.
-const CORE = ["agents", "grants", "tools", "modules", "schedules", "tasks", "inputs", "pending", "wakes", "work_items", "subscriptions", "task_markers", "attempts", "effects", "spend_imported", "task_spend_pruned", "revisions", "revision_changes", "workspaces"].map((t) => `core.${t}`);
-const tables = () => [...CORE, ...CUTOVER, ...PAPERCLIP];
+// The file's worlds, one open at a time (the tests that switch organisations come last): the Paperclip snapshot's tables stand in both.
 const reset = async (w: SettingsWorld, _organisations?: boolean) => {
   w.facts.length = 0;
   w.ceilings.clear();
   w.validateCalls.length = 0;
   w.setValidator(async () => ({ ok: true }));
-  await resetChecks(w);
 };
 const snapshot = async (w: SettingsWorld) => {
   await w.db.owner.tx((tx) => paperclipSnapshot(tx, "cutover_pc"));
@@ -42,7 +35,7 @@ const org: { vault: ReturnType<typeof fakeVault> } = { vault: fakeVault() };
 const shared = sharedWorld(
   async (organisations: boolean) => snapshot(await settingsWorld(organisations ? { ports: orgPorts({ share: (set: { secret: string; value: string }[], unset: { secret: string }[]) => org.vault.share(set, unset) } as never) } : {})),
   reset,
-  { key: (organisations: boolean) => (organisations ? "org" : "default"), tables },
+  { key: (organisations: boolean) => (organisations ? "org" : "default") },
 );
 const fresh = () => shared(false);
 const freshOrg = () => shared(true);

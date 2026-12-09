@@ -8,8 +8,7 @@ import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
-import { FLOW_TABLES } from "../flow-tables.ts";
-import { resetChecks, sharedWorld } from "../shared-world.ts";
+import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 
 // A summons answered where it was made: the agent's final message on the task the router filed goes back into that
@@ -53,12 +52,11 @@ const fresh = sharedWorld(
     ctx.sent.length = 0;
     ctx.reviewed.length = 0;
     lw.clock.offsetMs = 0;
-    await resetChecks(lw);
     for (const [connection, tool] of [...REPLY_TOOLS, ["slack_bot", "add_reaction"]]) {
       await lw.q("insert into core.tools (workspace_id, connection, tool, access, description, input_schema, signs) values ($1, $2, $3, $4, 'x', '{}', $5) on conflict do nothing", [lw.ws, connection, tool, tool === "add_reaction" ? "write" : "destructive", tool === "add_reaction" ? null : "text"]);
     }
   },
-  { key: (o: Opts = {}) => (o.botFirst ? "bot" : "plain"), tables: () => FLOW_TABLES },
+  { key: (o: Opts = {}) => (o.botFirst ? "bot" : "plain") },
 );
 
 async function setup(o: Opts = {}) {

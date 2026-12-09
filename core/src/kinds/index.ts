@@ -9,6 +9,9 @@ export function inputSchema(schema: z.ZodType): Record<string, unknown> {
   return rest;
 }
 
+// The coding tools' connection, served by the core itself (its sandbox), not a module.
+export const CODE = "code";
+
 export const WorkspaceId = z.uuid().brand<"WorkspaceId">();
 export const AgentId = z.uuid().brand<"AgentId">();
 export const TaskId = z.uuid().brand<"TaskId">();
@@ -288,4 +291,40 @@ export function ownerDecisionsBlock(profile: string): string {
   ]
     .filter(Boolean)
     .join("\n\n");
+}
+
+// A module prompt's selectors, as today's manifests write them: every `when` test holds and no `unless` test does.
+// `tools` and `tools_any` name `<connection>.<tool>`; `modules` names loaded modules; `fields` tests the agent's fields
+// (`true` means set and not false, anything else equal; `module` is the module the agent belongs to). Strict, so an
+// unknown selector fails instead of matching more; `roles` is gone (roles became grants) and its error names the fix.
+const Test = z.strictObject({
+  tools: z.array(z.string()).optional(),
+  tools_any: z.array(z.string()).optional(),
+  modules: z.array(z.string()).optional(),
+  fields: z.record(z.string(), z.unknown()).optional(),
+  roles: z.never({ error: "roles selectors are gone (roles became grants): select on a tool instead, with tools or tools_any" }).optional(),
+});
+export const PromptApplies = z.strictObject({ when: Test.optional(), unless: Test.optional() });
+export type PromptApplies = z.infer<typeof PromptApplies>;
+export type AgentView = { tools: ReadonlySet<string>; modules: readonly string[]; fields: Readonly<Record<string, unknown>> };
+
+const holds = (t: z.infer<typeof Test>, a: AgentView): boolean[] => [
+  ...(t.tools ?? []).map((x) => a.tools.has(x)),
+  ...(t.tools_any ? [t.tools_any.some((x) => a.tools.has(x))] : []),
+  ...(t.modules ?? []).map((m) => a.modules.includes(m)),
+  ...Object.entries(t.fields ?? {}).map(([f, v]) => (v === true ? a.fields[f] != null && a.fields[f] !== false : a.fields[f] === v)),
+];
+export const applies = (p: PromptApplies, a: AgentView) => holds(p.when ?? {}, a).every(Boolean) && !holds(p.unless ?? {}, a).some(Boolean);
+
+// HTML comments are invisible on the Board, so text hidden in them never reaches the model as if a person had shown it.
+export const stripHidden = (text: string) => text.replace(/<!--[\s\S]*?-->/g, "");
+
+/** The first `max` UTF-16 units at most, never splitting a surrogate pair (Postgres refuses a lone one in jsonb). */
+export const head = (text: string, max: number) => text.slice(0, text.length > max && /[\uD800-\uDBFF]/.test(text.charAt(max - 1)) ? max - 1 : max);
+
+/** At most `max` UTF-16 units, saying how many code cut. */
+export function cap(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const kept = head(text, max);
+  return `${kept}…(cut ${text.length - kept.length} chars)`;
 }

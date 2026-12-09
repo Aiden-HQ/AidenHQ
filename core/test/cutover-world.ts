@@ -57,6 +57,7 @@ export async function dropImportedTemplate() {
 // as an owed obligation and one account's cursor.
 function moduleImports(dir: string): ModuleImports {
   return {
+    modules: () => [],
     files: () => STORES,
     warehouse: () => ({}),
     stage: () => ({ dir, at: "/legacy" }),

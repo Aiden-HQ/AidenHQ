@@ -5,9 +5,8 @@ import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { bindCheckFns } from "../../../src/runtime/index.ts";
+import { bindCheckFns } from "../../../src/code/index.ts";
 import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../../src/sandbox/index.ts";
-import { resetChecks } from "../../../test/shared-world.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
 const here = new URL("..", import.meta.url).pathname;
@@ -136,7 +135,6 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
   // delivery below would find nothing to do, so a regression fails the same way every run rather than once under load.
   return Object.assign(h, {
     async reset() {
-      await resetChecks(h);
       sent.length = 0;
     },
     pr: (f: Parameters<ApprovalCarryWorld["pr"]>[0], n = 7) => answer(`pr:${n}`, { state: "OPEN", base_ref: "main", title: "Add the export", body: "", ...f }).then(() => undefined),

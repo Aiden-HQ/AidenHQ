@@ -96,7 +96,7 @@ jobs:
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.bun.outcome == 'success' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.bun/install/cache
+          path: ${{ steps.bun.outputs.paths }}
           key: ${{ steps.bun.outputs.key }}
 
   # The release image's worker boundary (core/test/image): builds core/Dockerfile, loads the kernel's AppArmor and seccomp profiles and
@@ -153,5 +153,5 @@ jobs:
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outcome == 'success' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.bun/install/cache
+          path: ${{ steps.bun.outputs.paths }}
           key: ${{ steps.bun.outputs.key }}

@@ -15,8 +15,6 @@ const Lines = z.array(z.object({ key: z.string().optional(), time: z.string().op
 const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
-/** The op the kernel asks the `ci_runners` provider: registered with the module host whether or not this install runs runners. */
-export const registerRunnerOps = (host: ModuleHost) => host.registerOpNamespace("runners", z.literal("plan"));
 
 export function startCiRunners(d: { store: Store; host: ModuleHost; ws: WorkspaceId; view: SettingsView; launcher: LauncherClient; whenOpen(): Promise<void>; productRepo(): string | undefined; api?: string }) {
   // The module that answers the plan (the official ci until another has): when it is on but did not load (a failed build or

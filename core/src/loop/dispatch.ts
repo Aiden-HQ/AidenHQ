@@ -3,10 +3,11 @@ import type { AttemptCtx } from "../work/index.ts";
 import type { CodeSession } from "../sandbox/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { cap, fence } from "./fence.ts";
-import { fitResult, fitText } from "./fit.ts";
+import { fitText, resultText } from "../tool-text/index.ts";
 import { suspends, type ToolView } from "./render.ts";
 import { coreToolOf, runCore, type Status, type ToolEnv } from "./tools.ts";
-import { runWeb, WEB } from "./web.ts";
+import { WEB } from "../tool-rows/index.ts";
+import { runWeb } from "./web.ts";
 import { TOOL_RESULT_MAX } from "../kinds/index.ts";
 
 // One granted tool call, as every runtime runs it: the loop's own turns and a Codex box's MCP calls go through this, so
@@ -80,27 +81,6 @@ export type DispatchDeps = {
   code?: CodeSession;
 };
 
-/** A tool's result as the model reads it: capped, fenced when the tool's output is untrusted, errors typed. */
-export function resultText(r: ToolResult, tool: Pick<ToolView, "connection" | "tool" | "fenced">): string {
-  switch (r.kind) {
-    case "ok": {
-      const text = fitResult(r.result, TOOL_RESULT_MAX);
-      return tool.fenced ? fence(text, `${tool.connection}.${tool.tool}`) : text;
-    }
-    case "refused":
-      // The code is the core's; the detail may be a module's words, fenced like the tool's results.
-      return tool.fenced ? `error: ${r.code}:\n${fence(cap(r.why, 2_000), `${tool.connection}.${tool.tool}`)}` : `error: ${r.code}: ${r.why}`;
-    case "failed":
-      // A vendor's failure text is the vendor's, fenced like its result.
-      return tool.fenced ? `error: failed:\n${fence(cap(r.error, 2_000), `${tool.connection}.${tool.tool}`)}` : `error: failed: ${cap(r.error, 2_000)}`;
-    case "unknown":
-      return "error: delivery_unknown: the vendor may or may not have acted; it is not retried";
-    default: {
-      const never: never = r;
-      return never;
-    }
-  }
-}
 
 /**
  * Runs one validated call as step `name` of the attempt. `detach`: a write the gate escalates, or whose delivery is

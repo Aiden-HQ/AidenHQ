@@ -233,6 +233,15 @@ describe("what the thread shows", () => {
     expect(el.querySelector("#ask-aiden .qform")).not.toBeNull();
   });
 
+  it("folds a timed-out card the thread carries to one muted line, and links a reply to its run", async () => {
+    const expired = { id: "w2", decision: { id: "d2", state: "expired", digest: "sha", expiresAt: "2026-12-05T00:00:00Z" }, task: null, agent: { key: "max", name: "Max" }, connection: "slack", tool: "post_message", state: "awaiting_decision", decidedBy: null, via: null, reason: null, outcome: null, createdAt: "2026-12-04T08:00:00Z" };
+    const reply = { ...comment("c2", "agent", "Done.", "2026-12-06T08:01:00Z"), ran: { id: "r1", seconds: 61 } };
+    const { el } = await open({ thread: thread({ comments: [comment("c1", "me", "go"), reply], expired: [expired] }) });
+    expect(el.querySelector("#ask-aiden .approval-folded .folded-line")?.textContent).toContain("Expired request");
+    expect(el.querySelector<HTMLAnchorElement>("#ask-aiden .run-line")?.getAttribute("href")).toBe("#/r/r1");
+    expect(el.querySelector("#ask-aiden .run-line")?.textContent).toContain("1m 1s");
+  });
+
   const asking = () => thread({ comments: [comment("c1", "agent", "Which channel?")], waiting: { kind: "reply", wait: "w-ask", since: "2026-12-06T08:00:00Z", toOwner: true } });
   const typeAnswer = async (el: Element, text: string) => {
     const form = el.querySelector("#ask-aiden .qform")!;

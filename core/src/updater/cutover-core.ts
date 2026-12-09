@@ -372,7 +372,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
     },
 
     async carryLocalRepos(repos) {
-      // Where the kernel keeps org `local` (runtime/computers.ts `localRepos`: its data dir's codehost-local).
+      // Where the kernel keeps org `local` (code/computers.ts `localRepos`: its data dir's codehost-local).
       const to = join(paths.data, "kernel", "codehost-local");
       mkdirSync(to, { recursive: true });
       const lines: string[] = [];
