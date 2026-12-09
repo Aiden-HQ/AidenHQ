@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { buildLegacyMini } from "../../../test/fixtures/legacy-mini/index.ts";
 import { INTAKE_DB } from "../src/legacy-import.ts";
 import { intakeWorld, rows } from "./world.ts";
-import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
 import { legacyInvoke } from "../../../test/legacy-stage.ts";
 import { owedIn } from "../../../src/cutover/index.ts";
 
@@ -14,7 +14,7 @@ afterEach(async () => {
   close?.();
 });
 // One world for the file, emptied before each journey.
-const fresh = sharedWorld(() => intakeWorld(), async (w) => (await truncateModules(w, "intake"), await resetSettings(w)));
+const fresh = sharedWorld(() => intakeWorld());
 
 const ev = (id: string, text = "Can you sign off?") => JSON.stringify({ connection: "slack", resource: "C1", id, kind: "message", author: "U9", text });
 

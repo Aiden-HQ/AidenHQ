@@ -8,12 +8,11 @@ import { readFileSync } from "node:fs";
 import { parseManifest, z } from "@aidenhq/core-sdk";
 import { parse } from "yaml";
 import type { HostWorld } from "../../../test/modhost-world.ts";
-import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
 import { designWorld } from "./world.ts";
 
 // One world for the plain journeys, emptied before each one. A journey that wires computers or jobs, edits the manifest or changes grants boots its own, closed after it.
-const reset = async (w: HostWorld) => (await truncateModules(w, "design"), await resetSettings(w));
-const fresh = sharedWorld(() => designWorld(), reset);
+const fresh = sharedWorld(() => designWorld());
 const owned: HostWorld[] = [];
 afterEach(async () => {
   for (const w of owned.splice(0)) await w.close();

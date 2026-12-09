@@ -61,8 +61,9 @@ test("a short page carrying a continuation is followed to the next page", () =>
 test("a drifting total does not end the pass before its continuation is exhausted", () =>
   withWorld(contactsOnly, async (w, v) => {
     v.spread(450);
-    // The live window holds none of these contacts; the history pages report the growing and shrinking totals.
-    v.drift = (page, total) => (total === 0 ? 0 : page === 1 ? 4950 : page === 2 ? 4900 : 4960);
+    // The live window holds none of these contacts; the history pages that carry a continuation report drifting totals.
+    // The last page reports what it served: a terminal page that claims more than it served is held retryable (next test).
+    v.drift = (page, total) => (total === 0 ? 0 : page === 1 ? 4950 : page === 2 ? 4900 : total);
     await w.connect();
     await w.settle();
     expect((await w.rows("contact")).length).toBe(450);
@@ -72,6 +73,52 @@ test("a drifting total does not end the pass before its continuation is exhauste
     // multi-page walk reports no fetched count (a record edited ahead can be served twice).
     expect(Number(run.total)).toBe(4950);
     expect(run.fetched).toBeNull();
+  }), 120_000);
+
+test("a growing total on a short terminal page stays retryable", () =>
+  withWorld(contactsOnly, async (w, v) => {
+    v.spread(250);
+    // The first history page counts 201 and serves 200 with a continuation; the next serves 50 and reports a higher
+    // total of 206 with no continuation. The higher total is indexing drift, not proof the short page is complete.
+    v.drift = (page, total) => (total === 0 ? 0 : page === 1 ? 201 : page === 2 ? 206 : total);
+    await w.connect();
+    await w.settle();
+    const held = (await w.w.q("select state, history from core.source_scopes where scope = 'contacts'"))[0];
+    expect(held.state).toBe("history");
+    expect(held.history).not.toBeNull();
+    // The held page keeps its own time boundary, so the retry resumes there instead of the history window start.
+    expect(JSON.parse(held.history.page).s).toBeGreaterThan(T0.getTime() - 365 * 24 * 60 * MIN);
+    const run = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    expect(run).toMatchObject({ finished: false, error: null });
+    // The index catches up; the walk re-reads the held page and picks up the records it had hidden.
+    delete v.drift;
+    v.spread(450);
+    await w.advance(15 * MIN + 1_000);
+    expect((await w.rows("contact")).length).toBe(450);
+    const done = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    expect(done).toMatchObject({ finished: true, error: null });
+  }), 120_000);
+
+test("a shortfall later in the walk re-reads earlier history", () =>
+  withWorld(contactsOnly, async (w, v) => {
+    v.spread(250);
+    // The first history page hides an older contact while it carries a continuation; the next page is short, which
+    // reveals the index was behind. The walk must revisit the range, not record history complete without that contact.
+    v.hideFirstGte = 1000;
+    v.drift = (page, total) => (page === 2 ? total + 100 : total);
+    await w.connect();
+    await w.settle();
+    const held = (await w.w.q("select state, history from core.source_scopes where scope = 'contacts'"))[0];
+    expect(held.state).toBe("history");
+    expect((await w.rows("contact")).some((r) => String(r.contact_id) === "1000")).toBe(false);
+    // The index catches up; the held page resolves, then the walk re-reads the range and finds the hidden contact.
+    delete v.hideFirstGte;
+    delete v.drift;
+    await w.advance(15 * MIN + 1_000);
+    expect((await w.rows("contact")).length).toBe(250);
+    expect((await w.rows("contact")).some((r) => String(r.contact_id) === "1000")).toBe(true);
+    const done = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    expect(done).toMatchObject({ finished: true, error: null });
   }), 120_000);
 
 test("a completed live pass advances the cursor to the poll time", () =>
@@ -148,7 +195,7 @@ test("a record edited across a page is not counted twice", () =>
   }), 120_000);
 
 test("a resumed live walk keeps its original poll time as the high-water mark", () =>
-  withWorld(contactsOnly, async (w) => {
+  withWorld(contactsOnly, async (w, v) => {
     await w.connect();
     await w.settle();
     const live = (await w.w.q("select live from core.source_scopes where scope = 'contacts'"))[0].live;
@@ -156,6 +203,7 @@ test("a resumed live walk keeps its original poll time as the high-water mark", 
     const since = new Date(polled - 2 * 60 * MIN).toISOString();
     // The walk resumes hours after its first page, as after an outage.
     w.w.clock.offsetMs += 5 * 60 * MIN;
+    v.changed();
     const page = await w.impl.fetch({ account: "acct", scope: "contacts" }, { since, page: JSON.stringify({ s: Date.parse(since), p: polled, l: Date.parse(since) }) }, "live", {}, w.ctx);
     if (!page.next || page.next.kind !== "time") throw new Error("expected a live cursor");
     expect(Date.parse(page.next.high)).toBe(polled);
@@ -178,6 +226,52 @@ test("a single history page short of its total stays retryable", () =>
     const done = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
     expect(done).toMatchObject({ finished: true, error: null });
   }), 120_000);
+
+test("a shortfall that never clears fails the pass instead of holding it forever", () =>
+  withWorld(contactsOnly, async (w, v) => {
+    v.shortfall = true;
+    await w.connect();
+    await w.settle();
+    // The same page stays short across its retries; past the cap the pass fails loudly so a lagging index cannot
+    // hold the scope silently forever.
+    for (let pass = 0; pass < 4; pass++) await w.advance(15 * MIN + 1_000, { failures: true });
+    const failed = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    expect(failed.finished).toBeNull();
+    expect(failed.error).toContain("HubSpot's index is behind");
+    expect((await w.rows("contact")).length).toBe(2);
+  }), 120_000);
+
+test("a shortfall at one page does not spend a later page's retry budget", () => {
+  const attempts = new Map<string, number>();
+  return withWorld(contactsOnly, async (w, v) => {
+    v.spread(650);
+    v.pageCap = 150;
+    await w.connect();
+    await w.settle();
+    // Each page's first read is terminal-short; the retry finds the continuation the lagging index withheld. A counter
+    // carried from the resolved pages would cap a later page after a single retry and fail the whole walk.
+    for (let pass = 0; pass < 8; pass++) await w.advance(15 * MIN + 1_000);
+    const run = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    expect(run).toMatchObject({ finished: true, error: null });
+    // A page short once is retried, not charged against the next page's budget: no pass may fail along the walk.
+    const failed = (await w.w.q("select count(*)::int as n from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and error is not null"))[0];
+    expect(Number(failed.n)).toBe(0);
+    const ids = (await w.rows("contact")).map((r) => String(r.contact_id));
+    expect(ids.length).toBe(650);
+    expect(new Set(ids).size).toBe(650);
+  }, {
+    wrap: (vendor) => (tool, args) => {
+      const spec = JSON.stringify(args);
+      if (tool !== "search_crm_objects" || !spec.includes('"operator":"LT"')) return vendor(tool, args);
+      const answer = vendor(tool, args);
+      const since = /"operator":"GTE","value":"([^"]+)"/.exec(spec)?.[1];
+      if (since === undefined || typeof answer !== "object" || answer === null || !("results" in answer) || !Array.isArray(answer.results)) return answer;
+      const attempt = (attempts.get(since) ?? 0) + 1;
+      attempts.set(since, attempt);
+      return attempt === 1 ? { ...answer, total: answer.results.length + 5, paging: undefined } : answer;
+    },
+  });
+}, 120_000);
 
 test("history counts only records before the live start", () =>
   withWorld(contactsOnly, async (w, v) => {
@@ -217,6 +311,41 @@ test("a page too large for one read is asked again smaller", () => {
       await w.settle();
       expect(refused).toBeGreaterThan(0);
       expect((await w.rows("contact")).length).toBe(250);
+    },
+    {
+      wrap: (vendor) => (tool, args) => {
+        if (tool === "search_crm_objects" && args.objectType === "contacts" && Number(args.limit) > 100) {
+          refused++;
+          throw new Error("oversized: hubspot.search_crm_objects answered 2000000 bytes, too many for one read");
+        }
+        return vendor(tool, args);
+      },
+    },
+  );
+}, 120_000);
+
+test("a short page after an oversized read is held retryable", () => {
+  let refused = 0;
+  return withWorld(
+    contactsOnly,
+    async (w, v) => {
+      v.shortfall = true;
+      await w.connect();
+      await w.settle();
+      expect(refused).toBeGreaterThan(0);
+      const held = (await w.w.q("select state, history from core.source_scopes where scope = 'contacts'"))[0];
+      expect(held.state).toBe("history");
+      expect(held.history).not.toBeNull();
+      // The reduced page size survives the hold: the retry asks 100, not the oversized 200 again.
+      expect(JSON.parse(held.history.page).n).toBe(100);
+      const run = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+      expect(run).toMatchObject({ finished: false, error: null });
+      // The index catches up; the next pass re-reads the same short page and finishes.
+      v.shortfall = false;
+      await w.advance(15 * MIN + 1_000);
+      expect((await w.rows("contact")).length).toBe(2);
+      const done = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+      expect(done).toMatchObject({ finished: true, error: null });
     },
     {
       wrap: (vendor) => (tool, args) => {

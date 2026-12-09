@@ -19,6 +19,8 @@ export type LegacyResult = {
   counts: Record<string, number>;
   cursors?: { source: string; account: string; scope: string; cursor: z.infer<typeof Cursor>; liveSince: string; everyMs: number; historyDays: number; retire: "keep" | "purge" }[];
   dropped?: { table: string; why: string }[];
+  /** What the import should say that is neither carried nor lost (an input the cutover did not stage), listed in the report without reading as data loss. */
+  notes?: string[];
   /** Work to file on an agent's event routine once the import is in (a backlog the new core would otherwise leave until a new item), filed as an external input of one of the module's own routines. */
   work?: { agent: string; routine: string; key: string; body: unknown }[];
   obligations?: { legacyRef: string; key: string; state: string; file: string; dueAt?: string }[];

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { netPolicy } from "../../../src/modhost/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
-import { declsOf, setupFlows } from "../../../src/runtime/board.ts";
+import { declsOf, setupFlows } from "../../../src/board/index.ts";
 import { noteEvent } from "../src/pair.ts";
 
 // The owner pairs with the bot by sending it a code in a DM. The setup page gets the link that opens that DM (no code in it), and,

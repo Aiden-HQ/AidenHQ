@@ -48,6 +48,7 @@ export { appLogin, appSchema, appSources, appTokenSecret, mountAppCalls, type Ap
 export { accessView, knownRoles, log as logRole, lockRole, setRole } from "./app-roles.ts";
 export { canaryApp, checkTestSession, endTestSession, mintTestSession, TestUser } from "./test-sessions.ts";
 export { AppIdentity, MyApps, appUrl, appUrls, createGate, doorService, gateSecret, gateTable, identityKeys, whoIs, myAppsFor, GATE_HEADER, type Gate, type GateDeps } from "./gate.ts";
+export { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER } from "./app-identity.ts";
 export { connectionDir, credentialStore, type Credential } from "./credentials.ts";
 export { createExecutor } from "./executor.ts";
 export type { AppMint, AppMints, GithubAppId } from "./app-account.ts";
@@ -70,11 +71,11 @@ export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type San
 export { catalogue, suggestions, type Facts, type Suggestion } from "./suggest.ts";
 export { consentOf, type Consent, type ConsentLine } from "./consent.ts";
 export { asEnv, connectedValue, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
-export { mountSignin, signins, type Signin } from "./signin.ts";
+export { mountSignin, signins, type Signin, type SigninCheck } from "./signin.ts";
 export { type Pairing } from "./pairing.ts";
 export { accountIdentityFns } from "./account-identity.ts";
 export { shareFns, type Finding, type MarketplaceHeads, type RepoTrees } from "./share.ts";
-export { reportNeed, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
+export { markSignedOut, reportNeed, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
 export { HostRefused, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";

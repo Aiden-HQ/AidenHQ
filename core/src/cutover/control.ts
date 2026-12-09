@@ -8,13 +8,14 @@ import type { Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
-import { connectionDir, reportStatus } from "../modhost/index.ts";
+import { connectionDir, reportStatus, type SigninCheck } from "../modhost/index.ts";
 import { connectionsFor, legacyRelease } from "./check.ts";
 import { readConnections } from "./connections.ts";
 import { AppHost, appsPlan, legacyApps, loadedApps, type AppPlan } from "./apps.ts";
 import { carriedStates, legacySignedOut, type CarriedState } from "./credentials.ts";
 import { checkRelease } from "./decide.ts";
 import { importLegacy } from "./import.ts";
+import { reimportModuleWarehouse } from "./modules.ts";
 import { postReport } from "./finish.ts";
 import { CI_RUNNERS } from "./settings.ts";
 import { LEGACY_RELEASE } from "./map.ts";
@@ -53,6 +54,9 @@ export type ImportRequest = z.infer<typeof ImportRequest>;
 /** `/apps`: each legacy app of the staged root and what carries into the apps the held kernel loaded. */
 export const AppsRequest = z.object({ from: z.string().min(1), appHost: AppHost.default({ secrets: [], volumes: [] }) });
 
+/** `/reimport`: one module's import of its declared legacy warehouse tables, again, from a copy of legacy's warehouse (`reimportModuleWarehouse`). */
+export const ReimportRequest = z.object({ module: z.string().min(1), warehouseUrl: z.string().min(1), pcSchema: z.string().default("cutover_pc") });
+
 /** The held kernel's apps plan: the one the tail writes by and the cutover verb copies volumes by. */
 export async function heldAppsPlan(d: Pick<ControlDeps, "ws" | "store">, r: z.infer<typeof AppsRequest>): Promise<AppPlan[]> {
   return appsPlan(await loadedApps(d.store, d.ws), legacyApps(r.from), r.appHost);
@@ -77,8 +81,8 @@ export type ControlDeps = {
   /** The module host's pin store, where the import places each local module it pins. */
   localPins?: LocalPins;
   /** A loaded module's connection's live check; `serves` tells it apart from the kernel's own rows (the model providers). */
-  /** `ownService`: the connection's address is its module's own service (self-hosted Primer), which starts once the new core is open. */
-  signin: { check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>; serves(connection: string): boolean; ownService(connection: string): boolean };
+  /** `ownService`: the connection's address is its module's own mcp service (self-hosted Primer), which starts once the new core is open. */
+  signin: { check(connection: string): Promise<SigninCheck>; serves(connection: string): boolean; ownService(connection: string): boolean };
   /** The model providers' own check (the Connections door's Test): it records the provider's status, as a key saved on that door does. */
   providers?: { ids: readonly string[]; test(id: string): Promise<{ ok: true } | { ok: false; problem: string }> };
   now(): Date;
@@ -138,7 +142,7 @@ export async function credentialsCheck(d: Pick<ControlDeps, "ws" | "store" | "va
 
 const OWN_WAIT_MS = 5 * 60_000;
 /** Every connection's live sign-in check; each failure is marked by the check itself and named to the owner in one notice. */
-export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin" | "providers" | "settings">, o: { ownWaitMs?: number; pollMs?: number } = {}): Promise<{ connection: string; problem: string }[]> {
+export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin" | "providers" | "settings">, o: { ownWaitMs?: number; pollMs?: number } = {}): Promise<{ connection: string; problem: string; waiting?: true }[]> {
   // Only a connection that is connected or holds a sign-in is checked: one this install never connected (a connection new in the
   // core, or one legacy never had) has nothing to verify and nothing to tell the owner.
   const { rows } = await d.store.pool.query(
@@ -147,7 +151,8 @@ export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin"
      order by c.name`,
     [d.ws],
   );
-  const failed: { connection: string; problem: string }[] = [];
+  const failed: { connection: string; problem: string; waiting?: true }[] = [];
+  const end = Date.now() + (o.ownWaitMs ?? OWN_WAIT_MS);
   // A connection whose main account legacy itself had signed out is not asked again: it needs connecting, as the report says.
   const signedOut = await legacySignedOut(d.store.pool, d.ws);
   const mains = new Set((await d.store.pool.query("select connection, account from core.connection_accounts where workspace_id = $1 and is_default", [d.ws])).rows.map((r) => `${String(r.connection)}/${String(r.account)}`));
@@ -169,13 +174,12 @@ export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin"
       }
     }
     let r = await d.signin.check(name);
-    // A connection to its module's own service is checked once that service has started (the updater places it after open): it is
-    // asked again until it answers or the wait ends, and only then named.
-    for (const end = Date.now() + (o.ownWaitMs ?? OWN_WAIT_MS); !r.ok && d.signin.ownService(name) && Date.now() < end; ) {
+    // A waiting check (a reconnecting adapter, or a module's own mcp service the updater places after open) is asked again; a definite failure is named at once.
+    for (; !r.ok && (r.waiting === true || d.signin.ownService(name)) && Date.now() < end; ) {
       await Bun.sleep(o.pollMs ?? 10_000);
       r = await d.signin.check(name);
     }
-    if (!r.ok) failed.push({ connection: name, problem: r.problem });
+    if (!r.ok) failed.push({ connection: name, problem: r.problem, ...(r.waiting === true ? { waiting: true as const } : {}) });
   }
   // The model providers are the kernel's own rows: a carried key or sign-in is connected only once its check passes, as a key
   // pasted on the Connections door is. Only the provider that runs the agents is named when it fails.
@@ -193,14 +197,20 @@ export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin"
     }
   }
   if (failed.length)
-    await d.store.tx((tx) =>
-      recordNotice(tx, d.ws, {
+    await d.store.tx((tx) => {
+      const needs = failed.filter((f) => f.waiting !== true);
+      const slow = failed.filter((f) => f.waiting === true);
+      const parts = [
+        needs.length ? `${needs.length === 1 ? "one connection needs" : `${needs.length} connections need`} connecting again in Settings → Connections: ${needs.map((f) => f.connection).join(", ")}` : "",
+        slow.length ? `${slow.length === 1 ? "one connection" : `${slow.length} connections`} could not be verified yet: ${slow.map((f) => `${f.connection} (${f.problem})`).join(", ")}` : "",
+      ].filter(Boolean);
+      return recordNotice(tx, d.ws, {
         source: "import",
         key: "signin-check",
         actor: { kind: "system" },
-        notice: { kind: "alert", text: `After the move to the new core, ${failed.length === 1 ? "one connection needs" : `${failed.length} connections need`} connecting again in Settings → Connections: ${failed.map((f) => f.connection).join(", ")}.` },
-      }),
-    );
+        notice: { kind: "alert", text: `After the move to the new core, ${parts.join("; ")}.` },
+      });
+    });
   return failed;
 }
 
@@ -229,6 +239,11 @@ export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
           const r = ImportRequest.parse(await req.json());
           return json(200, { ok: true, report: await serial(() => runStage(d, r)) });
         }
+        // Unlike a stage, it runs on an open kernel too: it writes only the module's own store, through its own op.
+        if (url.pathname === "/reimport") {
+          const r = ReimportRequest.parse(await req.json());
+          return json(200, { ok: true, ...(await serial(() => reimportModuleWarehouse({ owner: d.owner, ws: d.ws, src: { pcSchema: r.pcSchema }, modules: d.modules, warehouseUrl: r.warehouseUrl }, r.module))) });
+        }
         if (url.pathname === "/signin-check") return json(200, { ok: true, failed: await serial(() => signinCheck(d)) });
         // The report ends the move (it closes the gate agents wait on, which wakes them): only the kernel's own engine may do that.
         if (url.pathname === "/report") return json(200, { ok: true, text: await serial(() => postReport(d.store, d.work)) });
@@ -249,7 +264,7 @@ export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
 }
 
 /** The CLI's side: one control request to the held kernel, waiting as long as the stage takes. */
-export async function askKernel(path: string, control: "/import" | "/signin-check" | "/credentials" | "/apps" | "/report", body: unknown): Promise<unknown> {
+export async function askKernel(path: string, control: "/import" | "/reimport" | "/signin-check" | "/credentials" | "/apps" | "/report", body: unknown): Promise<unknown> {
   // as: Bun's own fetch options (a Unix socket, no timeout), which the DOM type does not name.
   const res = await fetch(`http://kernel${control}`, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" }, unix: path, timeout: false } as RequestInit);
   const out = z.object({ ok: z.boolean().optional(), error: z.string().optional() }).loose().parse(await res.json());

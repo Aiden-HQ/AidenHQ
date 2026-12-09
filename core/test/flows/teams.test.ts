@@ -6,6 +6,7 @@ import { assign, chatTask, close, comment, createTask, rebalance } from "../../s
 import { until } from "../until.ts";
 import { external, world, type World } from "../fixture.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
+import { officialOnly } from "../official-load.ts";
 
 // Agent teams: the `teams` setting makes each member an agent copied from the template, and work given to the template
 // (the team's address) goes to the member that owns the task's repo, else the one with continuity on its parent, else the
@@ -19,13 +20,12 @@ afterEach(async () => {
 // The module host with every official module loads once: the two tests that need it share it (each saves the whole team setting).
 let h: HostWorld;
 beforeAll(async () => {
-  h = await hostWorld({ dirs: { official: real } });
+  h = await hostWorld({ dirs: { official: officialOnly(["engineering", "chief-of-staff", "ship", "apps-platform", "tasks", "code-review", "github"]) } });
 }, 180_000);
 afterAll(async () => {
   await h?.close();
 }, 30_000);
 
-const real = new URL("../../modules/", import.meta.url).pathname;
 const system = { kind: "system" } as const;
 const ENGINEERING = (members: Record<string, unknown>) => ({ engineering: { template: "engineering.engineer", defaults: { max_parallel: 4 }, members } });
 

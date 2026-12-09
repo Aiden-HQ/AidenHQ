@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
 import { GENERATION, refusalStatus, refusedInBand, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
 import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import { isMap } from "../kinds/index.ts";
+import { append, recordNotice } from "../events/index.ts";
+import { isMap, TOOL_SEARCH_LIMIT, type WorkspaceId } from "../kinds/index.ts";
 
 // A box's harness calls, passed through to the provider the session launched on and billed as children of its spend
 // envelope: OpenRouter with ZDR forced, or the ChatGPT plan's Codex backend (an agent run's Responses calls, as legacy's
@@ -164,12 +166,57 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
 const Body = z.looseObject({ model: z.string().min(1).max(200) });
 
 // OpenRouter's deferred-tool protocol, asking it to defer none of a request's tools (none, below its threshold).
-const NO_DEFERRAL = { profile: "universal", protocol: "v1", search: { type: "bm25", max_results: 5 }, validation: "runtime", min_deferred_tools: 100 } as const;
+const NO_DEFERRAL = { profile: "universal", protocol: "v1", search: { type: "bm25", max_results: 5 }, validation: "runtime", min_deferred_tools: TOOL_SEARCH_LIMIT } as const;
 // An account the protocol is not open to refuses it outright; such an account gets no managed search either, so it is not sent again.
 let deferralRefused = false;
 const DEFERRAL_REFUSED = /deferred-tool protocol is unavailable/i;
+// A model no upstream serves with the protocol (OpenRouter answers 400) has no managed search either: it is asked once, then never.
+const NO_DEFERRAL_MODELS = new Set<string>();
+const MODEL_REFUSES_DEFERRAL = /no endpoint supports deferred tools/i;
 // The functions a request offers, a namespace's members counted one by one.
 const functionCount = (tools: unknown): number => (Array.isArray(tools) ? tools.reduce<number>((n, t) => n + (isMap(t) && t["type"] === "namespace" && Array.isArray(t["tools"]) ? t["tools"].length : 1), 0) : 0);
+
+// The agents (this process) already told about a request at the limit: one info notice each, so a run that keeps its tools does not repeat it.
+const toldAtLimit = new Set<string>();
+/**
+ * A request of an agent run at the limit goes up as it came (nothing is dropped from its tools), and the owner is told once which
+ * agent and how many, so its grants can be narrowed. Never fails the call.
+ */
+async function reportAtLimit(store: Store, ws: WorkspaceId, affinity: string | undefined, functions: number): Promise<void> {
+  const agent = affinity?.startsWith("agent:") ? affinity.slice("agent:".length) : undefined;
+  if (!agent || toldAtLimit.has(agent)) return;
+  try {
+    const row = (await store.tx((tx) => tx.query("select name, key from core.agents where workspace_id = $1 and id = $2", [ws, agent]))).rows[0];
+    const who = row ? `${String(row.name).slice(0, 80)} (${String(row.key).slice(0, 80)})` : "An agent";
+    const text = `${who} sent a request of ${functions} tools, at or over the ${TOOL_SEARCH_LIMIT} OpenRouter can carry: it may lose the arguments of its tool calls. Narrow its grants to the tools it uses.`;
+    console.warn(`sandbox gateway: ${text}`);
+    await store.tx((tx) => recordNotice(tx, ws, { source: "tool-limit", key: `agent:${agent}`, actor: { kind: "system" }, notice: { kind: "info", text } }));
+    toldAtLimit.add(agent);
+  } catch (e) {
+    console.error("sandbox gateway: reporting an agent at the tool limit failed", e);
+  }
+}
+
+/**
+ * An answer called tools without the arguments their schemas require: one `tool.args_lost` event per call in the event log
+ * (its agent, model, tool and the request's tool count, never the arguments) and one log line. Count them per agent and model
+ * with `select body->>'agent', body->>'model', count(*) from events.log where kind = 'tool.args_lost' group by 1, 2`. Best
+ * effort: it never holds a call up.
+ */
+async function recordLostArguments(store: Store, ws: WorkspaceId, lost: { affinity: string | undefined; model: string; tools: string[]; offered: number }): Promise<void> {
+  const { model, tools, offered } = lost;
+  const agent = lost.affinity?.startsWith("agent:") ? lost.affinity.slice("agent:".length) : undefined;
+  try {
+    const row = agent ? (await store.tx((tx) => tx.query("select key from core.agents where workspace_id = $1 and id = $2", [ws, agent]))).rows[0] : undefined;
+    const key = row ? String(row.key).slice(0, 80) : "unknown";
+    for (const tool of tools) {
+      console.warn(`sandbox gateway: lost arguments: agent ${key} model ${model} tool ${tool.slice(0, 80)} (${offered} tools offered)`);
+      await store.tx((tx) => append(tx, ws, { source: "gateway", sourceId: `tool.args_lost:${randomUUID()}`, kind: "tool.args_lost", actor: { kind: "system" }, body: { agent: key, model, tool: tool.slice(0, 80), offered } }));
+    }
+  } catch (e) {
+    console.error("sandbox gateway: recording lost tool arguments failed", e);
+  }
+}
 
 const positive = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined);
 
@@ -249,6 +296,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   if (prepared instanceof Response) return prepared;
   const { body, usd } = prepared;
   body["model"] = model;
+  if (NO_DEFERRAL_MODELS.has(model)) delete body["deferred_tools"];
   const sse = body["stream"] === true;
   const key = provider === "openrouter" ? d.openrouterKey() : undefined;
   const plan = provider === "chatgpt" ? d.chatgpt : provider === "claude" ? d.claude : undefined;
@@ -258,12 +306,20 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
     deferralRefused = true;
     delete body["deferred_tools"];
     first = await attempt(AVOIDED.get(avoidKey) ?? []);
+  } else if (first.res.status === 400 && body["deferred_tools"] !== undefined && MODEL_REFUSES_DEFERRAL.test(await first.res.clone().text())) {
+    NO_DEFERRAL_MODELS.add(model);
+    delete body["deferred_tools"];
+    first = await attempt(AVOIDED.get(avoidKey) ?? []);
   }
+  // Best effort, once the upstream took the request: a refused call never reached it, and the notice never holds a call up.
+  if (route === "responses" && provider === "openrouter" && first.res.status < 400 && functionCount(body["tools"]) >= TOOL_SEARCH_LIMIT) void reportAtLimit(d.store, env.ws, call.affinity, functionCount(body["tools"]));
   // Only OpenRouter picks among upstreams, and only a Responses answer (what an agent's harness speaks) is judged.
   const needs = provider === "openrouter" && route === "responses" ? needsArguments(body["tools"]) : new Set<string>();
   if (!needs.size || !first.res.ok || !first.res.body) return first.res;
   const held = await hold(first.res.body, d.holdMs ?? HOLD_MS);
-  if (!held.whole || !droppedArguments(new TextDecoder().decode(Buffer.concat(held.chunks)), (first.res.headers.get("content-type") ?? "").includes("text/event-stream"), needs)) return replay(first.res, held);
+  const lost = held.whole ? droppedArguments(new TextDecoder().decode(Buffer.concat(held.chunks)), (first.res.headers.get("content-type") ?? "").includes("text/event-stream"), needs) : [];
+  if (!lost.length) return replay(first.res, held);
+  void recordLostArguments(d.store, env.ws, { affinity: call.affinity, model, tools: lost, offered: functionCount(body["tools"]) });
   const generation = first.generation();
   const upstream = generation && key ? await servedBy({ upstream: d.upstream ?? OPENROUTER, key, generation, signal: req.signal }) : undefined;
   if (!upstream) {
@@ -484,9 +540,11 @@ function streamFailed(text: string): boolean {
   return failed;
 }
 
-// Whether a whole Responses answer (its SSE events, or its JSON body) calls one of `needs` with no arguments.
-function droppedArguments(text: string, sse: boolean, needs: Set<string>): boolean {
-  const items: unknown[] = [];
+// The tools a whole Responses answer (its SSE events, or its JSON body) calls with no arguments, of those in `needs`.
+function droppedArguments(text: string, sse: boolean, needs: Set<string>): string[] {
+  // A call can appear twice (its own item event and the final response's output): one per call id.
+  const items = new Map<string, unknown>();
+  const add = (it: unknown) => items.set(isMap(it) && typeof it["call_id"] === "string" ? it["call_id"] : `#${items.size}`, it);
   const collect = (data: string) => {
     let j: unknown;
     try {
@@ -495,13 +553,13 @@ function droppedArguments(text: string, sse: boolean, needs: Set<string>): boole
       return;
     }
     if (!isMap(j)) return;
-    if (j["type"] === "response.output_item.done") items.push(j["item"]);
+    if (j["type"] === "response.output_item.done") add(j["item"]);
     const out = isMap(j["response"]) ? j["response"]["output"] : j["output"];
-    if (Array.isArray(out)) items.push(...out);
+    if (Array.isArray(out)) out.forEach(add);
   };
   if (sse) createParser({ onEvent: (e) => collect(e.data) }).feed(text);
   else collect(text);
-  return items.some((it) => isMap(it) && it["type"] === "function_call" && needs.has(`${typeof it["namespace"] === "string" ? it["namespace"] : ""}/${String(it["name"])}`) && noArguments(it["arguments"]));
+  return [...items.values()].flatMap((it) => (isMap(it) && it["type"] === "function_call" && needs.has(`${typeof it["namespace"] === "string" ? it["namespace"] : ""}/${String(it["name"])}`) && noArguments(it["arguments"]) ? [String(it["name"])] : []));
 }
 
 // An answer read ahead before any of it goes on: `whole` when it ended inside the bound, else what is left to read (`pending`:

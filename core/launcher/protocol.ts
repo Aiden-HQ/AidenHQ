@@ -375,6 +375,10 @@ export const LaunchSpec = z.discriminatedUnion("kind", [
 ]);
 export type LaunchSpec = z.infer<typeof LaunchSpec>;
 
+/** The disk the launcher's state lives on, which holds Docker's volumes too: bytes free to a user, and in all. */
+export const DiskView = z.object({ free: z.number().nonnegative(), total: z.number().positive() });
+export type DiskView = z.infer<typeof DiskView>;
+
 export const PutRun = z.object({ gen: z.number().int().positive(), spec: LaunchSpec }).strict();
 export type PutRun = z.infer<typeof PutRun>;
 

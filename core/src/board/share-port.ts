@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { SharePort } from "../board/index.ts";
+import type { SharePort } from "./modules.ts";
 import { refuse, type Refusal } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 import type { Writes } from "../writes/index.ts";

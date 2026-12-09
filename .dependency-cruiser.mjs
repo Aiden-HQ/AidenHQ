@@ -128,8 +128,8 @@ export default {
     {
       name: "sandbox-above",
       severity: "error",
-      comment: "Only loop and runtime import the sandbox module (cancellation is level-triggered by its reconciler, not called from below): pass what the lower module needs in, or move the code. [R:code.module-entries]",
-      from: { path: "^core/src/", pathNot: "^core/src/(sandbox|loop|runtime)/" },
+      comment: "Only loop and the composition (runtime and the parts it composes: apps, the Board's start) import the sandbox module (cancellation is level-triggered by its reconciler, not called from below): pass what the lower module needs in, or move the code. [R:code.module-entries]",
+      from: { path: "^core/src/", pathNot: ["^core/src/(sandbox|loop|runtime|apps)/", "^core/src/board/(start|app-publish)\\.ts$"] },
       to: { path: "^core/src/sandbox/" },
     },
     {

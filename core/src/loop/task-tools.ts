@@ -590,7 +590,7 @@ export const TASK_TOOLS = {
             const r = await deliver(w, words, { to: t.id, note: "Passed on from the owner's message.", item: by.effect.item });
             return r ?? { text: `passed on to task #${t.number}` };
           }
-          const to = z.string().optional().parse((await w.tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ws, p.to])).rows[0]?.id);
+          const to = z.string().optional().parse((await w.tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled and not internal", [ws, p.to])).rows[0]?.id);
           if (!to || to === a.agent) return refused("unknown_agent", `no other enabled agent with key ${String(p.to).slice(0, 60)}; core__team lists them`);
           const source = await infoById(w.tx, ws, words.task);
           const owners = source?.owner_held ? source : source?.parent_id ? await infoById(w.tx, ws, source.parent_id) : undefined;
@@ -701,7 +701,7 @@ export const TASK_TOOLS = {
         act(async (w) => {
           const words = await ownerWords(w, p.comment, [a.task, ...(await myChat(w.tx, ws, a.agent))], true);
           if (isRefusal(words)) return words;
-          const to = z.string().optional().parse((await w.tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ws, p.agent])).rows[0]?.id);
+          const to = z.string().optional().parse((await w.tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled and not internal", [ws, p.agent])).rows[0]?.id);
           if (!to || to === a.agent) return refused("unknown_agent", `no other enabled agent with key ${p.agent.slice(0, 60)}`);
           const chat = await chatTask(w, AgentId.parse(to), words.author);
           if (!chat) return refused("unknown_agent", "that agent has no chat");

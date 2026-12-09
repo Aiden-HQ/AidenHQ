@@ -1,3 +1,6 @@
+import { githubDoubtFacts, settleDoubts } from "./doubts.ts";
+import { repairOwnerProfile } from "./profile-repair.ts";
+import { importBody } from "./resume.ts";
 export { census, storeCensus, owedIn, type Archived, type Census, type Owed, type Unclassified } from "./census.ts";
 export { archiveLegacy, ArchivedItem, ArchiveOut, archiveTail } from "./archive.ts";
 export { approvalCarries, checkRelease, historyState, mappedKind, pickOwner, taskStatus, toolArgs, type LegacyAccount } from "./decide.ts";
@@ -11,8 +14,8 @@ export { importBody } from "./resume.ts";
 export { importObligations } from "./effects.ts";
 export { eventsTail, routingTail } from "./events.ts";
 export { NO_CONSUMER, readerPositions, sourceScopes } from "./cursors.ts";
-export { hostImports, importModuleStores, legacyImportOp, registerLegacyImport } from "./modules.ts";
-export { AppsRequest, askKernel, controlSocket, credentialsCheck, heldAppsPlan, ImportRequest, kernelRunDir, runStage, serveCutover, signinCheck, type ControlDeps } from "./control.ts";
+export { hostImports, importModuleStores, legacyImportOp, reimportModuleWarehouse } from "./modules.ts";
+export { AppsRequest, askKernel, ReimportRequest, controlSocket, credentialsCheck, heldAppsPlan, ImportRequest, kernelRunDir, runStage, serveCutover, signinCheck, type ControlDeps } from "./control.ts";
 export { EDITED_NOTES, stageCopy } from "./copy.ts";
 export { accountsLive, openGate, postReport } from "./finish.ts";
 export { githubDoubtFacts, settleDoubts, type DoubtFacts, type PullFact, type PullState } from "./doubts.ts";
@@ -33,3 +36,7 @@ export { verifyImport, writeVerifyReport, type VerifyCheck, type VerifyDeps, typ
 export { identityStep, importLegacy, pairingsStep, STEPS } from "./import.ts";
 export { connectionHostOf, connectionsPlan } from "./connections-plan.ts";
 export { repairOwnerProfile, type ProfileRepair } from "./profile-repair.ts";
+
+/** The cutover's pieces a running kernel keeps (`startCore`'s `parts.cutover`): imported writes' bodies, settling carried deliveries and the owner profile repair. */
+export const cutoverPart = { importBody, settleDoubts, githubDoubtFacts, repairOwnerProfile };
+export type CutoverPart = typeof cutoverPart;

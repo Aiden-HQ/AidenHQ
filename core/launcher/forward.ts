@@ -64,7 +64,7 @@ export function boxServer({ kernelUrl, key, waitMs = WAIT_MS, retryMs = 1000, he
 
     // The body is read whole first so it can be resent while the kernel restarts; the rest of a refused one is read and dropped.
     const chunks: Buffer[] = [];
-    let size = 0, mine = 0, refused: 413 | 503 | undefined, hungUp = false, up: http.ClientRequest | undefined;
+    let size = 0, mine = 0, refused: 413 | 503 | undefined, hungUp = false, holding = false, up: http.ClientRequest | undefined;
     const release = () => ((chunks.length = 0), (held -= mine), (mine = 0));
     res.on("close", () => {
       if (res.writableFinished) return release();
@@ -103,7 +103,11 @@ export function boxServer({ kernelUrl, key, waitMs = WAIT_MS, retryMs = 1000, he
           // Nothing reached the kernel on a refused connection, so resending is safe; a read (GET) cut before its answer
           // began (the kernel died mid-request) is resent too, since reading twice changes nothing.
           const again = e.code === "ECONNREFUSED" || (req.method === "GET" && !res.headersSent && (e.code === "ECONNRESET" || e.code === "EPIPE"));
-          if (again && Date.now() < giveUpAt) return void setTimeout(send, retryMs);
+          if (again && Date.now() < giveUpAt) {
+            if (!holding) console.error(`launcher: the kernel refused ${req.method} ${url.pathname}: holding the call until it answers`);
+            holding = true;
+            return void setTimeout(send, retryMs);
+          }
           fail(res, 502, "kernel_unreachable", `the kernel is unreachable (${e.message})`);
         });
         up.end(body);

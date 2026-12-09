@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "../../src/runtime/index.ts";
+import { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "../../src/apps/index.ts";
 
 // The rules for an agent's calls into an app's own API, from the legacy apps-mcp api.test.ts: who may call, under which paths and
 // methods, and what `app_query` may read.
