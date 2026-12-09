@@ -345,7 +345,7 @@ export async function contextStep(a: AttemptCtx, store: Store, d: ContextDeps): 
 
 /**
  * The persisted request parts of a work item: the instructions and the thread never change once written. The tools are the
- * persisted list less those of a connection that is not connected now (their calls can only fail, and each one is a function
+ * persisted list less those of a connection that needs connecting or is disabled now (their calls can only fail, and each one is a function
  * in the model request, so a request stays under OpenRouter's tool limit), read at each call: a reconnect brings them back on
  * the item's next read, and the persisted prefix stays as it was.
  */
@@ -358,6 +358,6 @@ export async function readContext(tx: Tx, ref: Ref): Promise<{ instructions: str
   );
   if (!rows[0]) throw new Error(`no context for ${workItem}`);
   const r = Persisted.parse(rows[0]);
-  const offline = new Set((await tx.query("select name from core.connections where workspace_id = $1 and status <> 'connected'", [ref.ws])).rows.map((x) => z.string().parse(x.name)));
+  const offline = new Set((await tx.query("select name from core.connections where workspace_id = $1 and status in ('needs_connect', 'disabled')", [ref.ws])).rows.map((x) => z.string().parse(x.name)));
   return { instructions: r.instructions, tools: r.tools.filter((t) => !offline.has(t.connection)), input: r.tail, at: r.at };
 }

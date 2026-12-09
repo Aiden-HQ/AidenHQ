@@ -534,7 +534,9 @@ function streamFailed(text: string): boolean {
 
 // The tools a whole Responses answer (its SSE events, or its JSON body) calls with no arguments, of those in `needs`.
 function droppedArguments(text: string, sse: boolean, needs: Set<string>): string[] {
-  const items: unknown[] = [];
+  // A call can appear twice (its own item event and the final response's output): one per call id.
+  const items = new Map<string, unknown>();
+  const add = (it: unknown) => items.set(isMap(it) && typeof it["call_id"] === "string" ? it["call_id"] : `#${items.size}`, it);
   const collect = (data: string) => {
     let j: unknown;
     try {
@@ -543,13 +545,13 @@ function droppedArguments(text: string, sse: boolean, needs: Set<string>): strin
       return;
     }
     if (!isMap(j)) return;
-    if (j["type"] === "response.output_item.done") items.push(j["item"]);
+    if (j["type"] === "response.output_item.done") add(j["item"]);
     const out = isMap(j["response"]) ? j["response"]["output"] : j["output"];
-    if (Array.isArray(out)) items.push(...out);
+    if (Array.isArray(out)) out.forEach(add);
   };
   if (sse) createParser({ onEvent: (e) => collect(e.data) }).feed(text);
   else collect(text);
-  return items.flatMap((it) => (isMap(it) && it["type"] === "function_call" && needs.has(`${typeof it["namespace"] === "string" ? it["namespace"] : ""}/${String(it["name"])}`) && noArguments(it["arguments"]) ? [String(it["name"])] : []));
+  return [...items.values()].flatMap((it) => (isMap(it) && it["type"] === "function_call" && needs.has(`${typeof it["namespace"] === "string" ? it["namespace"] : ""}/${String(it["name"])}`) && noArguments(it["arguments"]) ? [String(it["name"])] : []));
 }
 
 // An answer read ahead before any of it goes on: `whole` when it ended inside the bound, else what is left to read (`pending`:

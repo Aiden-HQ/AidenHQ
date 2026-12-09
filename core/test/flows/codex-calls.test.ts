@@ -236,7 +236,7 @@ test("a raw call with a run's token reaches only the tools its attempt holds: an
   expect(sent).toEqual([]);
 }, 30_000);
 
-test("a connection that is not connected offers no tools, and its tools are back on the next read after it reconnects", async () => {
+test("a connection that needs connecting offers no tools, and its tools are back on the next read after it reconnects", async () => {
   w = await loopWorld({ manualBoxes: true });
   const l = w;
   const { ac, caller, onBox } = await waiting(l);
