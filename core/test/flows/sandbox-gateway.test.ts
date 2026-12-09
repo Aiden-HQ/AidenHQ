@@ -258,15 +258,17 @@ test("an upstream that drops a tool call's required arguments is asked around on
     { type: "namespace", name: "mcp__aidenhq", tools: [{ type: "function", name: "slack_read", parameters: { type: "object", properties: { ch: { type: "string" } }, required: ["ch"] } }] },
     { type: "function", name: "exec", parameters: { type: "object", properties: {} } },
   ];
-  const call = (args: string, name = "slack_read") => ({ ...fnCall("c1", name, args), ...(name === "slack_read" ? { namespace: "mcp__aidenhq" } : {}) });
+  // The upstream sees (and answers) the namespace's members as plain functions.
+  const call = (args: string, name = "mcp__aidenhq__slack_read") => fnCall("c1", name, args);
   const reply = (gen: string, args: string, name?: string): Reply => ({ events: answer("", { items: [call(args, name)], cost: 0.01 }), headers: { "x-generation-id": gen } });
   // OpenRouter's Responses answers name no upstream: its generation record does, a moment after the answer ends.
   w.or.served("gen-bad1", "Flaky Host", "flaky", 1);
   w.or.reply(reply("gen-bad1", "{}"), reply("gen-good1", '{"ch":"C1"}'));
   const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, tools });
   const text = await r.text();
-  // The box sees only the good answer.
+  // The box sees only the good answer, its call back in the namespace Codex routes by.
   expect(text).toContain('{\\"ch\\":\\"C1\\"}');
+  expect(text).toContain('"name":"slack_read","arguments":"{\\"ch\\":\\"C1\\"}","namespace":"mcp__aidenhq"');
   expect(text).not.toContain('"arguments":"{}"');
   expect(w.or.requests.map((q) => q.body["provider"])).toEqual([{ zdr: true }, { zdr: true, ignore: ["flaky"] }]);
   // Each call keeps the agent on one upstream host for its prompt cache, as legacy's adapter did.
@@ -325,6 +327,41 @@ test("an upstream that drops a tool call's required arguments is asked around on
   expect(w.or.requests).toHaveLength(before + 1);
 }, 60_000);
 
+test("Codex's namespaced tools go up as plain functions, and their calls come back in the namespace", async () => {
+  const w = await world();
+  const ns = { type: "namespace", name: "mcp__aidenhq", description: "Tools in the mcp__aidenhq namespace.", tools: [{ type: "function", name: "core__task_get", parameters: { type: "object", properties: { task: { type: "integer" } } } }] };
+  const exec = { type: "function", name: "exec_command", parameters: { type: "object", properties: { cmd: { type: "string" } } } };
+  // The run's earlier call, as Codex keeps it, and its output.
+  const input = [
+    { type: "function_call", call_id: "c0", namespace: "mcp__aidenhq", name: "core__task_get", arguments: '{"task":1}' },
+    { type: "function_call_output", call_id: "c0", output: "ok" },
+  ];
+  w.or.reply({ events: answer("", { items: [fnCall("c1", "mcp__aidenhq__core__task_get", '{"task":23443}'), fnCall("c2", "exec_command", '{"cmd":"ls"}')], cost: 0.01 }), headers: { "x-generation-id": "gen-flat1" } });
+  const text = await (await w.post("/api/v1/responses", { model: MODEL, input, stream: true, tools: [exec, ns] })).text();
+  const sent = w.or.requests[0]?.body;
+  expect(sent?.["tools"]).toEqual([exec, { type: "function", name: "mcp__aidenhq__core__task_get", parameters: ns.tools[0]?.parameters }]);
+  expect(sent?.["input"]).toEqual([{ type: "function_call", call_id: "c0", name: "mcp__aidenhq__core__task_get", arguments: '{"task":1}' }, input[1]]);
+  // The box's calls keep their arguments, under the names it offered; its own functions are untouched.
+  const items = text
+    .split("\n")
+    .filter((l) => l.startsWith("data: "))
+    .map((l) => JSON.parse(l.slice(6)) as { type: string; item?: Record<string, unknown> })
+    .filter((e) => e.type === "response.output_item.done")
+    .map((e) => e.item);
+  expect(items.map((i) => [i?.["namespace"], i?.["name"], i?.["arguments"]])).toEqual([
+    ["mcp__aidenhq", "core__task_get", '{"task":23443}'],
+    [undefined, "exec_command", '{"cmd":"ls"}'],
+  ]);
+  // A whole JSON answer comes back the same way.
+  w.or.reply({ status: 200, body: JSON.stringify({ id: "gen-flat2", object: "response", output: [fnCall("c3", "mcp__aidenhq__core__task_get", '{"task":2}')], usage: { input_tokens: 2, output_tokens: 1, cost: 0.001 } }), headers: { "content-type": "application/json" } });
+  const whole = (await (await w.post("/api/v1/responses", { model: MODEL, input: "b", tools: [ns] })).json()) as { output: Record<string, unknown>[] };
+  expect(whole.output[0]).toMatchObject({ namespace: "mcp__aidenhq", name: "core__task_get", arguments: '{"task":2}' });
+  // Names that would collide go up as they came.
+  w.or.reply({ events: answer("ok") });
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true, tools: [{ ...exec, name: "mcp__aidenhq__core__task_get" }, ns] })).text();
+  expect(w.or.requests[2]?.body["tools"]).toEqual([{ ...exec, name: "mcp__aidenhq__core__task_get" }, ns]);
+});
+
 test("every call is bounded by what it reserved", async () => {
   const w = await world();
   // No bound asked: the model's ceiling is written into the body. Chat's two spellings become one.
@@ -343,7 +380,7 @@ test("every call is bounded by what it reserved", async () => {
   expect((await w.post("/api/v1/messages", { model: MODEL, messages: [], max_tokens: 0 })).status).toBe(400);
   // Codex's namespace of client-run functions passes; a vendor's own tool is billed outside the reservation, on every route.
   await (await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "namespace", name: "mcp", tools: [{ type: "function", name: "f" }] }] })).text();
-  expect(w.or.requests[3]?.body["tools"]).toEqual([{ type: "namespace", name: "mcp", tools: [{ type: "function", name: "f" }] }]);
+  expect(w.or.requests[3]?.body["tools"]).toEqual([{ type: "function", name: "mcp__f" }]);
   expect((await w.post("/api/v1/responses", { model: MODEL, input: "a", tools: [{ type: "namespace", tools: [{ type: "web_search" }] }] })).status).toBe(403);
   for (const [route, tool] of [["responses", { type: "web_search" }], ["chat/completions", { type: "web_search" }]] as const) {
     expect((await w.post(`/api/v1/${route}`, { model: MODEL, input: "a", messages: [], tools: [tool] })).status).toBe(403);
