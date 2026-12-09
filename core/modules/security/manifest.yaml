@@ -17,7 +17,7 @@ connections:
       read:
         - scan_status
       write:
-        # The scan recipe's one way in. No agent is granted it: a check's result reaches it as the module's own work.
+        # The scan recipe's one way in: held only by the module's own `security-status` identity, never by an agent's task.
         - security_record_scan
         # Security Watch's verdict on a finding; the Red Teamer's report of what it broke (a finding and its proof, never a patch).
         - finding_verdict
@@ -85,9 +85,10 @@ legacy_import:
   warehouse: [src_security.verdict]
 worker:
   entry: src/worker.ts
-# The round's record is Security Watch's granted work (its own tool, listed here and nowhere in an agent's grants).
+# The round's record is the module's own settle, made as `security-status`, an identity no task is ever filed for.
 calls:
-  as: security-watch
+  as: security-status
+  security: [security_record_scan]
   app_auditor: [get_job_status, get_findings]
 # Security work (a task Security Watch created or holds, itself or an ancestor) publishes branches and PRs only where
 # security fix PRs may go (a maintained repo that turns them on, or, unlisted, the agents orgs): the kernel enforces it
@@ -144,6 +145,18 @@ checks:
     result: true
     keep: true
 agents:
+  # The module's own settle identity: it holds the scan's one write tool, runs no loop and is never filed a task.
+  security-status:
+    name: Security status
+    title: Holds the module's settle grant; no task is ever filed for it.
+    description: The identity security's subscriber records a finished round and settles its pass as, so no agent that reads untrusted scanner output holds the write tool.
+    reports_to: chief-of-staff
+    connections:
+      security:
+        - security_record_scan
+      app_auditor:
+        - get_job_status
+        - get_findings
   security-watch:
     name: Vik
     title: Verifies vulnerability scan hits and security news for our stack; files fix tasks.

@@ -2,7 +2,8 @@
 // only after the legacy findings are carried in, runs one check per target, and is recorded once as one pass.
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import type { HostApi } from "@aidenhq/core-sdk";
+import { readFileSync } from "node:fs";
+import { parseManifest, type HostApi } from "@aidenhq/core-sdk";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { packResult } from "../recipe/scan.ts";
 import { advance, recordRound } from "../src/rounds.ts";
@@ -99,6 +100,65 @@ test("nothing starts before legacy's findings are carried in; then one check per
   const passes = await s.query("select written, failure from passes");
   expect(passes.rows).toEqual([{ written: 4, failure: null }]);
   expect((await s.query("select target from findings order by target")).rows.map((r) => r.target)).toEqual(["app:notes", "host", "repo:instance", "repo:product"]);
+  s.release();
+});
+
+test("the settle effect's tool is in the module's calls and held by its calls.as identity", async () => {
+  h = await fresh();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const owed = await advance(hostFor(s, { started: [], events: [], failing: new Set() }), "50");
+  const settle = owed[0];
+  expect(settle).toMatchObject({ kind: "call", connection: "security", tool: "security_record_scan" });
+  const parsed = parseManifest(Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
+  if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+  const manifest = parsed.manifest;
+  const listed = manifest.calls?.["security"];
+  expect(Array.isArray(listed) ? listed : []).toContain(settle?.kind === "call" ? settle.tool : "");
+  const as = manifest.calls?.["as"];
+  expect(as).toBe("security-status");
+  const granted = typeof as === "string" ? manifest.agents?.[as]?.connections?.["security"] : undefined;
+  expect(Array.isArray(granted) ? granted : []).toContain("security_record_scan");
+  s.release();
+});
+
+test("a settle whose record throws is recorded failed and the next round can start", async () => {
+  h = await fresh();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const script: Script = { started: [], events: [], failing: new Set() };
+  const ctx = hostFor(s, script);
+  await advance(ctx, "60");
+  const failing: HostApi = {
+    ...ctx,
+    db: {
+      ...s.db,
+      tx: (fn) => s.db.tx((q) => fn({ query: (sql, params) => (/security\.seq/.test(sql) ? Promise.reject(new Error("injected record failure")) : q.query(sql, params)) })),
+    },
+  };
+  expect(await recordRound(failing, 1)).toMatchObject({ round: 1, written: 0, failure: expect.stringContaining("could not be recorded") });
+  expect((await s.query("select recorded_at is not null as over from rounds where id = 1")).rows).toEqual([{ over: true }]);
+  expect((await s.query("select written, failure is not null as failed, cardinality(notes) as n from passes order by id desc limit 1")).rows).toEqual([{ written: 0, failed: true, n: 0 }]);
+  // The round is over; once its day has passed a later tick lays the next one.
+  await s.query("update rounds set started_at = now() - interval '21 hours' where id = 1");
+  expect(await advance(ctx, "61")).toMatchObject([{ args: { round: 2 } }]);
+  expect((await s.query("select count(*)::int as n from rounds")).rows).toEqual([{ n: 2 }]);
+  s.release();
+});
+
+test("a settle owing past its bounded wait is a failed pass, and the next round can start", async () => {
+  h = await fresh();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const script: Script = { started: [], events: [], failing: new Set() };
+  const ctx = hostFor(s, script);
+  expect(await advance(ctx, "70")).toMatchObject([{ args: { round: 1 } }]);
+  await s.query("update rounds set settle_owed_at = now() - interval '91 minutes' where id = 1");
+  expect(await advance(ctx, "71")).toEqual([]);
+  expect((await s.query("select failure from passes order by id desc limit 1")).rows).toEqual([{ failure: expect.stringContaining("not settled within") }]);
+  expect((await s.query("select recorded_at is not null as over from rounds where id = 1")).rows).toEqual([{ over: true }]);
+  await s.query("update rounds set started_at = now() - interval '21 hours' where id = 1");
+  expect(await advance(ctx, "72")).toMatchObject([{ args: { round: 2 } }]);
   s.release();
 });
 

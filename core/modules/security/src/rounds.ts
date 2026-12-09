@@ -18,6 +18,9 @@ const EVERY_HOURS = 20;
 // A check's own deadline is the manifest's `timeout_min`; one still running well past it is stopped and its target left unverified.
 const RUNNING_HOURS = 4;
 const STRANDED = "15 minutes";
+// A round whose checks have all ended still owes its one pass. A settle that is refused or cannot complete must not hold the
+// scanner open: after this long the round is failed, so `maybeStart` lays the next one.
+const SETTLE_WAIT = "90 minutes";
 
 export type CallEffect = { position: string; kind: "call"; connection: "security"; tool: "security_record_scan"; ref: string; args: { round: number } };
 // `also`: the other targets that name this same tree, which share its scan (each keeps its own findings under its own name).
@@ -125,7 +128,20 @@ async function step(ctx: HostApi, round: number, position: string): Promise<Call
     }
     // The check just started may already have ended (its event came before the link): the loop reads it again.
   }
-  // Every check has ended: the pass is owed. The tool settles it once, whoever asks first.
+  // Every check has ended: the pass is owed. The settle has a bounded wait, set once and kept durably: a call that never
+  // completes (refused, or a worker that stops) fails the round, so the next one can start.
+  const owed = (await ctx.db.query(
+    `update rounds set settle_owed_at = coalesce(settle_owed_at, now())
+       where id = $1 and recorded_at is null
+       returning settle_owed_at < now() - interval '${SETTLE_WAIT}' as late`,
+    [round],
+  )).rows[0];
+  if (!owed) return [];
+  if (owed.late === true) {
+    await failRound(ctx, round, `failed: the round's pass was not settled within ${SETTLE_WAIT} of its last check ending`, []);
+    return [];
+  }
+  // The tool settles it once, whoever asks first.
   return [{ position, kind: "call", connection: "security", tool: "security_record_scan", ref: `round:${round}`, args: { round } }];
 }
 
@@ -195,6 +211,8 @@ async function failRound(ctx: HostApi, round: number, failure: string, notes: st
 export async function recordRound(ctx: HostApi, round: number): Promise<{ round: number; written: number; failure: string | null; notes: number } | { round: number; already: true }> {
   const rows = (await ctx.db.query("select s.*, r.recorded_at from scans s join rounds r on r.id = s.round where s.round = $1 order by s.id", [round])).rows;
   if (!rows.length || rows[0]?.recorded_at) return { round, already: true };
+  // The settle is the subscriber's step once every check has ended; a direct call mid-round must not close it early.
+  if (rows.some((row) => row.status === "queued" || row.status === "running")) throw new Error(`round ${round} still has a check running`);
   const parts = [];
   for (const row of rows) {
     const scan = scanOf(row);
@@ -219,12 +237,18 @@ export async function recordRound(ctx: HostApi, round: number): Promise<{ round:
     return failRound(ctx, round, `failed: the round's passes could not be settled (${e instanceof Error ? e.message : String(e)})`, notes);
   }
   const now = new Date();
-  const r = await ctx.db.tx(async ({ query }) => {
-    if ((await query("select 1 from rounds where id = $1 and recorded_at is null for update", [round])).rowCount === 0) return undefined;
-    const recorded = await record(query, result, now);
-    await query("update rounds set recorded_at = now() where id = $1", [round]);
-    return recorded;
-  });
+  let r: Awaited<ReturnType<typeof record>> | undefined;
+  try {
+    r = await ctx.db.tx(async ({ query }) => {
+      if ((await query("select 1 from rounds where id = $1 and recorded_at is null for update", [round])).rowCount === 0) return undefined;
+      const recorded = await record(query, result, now);
+      await query("update rounds set recorded_at = now() where id = $1", [round]);
+      return recorded;
+    });
+  } catch (e) {
+    // The write rolled back, so the round is still open: record it failed rather than leaving the scanner wedged.
+    return failRound(ctx, round, `failed: the round could not be recorded (${e instanceof Error ? e.message : String(e)})`, notes);
+  }
   if (!r) return { round, already: true };
   if (r.written > 0) await ctx.events.append({ kind: "security.scan_done", sourceId: `scan:round:${round}`, body: { resource: "scan", at: now.toISOString(), written: r.written } });
   return { round, written: r.written, failure: r.failure, notes: r.plan.unverified.length + r.plan.skipped.length };
