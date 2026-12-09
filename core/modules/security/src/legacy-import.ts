@@ -10,7 +10,7 @@ export default (rest: string, input: unknown, ctx: HostApi) =>
   legacyImport("security", async (r) => {
     const rows = r.warehouse(TABLE);
     // The cutover copy may not have staged it (legacy kept its verdicts on `finding`): say so, so the loss is reported, never a silent success.
-    if (!rows) return { counts: { verdict: 0 }, dropped: [{ table: TABLE, why: "not staged in the cutover copy, so no separate verdict table was imported; a verdict carried inline on src_security.finding is not affected" }] };
+    if (!rows) return { counts: { verdict: 0 }, notes: [`${TABLE} not in the cutover copy; legacy verdicts not imported (a verdict carried inline on src_security.finding is not affected)`] };
     const n = await r.db.tx(async ({ query }) => {
       await query("delete from legacy_verdicts");
       let written = 0;

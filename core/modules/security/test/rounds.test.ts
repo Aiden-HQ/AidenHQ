@@ -256,7 +256,7 @@ test("an install whose cutover did not stage src_security.verdict reports it, an
   const s = await store(h);
   expect(await legacyInvoke(h, "security", "/nonexistent", [])).toMatchObject({
     ok: true,
-    value: { counts: { verdict: 0 }, dropped: [{ table: "src_security.verdict", why: expect.stringContaining("not staged") }] },
+    value: { counts: { verdict: 0 }, notes: [expect.stringContaining("not in the cutover copy")] },
   });
   const verdict = { finding_id: "f1", verdict: "confirmed", reason: "reachable", by_agent: "security-watch", decided_at: "2026-12-01T00:00:00.000Z", at_severity: "high", at_fixed_version: null, at_fix_state: null, at_present: true };
   expect(await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [verdict] })).toMatchObject({ ok: true, value: { counts: { verdict: 1 } } });
