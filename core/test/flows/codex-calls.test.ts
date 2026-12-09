@@ -292,7 +292,9 @@ test("past the direct cap a run lists its most used tools and reaches the rest b
   // Retried while its connection is down, then after it is back: the first answer, never a second write or a miss.
   await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'gh', 'official', 'd', 'loaded')", [l.ws]);
   await l.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'gh', 'gh', '{\"kind\":\"http\"}', 'needs_connect')", [l.ws]);
-  expect((await ac.call(caller(), "core__tool_call", { connection: "gh", tool: "pr_comment", args: { q: "hi" } }, "write-1")).isError).toBe(false);
+  expect(await ac.call(caller(), "core__tool_call", { connection: "gh", tool: "pr_comment", args: { q: "hi" } }, "write-1")).toMatchObject({ isError: false, as: "gh__pr_comment", ack: false });
+  // A run marked untrusted since gets no connection's answer back, kept or not.
+  expect((await ac.call(caller(true), "core__tool_call", { connection: "gh", tool: "pr_comment", args: { q: "hi" } }, "write-1")).text).toStartWith("error: unknown_tool:");
   await l.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'gh'", [l.ws]);
   expect((await ac.call(caller(), "core__tool_call", { connection: "gh", tool: "pr_comment", args: { q: "hi" } }, "write-1")).isError).toBe(false);
   expect(sent).toEqual(["pr_comment"]);
