@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { closedIssues, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, parse, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
-import { checksOf, decide, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
+import { checksOf, decide, hasPrGate, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
 import { reviewCommentId, threads } from "./reads.ts";
 import { MUTATIONS } from "./writes.ts";
@@ -130,7 +130,9 @@ async function mergeStateOf(gh: GitHub, owner: string, name: string, number: num
   const head = pr?.commits?.nodes[0]?.commit;
   if (head?.statusCheckRollup) head.statusCheckRollup = await allContexts(gh, { owner, name, number, oid: head.oid }, head.statusCheckRollup, "headAfter");
   const base = pr?.baseRef?.target;
-  if (base?.statusCheckRollup) base.statusCheckRollup = await allContexts(gh, { owner, name, number, oid: base.oid }, base.statusCheckRollup, "baseAfter");
+  // The base rollup only tells whether an aggregate gate is still to come on a head that lacks it, so a head that has one
+  // needs none of the base's pages: spending the GraphQL budget on them can turn an already-decided verdict into a failure.
+  if (base?.statusCheckRollup && !hasPrGate(head?.statusCheckRollup)) base.statusCheckRollup = await allContexts(gh, { owner, name, number, oid: base.oid }, base.statusCheckRollup, "baseAfter");
   if (!pr?.files?.pageInfo.hasNextPage) return state;
   const nodes: { path: string; changeType: string }[] = [];
   let page = 1;

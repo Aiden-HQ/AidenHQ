@@ -172,6 +172,9 @@ function skippedImageScan(pr: Pr): boolean {
 
 const names = (r: Rollup) => (r?.contexts.nodes ?? []).map((n) => n.name ?? n.context);
 
+/** Whether a rollup carries the PR's aggregate gate: `decide` reads a base rollup only when the head lacks it. */
+export const hasPrGate = (r: Rollup): boolean => names(r).some((n) => isPrGateCheck(n));
+
 /** The merge method: squash, then merge commit, then rebase, as the repository allows. */
 function mergeMethod(s: MergeState): "squash" | "merge" | "rebase" | undefined {
   const r = s.repository;
