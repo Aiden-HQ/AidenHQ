@@ -6,6 +6,7 @@
 // source (it reads every new row), never a flood of tasks.
 import { createHash } from "node:crypto";
 import { deliverOnce, isMap, text, type HostApi } from "@aidenhq/core-sdk";
+import { imageFix, imageNote } from "./image-source.ts";
 
 const AGENT = "security-watch";
 const URGENT = new Set(["critical", "high"]);
@@ -25,6 +26,7 @@ function taskFor(d: Record<string, unknown>): { title: string; body: string } {
     body: [
       `${text(d.severity)} finding ${text(d.vuln_id)} (finding ${text(d.finding_id)}): ${where}. ${fix}`,
       text(d.url) ? `Advisory: ${text(d.url)}` : "",
+      text(d.target).startsWith("image:") ? imageNote(text(d.target)) : "",
       `The same flaw may be in other targets: query src_security.findings for package ${text(d.package)}, version ${text(d.version)}, vuln_id ${text(d.vuln_id)}, and give them one verdict (finding_verdict takes that exact scope) and one fix task.`,
       "Verify it as your handbook's \"Each run\" says, record the verdict with finding_verdict, and file one fix task for the remediation. Close this task with the outcome.",
     ].filter(Boolean).join("\n\n"),
@@ -48,6 +50,16 @@ export async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]>
         const id = text(d.finding_id);
         // A resolved finding needs no task, and a reviewed false positive is not new work.
         if (!id || d.present !== true || !URGENT.has(text(d.severity)) || d.verdict === "not-affected") return [];
+        // An image this release does not deploy owes no work: the finding says so (a reviewed verdict, so nothing files a task for it) and no task is filed.
+        const fix = text(d.target).startsWith("image:") ? imageFix(text(d.target)) : null;
+        if (fix?.kind === "retired") {
+          await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
+          await query(
+            "update findings set verdict='not-affected', verdict_reason=$2, verdict_by='security', verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, seq=nextval('seq'), changed_at=now() where finding_id=$1 and verdict is null",
+            [id, `not deployed: ${fix.why}`],
+          );
+          return [];
+        }
         const group = groupOf(d);
         // A group is claimed once, ever (another target's copy of it is the same remediation), and only a new group counts against the
         // day; both are decided here and kept with the effect, so a re-delivered batch repeats the same answer.
