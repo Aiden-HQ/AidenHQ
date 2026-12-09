@@ -77,8 +77,9 @@ const Run = z.looseObject({
   path: z.string().optional(),
   pull_requests: z.array(z.looseObject({ number: z.number() })).default([]),
 });
-// A run that ended red, including one whose jobs never started (startup_failure); a cancelled run is superseded, not red.
-const RED = new Set(["failure", "timed_out", "startup_failure"]);
+// A run that ended red with jobs to re-run. A cancelled run is superseded, not red; a run whose jobs never started
+// (startup_failure) has none, and GitHub answers its re-run with 403 "This workflow run cannot be retried", which failed the whole call.
+const RED = new Set(["failure", "timed_out"]);
 /** The PR's red runs at the head: the newest run of each workflow and trigger that ended red, among the runs GitHub ties to
  *  the PR (runs GitHub names it in, or a fork's pull_request run, which names none); another PR's or branch's run is not its. */
 async function redRuns(gh: GitHub, owner: string, name: string, n: number, at: string): Promise<number[]> {
@@ -157,7 +158,7 @@ export const upkeepWrites: Record<string, Write> = {
     },
   ),
   pr_rerun: write(
-    "Re-run a pull request's CI at the head you name: the failed jobs of its red GitHub Actions runs (the newest run of each workflow; a run whose jobs never started too), and any job that finished while its check still reads as running. Only while the PR is still at that head and those runs and jobs are still the same.",
+    "Re-run a pull request's CI at the head you name: the failed jobs of its red GitHub Actions runs (the newest run of each workflow; a run whose jobs never started has none to re-run), and any job that finished while its check still reads as running. Only while the PR is still at that head and those runs and jobs are still the same.",
     z.object({
       repo: repoArg,
       number,

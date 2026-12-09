@@ -194,7 +194,10 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
     return again(b, "approve", "the App's approval", { kind: "ask", ask: "approve" }, "the App's approval was asked for at this head");
   }
   // The code host's own verdict (checks, code review, receipts, the merge queue) comes first: a merge is asked only when it says merge.
-  if (!f.ready) return { kind: "idle", why: "waiting for the code host's merge verdict" };
+  // One it says needs something done (a branch rule, a change request, a skipped scan) holds the PR where a person and the Fleet
+  // Steward see why; waiting on it would never end.
+  if (!f.ready && f.verdict.do === "fail") return { kind: "hold", hold: "stall", why: `the code host won't merge it: ${f.verdict.why || "no reason given"}` };
+  if (!f.ready) return { kind: "idle", why: `waiting for the code host's merge verdict${f.verdict.why ? `: ${f.verdict.why}` : ""}` };
   // A repo code review doesn't watch has no tier: its own `unwatched` rule says whether Ship merges it.
   const rule = f.tier ? s.by_tier[f.tier].merge : s.unwatched.merge;
   if (rule !== "ready") return { kind: "idle", why: "this repo's settings leave the merge to a person" };

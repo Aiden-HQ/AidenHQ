@@ -42,12 +42,13 @@ test("a branch update is sent bound to its head, never after the PR moved, and n
   expect(sent(u)).toHaveLength(0);
 }, 120_000);
 
-test("a re-run asks only the newest red run of each workflow at the head, and nothing once those runs changed", async () => {
+test("a re-run asks only the newest red run of each workflow at the head (never one that could not start), and nothing once those runs changed", async () => {
   const pr = { event: "pull_request", pull_requests: [] };
   let runs = [
     { id: 11, workflow_id: 1, ...pr, status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
     { id: 12, workflow_id: 1, ...pr, status: "completed", conclusion: "failure", created_at: "2026-12-07T10:05:00Z", head_sha: HEAD },
     { id: 21, workflow_id: 2, ...pr, status: "completed", conclusion: "success", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
+    // A run whose jobs never started has nothing GitHub will re-run (403 "This workflow run cannot be retried").
     { id: 31, workflow_id: 3, ...pr, status: "completed", conclusion: "startup_failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
     // The PR's own run of a workflow that also runs on push: a newer green push run of its branch does not hide it.
     { id: 41, workflow_id: 4, ...pr, status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
@@ -61,7 +62,7 @@ test("a re-run asks only the newest red run of each workflow at the head, and no
   const w = g;
   w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull() } : path(r) === "/repos/acme/api/actions/runs" ? { status: 200, body: { workflow_runs: runs } } : path(r).endsWith("/check-runs") ? { status: 200, body: { check_runs: [] } } : { status: 201, body: {} });
   expect(await w.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
-  expect(sent(w).map((r) => path(r))).toEqual(["/repos/acme/api/actions/runs/12/rerun-failed-jobs", "/repos/acme/api/actions/runs/31/rerun-failed-jobs", "/repos/acme/api/actions/runs/41/rerun-failed-jobs"]);
+  expect(sent(w).map((r) => path(r))).toEqual(["/repos/acme/api/actions/runs/12/rerun-failed-jobs", "/repos/acme/api/actions/runs/41/rerun-failed-jobs"]);
   const answer = w.vendor.state.answer;
   g = await pool("publish", { publish: {} });
   const v = g;

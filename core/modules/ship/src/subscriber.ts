@@ -428,8 +428,9 @@ function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask
     // Named, so GitHub's answer comes back (`onOutcome`): nothing to bring in ends a retargeted PR's wait.
     case "update":
       return call(e.position, UPDATE_BRANCH, { ...pr, head }, askRef("update", e.repo, n, head));
+    // Named, so a re-run GitHub refused (or that found nothing to re-run) goes on to the CI fix at once.
     case "rerun":
-      return call(e.position, RERUN, { ...pr, head });
+      return call(e.position, RERUN, { ...pr, head }, askRef("rerun", e.repo, n, head));
     // Named, so only a re-run GitHub took starts the wait for a hold.
     case "unwedge":
       return call(e.position, RERUN, { ...pr, head }, askRef("unwedge", e.repo, n, head));
@@ -545,11 +546,11 @@ export async function again(q: Query, ctx: HostApi, position: string, pr: { repo
 }
 
 const mergeRef = (repo: string, n: number, head: string, stack = false) => `merge${stack ? "-stack" : ""}:${repo.toLowerCase()}#${n}@${head}`;
-const askRef = (kind: "update" | "unwedge" | "fork_review" | "approve" | "unapprove", repo: string, n: number, head: string) => `${kind}:${repo.toLowerCase()}#${n}@${head}`;
+const askRef = (kind: "update" | "rerun" | "unwedge" | "fork_review" | "approve" | "unapprove", repo: string, n: number, head: string) => `${kind}:${repo.toLowerCase()}#${n}@${head}`;
 // One ref per send, so a receipt settles only the send it is for, whenever it arrives.
 const noteRef = (repo: string, n: number) => `note:${repo.toLowerCase()}#${n}@${randomUUID().replaceAll("-", "").slice(0, 16)}`;
 const NoteRef = /^note:([\w.-]+\/[\w.-]+)#(\d+)@[0-9a-f]{16}$/;
-const AskRef = /^(update|unwedge|fork_review|approve|unapprove):([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
+const AskRef = /^(update|rerun|unwedge|fork_review|approve|unapprove):([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
 const MergeRef = /^merge(-stack)?:([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
 /** Ship's repair commit at a head, so its outcome finds its repair row. */
 const repairRef = (repo: string, n: number, head: string) => `repair:${repo.toLowerCase()}#${n}@${head}`;
@@ -581,6 +582,13 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
   const k = AskRef.exec(o.data.body.ref);
   if (k) {
     const [kind, repo, n, head] = [k[1]!, k[2]!, Number(k[3]), k[4]!];
+    // A re-run that was not made (GitHub refused it, or no red run was left to re-run) is past its grace: the PR is rounded now,
+    // and a red head goes on to the CI fix instead of waiting on a re-run that will never come.
+    if (kind === "rerun") {
+      if (o.data.body.outcome !== "failed" && o.data.body.outcome !== "refused") return [];
+      const moved = await q("update asks set at = least(at, now() - interval '1 hour') where repo = $1 and number = $2 and head = $3 and kind = 'rerun' returning kind", [repo, n, head]);
+      return moved.rowCount ? again(q, ctx, o.data.position, { repo, number: n }, cfg) : [];
+    }
     if (kind === "unwedge") {
       if (o.data.body.outcome === "delivered") await q("update asks set landed = true where repo = $1 and number = $2 and head = $3 and kind = 'unwedge'", [repo, n, head]);
       return [];
