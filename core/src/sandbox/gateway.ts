@@ -231,8 +231,10 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
     console.error(`sandbox gateway: ${upstream} answered a tool call without its required arguments, and asking again without it failed (${second.res.status}): passed on as it came`);
     return replay(first.res, held);
   }
+  // Merged with what the run learned meanwhile (another call may have retried at the same time).
+  const learned = [...new Set([...(AVOIDED.get(avoidKey) ?? []), upstream])];
   AVOIDED.delete(avoidKey);
-  AVOIDED.set(avoidKey, avoid);
+  AVOIDED.set(avoidKey, learned);
   if (AVOIDED.size > AVOIDED_MAX) AVOIDED.delete(AVOIDED.keys().next().value ?? "");
   console.warn(`sandbox gateway: ${upstream} answered a tool call without its required arguments; asked again without it, and this run avoids it from now on`);
   return second.res;
@@ -439,13 +441,15 @@ function droppedArguments(text: string, sse: boolean, needs: Set<string>): boole
 // An answer read ahead before any of it goes on: `whole` when it ended inside the bound, else what is left to read (`pending`:
 // the read in flight when the time ran out; `failed`: the stream broke). Text the model writes for a reader ends the hold
 // at once (its harness shows it live): that answer goes on unjudged.
-const VISIBLE_TEXT = '"response.output_text.delta"';
+const VISIBLE_TEXT = "response.output_text.delta";
 type Held = { chunks: Uint8Array[]; whole: boolean; reader: ReadableStreamDefaultReader<Uint8Array>; pending?: ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> | undefined; failed?: unknown };
 async function hold(body: ReadableStream<Uint8Array>, ms: number): Promise<Held> {
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   const deadline = Date.now() + ms;
   const dec = new TextDecoder();
+  let visible = false;
+  const parser = createParser({ onEvent: (e) => void (visible ||= e.event === VISIBLE_TEXT || e.data.includes(`"type":"${VISIBLE_TEXT}"`)) });
   let size = 0;
   let pending: ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> | undefined;
   try {
@@ -460,7 +464,8 @@ async function hold(body: ReadableStream<Uint8Array>, ms: number): Promise<Held>
       if (r.done) return { chunks, whole: true, reader };
       chunks.push(r.value);
       size += r.value.byteLength;
-      if (dec.decode(r.value, { stream: true }).includes(VISIBLE_TEXT)) return { chunks, whole: false, reader };
+      parser.feed(dec.decode(r.value, { stream: true }));
+      if (visible) return { chunks, whole: false, reader };
     }
     return { chunks, whole: false, reader };
   } catch (failed) {

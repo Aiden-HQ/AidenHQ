@@ -93,6 +93,7 @@ export async function servedBy(o: { upstream: string; key: string; generation: s
   const signal = AbortSignal.any([AbortSignal.timeout(o.deadlineMs ?? 15_000), ...(o.signal ? [o.signal] : [])]);
   for (let first = true; !signal.aborted; first = false) {
     if (!first) await Bun.sleep(o.waitMs ?? 1000);
+    if (signal.aborted) break;
     const res = await fetch(`${o.upstream}/generation?id=${encodeURIComponent(o.generation)}`, { headers: { authorization: `Bearer ${o.key}` }, signal }).catch(() => undefined);
     if (!res || res.status === 404) continue;
     if (!res.ok) return undefined;
