@@ -153,6 +153,24 @@ describe("the comment wake loop", () => {
     s.stop();
   });
 
+  it("holds the stream's first event until its authorization check answers", async () => {
+    const h = harness();
+    h.auth(503);
+    const s = h.make();
+    void s.run();
+    await settle();
+    h.emit(c("c1"), { via: OTHER });
+    await settle();
+    expect(h.wakes).toHaveLength(0);
+    expect(s.state().held?.id).toBe("1");
+    h.auth();
+    await new Promise((r) => setTimeout(r, 1200)); // the reconnect backoff, then the held event is handled
+    expect(h.wakes).toHaveLength(1);
+    expect(s.state().held).toBeUndefined();
+    expect(s.state().cursor).toBe("1");
+    s.stop();
+  });
+
   it("never wakes on the connector's own authorization's writes", async () => {
     const h = harness();
     const s = h.make();

@@ -33,7 +33,7 @@ export interface Kernel {
 }
 interface DocState { pending: string[]; batches: { version?: string; comments: string[] }[]; revisions?: number; threads?: Record<string, string>; woken?: number; quiet?: string[] }
 interface Identity { self: string; owner?: string; agent: boolean }
-interface State { cursor?: string; created: string[]; processed: string[]; docs: Record<string, DocState> }
+interface State { cursor?: string; created: string[]; processed: string[]; docs: Record<string, DocState>; held?: Event }
 interface Event { id?: string; type: string; data: Record<string, unknown>; audience?: string; namespace?: string; via?: unknown; author?: string }
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 
@@ -305,10 +305,15 @@ export function createSubscriber(o: {
     // Primer's lifecycle rows are the ones with the server-only `readers` audience; clients may write the `primer`
     // namespace. Only a frame with no audience at all (an older Primer's stream) falls back to the namespace.
     const lifecycle = ev.audience !== undefined ? ev.audience === "readers" : ev.namespace === "primer" || ev.type.startsWith("primer.");
-    if (lifecycle && ev.type === "primer.comment.created" && !(await comment(ev.data, ev))) return false;
-    if (lifecycle && ev.type === "primer.version.published" && !(await version(ev.data, ev))) return false;
+    if (lifecycle && ev.type === "primer.comment.created" && !(await comment(ev.data, ev))) return hold(ev);
+    if (lifecycle && ev.type === "primer.version.published" && !(await version(ev.data, ev))) return hold(ev);
     if (ev.id) { st.cursor = ev.id; save(); }
     return true;
+  }
+  /** With a cursor, a reconnect replays this event; without one (the stream's first row), keep it so the next connection does. */
+  function hold(ev: Event): false {
+    if (!st.cursor) { st.held = ev; save(); }
+    return false;
   }
 
   let stopped = false, ctl: AbortController | undefined;
@@ -316,6 +321,11 @@ export function createSubscriber(o: {
     let wait = 1000;
     while (!stopped) {
       try {
+        if (st.held) {
+          if (!(await handle(st.held))) throw new Error("the held event's authorization check is still unavailable; replaying it");
+          st.held = undefined;
+          save();
+        }
         const auth = await o.headers().catch((e) => { throw Object.assign(e as Error, { quiet: true }); }); // not signed in yet: wait
         ctl = new AbortController();
         const res = await f(`${o.primer}/api/events/stream?scope=me`, { headers: { ...auth, accept: "text/event-stream", ...(st.cursor ? { "last-event-id": st.cursor } : {}) }, signal: ctl.signal });
