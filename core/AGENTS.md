@@ -204,6 +204,11 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   `docker network connect --gw-priority -1` (a plain join moves the kernel's default route onto the module's bridge) after every `up` and on each health tick. An official module's services are the release's `foreign.<module>.services` in `release-pins.json`
   (`src/updater/module-services.ts`: images, vault files, read-only host mounts, loopback ports, volume owners, and what a cutover
   carries from legacy, `src/updater/services-carry.ts`); `test/updater/module-services.test.ts` keeps them in step with the manifests.
+- A cutover's end and its owed work are state, not chat (`src/cutover/finish.ts`, `effects.ts`, `doubts.ts`): the tail opens a gate task ("The move to the new core is
+  finishing") that the post-good report step (`import --report --post`, run by the held kernel over its control socket) closes, so a task blocks on it with `task_block`
+  instead of polling for "done"; a timed wake or reminder more than the legacy week overdue at import is history and listed in the report, never run; a write that
+  may have been sent before the cutover is held for the owner, then settled from GitHub or the imported tasks by the kernel's hourly pass (`settleDoubts`), and only
+  a doubt no proof settles stays the owner's.
 - The cutover's census (`src/cutover/census.ts` over the map in `src/cutover/map.ts`) refuses only real hazards: a store handed to a module
   with no `legacy_import`, a value the import cannot map, an undelivered event queue. Legacy data no official module owns (a local or
   third-party module's folder, a store, table or file the map does not name) is copied untouched into `<data>/legacy-archive/` (local
