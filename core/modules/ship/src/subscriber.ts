@@ -262,8 +262,8 @@ async function isStopped(q: Query, repo: string, n: number): Promise<boolean> {
   return (await q("select 1 from adoptions where repo = $1 and number = $2 and state = 'stopped'", [repo, n])).rowCount > 0;
 }
 
-/** The `rounded_at` of a PR whose round a call had no room for: older than any real round, so the tick takes it first (a held one too,
- *  which the tick otherwise leaves alone). */
+/** The `rounded_at` of a PR whose round a call had no room for: older than any real round, so the tick takes it first (a held or
+ *  stopped one too, which the tick otherwise leaves alone). */
 export const PUT_OFF = "'epoch'::timestamptz";
 /** The part of a subscriber call a round may not start in: one round's reads fit in it, and so does the commit after the last. */
 const ROUND_RESERVE_MS = 15_000;
@@ -499,12 +499,12 @@ async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<E
   return out;
 }
 
-/** A round of one adopted PR that no PR event of its own asked for (a task ended, a resync, the tick). `held`: a held PR is
- *  rounded too (the tick's round of one whose event's round was put off: that event may resume it). */
-export async function again(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg, held = false): Promise<Effect[]> {
+/** A round of one adopted PR that no PR event of its own asked for (a task ended, a resync, the tick). `putOff`: a held or stopped
+ *  PR is rounded too (the tick's round of one whose event's round was put off: that event may resume it, or its stop is to be said). */
+export async function again(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg, putOff = false): Promise<Effect[]> {
   const s = effective(cfg.raw, pr.repo, cfg.fleet);
   const row = await adoption(q, pr.repo.toLowerCase(), pr.number);
-  if (!s?.enabled || cfg.paused || !(row?.state === "active" || (held && row?.state === "held"))) return [];
+  if (!s?.enabled || cfg.paused || !row || !(row.state === "active" || (putOff && row.state !== "closed"))) return [];
   // Out of room in this call: the PR is due on the next tick, first in line.
   if (!roomFor(ctx)) {
     await q(`update adoptions set rounded_at = ${PUT_OFF} where repo = $1 and number = $2`, [pr.repo.toLowerCase(), pr.number]);
