@@ -4,7 +4,7 @@ import type { Facts, Registry } from "../../modhost/index.ts";
 import { isEnvelope } from "../../policy/index.ts";
 import { validZone } from "../../settings/index.ts";
 import type { Tx } from "../../store/index.ts";
-import type { AgentPage, AgentRun, Attention, BehindRow, ChatRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates } from "../contract.ts";
+import type { AgentPage, AgentRun, Attention, BehindRow, ChatRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates, TeammateTrial } from "../contract.ts";
 import { identifier, iso, isoOrNull, Num, revsOf, revsSql } from "./common.ts";
 
 // A manifest's `teammate:` block is typed loosely until its strict schema lands: one that doesn't parse is no teammate.
@@ -292,6 +292,35 @@ export async function recommended(tx: Tx, ws: WorkspaceId, connected: string[], 
     [ws, connected, order ?? null],
   );
   return rows[0] ? Recommended.parse(rows[0]) : undefined;
+}
+
+/**
+ * A teammate's first look: the latest run of each trial routine of its agents (a run with no attempt yet is running; any that
+ * did not finish is failed), and the tasks those agents filed since the first look began.
+ */
+export async function trialOf(tx: Tx, ws: WorkspaceId, keys: string[], module: string): Promise<TeammateTrial> {
+  const runs = (
+    await tx.query(
+      `select distinct on (g.id, regexp_replace(m.marker, '^run:trial:([^:]+).*$', '\\1')) g.id as agent, t.created_at,
+         coalesce((select a.state from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id order by a.started_at desc limit 1), 'running') as state
+       from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
+         join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
+       where m.workspace_id = $1 and m.marker like 'run:trial:%' and g.key = any($2) and g.module = $3
+       order by g.id, regexp_replace(m.marker, '^run:trial:([^:]+).*$', '\\1'), t.created_at desc`,
+      [ws, keys, module],
+    )
+  ).rows.map((r) => z.object({ agent: z.string(), created_at: z.date(), state: z.string() }).parse(r));
+  if (!runs.length) return { state: "none", found: [] };
+  const state = runs.some((r) => r.state === "running") ? "running" : runs.every((r) => r.state === "done") ? "done" : "failed";
+  const since = new Date(Math.min(...runs.map((r) => r.created_at.getTime())));
+  const found = (
+    await tx.query(
+      `select number, title from core.tasks where workspace_id = $1 and created_by->>'kind' = 'agent' and (created_by->>'agent')::uuid = any($2::uuid[]) and created_at >= $3 and merged_into is null
+       order by created_at desc limit 5`,
+      [ws, [...new Set(runs.map((r) => r.agent))], since],
+    )
+  ).rows.map((r) => z.object({ number: Num, title: z.string() }).parse(r));
+  return { state, found: found.map((f) => ({ identifier: identifier(f.number), title: f.title })) };
 }
 
 const TIER_ORDER = { official: 0, local: 1, "third-party": 2 } as const;

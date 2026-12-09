@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { useEvents } from "./events";
 import { SignInRequired } from "./kernel";
 import { agentsApi, type TeammateRow } from "./kernel-agents";
+import { FirstLook } from "./FirstLook";
 import { chatApi, sendRequests } from "./kernel-chat";
 import type { ConnectionTile } from "./kernel-connections";
 import type { Listing, ModuleRow } from "./kernel-modules";
@@ -220,10 +221,12 @@ function HireBar({ onSignIn }: { onSignIn: () => void }) {
 function TeammateCard({ row, i, marked, mod, onAdd, onOpen, onSignIn }: { row: TeammateRow; i: number; marked: boolean; mod?: ModuleRow; onAdd: (m: ModuleRow) => void; onOpen: () => void; onSignIn: () => void }) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [started, setStarted] = useState(false);
   const start = async () => {
     setBusy(true);
     try {
       const r = await agentsApi.start(row.ref);
+      setStarted(true);
       setNote(r.resumed ? `${row.name} is set up: ${r.resumed === 1 ? "one routine" : `${r.resumed} routines`} resumed.` : `${row.name} is set up.`);
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
@@ -244,6 +247,7 @@ function TeammateCard({ row, i, marked, mod, onAdd, onOpen, onSignIn }: { row: T
       </div>
       {row.sample && <p className="hire-card-desc">{row.sample}</p>}
       {note && <p className="hire-card-note" role="status">{note}</p>}
+      {started && <FirstLook row={row} onSignIn={onSignIn} />}
       <Disclosure summary="Advanced">
         <dl className="hire-facts">
           <dt>Module</dt>

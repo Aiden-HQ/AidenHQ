@@ -4,14 +4,14 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, order, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, order, plan, RECORD_DAYS, recur, reopen, retry, runNow, retryTrial, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, stopRun, type Plan, type W } from "../work/index.ts";
 import {
   Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, GetStartedTips, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, Ordered, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, Refs, RefsQuery, RecurringSet, RecurringStopped, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   ChatsPage, ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
-  AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateStarted,
+  AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateRetried, TeammateStarted, TeammateTrial,
 } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
-import { agentPageRest, attention, chatsOf, connectionAccess, roster, scorecard, teammateOrder, teammates } from "./reads/agents.ts";
+import { agentPageRest, attention, chatsOf, connectionAccess, roster, scorecard, teammateOrder, teammates, trialOf } from "./reads/agents.ts";
 import { moduleContents } from "./reads/contents.ts";
 import { Day, identifier, Num } from "./reads/common.ts";
 import { costLedger, costTop } from "./reads/ledger.ts";
@@ -735,6 +735,39 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         return { resumed: found.paused.length };
       },
     }),
+    // The first look of a teammate: where its trial stands and what it filed (the Board polls it while the look runs).
+    route({
+      method: "GET",
+      path: "/api/teammates/:ref/trial",
+      auth: "session",
+      input: NoInput,
+      output: TeammateTrial,
+      async handle(ctx): Promise<unknown> {
+        if (!ctx.user) return noOwner;
+        return store.tx(async (tx) => {
+          const row = (await teammates(tx, ctx.ws, registry(ctx.ws))).rows.find((r) => r.ref === ctx.params.ref);
+          return row ? trialOf(tx, ctx.ws, [row.key, ...row.staff], row.module) : notFound("teammate");
+        });
+      },
+    }),
+    // Retry of a first look that did not finish: its failed trial routines run again, once per press.
+    route({
+      method: "POST",
+      path: "/api/teammates/:ref/retry",
+      auth: "session",
+      input: NoInput,
+      output: TeammateRetried,
+      async handle(ctx): Promise<unknown> {
+        if (!ctx.user) return noOwner;
+        return store.tx(async (tx) => {
+          const row = (await teammates(tx, ctx.ws, registry(ctx.ws))).rows.find((r) => r.ref === ctx.params.ref);
+          if (!row) return notFound("teammate");
+          if (!row.onTeam) return refuse("not_on_team", `${row.name} isn't on the team yet: turn on ${row.module} first`);
+          const agents = (await tx.query("select id from core.agents where workspace_id = $1 and key = any($2)", [ctx.ws, [row.key, ...row.staff]])).rows.map((r) => AgentId.parse(r.id));
+          return { retried: await retryTrial(w(tx, ctx.ws), row.module, agents) };
+        });
+      },
+    }),
     route({
       method: "GET",
       path: "/api/modules/:name/contents",
@@ -854,8 +887,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       async handle(ctx) {
         if (!ctx.user) return noOwner;
         const p = ports?.search;
-        const { q, limit } = ctx.input;
-        return p ? searchTasks(store, p, ctx.ws, q, { limit, requestId: randomUUID() }) : store.tx((tx) => search(tx, ctx.ws, q, { limit, vector: null, model: "" }));
+        const { q, limit, offset } = ctx.input;
+        return p ? searchTasks(store, p, ctx.ws, q, { limit, offset, requestId: randomUUID() }) : store.tx((tx) => search(tx, ctx.ws, q, { limit, offset, vector: null, model: "" }));
       },
     }),
     route({

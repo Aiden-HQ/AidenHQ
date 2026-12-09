@@ -46,6 +46,10 @@ export const agentsApi = {
   teammates: () => kernel.get<Of<typeof C.Teammates>>("/api/teammates"),
   /** Sets a teammate on the team up: its paused routines (and its staff's) resume, as one settings save. */
   start: (ref: string) => kernel.post<Of<typeof C.TeammateStarted>>(path`/api/teammates/${ref}/start`),
+  /** Where a teammate's first look stands and what it filed. */
+  trial: (ref: string) => kernel.get<Of<typeof C.TeammateTrial>>(path`/api/teammates/${ref}/trial`),
+  /** Runs a failed first look again. */
+  retry: (ref: string) => kernel.post<Of<typeof C.TeammateRetried>>(path`/api/teammates/${ref}/retry`),
 };
 
 /** The agent's teammate card (job, face, staff), or null for a hidden agent. */

@@ -57,8 +57,9 @@ export const InviteAccept = z.object({ code: z.string().min(1).max(1000), name: 
 export const Bucket = z.enum(["triage", "today", "tomorrow", "later", "backlog"]);
 export const Priority = z.enum(["none", "low", "medium", "high", "urgent"]);
 export const SearchHit = z.object({ id: z.string(), identifier: z.string(), title: z.string(), status: z.string() });
-export const SearchResult = z.object({ rows: z.array(SearchHit), semantic: z.boolean() });
-export const SearchQuery = z.object({ q: z.string().trim().min(1).max(200), limit: z.coerce.number().int().min(1).max(100).default(30) });
+/** `more`: matches rank past this page (ask again with `offset` = the rows held). */
+export const SearchResult = z.object({ rows: z.array(SearchHit), semantic: z.boolean(), more: z.boolean() });
+export const SearchQuery = z.object({ q: z.string().trim().min(1).max(200), limit: z.coerce.number().int().min(1).max(100).default(30), offset: z.coerce.number().int().min(0).max(1000).default(0) });
 // Each field present is changed; `null` clears the bucket, the planned day or the rank.
 export const TaskPlan = z.object({
   bucket: Bucket.nullable().optional(),
@@ -543,6 +544,12 @@ export const TeammateReach = z.object({
 export type Teammates = z.infer<typeof Teammates>;
 /** Setting a teammate up resumed this many paused routines (its own and its staff's in its module). */
 export const TeammateStarted = z.object({ resumed: z.number() });
+/** A teammate's first look: `state` of its trial runs (`none` before it is owed, `failed` when its latest run did not finish) and
+ * the tasks its agents filed since it began, newest first. */
+export const TeammateTrial = z.object({ state: z.enum(["none", "running", "done", "failed"]), found: z.array(z.object({ identifier: z.string(), title: z.string() })) });
+export type TeammateTrial = z.infer<typeof TeammateTrial>;
+/** Retry of a failed first look: how many runs were filed again. */
+export const TeammateRetried = z.object({ retried: z.number() });
 /** The agent's live memory, newest first; `updated`: its last change (a note or a forget). */
 export const AgentMemory = z.object({ facts: z.array(z.object({ date: z.string(), src: z.string(), fact: z.string(), ends: z.string() })), updated: At.nullable() });
 export type AgentMemory = z.infer<typeof AgentMemory>;

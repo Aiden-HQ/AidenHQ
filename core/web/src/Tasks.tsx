@@ -556,6 +556,7 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
           <section className="tk-elsewhere" aria-label="Older matches">
             <h2>Older matches</h2>
             <ul>{elsewhere.map((r) => <li key={r.id}><a href={`#/t/${r.identifier}`} title={r.identifier}>{r.title}</a> <small>{r.status === "done" ? "Done" : r.status === "cancelled" ? "Dismissed" : "Open"}</small></li>)}</ul>
+            {found.more && <button type="button" className="tk-more" onClick={found.more}>Show more</button>}
           </section>
         )}
       </main>

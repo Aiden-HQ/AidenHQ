@@ -165,6 +165,34 @@ export async function runTrial(w: W, module: string, agents: AgentId[]): Promise
   return fileOwed(w);
 }
 
+/**
+ * Re-runs the trial of each routine of the module's agents whose latest trial run failed (the Retry of a first look that did
+ * not finish). The run is a new task under its own marker, `run:trial:<routine>:retry:<n>`, so a resent press files it once;
+ * a trial still running or done files nothing. Returns how many filed.
+ */
+export async function retryTrial(w: W, module: string, agents: AgentId[]): Promise<number> {
+  await lockDeclarations(w);
+  const { rows } = await w.tx.query(
+    "select id, agent_id, key, task_template, tz from core.schedules where workspace_id = $1 and trial and module = $2 and agent_id = any($3) and not paused order by id for update",
+    [w.ws, module, agents],
+  );
+  let filed = 0;
+  for (const s of rows.map((r) => OneOff.parse(r))) {
+    const runs = await w.tx.query(
+      `select m.marker, coalesce((select a.state from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id order by a.started_at desc limit 1), 'running') as state
+       from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
+       where m.workspace_id = $1 and (m.marker = $2 or starts_with(m.marker, $2 || ':retry:')) order by t.created_at desc`,
+      [w.ws, `run:trial:${s.key}`],
+    );
+    const latest = z.object({ marker: z.string(), state: z.string() }).safeParse(runs.rows[0]);
+    if (!latest.success || latest.data.state === "running" || latest.data.state === "done") continue;
+    const marker = `run:trial:${s.key}:retry:${runs.rows.length}`;
+    await fileRun(w, s, { key: marker, body: { kind: "schedule", run: "trial" } }, [marker]);
+    filed++;
+  }
+  return filed;
+}
+
 // `due` adds another module's due pass to this one loop (the source runner's spawns), and `retain` its hourly retention.
 export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolean; backstopMs?: number; owner?: Store; reconcile?: () => Promise<void>; due?: () => Promise<void>; retain?: () => Promise<void> } = {}) {
   const inWs = <T>(ws: WorkspaceId, fn: (w: W) => Promise<T>) => store.tx((tx) => fn({ ...deps, tx, ws }));
