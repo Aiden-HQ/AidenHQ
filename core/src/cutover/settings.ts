@@ -215,7 +215,7 @@ export async function teamsFinal(ctx: StepCtx): Promise<Counts> {
   else {
     const why = "refused" in r ? r.refused : "the core declares no teams setting";
     await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "setting", ref: "teams", why }));
-    dropped(counts, "refused");
+    counts.dropped.refused = (counts.dropped.refused ?? 0) + Object.keys(value).length;
   }
   return counts;
 }

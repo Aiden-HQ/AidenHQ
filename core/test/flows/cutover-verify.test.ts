@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { connectionDir } from "../../src/modhost/index.ts";
-import { importLegacy, NO_CONSUMER, verifyImport, writeVerifyReport, type ModuleImports } from "../../src/cutover/index.ts";
+import { importLegacy, NO_CONSUMER, pgDumpSchema, verifyImport, writeVerifyReport, type ModuleImports } from "../../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { append } from "../../src/events/index.ts";
 import { comment } from "../../src/work/index.ts";
@@ -206,6 +206,23 @@ describe("import verification", () => {
     const report = await rerunModules(open, { counts: { pending: { read: 3, carried: 1, skipped: { "refs not readable": 2 } } } });
     expect(report.listed).toContainEqual({ kind: "skipped", ref: "tail.modules: intake.pending: refs not readable", why: "2 legacy rows not carried" });
     expect((await verify(open)).checks.find((c) => c.name === "counts")).toEqual({ name: "counts", ok: true, detail: "ok" });
+  });
+
+  test("a legacy table of a source a module serves, with rows no importer reads, fails counts; a scope, an unserved source or an empty one is listed", async () => {
+    open = await importedWorld();
+    // `src_mail` is Intake's source in the new core; `src_old` is no module's.
+    await open.legacy.store.pool.query(`create schema src_mail; create table src_mail.verdict (id text primary key); insert into src_mail.verdict values ('a'), ('b');
+      create table src_mail.scope (scope text primary key); insert into src_mail.scope values ('inbox');
+      create table src_mail.empty (id text primary key);
+      create schema src_old; create table src_old.thing (id text primary key); insert into src_old.thing values ('x')`);
+    const report = await importLegacy(open.w.core.store, open.owner, open.src, "tail", { now: () => new Date(), settings: createSettings(open.w.core.store, NO_MODULES), dumpSchema: pgDumpSchema, modules: open.deps.modules, only: ["warehouse"] });
+    const why = Object.fromEntries(report.listed.filter((l) => l.kind === "warehouse_table").map((l) => [l.ref, l.why]));
+    expect(why["src_mail.verdict"]).toBe("2 rows: module intake serves src_mail and declares no legacy_import for this table: its rows are not carried");
+    expect(why["src_mail.scope"]).toStartWith("1 row: the legacy source writer's sync position");
+    expect(why["src_old.thing"]).toBe("1 row: no table of that name in the new core");
+    expect(why["src_mail.empty"]).toStartWith("0 rows:");
+    await breaks(open, "counts", "tail.warehouse src_mail.verdict: read 2 legacy rows and accounted for 0 (carried 0, skipped 0): 2 lost");
+    expect((await verify(open)).checks.find((c) => c.name === "counts")?.detail).not.toContain("src_old.thing");
   });
 
   test("an event that is neither routed, a notice nor a self-task's fails history", async () => {
