@@ -20,14 +20,14 @@ function vendor(answer: (args: unknown) => Promise<Answer> = async () => ({ outc
   return { calls, executor };
 }
 
-async function setup(o: { access: "write" | "destructive"; signs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; detach?: boolean }) {
+async function setup(o: { access: "write" | "destructive"; signs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; detach?: boolean; readback?: boolean }) {
   const v = vendor(o.execute);
   let reviews = 0;
   const seen: Parameters<ReviewHook>[0][] = [];
   const review: ReviewHook = async (r) => (reviews++, seen.push(r), o.review ? o.review(r) : { decision: "approve", reason: "fine" });
   w = await world({ executor: v.executor, review, systemTools: [{ tool: "summon.react" }], ...(o.tools ? { tools: o.tools } : {}) });
   const agent = await w.agent("mailer");
-  await w.q("insert into core.tools (workspace_id, connection, tool, access, signs) values ($1, 'chat', 'send', $2, $3)", [w.ws, o.access, o.signs ?? null]);
+  await w.q("insert into core.tools (workspace_id, connection, tool, access, signs, sends) values ($1, 'chat', 'send', $2, $3, $4)", [w.ws, o.access, o.signs ?? null, o.readback ? JSON.stringify({ none: "reads back from its target", readback: true }) : null]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
   const results: ToolResult[] = [];
   w.bodies.set(agent, async (a: AttemptCtx) => {
@@ -163,6 +163,17 @@ test("an executor's unknown is recorded, never retried", async () => {
   expect(v.calls).toHaveLength(1);
   expect(await w.marks("after-send")).toBe(0);
   expect(await w.events("write.unknown")).toHaveLength(1);
+});
+
+test("an unknown delivery of a tool the agent can read back returns to the agent, never to the owner", async () => {
+  const { v, task, results } = await setup({ access: "write", readback: true, execute: async () => ({ outcome: "unknown", why: "timed out after sending" }) });
+  await until("the dependent step", async () => (await w.marks("after-send")) === 1);
+  expect(results).toEqual([{ kind: "unknown" }]);
+  expect(v.calls).toHaveLength(1);
+  const [row] = await writes(task);
+  expect(row.state).toBe("unknown");
+  expect(row.wait_task).toBeNull();
+  expect(await w.q("select 1 from core.tasks where workspace_id = $1 and status = 'waiting_owner'", [w.ws])).toHaveLength(0);
 });
 
 test("the digest covers the rendered request", async () => {

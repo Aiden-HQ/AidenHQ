@@ -3,7 +3,8 @@ import { z } from "zod";
 import { MarketplacePin, type AgentId, type AttemptRef, type TaskId } from "../../src/kinds/index.ts";
 import { classify, type Rating, type Subject } from "../../src/settings/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
-import { comment } from "../../src/work/index.ts";
+import { comment, fleetCatalog } from "../../src/work/index.ts";
+import { coreTools } from "../../src/loop/index.ts";
 import { external } from "../fixture.ts";
 import { until } from "../until.ts";
 import { fakeVault, moduleFacts, orgPorts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
@@ -559,8 +560,8 @@ test("the settler resumes only the pauses it made: the owner's, a seeded one and
   await owner(r1, true, 4);
   expect(await run(steward, "change_authority", r1, false, 5)).toMatchObject({ kind: "refused", code: "not_your_pause" });
 
-  // Another agent is not held to it (the reviewer still reads the change).
-  expect(await run(other, "change_authority", r3, false, 1)).toMatchObject({ kind: "ok" });
+  // Another agent is not held to the settler's own-pause rule, but the owner's pause is the owner's: it asks the owner instead.
+  expect(await run(other, "change_authority", r3, false, 1)).toMatchObject({ kind: "refused", code: "owner_set" });
 
   // An agent it disabled is its own to re-enable, one the owner disabled is not.
   const [mine, theirs] = [await x.agent("mine"), await x.agent("theirs")];
@@ -603,3 +604,112 @@ test("an agent never pauses the chief of staff or the settler; the owner can", a
   expect(await x.s.ownerSave(x.ws, x.ownerId, off(chief, 0).changes, "board")).toMatchObject({ rev: { [`agent:${chief}:enabled`]: 1 } });
   expect(await x.s.ownerSave(x.ws, x.ownerId, off(steward, 0).changes, "board")).toMatchObject({ rev: { [`agent:${steward}:enabled`]: 1 } });
 }, 60_000);
+
+test("a module's writer tool changes a setting the owner set only in a run on the owner's own authority", async () => {
+  const { x } = await open();
+  const r = ROLES[0]!;
+  const [connection = "", tool = ""] = r.tool.split(".");
+  await x.tool(connection, tool);
+  await x.addModule(moduleFacts(r.module, { writeTools: [r.tool], settings: { [r.key]: { title: r.key, type: "string", writers: [r.tool] } } }), true);
+  const holder = await x.agent("holder");
+  await x.grantTools(holder, connection, [tool]);
+  await x.s.ownerSave(x.ws, x.ownerId, [set(r.key, "8-12")], "board");
+  const out: unknown[] = [];
+  x.bodies.set(holder, async (ctx) => {
+    const [a] = await x.q("select fence from core.attempts where id = $1", [ctx.attempt]);
+    const ref: AttemptRef = { ws: ctx.ws, agent: ctx.agent, task: ctx.task, attempt: ctx.attempt, fence: a.fence, authority: ctx.authority };
+    out.push(await x.s.moduleSave(ctx.ws, { module: r.module, tool: r.tool, ref }, [set(r.key, "9-17", 1)]));
+    return {};
+  });
+  await x.settled(await x.task(holder, { by: external, authority: "external" }));
+  expect(out[0]).toMatchObject({ code: "owner_set" });
+  expect(JSON.stringify(out[0])).toContain("set by the owner (via board");
+  expect(JSON.stringify(out[0])).not.toContain("quote");
+  expect(await x.q("select count(*)::int as n from core.revisions")).toEqual([{ n: 1 }]);
+  // The owner started this one: their task is their word for the change.
+  await x.settled(await x.task(holder, { authority: "owner" }));
+  expect(out[1]).toMatchObject({ rev: { [`setting:${r.key}`]: 2 } });
+});
+
+test("an agent never changes a subject the owner set, unless the owner's own words ask for it", async () => {
+  const { x } = await open();
+  const agent = await agentWith(x);
+  // The owner's own save sets it; the agent's change at the current revision is refused, naming who set it.
+  await x.s.ownerSave(x.ws, x.ownerId, [set("summon", "off")], "mcp");
+  const refused = await call(x, agent, "change_settings", { changes: [set("summon", "on", 1)] });
+  await x.settled(refused.task);
+  expect(refused.results[0]).toMatchObject({ kind: "refused", code: "owner_set" });
+  expect(JSON.stringify(refused.results[0])).toContain("set by the owner (via mcp");
+  expect(await x.value("summon")).toBe("off");
+  // A quote that is not the owner's words from this run does not lift it.
+  const faked = await callOn(x, agent, "change_settings", { changes: [set("summon", "on", 1)], quote: "the owner said to turn summon on" }, "please look at summon");
+  expect(faked.results[0]).toMatchObject({ kind: "refused", code: "owner_set" });
+  // Their own words asking for it do.
+  const said = "Turn summon on, please.";
+  const asked = await callOn(x, agent, "change_settings", { changes: [set("summon", "on", 1)], quote: said }, said);
+  expect(asked.results[0]).toMatchObject({ kind: "ok" });
+  expect(await x.value("summon")).toBe("on");
+  // One quote asks for one change: a batch of two owner-set subjects needs the owner for each.
+  const blurb = { kind: "agent" as const, agent, field: "description" as const };
+  await x.s.ownerSave(x.ws, x.ownerId, [{ subject: blurb, value: "Owner's words.", base: 0 }, set("summon", "off", 2)], "mcp");
+  const both = "Describe the agent as it is.";
+  const two = await callOn(x, agent, "change_settings", { changes: [{ subject: blurb, value: "Mine.", base: 1 }, set("summon", "on", 3)], quote: both }, both);
+  expect(two.results[0]).toMatchObject({ kind: "refused", code: "owner_set" });
+  // The agent's own change is now the newest: another agent changes it without a quote.
+  await x.s.ownerSave(x.ws, x.ownerId, [set("summon", "on", 3)], "mcp");
+  const again = await callOn(x, agent, "change_settings", { changes: [set("summon", "off", 4)], quote: "Turn summon off, please." }, "Turn summon off, please.");
+  expect(again.results[0]).toMatchObject({ kind: "ok" });
+  const mine = await call(x, agent, "change_settings", { changes: [set("summon", "on", 5)] });
+  await x.settled(mine.task);
+  expect(mine.results[0]).toMatchObject({ kind: "ok" });
+});
+
+test("the owner's quote lifts the guard only for the subject it names, and self_change is guarded too", async () => {
+  const { x } = await open();
+  const agent = await agentWith(x);
+  await x.s.ownerSave(x.ws, x.ownerId, [set("summon", "off")], "mcp");
+  const unrelated = "Please tell me why it was paused.";
+  const offTopic = await callOn(x, agent, "change_settings", { changes: [set("summon", "on", 1)], quote: unrelated }, unrelated);
+  expect(offTopic.results[0]).toMatchObject({ kind: "refused", code: "owner_set" });
+  // A name inside another word is not the name.
+  const inside = "Turn it on, summoning is fine.";
+  const substring = await callOn(x, agent, "change_settings", { changes: [set("summon", "on", 1)], quote: inside }, inside);
+  expect(substring.results[0]).toMatchObject({ kind: "refused", code: "owner_set" });
+  // The owner saved this agent's handbook: the agent's own change to it needs their words naming it.
+  await x.grantTools(agent, "core", ["self_change"]);
+  const field = (await x.q("select module from core.agents where id = $1", [agent]))[0]?.module === null ? ("handbook" as const) : ("rules" as const);
+  await x.s.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "agent", agent, field }, value: "The owner's rules, long enough to keep.", base: 0 }], "mcp");
+  const mine = await call(x, agent, "self_change", { changes: [{ kind: "rules", text: "My own rules, long enough to keep as they stand." }], why: "x" });
+  await x.settled(mine.task);
+  expect(mine.results[0]).toMatchObject({ kind: "refused", code: "owner_set" });
+});
+
+test("the fleet reads show who set a routine's pause and an agent's enabled state", async () => {
+  const { x } = await open();
+  const agent = await x.agent("eng");
+  const [{ id: schedule }] = await x.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key) values ($1, $2, '{\"title\":\"Brief\"}', '0 9 * * *', 'UTC', now() + interval '1 hour', 'm', 'm.brief') returning id", [x.ws, agent]);
+  const read = async () => (await x.tx((t) => fleetCatalog(t.tx, t.ws))).agents.find((a) => a.key === "eng");
+  expect((await read())?.routines[0]).toMatchObject({ paused_by: "default" });
+  await x.s.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "schedule", schedule: String(schedule), field: "paused" }, value: false, base: 0 }], "mcp");
+  expect((await read())?.routines[0]?.paused_by).toMatch(/^the owner via mcp at \d{4}-\d\d-\d\dT\d\d:\d\dZ$/);
+});
+
+test("a published input schema lists every union variant's properties", async () => {
+  const { x } = await open();
+  const walk = (node: unknown, at: string, bad: string[]): void => {
+    if (Array.isArray(node)) return node.forEach((n, i) => walk(n, `${at}[${i}]`, bad));
+    if (typeof node !== "object" || node === null) return;
+    for (const [k, v] of Object.entries(node)) {
+      if ((k === "oneOf" || k === "anyOf") && Array.isArray(v)) for (const [i, variant] of v.entries()) if (variant?.type === "object" && !variant.properties) bad.push(`${at}.${k}[${i}]`);
+      walk(v, `${at}.${k}`, bad);
+    }
+  };
+  const bad: string[] = [];
+  const rows = await x.q("select tool, input_schema from core.tools where connection = 'core'");
+  for (const r of rows) walk(r.input_schema, r.tool, bad);
+  for (const t of coreTools()) walk(t.view.parameters, t.view.name, bad);
+  expect(bad).toEqual([]);
+  // The `subject` of a change names each of its kinds, with their fields.
+  const subject = (rows.find((r) => r.tool === "change_settings")?.input_schema as { properties: { changes: { items: { properties: { subject: { oneOf: { properties: Record<string, unknown> }[] } } } } } }).properties.changes.items.properties.subject;
+  expect(subject.oneOf.map((v) => Object.keys(v.properties).join(","))).toContain("kind,field,schedule");
+});

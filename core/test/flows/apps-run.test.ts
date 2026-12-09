@@ -701,6 +701,21 @@ test("both code hosts' branch moves are subscribed, and a deploy under way never
   expect(await ask()).toEqual([]);
 }, 120_000);
 
+test("a first deploy that has not landed after half an hour is said once to the fleet's settler, since no incident can open for an app with no record", async () => {
+  const a = await runWorld();
+  h = a;
+  await a.q(`update core.apps set decl = decl || '{"stateful": false}'::jsonb where workspace_id = $1 and name = 'dash'`, [a.ws]);
+  // A claim keeps the pass from filing the deploy: the ask is made and waits.
+  await mod(a, "insert into <m>.ops (app) values ('dash')");
+  const tick = (position: number) => a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: String(position), kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
+  const tasks = (r: Awaited<ReturnType<typeof tick>>) => ("ok" in r && Array.isArray(r.value) ? r.value : []).filter((c: { kind?: string }) => c.kind === "create_task");
+  expect(tasks(await tick(2001))).toEqual([]);
+  expect(await mod(a, "select sha from <m>.auto_deploys where app = 'dash'")).toEqual([{ sha: null }]);
+  await mod(a, "update <m>.auto_deploys set asked_at = now() - interval '40 minutes'");
+  expect(tasks(await tick(2002))).toEqual([expect.objectContaining({ title: "App first deploy stalled: dash" })]);
+  expect(tasks(await tick(2003))).toEqual([]);
+}, 120_000);
+
 test("a healthy auto-deploy that fails three looks over five minutes is rolled back, marked, and raised; a stateful app or a No-Auto-Rollback commit is only raised", async () => {
   const optOut = new Set<string>();
   let built = 0;

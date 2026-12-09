@@ -34,7 +34,7 @@ export type TaskWaits = {
   detach(
     tx: Tx,
     ws: WorkspaceId,
-    o: { parent: TaskId; agent: AgentId; by: Actor; authority: Authority; title: string; wait: DetachedWait; effectKey: string; item: string },
+    o: { parent: TaskId; agent: AgentId; by: Actor; authority: Authority; title: string; body?: string; wait: DetachedWait; effectKey: string; item: string },
   ): Promise<{ task: TaskId; number: number }>;
 };
 // `ref` is the current, fenced attempt running the review step, not the write row's original attempt.

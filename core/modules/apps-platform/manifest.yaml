@@ -45,7 +45,7 @@ connections:
       app_restart: { none: "starts the app's current image again on this server; it sends no message to anyone" }
       app_rollback: { none: "starts the app's previous healthy image on this server; it sends no message to anyone" }
       app_incident: { none: "records an app's outage on this server and wakes the app builder's incident routine; it sends no message to anyone" }
-      app_api: { none: "calls the app's own API on this server; it sends no message to anyone" }
+      app_api: { none: "calls the app's own API on this server; it sends no message to anyone", readback: true }
       app_build_update: { none: "updates an app's build record on this server; it sends no message to anyone" }
       source_ack: { none: "moves the caller's own cursor over a source; it sends no message to anyone" }
       app_run_request: { none: "runs one npm script inside the app's own container on this server; it sends no message to anyone" }

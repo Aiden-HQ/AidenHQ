@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { AppRequestRefused, type AppPort, type AppSpec, type AppStatus } from "../../launcher/protocol.ts";
 import { type Actor } from "../../src/kinds/index.ts";
 import { comment, createTask } from "../../src/work/index.ts";
-import { GATE_HEADER, appTokenSecret, gateSecret, identityKeys } from "../../src/modhost/index.ts";
+import { GATE_HEADER, appTokenSecret, gateSecret, identityKeys, refuseModule } from "../../src/modhost/index.ts";
 import type { AppImages } from "../../src/runtime/index.ts";
 import { external } from "../fixture.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -175,6 +175,36 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   expect(claims(a.sent.at(-1) ?? first)).toMatchObject({ role: "member", path: "/api/public/vote" });
   // An app that is not declared, or is switched off, is no app.
   expect(await a.write("app_api", { name: "nope", method: "GET", path: "/x" })).toMatchObject({ ok: false, error: expect.stringContaining("no enabled app nope") });
+}, 120_000);
+
+test("an app no deploy has landed on, or whose module isn't loaded, reads as unknown, never as a confirmed outage", async () => {
+  const a = await dataWorld();
+  h = a;
+  const maint = a.as("app-maintainer", "apps-platform");
+  // After a cutover the app has no generation on this core yet (and nothing routed): pending its first deploy, not stopped.
+  await a.q("update core.apps set address = null, gen = null where workspace_id = $1 and name = 'tracker'", [a.ws]);
+  await a.mod("delete from <m>.deploys where app = 'tracker'");
+  expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("has no generation on this core yet") });
+  expect(await a.read("app_status", { name: "tracker" }, maint)).toMatchObject({ deploys: [], pending_first_deploy: true });
+  expect(JSON.stringify(await a.read("app_list", {}, maint))).toContain('"pending_first_deploy":true');
+  expect(await a.read("app_check", { name: "tracker" }, maint)).toMatchObject({ ok: false, pending_first_deploy: true, checks: [{ findings: [{ hard: false }] }] });
+  expect(await a.write("app_restart", { name: "tracker" }, maint)).toMatchObject({ ok: false, detail: expect.stringContaining("has no generation on this core yet") });
+  // An app the reconciler never deploys (no repository to build from) is told to deploy it, not to wait.
+  await a.q("update core.apps set decl = decl - 'repo' - 'own_repo' where workspace_id = $1 and name = 'tracker'", [a.ws]);
+  expect(await a.write("app_restart", { name: "tracker" }, maint)).toMatchObject({ ok: false, detail: expect.stringContaining("does not deploy itself") });
+  expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("does not deploy itself") });
+  // A first deploy that was attempted and failed is not "pending": waiting would not change it.
+  await a.mod("insert into <m>.deploys (app, gen, image, kind, state, detail) values ('tracker', 1, 'img', 'deploy', 'failed', 'health check failed')");
+  expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("its first deploy did not get running") });
+  expect(await a.read("app_query", { name: "tracker", path: "/api/read/items" }, maint).then(String, (e: unknown) => String(e))).toContain("its first deploy did not get running");
+  await a.mod("delete from <m>.deploys where app = 'tracker'");
+  // A module that isn't loaded right now (restarting, refused) leaves its app unavailable and still listed, not "no enabled app".
+  await a.q("update core.modules set state = 'refused', why = 'reload failed' where workspace_id = $1 and name = 'tracker'", [a.ws]);
+  expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("module tracker isn't loaded") });
+  // A real refusal keeps the app's row: its module's agents and tools are retracted, but the app is named unavailable, not dropped.
+  await refuseModule(a.core.store, a.ws, "tracker", "local", "reload failed");
+  expect(await a.q("select enabled from core.apps where workspace_id = $1 and name = 'tracker'", [a.ws])).toEqual([{ enabled: true }]);
+  expect(await a.read("app_list", {}, maint)).toEqual(expect.arrayContaining([expect.objectContaining({ name: "tracker", unavailable: expect.stringContaining("isn't loaded") })]));
 }, 120_000);
 
 test("an app reaches no apps tool through its calls: the apps connection opens none to apps", async () => {

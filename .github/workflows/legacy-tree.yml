@@ -1,11 +1,14 @@
 # The `legacy-tree` check: the live product is core/, so a PR that edits the retired legacy tree (kernel/, modules/, services/)
 # fails unless it carries the `legacy` label, which says it patches a legacy release on purpose (CLAUDE.md, "Where the product
-# lives"; the rule is .github/ci/legacy-tree.ts). pull_request_target so a label change re-runs it with a token that can read the
-# PR (edited: a retarget changes the file list); that is safe because the script comes from the default branch's own checkout (never the PR's base or head) and the PR's file list and labels are read as data, never run.
+# lives"; the rule is .github/ci/legacy-tree.ts). Plain `pull_request` (labeled/unlabeled re-run it; edited covers a retarget):
+# every run of a `pull_request_target` version of this workflow ended `startup_failure` (no job ever started), so it never ran.
+# The cost is tamper resistance: a PR's own copy of this file and script is the one that runs, so a PR could edit its check.
+# That is accepted: the guard catches our own agents' mistakes, not malice. The job reads the PR's file list and labels as data.
+# The job is a native check run on the PR head named `legacy-tree`, which a ruleset can require; no token can write statuses.
 name: legacy-tree
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
 permissions: {}
