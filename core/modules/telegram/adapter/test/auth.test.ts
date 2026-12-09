@@ -32,6 +32,16 @@ describe("auth", () => {
     expect(fresh.deviceState()).toEqual({ state: "idle" });
   });
 
+  it("a carried session that never opens reads failed after the start window", () => {
+    let at = 1_000;
+    const dir = mkdtempSync(join(tmpdir(), "tg-stuck-"));
+    mkdirSync(join(dir, "tdlib"));
+    const stuck = createAuth({ configured: () => true, open: () => new FakeTd(), store: openStore(tmp("s.sqlite")), dataDir: dir, now: () => at, log: { info() {}, warn() {}, error() {} }, exit: () => undefined });
+    expect(stuck.deviceState()).toEqual({ state: "reconnecting" });
+    at += 120_001;
+    expect(stuck.deviceState()).toMatchObject({ state: "failed", detail: expect.stringContaining("did not open") });
+  });
+
   it("qr then password then ready", async () => {
     const td = new FakeTd();
     td.on("requestQrCodeAuthentication", () => (td.emit(state({ _: "authorizationStateWaitOtherDeviceConfirmation", link: "tg://login?token=L1" })), { _: "ok" }));

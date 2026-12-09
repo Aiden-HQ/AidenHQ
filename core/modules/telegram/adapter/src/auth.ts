@@ -38,6 +38,8 @@ const NOTICE = "Telegram signed AidenHQ out (the session was ended in Telegram, 
 export type Notice = { key: string; kind: "alert"; text: string };
 const REVOKED = /AUTH_KEY_UNREGISTERED|SESSION_REVOKED|USER_DEACTIVATED|AUTH_KEY_DUPLICATED/;
 const ATTEMPT_MS = 300_000;
+// A saved session that TDLib has not opened by now is not going to open by itself.
+const OPEN_MS = 120_000;
 // TDLib states before it loads a saved session; a fresh signed-out start reaches WaitPhoneNumber instead.
 const STARTING = new Set(["authorizationStateWaitTdlibParameters", "authorizationStateWaitEncryption"]);
 const sessionExists = (dataDir: string) => existsSync(`${dataDir}/tdlib`);
@@ -58,6 +60,7 @@ export function createAuth(o: {
   const now = o.now ?? Date.now;
   const exit = o.exit ?? ((code: number) => process.exit(code));
   let client: TdClient | undefined;
+  let openedAt: number | undefined;
   let state: string | undefined;
   let since = new Date(now()).toISOString();
   let link: string | undefined;
@@ -127,6 +130,7 @@ export function createAuth(o: {
     if (client || !o.configured()) return;
     const gen = ++generation;
     client = o.open();
+    openedAt = now();
     client.onUpdate((u) => void (gen === generation && onUpdate(u)));
   }
 
@@ -192,7 +196,10 @@ export function createAuth(o: {
       if (state === READY && !revokedReason()) return { state: "ok" };
       if (!attempt) {
         // A carried session opening its TDLib database: no pairing attempt is in progress, but the session exists.
-        if (o.configured() && !revokedReason() && sessionExists(o.dataDir) && (state === undefined || STARTING.has(state))) return { state: "reconnecting" };
+        if (o.configured() && !revokedReason() && sessionExists(o.dataDir) && (state === undefined || STARTING.has(state))) {
+          if (now() - (openedAt ?? now()) < OPEN_MS) return { state: "reconnecting" };
+          return { state: "failed", detail: "Telegram did not open the saved session: press Connect again." };
+        }
         return { state: "idle" };
       }
       if (attempt.cancelled) return { state: "cancelled" };

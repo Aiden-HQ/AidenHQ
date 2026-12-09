@@ -83,11 +83,14 @@ const WRONG = "wrong guess 12345";
 
 // A scripted adapter behind the kernel's real adapter client: one pairing in progress per service, Telegram-like (a QR
 // that moves to a password step) or WhatsApp-like (a QR, or a code for a number).
+type TgStep = "idle" | "qr" | "password" | "linked" | "reconnecting" | "failed";
+type WaStep = "idle" | "qr" | "code" | "linked" | "reconnecting" | "failed";
+type FakeState = { tg: { step: TgStep; why?: string; unreachable: boolean; missing: boolean }; wa: { step: WaStep; why?: string; unreachable: boolean; missing: boolean } };
 function fakeAdapters() {
   const log: { service: string; tool: string; args: unknown }[] = [];
-  const fresh = () => ({
-    tg: { step: "idle" as "idle" | "qr" | "password" | "linked" | "reconnecting" | "failed", why: undefined as string | undefined, unreachable: false, missing: false },
-    wa: { step: "idle" as "idle" | "qr" | "code" | "linked" | "reconnecting" | "failed", why: undefined as string | undefined, unreachable: false, missing: false },
+  const fresh = (): FakeState => ({
+    tg: { step: "idle", unreachable: false, missing: false },
+    wa: { step: "idle", unreachable: false, missing: false },
   });
   const s = fresh();
   const reset = () => {
