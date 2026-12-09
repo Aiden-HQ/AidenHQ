@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Http } from "../http/index.ts";
 import { AgentModels, ROLES, type Models, type ProviderId } from "../models/index.ts";
 import { probeAuthorized } from "../modhost/index.ts";
-import { reviewRoute, type CanaryReport, type CanaryTarget, type ReviewTarget } from "../sandbox/index.ts";
+import type { CanaryReport, CanaryTarget, ReviewTarget } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 
@@ -38,10 +38,9 @@ export async function configuredModels(d: { store: Store; ws: WorkspaceId; model
     else if (id && provider === "openrouter") add(() => d.models.resolveAgent({ openrouter: { model: id, effort: "" } }, "default").model);
   }
   for (const t of await (d.review?.() ?? Promise.resolve([])).catch(() => [])) {
-    const route = reviewRoute(t.engine, t.harness);
-    out.push({ model: t.model, provider: "openrouter", engine: t.engine, route });
+    out.push({ model: t.model, provider: "openrouter", engine: t.engine, route: t.route });
     // Engineer self-review and CodeGenie's finding rechecks call review models over Responses whatever the engine's finder route.
-    if (route !== "responses") out.push({ model: t.model, provider: "openrouter", route: "responses" });
+    if (t.route !== "responses") out.push({ model: t.model, provider: "openrouter", route: "responses" });
   }
   return out;
 }

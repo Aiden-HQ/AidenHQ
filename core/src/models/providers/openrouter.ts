@@ -49,6 +49,8 @@ const ErrorFields = z.looseObject({
   reset_at: z.unknown().optional(),
   metadata: z.looseObject({ limit_source: z.unknown().optional() }).nullish(),
   code: z.unknown().optional(),
+  type: z.unknown().optional(),
+  error_type: z.unknown().optional(),
   param: z.unknown().optional(),
 });
 const ErrorBody = z.looseObject({
@@ -56,6 +58,22 @@ const ErrorBody = z.looseObject({
   error: ErrorFields.optional(),
   response: z.looseObject({ error: ErrorFields.optional() }).optional(),
 });
+
+// OpenRouter's Anthropic Messages skin reports a failure as Anthropic-native `error.type` strings (and the canonical
+// `error_type` beside them), not a code: map each to the status the same failure carries on the other skins.
+const MESSAGES_STATUS: Record<string, number> = {
+  authentication_error: 401, authentication: 401,
+  permission_error: 403, permission_denied: 403,
+  billing_error: 402, payment_required: 402,
+  not_found_error: 404, not_found: 404, image_not_found: 404,
+  rate_limit_error: 429, rate_limit_exceeded: 429,
+  overloaded_error: 503, provider_overloaded: 503, timeout: 504,
+  invalid_request_error: 400, invalid_request: 400, invalid_prompt: 400, context_length_exceeded: 400,
+  precondition_failed: 412, payload_too_large: 413, unprocessable: 422,
+  refusal: 403, content_policy_violation: 403,
+  api_error: 502, server: 500, provider_unavailable: 502, unmapped: 500,
+};
+const typedStatus = (v: unknown): number | undefined => (typeof v === "string" ? MESSAGES_STATUS[v] : undefined);
 
 /** An OpenRouter refusal (an HTTP answer's body, or an in-band error event's data, which rides a 200) → its kind. */
 function classifyOpenRouter(status: number, text: string): Classified {
@@ -69,7 +87,7 @@ function classifyOpenRouter(status: number, text: string): Classified {
   const top = ErrorFields.safeParse(raw);
   const e = (body.success ? (body.data.error ?? body.data.response?.error) : undefined) ?? (top.success ? top.data : {});
   const code = Number(e.code);
-  const at = Number.isFinite(code) && code >= 400 ? code : status;
+  const at = Number.isFinite(code) && code >= 400 ? code : typedStatus(e.type) ?? typedStatus(e.error_type) ?? status;
   const said = typeof e.message === "string" ? e.message.trim().slice(0, 300) : "";
   const message = said || `OpenRouter answered ${at}`;
   if (ONE_REQUEST.test(said) || e.metadata?.limit_source === "openrouter_in_flight_budget") return { kind: "transient", message };

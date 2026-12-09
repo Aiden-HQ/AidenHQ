@@ -15,6 +15,7 @@ const BROKEN = "vendor/broken";
 const BUSY = "vendor/busy";
 const MESSAGES_BROKEN = "vendor/messages-broken";
 const MESSAGES_EARLY = "vendor/messages-early";
+const MESSAGES_REFUSED = "vendor/messages-refused";
 const PRICE = (id: string): CatalogModel => ({ id, in: 1, cachedIn: 0.1, out: 2, output: 8192 });
 const limits = { dayUsd: 100, monthUsd: 1000, taskUsd: 50 };
 
@@ -36,6 +37,7 @@ async function world(o: { dayUsd?: number; priceIn?: number; classify?: GatewayD
     route: (_h, body, path) => {
       if (body["model"] === MESSAGES_BROKEN) return path === "/messages" ? { status: 400, body: JSON.stringify({ error: { code: 400, message: "Provider returned error: messages not supported for this model" } }) } : undefined;
       if (body["model"] === MESSAGES_EARLY && path === "/messages") return { events: [{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }, { type: "response.failed", response: { status: "failed", error: { code: 400, message: "stream refused" } } }] };
+      if (body["model"] === MESSAGES_REFUSED && path === "/messages") return { events: [{ type: "error", error: { type: "invalid_request_error", error_type: "invalid_request", message: "stream refused: messages not supported" } }] };
       if (body["model"] === BROKEN) return { status: 400, body: JSON.stringify({ error: { code: 400, message: "Provider returned error: tool format not supported for this model" } }) };
       // A stream that fails: before any output it is the vendor refusing the call; after output the model ran.
       const failed = { type: "response.failed", response: { status: "failed", error: { code: 400, message: "stream refused" } } };
@@ -63,7 +65,7 @@ test("a model whose endpoint refuses the request is unhealthy and named; a rate 
   const w = await world();
   const report = await runCanary(w.deps, [on(GOOD), on(BROKEN), on(BUSY), on(GOOD)]);
   expect(report.release).toBe("core-2026.12.20");
-  expect(report.problems).toEqual([{ model: BROKEN, status: 400, error: "Provider returned error: tool format not supported for this model" }]);
+  expect(report.problems).toEqual([{ model: BROKEN, route: "responses", status: 400, error: "Provider returned error: tool format not supported for this model" }]);
   // One request per distinct model, each as an agent's call: a Responses stream with one small tool, ZDR on.
   expect(w.or.requests).toHaveLength(3);
   for (const r of w.or.requests) {
@@ -87,7 +89,7 @@ test("a model whose endpoint refuses the request is unhealthy and named; a rate 
   await health.tick();
   const alerts = await store.alerts();
   expect(alerts).toHaveLength(1);
-  expect(alerts[0]?.id).toBe(`model:core-2026.12.20:${BROKEN}`);
+  expect(alerts[0]?.id).toBe(`model:core-2026.12.20:responses:${BROKEN}`);
   expect(alerts[0]?.text).toContain(BROKEN);
   expect(alerts[0]?.text).toContain("tool format not supported for this model");
 });
@@ -95,7 +97,7 @@ test("a model whose endpoint refuses the request is unhealthy and named; a rate 
 test("a stream that fails before any output is a refusal, one that fails after output is not", async () => {
   const w = await world();
   const report = await runCanary(w.deps, [on("vendor/early"), on("vendor/late")]);
-  expect(report.problems).toEqual([{ model: "vendor/early", status: 200, error: "stream refused" }]);
+  expect(report.problems).toEqual([{ model: "vendor/early", route: "responses", status: 200, error: "stream refused" }]);
 });
 
 test("a code-review target is probed on its engine's route: a Messages-only refusal is named and the same model's Responses call stays quiet", async () => {
@@ -106,7 +108,7 @@ test("a code-review target is probed on its engine's route: a Messages-only refu
     { model: MESSAGES_BROKEN, provider: "openrouter", engine: "codex", route: "responses" },
     { model: GOOD, provider: "openrouter", engine: "claude-code", route: "messages" },
   ]);
-  expect(report.problems).toEqual([{ model: MESSAGES_BROKEN, status: 400, error: "Provider returned error: messages not supported for this model" }]);
+  expect(report.problems).toEqual([{ model: MESSAGES_BROKEN, route: "messages", status: 400, error: "Provider returned error: messages not supported for this model" }]);
   // The duplicate is one probe; the same model on the other engine's route is its own.
   expect(w.or.requests.map((r) => r.path).sort()).toEqual(["/messages", "/messages", "/responses"]);
   for (const r of w.or.requests.filter((x) => x.path === "/messages")) {
@@ -128,7 +130,14 @@ test("a Chat Completions engine is probed on its own route with an OpenAI-comple
 test("an empty Messages block before a stream failure is not output", async () => {
   const w = await world();
   const report = await runCanary(w.deps, [{ model: MESSAGES_EARLY, provider: "openrouter", engine: "claude-code", route: "messages" }]);
-  expect(report.problems).toEqual([{ model: MESSAGES_EARLY, status: 200, error: "stream refused" }]);
+  expect(report.problems).toEqual([{ model: MESSAGES_EARLY, route: "messages", status: 200, error: "stream refused" }]);
+});
+
+test("a Messages stream refusal carrying the Anthropic error type is named", async () => {
+  const w = await world();
+  const report = await runCanary(w.deps, [{ model: MESSAGES_REFUSED, provider: "openrouter", engine: "claude-code", route: "messages" }]);
+  expect(report.problems).toEqual([{ model: MESSAGES_REFUSED, route: "messages", status: 200, error: "stream refused: messages not supported" }]);
+  expect(w.or.requests.map((r) => r.path)).toEqual(["/messages"]);
 });
 
 test("the gateway's own spend refusal is never the model's, even for a provider that reads a 402 as a refusal", async () => {
@@ -170,14 +179,14 @@ test("the configured models are the roles' picks, agents' own and declared model
     },
   };
   await w.db.owner.tx((tx) => tx.query("insert into core.agents (workspace_id, key, name, model) values ($1, 'gone', 'Gone', 'vendor/delisted')", [w.ws]));
-  const list = await configuredModels({ store: w.db.store, ws: w.ws, models, review: async () => [{ engine: "codex", model: "vendor/c" }, { engine: "codex", model: "vendor/review" }] });
+  const list = await configuredModels({ store: w.db.store, ws: w.ws, models, review: async () => [{ engine: "codex", model: "vendor/c", route: "responses" }, { engine: "codex", model: "vendor/review", route: "responses" }] });
   const keys = [...new Set(list.map((t) => `${t.provider}:${t.model}`))].sort();
   expect(keys).toEqual(["openrouter:vendor/a", "openrouter:vendor/c", "openrouter:vendor/d", "openrouter:vendor/declared", "openrouter:vendor/own", "openrouter:vendor/review"]);
   // Agents' models follow the provider in use; code review's stay OpenRouter's.
-  const onPlan = await configuredModels({ store: w.db.store, ws: w.ws, models: { ...models, provider: () => "chatgpt" as const }, review: async () => [{ engine: "codex", model: "vendor/review" }] });
+  const onPlan = await configuredModels({ store: w.db.store, ws: w.ws, models: { ...models, provider: () => "chatgpt" as const }, review: async () => [{ engine: "codex", model: "vendor/review", route: "responses" }] });
   expect(onPlan.filter((t) => t.model === "vendor/review")).toEqual([{ model: "vendor/review", provider: "openrouter", engine: "codex", route: "responses" }]);
   expect(onPlan.filter((t) => t.model === "vendor/declared")).toEqual([]);
-  const claude = await configuredModels({ store: w.db.store, ws: w.ws, models: { ...models, provider: () => "claude" as const }, review: async () => [{ engine: "codex", model: "vendor/review" }] });
+  const claude = await configuredModels({ store: w.db.store, ws: w.ws, models: { ...models, provider: () => "claude" as const }, review: async () => [{ engine: "codex", model: "vendor/review", route: "responses" }] });
   expect(claude).toEqual([{ model: "vendor/review", provider: "openrouter", engine: "codex", route: "responses" }]);
 });
 
@@ -189,10 +198,10 @@ test("configured models carry each code-review target's engine and its engine's 
     ws: w.ws,
     models,
     review: async () => [
-      { engine: "claude-code", model: "vendor/claude" },
-      { engine: "skill:acme", model: "vendor/skill", harness: "claude-code" },
-      { engine: "codegenie", model: "vendor/genie" },
-      { engine: "codex", model: "vendor/claude" },
+      { engine: "claude-code", model: "vendor/claude", route: "messages" },
+      { engine: "skill:acme", model: "vendor/skill", harness: "claude-code", route: "messages" },
+      { engine: "codegenie", model: "vendor/genie", route: "chat/completions" },
+      { engine: "codex", model: "vendor/claude", route: "responses" },
     ],
   });
   expect(list).toContainEqual({ model: "vendor/claude", provider: "openrouter", engine: "claude-code", route: "messages" });

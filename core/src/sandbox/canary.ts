@@ -10,9 +10,9 @@ import { emitted, forwardModel, type BoxProvider, type GatewayDeps, type ModelRo
 // endpoint refusing the request: a problem. Anything else (a limit, a 5xx, a timeout, a stream that failed after output) says
 // nothing about the release and is not one.
 
-export type CanaryProblem = { model: string; status: number; error: string };
+export type CanaryProblem = { model: string; route: ModelRoute; status: number; error: string };
 /** A review combo's engine and the harness a `skill:` combo runs under, as the code-review module exports it. */
-export type ReviewTarget = { engine: string; model: string; harness?: string | undefined };
+export type ReviewTarget = { engine: string; model: string; harness?: string | undefined; route: ModelRoute };
 /** A model, the provider whose gateway path calls it and, for code review, the engine's route: agents' picks go through the provider in use, code review's through OpenRouter. */
 export type CanaryTarget = { model: string; provider: BoxProvider; engine?: string; route?: ModelRoute };
 export type CanaryReport = { release: string; problems: CanaryProblem[]; checked: number; costUsd: number };
@@ -47,12 +47,6 @@ const MESSAGE_MAX = 300;
 
 type Answer = { status: number; text: string };
 
-/** The gateway route a review engine's harness calls: Claude Code's Messages, the OpenAI-completion engines' chat, the rest Responses. */
-export function reviewRoute(engine: string, harness?: string): ModelRoute {
-  const e = engine.startsWith("skill:") ? harness ?? "" : engine;
-  return e === "claude-code" ? "messages" : e === "codegenie" || e === "deepsec" ? "chat/completions" : "responses";
-}
-
 /** A stream event as the gateway reads it: whether it carries output, and whether it is a failure the stream reports (`error`, `response.failed`). */
 function eventOf(data: string): { output: boolean; failure: boolean } {
   try {
@@ -68,7 +62,7 @@ function eventOf(data: string): { output: boolean; failure: boolean } {
  * The problem a probe's answer shows, or undefined when the model took the request or the answer says nothing about it. The provider's
  * own reading (`classify`) decides what a refusal is, so what the canary alerts on is what the gateway would pause a run for.
  */
-export function problemOf(model: string, provider: BoxProvider, a: Answer, classify: GatewayDeps["classify"]): CanaryProblem | undefined {
+export function problemOf(model: string, provider: BoxProvider, route: ModelRoute, a: Answer, classify: GatewayDeps["classify"]): CanaryProblem | undefined {
   if (!classify) return undefined;
   if (a.status >= 200 && a.status < 300) {
     // A failed stream rides a 200: a failure event before any output is the vendor refusing a call it never ran.
@@ -78,14 +72,14 @@ export function problemOf(model: string, provider: BoxProvider, a: Answer, class
       if (!e) continue;
       if (e.output) return undefined;
       const c = e.failure ? classify(provider, a.status, data) : undefined;
-      if (c?.kind === "refused") return { model, status: a.status, error: c.message.slice(0, MESSAGE_MAX) };
+      if (c?.kind === "refused") return { model, route, status: a.status, error: c.message.slice(0, MESSAGE_MAX) };
     }
     return undefined;
   }
   // 402 is the gateway's own spend refusal (or a vendor's no-credit): never the model's.
   if (!refusalStatus(a.status) || a.status === 402) return undefined;
   const c = classify(provider, a.status, a.text);
-  return c.kind === "refused" ? { model, status: a.status, error: c.message.slice(0, MESSAGE_MAX) } : undefined;
+  return c.kind === "refused" ? { model, route, status: a.status, error: c.message.slice(0, MESSAGE_MAX) } : undefined;
 }
 
 export type CanaryDeps = {
@@ -119,7 +113,7 @@ export async function runCanary(d: CanaryDeps, targets: CanaryTarget[]): Promise
       const asked = (async () => {
         const res = await forwardModel({ env: ref, models: null, route, req, token: "", provider, affinity: `${d.ws}:canary` }, gateway);
         // Read to its end: the call settles on its usage.
-        return problemOf(model, provider, { status: res.status, text: await res.text() }, gateway.classify);
+        return problemOf(model, provider, route, { status: res.status, text: await res.text() }, gateway.classify);
       })();
       // An upstream that keeps the stream alive without finishing holds no other model's answer back; its call is settled by the close below.
       return await Promise.race([asked, new Promise<"skipped">((r) => (timer = setTimeout(() => r("skipped"), 2 * gateway.idleMs)))]);

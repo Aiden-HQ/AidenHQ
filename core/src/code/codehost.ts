@@ -224,6 +224,12 @@ export function reviewModelsFrom(host: ModuleHost | undefined, resolve: (model: 
 
 const ReviewTargets = z.array(z.object({ engine: z.string().min(1).max(100), model: z.string().min(1).max(200), harness: z.string().min(1).max(100).optional() })).max(2000);
 
+/** The gateway route a review engine's harness calls: Claude Code's Messages, the OpenAI-completion engines' chat, the rest Responses. */
+function reviewRoute(engine: string, harness?: string): ReviewTarget["route"] {
+  const e = engine.startsWith("skill:") ? harness ?? "" : engine;
+  return e === "claude-code" ? "messages" : e === "codegenie" || e === "deepsec" ? "chat/completions" : "responses";
+}
+
 /**
  * Every review combo's engine and model (`review:targets` of the module declaring `provides: [review_gate]`): what the model canary
  * probes on each engine's route. None loaded, or an answer that does not parse, is no targets.
@@ -239,7 +245,7 @@ export function reviewTargetsFrom(host: ModuleHost | undefined, resolve: (model:
     // A role (`role:checker`) is allowed as the model it is on this install: the gateway resolves the box's call the same way.
     for (const t of list.data) {
       const model = resolve(t.model);
-      out.set(`${t.engine}\u0000${t.harness ?? ""}\u0000${model}`, { ...t, model });
+      out.set(`${t.engine}\u0000${t.harness ?? ""}\u0000${model}`, { ...t, model, route: reviewRoute(t.engine, t.harness) });
     }
     return [...out.values()];
   };
