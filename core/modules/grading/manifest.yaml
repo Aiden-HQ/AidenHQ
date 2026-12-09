@@ -21,6 +21,13 @@ contributes:
   board.task_lines?:
     - { id: grade, label: Check, connection: grading, tool: grading_line }
 migrations: true
+# The facts decide first, in code: a closed task whose agent's last run on it did not finish is graded `unmet` with why
+# (src/tools.ts onUnfinished). The grader reads only a task its agent finished and reported on; a self-task holding a write
+# (a delivery or a decision, not work) is never graded.
+subscribes:
+  core:
+    handler: on_unfinished
+    filter: { kind: [task.done], data: { holds_write: false, last_run: failed } }
 # The cutover carries each task legacy's grader checked as its grade (src/legacy-import.ts).
 legacy_import:
   files: [data/modules/grading/grades/grades.sqlite]
@@ -41,7 +48,6 @@ routines:
     concurrency: skip_if_active
     wake: live
     description: |
-      Each input is a task that just closed (`task.done`, its number in the event). Read it with core__task_get. Skip it, recording nothing, when it has no
-      comment by the assignee (there is no report to read). Otherwise follow your handbook: call grading_record once with the task's number, a verdict
-      and one sentence. Finish with a count line.
-    event: { connection: core, resource: "*", kind: [task.done] }
+      Each input is a task that just closed (`task.done`, its number in the event), whose agent finished its last run and left a report. Read it
+      with core__task_get, then follow your handbook: call grading_record once with the task's number, a verdict and one sentence. Finish with a count line.
+    event: { connection: core, resource: "*", kind: [task.done], data: { holds_write: false, reported: true, last_run: done } }

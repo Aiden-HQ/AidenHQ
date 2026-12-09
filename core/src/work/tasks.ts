@@ -360,7 +360,7 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
         [w.ws, task],
       );
       const row = z.object({ number: z.coerce.number(), agent: z.string().nullable(), markers: z.array(z.string()) }).parse(rows[0]);
-      const body = end ? { number: row.number } : { number: row.number, to: row.agent ?? "owner", markers: row.markers };
+      const body = end ? { number: row.number, data: await endFacts(w, task) } : { number: row.number, to: row.agent ?? "owner", markers: row.markers };
       await emit(w, fx.event, { task, ...(actor ? { actor } : {}), body });
       return;
     }
@@ -372,6 +372,27 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
 }
 
 const isWaitName = (w: string): w is `${string}:${string}` => w.includes(":");
+
+const EndFacts = z.object({ holds_write: z.boolean(), reported: z.boolean(), last_run: z.string(), last_why: z.string().nullable() });
+/**
+ * What a task's end says of how it went, as facts a subscriber's selector can match (`data`): whether it is a self-task holding
+ * a write (a delivery or a decision, not work), whether its agent left any comment on it, and how that agent's latest run on it
+ * ended (`none` when it never ran), with why when it failed.
+ */
+async function endFacts(w: W, task: TaskId): Promise<z.infer<typeof EndFacts>> {
+  const { rows } = await w.tx.query(
+    `select exists (select 1 from core.writes x where x.workspace_id = t.workspace_id and x.wait_task = t.id) as holds_write,
+       exists (select 1 from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.author->>'kind' = 'agent' and c.author->>'agent' = t.assignee_agent_id::text) as reported,
+       coalesce(r.state, 'none') as last_run, r.why as last_why
+     from core.tasks t
+     left join lateral (select a.state, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.agent_id = t.assignee_agent_id
+                        order by a.started_at desc, a.id desc limit 1) r on true
+     where t.workspace_id = $1 and t.id = $2`,
+    [w.ws, task],
+  );
+  const f = EndFacts.parse(rows[0]);
+  return { ...f, last_why: f.last_why === null ? null : f.last_why.slice(0, 500) };
+}
 
 // A7: whether or not the run has started, it is cancelled with its open decisions and parked writes.
 async function supersede(w: W, run: string, why = "reassigned or closed") {
