@@ -26,7 +26,8 @@ const gatedMarkdown = (f: string) => underAny(f, areas.markdown) && underAny(f, 
 const docs = files.filter((f) => /^docs\/conventions-[^/]+\.md$/.test(f));
 // A synced copy of a conventions doc is the same text on purpose: sync-shared.ts is the one list of them.
 const copies = new Set(Object.entries(SHARED).filter(([from]) => docs.includes(from)).flatMap(([, to]) => to));
-const skipCites = (f: string) => !TEXT.test(f) || (f.endsWith(".md") && !gatedMarkdown(f)) || f.startsWith("scripts/lint/") || /^docs\/superpowers\//.test(f) || /(^|\/)(test|fixtures)\//.test(f) || copies.has(f);
+// The retired legacy tree (kernel/, modules/, services/) is frozen: its old copies of rule text are not checked.
+const skipCites = (f: string) => /^(kernel|modules|services)\//.test(f) || !TEXT.test(f) || (f.endsWith(".md") && !gatedMarkdown(f)) || f.startsWith("scripts/lint/") || /^docs\/superpowers\//.test(f) || /(^|\/)(test|fixtures)\//.test(f) || copies.has(f);
 const skipCopies = (f: string) => skipCites(f) || docs.includes(f) || f.startsWith("docs/adr/");
 
 const defined: string[] = [];

@@ -61,8 +61,8 @@ cite them) for any change under `core/`.
   See the rebuild roadmap, "Where the code lives". Enforced by: `scripts/test/legacy-unaffected.test.ts`,
   `.dependency-cruiser.mjs` (`core-standalone`).
 - **[R:core.modules-through-sdk]** Module code reaches the kernel only through the SDK (`core/sdk`, `@aidenhq/core-sdk`)
-  and the host calls it declares, never `core/src` or `core/test`: the host runs it as a separate, sandboxed worker. Only a
-  module's own tests may use the kernel's fixtures. Enforced by: `.dependency-cruiser.mjs` (`modules-through-sdk`).
+  and the host calls it declares, never `core/src` or `core/test`: the host runs it as a separate, sandboxed worker.
+  A module's own tests may import the kernel and its fixtures. Enforced by: `.dependency-cruiser.mjs` (`modules-through-sdk`).
 - **[R:core.module-capabilities]** Module code holds no ambient credential. Every host call carries the worker's current
   capability token and names a live invoke on that worker, before its deadline and not cancelled; it then acts with
   the kernel's record of that invoke (module, attempt, bound connection and account), never values the worker names,

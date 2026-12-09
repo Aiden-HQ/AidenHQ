@@ -87,14 +87,14 @@ function sharedCopies(root = repo) {
   ),
   // The version picker (canonical in the app CI template, with the supply-chain checks): the engineering skill and the code host run the same file.
   "modules/ci/template/.github/supply-chain/best-version.ts": ["modules/engineering/skills/supply-chain/best-version.ts", "modules/github/service/src/best-version.ts", "core/modules/engineering/skills/supply-chain/best-version.ts", "core/modules/ci/template/.github/supply-chain/best-version.ts"],
-  // The engineering rules every agent reads, in the standards skill (agents in other repositories have no product checkout). The only copies of rule text outside docs/conventions-*.md (the design rules write-code cites apply in every repository); the rule-ids check skips them.
+  // The engineering rules every agent reads, in the core standards skill (the retired legacy copies under modules/ are frozen) (agents in other repositories have no product checkout). The only copies of rule text outside docs/conventions-*.md (the design rules write-code cites apply in every repository); the rule-ids check skips them.
   // write-code carries them too: an agent granted write-code only through an instance override still gets the rules it cites.
-  ...Object.fromEntries(["code", "design"].map((p) => [`docs/conventions-${p}.md`, ["engineering-standards", "write-code"].map((s) => `modules/engineering/skills/${s}/references/conventions-${p}.md`)])),
+  ...Object.fromEntries(["code", "design"].map((p) => [`docs/conventions-${p}.md`, ["engineering-standards", "write-code"].map((s) => `core/modules/engineering/skills/${s}/references/conventions-${p}.md`)])),
   // A stored login's bounded vocabulary (spellings, unwrapping): the kernel's session check reads it by path, and the sign-in
   // job's request guard ships in the computer image (its own build context, so it holds a copy).
   "core/src/text/hidden.ts": ["core/image/ui-review/hidden.ts"],
   // The core's own rules, for agents working on core/ (the standards skill's references).
-  "docs/conventions-core.md": ["modules/engineering/skills/engineering-standards/references/conventions-core.md", "core/modules/engineering/skills/engineering-standards/references/conventions-core.md"],
+  "docs/conventions-core.md": ["core/modules/engineering/skills/engineering-standards/references/conventions-core.md"],
   // The host's daily kernel updates: legacy setup installs ops/vm's, the new core's updater carries this copy (embedded in its binary).
   "ops/vm/kernel-updates.sh": ["core/src/updater/kernel-updates.sh"],
   // opencode's curated plugin set: the computer image installs exactly this list (its build context is the image folder).
