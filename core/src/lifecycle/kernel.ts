@@ -7,7 +7,7 @@ import { WorkspaceId } from "../kinds/index.ts";
 import { kernelFacts } from "./facts.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { adapterClient, detectSandbox, fileVault, isolatedRunner, netPolicy, ownServiceUrl, placeLocal, type Registry } from "../modhost/index.ts";
-import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
+import { keyCheck, markSignedOut, PROVIDER_CONNECTIONS, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
 import { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
@@ -115,8 +115,11 @@ export async function runKernel(env: Env): Promise<void> {
   });
   // The pasted key the Connections door saves: checked on its own (a provider built around the candidate), then kept.
   const keyed = openrouter.key;
+  // One sign-in state for the process (a Claude login's generation, keys saving): the Board, first run and the cutover's check
+  // all reach the same workspace's rows, so a sign-out on one is seen by a check another began.
+  let signins: ReturnType<typeof providerSignin> | undefined;
   const provider = (store: Store) =>
-    providerSignin({
+    (signins ??= providerSignin({
       store,
       credentials: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) },
       now: () => Date.now(),
@@ -124,7 +127,7 @@ export async function runKernel(env: Env): Promise<void> {
       // A new or removed login: the warm process started on the old one goes.
       ...(claudeBox ? { claude: { spawn: claudeBox.spawn, changed: () => claude?.close?.() } } : {}),
       ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })) } } } : {}),
-    });
+    }));
   // The agents org, the instance repo and the product repo are the owner's settings (the github module's `github_fleet_org` and
   // `github_product_repo`, the core's `instance_repo`), read live like every setting.
   const repos = repoSettings((k) => view?.get(ws, k));
@@ -235,7 +238,18 @@ export async function runKernel(env: Env): Promise<void> {
           ownService: (c) => {
             const m = host.registry.ownerOf(c);
             const t = m?.manifest.connections?.[c]?.transport;
-            return Boolean(m && t?.kind === "mcp" && ownServiceUrl(m.name, m.manifest.services, t.url));
+            // An adapter is placed once the core is open, and resumes its session after that: asked again until it answers.
+            return t?.kind === "adapter" || Boolean(m && t?.kind === "mcp" && ownServiceUrl(m.name, m.manifest.services, t.url));
+          },
+        },
+        // The model providers' own check: a carried key or sign-in reads connected once it passes.
+        providers: {
+          ids: PROVIDER_CONNECTIONS,
+          test: async (id) => {
+            const known = PROVIDER_CONNECTIONS.find((p) => p === id);
+            if (!known) return { ok: false, problem: `${id} is not a model provider` };
+            const r = await provider(core.store).test(ws, known);
+            return "kind" in r ? { ok: false, problem: r.why } : r.state === "connected" ? { ok: true } : { ok: false, problem: `${id} is not connected` };
           },
         },
         work: { engine: core.engine, now: () => new Date(), attests: host.registry.attests }, isOpen: () => lifecycle.isOpen(), now: () => new Date(),

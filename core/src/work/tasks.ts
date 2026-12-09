@@ -6,7 +6,7 @@ import { conversationKey } from "../conversation/index.ts";
 import { append, lockHead, recordNotice } from "../events/index.ts";
 import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
-import { maskSecrets } from "../text/index.ts";
+import { maskSecrets, taskTitle } from "../text/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
@@ -41,6 +41,7 @@ const PendingRow = z.object({
   to_rev: big.nullish().transform((v) => v ?? null),
   origin_key: z.string().nullish().transform((v) => v ?? null),
   at_cap: z.boolean(),
+  agent_off: z.boolean(),
 });
 export const RequesterRow = z.discriminatedUnion("kind", [z.object({ kind: z.literal("agent"), agent: AgentId, task: TaskId }), z.object({ kind: z.literal("owner") })]);
 const WaitOnRow = z.discriminatedUnion("kind", [
@@ -111,12 +112,13 @@ async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingS
   const cap = await w.tx.query(
     `select (select count(*) from core.pending p join core.engine_runs r on r.run = p.live_run
              where p.workspace_id = $1 and p.agent_id = $2 and p.task_id <> $3 and r.holds_slot)
-            >= (select max_parallel from core.agents where workspace_id = $1 and id = $2) as at_cap`,
+            >= (select max_parallel from core.agents where workspace_id = $1 and id = $2) as at_cap,
+           not coalesce((select enabled from core.agents where workspace_id = $1 and id = $2), false) as agent_off`,
     [w.ws, agent, task],
   );
   const r = PendingRow.parse({ ...locked.rows[0], ...held.rows[0], ...cap.rows[0] });
   const item = r.item && r.from_rev !== null && r.to_rev !== null && r.origin_key ? { id: r.item, fromRev: r.from_rev, toRev: r.to_rev, originKey: r.origin_key } : null;
-  return { agent, task, revision: r.revision, acked: r.acked, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: r.at_cap };
+  return { agent, task, revision: r.revision, acked: r.acked, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: r.at_cap, agentOff: r.agent_off };
 }
 
 // Applies one pending-work row (P1-P6) under the row lock; a spawn joins this transaction.
@@ -596,6 +598,8 @@ export async function createTask(
   // The owner's own typed words are masked; an agent's or a schedule's task text is not the owner's.
   const owned = b.authority === "owner" && (b.by.kind === "user" || b.by.kind === "connector");
   if (owned) b = { ...b, title: maskSecrets(b.title), ...(b.body === undefined ? {} : { body: maskSecrets(b.body) }) };
+  const t = taskTitle(b.title, b.body);
+  b = { ...b, title: t.title, ...(t.body === undefined ? {} : { body: t.body }) };
   const routed = b.route && "agent" in b.assignee && !(b.by.kind === "agent" && b.by.agent === b.assignee.agent) ? await routeTo(w.tx, w.ws, b.assignee.agent, { title: b.title, body: b.body ?? "", parent: b.parent ?? null }) : undefined;
   const assignee: Assignee = routed ? { agent: routed.agent } : b.assignee;
   await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
@@ -1151,7 +1155,8 @@ export async function tellRequester(
   w: W,
   task: TaskId,
   // `notice`: what the owner reads when the notice reaches them (the `notice.owner` body's kind and text).
-  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean },
+  // `ownerNever`: the owner is never noticed, even as the last-resort requester (a refusal is no page).
+  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean; ownerNever?: boolean },
 ): Promise<Requester> {
   const r = await requesterOf(w, task, { told: true });
   const input = { sender: o.by, authority: o.authority, body: o.body };
@@ -1173,7 +1178,7 @@ export async function tellRequester(
       return { kind: "agent", agent: r.agent, task: settle };
     }
     case "owner":
-      if (o.noticeDirectOwner || r.fallthrough) await recordNotice(w.tx, w.ws, { source: "core", key: `requester:${o.key}`, actor: o.by, task, notice: o.notice });
+      if (!o.ownerNever && (o.noticeDirectOwner || r.fallthrough)) await recordNotice(w.tx, w.ws, { source: "core", key: `requester:${o.key}`, actor: o.by, task, notice: o.notice });
       return { kind: "owner" };
     default: {
       const never: never = r;

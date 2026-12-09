@@ -465,17 +465,23 @@ test("skill_read serves only the agent's skills, and those every agent gets", as
       mkdirSync(join(root, "skills", name), { recursive: true });
       writeFileSync(join(root, "skills", name, "SKILL.md"), `---\ndescription: ${name} skill\n---\n\nBODY OF ${name.toUpperCase()}\n`);
     }
+    mkdirSync(join(root, "skills", "brief", "references"), { recursive: true });
+    writeFileSync(join(root, "skills", "brief", "references", "slack.md"), "SLACK REFERENCE\n");
     w = await loopWorld({ skills: loadSkills([{ module: "kit", dir: root }]) });
     const agent = await w.agent("a");
     await w.q("update core.agents set skills = '{kit.brief}' where id = $1", [agent]);
     // `kit.style` is on the owner's every-agent list, not on this agent's own.
     await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'agent_skills_all', '[\"kit.style\"]')", [w.ws]);
-    w.replyAs(agent, { events: calls(call("c1", "core__skill_read", { id: "kit.brief" }), call("c2", "core__skill_read", { id: "kit.other" }), call("c3", "core__skill_read", { id: "kit.style" })) }, { events: answer("NO_REPLY") });
+    w.replyAs(agent, { events: calls(call("c1", "core__skill_read", { id: "kit.brief" }), call("c2", "core__skill_read", { id: "kit.other" }), call("c3", "core__skill_read", { id: "kit.style" }), call("c4", "core__skill_read", { id: "kit.brief", ref: "slack" }), call("c5", "core__skill_read", { id: "kit.brief", ref: "references/slack.md" }), call("c6", "core__skill_read", { id: "kit.brief", ref: "../other/SKILL" })) }, { events: answer("NO_REPLY") });
     await w.settled(await w.task(agent));
-    const [mine, theirs, everyone] = outputs(w);
+    const [mine, theirs, everyone, byName, byPath, escaped] = outputs(w);
     expect(mine).toContain("BODY OF BRIEF");
     expect(theirs).toStartWith("error: not_your_skill");
     expect(everyone).toContain("BODY OF STYLE");
+    // A reference by its name, or by the path its skill links.
+    expect(byName).toContain("SLACK REFERENCE");
+    expect(byPath).toContain("SLACK REFERENCE");
+    expect(escaped).toStartWith("error: unknown_reference");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

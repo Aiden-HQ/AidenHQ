@@ -408,9 +408,34 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const c = m?.manifest.connections?.[connection];
       if (!c) return { ok: false, problem: `no loaded module serves ${connection}`, fix: "install or enable the module that provides it" };
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
-      // A pairing is the adapter's to prove: without its health read nothing here can say it is paired.
-      const pairs = c.transport.kind === "adapter";
-      if (pairs && !c.health) return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
+      // A pairing is the adapter's to prove, and it proves it by its own pairing status (never through the gated health read: a
+      // carried session starts `needs_connect`, which that read refuses, so it could never be proven). Signed in means connected.
+      if (c.transport.kind === "adapter") {
+        const a = adapterPair(connection);
+        if ("kind" in a) return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
+        const r = await a.pair.status(connection);
+        if ("state" in r && r.state === "linked" && r.account) {
+          const account = r.account;
+          await d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "connected", account }));
+          // Attested: the connection's own health read is no longer refused, and still has to pass.
+          if (c.health) {
+            const h = await d.probe(connection, c.health.tool, c.health.args ?? {});
+            if (h.kind === "failed" || h.kind === "refused") {
+              const problem = `${c.health.tool} failed: ${(h.kind === "failed" ? h.error : h.why).slice(0, 300)}`;
+              await setProblem(connection, problem);
+              return { ok: false, problem, fix: "pair it from its setup page" };
+            }
+          }
+          return { ok: true };
+        }
+        const problem = "state" in r && r.state === "failed" && r.why ? `${connection}'s adapter is not signed in: ${r.why}` : `${connection}'s pairing can't be verified until its adapter attests it`;
+        // A link that held and can't be proven now reads as not working; one never made is not a failure.
+        await d.store.tx(async (tx) => {
+          const held = await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected' for update", [d.ws, connection]);
+          if (held.rowCount) await reportStatus(tx, d.ws, connection, { status: "problem", problem });
+        });
+        return { ok: false, problem, fix: "pair it from its setup page" };
+      }
       if (auth !== "none") {
         let cred;
         try {
@@ -427,16 +452,6 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       }
       if (c.health) {
         const r = await d.probe(connection, c.health.tool, c.health.args ?? {});
-        // A transport the kernel's client doesn't read yet (Task 7) can't be probed: the stored credential stands.
-        if (pairs && r.kind !== "ok") {
-          const problem = `${connection}'s pairing can't be verified until its adapter attests it`;
-          // A link that held and can't be proven now reads as not working; one never made is not a failure.
-          await d.store.tx(async (tx) => {
-            const held = await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected' for update", [d.ws, connection]);
-            if (held.rowCount) await reportStatus(tx, d.ws, connection, { status: "problem", problem });
-          });
-          return { ok: false, problem, fix: "pair it from its setup page" };
-        }
         if (r.kind === "failed" || (r.kind === "refused" && r.code !== "not_wired")) {
           const problem = `${c.health.tool} failed: ${(r.kind === "failed" ? r.error : r.why).slice(0, 300)}`;
           await setProblem(connection, problem);
