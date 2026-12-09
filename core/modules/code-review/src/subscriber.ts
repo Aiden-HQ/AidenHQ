@@ -55,15 +55,39 @@ async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
   return out.length > TOO_MANY_FILES ? null : out;
 }
 
-/** The head's tier, read again unless it was read at this head under these rules and, `retargeted` false, against this base. */
-async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargeted: boolean): Promise<void> {
+/**
+ * The head's tier, read again unless it was read at this head under these rules and, `retargeted` false, against this base.
+ * The update names the head it classified: a push that landed while the files were read is never overwritten with the older head's
+ * tier (the push event classifies its own). Whether this head is now classified (false: a newer head took it meanwhile).
+ */
+async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargeted: boolean): Promise<boolean> {
   const author = authorKind(p.author, p.association, p.own, p.fork);
   const stamp = tierStamp(entry, author);
   const row = (await tx.query("select tier_head, tier_config from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
-  if (!retargeted && row?.tier_head === p.head && row.tier_config === stamp) return;
+  if (!retargeted && row?.tier_head === p.head && row.tier_config === stamp) return true;
   const files = await filesOf(ctx, p);
   const c = files ? classify(factsOf(files, { author, base: p.base_ref, repo_class: entry.repo_class }), entry.rules) : tooMany(TOO_MANY_FILES + 1);
-  await tx.query("update prs set tier = $3, tier_rule = $4, tier_why = $5, tier_head = $6, tier_config = $7 where repo = $1 and number = $2", [p.repo, p.number, c.tier, c.rule, c.why.slice(0, 500), p.head, stamp]);
+  const updated = await tx.query("update prs set tier = $3, tier_rule = $4, tier_why = $5, tier_head = $6, tier_config = $7 where repo = $1 and number = $2 and head = $6", [p.repo, p.number, c.tier, c.rule, c.why.slice(0, 500), p.head, stamp]);
+  if (!updated.rowCount) return false;
+  await retireObsolete(ctx, tx, entry, p, c.tier);
+  return true;
+}
+
+/**
+ * The head's mandatory runs the new tier no longer names stop gating: a queued or running one is skipped (its check box stopped, so
+ * the old tier's reviewer stops spending) and a failed one keeps its cause but is marked non-mandatory. A posted review keeps its
+ * findings, which gate whatever the tier.
+ */
+async function retireObsolete(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, tier: string): Promise<void> {
+  const found = tierOf(entry, tier);
+  if (!found) return;
+  const { rows } = await tx.query("select id, moment, engine, model, effort from runs where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff' and status in ('queued', 'running', 'failed')", [p.repo, p.number, p.head]);
+  for (const r of rows) {
+    const named = (r.moment === "push" ? found.cfg.on_push : found.cfg.on_open).some((c) => c.mandatory && c.engine === r.engine && c.model === r.model && c.effort === r.effort);
+    if (named) continue;
+    await tx.query("update runs set mandatory = false where id = $1 and mandatory", [text(r.id)]);
+    await skipRun(ctx, tx, text(r.id), "superseded: the tier changed");
+  }
 }
 
 /**
@@ -565,7 +589,11 @@ async function onTick(ctx: HostApi, position: string): Promise<CallEffect[]> {
       let reclassified = false;
       if (r.tier_config !== tierStamp(entry, rowAuthorKind(r))) {
         // One PR's failed read is its own: the sample's other PRs still heal, and this one is tried again next tick.
-        try { await classifyHead(ctx, tx, entry, prFromRow(at.repo, at.number, r), false); reclassified = true; } catch { continue; }
+        // A push that landed while the files were read is not overwritten with this sample's older head.
+        try {
+          if (!(await classifyHead(ctx, tx, entry, prFromRow(at.repo, at.number, r), false))) continue;
+          reclassified = true;
+        } catch { continue; }
       }
       if ((await heal(tx, entry, at)) || reclassified) mine.push(...(await statusCall(tx, entry, at, position)));
     }

@@ -261,25 +261,79 @@ test("the head's tier comes from the PR's changed files, and a refused read fail
   expect(await rows(h, `select engine from ${T}.runs`)).toEqual([{ engine: "codex-native" }]);
 });
 
-test("a same-head author-kind change re-reads the tier", async () => {
+const SMALL = [
+  { filename: "src/a.ts", additions: 3, deletions: 0 },
+  { filename: "src/b.ts", additions: 3, deletions: 0 },
+  { filename: "src/c.ts", additions: 2, deletions: 0 },
+];
+
+test("a same-head author-kind change re-reads the tier and retires the old tier's review", async () => {
   const rules = { repos: [{ repo: REPO }] };
   const entry = entryOf(readConfig(rules), REPO)!;
-  h = await fresh({ code_review: rules }, [
-    { filename: "src/a.ts", additions: 3, deletions: 0 },
-    { filename: "src/b.ts", additions: 3, deletions: 0 },
-    { filename: "src/c.ts", additions: 2, deletions: 0 },
-  ]);
+  h = await fresh({ code_review: rules }, SMALL);
   // An outsider's small change is sensitive under the default rules: its opening review starts.
   expect(await deliver(h, event("pull_request.opened", A, { author_kind: "outside" }))).toHaveLength(1);
   expect(await rows(h, `select tier, tier_head, tier_config from ${T}.prs`)).toEqual([{ tier: "sensitive", tier_head: A, tier_config: `${entry.hash}:outsider` }]);
-  // The install's own App wrote the PR: the same head now reads as a member's small change, and starts no review.
+  // The install's own App wrote the PR: the same head now reads as a member's small change. The sensitive review is retired
+  // (its route fails), so it neither spends nor holds the gate, and the edit itself starts nothing.
   expect(await deliver(h, event("pull_request.edited", A, { author_kind: "agent" }))).toEqual([]);
   expect(await rows(h, `select tier, tier_head, tier_config from ${T}.prs`)).toEqual([{ tier: "trivial", tier_head: A, tier_config: `${entry.hash}:member` }]);
-  expect(await rows(h, `select head, engine from ${T}.runs`)).toEqual([{ head: A, engine: "codex-native" }]);
+  expect(await rows(h, `select head, engine, status, mandatory, why from ${T}.runs`)).toEqual([{ head: A, engine: "codex-native", status: "skipped", mandatory: false, why: "superseded: the tier changed" }]);
+  // The gate waits on the trivial opening review the tick will queue, never on the retired sensitive one.
+  expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait", reasons: [{ code: "not_started" }] });
+  await tick(h);
+  expect(await rows(h, `select engine, status from ${T}.runs order by created_at`)).toEqual([{ engine: "codex-native", status: "skipped" }, { engine: "codex", status: "running" }]);
+  const trivial = (await rows(h, `select id from ${T}.runs where engine = 'codex'`))[0]!.id as string;
+  await finish(h, trivial, []);
+  expect((await gate(h, A)).ok.verdict).toBe("pass");
   // A tier stored under the old rules-only key re-reads at its current head on the next tick.
   await h.db.owner.pool.query(`update ${T}.prs set tier_config = '${entry.hash}' where repo = '${REPO}' and number = 7`);
   await tick(h);
   expect(await rows(h, `select tier, tier_head, tier_config from ${T}.prs`)).toEqual([{ tier: "trivial", tier_head: A, tier_config: `${entry.hash}:member` }]);
+});
+
+test("a failed run of a tier the head no longer has does not hold the gate", async () => {
+  const rules = { repos: [{ repo: REPO }] };
+  h = await fresh({ code_review: rules }, SMALL);
+  const [open] = await deliver(h, event("pull_request.opened", A, { author_kind: "outside" }));
+  const sensitive = open!.markers[0]!.replace("review:", "");
+  await finishCheck(h, sensitive, { findings: [] }, { verdict: "fail", summary: "the vendor refused the write: 404" });
+  expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait", reasons: [{ code: "failed" }] });
+  // The same head is the App's now: trivial. The failed sensitive review is not a review this tier requires, so it no longer blocks.
+  await deliver(h, event("pull_request.edited", A, { author_kind: "agent" }));
+  expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait", reasons: [{ code: "not_started" }] });
+  // The record of the failed run stays, and the tick queues the trivial opening review; once it posts clean the head passes.
+  expect(await rows(h, `select engine, status, mandatory, why from ${T}.runs order by created_at`)).toEqual([{ engine: "codex-native", status: "failed", mandatory: false, why: "the review check failed: the vendor refused the write: 404" }]);
+  await tick(h);
+  const trivial = (await rows(h, `select id from ${T}.runs where engine = 'codex'`))[0]!.id as string;
+  await finish(h, trivial, []);
+  expect((await gate(h, A)).ok.verdict).toBe("pass");
+});
+
+test("a tick that reclassifies a stale row never overwrites a push that landed while it read files", async () => {
+  const rules = { repos: [{ repo: REPO }] };
+  const entry = entryOf(readConfig(rules), REPO)!;
+  h = await fresh({ code_review: rules }, SMALL);
+  await deliver(h, event("pull_request.opened", A, { author_kind: "outside" }));
+  // A key from before the author-kind stamp makes the tick re-read this row.
+  await h.db.owner.pool.query(`update ${T}.prs set tier_config = $1 where repo = $2 and number = 7`, [entry.hash, REPO]);
+  const c = await h.db.owner.pool.connect();
+  try {
+    await c.query("begin");
+    // Hold the stand-in's file read, so the tick has sampled head A but not yet written its tier.
+    await c.query("lock table mod_github.answers in access exclusive mode");
+    const running = tick(h);
+    await until("the tick's file read to wait on the lock", async () => (await c.query(
+      "select 1 from pg_locks l join pg_class t on t.oid = l.relation join pg_namespace n on n.oid = t.relnamespace where n.nspname = 'mod_github' and t.relname = 'answers' and not l.granted limit 1",
+    )).rowCount === 1 || undefined, 10_000);
+    // The push event classifies head B meanwhile: the tick's write of A must not clobber it.
+    await c.query(`update ${T}.prs set head = $1, tier_head = $1, tier_config = $2, tier = 'standard' where repo = $3 and number = 7`, [B, `${entry.hash}:member`, REPO]);
+    await c.query("commit");
+    await running;
+  } finally {
+    c.release();
+  }
+  expect(await rows(h, `select head, tier_head, tier_config from ${T}.prs`)).toEqual([{ head: B, tier_head: B, tier_config: `${entry.hash}:member` }]);
 });
 
 test("each head's aidenhq/review status is set when its verdict changes, and only then", async () => {
