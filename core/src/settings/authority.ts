@@ -129,7 +129,8 @@ export async function moduleSave(tx: Tx, ws: WorkspaceId, invoke: { module: stri
   // The attempt's stored authority may have fallen since the invoke began; the lower one is recorded.
   const stored = await tx.query("select authority from core.attempts where workspace_id = $1 and id = $2", [ws, ref.attempt]);
   const authority = lowest([ref.authority, Authority.parse(stored.rows[0]?.authority)]);
-  // A writer tool takes no quote: what the owner set stays theirs to change.
+  // A writer tool takes no quote: what the owner set stays theirs to change. Read under the subjects' locks, as the base check in `save` is.
+  await lockSubjects(tx, ws, changes.map((c) => c.subject));
   const theirs = await ownerSet(tx, ws, changes.map((c) => ({ key: subjectKey(c.subject) })), false, false);
   if (theirs) return theirs;
   const by: Actor = { kind: "agent", agent: ref.agent, attempt: ref.attempt };
