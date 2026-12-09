@@ -73,5 +73,8 @@ export async function audit(input: unknown, ctx: HostApi) {
   return out;
 }
 
+/** Whether a repository audit can run a catalog option today (a review engine, or deepsec): an audit refuses the whole ask when one ticked option can't. */
+export const auditRunnable = (o: { kind: string; run: { engine?: string | undefined } }): boolean => o.kind === "engine" && isEngine(o.run.engine) !== undefined;
+
 /** A catalog engine's id when the review runs it as its own combo engine, or as deepsec. */
 const isEngine = (id: string | undefined): RunEngine | undefined => (id === "deepsec" ? id : id !== undefined && Object.hasOwn(ENGINES, id) ? (id as RunEngine) : undefined); // as: hasOwn just checked it is an ENGINES key

@@ -93,17 +93,24 @@ export async function oneoff(input: unknown, ctx: HostApi) {
   };
 }
 
-/** A PR's review runs, newest first: what each one reviewed and came to, with its findings by severity. */
+/**
+ * Review runs, newest first: what each one reviewed and came to, with its findings by severity and (for a PR's run) the PR's own facts. `repo` is one repo or,
+ * left out, every repo; `number` one PR, 0 the whole-repo reviews (audits), none the PRs'; `days` how far back (default all) and `limit` how many (30, at most 500).
+ */
 export async function runsOf(input: unknown, ctx: HostApi) {
-  const repo = isMap(input) ? text(input.repo).toLowerCase() : "";
+  const repo = isMap(input) && input.repo !== undefined ? text(input.repo).toLowerCase() : "";
   const number = isMap(input) && typeof input.number === "number" ? input.number : undefined;
-  if (!REPO_NAME.test(repo)) throw new Error("repo is owner/name");
+  const days = isMap(input) && typeof input.days === "number" && input.days > 0 ? Math.min(400, Math.floor(input.days)) : null;
+  const limit = isMap(input) && typeof input.limit === "number" && input.limit > 0 ? Math.min(500, Math.floor(input.limit)) : 30;
+  if (repo && !REPO_NAME.test(repo)) throw new Error("repo is owner/name");
   const { rows } = await ctx.db.query(
-    `select r.id, r.number, r.head, r.moment, r.kind, r.engine, r.model, r.effort, r.mandatory, r.status, r.posted, r.why, r.partial, r.focus, r.created_at, r.ended_at,
+    `select r.id, r.repo, r.number, r.head, r.moment, r.kind, r.engine, r.model, r.effort, r.mandatory, r.status, r.posted, r.why, r.partial, r.focus, r.audit, r.created_at, r.ended_at,
+       (r.review->>'cost_usd')::float8 as cost_usd, p.author, p.open as pr_open, p.merged as pr_merged, p.tier, split_part(coalesce(p.intent, ''), E'\n', 1) as title,
        (select count(*)::int from run_findings f where f.run = r.id and f.severity = 'important') as important,
        (select count(*)::int from run_findings f where f.run = r.id and f.severity <> 'important') as other
-     from runs r where r.repo = $1 and ($2::int is null or r.number = $2) and r.number > 0 order by r.created_at desc limit 30`,
-    [repo, number ?? null],
+     from runs r left join prs p on p.repo = r.repo and p.number = r.number
+     where ($1 = '' or r.repo = $1) and (($2::int is null and r.number > 0) or r.number = $2) and ($3::int is null or r.created_at > now() - make_interval(days => $3)) order by r.created_at desc limit $4`,
+    [repo, number ?? null, days, limit],
   );
-  return { runs: rows };
+  return { runs: rows.map((r) => ({ ...r, title: text(r.title).slice(0, 200) })) };
 }
