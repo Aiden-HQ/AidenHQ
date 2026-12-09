@@ -6,11 +6,11 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { legacyInvoke } from "../../../test/legacy-stage.ts";
 import { MAINTAINER_STATE } from "../src/legacy-import.ts";
 import { maintainerWorld } from "./world.ts";
-import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
 
 let h: HostWorld | undefined;
 // One world for the file, emptied before each journey.
-const fresh = sharedWorld(() => maintainerWorld(), async (w) => (await truncateModules(w, "maintainer"), await resetSettings(w)));
+const fresh = sharedWorld(() => maintainerWorld());
 
 const NOW = Date.now();
 // A synthetic state.json (neutral names): both values are JSON strings, as the legacy key-value store kept them.

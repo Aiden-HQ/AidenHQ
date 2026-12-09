@@ -40,6 +40,7 @@ const Result = z.object({
     )
     .default([]),
   dropped: z.array(z.object({ table: z.string(), why: z.string() })).default([]),
+  notes: z.array(z.string()).default([]),
   work: z.array(z.object({ agent: z.string(), routine: z.string(), key: z.string(), body: z.unknown() })).default([]),
   obligations: z.array(z.object({ legacyRef: z.string(), key: z.string(), state: z.string(), file: z.string(), dueAt: z.coerce.date().optional() })).default([]),
 });
@@ -225,6 +226,7 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
           counts.dropped[`${module}.${d.table}`] = (counts.dropped[`${module}.${d.table}`] ?? 0) + 1;
           await listed(tx, ctx.ws, "tail", { kind: "module-table", ref: `${module}.${d.table}`, why: `dropped: ${d.why}` });
         }
+        if (r.notes.length) await listed(tx, ctx.ws, "tail", { kind: "module-note", ref: module, why: r.notes.join("; ") });
         for (const o of r.obligations)
           await tx.query(
             `insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, payload) values ($1, $2, $3, $4, 'module', $5) on conflict do nothing`,

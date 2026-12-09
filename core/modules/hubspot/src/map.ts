@@ -1,6 +1,6 @@
 // What depends on the exact shape of HubSpot's remote MCP tools (confirmed live 2026-11-30): search_crm_objects takes filterGroups, one sort, `limit` up
 // to 200 and a numeric `offset` (offset + limit may not pass 10,000, so the sync pages by modified time) and answers { results: [{ id (a number),
-// properties }], total, offset }, leaving out empty properties. No tool returns associations, so *_ids stay empty. search_owners answers { owners:
+// properties }], total, offset, paging.next.after }, leaving out empty properties. No tool returns associations, so *_ids stay empty. search_owners answers { owners:
 // [{ ownerId, name, isActive }], hasMore, offset } (no email; offset is an owner id). Emails come from the `users` object type (properties hs_email,
 // hubspot_owner_id; the owner id). Ported from the legacy writer; every answer is parsed here.
 import { capText, ShapeError, type Row, z } from "@aidenhq/core-sdk";
@@ -46,7 +46,7 @@ export interface CrmRecord {
   url?: string;
 }
 
-const Answer = z.looseObject({ results: z.array(z.unknown()), total: z.unknown().optional(), urlTemplate: z.unknown().optional(), offset: z.unknown().optional() });
+const Answer = z.looseObject({ results: z.array(z.unknown()), total: z.unknown().optional(), urlTemplate: z.unknown().optional(), offset: z.unknown().optional(), paging: z.looseObject({ next: z.looseObject({ after: z.unknown().optional() }).nullish() }).nullish() });
 const Result = z.looseObject({ id: z.unknown().optional(), properties: z.record(z.string(), z.unknown()).nullish() });
 
 /** A tool result's JSON (structured content, or JSON text), with the `data` HubSpot wraps it in unwrapped. */
@@ -64,8 +64,8 @@ export function toolJson(tool: string, result: unknown): unknown {
   return wrapped.success && wrapped.data.data != null ? wrapped.data.data : v;
 }
 
-export type Search = { records: CrmRecord[]; total: number | null; returned: number };
-/** A search answer: its usable records (an id-less result is unusable, never a record), the `total` it reports (null when none) and how many results it listed. */
+export type Search = { records: CrmRecord[]; total: number | null; returned: number; continued: boolean };
+/** A search answer: its usable records (an id-less result is unusable, never a record), the `total` it reports (null when none), how many results it listed, and whether it carries a continuation. */
 export function parseSearch(o: unknown): Search {
   const a = Answer.safeParse(o);
   if (!a.success) throw new ShapeError(`unexpected CRM answer: ${JSON.stringify(o).slice(0, 200)}`);
@@ -77,12 +77,22 @@ export function parseSearch(o: unknown): Search {
     return [{ id, properties: r.data.properties ?? {}, ...(template ? { url: template.replace("{id}", id) } : {}) }];
   });
   const total = a.data.total;
-  return { records, total: typeof total === "number" && Number.isInteger(total) && total >= 0 ? total : null, returned: a.data.results.length };
+  const token = a.data.paging?.next?.after;
+  return {
+    records,
+    total: typeof total === "number" && Number.isInteger(total) && total >= 0 ? total : null,
+    returned: a.data.results.length,
+    // Only `paging.next.after` marks more results: the answer's numeric `offset` is just where the next page starts.
+    continued: token !== undefined && token !== null,
+  };
 }
 
-export const searchArgs = (def: ObjectDef, sinceMs: number) => ({
+export const searchArgs = (def: ObjectDef, sinceMs: number, untilMs?: number) => ({
   objectType: def.objectType,
-  filterGroups: [{ filters: [{ propertyName: def.modified, operator: "GTE", value: String(sinceMs) }] }],
+  filterGroups: [{ filters: [
+    { propertyName: def.modified, operator: "GTE", value: String(sinceMs) },
+    ...(untilMs === undefined ? [] : [{ propertyName: def.modified, operator: "LT", value: String(untilMs) }]),
+  ] }],
   sorts: [{ propertyName: def.modified, direction: "ASCENDING" }],
   properties: def.properties,
   limit: SEARCH_LIMIT,

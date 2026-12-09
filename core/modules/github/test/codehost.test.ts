@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { z } from "zod";
 import { signedClean } from "../src/product.ts";
 import { TaskId, type AgentId } from "../../../src/kinds/index.ts";
@@ -8,7 +8,7 @@ import type { CodeHost } from "../../../src/sandbox/index.ts";
 import { moduleFacts } from "../../../src/runtime/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
-import { CONN, githubPool, type GithubWorld } from "../../../test/github-world.ts";
+import { sharedGithub, githubWorld, CONN, type GithubWorld } from "../../../test/github-world.ts";
 import { until } from "../../../test/until.ts";
 
 // The code host's PR writes on the github connection, through the module's real worker against a fake GitHub: a PR opens
@@ -17,13 +17,12 @@ import { until } from "../../../test/until.ts";
 // Synthetic data only.
 
 // One world per configuration, reset between tests (a boot is a second): each test owns its tasks, repos and branches.
-const pool = githubPool();
-afterAll(() => pool.closeAll(), 30_000);
+const pool = sharedGithub();
 let g: GithubWorld | undefined;
 // Where this test's events begin: the world keeps the events of the tests before it.
 let eventsFrom = 0;
-async function world(key: string, o?: Parameters<typeof pool.get>[1]): Promise<GithubWorld> {
-  const w = await pool.get(key, o);
+async function world(key: string, o?: Parameters<typeof githubWorld>[0]): Promise<GithubWorld> {
+  const w = await pool(key, o);
   eventsFrom = Number((await w.h.q("select coalesce(max(position), 0) as p from events.log"))[0]?.p);
   return w;
 }

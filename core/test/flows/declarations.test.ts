@@ -554,3 +554,24 @@ test("a module agent's internal flag is written from its declaration and cleared
     await x.close();
   }
 }, 60_000);
+
+test("a saved grant list keeps its owner's decisions and still gets a tool the manifest adds later", async () => {
+  h = await world({ local: root({ kit }) });
+  const x = h;
+  const bot = await agentId(x, "kit-bot");
+  const subject: Subject = { kind: "grant", agent: bot, connection: "kit" };
+  const m = mod(x, "kit");
+  const decl = m.manifest.agents?.["kit-bot"] ?? fail("no agent");
+  const declaring = (kitGrant: "write" | string[]) => ({ ...m, manifest: { ...m.manifest, agents: { "kit-bot": { ...decl, connections: { kit: kitGrant } } } } });
+  // The manifest first gives two tools; the owner narrows them to one.
+  expect(await x.host.publish(declaring(["kit_list", "kit_note"]))).toEqual({ ok: true });
+  const before = await grantsOf(x, "kit-bot");
+  expect(before).toEqual(["kit.kit_list", "kit.kit_note"]);
+  await ownerSave(x, subject, ["kit_list"]);
+  // Reloaded unchanged, the saved list stands.
+  expect(await x.host.publish(declaring(["kit_list", "kit_note"]))).toEqual({ ok: true });
+  expect(await grantsOf(x, "kit-bot")).toEqual(["kit.kit_list"]);
+  // The manifest adds kit_points: new to the owner, so it comes; kit_note was left out on purpose and stays out.
+  expect(await x.host.publish(declaring(["kit_list", "kit_note", "kit_points"]))).toEqual({ ok: true });
+  expect(await grantsOf(x, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_points"]);
+}, 60_000);

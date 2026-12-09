@@ -1,4 +1,4 @@
-import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { afterAll, afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +7,7 @@ import { serviceName } from "../../src/kinds/index.ts";
 import { connectionDir } from "../../src/modhost/index.ts";
 import type { createSettings } from "../../src/settings/index.ts";
 import { credentialsPort, manifestOf } from "../cutover-credentials.ts";
-import { importedWorld, type Imported } from "../cutover-world.ts";
+import { dropImportedTemplate, importedWorld, type Imported } from "../cutover-world.ts";
 
 setDefaultTimeout(60_000);
 
@@ -35,6 +35,7 @@ const PRIMER = manifestOf(PRIMER_YAML);
 const PRIMER_NO_SERVER = manifestOf(PRIMER_YAML.replace(/services:[\s\S]*$/, ""));
 
 let open: Imported | undefined;
+afterAll(dropImportedTemplate);
 afterEach(async () => {
   await open?.close();
   open = undefined;

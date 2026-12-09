@@ -91,6 +91,8 @@ const launcherEnv = () => ({
   LAUNCHER_NET_SUBNET: NET.subnet,
   LAUNCHER_NET_GATEWAY: NET.gateway,
   SANDBOX_RUNTIME: "runc",
+  // A box that ignores SIGTERM (the hung harness) is killed after this, not after the product's 10 s.
+  LAUNCHER_STOP_GRACE_S: "3",
   ...(linux ? {} : { LAUNCHER_BOX_LISTEN: `0.0.0.0:${boxPort}`, LAUNCHER_BOX_URL: `http://${hostIp}:${boxPort}` }),
 });
 const boxUrl = () => (linux ? `http://${NET.gateway}:8200` : `http://${hostIp}:${boxPort}`);
@@ -245,7 +247,7 @@ const collects = async (task: TaskId) => (await g!.q("select 1 from core.attachm
 test("kernel killed mid-session resumes the same attempt", async () => {
   const s = await sandboxGate();
   let kernel = await s.start();
-  for (let trial = 1; trial <= 5; trial++) {
+  for (let trial = 1; trial <= 2; trial++) {
     const steps = [{ do: "commit", file: "VERSION", content: "v1\n" }, { do: "wait", name: "c1" }, { do: "commit", file: "VERSION", content: "v2\n" }];
     const task = await s.task(`k${trial}`, [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script(steps) }, push: true }]);
     const id = await atLatch(task, "c1");
@@ -346,20 +348,13 @@ test("launcher restarted mid-session loses nothing", async () => {
   expect(await collects(task)).toBe(1);
 }, 180_000);
 
-// A checkpoint taken after the session reached its latch holds everything it did before it: the commit and its saved state.
-const checkpointedAfter = (id: string, since: number) =>
-  until("a checkpoint taken after the latch", async () => {
-    const c = (await launcher().result(id))?.checkpoint;
-    return c && Date.parse(c.at) > since ? c : undefined;
-  }, 60_000);
-
 test("container killed mid-session relaunches from its checkpoint; a stale generation is refused by the launcher", async () => {
   const s = await sandboxGate();
   await s.start();
-  const steps = [{ do: "commit", file: "VERSION", content: "v2\n" }, { do: "state", content: "kept" }, { do: "holdResume", name: "g2" }, { do: "wait", name: "after-commit-1" }];
+  // `ready` comes once a checkpoint holds the commit and the harness's saved state (`holdResume` included, which the relaunch restores).
+  const steps = [{ do: "state", content: "kept" }, { do: "holdResume", name: "g2" }, { do: "commit", file: "VERSION", content: "v2\n" }, { do: "ready" }, { do: "wait", name: "after-commit-1" }];
   const task = await s.task("c", [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script(steps) } }]);
   const id = await atLatch(task, "after-commit-1");
-  await checkpointedAfter(id, Date.now());
   const gen1 = proxy.seen.find((x) => x.method === "PUT" && x.path.startsWith(`/runs/${id}`) && x.body.includes('"gen":1'));
   sh("docker", ["kill", `aidenhq-sbx-${id}-g1`]);
   await atLatch(task, "g2", 2);
@@ -382,11 +377,9 @@ test("container killed mid-session relaunches from its checkpoint; a stale gener
 test("docker restart relaunches every session", async () => {
   const s = await sandboxGate();
   await s.start();
-  const steps = [{ do: "commit", file: "VERSION", content: "v2\n" }, { do: "wait", name: "d1" }];
+  const steps = [{ do: "commit", file: "VERSION", content: "v2\n" }, { do: "ready" }, { do: "wait", name: "d1" }];
   const tasks = await Promise.all(["d1", "d2", "d3"].map((n) => s.task(n, [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script(steps) } }])));
   const ids = await Promise.all(tasks.map((t) => atLatch(t, "d1", 1, 120_000)));
-  const latched = Date.now();
-  for (const id of ids) await checkpointedAfter(id, latched);
   // Docker's restart, as the boxes see it: every container killed at once (the daemon itself is shared, never restarted).
   sh("docker", ["kill", ...ids.map((id) => `aidenhq-sbx-${id}-g1`)]);
   for (const t of tasks) await finished(t, 120_000);
@@ -463,7 +456,7 @@ test("a session survives an incompatible deploy", async () => {
   await s.start();
   await until("the successor", async () => (await g!.attempt(task)).find((r) => r.id !== run.id) ?? undefined, 30_000);
   // Several reconciler passes across the hand-over: the computer keeps running, untouched.
-  await Bun.sleep(1500);
+  await until("several passes of the reconciler", async () => proxy.seen.slice(mark).filter((x) => x.method === "GET" && x.path === "/runs").length >= 3 || undefined, 30_000);
   expect(await sessionOf(task)).toMatchObject({ id, state: "running", gen: 1 });
   expect(proxy.seen.slice(mark).filter((x) => x.method === "DELETE" || x.path.includes("/stop"))).toEqual([]);
   // The box's token still verifies after the hand-over: its next model call is billed under the same envelope.

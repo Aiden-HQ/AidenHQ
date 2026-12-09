@@ -26,18 +26,43 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
 - **[R:code.module-entries]** A module is a folder with one public entry (`index.ts`). Import another module only through its
   entry; no import cycles. Enforced by: `.dependency-cruiser.mjs` (`bun run boundaries`).
 - **[R:code.tests-through-entries]** Tests import a module only through its entry, so a refactor inside it breaks nothing. Enforced by: `.dependency-cruiser.mjs`.
-- **[R:code.seam-tests]** Write few tests, at seams: one end-to-end proof per behaviour family, none for obvious code, test
-  lines well under the code they cover. Each test fails when behaviour breaks and survives a refactor.
+- **[R:code.seam-tests]** Test flows, not units: a test drives the product through its real entry (an HTTP route, a tool
+  call, an inbound event, a module's tick) on a real Postgres and asserts what a user or caller sees. Almost no unit tests:
+  one end-to-end proof per behaviour family, none for obvious code, test lines well under the code they cover. Each test
+  fails when behaviour breaks and survives a refactor; a unit test is kept only for a pure function whose cases a flow can't
+  reach cheaply (a parser, a policy table), and is deleted once a flow covers it.
   - Assert behaviour and structure, never the wording of a handbook, prompt, README, comment, shell script, unit file,
     workflow or CSS: run a script against a stub, or leave it untested.
   - Skip tests of test machinery (CI-config evaluators, file-to-suite maps), except a check that proves a gate bites.
-  - Use an injected clock or fake timers, never a real sleep.
+  - A fix adds at most the test that fails without it, edited into the flow file that owns the behaviour.
   - Fix a flaky test's root cause, or delete it with the reason in the commit; deleting tests is welcome.
+- **[R:code.test-determinism]** A test waits on a condition, never on wall time: an injected clock or fake timers, no real
+  sleep. Move the clock, then kick the loops once and wait for the state (`core/test/until.ts`); a background loop's backstop
+  timer never decides a test. A test that passes only on a fast machine is a flaky test.
+- **[R:code.test-world]** A flow file boots one world (`core/test/shared-world.ts` `sharedWorld`) and resets the state its
+  tests touch between them, instead of a world per test; a test that needs a fresh boot (restart, upgrade, migration) says so
+  in its name. A reset deletes rows in one transaction (`truncateModules`), never `TRUNCATE`: a loop still finishing the
+  previous test holds locks, and an exclusive lock deadlocks it.
+- **[R:code.test-budget]** Every test file finishes under about 30 s on CI and every test under the 30 s timeout; split a
+  slower file or move what makes it slow (a container, an image build, a real restart) to a tier ([R:code.test-tiers]).
+- **[R:code.test-tiers]** Tests run in tiers, chosen by `.github/ci/select.ts` (the single selector) and run locally with
+  `node scripts/ci-local.ts` before a push:
+  - Every PR push: the suites and core flow tests the diff affects (Bun's import graph plus each changed module's tests and
+    named flows); a change to a true root (`core/src/kinds`, `core/src/store`, `core/sdk`, migrations, lockfiles, CI itself)
+    runs every flow test. Locally:
+    `node scripts/ci-local.ts` (`--list` shows the selection; core flows need `cd core && bun run db`).
+  - Main: every core flow test (`cd core && bun run test`) plus the small suites, in balanced legs.
+  - Nightly, a PR or main push touching their paths (`.github/ci/areas.json` `tiers`) and every release cut, on the exact sha released:
+    `cd core && bun run test:sandbox` (gVisor sandbox), `bun run test:image` (the release image), `bun run test:restart`
+    and `bun run bench`. Run the one your change touches before pushing it.
 - **[R:code.corrections-become-checks]** A correction made twice (by the owner or a reviewer) becomes a lint rule, type,
   test or script whose error message names the fix, and its prose is deleted in the same change. Add no allowlist or CI
   check for a rule that happens once.
 - **[R:code.gate-ladder]** One gate ladder, seconds long: typecheck, lint, boundary check and the affected tests run in the
-  agent's own loop (`scripts/fast-check.sh`), and CI runs the same checks plus what a diff needs. A slow gate is a defect. Enforced by: `.githooks/pre-commit` (staged lines) and `bun run lint`.
+  agent's own loop (`scripts/fast-check.sh`), and CI runs the same checks plus what a diff needs. A slow gate is a defect.
+  Static checks carry what unit tests used to: types ([R:code.no-any], [R:code.unions-exhaustive]), `bun run lint`
+  (Oxlint, the project rules, dead exports `scripts/lint/dead-exports.ts`, rule ids `scripts/lint/rule-ids.ts`) and
+  `bun run boundaries` (module entries, [R:core.modules-through-sdk]). Enforced by: `.githooks/pre-commit` (staged lines) and `bun run lint`.
 - **[R:code.comments]** Write a comment only for a non-obvious why, in one line: an invariant, trust boundary, API quirk or
   ordering trap. No restating, narration, history, section/issue/PR numbers, review-round notes or commented-out code. A
   "don't change this" comment is a missing test or type: write that instead. Rationale goes to the module README or

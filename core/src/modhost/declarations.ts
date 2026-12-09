@@ -585,6 +585,24 @@ async function listedAgents(tx: Tx, ws: WorkspaceId, owner: LoadedModule, l: { s
   return new Set(keys);
 }
 
+/**
+ * A grant list somebody saved is kept as saved, except for a tool the manifest declares that no saved list has ever covered: one
+ * added after the list was made (or a seed that never reached it) is new to its owner, so it comes to the agent instead of
+ * staying hidden for good. A tool a revision of the subject names, kept or left out, is a decision and stays as saved.
+ */
+async function restoreUnseen(tx: Tx, ws: WorkspaceId, agent: AgentId, connection: string, manifest: string[]) {
+  await tx.query(
+    `insert into core.grants (workspace_id, agent_id, connection, tool)
+     select $1, $2, $3, t from unnest($4::text[]) t
+     where not exists (
+       select 1 from core.revision_changes c
+       where c.workspace_id = $1 and c.subject_key = $5
+         and ((jsonb_typeof(c.before) = 'array' and c.before ? t) or (jsonb_typeof(c.after) = 'array' and c.after ? t)))
+     on conflict do nothing`,
+    [ws, agent, connection, manifest, `grant:${agent}:${connection}`],
+  );
+}
+
 export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule) {
   const { tx, ws, admitted } = l;
   const rows = (await tx.query("select id, key, name, module, model, effort, enabled, settler, max_parallel, template from core.agents where workspace_id = $1 and module is not null order by key", [ws])).rows.map((r) => AgentRow.parse(r));
@@ -654,7 +672,8 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
   for (const [k, list] of desired) {
     // Seeded every load, so a default recorded before settings kept defaults is recorded now (seeding never bumps a revision).
     const [agent = "", connection = ""] = k.split("\0");
-    await seed(tx, ws, { kind: "grant", agent: AgentId.parse(agent), connection }, list);
+    const kept = (await seed(tx, ws, { kind: "grant", agent: AgentId.parse(agent), connection }, list)) === "kept";
+    if (kept) await restoreUnseen(tx, ws, AgentId.parse(agent), connection, list);
     if (JSON.stringify(before.get(k)) === JSON.stringify(list)) continue;
     await tx.query("insert into core.grant_seeds (workspace_id, agent_id, connection, tools) values ($1, $2, $3, $4) on conflict (workspace_id, agent_id, connection) do update set tools = excluded.tools", [ws, agent, connection, list]);
   }

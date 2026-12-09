@@ -1,10 +1,10 @@
-import { afterAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import type { AppMint } from "../../src/modhost/index.ts";
 import { installApps } from "../../src/runtime/index.ts";
 import { githubCodeHost } from "../../src/sandbox/index.ts";
 import type { Seen } from "../fakes/http-vendor.ts";
-import { CONN, githubPool, type GithubWorld } from "../github-world.ts";
+import { sharedGithub, CONN, type GithubWorld } from "../github-world.ts";
 import { until } from "../until.ts";
 
 // Who GitHub hears from (docs/design/github-identity.md): the install's App where it is installed with the permission a
@@ -13,12 +13,11 @@ import { until } from "../until.ts";
 
 let g: GithubWorld | undefined;
 // One world per file (a boot is a second): each test sets the Apps it needs, and the world is reset between them.
-const pool = githubPool();
-afterAll(() => pool.closeAll(), 30_000);
+const pool = sharedGithub();
 // The writes of the tests before this one stay in the world: `earlier` is how many to skip.
 let earlier = 0;
 const world = (o: { app?: (api: string) => AppMint; checker?: (api: string) => AppMint; review?: () => Promise<void> } = {}) =>
-  pool.get("apps", { dynamicMints: true }).then(async (w) => {
+  pool("apps", { dynamicMints: true }).then(async (w) => {
     await w.h.q("update core.tools set review = 'none' where tool = 'github_issue_comment'");
     earlier = Number((await w.h.q("select count(*)::int as n from core.writes"))[0]?.n);
     if (o.app) w.useApp(o.app);
@@ -124,12 +123,14 @@ test("a write filed as one App is never sent as a replacement App", async () => 
   expect(mutations(w)).toEqual([]);
 }, 60_000);
 
-test("a write GitHub refuses for a permission the token lacks names what is missing, each time", async () => {
+test("a write GitHub refuses for a permission the token lacks names what is missing, and the next one is refused when filed, sending nothing", async () => {
   const installed = { "acme/api": { issues: "write", pull_requests: "write" } };
   g = await world({ app: app({ installed }) });
   answers(g, { installed, write: () => ({ status: 403, body: { message: "Resource not accessible by integration" } }) });
   expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "one" })).toMatchObject({ kind: "failed", error: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
-  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "two" })).toMatchObject({ kind: "failed", error: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
+  const sent = mutations(g).length;
+  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "two" })).toMatchObject({ kind: "refused", code: "app_lacks", why: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
+  expect(mutations(g).length).toBe(sent);
 }, 60_000);
 
 test("a broken App refuses the write when it is filed; nothing is sent", async () => {

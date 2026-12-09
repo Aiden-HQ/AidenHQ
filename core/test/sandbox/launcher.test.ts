@@ -101,6 +101,9 @@ const env = () => ({
   LAUNCHER_NET_SUBNET: NET.subnet,
   LAUNCHER_NET_GATEWAY: NET.gateway,
   SANDBOX_RUNTIME: "runc",
+  // The sweep (a check past its limit killed, a recreated gate rejoined) every second, not every five.
+  LAUNCHER_SWEEP_MS: "1000",
+  LAUNCHER_FORWARD_RETRY_MS: "100",
   LAUNCHER_APP_MEMBERS: `gate=${GATE},postgres=${PG}`,
   LAUNCHER_APP_POOL: POOL,
   LAUNCHER_CLAUDE_IMAGE: claudeImage,
@@ -115,8 +118,18 @@ const view = async (id: string) => (await runs()).find((r) => r.id === id);
 const resultOf = async (id: string) => RunResult.parse(await (await api(`/runs/${id}/result`)).json());
 const file = async (id: string, name: string) => api(`/runs/${id}/files/${name}`);
 
+// The launcher's own log, which a test may read (a line a test waits for), and the CI log still shows.
+let launcherLog = () => "";
 async function startLauncher() {
-  proc = Bun.spawn(["bun", "launcher/main.ts"], { cwd: core, env: env(), stdout: "ignore", stderr: "inherit" });
+  proc = Bun.spawn(["bun", "launcher/main.ts"], { cwd: core, env: env(), stdout: "ignore", stderr: "pipe" });
+  const lines: string[] = [];
+  launcherLog = () => lines.join("");
+  void (async () => {
+    for await (const chunk of proc.stderr as ReadableStream<Uint8Array>) {
+      process.stderr.write(chunk);
+      lines.push(new TextDecoder().decode(chunk));
+    }
+  })();
   await until("the launcher's health", async () => (await fetch(`http://127.0.0.1:${controlPort}/health`).catch(() => undefined))?.ok, 30_000);
 }
 
@@ -244,10 +257,12 @@ test("a container that never started is not running, and the same generation rec
 
 test("launcher restart forgets nothing it needs", async () => {
   const id = `${RUN}b`;
-  await put(id, session(id, "sleep=10;progress;checkpoint;result"));
+  await put(id, session(id, "progress;wait=r;checkpoint;result"));
+  await until("the box at its latch", async () => (await file(id, "at-r")).status === 200 || undefined, 60_000);
   killHard();
   await startLauncher();
   expect(await view(id)).toMatchObject({ state: "running", hasResult: false });
+  writeFileSync(join(outDir(state, id, 1), "go-r"), "1");
   const done = await exited(id);
   expect(done).toMatchObject({ exitCode: 0, hasResult: true });
   const r = await resultOf(id);
@@ -276,7 +291,8 @@ test("forwarder holds through a kernel restart", async () => {
   await kernel.stop();
   const before = kernel.seen.length;
   await put(id, session(id, "model"));
-  await Bun.sleep(20_000);
+  // The launcher holds the box's call (the kernel refuses the connection, as a restarting one does) and answers it only once the kernel is back.
+  await until("the launcher to hold the box's call", async () => launcherLog().includes("holding the call until it answers") || undefined, 60_000);
   expect(kernel.seen.length).toBe(before);
   await kernel.start(kernelPort);
   expect(await exited(id)).toMatchObject({ exitCode: 0 });

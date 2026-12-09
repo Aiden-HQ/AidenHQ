@@ -173,23 +173,31 @@ test("a build reaches no Docker socket, launcher state or entitlement, and a fai
     ...(linux ? [`RUN bun -e 'const r = await fetch("http://${NET.gateway}:8200/api/v1/models", { signal: AbortSignal.timeout(5000) }).catch(() => undefined); console.log("box listener", r?.status ?? "unreachable"); if (r?.ok) process.exit(1)'`] : []),
     "",
   ].join("\n"));
+  // Host networking and a required build secret are never granted.
+  const refusals = [["hostnet", "RUN --network=host true", "network.host is not allowed"], ["secret", "RUN --mount=type=secret,id=vault,required=true cat /run/secrets/vault", "secret vault: not found"]] as const;
+  for (const [name, run] of refusals) write(`${name}/Dockerfile`, `FROM ${BASE}\n${run}\n`);
+  // The Dockerfile buildx reads itself must be the commit's own file, never a link (to the launcher's key, say).
+  mkdirSync(join(work, "linked"), { recursive: true });
+  symlinkSync(join(state, "key"), join(work, "linked/Dockerfile"));
   git(work, "add", "-A");
   git(work, "commit", "-q", "-m", "probe");
   git(work, "push", "-q", bare, "main");
-  const ok = await built({ ...app, name: `${RUN}-probe`, path: "probe" });
+  // The builds are independent: they run side by side.
+  const [ok, ...rest] = await Promise.all([
+    built({ ...app, name: `${RUN}-probe`, path: "probe" }),
+    ...refusals.map(([name]) => images().image({ ...app, name: `${RUN}-${name}`, path: name }, undefined, { waitMs: 10 * 60_000 }).catch((x: unknown) => x)),
+    images().image({ ...app, name: `${RUN}-linked`, path: "linked" }, undefined, { waitMs: 60_000 }).catch((e: unknown) => e),
+  ]);
   expect(ok.image).toMatch(/^sha256:/);
+  refusals.forEach(([, , why], i) => {
+    expect(rest[i]).toBeInstanceOf(HostRefused);
+    expect(String(rest[i])).toContain("didn't build");
+    expect(String(rest[i])).toContain(why);
+  });
+  const linked = rest[refusals.length];
+  expect(String(linked)).toContain("Dockerfile is not a regular file");
+  expect(String(linked)).not.toContain(KEY);
 
-  // Host networking and a required build secret are never granted.
-  for (const [name, run, why] of [["hostnet", "RUN --network=host true", "network.host is not allowed"], ["secret", "RUN --mount=type=secret,id=vault,required=true cat /run/secrets/vault", "secret vault: not found"]] as const) {
-    write(`${name}/Dockerfile`, `FROM ${BASE}\n${run}\n`);
-    git(work, "add", "-A");
-    git(work, "commit", "-q", "-m", name);
-    git(work, "push", "-q", bare, "main");
-    const e = await images().image({ ...app, name: `${RUN}-${name}`, path: name }, undefined, { waitMs: 10 * 60_000 }).catch((x: unknown) => x);
-    expect(e).toBeInstanceOf(HostRefused);
-    expect(String(e)).toContain("didn't build");
-    expect(String(e)).toContain(why);
-  }
   // An image naming the launcher's own labels (it finds its boxes by them) never runs as an app; Docker Compose's are blanked
   // on the container, so it never passes for a release service.
   const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
@@ -203,16 +211,6 @@ test("a build reaches no Docker socket, launcher state or entitlement, and a fai
   await port.start(`${RUN}-composed`, 1, spec(labelled("com.docker.compose.project=aidenhq", `aidenhq-app/${RUN}-composed:t`))).catch(() => undefined);
   const project = sh("docker", ["ps", "-a", "--filter", `name=${RUN}-composed`, "--format", '{{.Names}}|{{.Label "com.docker.compose.project"}}']).trim();
   expect(project).toBe(`aidenhq-sbx-app-${RUN}-composed-g1|`);
-
-  // The Dockerfile buildx reads itself must be the commit's own file, never a link (to the launcher's key, say).
-  mkdirSync(join(work, "linked"), { recursive: true });
-  symlinkSync(join(state, "key"), join(work, "linked/Dockerfile"));
-  git(work, "add", "-A");
-  git(work, "commit", "-q", "-m", "linked");
-  git(work, "push", "-q", bare, "main");
-  const linked = await images().image({ ...app, name: `${RUN}-linked`, path: "linked" }, undefined, { waitMs: 60_000 }).catch((e: unknown) => e);
-  expect(String(linked)).toContain("Dockerfile is not a regular file");
-  expect(String(linked)).not.toContain(KEY);
 
   // A third-party module's app never reads the install's own repositories.
   expect(String(await images().image({ ...app, thirdParty: true, untrusted: true }, undefined, { waitMs: 60_000 }).catch((e: unknown) => e))).toContain("only from a public repository");

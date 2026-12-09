@@ -209,6 +209,7 @@ test("a patch is refused, deferred or left alone before anything is installed: u
     const out = (await s.run({ action: "patch", mode: "security", windowed: true })).outcome;
     assert.equal(out.refused, "deferred");
     assert.equal(realInstalls(h).length, 0);
+    assert.ok(!h.read().some((c) => /apt-get update/.test(c.cmd)), "outside the window nothing on the host is touched, not even the refresh");
     // The owner's own patch (not windowed) is not held to the window.
     assert.equal((await s.run({ action: "patch", mode: "security" })).outcome.ok, true);
   });
@@ -257,6 +258,14 @@ test("a reboot refuses a changed pending state, a shut window and a held dpkg lo
     const out = (await service(h).run({ action: "reboot", pending_id: pendingId({ ...REBOOT_STATE, boot_id: "another" }) })).outcome;
     assert.equal(out.ok, false);
     assert.equal(out.refused, "pending-changed");
+    assert.equal(rebooted(h), false);
+  });
+
+  await step("a reboot that names another host key is refused before rebooting", async () => {
+    const h = fakeHost();
+    const out = (await service(h).run({ action: "reboot", fingerprint: `SHA256:${"B".repeat(43)}` })).outcome;
+    assert.equal(out.ok, false);
+    assert.equal(out.refused, "host-key-changed");
     assert.equal(rebooted(h), false);
   });
 

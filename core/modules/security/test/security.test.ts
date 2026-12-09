@@ -7,11 +7,11 @@ import { validateDecl } from "../../../src/sources/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { record } from "../src/record.ts";
 import { parseResult } from "../src/result.ts";
-import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
 import { securityWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own ids and read only theirs.
-const fresh = sharedWorld(() => securityWorld(), async (w) => (await truncateModules(w, "security", "src_security"), await resetSettings(w)));
+const fresh = sharedWorld(() => securityWorld());
 let h: HostWorld;
 
 const FRESH = new Date().toISOString();

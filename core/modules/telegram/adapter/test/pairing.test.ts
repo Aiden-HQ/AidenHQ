@@ -1,6 +1,9 @@
 // The reserved pairing tools over MCP: a QR code, the two-step password, the linked account, and a password that is never echoed.
 import { adapterGuard, effectLedger, PAIR_CANCEL_TOOL, PAIR_START_TOOL, PAIR_STATUS_TOOL, PAIR_SUBMIT_TOOL, PairStarted, PairStatus, UNPAIR_TOOL } from "@aidenhq/core-sdk/adapter";
 import { generateKeyPairSync } from "node:crypto";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { createAuth } from "../src/auth.js";
 import { buildServer } from "../src/server.js";
@@ -13,7 +16,7 @@ import { connect, tmp } from "./helpers.js";
 const state = (s: Record<string, unknown>) => ({ _: "updateAuthorizationState", authorization_state: s });
 const user = { _: "user", id: 42, first_name: "Owner", last_name: "", usernames: { active_usernames: ["owner"] }, type: { _: "userTypeRegular" } };
 
-async function world() {
+async function world(o: { carried?: boolean } = {}) {
   const td = new FakeTd();
   td.on("requestQrCodeAuthentication", () => (td.emit(state({ _: "authorizationStateWaitOtherDeviceConfirmation", link: "tg://login?token=L1" })), { _: "ok" }));
   td.on("checkAuthenticationPassword", (r: { password: string }) => {
@@ -24,8 +27,10 @@ async function world() {
   td.on("getMe", user);
   const lines: string[] = [];
   const rec = (...a: unknown[]) => void lines.push(JSON.stringify(a));
-  const auth = createAuth({ configured: () => true, open: () => td, store: openStore(tmp("s.sqlite")), dataDir: "/nonexistent", log: { info: rec, warn: rec, error: rec }, exit: () => undefined });
-  td.emit(state({ _: "authorizationStateWaitPhoneNumber" }));
+  const dataDir = o.carried ? mkdtempSync(join(tmpdir(), "tg-pair-")) : "/nonexistent";
+  if (o.carried) mkdirSync(join(dataDir, "tdlib"));
+  const auth = createAuth({ configured: () => true, open: () => td, store: openStore(tmp("s.sqlite")), dataDir, log: { info: rec, warn: rec, error: rec }, exit: () => undefined });
+  if (!o.carried) td.emit(state({ _: "authorizationStateWaitPhoneNumber" }));
   const keys = generateKeyPairSync("ed25519");
   const guard = adapterGuard({ workspace: "w", connection: "telegram_account", publicKey: keys.publicKey, ledger: effectLedger(tmp("e.sqlite")), account: () => (auth.status().state === "ok" && auth.me() ? `telegram:${auth.me()!.user_id}` : undefined) });
   const send = sender({ td: () => auth.td(), me: () => auth.me(), excluded: new Set(), confirmations: confirmations(async () => undefined) });
@@ -42,6 +47,11 @@ test("a QR link, then the two-step password, then linked with the account a writ
   const started = PairStarted.parse(JSON.parse((await w.call(PAIR_START_TOOL)).text));
   expect(started).toMatchObject({ kind: "qr", value: "tg://login?token=L1", expires_in: 300, interval: 2 });
   expect(PairStatus.parse(JSON.parse((await w.call(PAIR_STATUS_TOOL)).text))).toEqual({ state: "waiting", step: { kind: "qr", value: "tg://login?token=L1" } });
+});
+
+test("a carried session reconnecting reads waiting over the pair status tool", async () => {
+  const w = await world({ carried: true });
+  expect(PairStatus.parse(JSON.parse((await w.call(PAIR_STATUS_TOOL)).text))).toEqual({ state: "waiting" });
 });
 
 test("the password step asks, a wrong password is refused in TDLib's words, the right one links, and no password is ever logged", async () => {

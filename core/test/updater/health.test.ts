@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { composeServices, createHealth, fileStore, publicPing, type HealthDeps } from "../../src/updater/index.ts";
 import { memFs } from "./world.ts";
 
-function setup(o: { free?: number[]; live?: () => boolean; ready?: boolean; deadman?: string | null; services?: () => { name: string; running: boolean; core: boolean }[] } = {}) {
+function setup(o: { free?: number[]; live?: () => boolean; ready?: boolean; deadman?: string | null; services?: () => { name: string; running: boolean; core: boolean }[]; reclaim?: () => Promise<void> } = {}) {
   const log: string[] = [];
   const store = fileStore("/var/lib/aidenhq/updater", memFs(log));
   const clock = { t: 1_000_000 };
@@ -17,6 +17,10 @@ function setup(o: { free?: number[]; live?: () => boolean; ready?: boolean; dead
     deadman: async () => o.deadman ?? null,
     ping: async (u) => void calls.push(`ping ${u}`),
     ...(o.services ? { services: async () => o.services?.() ?? [] } : {}),
+    ...(o.reclaim ? { reclaim: async () => {
+      calls.push("reclaim");
+      await o.reclaim?.();
+    } } : {}),
   };
   const health = createHealth(deps);
   const alerts = async () => (await store.alerts()).map((a) => a.id.split(":")[0]);
@@ -26,6 +30,22 @@ function setup(o: { free?: number[]; live?: () => boolean; ready?: boolean; dead
   };
   return { health, calls, alerts, at, store };
 }
+
+test("the Docker reclaim runs every four hours, and a failed one never stops the tick", async () => {
+  const w = setup({ deadman: "https://ping.example.test/x", reclaim: async () => {
+    throw new Error("boom");
+  } });
+  const reclaims = () => w.calls.filter((x) => x === "reclaim").length;
+  await w.health.tick();
+  await w.health.tick();
+  expect(reclaims()).toBe(1);
+  await w.at(3 * 60);
+  expect(reclaims()).toBe(1);
+  await w.at(60);
+  expect(reclaims()).toBe(2);
+  // The tick carried on past the failure: each later tick reached the dead-man ping.
+  expect(w.calls.filter((x) => x.startsWith("ping")).length).toBe(3);
+});
 
 test("free disk below the reserve prunes first, and alerts only if still low", async () => {
   const fixed = setup({ free: [5e9, 40e9] });

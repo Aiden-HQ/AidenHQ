@@ -1,7 +1,8 @@
 // Runs locally what CI would run for your diff: node scripts/ci-local.ts [--base <ref>] [--list]
-// The selection and each suite's command are CI's own (.github/ci/select.ts, areas.json, `run`); slow suites (`main: true`) run only on main. The diff is the merge-base with the base (default origin/main) plus uncommitted and untracked files. Supply-chain checks always run. --list prints the selection only.
+// The selection and each command are CI's own (.github/ci/select.ts, areas.json, `run`): the suites the diff touches and core's
+// affected flow tests (`select.ts core`, on the Postgres `cd core && bun run db` starts). The diff is the merge-base with the base (default origin/main) plus uncommitted and untracked files. Supply-chain checks always run. --list prints the selection only.
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,40 +23,52 @@ function changedFiles(mergeBase: string) {
 export function select(files: string[]) {
   const map: AreaMap = JSON.parse(readFileSync(join(root, ".github/ci/areas.json"), "utf8"));
   const sel = suitesFor(map, files);
-  return { ...sel, suites: map.suites.filter((s: Suite) => sel.names.includes(s.name) && !s.main) };
+  return { ...sel, suites: map.suites.filter((s: Suite) => sel.names.includes(s.name)) };
 }
 
 async function main() {
   const mergeBase = git("merge-base", base, "HEAD");
+  if (!list) {
+    // Shared copies are synced first, so the selection covers the diff this run leaves behind and drift never reaches CI.
+    const before = new Set(lines(git("diff", "--name-only")));
+    execFileSync("node", ["scripts/sync-shared.ts"], { cwd: root, stdio: "ignore" });
+    const synced = lines(git("diff", "--name-only")).filter((f: string) => !before.has(f));
+    if (synced.length) console.log(`sync-shared updated ${synced.length} copied file(s): commit them\n  ${synced.join("\n  ")}`);
+  }
   const files = changedFiles(mergeBase);
   const sel = select(files);
   console.log(`Diff against ${base} (merge-base ${mergeBase.slice(0, 12)}): ${files.length} file(s)`);
   console.log(sel.all ? `Every suite: ${sel.why}` : sel.names.length ? "Suites touched by the changed files" : "No suite needs testing");
-  for (const s of sel.suites) console.log(`  ${s.name}${s.job ? ` (CI job ${s.job})` : ""}: ${s.run ?? "bun run test"}`);
+  for (const s of sel.suites) console.log(`  ${s.name}: ${s.run ?? "bun run test"}`);
+
+  const install = (d: string) => {
+    console.log(`bun install in ${d}`);
+    execFileSync("bun", ["install", "--frozen-lockfile", "--ignore-scripts", "--silent"], { cwd: resolve(root, d), stdio: "inherit" });
+  };
+  // Bun's import graph needs core's dependencies to list the affected flows, as CI installs them before selecting.
+  const selectCore = (cmd: string) => execFileSync("node", [".github/ci/select.ts", cmd], { cwd: root, encoding: "utf8", env: { ...process.env, BASE: mergeBase } }).trim();
+  const scope = selectCore("core-scope");
+  if (!list && scope !== "none" && !existsSync(join(root, "core/node_modules"))) install("core");
+  const flows = scope === "none" ? [] : lines(selectCore("core"));
+  for (const f of flows) console.log(`  core flow ${f}`);
   console.log("  supply-chain (always): npm-age.ts, pins.ts");
   if (list) return;
 
-  // Shared code copied into the services is synced here so drift never reaches CI.
-  const before = new Set(lines(git("diff", "--name-only")));
-  execFileSync("node", ["scripts/sync-shared.ts"], { cwd: root, stdio: "ignore" });
-  const synced = lines(git("diff", "--name-only")).filter((f: string) => !before.has(f));
-  if (synced.length) console.log(`sync-shared updated ${synced.length} copied file(s): commit them\n  ${synced.join("\n  ")}`);
-
-  // `bun install` once per package (suites share kernel/); quick when nothing changed.
+  // `bun install` once per package; quick when nothing changed.
   const installs = new Set(sel.suites.length ? ["scripts"] : []);
   for (const s of sel.suites) {
     const dir = s.dir ?? s.name;
     for (const [, cd] of (s.run ?? "").matchAll(/cd (\S+) && bun install/g)) installs.add(join(dir, cd!));
     if (/^bun install|\) && bun install/.test(s.run ?? "")) installs.add(dir);
-    if (s.job === "modules") installs.add("kernel"); // module suites read the kernel's code, as CI's modules job installs it
-    if (["scripts", "kernel", "kernel/sdk"].includes(dir)) installs.add("kernel");
-    if (["kernel/sdk", "fixtures/twin"].includes(dir)) installs.add("kernel/sdk");
-    if (dir === "kernel") for (const d of ["modules/dispatch/service", "modules/github"]) installs.add(d); // the modules the kernel's tests import, as run-suites.sh installs them
   }
-  for (const d of installs) {
-    console.log(`bun install in ${d}`);
-    execFileSync("bun", ["install", "--frozen-lockfile", "--ignore-scripts", "--silent"], { cwd: resolve(root, d), stdio: "inherit" });
+  if (flows.length) installs.add("core");
+  // The flows CI drives in Chromium need the browser, and the phase 5 gate builds core/web: set both up as CI does.
+  if (flows.includes("./test/flows/phase5-gate.test.ts")) installs.add("core/web");
+  for (const d of installs) install(d);
+  if (flows.some((f) => readFileSync(join(root, "core", f), "utf8").includes("playwright-core"))) {
+    execFileSync("bunx", ["playwright-core", "install", "chromium-headless-shell"], { cwd: join(root, "core"), stdio: "inherit" });
   }
+  if (flows.length) console.log("Core flow tests run on the Postgres `cd core && bun run db` starts.");
 
   const tmp = mkdtempSync(join(tmpdir(), "ci-local-"));
   const shim = join(tmp, "bin");
@@ -71,6 +84,7 @@ async function main() {
   };
 
   const jobs = sel.suites.map((s: Suite) => ({ name: s.name, cwd: join(root, s.dir ?? s.name), cmd: s.run ?? "bun run test" }));
+  if (flows.length) jobs.push({ name: "core-pg#flows", cwd: join(root, "core"), cmd: `bun test --parallel=4 --timeout 30000 ${flows.join(" ")}` });
   jobs.push({ name: "supply-chain", cwd: root, cmd: `s=0; node modules/ci/template/.github/supply-chain/npm-age.ts ${mergeBase} HEAD || s=1; node modules/ci/template/.github/supply-chain/pins.ts ${mergeBase} HEAD || s=1; exit $s` });
   const run = (j: { name: string; cwd: string; cmd: string }) => new Promise<boolean>((done) => {
     const log = join(tmp, `${j.name.replace(/\W/g, "_")}.log`);

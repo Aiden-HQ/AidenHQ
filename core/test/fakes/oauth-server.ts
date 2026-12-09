@@ -6,11 +6,12 @@ import { createHash, randomBytes } from "node:crypto";
 // `openid`: the RFC 8414 address serves a catch-all HTML page and the metadata is only at the OpenID address.
 // `nested`: the code exchange nests the user's token under `authed_user` and a refresh answers it at the top level, as
 // Slack's user sign-in (oauth.v2.user.access) does.
+// `flatSignIn`: with `nested`, the code exchange also answers the user's token at the top level.
 // `sparse`: the authorization-server metadata omits response_types_supported (a field a sign-in never needs).
 // `noTokenType`: token answers omit token_type (what some vendors leave out).
 // `noRevoke`: the metadata advertises no revocation endpoint (a vendor that has none).
 // `revoked200`: a revoked refresh answers HTTP 200 with `{error}` (rather than a 400), as some vendors do.
-export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean; noRevoke?: boolean } = {}) {
+export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: boolean; flatSignIn?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean; noRevoke?: boolean } = {}) {
   const clients = new Map<string, string[]>();
   const codes = new Map<string, { client: string; redirect: string; challenge: string; scope: string }>();
   const refreshes = new Map<string, string>();
@@ -34,7 +35,7 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
     const token = pair(client);
     // Slack's dialect: a sign-in nests the user's token under authed_user; a refresh answers it flat.
     if (!o.nested) return token;
-    return grant === "refresh_token" ? { ok: true, ...token, token_type: "user" } : { ok: true, authed_user: token };
+    return grant === "refresh_token" || o.flatSignIn ? { ok: true, ...token, token_type: "user" } : { ok: true, authed_user: token };
   };
   const json = (body: unknown, status = 200) => Response.json(body, { status });
   const server = Bun.serve({
