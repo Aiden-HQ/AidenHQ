@@ -109,11 +109,18 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
   mkdirSync(tmp, { recursive: true, mode: 0o700 });
   // One fetch per repo at a time; bundles of the same repo wait for it. The queue is per cache directory, not per cache object: two
   // caches over one directory (a test's executor beside the kernel's) still never run git init or fetch on one bare repo together.
-  const locks = locksByRoot.get(root) ?? locksByRoot.set(root, new Map()).get(root)!;
+  const locks = locksByRoot.get(root) ?? new Map<string, Promise<unknown>>();
+  locksByRoot.set(root, locks);
   const serial = <T>(repo: string, f: () => Promise<T>): Promise<T> => {
     const prev = locks.get(repo) ?? Promise.resolve();
     const next = prev.catch(() => undefined).then(f);
     locks.set(repo, next);
+    const idle = () => {
+      if (locks.get(repo) !== next) return;
+      locks.delete(repo);
+      if (locks.size === 0) locksByRoot.delete(root);
+    };
+    next.then(idle, idle);
     return next;
   };
   const pathOf = (repo: string) => {
