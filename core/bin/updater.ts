@@ -3,7 +3,7 @@
 //   install [--exposure m] [--domain d] [--release r] [--one-click --setup-token-hash h] [--dry-run] [--uninstall]
 //   serve                                      the service (systemd runs it): socket, health loop, resume, route recovery
 //   link | reset <email>                       a new setup link, or a lost authenticator reset (inside the kernel container)
-//   status | update <release>                  the owner's own root verbs
+//   status | update <release> [--force]        the owner's own root verbs (`--force` re-runs the running release)
 //   restore-dump                               restore the one pre-upgrade dump
 //   backup                                     dump the database now (with its roles and release record) into the dumps folder
 //   restore <folder>                           restore a backup from another server: its dump, roles, record and master key
@@ -21,7 +21,7 @@ const flag = (name: string) => {
   if (!v || v.startsWith("--")) throw new Error(`${name} needs a value`);
   return v;
 };
-const usage = "usage: aidenhq-updater install | serve | link | reset <email> | status | update <release> | restore-dump | backup | restore <folder> | selftest [--dir <state dir>] | cutover --legacy-root <dir> --release <core-…> [--connections <file>] [--owner <email>] [--rollback] [--dry-run]";
+const usage = "usage: aidenhq-updater install | serve | link | reset <email> | status | update <release> [--force] | restore-dump | backup | restore <folder> | selftest [--dir <state dir>] | cutover --legacy-root <dir> --release <core-…> [--connections <file>] [--owner <email>] [--rollback] [--dry-run]";
 
 if (cmd === "selftest") {
   await fileStore(flag("--dir") ?? STATE_DIR).read();

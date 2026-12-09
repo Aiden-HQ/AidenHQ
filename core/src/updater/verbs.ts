@@ -46,14 +46,17 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         return 0;
       }
       case "update": {
-        const release = args[0];
-        if (!release) throw new Error("usage: aidenhq-updater update <release>");
+        const release = args.find((a) => !a.startsWith("--"));
+        const force = args.includes("--force");
+        if (!release) throw new Error("usage: aidenhq-updater update <release> [--force]");
         const { manifest, sha256 } = await w.verified(release, true);
-        const end = await withLock(w.dir, () => runUpgrade(w.host, w.store, manifest, { origin: "cli", manifestSha256: sha256 }));
+        // `--force` re-runs the running release: after `restore-dump` stopped it, the same release has no newer version to update to.
+        const end = await withLock(w.dir, () => runUpgrade(w.host, w.store, manifest, { origin: "cli", manifestSha256: sha256, force }));
         console.log(`${manifest.release}: ${end.phase}${end.why ? ` (${end.why})` : ""}`);
         return end.phase === "good" ? 0 : 1;
       }
       case "restore-dump": {
+        let restored = "";
         await withLock(w.dir, async () => {
           const s = await w.store.read();
           // The dump's own provenance, read before anything is dropped: a dump older than the last upgrade is restored as that release.
@@ -75,8 +78,9 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           if ((await exec(["mountpoint", "-q", w.paths.secrets])).code !== 0) clearFolder(w.paths.secrets);
           // The database is the one before the upgrade, so the record says the previous release runs (the attempted one is newer again).
           if (s) await w.store.write({ ...s, from, phase: "failed", last: "restored", why: `the pre-upgrade dump of ${from.release} was restored by hand`, at: new Date().toISOString() });
+          restored = from.release;
         });
-        console.log("the pre-upgrade dump is restored and the services are stopped; start a release with `aidenhq-updater update <release>`");
+        console.log(`the pre-upgrade dump is restored and the services are stopped; start ${restored} with \`aidenhq-updater update --force ${restored}\``);
         return 0;
       }
       case "backup": {
