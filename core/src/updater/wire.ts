@@ -298,12 +298,17 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       });
     },
     // The one-off containers and old images legacy's unit reclaimed every four hours; the build cache stays `cache`'s step
-    // above. Not under the updater lock (a container sweep takes minutes, and an apply's own prune already covers its images):
-    // a busy lock is why it is no lock's to take. Written beside state.json for the reclaim textfile.
+    // above. Under the lock as `prune` is: an upgrade's freshly pulled image is not yet in a container, and its `until` filter
+    // reads the image's build time, so a busy lock skips the round rather than race the upgrade. Written beside state.json for
+    // the reclaim textfile.
     reclaim: async () => {
-      const out = await reclaimDocker({ run: exec, now: Date.now });
-      const next: ReclaimState = { last_run: out.last_run, last_success: out.last_success ?? (await reclaimState(dir))?.last_success ?? null, removed_containers: out.removed_containers, removed_images: out.removed_images, reclaimed_bytes: out.reclaimed_bytes };
-      writeWhole(reclaimStateFile(dir), `${JSON.stringify(next)}\n`);
+      await withLock(dir, async () => {
+        const out = await reclaimDocker({ run: exec, now: Date.now });
+        const next: ReclaimState = { last_run: out.last_run, last_success: out.last_success ?? (await reclaimState(dir))?.last_success ?? null, removed_containers: out.removed_containers, removed_images: out.removed_images, reclaimed_bytes: out.reclaimed_bytes };
+        writeWhole(reclaimStateFile(dir), `${JSON.stringify(next)}\n`);
+      }).catch((e: unknown) => {
+        if (!(e instanceof Busy)) throw e;
+      });
     },
     live: async () => good(await probe().get("http://127.0.0.1:3121/live")),
     ready: async () => good(await probe().get("http://127.0.0.1:3121/ready")),
