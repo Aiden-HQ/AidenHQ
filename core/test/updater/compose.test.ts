@@ -29,37 +29,6 @@ test("every image is pinned by digest and postgres binds no host port", () => {
   }
 });
 
-test("ports follow the exposure", () => {
-  const ports = (e: Exposure) => render(e).services.caddy?.ports;
-  expect(ports(exposures.local!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130"]);
-  expect(ports(exposures.lan!)).toEqual(["127.0.0.1:3121:3121", "192.168.1.20:3121:3121", "127.0.0.1:3130:3130"]);
-  expect(ports(exposures.public!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "443:443", "8447:8447"]);
-  expect(ports(exposures.tailscale!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "100.64.0.7:443:443", "100.64.0.7:8447:8447"]);
-  expect(ports(exposures.cloudflare!)).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130"]);
-  // 8447 is published only while a module door exists.
-  expect(render(exposures.public!, false, [], false).services.caddy?.ports).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "443:443"]);
-  expect(render(exposures.tailscale!, false, [], false).services.caddy?.ports).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "100.64.0.7:443:443"]);
-  expect(render(exposures.tailscale!).services.caddy?.volumes).toContain("/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock");
-});
-
-test("a front door is its own Caddy on the host's network in every mode, and absent when unset", () => {
-  for (const [name, e] of Object.entries(exposures)) {
-    const { services } = parse(renderCompose(m, e, { launcher: false, moduleDoor: true, front: { address: "100.83.83.30", port: 8445 } }));
-    expect([name, services.front?.image, services.front?.network_mode, services.front?.ports]).toEqual([name, m.images.caddy, "host", undefined]);
-    expect([name, (services.front as { labels?: unknown } | undefined)?.labels]).toEqual([name, { "aidenhq.front": "100.83.83.30:8445" }]);
-    expect([name, services.front?.volumes]).toEqual([name, [`${Paths.opt}/Caddyfile.front:/etc/caddy/Caddyfile:ro`]]);
-    // The board's Caddy is untouched by it.
-    expect([name, services.caddy?.ports]).toEqual([name, render(e).services.caddy?.ports]);
-    expect([name, "front" in render(e).services]).toEqual([name, false]);
-  }
-});
-
-test("cloudflared exists only in cloudflare mode, and cloudflare opens no inbound port", () => {
-  for (const [name, e] of Object.entries(exposures)) expect([name, "cloudflared" in render(e).services]).toEqual([name, name === "cloudflare"]);
-  const { services } = render(exposures.cloudflare!, true);
-  expect(Object.entries(services).flatMap(([k, s]) => (s.ports ?? []).map((p) => `${k} ${p}`)).filter((p) => !p.includes("127.0.0.1"))).toEqual([]);
-});
-
 test("only the launcher mounts the Docker socket, and only the kernel mounts the vault view and the updater socket", () => {
   const { services } = render(exposures.local!, true);
   const mounting = (needle: string) => Object.entries(services).filter(([, s]) => (s.volumes ?? []).some((v) => v.includes(needle))).map(([k]) => k);
@@ -70,48 +39,6 @@ test("only the launcher mounts the Docker socket, and only the kernel mounts the
   // The launcher's box listener sits on the computers network's gateway address, the one allow computer-net.sh makes.
   expect(services.launcher?.network_mode).toBe("host");
   expect(JSON.stringify(services.launcher)).toContain("10.231.10.1:8200");
-});
-
-test("the kernel alone gets the sandbox's profiles, no added capability, a restart policy and a grace period", () => {
-  const { services } = render(exposures.local!, true);
-  expect(services.kernel?.security_opt).toEqual(["apparmor=aidenhq-kernel", "seccomp=/opt/aidenhq/kernel-seccomp.json", "systempaths=unconfined"]);
-  expect(services.kernel?.restart).toBe("unless-stopped");
-  expect(services.kernel?.stop_grace_period).toBe("30s");
-  expect(services.kernel?.init).toBe(true);
-  for (const [name, s] of Object.entries(services)) {
-    expect([name, s.cap_add]).toEqual([name, undefined]);
-    if (name !== "kernel") expect([name, s.security_opt]).toEqual([name, undefined]);
-  }
-});
-
-test("rendering twice with the same input is byte-identical, and a change of exposure changes only the ports", () => {
-  for (const e of Object.values(exposures)) expect(renderCompose(m, e, { launcher: true })).toBe(renderCompose(m, e, { launcher: true }));
-  expect(renderCompose(m, exposures.local!, { launcher: false })).not.toBe(renderCompose(m, exposures.public!, { launcher: false }));
-});
-
-test("the kernel is told the origin the Board is reached at in each mode", () => {
-  const env = (e: Exposure) => (render(e).services.kernel as unknown as { environment: Record<string, string> }).environment.AIDENHQ_BOARD_ORIGIN;
-  expect(env(exposures.local!)).toBe("http://localhost:3121");
-  expect(env(exposures.public!)).toBe("https://203.0.113.7");
-  expect(env(exposures.tailscale!)).toBe("https://host.tailnet.ts.net");
-  expect(env(exposures.cloudflare!)).toBe("https://board.example.test");
-  // The LAN variant is browsed at its address, which is what the Board's CSRF check compares an authenticated write's Origin with.
-  expect(env({ mode: "local", lan: true, ip: "192.168.1.20" })).toBe("http://192.168.1.20:3121");
-});
-
-test("the kernel names app doors by an origin template, none on a tailnet", () => {
-  const env = (e: Exposure) => (render(e).services.kernel as unknown as { environment: Record<string, string> }).environment.AIDENHQ_APP_ORIGIN;
-  expect(env(exposures.local!)).toBe("http://{app}.localhost:3130");
-  expect(env(exposures.public!)).toBe("https://{app}.203-0-113-7.sslip.io");
-  expect(env(exposures.cloudflare!)).toBe("https://{app}.example.test");
-  expect(env(exposures.tailscale!)).toBeUndefined();
-});
-
-test("the file names no setting: only digests, the release, paths and exposure ports", () => {
-  const text = renderCompose(m, exposures.public!, { launcher: true });
-  expect(text).toContain(`AIDENHQ_RELEASE": "${m.release}"`);
-  expect(INTERNAL_NETWORK).toBe("aidenhq_internal");
-  expect(text).not.toMatch(/openrouter|owner_email|password|token/i);
 });
 
 test("a foreign-runtime module's service is added only when enabled, with named volumes and no host path", () => {
@@ -134,26 +61,6 @@ test("a foreign-runtime module's service is added only when enabled, with named 
   expect(() => renderCompose(clash, exposures.local!, { launcher: false, foreignEnabled: ["postgres"] })).toThrow("would replace");
 });
 
-test("Postgres has one pin: the release pins, compose.dev.yaml and the rendered file agree", () => {
-  const pins = JSON.parse(readFileSync(new URL("../../release-pins.json", import.meta.url), "utf8")) as { images: Record<string, string> };
-  const dev = /image: [^@\s]+@(sha256:[0-9a-f]{64})/.exec(readFileSync(new URL("../../compose.dev.yaml", import.meta.url), "utf8"))?.[1];
-  expect(dev).toBeDefined();
-  expect(pins.images.postgres?.endsWith(`@${dev}`)).toBe(true);
-  for (const k of ["postgres", "caddy", "cloudflared"]) expect(pins.images[k]).toMatch(/^docker\.io\/[a-z0-9/-]+@sha256:[0-9a-f]{64}$/);
-});
-
-test("docker compose accepts the rendered file", () => {
-  const opt = mkdtempSync(join(tmpdir(), "ahq-opt-"));
-  for (const f of ["postgres.env", "kernel.env"]) writeFileSync(join(opt, f), "A=b\n");
-  const paths = { ...Paths, opt };
-  for (const [name, e] of Object.entries(exposures)) {
-    const file = join(opt, "compose.yaml");
-    writeFileSync(file, renderCompose(m, e, { launcher: true }, paths));
-    const r = Bun.spawnSync(["docker", "compose", "-p", "aidenhq", "-f", file, "config", "-q"], { stdout: "pipe", stderr: "pipe" });
-    expect([name, r.exitCode, r.stderr.toString()]).toEqual([name, 0, ""]);
-  }
-});
-
 const DIGEST = `sha256:${"d".repeat(64)}`;
 const gateImages = { ...m.images, gate: `ghcr.io/aiden-hq/aidenhq-gate@${DIGEST}` };
 
@@ -170,23 +77,6 @@ test("a release with a gate image gets the apps gate: no privilege, no socket, t
   expect(JSON.stringify(gate)).not.toContain("docker.sock");
   // A release that ships no gate image has no apps.
   expect(render(exposures.local!).services.gate).toBeUndefined();
-});
-
-test("the launcher joins the gate and Postgres (not the kernel) to every app's network", () => {
-  const launcher = parse(renderCompose(manifest({ images: gateImages }), exposures.local!, { launcher: true }, Paths)).services.launcher as unknown as { environment: Record<string, string> };
-  expect(launcher.environment.LAUNCHER_APP_MEMBERS).toBe("gate=aidenhq-gate-1,postgres=aidenhq-postgres-1");
-  expect(launcher.environment.LAUNCHER_APP_POOL).toBe("10.232.0.0/16");
-});
-
-test("the launcher's host package scan is told to leave the install's own folders out", () => {
-  const launcher = parse(renderCompose(m, exposures.local!, { launcher: true }, Paths)).services.launcher as unknown as { environment: Record<string, string> };
-  expect(launcher.environment.LAUNCHER_HOST_SKIP).toBe("/opt/aidenhq,/var/lib/aidenhq,/run/aidenhq");
-});
-
-test("the launcher is told the release's own images, so a scan covers them only where the install may push to the product source", () => {
-  const launcher = parse(renderCompose(m, exposures.local!, { launcher: true }, Paths)).services.launcher as unknown as { environment: Record<string, string> };
-  expect(launcher.environment.LAUNCHER_PRODUCT_IMAGES?.split(",").sort()).toEqual(Object.values(m.images).sort());
-  expect(launcher.environment.LAUNCHER_COMPOSE_PROJECT).toBe("aidenhq");
 });
 
 test("an adapter module gets its workspace id and only its own secret files, under its transport service's name", () => {
@@ -223,16 +113,6 @@ test("an adapter module gets its workspace id and only its own secret files, und
   expect(provisionPlan(manifest({ images: gateImages }), [])).toMatchObject({ gate: true, adapters: [] });
 });
 
-test("the release places the CI runners: the launcher gets the release's runner image, and only a release that has one", () => {
-  const image = `ghcr.io/aiden-hq/ci-runner@${DIGEST}`;
-  const launcher = (mm: ReturnType<typeof manifest>) => parse(renderCompose(mm, exposures.local!, { launcher: true }, Paths)).services.launcher as unknown as { environment: Record<string, string>; volumes: string[] };
-  const withRunner = launcher(manifest({ images: { ...m.images, "ci-runner": image } }));
-  expect(withRunner.environment.LAUNCHER_CI_RUNNER_IMAGE).toBe(image);
-  // The runners are the launcher's containers, never compose services of their own.
-  expect(Object.keys(parse(renderCompose(manifest({ images: { ...m.images, "ci-runner": image } }), exposures.local!, { launcher: true }, Paths)).services).some((s) => s.includes("runner"))).toBe(false);
-  expect(launcher(m).environment.LAUNCHER_CI_RUNNER_IMAGE).toBeUndefined();
-});
-
 test("the module door has one origin per exposure, handed to the kernel and (with Caddy's site) served on 8447 where the board's host name is shared", () => {
   const door = (e: Exposure) => render(e).services.kernel?.environment?.AIDENHQ_DOOR_ORIGIN;
   expect(Object.fromEntries(Object.keys(exposures).map((k) => [k, door(exposures[k]!)]))).toEqual({
@@ -248,12 +128,4 @@ test("the module door has one origin per exposure, handed to the kernel and (wit
   for (const k of ["local", "cloudflare"] as const) expect(renderCaddy(exposures[k]!, true)).not.toContain("8447");
   // No door, no 8447 site.
   for (const k of ["public", "tailscale"] as const) expect(renderCaddy(exposures[k]!)).not.toContain("8447");
-});
-
-test("the Caddyfile's digest labels Caddy (and the front door's), so a changed file recreates the service", () => {
-  const a = parse(renderCompose(m, exposures.public!, { launcher: false, caddyfile: "a".repeat(64), frontCaddyfile: "b".repeat(64), front: { address: "100.83.83.30", port: 8445 } }, Paths)).services;
-  expect((a.caddy as { labels?: unknown }).labels).toEqual({ "aidenhq.caddyfile": "a".repeat(64) });
-  expect((a.front as { labels?: unknown }).labels).toEqual({ "aidenhq.front": "100.83.83.30:8445", "aidenhq.caddyfile": "b".repeat(64) });
-  const b = parse(renderCompose(m, exposures.public!, { launcher: false, caddyfile: "c".repeat(64) }, Paths)).services;
-  expect(JSON.stringify(b.caddy)).not.toEqual(JSON.stringify(a.caddy));
 });

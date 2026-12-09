@@ -22,8 +22,8 @@ function probeDir(): string {
   return root;
 }
 
-test("the owner turns a running module off and on again, and its code, tools and subscriptions follow without a restart", async () => {
-  h = await hostWorld({ dirs: { official: probeDir() } });
+test("the owner turns a running module off and on again, its code, tools and subscriptions following without a restart, and a module off at start starts when the owner turns it on", async () => {
+  h = await hostWorld({ dirs: { official: probeDir() }, livenessMs: 30_000 });
   const w = h;
   const save = async (on: boolean) => {
     const subject = { kind: "module" as const, module: "probe" };
@@ -54,15 +54,10 @@ test("the owner turns a running module off and on again, and its code, tools and
     return s.loaded && s.worker === "official" && s.tools > 0 && s.subs.length === 1;
   });
   expect(await probe(w, [])).toMatchObject({ ok: true });
-}, 60_000);
 
-test("a module off at start starts when the owner turns it on", async () => {
-  // The restart's liveness too: a cold worker start may take longer than the restart's default second.
-  h = await hostWorld({ dirs: { official: probeDir() }, livenessMs: 30_000 });
-  const w = h;
+  // A module off at start starts when the owner turns it on: the first kernel's off is what the next start finds.
   const subject = { kind: "module" as const, module: "probe" };
-  const cur = (await w.core.settings.read(w.ws, [subject]))[0];
-  await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject, value: { on: false }, base: cur?.rev ?? 0 }], "board");
+  await save(false);
   await until("the module stops", async () => !w.host.registry.modules.has("probe"));
   // The next start finds it off: its code is never read into the registry.
   const second = await w.restart();
@@ -77,7 +72,7 @@ test("a module off at start starts when the owner turns it on", async () => {
   const r = await host.workers.invoke("probe", "tool:probe.run", { steps: [] }, 10_000, { bound: { connection: "probe", account: "default" } });
   expect(r).toMatchObject({ ok: true });
   expect(await subs()).toEqual(["on_note"]);
-}, 60_000);
+}, 90_000);
 
 test("a module refused at start keeps its subscription's place and id, and takes up what was logged meanwhile when it loads", async () => {
   const dir = probeDir();

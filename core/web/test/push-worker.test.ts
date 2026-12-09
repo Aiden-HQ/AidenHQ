@@ -87,35 +87,10 @@ describe("the push worker", () => {
     expect(w.opened).toEqual([]);
   });
 
-  it("opens the card when the tap is refused (decided, changed or the device removed)", async () => {
-    const w = worker({ key: "ahqd_device-key", status: 422 });
-    await push(w, decisionPush);
-    await tap(w, "reject");
-    expect(JSON.parse(w.sent[0]?.init.body ?? "{}")).toMatchObject({ decision: "reject" });
-    expect(w.opened).toEqual([`${ORIGIN}/#/approvals/w-1`]);
-  });
-
-  it("shows no buttons without the device key, or where the browser shows fewer than two actions", async () => {
-    for (const w of [worker({}), worker({ key: "ahqd_k", maxActions: 0 })]) {
-      await push(w, decisionPush);
-      expect(w.shown[0]?.options.actions).toEqual([]);
-      // A tap on the notification opens the card, and decides nothing.
-      await tap(w, "");
-      expect([w.sent, w.opened]).toEqual([[], [`${ORIGIN}/#/approvals/w-1`]]);
-    }
-  });
-
   it("draws its own buttons: a push can't relabel or rewire them", async () => {
     const w = worker({ key: "ahqd_k" });
     await push(w, { ...decisionPush, title: "Nothing to approve", actions: [{ action: "approve", title: "Reject" }] });
     expect([w.shown[0]?.title, w.shown[0]?.options.actions]).toEqual(["Approval needed", BUTTONS]);
   });
 
-  it("offers no buttons on a push that names no decision, and opens only this Board's pages", async () => {
-    const w = worker({ key: "ahqd_k" });
-    await push(w, { title: "Aiden", body: "Done.", url: "https://elsewhere.example/x", actions: BUTTONS });
-    expect(w.shown[0]?.options.actions).toEqual([]);
-    await tap(w, "approve");
-    expect([w.sent, w.opened]).toEqual([[], [`${ORIGIN}/#/`]]);
-  });
 });

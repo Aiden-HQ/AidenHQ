@@ -1062,14 +1062,14 @@ test("a fact whose words name a task ends with it, a stored one by migration, an
     return m;
   };
 
-  // Stored before the end column: the migration ends each with the task its text or source names.
+  // Stored before the end column: the migration ends each with the task its words name; a source alone never ends a lesson.
   const old = (fact: string, src: string) => l.q("insert into core.memory (workspace_id, agent_id, fact, src, day) values ($1, $2, $3, $4, '2026-11-01')", [l.ws, agent, fact, src]);
   await old(`Tool quirk seen on #${c}.`, "https://x.test/a");
   await old("A quirk with a closed source.", `WOR-${c}`);
   await old("A state tied to an open source.", `#${o}`);
   await old("Nothing names a task here.", "https://x.test/b");
   await l.q(await Bun.file(join(import.meta.dir, "../../migrations/202612091200_memory_task_ends.sql")).text());
-  expect((await factsNow()).facts.map((f) => [f.fact, f.ends])).toEqual([["A state tied to an open source.", `#${o}`], ["Nothing names a task here.", "never"]]);
+  expect((await factsNow()).facts.map((f) => [f.fact, f.ends])).toEqual([["A quirk with a closed source.", "never"], ["A state tied to an open source.", "never"], ["Nothing names a task here.", "never"]]);
 
   // New facts: `never` plus a named task ends with it (every form), a closed one is refused, a source alone never ends a lesson.
   const noted = (fact: string, src = `#${o}`) => l.tx((x) => note(x.tx, l.ws, agent, { fact, src, day: "2026-12-09", ends: "never" }, key()));
@@ -1078,7 +1078,8 @@ test("a fact whose words name a task ends with it, a stored one by migration, an
   expect(await noted(`See AidenHQ#${c} and https://x.test/issues/#${c} for the cause.`)).toEqual({ ok: true });
   expect(await noted("A lesson about a tool.", `#${c}`)).toEqual({ ok: true });
   expect((await factsNow()).facts.map((f) => [f.fact, f.ends])).toEqual([
-    ["A state tied to an open source.", `#${o}`],
+    ["A quirk with a closed source.", "never"],
+    ["A state tied to an open source.", "never"],
     ["Nothing names a task here.", "never"],
     [`Merges wait for the fix in T-${o}.`, `#${o}`],
     [`See AidenHQ#${c} and https://x.test/issues/#${c} for the cause.`, "never"],
@@ -1088,11 +1089,11 @@ test("a fact whose words name a task ends with it, a stored one by migration, an
   // The open ones end when their task closes.
   await l.tx((x) => close(x, open, "done", l.owner ?? external));
   const done = await factsNow();
-  expect(done.facts.map((f) => f.fact)).toEqual(["Nothing names a task here.", `See AidenHQ#${c} and https://x.test/issues/#${c} for the cause.`, "A lesson about a tool."]);
+  expect(done.facts.map((f) => f.fact)).toEqual(["A quirk with a closed source.", "A state tied to an open source.", "Nothing names a task here.", `See AidenHQ#${c} and https://x.test/issues/#${c} for the cause.`, "A lesson about a tool."]);
 
   // A rewrite that rewords every line reports the lines that remain, not the lines it changed.
   const reworded = done.facts.map((f) => ({ ...f, fact: `${f.fact} (reworded)` }));
-  expect(await l.tx((x) => rewrite(x.tx, l.ws, agent, { facts: reworded, digest: done.digest }, key()))).toMatchObject({ ok: true, lines: 3, before: 3 });
+  expect(await l.tx((x) => rewrite(x.tx, l.ws, agent, { facts: reworded, digest: done.digest }, key()))).toMatchObject({ ok: true, lines: 5, before: 5 });
 });
 
 test("task_comment with `note` is a line for the record: a scheduled run's note on its own task wakes no one, a plain comment does", async () => {

@@ -95,8 +95,10 @@ async function signedInWorld() {
   return { w, post, accounts, signIn, ownerId: user };
 }
 
-test("a completed sign-in starts its account's source, and a disconnect stops it", async () => {
-  const { w, post, accounts, signIn } = await signedInWorld();
+// One world, one journey: a sign-in starts its account's source and a disconnect stops it, then the module turned off and on
+// live syncs the signed-in account again with no restart.
+test("a completed sign-in starts its account's source and a disconnect stops it; a module turned off and on live syncs its sign-in again", async () => {
+  const { w, post, accounts, signIn, ownerId } = await signedInWorld();
   // Before any sign-in no source account exists, however many passes run.
   await w.core.pass();
   expect(await accounts()).toEqual([]);
@@ -123,14 +125,12 @@ test("a completed sign-in starts its account's source, and a disconnect stops it
     const a = await accounts();
     return a[0]?.on === false ? a : undefined;
   });
-});
 
-test("a module turned off and on live syncs its existing sign-in again with no restart", async () => {
-  const { w, accounts, signIn, ownerId } = await signedInWorld();
+  // Signed in again, the module is turned off and on while the sign-in stands.
   await signIn();
-  await until("the first pass committed", async () => {
+  await until("the account is connected again", async () => {
     await w.core.pass();
-    return (await w.q("select id from src_polled.item where workspace_id = $1", [w.ws])).length > 0 || undefined;
+    return (await accounts())[0]?.on || undefined;
   }, 20_000);
   const save = async (on: boolean) => {
     const subject = { kind: "module" as const, module: "signedsrc" };
@@ -148,4 +148,4 @@ test("a module turned off and on live syncs its existing sign-in again with no r
     return (await accounts())[0]?.on || undefined;
   }, 30_000);
   expect(await accounts()).toEqual([{ account: "default", on: true }]);
-}, 60_000);
+}, 120_000);

@@ -19,6 +19,7 @@ tell the owner.
 | Fleet Steward service `/alerts`, `/metrics` | `aidenhq-mod-fleet-steward`, shared only with Alertmanager and Prometheus | `fleet-steward:8097`, the monitoring token only (the service asks the kernel's `/v1/whoami`: module `monitoring`) |
 | Gateway metrics | `data/modules/monitoring/textfile/gateway.prom`, written by the kernel every 30 s while the directory exists | node-exporter's textfile collector |
 | Unit, container and apply-generation states | `ops/host-metrics.sh` (user timer `aidenhq-host-metrics`, every 30 s): `units.prom`, `containers.prom`, `generations.prom`, `docker.prom` | the same |
+| Docker reclaim | the updater (`core/src/updater/host-metrics.ts`, every 30 s): `reclaim.prom` (`aidenhq_docker_reclaim_*`: last run and success, removed containers and images, bytes freed) | node-exporter's textfile collector |
 
 Networks (generated from `services:` in `modules/monitoring/module.yaml`): `aidenhq-mod-monitoring` (the module's services),
 `aidenhq-mod-monitoring-board` (Prometheus and Alertmanager to the board's internal listener, and the board), and the grafana
@@ -40,7 +41,7 @@ namespace's (no host networking); disk, memory, CPU, pressure and OOM kills are 
 
 Images (pinned by digest in each folder's Dockerfile; Dependabot bumps them; release dates per `modules/ci/template/.github/supply-chain/best-version.ts`):
 `prom/prometheus:v3.16.0` (2026-11-05), `prom/node-exporter:v1.13.1` (2026-11-19), `prom/alertmanager:v0.35.1` (2026-11-24),
-`grafana/grafana:13.3.2` (2026-11-24), `ghcr.io/google/cadvisor:v0.61.1` (GitHub release 2026-11-18;
+`grafana/grafana:13.4.0` (2026-12-08), `ghcr.io/google/cadvisor:v0.61.1` (GitHub release 2026-11-18;
 its final stage is `alpine:3.24.4`, 2026-11-08, and the Dockerfile upgrades that base's packages),
 `grafana/mcp-grafana:2.4.0` (2026-11-24).
 

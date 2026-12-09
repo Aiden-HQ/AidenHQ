@@ -1,15 +1,14 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { churn, diffOf } from "../src/churn.ts";
-import { githubWorld, type GithubWorld } from "../../../test/github-world.ts";
+import { githubPool, type GithubWorld } from "../../../test/github-world.ts";
 
 // Churn: how much of a merged PR's code a later PR rewrites within 30 days (pure), and the module's pass over merge events,
 // which reads the PR's files from GitHub once and appends `code.added` / `code.rewritten` carrying the merge time. Synthetic data.
 
 let g: GithubWorld | undefined;
-afterEach(async () => {
-  await g?.close();
-  g = undefined;
-}, 30_000);
+// One world per configuration, reset between tests (a boot is a second): each test owns its tasks, repos and branches.
+const pool = githubPool();
+afterAll(() => pool.closeAll(), 30_000);
 
 const patch = (start: number, removed: string[], added: string[]) => `@@ -${start},${removed.length} +${start},${added.length} @@\n${[...removed.map((l) => `-${l}`), ...added.map((l) => `+${l}`)].join("\n")}`;
 const file = (filename: string, p: string, status = "modified") => ({ filename, status, patch: p });
@@ -45,7 +44,7 @@ test("a removal that is not the text the patch tracked there is no one's rewrite
 });
 
 test("a merge event only queues the PR; the tick counts it from the merge commit's files and recounts the window, whatever order the merges came in", async () => {
-  g = await githubWorld();
+  g = await pool.get("bare");
   const w = g;
   const now = Date.now();
   const prs: Record<string, { merged_at: string; sha: string; files: unknown[] }> = {
@@ -88,7 +87,7 @@ test("a merge event only queues the PR; the tick counts it from the merge commit
 }, 120_000);
 
 test("a recount drops a stale rewrite row of the window; a failing read waits longer each time; a tick in a busy batch still counts", async () => {
-  g = await githubWorld();
+  g = await pool.get("bare");
   const w = g;
   const merged_at = new Date(Date.now() - 86_400_000).toISOString();
   let fail = true;
@@ -125,7 +124,7 @@ test("a recount drops a stale rewrite row of the window; a failing read waits lo
 }, 120_000);
 
 test("a rebase merge of several commits reads the PR's files, not just the last commit's", async () => {
-  g = await githubWorld();
+  g = await pool.get("bare");
   const w = g;
   const merged_at = new Date(Date.now() - 86_400_000).toISOString();
   const seen: string[] = [];

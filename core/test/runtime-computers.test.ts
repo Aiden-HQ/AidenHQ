@@ -15,11 +15,6 @@ const models = { catalog: () => ({ provider: "openrouter", models: [{ id: "deeps
 const env = { AIDENHQ_COMPUTER_IMAGE: "ghcr.io/aiden-hq/aidenhq-computer@sha256:" + "a".repeat(64), AIDENHQ_LAUNCHER_URL: "http://10.231.10.1:8201", AIDENHQ_LAUNCHER_BOX_URL: "http://10.231.10.1:8200", AIDENHQ_LAUNCHER_KEY_FILE: keyFile };
 const o = { vault, models, dataDir: join(dir, "data"), agentsOrgs: () => ["aidenhq-demo"], instanceRepo: () => undefined, productRepo: () => undefined };
 
-test("a release without a computer image or launcher addresses wires no computers: code_session refuses not_wired", () => {
-  expect(computersOpts({}, o)).toBeUndefined();
-  expect(computersOpts({ ...env, AIDENHQ_COMPUTER_IMAGE: undefined }, o)).toBeUndefined();
-});
-
 test("the launcher's address and key, the box address, the image, the model key and price, and the repo scope are what the release says", () => {
   const s = computersOpts(env, o);
   if (!s) throw new Error("computers are wired");

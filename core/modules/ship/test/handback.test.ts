@@ -1,14 +1,13 @@
-import { afterEach, expect, test } from "bun:test";
-import { shipWorld, type ShipWorld } from "./world.ts";
+import { expect, test } from "bun:test";
+import { sharedWorld } from "../../../test/shared-world.ts";
+import { resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
 
 // A member hands a PR to Ship with the `ship` label or `/ship` alone on a comment's first line, and takes it back by removing
 // the label (legacy handoff.ts): the adoption ends, its fix tasks are told, and only a fresh hand-off adopts it again.
 
-let h: ShipWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-});
+// One world for the file, reset before each journey.
+const fresh = sharedWorld(() => shipWorld(), resetShipWorld);
+let h: ShipWorld;
 
 let pos = 5_000;
 const REPO = "acme/api";
@@ -23,7 +22,7 @@ const state = async (x: ShipWorld) => (await x.db.owner.pool.query("select state
 const ship = { defaults: "cautious", repos: { [REPO]: "cautious" } };
 
 test("a comment adopts only with /ship alone on its first line", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ checks: { state: "red", failing: 1 } });
   await feed(h, event("issue_comment.created", { number: 9, pr: true }, { author: "maya", text: "/ship is not ready yet" }));
@@ -34,7 +33,7 @@ test("a comment adopts only with /ship alone on its first line", async () => {
 });
 
 test("a member removing the ship label hands the PR back: its fix tasks are told, a reopen keeps it back, and a new label adopts it again", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ checks: { state: "red", failing: 1 } });
   await feed(h, event("pull_request.labeled", { number: 9, label: "ship", actor: "maya" }));
@@ -59,7 +58,7 @@ test("a member removing the ship label hands the PR back: its fix tasks are told
 });
 
 test("a task's own PR is not handed back by a label removal", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ task: "t7", checks: { state: "red", failing: 1 } });
   await feed(h, event("pull_request.opened", { number: 9, head: "h1" }, { author: "aidenhq[bot]" }));

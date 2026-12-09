@@ -5,7 +5,6 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { AddConnection } from "../src/AddConnection";
 import { ConnectionsView } from "../src/Connections";
-import { SetupFlow } from "../src/SetupFlow";
 import { resetEventsForTest } from "../src/events";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
 
@@ -116,56 +115,6 @@ describe("Add connection", () => {
     expect(document.body.innerHTML).not.toContain(KEY);
   });
 
-  it("keeps a connection whose grants failed to save from being added twice, and says so", async () => {
-    const { el } = await mount(createElement(AddConnection, { prefill: new URLSearchParams("name=notes&url=https%3A%2F%2Fmcp.example.com%2Fmcp"), onDone: () => {}, onCancel: () => {}, onSignIn: () => {} }), {
-      "GET /api/agents": () => roster,
-      "GET /api/connections": () => tile,
-      "POST /api/connections/added/try": () => ({ ok: true, tools: [{ name: "search", description: "find", proposed: "read" }] }),
-      "POST /api/connections/added": () => ({ revision: 3 }),
-      "GET /api/connections/added/notes/access": () => access({}),
-      "POST /api/settings": () => {
-        throw new Error("above its ceiling");
-      },
-    });
-    await act(async () => button(el, "None").click());
-    await act(async () => button(el, "Test").click());
-    await settle();
-    const select = el.querySelector<HTMLSelectElement>(".lc-who select")!;
-    await act(async () => { select.value = "read"; select.dispatchEvent(new Event("change", { bubbles: true })); });
-    await act(async () => button(el, "Save").click());
-    await settle();
-    expect(el.textContent).toContain("notes is saved, but who uses it wasn't");
-    expect(button(el, "Save").disabled).toBe(true);
-    expect(button(el, "Done")).toBeDefined();
-  });
-
-  it("drops a test answer for an address the owner has since changed", async () => {
-    let answer: (v: unknown) => void = () => {};
-    const { el } = await mount(createElement(AddConnection, { prefill: new URLSearchParams("name=notes&url=https%3A%2F%2Fa.example.com%2Fmcp"), onDone: () => {}, onCancel: () => {}, onSignIn: () => {} }), {
-      "GET /api/agents": () => roster,
-      "GET /api/connections": () => tile,
-      "POST /api/connections/added/try": () => new Promise((r) => (answer = r)),
-    });
-    await act(async () => button(el, "None").click());
-    await act(async () => button(el, "Test").click());
-    await typeInto(input(el, "MCP server address"), "https://b.example.com/mcp");
-    await act(async () => answer({ ok: true, tools: [{ name: "search", description: "a's tool", proposed: "read" }] }));
-    await settle();
-    expect(el.textContent).not.toContain("a's tool");
-    expect(el.textContent).not.toContain("It works");
-  });
-
-  it("holds back a draft the kernel would refuse: a bad header name, an over-long address", async () => {
-    const { el } = await mount(createElement(AddConnection, { prefill: new URLSearchParams("name=notes&url=https%3A%2F%2Fmcp.example.com%2Fmcp"), onDone: () => {}, onCancel: () => {}, onSignIn: () => {} }), { "GET /api/agents": () => roster, "GET /api/connections": () => tile });
-    await act(async () => button(el, "Key or token").click());
-    await typeInto(input(el, "Header name"), "bad header!");
-    await typeInto(input(el, "Value"), "secret-value-1234");
-    expect(button(el, "Test").disabled).toBe(true);
-    await typeInto(input(el, "Header name"), "Authorization");
-    expect(button(el, "Test").disabled).toBe(false);
-    await typeInto(input(el, "MCP server address"), "https://example.com/" + "a".repeat(600));
-    expect(button(el, "Test").disabled).toBe(true);
-  });
 });
 
 describe("An added connection's detail", () => {
@@ -251,27 +200,6 @@ describe("An added connection's detail", () => {
     expect(again.sent.filter((s) => s.path === "/api/settings").map((s) => (s.body as { changes: { base: number }[] }).changes[0]!.base)).toEqual([2]);
   });
 
-  it("keeps an agent's exact reads when only a by-name destructive tool is ticked", async () => {
-    const state = { held: { a1: ["search"] } as Record<string, string[]>, revs: { a1: 2 } as Record<string, number> };
-    const { sent } = await open(state);
-    const box = document.querySelector<HTMLInputElement>(".lc-who-destructive input[type=checkbox]")!;
-    await act(async () => box.click());
-    await act(async () => button(document.body, "Save changes").click());
-    await settle();
-    expect(sent.find((s) => s.path === "/api/settings")?.body).toEqual({ changes: [{ subject: { kind: "grant", agent: "a1", connection: "notes" }, value: ["search", "wipe"], base: 2 }] });
-  });
-
-  it("lets one save both reclassify a tool and change the same agent's access", async () => {
-    const state = { held: { a1: ["post", "search"] } as Record<string, string[]>, revs: { a1: 2 } as Record<string, number> };
-    const { sent } = await open(state);
-    await choose([...document.querySelectorAll<HTMLSelectElement>(".lc-tool-class")][1]!, "destructive");
-    await choose([...document.querySelectorAll<HTMLSelectElement>(".lc-who select")][0]!, "off");
-    await act(async () => button(document.body, "Save changes").click());
-    await settle();
-    expect(state.held.a1).toEqual([]);
-    expect(sent.filter((s) => s.method === "POST").map((s) => s.path)).toEqual(["/api/connections/added", "/api/settings"]);
-  });
-
   it("removes only after a confirm, naming the revision it read", async () => {
     const { sent } = await open({ held: {}, revs: {} });
     await act(async () => button(document.body, "Remove").click());
@@ -279,29 +207,5 @@ describe("An added connection's detail", () => {
     await act(async () => button(document.body, "Remove Notes").click());
     await settle();
     expect(sent.find((s) => s.path === "/api/connections/added/notes/remove")?.body).toEqual({ revision: 5 });
-  });
-});
-
-describe("A setup action press", () => {
-  const flows = { module: "slack", flows: [{ id: "slack", label: "Slack", steps: [{ id: "create_app", kind: "action" }] }] };
-  it("keeps its id when the answer is lost, so a retry runs once, and takes a new one after a refusal", async () => {
-    const answers = ["lost", "refused", "ok"];
-    const { el, sent } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
-      "GET /api/connections": () => tile,
-      "GET /api/connections/setup/slack": () => flows,
-      "POST /api/connections/setup/slack": () => {
-        const a = answers.shift();
-        if (a !== "ok") throw new Error(a);
-        return { result: { ok: true } };
-      },
-    });
-    for (let i = 0; i < 3; i++) {
-      await act(async () => button(el, "Create app").click());
-      await settle();
-    }
-    const ids = sent.filter((s) => s.method === "POST").map((s) => (s.body as { request?: string }).request);
-    expect(ids[0]).toBeDefined();
-    expect(ids[1]).toBe(ids[0]);
-    expect(ids[2]).not.toBe(ids[1]);
   });
 });

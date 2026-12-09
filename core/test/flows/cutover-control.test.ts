@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,12 +6,13 @@ import { accountsLive, askKernel, LEGACY_VAPID, postReport, runStage, serveCutov
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { connectionStatusPort, PROVIDER_CONNECTIONS, providerSignin } from "../../src/board/index.ts";
 import { seedProviders } from "../../src/runtime/index.ts";
-import { AUTH, CONN, importedWorld, KERNEL, LEGACY_SHA, type Imported } from "../cutover-world.ts";
+import { AUTH, CONN, dropImportedTemplate, importedWorld, KERNEL, LEGACY_SHA, type Imported } from "../cutover-world.ts";
 
 setDefaultTimeout(60_000);
 
 let open: Imported | undefined;
 let stop: (() => void) | undefined;
+afterAll(dropImportedTemplate);
 afterEach(async () => {
   stop?.();
   stop = undefined;

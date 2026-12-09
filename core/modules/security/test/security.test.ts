@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseManifest } from "@aidenhq/core-sdk";
@@ -7,13 +7,12 @@ import { validateDecl } from "../../../src/sources/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { record } from "../src/record.ts";
 import { parseResult } from "../src/result.ts";
+import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
 import { securityWorld } from "./world.ts";
 
-let h: HostWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-});
+// One world for the file, emptied before each journey; journeys use their own ids and read only theirs.
+const fresh = sharedWorld(() => securityWorld(), async (w) => (await truncateModules(w, "security", "src_security"), await resetSettings(w)));
+let h: HostWorld;
 
 const FRESH = new Date().toISOString();
 const finding = (over: Record<string, unknown> = {}) => ({ target: "image:aidenhq/board:local", package: "openssl", version: "3.0.1", vuln_id: "CVE-2026-0001", finding_id: "f1", target_kind: "image", severity: "high", fixed_version: "3.0.2", fix_state: "fixed", url: "https://nvd.test/CVE-2026-0001", ...over });
@@ -56,7 +55,7 @@ const mirrored = async (x: HostWorld) => {
 };
 
 test("a scan files one fix task per new finding", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const scan = result([finding(), finding({ package: "zlib", vuln_id: "CVE-2026-0002", finding_id: "f2", severity: "critical" }), finding({ package: "tzdata", vuln_id: "CVE-2026-0003", finding_id: "f3", severity: "medium" })]);
   expect(await scanned(h, scan)).toEqual({ ok: { written: 3, failure: null, notes: 0 } });
   const page = await mirrored(h);
@@ -80,7 +79,7 @@ test("a scan files one fix task per new finding", async () => {
 });
 
 test("security replay twice changes nothing", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const scan = result([finding({ kev: true, kev_added: "2026-11-02" }), finding({ package: "zlib", vuln_id: "CVE-2026-0002", finding_id: "f2" })]);
   await scanned(h, scan);
   const before = await rows(h, "select finding_id, seq from mod_security.findings order by finding_id");
@@ -102,7 +101,7 @@ test("finding_verdict while the seed of legacy's findings is running is refused 
 });
 
 test("a finding that clears is resolved, one that comes back is present again, and a verdict lapses when the finding changes", async () => {
-  h = await securityWorld();
+  h = await fresh();
   await scanned(h, result([finding()]));
   expect(await tool(h, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason: "reachable: the board terminates TLS with it" }, "security-watch")).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
   expect(await rows(h, "select verdict, verdict_by from mod_security.findings")).toEqual([{ verdict: "confirmed", verdict_by: AGENT }]);
@@ -119,7 +118,7 @@ test("a finding that clears is resolved, one that comes back is present again, a
 });
 
 test("finding_verdict records one verdict over a verified group, each row keeping its own snapshot, and refuses a loose or empty scope without writing", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const two = (id: string, target: string, severity: string) => finding({ finding_id: id, target, severity, package: "ffmpeg", version: "7.1", vuln_id: "CVE-2026-0100" });
   const batch = { finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:a:1", findings: [two("g1", "image:a:1", "critical")] }, { target: "image:b:2", findings: [two("g2", "image:b:2", "high")] }, { target: "host", findings: [two("g3", "host", "low")] }], zerowire: [] };
   await scanned(h, batch);
@@ -151,7 +150,7 @@ test("finding_verdict records one verdict over a verified group, each row keepin
 });
 
 test("a pass that scanned no target is recorded failed and keeps the findings it could not verify", async () => {
-  h = await securityWorld();
+  h = await fresh();
   await scanned(h, result([finding()]));
   const failing = { finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:aidenhq/board:local", error: "grype timed out" }], zerowire: [] };
   expect(await scanned(h, failing)).toEqual({ ok: { written: 0, failure: expect.stringContaining("no target scanned"), notes: 1 } });
@@ -163,7 +162,7 @@ test("a pass that scanned no target is recorded failed and keeps the findings it
 });
 
 test("an image absent from a complete batch retires, against its replacement when one was scanned", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const old = "image:aidenhq/github-mcp:local";
   const live = "image:aidenhq/github-github:local";
   await scanned(h, { finishedAt: FRESH, imagesComplete: true, targets: [{ target: old, findings: [finding({ target: old, finding_id: "o1" }), finding({ target: old, package: "zlib", finding_id: "o2", vuln_id: "CVE-2026-0002" })] }], zerowire: [] });
@@ -178,7 +177,7 @@ test("an image absent from a complete batch retires, against its replacement whe
 });
 
 test("red teamer reports and never patches", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const m = h.host.registry.modules.get("security")?.manifest;
   const grants = m?.agents?.["red-teamer"]?.connections ?? {};
   // Reads of the apps and the one report tool: no write tool of any connection, so no code, PR or config change.
@@ -197,7 +196,7 @@ test("red teamer reports and never patches", async () => {
 });
 
 test("the security source declares valid tables and mirrors findings by sequence", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const decl = (await op(h, "source:security.decl", {})) as { decl: unknown };
   expect(validateDecl(decl.decl)).toMatchObject({ name: "security", cursor: "token", tables: [{ name: "finding", requiredBy: ["security"] }, { name: "zerowire_entry" }] });
   await scanned(h, result([finding()], { zerowire: [{ guid: "zw1", title: "CVE-2026-0001 exploited", cves: ["CVE-2026-0001"], exploitation: "Exploitation observed." }] }));
@@ -215,14 +214,14 @@ test("the security source declares valid tables and mirrors findings by sequence
 });
 
 test("a malformed result is refused whole", async () => {
-  h = await securityWorld();
+  h = await fresh();
   expect(await scanned(h, { targets: [{ target: "t", findings: [{ package: "p" }] }] })).toEqual({ error: expect.stringContaining("lacks its package") });
   expect(await scanned(h, { targets: [{ target: "t" }, { target: "t" }] })).toEqual({ error: expect.stringContaining("listed twice") });
   expect(await rows(h, "select count(*)::int as n from mod_security.passes")).toEqual([{ n: 0 }]);
 });
 
 test("the App Auditor step collects finished audits, names one repo to start, and audits only the fleet org's repos", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const pool = h.db.owner.pool;
   await pool.query("set search_path to mod_security");
   // Rows cross the worker RPC as JSON: a timestamp is an ISO string there.
@@ -269,7 +268,7 @@ test("the App Auditor step collects finished audits, names one repo to start, an
 });
 
 test("security_app_audit reads its settings through the host: off while the address is empty, then audits the fleet org's repos", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const save = async (key: string, value: unknown) => {
     const subject = { kind: "setting" as const, key };
     const rev = (await h!.core.settings.read(h!.ws, [subject]))[0]?.rev ?? 0;
@@ -284,7 +283,7 @@ test("security_app_audit reads its settings through the host: off while the addr
 });
 
 test("a stale inventory resolves only present rows, and never revives a row settled out of scope", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const STALE = new Date(Date.now() - 5 * 86_400_000).toISOString();
   await scanned(h, result([finding(), finding({ package: "zlib", vuln_id: "CVE-2026-0002", finding_id: "f2" })]));
   // An out-of-scope settlement (the target was left out on purpose), then a stale clean scan of it that reports nothing.
@@ -298,7 +297,7 @@ test("a stale inventory resolves only present rows, and never revives a row sett
 });
 
 test("an image fix task names its build source; an image this release does not deploy files no task and carries a verdict saying so", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const live = "image:ghcr.io/aiden-hq/monitoring-node-exporter@sha256:" + "a".repeat(64);
   const retired = "image:aidenhq/paperclip:local";
   const scan = result([], { targets: [
@@ -322,7 +321,7 @@ test("an image fix task names its build source; an image this release does not d
 });
 
 test("once a scan has listed an image as running, a Paperclip-named image is triaged like any other, never suppressed by its name", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const target = "image:aidenhq/paperclip:local";
   expect(await scanned(h, result([], { targets: [{ target, findings: [finding({ target, finding_id: "p2", vuln_id: "CVE-2026-1003" })] }] }))).toMatchObject({ ok: { failure: null } });
   const effects = (await op(h, "subscriber:security.on_security", { events: (await mirrored(h)).items.map((i) => announced(i.row)) })) as Record<string, unknown>[];

@@ -1,14 +1,13 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import type { AppMint } from "../../../src/modhost/index.ts";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
-import { githubWorld, type GithubWorld } from "../../../test/github-world.ts";
+import { githubPool, type GithubWorld } from "../../../test/github-world.ts";
 
 // The github_checker connection against a fake GitHub: reads in the shapes approval-carry takes, and the writes as the checker App.
 let g: GithubWorld | undefined;
-afterEach(async () => {
-  await g?.close();
-  g = undefined;
-}, 30_000);
+// One world per configuration, reset between tests (a boot is a second): each test owns its tasks, repos and branches.
+const pool = githubPool();
+afterAll(() => pool.closeAll(), 30_000);
 
 const SHA = "b".repeat(40);
 const mint: AppMint = { token: async () => ({ token: "checker-token", app: "777" }), forget() {} };
@@ -18,7 +17,7 @@ const checker = (tool: string, args: unknown) => g!.call(tool, args, "github_che
 const sent = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET");
 
 test("checker_reviews marks writer from the collaborator permission and drops bots, every page", async () => {
-  g = await githubWorld({ checker: () => mint });
+  g = await pool.get("w65eb30", { checker: () => mint });
   const review = (id: number, login: string, state = "APPROVED", type = "User") => ({ id, state, commit_id: SHA, submitted_at: "2026-12-01T10:00:00Z", user: { login, type } });
   g.vendor.state.answer = (r) => {
     const p = path(r);
@@ -37,7 +36,7 @@ test("checker_reviews marks writer from the collaborator permission and drops bo
 });
 
 test("checker_check_run posts a completed or in-progress check run as the checker App", async () => {
-  g = await githubWorld({ checker: () => mint });
+  g = await pool.get("w65eb30", { checker: () => mint });
   g.vendor.state.answer = () => ({ status: 201, body: { id: 1 } });
   const run = { repo: "acme/api", sha: SHA, name: "aidenhq/approval-holds", conclusion: "failure", title: "needs a person", summary: "why" };
   expect(await checker("checker_check_run", run)).toMatchObject({ kind: "ok" });
@@ -49,7 +48,7 @@ test("checker_check_run posts a completed or in-progress check run as the checke
 });
 
 test("checker_dismiss_review is refused when the PR's head moved or the review is no longer an approval, and sends fixed words otherwise", async () => {
-  g = await githubWorld({ checker: () => mint });
+  g = await pool.get("w65eb30", { checker: () => mint });
   let head = SHA;
   let state = "APPROVED";
   g.vendor.state.answer = (r) => {
@@ -72,7 +71,7 @@ test("checker_dismiss_review is refused when the PR's head moved or the review i
 });
 
 test("checker_base_at answers the base the PR had at a time: a retarget after it is a base no branch has", async () => {
-  g = await githubWorld({ checker: () => mint });
+  g = await pool.get("w65eb30", { checker: () => mint });
   let timeline: unknown[] = [];
   g.vendor.state.answer = (r) => (path(r).endsWith("/timeline") ? { status: 200, body: timeline } : { status: 200, body: open });
   const ask = (at: string) => checker("checker_base_at", { repo: "acme/api", number: 7, at });
@@ -83,14 +82,14 @@ test("checker_base_at answers the base the PR had at a time: a retarget after it
 });
 
 test("checker_compare answers a commit GitHub no longer holds as diverged with no merge base", async () => {
-  g = await githubWorld({ checker: () => mint });
+  g = await pool.get("w65eb30", { checker: () => mint });
   g.vendor.state.answer = (r) => (r.path.includes(`/compare/${SHA}...`) ? { status: 404, body: { message: "Not Found" } } : { status: 200, body: { status: "ahead", merge_base_commit: { sha: "a".repeat(40) } } });
   expect(await checker("checker_compare", { repo: "acme/api", base: "main", head: "feature/x" })).toMatchObject({ result: { status: "ahead", merge_base: "a".repeat(40) } });
   expect(await checker("checker_compare", { repo: "acme/api", base: SHA, head: "main" })).toMatchObject({ result: { status: "diverged", merge_base: "" } });
 });
 
 test("the github module reads the approval_carry setting its owner module names it a reader of", async () => {
-  g = await githubWorld({ stubs: { "approval-carry": { manifest: "settings:\n  approval_carry:\n    title: Approval carry\n    type: object\n    writers: [owner]\n    read_by: [github]\n    default: { repos: {} }" } } });
+  g = await pool.get("wd7d9e6", { stubs: { "approval-carry": { manifest: "settings:\n  approval_carry:\n    title: Approval carry\n    type: object\n    writers: [owner]\n    read_by: [github]\n    default: { repos: {} }" } } });
   await g.setting("approval_carry", { repos: { "o/x": { enabled: true, mode: "observe", model: "m" } } });
   const scopes = await g.h.host.workers.invoke("github", "source:github.scopes", { account: "acct" }, 15_000, { bound: { connection: "github", account: "acct" } });
   expect(scopes).toMatchObject({ ok: true, value: [{ scope: "feed:o/x" }] });

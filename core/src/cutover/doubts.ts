@@ -4,10 +4,11 @@ import type { Store } from "../store/index.ts";
 import { close, type WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
 
-// A write that may have been sent before the cutover is imported `unknown` and held by a self-task that waits on the owner. The
-// owner cannot know either, so each is settled here from the system of record, keyed by the legacy kind the import kept in the
-// write's origin: a pull request that exists, a merge that happened, a task closed, set, commented on or delegated as the write said. Only a doubt no proof settles stays
-// the owner's. The pass reads every imported unknown write, so it settles a cutover's doubts however long ago they were imported.
+// A write that may have been sent before the cutover is imported `unknown` and listed for the owner (one item, or a self-task in
+// an older import). The owner cannot know either, so each is settled here from the system of record, keyed by the legacy kind the
+// import kept in the write's origin: a pull request that exists, a merge that happened, a task closed, set, commented on or
+// delegated as the write said. Only a doubt no proof settles stays the owner's. The pass reads every imported unknown write, so it
+// settles a cutover's doubts however long ago they were imported.
 
 export type PullState = "open" | "merged" | "closed" | "none";
 /** A pull request as GitHub shows it now: its state and the head commit it has (absent for `none`). */
@@ -135,14 +136,14 @@ async function judge(r: z.infer<typeof Row>, facts: DoubtFacts, tasks: Tasks): P
 }
 
 /**
- * Settles each imported write whose delivery is unknown that the system of record proves, and closes the self-task that held it.
- * One that cannot be read (a vendor down, no code host) stays unknown and is tried again by the next pass.
+ * Settles each imported write whose delivery is unknown that the system of record proves, closing the self-task that held it when
+ * one does. One that cannot be read (a vendor down, no code host) stays unknown and is tried again by the next pass.
  */
 export async function settleDoubts(d: { store: Store; writes: Writes; work: WorkDeps; facts: DoubtFacts }): Promise<{ settled: number; kept: number }> {
   const { rows } = await d.store.pool.query(
     `select w.workspace_id, w.id, w.task_id::text as task_id, w.created_at, w.args, w.origin->'request'->>'kind' as kind, t.status
      from core.writes w left join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
-     where w.state = 'unknown' and w.origin->>'kind' = 'import' and w.wait_task is not null order by w.created_at`,
+     where w.state = 'unknown' and w.origin->>'kind' = 'import' order by w.created_at`,
   );
   const tasks = storeTasks(d.store);
   let settled = 0;

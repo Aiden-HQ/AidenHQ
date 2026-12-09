@@ -1,14 +1,13 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
-import { newRuns, reviewWorld, type ReviewWorld } from "./world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
+import { newRuns, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // A crash between the kernel starting a run's check and the run recording it must not start a second paid check on reclaim.
 
-let h: ReviewWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-});
+// One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
+const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
+let h: ReviewWorld;
 
 const REPO = "acme/app";
 const T = '"mod_code-review"';
@@ -23,7 +22,7 @@ const deliver = async (x: HostWorld, pos: number) => {
 const checks = async (x: HostWorld) => (await x.core.store.pool.query("select id from core.sandboxes where kind = 'check' order by id")).rows.map((r) => String(r.id));
 
 test("a reclaim after a crash between checks.run and the record update finds the first check", async () => {
-  h = await reviewWorld({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   await deliver(h, 100);
   await newRuns(h);
   const first = await checks(h);

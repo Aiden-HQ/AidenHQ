@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { createPublicKey, verify } from "node:crypto";
 import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,7 +9,8 @@ import { comment, createTask } from "../../src/work/index.ts";
 import { GATE_HEADER, appTokenSecret, gateSecret, identityKeys, refuseModule } from "../../src/modhost/index.ts";
 import type { AppImages } from "../../src/runtime/index.ts";
 import { external } from "../fixture.ts";
-import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
+import { fixtures, hostWorld } from "../modhost-world.ts";
+import { eventsMark, sharedWorld, snapshotTables } from "../shared-flow-world.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
 import { USERS } from "@aidenhq/core-sdk";
 import { USERS as GITHUB_USERS } from "../../modules/github/src/decl.ts";
@@ -37,18 +38,16 @@ const usersDecl = (name: string) => ({
   everyMs: 60_000,
 });
 
-let h: HostWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-}, 30_000);
-
-async function dataWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<void> } = {}) {
+async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<void>; answerAfterMs?: number } = {}) {
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-data-"));
   cpSync(OFFICIAL, official, { recursive: true });
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
   const sent: Sent[] = [];
-  const answer = { status: 200, headers: { "content-type": "application/json", "set-cookie": "sid=secret", "x-app": "1" } as Record<string, string | string[]>, body: JSON.stringify({ items: [{ id: 1 }] }) };
+  const answer0 = { status: 200, headers: { "content-type": "application/json", "set-cookie": "sid=secret", "x-app": "1" } as Record<string, string | string[]>, body: JSON.stringify({ items: [{ id: 1 }] }) };
+  const answer = { ...answer0, headers: { ...answer0.headers } };
+  // A script named `slow` waits for this to resolve.
+  const held = { promise: o.hold ?? Promise.resolve() };
+  const budgets: number[] = [];
   const ran: { name: string; gen: number; script: string; timeoutMs: number }[] = [];
   const status: AppStatus = { gen: 3, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: "10.232.0.5:8090", startedAt: new Date().toISOString() };
   const port: AppPort = {
@@ -57,12 +56,18 @@ async function dataWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
     status: async () => status,
     logs: async () => "",
     // The launcher sends to the address it inspects; the routed address stands in for it here.
-    request: async (_n, gen, r) => {
+    request: async (_n, gen, r, at) => {
       if (r.path.startsWith("/api/agent/gone")) throw new AppRequestRefused("app run app-tracker is not running generation 3");
       sent.push({ url: `http://10.232.0.5:8080${r.path}`, method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), gen });
+      if (at?.timeoutMs !== undefined) budgets.push(at.timeoutMs);
+      // The app commits the write and answers late; the launcher aborts it once the caller's own budget runs out.
+      if (o.answerAfterMs !== undefined) {
+        if ((at?.timeoutMs ?? 0) <= o.answerAfterMs) throw new Error("this operation was aborted");
+        await new Promise((r) => setTimeout(r, o.answerAfterMs));
+      }
       return { ...answer };
     },
-    ...(o.run === false ? {} : { run: async (name, gen, script, timeoutMs) => { ran.push({ name, gen, script, timeoutMs }); if (script === "slow") await o.hold; return { exitCode: 0, timedOut: false, output: `ran ${script}` }; } }),
+    ...(o.run === false ? {} : { run: async (name, gen, script, timeoutMs) => { ran.push({ name, gen, script, timeoutMs }); if (script === "slow") await held.promise; return { exitCode: 0, timedOut: false, output: `ran ${script}` }; } }),
   };
   const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async () => ({ image: `example.test/x@sha256:${"a".repeat(64)}`, sha: "a".repeat(40) }) };
   const sourceVault = memVault();
@@ -109,9 +114,32 @@ async function dataWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
   const share = (host = "tracker.team.example.com", defaultRole = "member") => w.q("insert into core.app_access (workspace_id, app, host, default_role) values ($1, 'tracker', $2, $3) on conflict (workspace_id, app) do update set host = excluded.host", [w.ws, host, defaultRole]);
   const agentId = async (key: string) => String((await w.q("select id from core.agents where workspace_id = $1 and key = $2", [w.ws, key]))[0]?.id);
   const mod = (sql: string, params: unknown[] = []) => w.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"'), params).then((r) => r.rows);
-  return { ...w, sent, answer, ran, port, as, read, write, direct, fails, gate, share, agentId, mod, status };
+  // Each test of a shared world starts from the setup's rows (the module's and the sources', the apps', their roles and
+  // access log), the launcher's answers as they were and the event log as it stood.
+  const { rows: tables } = await w.db.owner.pool.query("select quote_ident(schemaname) || '.' || quote_ident(tablename) as t from pg_tables where schemaname like 'mod\\_%' or schemaname like 'src\\_%' order by 1");
+  const restore = await snapshotTables(w.db.owner.pool, [...tables.map((r) => String(r.t)), "core.apps", "core.app_access", "core.app_roles", "core.app_access_log"]);
+  const mark = await eventsMark(w.db.owner.pool);
+  const reset = async () => {
+    sent.length = 0;
+    ran.length = 0;
+    budgets.length = 0;
+    Object.assign(answer, { ...answer0, headers: { ...answer0.headers } });
+    await restore();
+    await mark.rewind();
+  };
+  return { ...w, sent, answer, ran, port, as, read, write, direct, fails, gate, share, agentId, mod, status, held, budgets, reset };
 }
-type DataWorld = Awaited<ReturnType<typeof dataWorld>>;
+type DataWorld = Awaited<ReturnType<typeof makeWorld>>;
+const reset = (w: DataWorld) => w.reset();
+// The file's worlds: most tests share one; each of these needs a world of its own configuration, or leaves one unfit to reuse.
+const worlds = {
+  shared: sharedWorld(() => makeWorld(), reset),
+  refusing: sharedWorld(() => makeWorld(), reset, { single: true }),
+  slow: sharedWorld(() => makeWorld({ runWaitMs: 100 }), reset, { single: true }),
+  noRun: sharedWorld(() => makeWorld({ run: false }), reset, { single: true }),
+  late: sharedWorld(() => makeWorld({ answerAfterMs: 40 }), reset, { single: true }),
+};
+const dataWorld = (which: keyof typeof worlds = "shared") => worlds[which]();
 
 const claims = (r: Sent) => JSON.parse(Buffer.from((r.headers["x-aidenhq-identity"] ?? "").split(".")[1] ?? "", "base64url").toString());
 const signedByApps = (a: DataWorld, token: string) => {
@@ -124,7 +152,6 @@ const signedByApps = (a: DataWorld, token: string) => {
 
 test("app_query reads api.reads for any granted agent; app_api only for declared callers", async () => {
   const a = await dataWorld();
-  h = a;
   // A reader that is neither the owner nor a caller reads under api.reads, as a read-only identity named for it.
   const text = String(await a.read("app_query", { name: "tracker", path: "/api/read/items?status=open" }));
   expect(text).toStartWith("tracker GET /api/read/items?status=open -> 200\n<untrusted source=\"tracker app data\">");
@@ -177,9 +204,25 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   expect(await a.write("app_api", { name: "nope", method: "GET", path: "/x" })).toMatchObject({ ok: false, error: expect.stringContaining("no enabled app nope") });
 }, 120_000);
 
+test("an app_api call forwards a budget past 30 s and records the answer delivered, with no owner confirmation", async () => {
+  const a = await dataWorld("late");
+  const agent = String((await a.q("select id from core.agents where workspace_id = $1 and key = 'tracker-bot'", [a.ws]))[0]?.id);
+  const results: unknown[] = [];
+  a.bodies.set(agent, async (at) => {
+    results.push(await at.tool("score", { connection: "apps", tool: "app_api", args: { name: "tracker", method: "POST", path: "/api/agent/items", body: { t: 1 } }, detachDelivery: true }));
+    return {};
+  });
+  const task = await a.task(agent as never);
+  await a.settled(task);
+  expect(results).toEqual([{ kind: "ok", result: expect.objectContaining({ status: 200 }) }]);
+  // The app_api call hands the launcher its own remaining budget, so the late answer is read instead of aborted at a fixed cap.
+  expect(a.budgets.at(-1)).toBeGreaterThan(30_000);
+  expect(await a.q("select state, wait_task from core.writes where workspace_id = $1 and connection = 'apps' and tool = 'app_api'", [a.ws])).toEqual([{ state: "delivered", wait_task: null }]);
+  expect(await a.q("select 1 from core.tasks where workspace_id = $1 and title = 'Confirm whether apps.app_api was delivered'", [a.ws])).toEqual([]);
+}, 120_000);
+
 test("an app no deploy has landed on, or whose module isn't loaded, reads as unknown, never as a confirmed outage", async () => {
-  const a = await dataWorld();
-  h = a;
+  const a = await dataWorld("refusing");
   const maint = a.as("app-maintainer", "apps-platform");
   // After a cutover the app has no generation on this core yet (and nothing routed): pending its first deploy, not stopped.
   await a.q("update core.apps set address = null, gen = null where workspace_id = $1 and name = 'tracker'", [a.ws]);
@@ -209,7 +252,6 @@ test("an app no deploy has landed on, or whose module isn't loaded, reads as unk
 
 test("an app reaches no apps tool through its calls: the apps connection opens none to apps", async () => {
   const a = await dataWorld();
-  h = a;
   // tracker declares calls: apps: [warehouse_query]; its credential is live, and the tool is refused before anything runs.
   const token = a.vault.vault.get(appTokenSecret("tracker")) ?? "";
   expect(token).toStartWith("ahqa_");
@@ -228,7 +270,6 @@ const message = (a: DataWorld, channel: string, ts: string, text: string, baseli
 
 test("the warehouse reads as the agents' reader, and each agent keeps its own cursor", async () => {
   const a = await dataWorld();
-  h = a;
   await message(a, "C1", "1", "old backfill", true);
   await message(a, "C1", "2", "first");
   await message(a, "C2", "3", "second");
@@ -289,7 +330,6 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
 
 test("two viewers' asks never share history, and a reply reaches only its own viewer", async () => {
   const a = await dataWorld();
-  h = a;
   await a.share();
   const host = "tracker.team.example.com";
   const ask = (email: string, text: string, extra: Record<string, unknown> = {}) => a.gate("/v1/gate/app-request/new", { host, email, text, ...extra });
@@ -392,7 +432,6 @@ test("two viewers' asks never share history, and a reply reaches only its own vi
 
 test("access requests and feedback reach the app builder, and roles change only for an admin's request", async () => {
   const a = await dataWorld();
-  h = a;
   await a.share();
   await a.q("insert into core.app_roles (workspace_id, app, email, role) values ($1, 'tracker', 'boss@x.test', 'admin')", [a.ws]);
   const host = "tracker.team.example.com";
@@ -495,7 +534,6 @@ test("access requests and feedback reach the app builder, and roles change only 
 
 test("a one-off script is a destructive write, and runs in the running container for the app's owner alone", async () => {
   const a = await dataWorld();
-  h = a;
   const run = (args: Record<string, unknown>, by = a.as("ledger-bot")) => a.direct("app_run_request", { name: "ledger", gen: 3, reason: "seed the demo rows", task: "WOR-1", ...args }, by);
   expect(await run({ script: "seed:demo" })).toMatchObject({ ok: true, value: { ok: true, app: "ledger", script: "seed:demo", exitCode: 0, output: "ran seed:demo" } });
   expect(a.ran).toEqual([{ name: "ledger", gen: 3, script: "seed:demo", timeoutMs: 600_000 }]);
@@ -518,9 +556,8 @@ test("a one-off script is a destructive write, and runs in the running container
 
 test("a script past one call's wait answers running with a handle, and app_run_result waits on it until the result", async () => {
   let release = () => {};
-  const hold = new Promise<void>((r) => { release = r; });
-  const a = await dataWorld({ runWaitMs: 100, hold });
-  h = a;
+  const a = await dataWorld("slow");
+  a.held.promise = new Promise<void>((r) => { release = r; });
   const run = (args: Record<string, unknown>, by = a.as("ledger-bot")) => a.direct("app_run_request", { name: "ledger", gen: 3, reason: "backfill", task: "WOR-1", ...args }, by);
   const result = (args: Record<string, unknown>, by = a.as("ledger-bot")) => a.read("app_run_result", { name: "ledger", ...args }, by);
   const first = (await run({ script: "slow" })) as { value: { ok: boolean; status: string; handle: string } };
@@ -543,14 +580,12 @@ test("a script past one call's wait answers running with a handle, and app_run_r
 }, 120_000);
 
 test("a deploy port that cannot run commands answers plainly", async () => {
-  const a = await dataWorld({ run: false });
-  h = a;
+  const a = await dataWorld("noRun");
   expect(await a.direct("app_run_request", { name: "ledger", script: "seed", gen: 3, reason: "x", task: "WOR-1" }, a.as("ledger-bot"))).toMatchObject({ value: { ok: false, error: expect.stringContaining("cannot run commands inside an app yet") } });
 }, 120_000);
 
 test("the Studio's build records merge, keep one builder and one active build per name, and are written by their own", async () => {
   const a = await dataWorld();
-  h = a;
   const as = (agent: string, module = "apps-platform") => a.as(agent, module);
   const upd = (args: Record<string, unknown>, by = as("app-maintainer")) => a.write("app_build_update", args, by) as Promise<Record<string, unknown>>;
   const start = { name: "velocity", title: "Velocity tracker", task: "WOR-7", builder: "fleet" };
@@ -584,7 +619,6 @@ test("the Studio's build records merge, keep one builder and one active build pe
 
 test("the owner's Claude reads the sources it builds on, and reports its build as the Claude builder", async () => {
   const a = await dataWorld();
-  h = a;
   await message(a, "C1", "1", "old backfill", true);
   await message(a, "C1", "2", "first");
   await message(a, "C2", "3", "x".repeat(500));
@@ -623,7 +657,6 @@ test("the owner's Claude reads the sources it builds on, and reports its build a
 
 test("the librarian confirms or rejects only a proposed link whose email every source still shows", async () => {
   const a = await dataWorld();
-  h = a;
   const lib = a.as("librarian-bot");
   const user = (source: string, id: string, email: string) => a.db.owner.pool.query(`insert into src_${source}.users (workspace_id, user_id, email, display_name, handle, is_bot) values ($1, $2, $3, 'N', 'h', false) on conflict (workspace_id, user_id) do update set email = excluded.email`, [a.ws, id, email]);
   await user("slack", "U1", "e@x.test");
@@ -663,7 +696,6 @@ test("the librarian confirms or rejects only a proposed link whose email every s
 
 test("an email the sources share proposes the link, and the librarian settles it", async () => {
   const a = await dataWorld();
-  h = a;
   const user = (source: string, id: string, email: string, o: { name?: string; bot?: boolean } = {}) =>
     a.db.owner.pool.query(`insert into src_${source}.users (workspace_id, user_id, email, display_name, handle, is_bot) values ($1, $2, $3, $4, null, $5) on conflict (workspace_id, user_id) do update set email = excluded.email`, [a.ws, id, email, o.name ?? null, o.bot ?? false]);
   const tick = () => a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: "1", kind: "apps-platform.tick", body: { name: "people" } }] }, 60_000);
