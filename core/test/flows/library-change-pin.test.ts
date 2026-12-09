@@ -93,3 +93,11 @@ test("a library change already landed is pinned when executed again or read by s
   expect(failed).toMatchObject({ outcome: "delivered", result: { not_applied: expect.stringContaining("the module did not load") } });
   expect(await bad.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toMatchObject({ state: "delivered", result: { not_applied: expect.stringContaining("the module did not load") } });
 }, 60_000);
+
+test("two git caches over one directory never fetch the same repository together", async () => {
+  const r = await rig();
+  const other = gitCache(r.dir, codeHostFor({ local: localCodeHost(join(r.dir, "codehost-local")) }));
+  const mine = gitCache(r.dir, codeHostFor({ local: localCodeHost(join(r.dir, "codehost-local")) }));
+  const fetches = Array.from({ length: 12 }, (_, i) => (i % 2 ? other : mine).fetch("local/instance"));
+  expect((await Promise.all(fetches)).every((f) => f.defaultBranch === "main")).toBe(true);
+});
