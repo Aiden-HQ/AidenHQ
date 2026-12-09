@@ -51,8 +51,8 @@ const RestartBody = z.strictObject({ service: z.string().regex(/^[A-Za-z0-9][A-Z
 /** What the verbs need from the machine; the service wires the real ones and the tests fake them. */
 export type ApiDeps = {
   store: StateStore;
-  /** The release verified for an update (`explicit` for a named one); throws Refused with the reason. */
-  verify(release: string | undefined, explicit: boolean): Promise<{ manifest: CoreManifest; sha256: string }>;
+  /** The named release verified for an update, or the stable channel's pick; throws Refused with the reason. */
+  verify(release: string | undefined): Promise<{ manifest: CoreManifest; sha256: string }>;
   /** Takes the updater's file lock for a run (null while an update or another updater command holds it); the run frees it when it settles. */
   lock(): Promise<(() => void) | null>;
   /** Runs the upgrade; the caller holds the lock. Resolves when the run settles. */
@@ -126,7 +126,7 @@ export function createApi(d: ApiDeps) {
     if (running) return refuse(409, "busy", { why: "an update is running" });
     let target: { manifest: CoreManifest; sha256: string };
     try {
-      target = await d.verify(body.data.release, body.data.release !== undefined);
+      target = await d.verify(body.data.release);
     } catch (e) {
       if (e instanceof Refused) return refuse(409, "refused", { why: e.message });
       throw e;

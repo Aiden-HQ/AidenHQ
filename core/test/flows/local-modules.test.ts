@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cutoverPart, checkLocalModules } from "../../src/cutover/index.ts";
 import { appSources } from "../../src/modhost/index.ts";
+import { readNamed } from "../../src/modhost/registry.ts";
 import { loginPool } from "../../src/store/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { testDecl } from "../sources-fixture.ts";
@@ -98,6 +99,18 @@ test("a library manifest the kernel wrote before manifests named their version s
   const w = await hostWorld({ dirs: { local } });
   try {
     expect(await w.q("select tier, state, version from core.modules where workspace_id = $1 and name = 'library'", [w.ws])).toEqual([{ tier: "local", state: "loaded", version: "1.0.0" }]);
+  } finally {
+    await w.close();
+  }
+}, 60_000);
+
+test("turning an official module on while an unpinned third-party folder's manifest takes its name keeps it refused", async () => {
+  const w = await hostWorld();
+  try {
+    const tp = mkdtempSync(join(tmpdir(), "tp-clash-"));
+    writeFileSync(join(tp, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: probe\ntitle: Theirs\ndescription: A third-party module named like an official one.\n");
+    const got = await readNamed(w.core.store, w.ws, { official: join(fixtures, "official"), thirdParty: [tp] }, "probe", { bundles: { lib: "", out: "", sdk: "", builder: "" }, sandbox: { unavailable: "test" } });
+    expect(got?.why).toContain("probe is an official module's name, and the third-party module");
   } finally {
     await w.close();
   }
