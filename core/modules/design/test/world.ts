@@ -4,10 +4,11 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort } from "../../../launcher/protocol.ts";
-import type { SandboxOpts } from "../../../src/runtime/index.ts";
+import type { SandboxOpts } from "../../../src/code/index.ts";
 import type { JobPort } from "../../../src/sandbox/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { appsPart } from "../../../src/apps/index.ts";
+import { codePart } from "../../../src/code/index.ts";
 
 const here = new URL("..", import.meta.url).pathname;
 // No app runs here: the apps platform's port answers that nothing is running.
@@ -61,8 +62,9 @@ function root(edit: Record<string, (text: string) => string> = {}): string {
 
 // `jobs`: the kernel's one-shot jobs (a sign-in runs as one), with the computer image they run.
 export async function designWorld(o: { code?: SandboxOpts; edit?: Record<string, (text: string) => string>; jobs?: JobPort } = {}): Promise<HostWorld> {
-  const apps = o.jobs ? { parts: { apps: appsPart }, apps: { port: idlePort, jobs: o.jobs, renderImage: "aidenhq-computer:test" } } : {};
-  const h = await hostWorld({ dirs: { official: root(o.edit) }, livenessMs: 5_000, ...(o.code ? { code: o.code } : {}), ...apps });
+  const apps = o.jobs ? { apps: { port: idlePort, jobs: o.jobs, renderImage: "aidenhq-computer:test" } } : {};
+  const parts = { ...(o.jobs ? { apps: appsPart } : {}), ...(o.code ? { code: codePart } : {}) };
+  const h = await hostWorld({ dirs: { official: root(o.edit) }, livenessMs: 5_000, parts, ...(o.code ? { code: o.code } : {}), ...apps });
   const refused = h.host.registry.refused.get("design");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("design")) throw new Error(`design did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   return h;

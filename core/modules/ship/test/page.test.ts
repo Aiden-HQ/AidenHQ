@@ -20,12 +20,12 @@ export const assembled = () => read("../src/page.html").replace("/*kit:css*/", (
 
 const REPO = "acme/api";
 const config = {
-  setting: { defaults: "cautious", repos: { [REPO]: { by_tier: { sensitive: { approve: "off" } } } } },
+  setting: { defaults: "cautious", repos: { [REPO]: { by_tier: { sensitive: { approve: "off" } } }, "acme/web": "cautious" } },
   paused: false,
   fleet: [],
   problems: [],
   presets: PRESETS,
-  repos: { [REPO]: { ...PRESETS.cautious, by_tier: { ...PRESETS.cautious.by_tier, sensitive: { ...PRESETS.cautious.by_tier.sensitive, approve: "off" } } } },
+  repos: { [REPO]: { ...PRESETS.cautious, by_tier: { ...PRESETS.cautious.by_tier, sensitive: { ...PRESETS.cautious.by_tier.sensitive, approve: "off" } } }, "acme/web": PRESETS.cautious },
 };
 
 /** The page in a frame of a stub host that answers its `tools/call` here; the proposals it makes are recorded. */
@@ -85,7 +85,7 @@ test("changing two tiers proposes both, and only their approval", async () => {
   await row(page, "standard").getByRole("radio", { name: "On", exact: true }).click();
   await row(page, "trivial").getByRole("radio", { name: "Report only" }).click();
   await until("both edits are proposed", async () => (proposals.length >= 2 ? true : undefined));
-  expect(proposals.at(-1)).toEqual({ repo: REPO, change: { by_tier: { standard: { approve: "on" }, trivial: { approve: "observe" } } } });
+  expect(proposals.at(-1)).toEqual({ edits: { repos: { [REPO]: { by_tier: { standard: { approve: "on" }, trivial: { approve: "observe" } } } } } });
   // The tiers not touched keep their resolved value on the page.
   expect(await picked(page, "sensitive")).toBe("Off");
   await host.close();
@@ -110,13 +110,79 @@ test("changing a tier's merge and the unwatched merge proposes only those fields
   await mergeRow(page, "standard").getByRole("radio", { name: "Off" }).click();
   await mergeRow(page, "skip").getByRole("radio", { name: "Off" }).click();
   await until("three edits are proposed", async () => (proposals.length >= 3 ? true : undefined));
-  expect(proposals.at(-1)).toEqual({ repo: REPO, change: { by_tier: { standard: { approve: "on", merge: "off" }, skip: { merge: "off" } } } });
+  expect(proposals.at(-1)).toEqual({ edits: { repos: { [REPO]: { by_tier: { standard: { approve: "on", merge: "off" }, skip: { merge: "off" } } } } } });
   // The approval and the merge of one tier are shown together, each as saving would resolve it.
   expect(await picked(page, "standard")).toBe("On");
   expect(await mergeRow(page, "trivial").getByRole("radio", { checked: true }).textContent()).toBe("When ready");
   await mergeRow(page, "unwatched").getByRole("radio", { name: "Off" }).click();
   await until("the unwatched edit is proposed", async () => (proposals.length >= 4 ? true : undefined));
-  expect(proposals.at(-1)).toMatchObject({ change: { unwatched: { merge: "off" } } });
+  expect(proposals.at(-1)).toMatchObject({ edits: { repos: { [REPO]: { unwatched: { merge: "off" } } } } });
   await until("the unwatched merge is drawn off", async () => ((await mergeRow(page, "unwatched").getByRole("radio", { checked: true }).textContent()) === "Off" ? true : undefined));
+  await host.close();
+});
+
+test("a limit is edited, warns when it loosens a guard, and goes back to the preset with Reset", async () => {
+  if (!browser) return;
+  const { page, host, proposals } = await open();
+  const rounds = page.locator(`[data-f="${REPO}|caps.rounds"]`);
+  expect(await rounds.inputValue()).toBe("30");
+  await rounds.fill("50");
+  await rounds.dispatchEvent("change");
+  await until("the cap is proposed", async () => (JSON.stringify(proposals.at(-1) ?? null).includes("50") ? true : undefined));
+  expect(proposals.at(-1)).toEqual({ edits: { repos: { [REPO]: { caps: { rounds: 50 } } } } });
+  expect(await page.locator("body").innerText()).toContain("Loosens this guard: it needs the owner's Save.");
+  await page.getByRole("button", { name: `Reset Rounds per pull request (${REPO})` }).click();
+  await until("the reset is proposed", async () => (JSON.stringify(proposals.at(-1) ?? null).includes("reset") ? true : undefined));
+  expect(proposals.at(-1)).toEqual({ edits: { repos: { [REPO]: { reset: ["caps.rounds"] } } } });
+  expect(await page.locator(`[data-f="${REPO}|caps.rounds"]`).inputValue()).toBe("30");
+  expect(await page.locator("body").innerText()).not.toContain("Loosens this guard");
+  await host.close();
+});
+
+test("two repos and the defaults are edited in one proposal, with the guards the page now offers", async () => {
+  if (!browser) return;
+  const { page, host, proposals } = await open();
+  await page.locator(`[data-f="${REPO}|stop_label"]`).fill("hold");
+  await page.locator(`[data-f="${REPO}|stop_label"]`).dispatchEvent("change");
+  await page.getByRole("button", { name: "Edit acme/web" }).click();
+  await page.locator('[data-f="acme/web|handoff:All"]').click();
+  await page.getByRole("button", { name: "Edit defaults" }).click();
+  await page.locator('[data-f="defaults|ignore_authors"]').fill("renovate[bot]");
+  await page.locator('[data-f="defaults|ignore_authors"]').press("Enter");
+  await until("all three edits are proposed", async () => ((proposals.at(-1) as { edits: { repos: object } } | undefined) && Object.keys((proposals.at(-1) as { edits: { repos: object } }).edits.repos).length === 3 ? true : undefined));
+  expect(proposals.at(-1)).toEqual({ edits: { repos: { [REPO]: { stop_label: "hold" }, "acme/web": { handoff: "all" }, defaults: { ignore_authors: ["renovate[bot]"] } } } });
+  await host.close();
+});
+
+test("a repo added from a copy starts as that repo's own settings", async () => {
+  if (!browser) return;
+  const { page, host, proposals } = await open();
+  await page.getByRole("button", { name: "+ Add repo" }).click();
+  await page.getByRole("radio", { name: "Copy of…" }).click();
+  await page.getByLabel("Repo to add").fill("acme/new");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await until("the new repo is proposed", async () => (proposals.length >= 1 ? true : undefined));
+  expect(proposals.at(-1)).toEqual({ edits: { repos: { "acme/new": { by_tier: { sensitive: { approve: "off" } } } } } });
+  await host.close();
+});
+
+test("entering a generate command replaces a CI workflow, and a workflow replaces the command", async () => {
+  if (!browser) return;
+  const { page, host, proposals } = await open();
+  const cmd = page.locator(`[data-f="${REPO}|generated.command"]`);
+  await cmd.fill("npm run gen");
+  await cmd.dispatchEvent("change");
+  const gen = () => JSON.stringify((proposals.at(-1) as { edits: { repos: Record<string, { generated: unknown }> } } | undefined)?.edits.repos[REPO]?.generated);
+  await until("the command is proposed", async () => (gen() === '{"globs":[],"command":"npm run gen"}' ? true : undefined));
+  expect(proposals.at(-1)).toEqual({ edits: { repos: { [REPO]: { generated: { globs: [], command: "npm run gen" } } } } });
+  const ci = page.locator(`[data-f="${REPO}|generated.ci"]`);
+  await ci.fill("gen.yml");
+  await ci.dispatchEvent("change");
+  await until("the workflow is proposed", async () => (gen() === '{"globs":[],"command":"","ci":"gen.yml"}' ? true : undefined));
+  expect(proposals.at(-1)).toEqual({ edits: { repos: { [REPO]: { generated: { globs: [], command: "", ci: "gen.yml" } } } } });
+  await cmd.fill("make gen");
+  await cmd.dispatchEvent("change");
+  await until("the command wins again", async () => (gen() === '{"globs":[],"command":"make gen"}' ? true : undefined));
+  expect(proposals.at(-1)).toEqual({ edits: { repos: { [REPO]: { generated: { globs: [], command: "make gen" } } } } });
   await host.close();
 });

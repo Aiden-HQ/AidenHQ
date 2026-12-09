@@ -10,6 +10,7 @@ import { SandboxId, checkInputKey } from "../../src/kinds/index.ts";
 import { codeHostFor, launcherClient, localCodeHost, resultHash, type CheckRequest } from "../../src/sandbox/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
+import { codePart } from "../../src/code/index.ts";
 
 // Check runs end to end: the kernel (real Postgres, its reconciler), the real launcher as its own process and real Docker
 // (runc), over a local bare repo. On a Docker VM (macOS) boxes reach the launcher through the VM's host address, as in
@@ -141,6 +142,7 @@ afterEach(async () => {
 // `orgs`: the install's agents orgs; the product repo is `local/demo`, so the product is in scan scope only when `local` is one.
 async function kernel(orgs = ["local"]) {
   const x = await world({
+    parts: { code: codePart },
     http: { port: kernelPort },
     sandbox: {
       launcher: { url: `http://127.0.0.1:${controlPort}`, key: () => KEY, boxUrl: boxUrl() },

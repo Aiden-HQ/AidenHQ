@@ -40,8 +40,9 @@ export async function spendFinal(ctx: StepCtx): Promise<Counts> {
            on conflict (workspace_id, day, agent_id, task_id) do update set usd = excluded.usd`,
           [ws, r.day, r.agent, nanoToUsd(r.nano)],
         );
-        counts.imported++;
       }
+      // Each legacy day total is in its row: agents the new core does not know share the row with no agent.
+      counts.imported += days.length;
       const today = now().toISOString().slice(0, 10);
       for (const t of tasks) {
         if (!wholeLifeSubject(t.subject)) {

@@ -6,10 +6,11 @@ import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { fence, loadPrompts, loadSkills, PROMPTS_DIR, type SkillIndex } from "../src/loop/index.ts";
+import { fence, loadPrompts, PROMPTS_DIR } from "../src/loop/index.ts";
+import { loadSkills, type SkillIndex } from "../src/modhost/index.ts";
 import { createModels, createOpenRouter, ROLES, type Models, type Provider } from "../src/models/index.ts";
 import { action, effectful, judgedArgs, writes } from "./tool-map.ts";
-import { agentOf, buildCases, coreUsed, readStore, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
+import { agentOf, buildCases, coreUsed, readStore, readUsage, vocabulary, type EvalCase, type Store, type Workload } from "./cases.ts";
 import { baselineOf, costOf, count, textFree, type Report } from "./report.ts";
 import { closedOnEvidence, MIN_DAYS, intakeReferences, outcomes, scoreAiden, scoreIntake, toJudge, type ItemRef, type JudgeVerdict } from "./score.ts";
 import { agentGrants, checkIns, fleetShape, connectionTools, defaultGrants, moduleNames, moduleTools, shippedAgent, shippedPrompts, type ModuleTool } from "./schemas.ts";
@@ -298,6 +299,15 @@ export function offered(o: { grants: ReturnType<typeof agentGrants>; defaults: r
   return out;
 }
 
+/** The day files a window's tool ranking reads: the 30 days before `from`, through `to`. */
+function usageFiles(dir: string, from: string, to: string): { day: string; path: string }[] {
+  const first = new Date(Date.parse(`${from}T00:00:00Z`) - 30 * 86_400_000).toISOString().slice(0, 10);
+  return readdirSync(dir).flatMap((f) => {
+    const day = /^(\d{4}-\d{2}-\d{2})\.ndjson\.gz$/.exec(f)?.[1];
+    return day && day >= first && day < to ? [{ day, path: join(dir, f) }] : [];
+  });
+}
+
 function defaultFiles(dir: string, from: string, to: string): { day: string; path: string }[] {
   const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
   // The day before the window holds the open-task markers it starts from; `to` is the last day read, so a re-run with a later `--to` brings in later corrections.
@@ -380,6 +390,10 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
     tools: offered({ grants, defaults: defaults.filter((t) => !t.startsWith("core.")), own: vocabulary(store, agent), seen: store.seen, declared, tagged: connectionTools(modulesDir) }),
     wrote: store.wrote,
     tasks: store.tasks,
+    // The 30 days of calls before each case rank its direct tools (`core.tool_use`), as live (from the given files when the run names
+    // its own, as parity does); and its manifest's named tools.
+    usage: o.workload === "intake" ? [] : await readUsage(o.files ? o.files.filter((f) => f.day < o.to) : usageFiles(STORE_DIR, o.from, o.to)),
+    named: new Set([...(grants ?? [])].flatMap(([c, g]) => (Array.isArray(g) ? g.map((t) => `${c}.${String(t)}`) : []))),
     ...(shipped && o.prompt !== "legacy" ? { shipped, prompts: shippedPrompts(modulesDir), modules: moduleNames(modulesDir) } : {}),
     ...(o.prompt === "legacy" ? { legacyPrompt: true } : {}),
     ...(o.repos ? { repos: o.repos } : {}),
@@ -647,6 +661,7 @@ function codexReport(runs: readonly CaseRun[]): Report["codex"] {
     shell: { ...shell, cases_missed: runs.filter((r) => (r.shell?.missed ?? 0) > 0).length },
     other_miss_cases: runs.filter((r) => r.misses.some((m) => m !== "shell")).length,
     tool_ms: { n: ms.length, p50: pct(50), p90: pct(90) },
+    tail: { cases: runs.length, calls: runs.reduce((n, r) => n + (r.tail?.calls ?? 0), 0), finds: runs.reduce((n, r) => n + (r.tail?.finds ?? 0), 0), schemas: runs.reduce((n, r) => n + (r.tail?.schemas ?? 0), 0), cases_with_tail: runs.filter((r) => (r.tail?.calls ?? 0) + (r.tail?.finds ?? 0) + (r.tail?.schemas ?? 0) > 0).length },
     web_search: "disabled",
   };
 }

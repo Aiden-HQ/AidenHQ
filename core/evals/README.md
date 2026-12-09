@@ -47,6 +47,9 @@ bun run eval --workload aiden --from 2026-12-05 --to 2026-12-07 --concurrency 2
 - A Docker that runs AidenHQ CI runners is refused: a launcher retires runner containers that are not its own.
 - The image's `/etc/codex/managed_config.toml` turns off Codex's hosted `web_search` (no tape serves it) and its shell
   snapshot, above the runner's flags.
+- Each agent case's world holds the fleet's recorded calls of the 30 days before its day as `core.tool_use` (legacy names
+  mapped as tapes are; the day files before `--from` are read for it, never the case's own tape), so its direct tools rank as
+  they would live; the report's `codex.tail` counts the runs' calls of the tail tools (`core__tool_call`, `_find`, `_schema`).
 - The report carries `codex`: the shell's lines by how each was answered (`recorded`, `skill`, `box`;
   `missed`: lines with an outside read no recording answered), its outside reads (`reads_served`, `reads_missed`, `reads_box`),
   the cases with a shell miss and with a non-shell miss, and Codex's own time per tool call (from its session log).

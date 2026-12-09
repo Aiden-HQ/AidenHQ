@@ -55,3 +55,17 @@ it("shows the ask the request came from, fenced as someone else's words", async 
   await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
   expect(el.querySelector("blockquote.home-draft")?.textContent).toBe("Never spend over $50");
 });
+
+it("folds an expired card to one muted line, a tap shows it whole, and a card links to itself alone", async () => {
+  const expired: DecisionRow = { ...d, decision: { ...d.decision!, state: "expired" }, reason: "replaced by a newer request" };
+  stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => JSON.stringify(explanation(false)) })));
+  const el = document.createElement("div");
+  document.body.append(el);
+  root = createRoot(el);
+  await act(async () => root!.render(createElement("ul", null, createElement(ApprovalCard, { d: expired, open: () => {} }))));
+  const line = el.querySelector<HTMLButtonElement>(".approval-folded .folded-line")!;
+  expect(line.textContent).toContain("Replaced request");
+  await act(async () => line.click());
+  expect(el.querySelector(".approval-folded")).toBeNull();
+  expect(el.querySelector<HTMLAnchorElement>("a.approval-id")?.getAttribute("href")).toBe("#/approvals/w1");
+});

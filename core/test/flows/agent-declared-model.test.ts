@@ -38,7 +38,7 @@ test("a routine's own model runs its tasks", async () => {
   w = await loopWorld();
   const agent = await w.agent("sweeper");
   w.replyAs(agent, { events: answer("Swept.") });
-  await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, '0 0 1 1 *', 'UTC', now() - interval '1 minute')", [w.ws, agent, JSON.stringify({ title: "sweep", model: "role:checker" })]);
+  await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, model) values ($1, $2, $3, '0 0 1 1 *', 'UTC', now() - interval '1 minute', 'role:checker')", [w.ws, agent, JSON.stringify({ title: "sweep" })]);
   const task = await until("the routine's run", async () => (await w!.q("select id from core.tasks where title = 'sweep'"))[0]?.id);
   await w.settled(task);
   expect((await w.specs(agent)).at(-1)?.model).toBe(OPENROUTER_PICKS.checker.model);

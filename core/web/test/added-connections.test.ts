@@ -119,7 +119,7 @@ describe("Add connection", () => {
 
 describe("An added connection's detail", () => {
   const def = { label: "Notes", kind: "mcp", url: "https://mcp.example.com/mcp", auth: { mode: "header", header: "Authorization" }, tools: [{ name: "search", class: "read", on: true }, { name: "post", class: "write", on: true }, { name: "wipe", class: "destructive", on: true }], guide: null, reviewAll: false, testPath: null, revision: 5 };
-  const added = { name: "notes", module: "added", title: "Notes", kind: "connection", view: { state: "connected", label: "Connected" }, account: null, lines: null, accounts: null, connectedAt: null, lastOkAt: null, signin: null, setup: null, bulkIngest: false, usedBy: [], def };
+  const added = { name: "notes", module: "added", title: "Notes", kind: "connection", view: { state: "connected", label: "Connected" }, account: null, lines: null, accounts: null, connectedAt: null, lastOkAt: null, signin: null, setup: null, bulkIngest: false, tools: { read: 0, write: 0 }, usedBy: [], def };
 
   const routesFor = (state: { held: Record<string, string[]>; revs: Record<string, number> }) => ({
     "GET /api/connections": () => ({ ...tile, added: [added] }),

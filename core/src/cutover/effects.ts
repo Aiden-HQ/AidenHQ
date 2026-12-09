@@ -222,13 +222,17 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
 }
 
 /** A kernel-filed record (the updater, settings, connection changes) is never carried; one that may have been applied is named to the owner. */
-async function kernelRecord(ctx: StepCtx, r: LegacyRecord): Promise<void> {
+/** One legacy row left out on purpose (written as history, or with nothing left to do), by why. */
+const skip = (counts: Counts, why: string) => void (counts.dropped[why] = (counts.dropped[why] ?? 0) + 1);
+
+async function kernelRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Promise<void> {
   const { store, ws } = ctx;
   const key = `import:kernel:${r.id}`;
   await store.tx(async (tx) => {
     if (r.state === "review" || r.state === "owner" || r.state === "approved") {
       await listed(tx, ws, "tail", { kind: "kernel-write", ref: r.id, why: `${r.kind}: cancelled: cutover` });
       await obligation(tx, ws, { key, store: KERNEL, state: `records.${r.state}`, disposition: "history" });
+      skip(counts, "a system change awaiting a decision, cancelled by the cutover");
     } else if (r.state === "unknown" || r.state === "claimed") {
       // Claimed at the drain's end (its executor died with the kernel, or it queued behind the apply lock the cutover holds): it
       // may or may not have been applied, so it is the owner's to check, as an unknown one is.
@@ -236,7 +240,8 @@ async function kernelRecord(ctx: StepCtx, r: LegacyRecord): Promise<void> {
       await recordNotice(tx, ws, { source: "import", key: `kernel:${r.id}`, actor: SYSTEM, notice: { kind: "alert", text: `A change the system made before the cutover (${r.kind}) may or may not have been applied. Please check its outcome once.` } });
       // The census still counts a claimed row under `records.claimed`: verification compares the obligation by its legacy state.
       await obligation(tx, ws, { key, store: KERNEL, state: `records.${r.state}`, disposition: "reconcile" });
-    }
+      counts.imported++;
+    } else skip(counts, "a system change finished in legacy: history");
   });
 }
 
@@ -244,7 +249,7 @@ async function importRecords(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<
   const rows = db.rows(Record, "select id, kind, args, targets, requester, task, state, review, decided_at, decided_by, via, outcome, created_at, updated_at from records order by created_at, id");
   counts.legacy += rows.length;
   for (const r of rows) {
-    if (isKernelRecord(r.requester)) await kernelRecord(ctx, r);
+    if (isKernelRecord(r.requester)) await kernelRecord(ctx, r, counts);
     else {
       const d = decodeRecord(r);
       await importRecord(ctx, { ...r, kind: d.kind, args: d.args, targets: d.targets }, counts);
@@ -276,13 +281,20 @@ async function importOwed(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<voi
     // A claimed wake whose job is live is covered by that job's own interruption.
     if (wk.state === "claimed" && wk.job !== null) {
       await store.tx((tx) => obligation(tx, ws, { key, store: KERNEL, state: "wakes.claimed", disposition: "history", payload: { why: "covered by its job" } }));
+      skip(counts, "a wake covered by its interrupted job");
       continue;
     }
-    if (wk.state !== "open" && wk.state !== "claimed") continue;
+    if (wk.state !== "open" && wk.state !== "claimed") {
+      skip(counts, "a wake finished in legacy");
+      continue;
+    }
     await store.tx(async (tx) => {
       const agent = await agentOf(tx, ws, wk.agent);
       const task = await taskOf(tx, ws, wk.task);
-      if (!agent || !task) return void (await obligation(tx, ws, { key, store: KERNEL, state: `wakes.${wk.state}`, disposition: "history", payload: { why: "its task or agent was not carried" } }));
+      if (!agent || !task) {
+        skip(counts, "its task or agent was not carried");
+        return void (await obligation(tx, ws, { key, store: KERNEL, state: `wakes.${wk.state}`, disposition: "history", payload: { why: "its task or agent was not carried" } }));
+      }
       // A claimed wake's `until` is its dispatch lease, not a time it was scheduled for: only an open one can be stale.
       if (wk.state === "open" && wk.until && stale(wk.until, now)) {
         await listed(tx, ws, "tail", { kind: "wake", ref: wk.key, why: `${wk.cause.slice(0, 120)}: ${staleWhy(wk.until)}` });
@@ -308,7 +320,10 @@ async function importOwed(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<voi
     await store.tx(async (tx) => {
       const agent = await agentOf(tx, ws, j.agent);
       const task = await taskOf(tx, ws, j.task);
-      if (!agent || !task) return void (await obligation(tx, ws, { key, store: KERNEL, state: `jobs.${j.state}`, disposition: "history" }));
+      if (!agent || !task) {
+        skip(counts, "its task or agent was not carried");
+        return void (await obligation(tx, ws, { key, store: KERNEL, state: `jobs.${j.state}`, disposition: "history" }));
+      }
       // The job's frozen scope (a recipe's tools) stays its scope; its sender's authority is its waking wake's.
       const frozen = JobAuthority.safeParse(j.authority === null ? {} : JSON.parse(j.authority));
       const scope = frozen.success && frozen.data.scope !== undefined ? Object.entries(frozen.data.tools ?? {}).flatMap(([c, ts]) => ts.map((t) => `${c}.${t}`)) : undefined;
@@ -322,7 +337,10 @@ async function importOwed(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<voi
   for (const [table, state] of [["wait_parks", "wait_parks"], ["wait_holds", "wait_holds"]] as const) {
     const rows = db.rows(z.object({ task: z.string() }), `select task from ${table}`);
     counts.legacy += rows.length;
-    for (const r of rows) await store.tx((tx) => obligation(tx, ws, { key: `import:${table}:${r.task}`, store: KERNEL, state, disposition: "history" }));
+    for (const r of rows) {
+      await store.tx((tx) => obligation(tx, ws, { key: `import:${table}:${r.task}`, store: KERNEL, state, disposition: "history" }));
+      skip(counts, "a wait the task's own status carries");
+    }
   }
   // The router leases a row for two minutes and deletes it on ack: unleased rows and rows whose lease lapsed are retried by
   // legacy, so they are owed; one taken a moment ago is being delivered.
@@ -389,6 +407,7 @@ async function importMoves(ctx: StepCtx, counts: Counts): Promise<void> {
       else if (task) await listed(tx, ctx.ws, "tail", { kind: "scheduled-move", ref: m.issue_id, why: `not carried: a move to ${m.bucket} on ${m.date} has no counterpart` });
       await obligation(tx, ctx.ws, { key: `import:move:${m.issue_id}`, store: BOARD, state: "scheduled_moves", disposition: carried ? "imported" : "history", ...(task ? { task } : {}) });
       if (carried) counts.imported++;
+      else skip(counts, task ? "a scheduled move with no counterpart" : "its task was not carried");
     });
   }
 }
@@ -413,7 +432,10 @@ async function importLanes(ctx: StepCtx, counts: Counts): Promise<void> {
         // The wake goes to the task's own assignee (the task may have moved on); one now with a person falls back to the chat.
         const holder = named ? (await tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [ws, named])).rows[0]?.assignee_agent_id : undefined;
         const parent = named && holder ? named : (agent ? await chatOf(tx, ws, needWork(ctx), agent) : undefined);
-        if (!agent || !parent) return void (await obligation(tx, ws, { key, store: rel, state: o.state, disposition: "history", payload: { why: "no chat or task to remind on" } }));
+        if (!agent || !parent) {
+          skip(counts, "no chat or task to remind on");
+          return void (await obligation(tx, ws, { key, store: rel, state: o.state, disposition: "history", payload: { why: "no chat or task to remind on" } }));
+        }
         // A continuation still owes the owner its answer, however late: only a reminder or a timed check expires.
         if (o.body === undefined && due && stale(due, now)) {
           await listed(tx, ws, "tail", { kind: "reminder", ref: key, why: `${note.slice(0, 120)}: ${staleWhy(due)}` });

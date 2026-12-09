@@ -19,7 +19,7 @@ export const connectionsApi = {
   resync: (source: string, account: string, scope: string) => kernel.post<Of<typeof C.Ok>>(path`/api/sources/${source}/${account}/${scope}/resync`),
   banner: () => kernel.get<Of<typeof C.ReconnectBanner>>("/api/connections/banner"),
   /** `account` reconnects one account of a connection; `returnTo` is the board page the vendor's tab comes back to. */
-  connect: (id: string, o: { account?: string; returnTo?: string } = {}) => kernel.post<ConnectStarted>(path`/api/connections/${id}/connect`, { returnTo: "/#/connections", ...o } satisfies In<typeof C.ConnectInput>),
+  connect: (id: string, o: { account?: string; returnTo?: string; groups?: string[]; paste?: boolean } = {}) => kernel.post<ConnectStarted>(path`/api/connections/${id}/connect`, { returnTo: "/#/connections", ...o } satisfies In<typeof C.ConnectInput>),
   /** An adapter's pairing: `phone` links by a code typed in the vendor's app instead of a QR code. The answer is a `pair` step. */
   pairStart: (id: string, phone?: string) => kernel.post<PairStarted>(path`/api/connections/${id}/connect`, (phone ? { phone } : {}) satisfies In<typeof C.ConnectInput>),
   pairState: (id: string) => kernel.get<PairState>(path`/api/connections/${id}/pair`),
@@ -40,6 +40,10 @@ export const connectionsApi = {
   /** The owner's own pairing on an attesting connection: a code (and the link that sends it) to use from their own account, and whether it has landed. */
   ownerPairMint: (id: string) => kernel.post<Of<typeof C.PairCode>>(path`/api/connections/${id}/owner-pairing`),
   ownerPaired: (id: string) => kernel.get<Of<typeof C.OwnerPaired>>(path`/api/connections/${id}/owner-pairing`),
+  /** Set a suggestion line aside for good (its `key`). */
+  dismiss: (id: string, key: string) => kernel.post<Of<typeof C.Ok>>(path`/api/connections/${id}/dismiss`, { key } satisfies In<typeof C.ConnectionDismiss>),
+  /** Skip a module's setup (or take the skip back). */
+  skipSetup: (module: string, skipped = true) => kernel.post<Of<typeof C.Ok>>(path`/api/connections/setup/${module}/skip`, { skipped } satisfies In<typeof C.SetupSkip>),
   flows: (module: string) => kernel.get<SetupFlows>(path`/api/connections/setup/${module}`),
   /** `request` is this press's own id: an action sent again with it runs once. */
   step: (module: string, flow: string, step: string, input: Record<string, unknown> = {}, request?: string) => kernel.post<Of<typeof C.ConnectionSetupDone>>(path`/api/connections/setup/${module}`, { flow, step, input, ...(request ? { request } : {}) } satisfies In<typeof C.ConnectionSetupStep>),

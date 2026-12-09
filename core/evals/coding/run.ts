@@ -18,6 +18,7 @@ import { world } from "../../test/fixture.ts";
 import { until } from "../../test/until.ts";
 import { evalModels } from "../run.ts";
 import { SetFile, type Item } from "./build-set.ts";
+import { codePart } from "../../src/code/index.ts";
 
 type Arm = "codex" | "claude";
 export type ItemRun = {
@@ -76,6 +77,7 @@ async function runArm(o: { run: string; arm: Arm; items: Item[]; mirror: string;
   };
   const model = OPENROUTER_PICKS.default;
   const x = await world({
+    parts: { code: codePart },
     http: { port: kernelPort },
     limits: { dayUsd: 1000, monthUsd: 5000, taskUsd: 20 },
     trueUp: (gen) => models.trueUp(gen),

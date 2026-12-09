@@ -57,6 +57,7 @@ export async function dropImportedTemplate() {
 // as an owed obligation and one account's cursor.
 function moduleImports(dir: string): ModuleImports {
   return {
+    modules: () => [],
     files: () => STORES,
     warehouse: () => ({}),
     stage: () => ({ dir, at: "/legacy" }),
@@ -65,7 +66,7 @@ function moduleImports(dir: string): ModuleImports {
       value:
         module === "intake"
           ? {
-              counts: { pending: 1 },
+              counts: { pending: { read: 1, carried: 1 } },
               cursors: [{ source: "mail", account: "a@x.test", scope: "inbox", cursor: { kind: "token", token: "h1" }, liveSince: "2026-11-01T00:00:00Z", everyMs: 60_000, historyDays: 7, retire: "keep" }],
               obligations: [{ legacyRef: "p1", key: "pending:p1", state: "pending.offered", file: INTAKE }],
             }

@@ -24,11 +24,11 @@ test("runs keep their reports, a running pass is stopped and frees its slot, and
   mini.insert(DESIGN_DB, "runs", { id: "r-2", target: "app", kind: "pass", app: "app", agent: "", model: "m", status: "running", started: AT, slot: 1 });
   mini.insert(DESIGN_DB, "issues", { app: "app", repo: "acme/app", marker: "aidenhq-ui:design:app", number: 5 });
   const run = () => legacyInvoke(h!, "design", mini!.root, [DESIGN_DB], { tasks: { "t-1": NEW_TASK }, agents: { "a-1": "agent-new" } });
-  expect(await run()).toMatchObject({ ok: true, value: { counts: { runs: 2, issues: 1 } } });
+  expect(await run()).toMatchObject({ ok: true, value: { counts: { runs: { read: 2, carried: 2 }, issues: { read: 1, carried: 1 } } } });
   expect((await h.db.owner.pool.query("select id, task, agent, status, slot, report from mod_design.runs order by id")).rows).toEqual([
     { id: "r-1", task: NEW_TASK, agent: "agent-new", status: "done", slot: null, report: { notes: ["PASS"] } },
     { id: "r-2", task: null, agent: "", status: "stopped", slot: null, report: null },
   ]);
   expect((await h.db.owner.pool.query("select app, repo, marker, number from mod_design.issues")).rows).toEqual([{ app: "app", repo: "acme/app", marker: "aidenhq-ui:design:app", number: 5 }]);
-  expect(await run()).toMatchObject({ ok: true, value: { counts: { runs: 0, issues: 0 } } });
+  expect(await run()).toMatchObject({ ok: true, value: { counts: { runs: { read: 2, carried: 2 }, issues: { read: 1, carried: 1 } } } });
 });

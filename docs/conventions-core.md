@@ -196,7 +196,7 @@ cite them) for any change under `core/`.
   `core/src/runtime/box-ops.ts`) may name one entry of its own `box: true` map secret, and the kernel signs in with it in a
   one-shot job of the computer image and hands the trusted session on the app's own repo only the signed-in browser state,
   cut to the login's site (refused whole if it holds a hidden field). An AidenHQ app's session is a cookie the kernel's relay checks per request
-  (`core/src/runtime/app-sessions.ts`: GET/HEAD only, the read-only member identity added kernel-side). Both are decided by
+  (`core/src/code/app-sessions.ts`: GET/HEAD only, the read-only member identity added kernel-side). Both are decided by
   the module from the kernel's record of the attempt, its task (filed by that module's subscriber) and its session (repo,
   default-branch base), each op authorized as that attempt's `code.code_session` call (Design's pass sign-in, owner
   2026-12-07); no login is logged, stored or a tool result.
@@ -244,6 +244,7 @@ cite them) for any change under `core/`.
   `core/migrations/YYYYMMDDHHMM_name.sql` (UTC, when you create the file), so two lanes never take the same name; the
   `NNNN_` files stop at 0096 and sort first. A migration that needs another of yours takes a later minute than it. The ledger is keyed by file name. Enforced by:
   `core/test/flows/store.test.ts`, `core/test/flows/migrations.test.ts`.
-- **[R:core.parts-opt-in]** The Board, the apps and the cutover are optional parts, handed to the runtime as values
-  (`parts: { board, apps, cutover }`); `core/src/runtime/index.ts` and `core/test/fixture.ts` import them as types only, so a
+- **[R:core.parts-opt-in]** The Board, the apps, the cutover and the code part (computers, code sessions, pushes, checks,
+  CI runners) are optional parts, handed to the runtime as values (`parts: { board, apps, cutover, code }`; the loop comes as
+  `loop`); `core/src/runtime/index.ts` and `core/test/fixture.ts` import them, the sandbox and the loop as types only, so a
   flow's import graph reaches only the parts it boots. Enforced by: dependency-cruiser `parts-opt-in`.

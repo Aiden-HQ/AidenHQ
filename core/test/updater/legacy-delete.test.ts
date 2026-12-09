@@ -76,3 +76,19 @@ test("deleting legacy clears the failed state of its units that are gone (a kill
   // The retired units only: the updater (kept) is never named.
   expect(reset.map((c) => c.slice(c.indexOf("reset-failed") + 1))).toEqual([["aidenhq-ci-runner@1.service", "aidenhq-ci-runner@Aiden-HQ-2.service"]]);
 });
+
+test("the units checked records include the legacy installer's prune-runs timer, so the cutover stops and deletes it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "legacy-root-"));
+  const home = mkdtempSync(join(tmpdir(), "legacy-home-"));
+  const exec: Exec = async (argv) => {
+    const ok = (out = "") => ({ code: 0, out, err: "" });
+    if (argv[0] === "id") return ok("u\n");
+    if (argv[0] === "getent") return ok(`u:x:1000:1000::${home}:/bin/sh\n`);
+    const user = argv.includes("--user");
+    // systemctl answers only for the patterns it is asked about, as it does on a host.
+    if (user && argv.includes("list-unit-files") && argv.includes("prune-runs*")) return ok("prune-runs.timer enabled -\nprune-runs.service static -\n");
+    return ok();
+  };
+  const names = (await legacyHost({ root, exec, sleep: async () => undefined }).units()).map((u) => u.name);
+  expect(names).toEqual(expect.arrayContaining(["prune-runs.timer", "prune-runs.service"]));
+});

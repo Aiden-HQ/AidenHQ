@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bindCheckFns } from "../../src/runtime/index.ts";
+import { bindCheckFns } from "../../src/code/index.ts";
 import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../src/sandbox/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 

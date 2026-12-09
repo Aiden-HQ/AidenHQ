@@ -9,7 +9,7 @@ import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../noti
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
 import { setBySql, type Store, type Tx } from "../store/index.ts";
-import { agentReview, annotateClosedTasks, assign, checkOwnerCall, comment, fleetStatus, OWNER_CALL_DOC, OwnerCall, PRIORITIES, questionRoute, reopen, startsWork, subjectOf, type AttemptCtx } from "../work/index.ts";
+import { agentReview, annotateClosedTasks, assign, comment, fleetStatus, OWNER_CALL_DOC, OwnerCall, ownerGate, PRIORITIES, questionRoute, reopen, startsWork, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { ownerHolder, resolveHolder } from "./assignee.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
@@ -19,6 +19,7 @@ import { billedTurn } from "./billing.ts";
 import { coreTool, error, formMarker, Num, ok, Questions, refOf, stale, taskByNumber, type CoreResult, type CoreTool, type CoreToolView, type ToolEnv } from "./core-kit.ts";
 import { TASK_TOOLS } from "./task-tools.ts";
 import { FLEET_TOOLS } from "./fleet-tools.ts";
+import { LOCAL_TOOL_ROWS } from "../tool-rows/index.ts";
 
 export { refOf, type BilledCall, type Status, type ToolEnv } from "./core-kit.ts";
 
@@ -241,7 +242,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   notify: coreTool({
     access: "write", fenced: false,
-    text: `Tell the owner directly, on the first of their channels that delivers it. **bold**, \`code\`, - bullets and task numbers render. \`kind\`: \`decision\` needs their call (any message with \`questions\` is one), \`alert\` something wrong now, \`report\` one they scheduled (these go at once; a report always reaches them at once and is never held for the digest); \`done\` a finished result and \`info\` news wait for their 9:00 digest. \`task\`: the task it is about, this one or another open task assigned to you (by number; this task when omitted): the owner's answer lands there. The same words about the same task within 10 minutes go once (\`dedupe_key\` names that sameness yourself, on the same task). At most ${NOTIFY_LIMIT} notices about one task go until the owner writes there (a decision always goes): batch the rest into one. \`questions\`: up to 4 multiple-choice questions, each with its options (the recommended one first; \`multi\`: they may pick several), spelled out on their phone; put the context in \`text\` and the questions here, not both. They can always answer in their own words, so add no "Other" option. One single-choice question's options are one-tap answers. \`detail\`: the text a decision is about (e.g. the draft to send), quoted under the message. \`actions\`: up to 4 one-tap answers; a press sends the label as the owner's own message on the task, so write each as the exact words they'd type. From the Fleet Steward or work it filed, a decision or alert needs ${OWNER_CALL_DOC.replace("Without it the Fleet Steward decides", "without it the Steward decides and acts itself")}.`,
+    text: `Tell the owner directly, on the first of their channels that delivers it. **bold**, \`code\`, - bullets and task numbers render. \`kind\`: \`decision\` needs their call (any message with \`questions\` is one), \`alert\` something wrong now, \`report\` one they scheduled (these go at once; a report always reaches them at once and is never held for the digest); \`done\` a finished result and \`info\` news wait for their 9:00 digest. \`task\`: the task it is about, this one or another open task assigned to you (by number; this task when omitted): the owner's answer lands there. The same words about the same task within 10 minutes go once (\`dedupe_key\` names that sameness yourself, on the same task). At most ${NOTIFY_LIMIT} notices about one task go until the owner writes there (a decision always goes): batch the rest into one. \`questions\`: up to 4 multiple-choice questions, each with its options (the recommended one first; \`multi\`: they may pick several), spelled out on their phone; put the context in \`text\` and the questions here, not both. They can always answer in their own words, so add no "Other" option. One single-choice question's options are one-tap answers. \`detail\`: the text a decision is about (e.g. the draft to send), quoted under the message. \`actions\`: up to 4 one-tap answers; a press sends the label as the owner's own message on the task, so write each as the exact words they'd type. From the Fleet Steward or work under a task it holds or filed, a decision or alert needs ${OWNER_CALL_DOC.replace("Without it the Fleet Steward decides", "without it the Steward decides and acts itself")}.`,
     schema: NotifyArgs,
     run: async ({ e, a, store, ws, name }, p) => {
       const kind = asked(p.questions)?.length ? "decision" : p.kind;
@@ -261,19 +262,17 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
           const about = p.task === undefined ? a.task : (await tx.query("select id from core.tasks where workspace_id = $1 and number = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled')", [ws, p.task, a.agent])).rows[0]?.id;
           if (about === undefined) return { code: "not_your_task", why: `task #${p.task} is not an open task assigned to you: pass this task or one of yours that the message is about` };
           const task = TaskId.parse(about);
-          // The fleet's operator and the work it files tell the owner something now only when the owner alone can act on it.
-          // Answer buttons ask something whatever the kind says, so they count as a decision here.
-          if (kind === "decision" || kind === "alert" || notice.questions) {
-            const fleet = await tx.query(
-              `select 1 from core.agents s where s.workspace_id = $1 and s.settler and (s.id = $2 or s.id::text = (select created_by->>'agent' from core.tasks where workspace_id = $1 and id = $3))`,
-              [ws, a.agent, task],
-            );
-            if (fleet.rowCount) {
-              const bad = p.owner?.class === "security" && kind !== "alert" ? { code: "alert_only", why: "a security signal is an alert (`kind: alert`), never a decision" } : p.owner ? await checkOwnerCall(tx, ws, p.owner) : { code: "not_owner_only", why: "the owner hears from the fleet only what they alone can do (`owner` names it); decide this yourself from the owner's decisions (owner_profile) and act, or hand it to the agent that can" };
-              if (bad) return { code: bad.code, why: bad.why };
-            }
+          // Fleet work tells the owner something now only when the owner alone can act on it (ownerGate, as for a question).
+          // A report goes at once only about the run a schedule filed (the one the owner scheduled); any other is gated as an alert.
+          const unscheduled = kind === "report" && (task !== a.task || !(await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'kind' = 'schedule'", [ws, a.task])).rowCount);
+          // Answer buttons ask something whatever the kind says, so they count as a decision here and at the brake.
+          const asks = kind === "decision" || notice.questions !== undefined;
+          if (asks || kind === "alert" || unscheduled) {
+            // Both the run's own task and the one the notice names: naming another task of yours never leaves fleet work.
+            const bad = (await ownerGate(tx, ws, { task: a.task, agent: a.agent, call: p.owner, asks })) ?? (task === a.task ? undefined : await ownerGate(tx, ws, { task, call: p.owner, asks }));
+            if (bad) return { code: bad.code, why: bad.why };
           }
-          const limit = await notifyBrake(tx, ws, { agent: a.agent, task, kind, now: e.now(), timezone: e.facts().timezone, key: { source: "core", id: a.effectKey(name) } });
+          const limit = await notifyBrake(tx, ws, { agent: a.agent, task, kind: asks ? "decision" : kind, now: e.now(), timezone: e.facts().timezone, key: { source: "core", id: a.effectKey(name) } });
           if (limit) return { code: "notify_limit", why: limit };
           const subject = subjectOf(p.owner);
           await recordNotice(tx, ws, { source: "core", key: a.effectKey(name), actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, task, notice: { ...notice, ...(subject ? { subject } : {}) } });
@@ -289,10 +288,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   // Legacy's grant: the chief of staff's and the settler's, the agents that speak to the owner for the fleet.
   notify_recent: coreTool({
-    access: "read", fenced: true, granted: true, settler: true,
-    text: "What the owner was told in the last 14 days, from any agent or task, and what waits in their next digest: each notice's time, kind, text, task and state, newest first. A long history comes in pages: pass `more_before` back as `before`.",
-    // `before`: the `more_before` of the previous page.
-    schema: z.object({ before: z.string().regex(NOTICE_CURSOR, "before is the more_before of an earlier page").optional() }),
+    ...LOCAL_TOOL_ROWS.notify_recent,
     run: async ({ e, ws, read }, p) => {
       const all = await read((tx) => recentNotices(tx, ws, e.now(), RECENT_PAGE, p.before));
       // Whole notices up to a reply that stays readable (one notice's text is cut to fit on its own); the rest is the next page.
@@ -757,9 +753,7 @@ ${fence(r.reply, "answer")}`);
     },
   }),
   fleet_status: coreTool({
-    access: "read", fenced: true, granted: true, settler: true,
-    text: "Call it with no arguments (`{}`) for the whole fleet and the live deploy. The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), routines not paused that still file nothing (`held_routines`, with `why`: its agent is disabled or a connection it needs is not connected), connected sources that failed 3 passes in a row or need a resync, scopes whose last two finished passes read fewer records than the source held (`incomplete_sources`: counts, the last finished pass and the newest pass's own words, as data), no source pass in 10 minutes (`all_sources_silent`: `since`/`until`, `gap_ms`, `expected` true only when a boot or suspend mark shows a host sleep or restart, with its `reason` (a heartbeat that went stale on a running host is an incident, not a note)), and modules that report their own work failing (`degraded_modules`, their words as data). `deploy` is the live deploy, read from the updater now: the release running and its `product` commit, `healthy` (only once an update settled good), `phase`, `since` (when the last update run began), the `previous` release, an `update_waiting`, and the last update's error. It also lists what the legacy detector raised: failures shared by 3+ tasks in 30 minutes (`shared_failures`, the error as data), a task whose runs failed the same way 3 times in 30 minutes (`repeat_failures`), runs alternating between two agents (`ping_pong`), runs going over 3 hours (`long_runs`), a task whose writes of one tool were refused 5 times with nothing moving since (`reject_loops`, with the newest refusal's words), writes with the AI reviewer over 15 minutes (`review_stalls`), open tasks for one agent with the same title (`duplicate_tasks`), tasks blocked on each other in a ring (`blocked_cycles`), an owner chat message unanswered for 15 minutes (`unanswered_chats`), and a day's spend over twice the prior week's daily average (`spend_spike`); each row's `since` is when its condition began. The fleet's settler may pass `agent` (an agent's key, as core__team lists them) for that agent's handbook (a page of 6,000 characters: `from` reads on where it says), skills, grants, latest 20 runs, the traces of its newest 4 ended runs (the reason, failed writes, last words, steps, cost), its last 7 days of spend, the apps it owns and its memory, to review it.",
-    schema: z.object({ agent: z.string().min(1).max(100).optional(), owner_after: z.number().int().positive().optional(), from: z.number().int().min(0).optional() }),
+    ...LOCAL_TOOL_ROWS.fleet_status,
     run: async ({ e, a, store, ws, name }, p) => {
       // One transaction: the attempt still holds its task and its agent is still the settler when the read is taken, and a
       // replay returns the journaled answer of that same check.
@@ -784,6 +778,9 @@ ${fence(r.reply, "answer")}`);
   }),
 }), ...Object.entries(TASK_TOOLS), ...Object.entries(FLEET_TOOLS)]);
 
+// A granted tool's row is written at start from LOCAL_TOOL_ROWS, without the loop: a tool granted here alone would never be installed.
+for (const [n, t] of CORE_TOOLS) if (t.granted && !Object.hasOwn(LOCAL_TOOL_ROWS, n)) throw new Error(`core tool ${n} is granted but has no row in tool-rows`);
+
 /** The core tool `tool` names, if it is one. */
 export const coreToolOf = (tool: string): CoreTool | undefined => CORE_TOOLS.get(tool);
 /** A core tool the loop runs itself; the others on connection `core` (the settings tools) are grant-checked writes. */
@@ -803,18 +800,6 @@ export function coreTools(): CoreToolView[] {
 /** The local core tools every run of an agent is offered (before a recipe scope), by name. */
 export const offeredCore = (settler: boolean): string[] => [...CORE_TOOLS].filter(([, t]) => !t.granted || (settler && t.settler)).map(([n]) => n);
 
-/** Writes the granted local core tools' rows (idempotent, at each start), so a module grants them like any connection's tools. */
-export async function installLocalTools(tx: Tx): Promise<void> {
-  for (const [n, t] of CORE_TOOLS) {
-    if (!t.granted) continue;
-    await tx.query(
-      `insert into core.tools (workspace_id, connection, tool, access, needs_owner, description, input_schema, fenced, review)
-       select w.id, 'core', $1, $2, false, $3, $4, $5, 'none' from core.workspaces w
-       on conflict (workspace_id, connection, tool) do update set access = excluded.access, description = excluded.description, input_schema = excluded.input_schema, fenced = excluded.fenced, review = 'none'`,
-      [n, t.access, t.text, JSON.stringify(schemaOf(t)), t.fenced],
-    );
-  }
-}
 
 const standingTask = async (store: Store, ws: string, id: TaskId) =>
   ((

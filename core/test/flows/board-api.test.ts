@@ -321,7 +321,8 @@ test("settings: a page reads the keys it may propose, with their revisions", asy
 test("the Updates page reads the refused update and its Retry names that refusal, so a newer one is never retried in its place", async () => {
   const calls: string[] = [];
   const refused = { release: "core-2026.12.20", manifestSha256: "a".repeat(64), reason: "posts the vault", at: "2026-12-06T03:00:00.000Z" };
-  const x = await open({ ports: { updates: { refused: async () => refused, retry: async (sha) => (calls.push(sha), `updating to ${refused.release}`), status: async () => ({ running: "core-2026.12.01", available: { release: "core-2026.12.20", notes: ["Faster boards"] }, phase: "good", settled: true, error: null }), updateNow: async () => "updating to core-2026.12.20" } } });
+  const version = { running: "core-2026.12.01", available: { release: "core-2026.12.20", notes: ["Faster boards"], compare: "https://github.com/Aiden-HQ/AidenHQ/compare/a...b" }, phase: "good", settled: true, error: null, auto: true, timezone: "UTC", window: { from: 2, to: 5 }, last: null };
+  const x = await open({ ports: { updates: { refused: async () => refused, retry: async (sha) => (calls.push(sha), `updating to ${refused.release}`), status: async () => version, updateNow: async () => "updating to core-2026.12.20" } } });
   expect((await x.call("GET", "/api/settings/updates/refused", { input: {} })).body).toEqual({ release: refused.release, manifestSha256: refused.manifestSha256, reason: refused.reason, at: refused.at });
   // Retry must name the refusal it was shown: a body without one (or with an empty one) fails the input schema, never guessed.
   // The field is the schema's answer (InputError.errors[].field), not the message (which is the generic `invalid_input`).
@@ -335,10 +336,10 @@ test("the Updates page reads the refused update and its Retry names that refusal
   expect((await x.call("POST", "/api/settings/updates/retry", { input: { manifestSha256: refused.manifestSha256 } })).body).toEqual({ said: `updating to ${refused.release}` });
   expect(calls).toEqual([refused.manifestSha256]);
   // The Version row: what runs and what is available; Update now asks the loop.
-  expect((await x.call("GET", "/api/settings/updates/status", { input: {} })).body).toEqual({ running: "core-2026.12.01", available: { release: "core-2026.12.20", notes: ["Faster boards"] }, phase: "good", settled: true, error: null });
+  expect((await x.call("GET", "/api/settings/updates/status", { input: {} })).body).toEqual(version);
   expect((await x.call("POST", "/api/settings/updates/now", { input: {} })).body).toEqual({ said: "updating to core-2026.12.20" });
   // Nothing refused: the page offers no Retry; no updater: Retry refuses `not_wired`.
-  const none = await open({ ports: { updates: { refused: async () => undefined, retry: async () => "nothing was refused", status: async () => ({ running: null, available: null, phase: "good", settled: true, error: null }), updateNow: async () => "nothing available" } } });
+  const none = await open({ ports: { updates: { refused: async () => undefined, retry: async () => "nothing was refused", status: async () => ({ ...version, running: null, available: null }), updateNow: async () => "nothing available" } } });
   expect((await none.call("GET", "/api/settings/updates/refused", { input: {} })).body).toBeNull();
   const wired = await open();
   expect(await wired.call("POST", "/api/settings/updates/retry", { input: { manifestSha256: refused.manifestSha256 } })).toMatchObject({ status: 422, body: { code: "not_wired" } });
@@ -684,6 +685,7 @@ test("every route's output parses with its contract", async () => {
     ["/api/agents/:key/scorecard", { params: { key: "mailer" } }],
     ["/api/connections/added/:name/access", { params: { name: "chat" } }],
     ["/api/teammates", {}],
+    ["/api/teammates/:ref/trial", { params: { ref: "none:nobody" } }],
     ["/api/modules/:name/contents", { params: { name: "probe" } }],
     ["/api/writes", {}],
     ["/api/writes/:id", { params: { id: write } }],
@@ -707,8 +709,8 @@ test("every route's output parses with its contract", async () => {
   expect(new Set(table.map(([p]) => p))).toEqual(new Set(gets));
   for (const [path, c] of table) {
     const r = await x.call("GET", path, c);
-    // `/api/why` and `/api/models` are not wired in this world: each answers its refusal, which is still the route's shape.
-    expect([path, r.status]).toEqual([path, path === "/api/why" || path === "/api/models" ? 422 : 200]);
+    // `/api/why` and `/api/models` are not wired in this world: each answers its refusal, which is still the route's shape; no teammate is declared here.
+    expect([path, r.status]).toEqual([path, path === "/api/why" || path === "/api/models" ? 422 : path === "/api/teammates/:ref/trial" ? 404 : 200]);
   }
   const costs = await x.call("GET", "/api/costs");
   expect(costs.body).toMatchObject({ totals: { usd: 0.25, calls: 1, input: 10, cached: 2, output: 5 }, models: [{ model: "m/one" }], agents: [{ name: "mailer" }] });
@@ -797,7 +799,14 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
 
   // Without an embedder, search answers by keyword and says so.
   await x.core.store.tx((tx) => indexTask(tx, x.ws, TaskId.parse(b), "m"));
-  expect((await x.call("GET", "/api/search", { input: { q: "venue shortlist" } })).body).toEqual({ rows: [expect.objectContaining({ id: b, title: "Offsite plan" })], semantic: false });
+  expect((await x.call("GET", "/api/search", { input: { q: "venue shortlist" } })).body).toEqual({ rows: [expect.objectContaining({ id: b, title: "Offsite plan" })], semantic: false, more: false });
+  // Paging: a second match rank past a one-row page, read with the offset; the last page says there is no more.
+  const c = await made("Venue shortlist for the offsite");
+  await x.core.store.tx((tx) => indexTask(tx, x.ws, TaskId.parse(c), "m"));
+  const page = async (offset: number) => z.object({ rows: z.array(z.object({ id: z.string() })), more: z.boolean() }).parse((await x.call("GET", "/api/search", { input: { q: "venue shortlist", limit: 1, offset } })).body);
+  const [first, second] = [await page(0), await page(1)];
+  expect([first.more, second.more]).toEqual([true, false]);
+  expect([first.rows[0]?.id, second.rows[0]?.id].sort()).toEqual([b, c].sort());
 
   // Only the owner.
   expect((await x.call("POST", "/api/home/seen", { input: { position: "1" }, user: null })).body).toMatchObject({ code: "not_owner" });
@@ -848,6 +857,9 @@ test("a detached card is found on the self-task that waits for it, and Home link
   expect((await x.call("GET", "/api/tasks/:id", { params: { id: d.task_id } })).body).toMatchObject({ decisions: [{ decision: { id: d.id } }] });
   const needs = z.object({ needs: z.object({ rows: z.array(z.object({ kind: z.string(), task: z.object({ id: z.string() }).nullable() }).loose()) }) }).parse((await x.call("GET", "/api/home")).body).needs.rows;
   expect(needs.filter((r) => r.kind === "approval").map((r) => r.task?.id)).toEqual([d.task_id]);
+  // A card that timed out leaves the pending list and rides the task read's `expired`, which a chat folds to one line.
+  await x.q("update core.decisions set state = 'expired' where id = $1", [d.id]);
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: d.task_id } })).body).toMatchObject({ decisions: [], expired: [{ decision: { id: d.id, state: "expired" } }] });
 });
 
 test("a module's internal identity is not a Board assignee and takes no task", async () => {

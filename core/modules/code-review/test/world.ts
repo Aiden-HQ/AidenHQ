@@ -3,11 +3,10 @@ import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { bindCheckFns } from "../../../src/runtime/index.ts";
+import { bindCheckFns, codePart } from "../../../src/code/index.ts";
 import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../../src/sandbox/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { append } from "../../../src/events/index.ts";
-import { resetChecks } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
 
 const here = new URL("..", import.meta.url).pathname;
@@ -27,7 +26,7 @@ connections:
   github:
     transport: { kind: worker }
     tools:
-      read: [github_pr_files, github_pr_threads, repo_permission, github_issue_read, setup_pending]
+      read: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, setup_pending]
       write: [github_pr_review, github_pr_line_comment, github_issue_comment, github_commit_status, pr_setup]
     sends:
       github_pr_review: { none: "a stand-in with no effect" }
@@ -44,6 +43,7 @@ export default { tools: { github: {
   // A list answers for every PR; a path is read at each call, as \`{ "<repo>#<number>": [file, …] }\` (the evals' replay rewrites it per event).
   github_pr_files: async (a, ctx) => { const FILES = (await ans(ctx)).files; return { files: Array.isArray(FILES) ? FILES : JSON.parse(readFileSync(FILES, "utf8"))[String(a.repo).toLowerCase() + "#" + a.number] ?? [] }; },
   repo_permission: (a) => ({ member: a.login === "maya" }),
+  repo_head: (a) => ({ repo: a.repo, branch: "main", sha: a.ref ?? "f".repeat(40), truncated: false, paths: [["src/a.ts", "package.json"][a.from ?? 0]], ...((a.from ?? 0) === 0 ? { next_from: 1 } : {}) }),
   github_pr_threads: async (_a, ctx) => (await ans(ctx)).threads, github_issue_read: async (_a, ctx) => (await ans(ctx)).pr, github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}), pr_setup: () => ({}),
   // The open setup PR the test names (or none): { pr: { number, files } }.
   setup_pending: async (_a, ctx) => (await ans(ctx)).pending
@@ -64,7 +64,6 @@ export async function reviewWorld(settings: Record<string, unknown>, files: File
 
 /** A file's journeys share one world: the same arguments as `reviewWorld`, applied to a world `sharedWorld` has put back (`sharedWorld(bootReviewWorld, resetReviewWorld)`). */
 export async function resetReviewWorld(h: ReviewWorld, settings: Record<string, unknown>, files: FileStat[] | string = [], pr: unknown = {}, pending: unknown = { pr: null }, threads: unknown = {}): Promise<void> {
-  await resetChecks(h);
   seen.delete(h);
   keptFiles.clear();
   await h.db.owner.pool.query("insert into mod_github.answers (f) values ($1)", [JSON.stringify({ files, pr, pending, threads })]);
@@ -98,7 +97,7 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
       writeFileSync(join(dir, name, "skills", skill, "SKILL.md"), `---\nname: ${skill}\ndescription: A stand-in skill.\n---\nStand-in.\n`);
     }
   }
-  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000 });
+  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000, parts: { code: codePart } });
   const refused = h.host.registry.refused.get("code-review");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("code-review")) throw new Error(`code-review did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   // The Board registers `page` with its page routes; this world has no Board.
@@ -132,14 +131,14 @@ let position = 900_000;
 let outcomes = 0;
 /** Ends a run's check as the kernel's reconciler does (the row's record and a receipt signed with the test key, or another key
  *  when `forged`), then delivers its `check.finished` to the module. Returns what the module filed. */
-export async function finishCheck(h: HostWorld, run: string, review: unknown, o: { verdict?: "pass" | "fail"; forged?: boolean; position?: string } = {}): Promise<unknown> {
+export async function finishCheck(h: HostWorld, run: string, review: unknown, o: { verdict?: "pass" | "fail"; forged?: boolean; summary?: string; position?: string } = {}): Promise<unknown> {
   const r = (await h.db.owner.pool.query(`select check_id, repo, head from "mod_code-review".runs where id = $1`, [run])).rows[0];
   if (!r?.check_id) throw new Error(`run ${run} has no check`);
   const spec = z.object({ recipe: z.object({ hash: z.string() }) }).parse((await h.core.store.pool.query("select spec from core.sandboxes where id = $1", [r.check_id])).rows[0]?.spec);
   const text = JSON.stringify(review);
   const receipt = signReceipt(o.forged ? "not-the-kernels-key-0123456789" : SIGNER, {
     check: String(r.check_id), repo: String(r.repo), head: String(r.head), run: "code-review", judge: null, policy: null, hash: spec.recipe.hash,
-    verdict: o.verdict ?? "pass", ran: true, summary: o.verdict === "fail" ? "no finder finished" : "the code review came out", at: new Date().toISOString(), result: resultHash(text),
+    verdict: o.verdict ?? "pass", ran: true, summary: o.summary ?? (o.verdict === "fail" ? "no finder finished" : "the code review came out"), at: new Date().toISOString(), result: resultHash(text),
   });
   await h.core.store.pool.query("update core.sandboxes set state = 'exited', ended_at = now(), result = $2, receipt = $3 where id = $1", [r.check_id, JSON.stringify({ exitCode: 0, timedOut: false, verdict: null, result: text, log: "" }), JSON.stringify(receipt)]);
   const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_check_finished", { events: [{ position: o.position ?? String(position++), kind: "check.finished", body: { sandbox: r.check_id, verdict: receipt.verdict } }] }, 20_000, {});

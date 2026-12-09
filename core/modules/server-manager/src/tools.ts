@@ -1,11 +1,13 @@
 // Server manager's tools. Reads: config, status, check (live, over the service) and due (what the schedule says to run now). One
-// destructive tool, `maintenance_run`, runs a patch or a reboot through the service's fixed steps; the owner's own writes re-pin a host
-// key and set or clear a named private key, which go straight to the service and are never stored here.
+// destructive tool, `maintenance_run`, runs a patch or a reboot through the service's fixed steps; the owner's own write re-pins a host
+// key. A private key is never a tool's argument: the owner types it into the Servers page's Sign-ins panel (the vault's `servers_keys`),
+// and `syncKeys` has the kernel send the service that map before each call that reads the machines.
 import { createHash, randomUUID } from "node:crypto";
-import { isMap } from "@aidenhq/core-sdk";
+import { isMap, z } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { inWindow } from "../service/src/clock.ts";
-import { DEFAULTS, MACHINE_FIELDS, type Machine } from "../service/src/config.ts";
+import { DEFAULTS, MACHINE_FIELDS, readMachines, type Machine } from "../service/src/config.ts";
+import { proposeMachines } from "./draft.ts";
 import { dueFor } from "./schedule.ts";
 import { expired, rebootDue } from "./reboots.ts";
 import { fleet, ok, svc } from "./service.ts";
@@ -93,10 +95,25 @@ async function syncRuns(ctx: HostApi): Promise<void> {
   }
 }
 
-const config = async (_input: unknown, ctx: HostApi): Promise<Row> => {
+/** The saved servers list (the revision the Board's save is based on), never the running service's copy, which lags a save. */
+export async function savedList(ctx: HostApi): Promise<unknown> {
+  const got = z.record(z.string(), z.object({ value: z.unknown() }).optional()).parse(await ctx.host("settings.read", { keys: ["servers_machines"] }));
+  return got.servers_machines?.value ?? [];
+}
+
+const config = async (input: unknown, ctx: HostApi): Promise<Row> => {
+  const edits = arg(input, "edits");
+  const draft = isMap(edits) ? edits.machines : undefined;
+  // The owner's page sends its whole draft list: a list the module accepts comes back as the one settings change the Board's bar saves,
+  // one it refuses comes back with its problems and no change. An agent has no draft to send.
+  if (draft !== undefined) {
+    ownerOnly(ctx);
+    return proposeMachines(draft, await savedList(ctx), arg(edits, "discard_refused") === true);
+  }
+  const saved = readMachines(JSON.stringify(await savedList(ctx)));
   const f = await fleet(ctx);
   return {
-    machines: f.machines.map((m) => ({
+    machines: saved.machines.map((m) => ({
       name: m.name,
       set: Object.fromEntries(Object.entries(m).filter(([k, v]) => k !== "name" && !(k in DEFAULTS && Reflect.get(DEFAULTS, k) === v))),
       effective: m,
@@ -105,7 +122,7 @@ const config = async (_input: unknown, ctx: HostApi): Promise<Row> => {
     })),
     defaults: DEFAULTS,
     fields: [...MACHINE_FIELDS],
-    problems: f.problems,
+    problems: saved.problems,
     keys: f.keys,
     time_zone: f.timeZone,
   };
@@ -227,6 +244,13 @@ const maintenanceRun = async (input: unknown, ctx: HostApi): Promise<Row> => {
   if (action === "reboot" && ctx.call.ref && (await fleet(ctx)).machines.find((m) => m.name === machine)?.reboot_policy === "ask") {
     throw new Error(`${machine} asks before it reboots: tell the owner that a reboot is pending; they reboot it from the Servers page`);
   }
+  // The fingerprint and hash the caller holds came from a check of the running service's host. A saved edit the service has not applied yet
+  // (an address, user, port or key, or the server's removal) means the service's host is not the one the settings name, so the run waits until it has loaded it.
+  const saved = readMachines(JSON.stringify(await savedList(ctx))).machines.find((m) => m.name === machine);
+  const running = (await fleet(ctx)).machines.find((m) => m.name === machine);
+  if (running && (!saved || JSON.stringify(Object.entries(saved).sort()) !== JSON.stringify(Object.entries(running).sort()))) {
+    throw new Error(`${machine}'s saved settings are not applied to the SSH service yet: wait for the apply, check it again, then run`);
+  }
   const slot = str(arg(input, "slot")) ?? null;
   const q = ctx.db.query;
   // The run's identity is the write's effect key: asked again after a restart it is the same run, never a second one.
@@ -267,24 +291,6 @@ const hostKeyReset = async (input: unknown, ctx: HostApi): Promise<Row> => {
   return { machine, repinned: r.fingerprint, note: "The next check reads the host over this pin." };
 };
 
-const keySet = async (input: unknown, ctx: HostApi): Promise<Row> => {
-  ownerOnly(ctx);
-  const key = str(arg(input, "key"));
-  const value = str(arg(input, "private_key"));
-  if (!key || !value) throw new Error("key (its name) and private_key are both needed");
-  // The value goes straight to the service's key file: it is not stored, logged or returned here.
-  ok(await svc(ctx, "PUT", `/keys/${encodeURIComponent(key)}`, value), `setting the key ${key}`);
-  return { key, set: true };
-};
-
-const keyClear = async (input: unknown, ctx: HostApi): Promise<Row> => {
-  ownerOnly(ctx);
-  const key = str(arg(input, "key"));
-  if (!key) throw new Error("key names the key to clear");
-  ok(await svc(ctx, "DELETE", `/keys/${encodeURIComponent(key)}`), `clearing the key ${key}`);
-  return { key, set: false };
-};
-
 export const serverManagerTools = {
   server_manager_config: config,
   server_manager_status: status,
@@ -292,6 +298,4 @@ export const serverManagerTools = {
   server_manager_due: due,
   maintenance_run: maintenanceRun,
   server_manager_host_key_reset: hostKeyReset,
-  server_manager_key_set: keySet,
-  server_manager_key_clear: keyClear,
 };

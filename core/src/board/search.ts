@@ -36,7 +36,8 @@ const EMBED_CHARS = 8000;
 const DIMENSIONS = 3072;
 const THRESHOLD = 0.3;
 const RRF_K = 60;
-const PER_SIDE = 50;
+// A page ranks within one fixed pool, so a later page never reorders an earlier one; the pool is also how far paging reaches.
+const PER_SIDE = 250;
 const BATCH = 500;
 const EMBED_BATCH = 20;
 const REFUSED_COOLDOWN_MS = 60_000;
@@ -469,10 +470,11 @@ type SearchRow = { id: TaskId; identifier: string; title: string; status: string
 // The query: every typed term ANDed, each term's words as a phrase and the last term's as prefixes (so `kernel/src/jo`
 // and `dispat` match as typed), OR cosine ≥ the threshold over embedded rows. Each side brings its best 50 and the
 // union is ranked by reciprocal-rank fusion. A task whose identifier is the query ranks first and meaning adds nothing.
-export async function search(tx: Tx, ws: WorkspaceId, q: string, o: { limit: number; vector?: number[] | null; model: string; open?: boolean }): Promise<{ rows: SearchRow[]; semantic: boolean }> {
+export async function search(tx: Tx, ws: WorkspaceId, q: string, o: { limit: number; offset?: number; vector?: number[] | null; model: string; open?: boolean }): Promise<{ rows: SearchRow[]; semantic: boolean; more: boolean }> {
+  const offset = o.offset ?? 0;
   const terms = q.replace(/\\/g, " ").split(/\s+/).filter(Boolean).slice(0, 32);
   const v = o.vector ?? null;
-  if (!terms.length) return { rows: [], semantic: v !== null };
+  if (!terms.length) return { rows: [], semantic: v !== null, more: false };
   const { rows } = await tx.query(
     `with q as (
        select (select string_agg(phrase, ' & ' order by ord)::tsquery from (
@@ -501,8 +503,8 @@ export async function search(tx: Tx, ws: WorkspaceId, q: string, o: { limit: num
   const lex = rank("lex");
   const cos = rank("cos");
   const score = (id: TaskId) => (lex.has(id) ? 1 / (RRF_K + (lex.get(id) ?? 0)) : 0) + (cos.has(id) ? 1 / (RRF_K + (cos.get(id) ?? 0)) : 0);
-  const ranked = hits.sort((a, b) => Number(b.own) - Number(a.own) || score(b.id) - score(a.id) || (a.id < b.id ? -1 : 1)).slice(0, o.limit);
-  return { rows: ranked.map((h) => ({ id: h.id, identifier: h.identifier, title: h.title, status: h.status })), semantic: v !== null };
+  const ranked = hits.sort((a, b) => Number(b.own) - Number(a.own) || score(b.id) - score(a.id) || (a.id < b.id ? -1 : 1));
+  return { rows: ranked.slice(offset, offset + o.limit).map((h) => ({ id: h.id, identifier: h.identifier, title: h.title, status: h.status })), semantic: v !== null, more: ranked.length > offset + o.limit };
 }
 
 // The query's own embedding, billed under `embed:q:<request id>` (a retried request never pays twice). Null when no
@@ -519,7 +521,7 @@ export async function queryVector(store: Store, p: SearchPorts, ws: WorkspaceId,
   return v?.length === DIMENSIONS ? v : null;
 }
 
-export async function searchTasks(store: Store, p: SearchPorts, ws: WorkspaceId, q: string, o: { limit: number; requestId: string }): Promise<{ rows: SearchRow[]; semantic: boolean }> {
+export async function searchTasks(store: Store, p: SearchPorts, ws: WorkspaceId, q: string, o: { limit: number; offset?: number; requestId: string }): Promise<{ rows: SearchRow[]; semantic: boolean; more: boolean }> {
   const vector = await queryVector(store, p, ws, q, o.requestId);
-  return store.tx((tx) => search(tx, ws, q, { limit: o.limit, vector, model: p.model }));
+  return store.tx((tx) => search(tx, ws, q, { limit: o.limit, ...(o.offset ? { offset: o.offset } : {}), vector, model: p.model }));
 }

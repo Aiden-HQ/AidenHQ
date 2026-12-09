@@ -18,6 +18,8 @@ export interface Connectable {
   label: string;
   /** Reconnect one account of it. */
   account?: string;
+  /** `account` is a new one being added: the dialog closes once that account is saved, not when the connection's others read connected. */
+  adding?: boolean;
 }
 
 const abs = (path: string) => new URL(path, location.href).href;
@@ -28,11 +30,14 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
  *  kernel answers, and closed if the start fails. Started by the click, so it runs exactly once per press. */
 export interface Launch {
   result: Promise<ConnectStarted>;
+  /** The scope groups this sign-in asked for, kept so the paste way restarts it with the same ones. */
+  groups?: string[];
 }
-function launchSignIn(c: Connectable, groups?: string[]): Launch {
+function launchSignIn(c: Connectable, groups?: string[], paste?: boolean): Launch {
   const tab = window.open("about:blank", "_blank");
   if (tab) tab.opener = null;
-  const result = connectionsApi.connect(c.id, { ...(c.account ? { account: c.account } : {}), ...(groups ? { groups } : {}) }).then(
+  // The vendor's tab comes back to the board with `connected=<id>`: that tab says it can be closed (the dialog here closes by itself).
+  const result = connectionsApi.connect(c.id, { returnTo: `/#/connections?connected=${encodeURIComponent(c.id)}`, ...(c.account ? { account: c.account } : {}), ...(groups ? { groups } : {}), ...(paste ? { paste } : {}) }).then(
     (r) => {
       if ("url" in r && tab) tab.location.href = abs(r.url);
       else tab?.close();
@@ -43,7 +48,7 @@ function launchSignIn(c: Connectable, groups?: string[]): Launch {
       throw e;
     },
   );
-  return { result };
+  return { result, ...(groups ? { groups } : {}) };
 }
 
 /** Whether Connect asks the owner what the product may do: a browser sign-in with optional scope groups, and no read-only organisation app in place. */
@@ -90,8 +95,11 @@ export function ConnectDialog({ c, launch, onClose }: { c: Connectable; launch?:
   return c.signin?.mode === "qr" || !launch ? <DeviceSignIn c={c} label={c.label} phone={c.signin?.mode === "qr" ? c.signin.phone : false} onClose={onClose} /> : <BrowserConnect c={c} launch={launch} onClose={onClose} />;
 }
 
-function BrowserConnect({ c, launch, onClose }: { c: Connectable; launch: Launch; onClose: () => void }) {
+function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch: Launch; onClose: () => void }) {
+  const [launch, setLaunch] = useState(first);
+  const [copied, setCopied] = useState(false);
   const [started, setStarted] = useState<ConnectStarted | null>(null);
+  const wasDevice = useRef(false);
   const [error, setError] = useState("");
   const [code, setCode] = useState("");
   const [address, setAddress] = useState("");
@@ -102,6 +110,7 @@ function BrowserConnect({ c, launch, onClose }: { c: Connectable; launch: Launch
     try {
       const r = await connectionsApi.test(c.id, pasted, c.account ?? "default");
       if (r.state === "connected" || (r.state === "checked" && r.status === "connected")) {
+        if (c.adding && !(await connectionsApi.list()).tiles.some((t) => t.name === c.id && t.accounts?.some((a) => a.id === c.account))) return;
         done.current = true;
         onClose();
       } else if (r.state === "ended") {
@@ -115,10 +124,24 @@ function BrowserConnect({ c, launch, onClose }: { c: Connectable; launch: Launch
     }
   };
 
+  // Another go at the same sign-in: on the paste way (the callback won't come back to this browser), or a new device code.
+  const again = (paste?: boolean) => {
+    done.current = false;
+    setStarted(null);
+    setError("");
+    setLaunch(launchSignIn(c, launch.groups, paste));
+  };
+  const close = () => {
+    // best effort: an unfinished device code ends by itself
+    if (started && "device" in started && !done.current) void connectionsApi.pairCancel(c.id).catch(() => {});
+    onClose();
+  };
+  const copy = (text: string) => void navigator.clipboard?.writeText(text).then(() => (setCopied(true), setTimeout(() => setCopied(false), 1500)), () => {});
+
   useEffect(() => {
     let live = true;
     launch.result.then(
-      (r) => live && setStarted(r),
+      (r) => live && (wasDevice.current = "device" in r, setStarted(r)),
       (e) => live && setError(e instanceof HttpStatusError ? e.body.why : message(e)),
     );
     return () => void (live = false);
@@ -161,7 +184,7 @@ function BrowserConnect({ c, launch, onClose }: { c: Connectable; launch: Launch
     </>
   );
   return (
-    <Dialog open onClose={onClose} title={`Connect ${c.label}`} actions={<Button onClick={onClose}>Close</Button>}>
+    <Dialog open onClose={close} title={`Connect ${c.label}`} actions={<>{!started && error && <Button variant="primary" onClick={() => again()}>{wasDevice.current ? "Get a new code" : "Try again"}</Button>}<Button onClick={close}>Close</Button></>}>
       <div className="devsign">
         {error && <Banner tone="danger">{error}</Banner>}
         {!started && !error && <p className="devsign-wait"><span className="devsign-pulse" aria-hidden /> Starting the sign-in…</p>}
@@ -177,6 +200,9 @@ function BrowserConnect({ c, launch, onClose }: { c: Connectable; launch: Launch
             ) : (
               <>
                 <p className="devsign-wait"><span className="devsign-pulse" aria-hidden /> Waiting for you to finish signing in</p>
+                {!pasteUrl && (
+                  <p className="devsign-lead">Not coming back? <Button size="sm" variant="quiet" onClick={() => again(true)}>Use the paste way</Button></p>
+                )}
                 {pasteUrl ? (
                   <div className="devsign-stuck">
                     <p className="devsign-lead">If the tab ends on a page that won't open, that's expected here: copy its address.</p>
@@ -200,7 +226,7 @@ function BrowserConnect({ c, launch, onClose }: { c: Connectable; launch: Launch
         {started && "device" in started && (
           <>
             <p className="devsign-lead">Open <a href={started.device.verifyUrl} target="_blank" rel="noreferrer noopener">{started.device.verifyUrl}</a> and enter this code.</p>
-            <div className="devsign-code"><output>{started.device.code}</output></div>
+            <div className="devsign-code"><output>{started.device.code}</output><Button size="sm" variant="quiet" onClick={() => copy((started as { device: { code: string } }).device.code)}>{copied ? "Copied" : "Copy"}</Button></div>
             <p className="devsign-wait"><span className="devsign-pulse" aria-hidden /> Waiting for you to approve it</p>
           </>
         )}
@@ -250,6 +276,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
   const [typed, setTyped] = useState<{ code: string; until: number } | null>(null);
   const [now, setNow] = useState(Date.now());
   const [every, setEvery] = useState(2);
+  const [copied, setCopied] = useState(false);
   const lastOk = useRef(Date.now());
   const say = (e: unknown) => setProblem(e instanceof SignInRequired ? SESSION_ENDED : message(e));
 
@@ -319,6 +346,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
   };
   const clean = number.replace(/[\s-]/g, "");
   const validNumber = /^\+[1-9][0-9]{6,14}$/.test(clean);
+  const copy = () => typed && void navigator.clipboard?.writeText(typed.code).then(() => (setCopied(true), setTimeout(() => setCopied(false), 1500)), () => {});
   const getTyped = () => {
     if (!validNumber || busy) return;
     setBusy(true);
@@ -365,7 +393,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
           </label>
           {typed && (
             <>
-              <div className="devsign-code"><output aria-label="Your code">{typed.code}</output></div>
+              <div className="devsign-code"><output aria-label="Your code">{typed.code}</output><Button size="sm" variant="quiet" onClick={copy}>{copied ? "Copied" : "Copy"}</Button></div>
               <p className="devsign-wait">
                 <span className="devsign-pulse" aria-hidden />
                 {typed.until > now ? `Waiting for ${label}. The code works for ${minutes(typed.until - now)}.` : "The code expired. Get a new one."}

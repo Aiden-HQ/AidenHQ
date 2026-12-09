@@ -26,6 +26,8 @@ connections:
         # The ready-made reviewers a repo review may tick, and which of them fit a repo's paths.
         - code_review_catalog
         - code_review_available
+        # The Check a repo form's read: a repo's head commit and every option with whether it fits and an audit can run it.
+        - code_review_repo_options
         - code_review_findings
         # Whether a PR head may merge: the verdict the merge rule and the aidenhq/review status read.
         - code_review_gate
@@ -45,6 +47,8 @@ connections:
         - code_review_audit
         # A one-off review of a pull request link, posted to the PR like any review and never gating.
         - code_review_run
+        # The owner's page asks the required reviews of a fork PR that waits for someone to ask; no agent is granted it.
+        - code_review_review_fork
       destructive: []
     sends:
       code_review_resolve:
@@ -55,6 +59,8 @@ connections:
         none: records the owner's dismissal in code review's own store; nothing leaves the workspace
       code_review_audit:
         none: queues audit runs in code review's own store; nothing leaves the workspace
+      code_review_review_fork:
+        none: queues the head's required review runs in code review's own store; each review's post is the module's own github_pr_review call, gated as any review post
       code_review_run:
         none: queues review runs in code review's own store; each review's post is the module's own github_pr_review call, gated as any review post
 settings:
@@ -87,7 +93,7 @@ pages:
     order: 5
     connection: code_review
     view: ui://code-review/page
-    tools: [code_review_overview, code_review_findings, code_review_configure, code_review_dismiss, code_review_catalog, code_review_available, code_review_run_detail, code_review_report]
+    tools: [code_review_overview, code_review_findings, code_review_configure, code_review_dismiss, code_review_catalog, code_review_available, code_review_repo_options, code_review_run_detail, code_review_report, code_review_runs, code_review_run, code_review_review_fork, code_review_audit]
     settings: [code_review]
 migrations: true
 # The cutover carries the legacy engine's store: the open PRs with their tier, runs and findings (src/legacy-import.ts).
@@ -100,7 +106,7 @@ worker:
 # review reads its PR's head and base with github_issue_read (code takes those fields alone).
 calls:
   as: review-status
-  github: [github_pr_files, github_pr_threads, repo_permission, github_issue_read, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, setup_pending, pr_setup]
+  github: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, github_commit_status, github_pr_review, github_pr_line_comment, github_issue_comment, setup_pending, pr_setup]
 # The commit status is written only by this module's own subscriber (the `calls` grant above), never by an agent that reads
 # untrusted pull request text.
 # The module's own event: a head's verdict may have changed, so its aidenhq/review commit status is set again (src/status.ts).
@@ -205,6 +211,8 @@ agents:
         - github_pr_threads
         # Whether a reply's author has write access, when they are not the PR's author.
         - repo_permission
+        # The Check a repo form's read of a repo's head commit and file paths (src/tools.ts codeReviewRepoOptions).
+        - repo_head
         - github_issue_read
         - github_commit_status
         - github_pr_review

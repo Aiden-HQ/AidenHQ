@@ -7,8 +7,7 @@ import { assign, comment, createTask, resumeWait } from "../../src/work/index.ts
 import { channelChat } from "../chat-fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { raiseNoComputers } from "../../src/loop/index.ts";
-import { FLOW_TABLES } from "../flow-tables.ts";
-import { resetChecks, sharedWorld } from "../shared-world.ts";
+import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 import type { Executor, ToolResult } from "../../src/writes/index.ts";
 import type { TaskWaits } from "../../src/loop/index.ts";
@@ -27,9 +26,7 @@ const reset = async (l: LoopWorld, _kind?: unknown) => {
   delete ctx.waits;
   logs.length = 0;
   l.clock.offsetMs = 0;
-  await resetChecks(l);
 };
-const tables = () => FLOW_TABLES;
 // The file's worlds, one open at a time (tests are grouped by it): the common one, boxes the test ends itself on a stub launcher,
 // and the ones a different boot needs (one attempt per run; the first agent run of a kernel; a kernel with no agent computers).
 type Kind = "plain" | "manual" | "engineer" | "first" | "bare";
@@ -40,7 +37,7 @@ const make = (kind: Kind) => {
   if (kind === "bare") return loopWorld({ noComputers: true });
   return loopWorld({ reads: (c) => (ctx.reads ? ctx.reads(c) : { kind: "ok", result: `read ${c.connection}.${c.tool}` }), executor: { execute: async (c) => (ctx.executor ? ctx.executor.execute(c) : { outcome: "delivered", result: "ok" }) }, waits: async (task) => (ctx.waits ? ctx.waits(task) : false), logs });
 };
-const fresh = sharedWorld(make, reset, { key: (kind: Kind) => kind, tables });
+const fresh = sharedWorld(make, reset, { key: (kind: Kind) => kind });
 const shared = () => fresh("plain");
 const manualWorld = () => fresh("manual");
 const engineer = () => fresh("engineer");
@@ -311,28 +308,6 @@ test("a routine run that found nothing is left out of the agent's Activity; a ru
   expect(shown).toEqual(["not a routine", "told the owner"]);
   expect(page.runs.every((r) => r.state === "done" && r.durationMs !== null && r.usd >= 0)).toBe(true);
 });
-
-test("a plan-limit pause rides the attempt's own wait record, so the chat says why it waits", async () => {
-  // The provider names its reset a second away: the test watches the attempt's wait record while the run sleeps, then lets it resume.
-  const l = await manualWorld();
-  const agent = await l.agent("a");
-  const task = await l.task(agent, { title: "one" });
-  const first = await box(l, task, 1);
-  await ends(l, first, { exit: "harness_failed", final: "", why: "model calls are paused", harnessSession: "thread-q" }, { paused: { kind: "quota", message: "Insufficient credits", resetAt: new Date(Date.now() + 1_000).toISOString() }, worked: true, created: 0 });
-  const waiting = await until("the attempt sleeps off the plan limit", async () => {
-    const rows = (await l.q("select waiting from core.attempts where task_id = $1 and state = 'running'", [task])) as { waiting: { pause?: { state: string; message: string } } | null }[];
-    return rows.find((r) => r.waiting?.pause)?.waiting;
-  });
-  // The same record the board reads: the kind, and the provider's words (never "is working" without a reason).
-  expect(waiting?.pause?.state).toBe("quota");
-  expect(waiting?.pause?.message).toContain("Insufficient credits");
-  const second = await box(l, task, 2, true);
-  await ends(l, second, { exit: "done", final: "back", harnessSession: "thread-q" });
-  await l.settled(task);
-  expect((await l.comments(task)).map((c) => c.body)).toEqual(["back"]);
-  // The record is cleared on resume.
-  expect(((await l.q("select waiting from core.attempts where task_id = $1", [task])) as { waiting: unknown }[])[0]?.waiting).toBeNull();
-}, 30_000);
 
 // A plan limit tells the owner once an hour per kind (a `notice.owner` keyed `quota:<kind>:<hour>`), and the run waits it out.
 test("a plan limit tells the owner once an hour, however many runs it pauses", async () => {

@@ -15,6 +15,7 @@ export type Planned = Of<typeof C.Planned>;
 export type TaskPlan = In<typeof C.TaskPlan>;
 export type TaskCreate = In<typeof C.TaskCreate>;
 export type TaskEdit = In<typeof C.TaskEdit>;
+export type Lineage = Of<typeof C.Lineage>;
 
 /** An answer to a question that has since been replaced (409 `stale`): the page reads the new one. */
 export class StaleAnswer extends Error {
@@ -73,8 +74,11 @@ export const tasksApi = {
   edit: (id: string, e: TaskEdit) => kernel.post(path`/api/tasks/${id}/edit`, e),
   attach: (id: string, file: { name: string; mime: string; data: string }) => kernel.post<{ id: string }>(path`/api/tasks/${id}/attachments`, file),
   fileHref: (id: string, file: string) => path`/api/tasks/${id}/attachments/${file}`,
-  recurring: (id: string, cron: string, tz: string) => kernel.post<Of<typeof C.RecurringSet>>(path`/api/tasks/${id}/recurring`, { cron, tz }),
-  search: (q: string, limit = 30) => kernel.get<SearchResult>("/api/search", { q, limit }),
+  /** `agent`: for a task you hold, the teammate that runs each copy (an agent's own task repeats with its holder). */
+  recurring: (id: string, cron: string, tz: string, agent?: string) => kernel.post<Of<typeof C.RecurringSet>>(path`/api/tasks/${id}/recurring`, { cron, tz, ...(agent ? { agent } : {}) }),
+  /** Ends the schedule a task made for itself. */
+  stopRecurring: (id: string) => kernel.post<Of<typeof C.RecurringStopped>>(path`/api/tasks/${id}/recurring/stop`),
+  search: (q: string, limit = 30, offset = 0) => kernel.get<SearchResult>("/api/search", { q, limit, offset }),
 };
 
 /** The task prefix the identifiers carry (WOR in WOR-12), for linking task references in text. */

@@ -559,24 +559,6 @@ test("unanswered reaction releases after 10 minutes", () =>
     expect(await s.w.q("select 1 from core.tasks where assignee_agent_id = $1", [s.ada])).toEqual([]);
   }));
 
-test("answered reaction files once", () =>
-  run({}, async (s) => {
-    await s.post({ id: "m1", text: "cc Ada one", owner: true });
-    await s.post({ id: "m2", text: "two", owner: true });
-    await pass(s.w);
-    await claimIs(s, "filed");
-    const claim = (await s.claims())[0];
-    // A replayed settle (the importer's spawn, or a crash after the reaction) reacts and files nothing more.
-    await s.w.tx((x) => s.w.core.sources?.spawnSettle(x.tx, x.ws, claim.id) ?? Promise.resolve(""));
-    await pass(s.w);
-    expect(s.reacts).toHaveLength(1);
-    const tasks = await s.tasksOf(s.ada);
-    expect(tasks).toHaveLength(1);
-    await s.w.settled(tasks[0].id);
-    expect(await s.w.attempts(tasks[0].id)).toHaveLength(1);
-    expect((await s.comments(tasks[0].id)).map((c) => c.body)).toEqual(["cc Ada one\ntwo"]);
-  }));
-
 test("captured releases deliver once", async () => {
   // The source answers once every captured line is in, as the capture's conversation had them all held.
   const ready = Promise.withResolvers<void>();

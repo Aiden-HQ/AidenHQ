@@ -11,7 +11,8 @@ import { adapterClient, detectSandbox, fileVault, isolatedRunner, markSignedOut,
 import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, catalogsLoaded, configuredModels, mountCanary, reviewModelsFrom, runCanary, startCanary, startCore } from "../runtime/index.ts";
+import { catalogsLoaded, configuredModels, mountCanary, startCanary, startCore } from "../runtime/index.ts";
+import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
@@ -201,7 +202,7 @@ export async function runKernel(env: Env): Promise<void> {
     : undefined;
   const core = await startCore(cfg, {
     // The kernel composes every part.
-    parts: { board: boardPart, apps: appsPart, cutover: cutoverPart },
+    parts: { board: boardPart, apps: appsPart, cutover: cutoverPart, code: codePart },
     // What a call really cost, read back from the gateway's generation, so a close or the gateway books the true figure and not an estimate.
     trueUp: (g) => models.trueUp(g).catch(() => undefined),
     generation: (g) => models.generation(g),
@@ -247,7 +248,7 @@ export async function runKernel(env: Env): Promise<void> {
       canary = startCanary({
         log,
         run: async () => {
-          const review = core.modules ? reviewModelsFrom(core.modules, gateway.resolve) : undefined;
+          const review = core.modules ? reviewTargetsFrom(core.modules, gateway.resolve) : undefined;
           const targets = await configuredModels({ store: core.store, ws, models, ...(review ? { review } : {}) });
           // Code review's models are OpenRouter's whatever runs the agents: its list loads beside the active provider's.
           await catalogsLoaded(models, [...new Set(targets.map((t) => t.provider))]);

@@ -87,6 +87,7 @@ connections:
         - github_pr_files
         - pr_state
         - repo_permission
+        - repo_head
         - workflow_run
         # What Ship's conflict repair check needs: the PR, its base's live tip and the generated paths found on that base.
         - pr_repair_plan

@@ -569,6 +569,11 @@ setup_flows:
         args:
           part: basic
           board_url: "{signin_url}"
+      - id: reinstall
+        kind: wait
+        title: Reinstall the app
+        text: Slack applies the new events and scopes only once the app is installed again. Open your app from [Slack's app page](https://api.slack.com/apps), go to **Install App**, press **Reinstall**, then **Allow**.
+        confirm: I reinstalled it
   - id: slack-bot
     label: Aiden's Slack bot
     steps:

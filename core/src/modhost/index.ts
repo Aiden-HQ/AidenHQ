@@ -19,7 +19,7 @@ import { netPolicy, type NetPolicy } from "./netpolicy.ts";
 import { readOrganisations, sharedApp, type OrgEntry } from "./organisations.ts";
 import { catalogue, type Facts } from "./suggest.ts";
 import { tooShort } from "./redact.ts";
-import { loadSkills, type SkillIndex } from "../loop/index.ts";
+import { loadSkills, type SkillIndex } from "./skills.ts";
 import { pointEntries, rezoneRoutines, type Seed } from "./declarations.ts";
 import { codeRefused, KERNEL_DIGEST, loadModules, lockDeclarations, publishOrder, readNamed, refuseModule, publishModule, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { dropParked } from "../work/index.ts";
@@ -76,6 +76,7 @@ export { type Pairing } from "./pairing.ts";
 export { accountIdentityFns } from "./account-identity.ts";
 export { shareFns, type Finding, type MarketplaceHeads, type RepoTrees } from "./share.ts";
 export { markSignedOut, reportNeed, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
+export { loadSkills, type Skill, type SkillIndex } from "./skills.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
 export { HostRefused, type InvokeResult, type LiveCall, type Workers } from "./workers.ts";
@@ -126,6 +127,8 @@ export type ModuleHost = {
   skills(): SkillIndex;
   // Each connection's `guide` (when to use it), by connection name: the context's `guides()` port.
   guides(): ReadonlyMap<string, string>;
+  // The tools each agent's manifest grants one by one (`<connection>.<tool>`, by agent key): the context's `declared()` port.
+  declared(): ReadonlyMap<string, ReadonlySet<string>>;
   // Publishes one module revision's rows (the loader's entry on `module.changed`) against the loaded modules.
   publish(m: LoadedModule): Promise<{ ok: true } | { refused: string }>;
   // Converges the running modules on their rows after a `module` revision: the modules it started or stopped, and
@@ -652,7 +655,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     callTool,
   })) fns.set(k, f);
   for (const [k, f] of shareFns({ store, ws: o.ws, vault: o.vault, ...(o.repos ? { repos: o.repos } : {}), ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}) })) fns.set(k, f);
-  for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl })) fns.set(k, f);
+  for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl, vault: o.vault })) fns.set(k, f);
   for (const [k, f] of Object.entries(pairingFns({ store, ws: o.ws, registry }))) fns.set(k, f);
   for (const [k, f] of Object.entries(accountIdentityFns({ store, ws: o.ws }))) fns.set(k, f);
   for (const [k, f] of Object.entries(answerFns({ store, ws: o.ws }))) fns.set(k, f);
@@ -796,6 +799,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     loaded: () => [...registry.modules.keys()].sort(),
     skills: () => skills,
     guides: () => new Map([...registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([n, c]) => (c.guide?.trim() ? [[n, c.guide.trim()] as const] : [])))),
+    declared: () =>
+      new Map([...registry.modules.values()].flatMap((m) => Object.entries(m.manifest.agents ?? {}).map(([key, a]) => [key, new Set(Object.entries(a.connections ?? {}).flatMap(([c, g]) => (Array.isArray(g) ? g.map((t) => `${c.replace(/\?$/, "")}.${t}`) : [])))] as const))),
     publish,
     converge,
     async agentStatus(module, view, agent) {

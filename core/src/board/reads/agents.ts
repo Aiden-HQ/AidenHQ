@@ -1,10 +1,11 @@
 import { z } from "zod";
-import type { AgentId, WorkspaceId } from "../../kinds/index.ts";
-import type { Registry } from "../../modhost/index.ts";
+import { AgentId, type WorkspaceId } from "../../kinds/index.ts";
+import type { Facts, Registry } from "../../modhost/index.ts";
 import { isEnvelope } from "../../policy/index.ts";
+import { trialRuns } from "../../work/index.ts";
 import { validZone } from "../../settings/index.ts";
 import type { Tx } from "../../store/index.ts";
-import type { AgentPage, AgentRun, Attention, BehindRow, ChatRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates } from "../contract.ts";
+import type { AgentPage, AgentRun, Attention, BehindRow, ChatRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates, TeammateTrial } from "../contract.ts";
 import { identifier, iso, isoOrNull, Num, revsOf, revsSql } from "./common.ts";
 
 // A manifest's `teammate:` block is typed loosely until its strict schema lands: one that doesn't parse is no teammate.
@@ -40,10 +41,23 @@ const Roster = z.object({
   last_state: z.string().nullable(),
   last_why: z.string().nullable(),
   module: z.string().nullable(),
+  module_tier: z.string().nullable(),
+  title: z.string().nullable(),
+  description: z.string().nullable(),
+  /** The tasks its running attempts are on (oldest first, three at most) and the one of its latest attempt. */
+  now_tasks: z.array(z.object({ id: z.string(), number: Num, title: z.string() })),
+  last_task: z.object({ id: z.string(), number: Num, title: z.string() }).nullable(),
   revs: AgentRevs,
 });
 
-const ROSTER = `select g.id, g.key, g.name, g.model, g.reports_to, g.enabled, g.max_parallel, g.chat_task, g.module,
+const ROSTER = `select g.id, g.key, g.name, g.model, g.reports_to, g.enabled, g.max_parallel, g.chat_task, g.module, g.title, g.description,
+    (select m.tier from core.modules m where m.workspace_id = g.workspace_id and m.name = g.module) as module_tier,
+    (select coalesce(json_agg(json_build_object('id', t.id, 'number', t.number, 'title', t.title) order by r.started_at), '[]'::json)
+       from (select a.task_id, a.started_at from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running' and a.waiting is null order by a.started_at limit 3) r
+       join core.tasks t on t.workspace_id = g.workspace_id and t.id = r.task_id) as now_tasks,
+    (select json_build_object('id', t.id, 'number', t.number, 'title', t.title)
+       from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
+       where a.workspace_id = g.workspace_id and a.agent_id = g.id order by a.started_at desc limit 1) as last_task,
     ${revsSql("g.workspace_id", "'agent:' || g.id", AGENT_FIELDS)} as revs,
     (select count(*) from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running' and a.waiting is null) as running,
     (select count(*) from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running' and a.waiting is not null) as parked,
@@ -88,6 +102,12 @@ export async function roster(tx: Tx, ws: WorkspaceId, only?: string, reg?: Regis
       lastRunAt: isoOrNull(r.last_at),
       lastRunStatus: r.last_state,
       hasChat: r.chat_task !== null,
+      module: r.module,
+      own: r.module_tier !== "official",
+      title: r.title ?? "",
+      description: r.description ?? "",
+      now: r.now_tasks.map(taskRef),
+      lastTask: r.last_task ? taskRef(r.last_task) : null,
       teammate: card(teammateOf(declOf(reg, r.module, r.key)?.teammate)),
       revs: r.revs,
     };
@@ -96,7 +116,7 @@ export async function roster(tx: Tx, ws: WorkspaceId, only?: string, reg?: Regis
 const card = (t: ReturnType<typeof teammateOf>): TeammateCard | null => (t ? { job: t.job, sample: t.sample, face: t.face, staff: t.staff } : null);
 
 const Ref = z.object({ id: z.string(), number: Num, title: z.string(), key: z.string(), name: z.string() });
-const taskRef = (r: z.infer<typeof Ref>) => ({ id: r.id, identifier: identifier(r.number), title: r.title });
+const taskRef = (r: { id: string; number: number; title: string }) => ({ id: r.id, identifier: identifier(r.number), title: r.title });
 
 async function behindRows(tx: Tx, ws: WorkspaceId, agent?: string): Promise<BehindRow[]> {
   const { rows } = await tx.query(
@@ -162,7 +182,8 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
   const a = z.object({ handbook: z.string(), rules: z.string().nullable(), chat_task: z.string().nullable() }).parse(rows[0]);
   const tools = await tx.query(
     `select t.connection, t.tool, t.access, exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = $2 and g.connection = t.connection and g.tool = t.tool) as granted,
-       coalesce((select r.rev from core.subject_revs r where r.workspace_id = t.workspace_id and r.subject_key = 'grant:' || $2::text || ':' || t.connection), 0) as rev
+       coalesce((select r.rev from core.subject_revs r where r.workspace_id = t.workspace_id and r.subject_key = 'grant:' || $2::text || ':' || t.connection), 0) as rev,
+       (select sd.tools from core.grant_seeds sd where sd.workspace_id = t.workspace_id and sd.agent_id = $2 and sd.connection = t.connection) as seeded
      from core.tools t where t.workspace_id = $1
        and (t.connection in (select connection from core.grants where workspace_id = $1 and agent_id = $2) or t.connection in (select name from core.connections where workspace_id = $1 and status <> 'disabled') or not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = t.connection))
      order by t.connection, t.tool`,
@@ -170,8 +191,8 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
   );
   const grants = new Map<string, GrantConnection>();
   for (const x of tools.rows) {
-    const t = z.object({ connection: z.string(), tool: z.string(), access: z.enum(["read", "write", "destructive"]), granted: z.boolean(), rev: Num }).parse(x);
-    const g = grants.get(t.connection) ?? { id: t.connection, rev: t.rev, tools: [] };
+    const t = z.object({ connection: z.string(), tool: z.string(), access: z.enum(["read", "write", "destructive"]), granted: z.boolean(), rev: Num, seeded: z.array(z.string()).nullable() }).parse(x);
+    const g = grants.get(t.connection) ?? { id: t.connection, rev: t.rev, defaults: t.seeded, tools: [] };
     g.tools.push({ name: t.tool, class: t.access, granted: t.granted });
     grants.set(t.connection, g);
   }
@@ -255,28 +276,57 @@ export function teammateOrder(reg: Registry | undefined): string[] | undefined {
 }
 
 /** The teammate Get started recommends: an enabled agent holding a tool on a connected source, the first in `order`
- * (teammates only, by rank), else the first by key when no registry gives an order. `ran` once it has run; `look` is the
- * latest run of the trial its setup filed (marker `run:trial:<routine>`). */
-const Recommended = z.object({ key: z.string(), name: z.string(), ran: z.boolean(), look: z.enum(["none", "running", "done", "failed"]) });
-export async function recommended(tx: Tx, ws: WorkspaceId, connected: string[], order?: string[]): Promise<z.infer<typeof Recommended> | undefined> {
+ * (teammates only, by rank), else the first by key when no registry gives an order. `ran` once it has run; `look` is its
+ * first look, read as Hire reads it (`staff` names each teammate's staff by key). */
+const Recommended = z.object({ key: z.string(), name: z.string(), module: z.string().nullable(), ran: z.boolean() });
+export async function recommended(tx: Tx, ws: WorkspaceId, connected: string[], order?: string[], staff: ReadonlyMap<string, string[]> = new Map()): Promise<(z.infer<typeof Recommended> & { look: TeammateTrial["state"] }) | undefined> {
   // Ranked and cut to one in SQL, so the trial lookup runs for the pick alone.
   const { rows } = await tx.query(
-    `select r.key, r.name, r.ran,
-       coalesce((select case a.state when 'running' then 'running' when 'done' then 'done' else 'failed' end from core.attempts a
-         join core.task_markers m on m.workspace_id = a.workspace_id and m.task_id = a.task_id and m.marker like 'run:trial:%'
-         where a.workspace_id = $1 and a.agent_id = r.id order by a.started_at desc limit 1), 'none') as look
-     from (select g.id, g.key, g.name, exists (select 1 from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id) as ran from core.agents g
+    `select r.key, r.name, r.module, r.ran
+     from (select g.id, g.key, g.name, g.module, exists (select 1 from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id) as ran from core.agents g
        where g.workspace_id = $1 and g.enabled and exists (select 1 from core.grants x where x.workspace_id = g.workspace_id and x.agent_id = g.id and x.connection = any($2))
          and ($3::text[] is null or g.key = any($3))
        order by array_position($3::text[], g.key), g.key limit 1) r`,
     [ws, connected, order ?? null],
   );
-  return rows[0] ? Recommended.parse(rows[0]) : undefined;
+  const r = rows[0] ? Recommended.parse(rows[0]) : undefined;
+  return r && { ...r, look: r.module ? (await trialOf(tx, ws, [r.key, ...(staff.get(r.key) ?? [])], r.module)).state : "none" };
+}
+
+/**
+ * A teammate's first look: the latest run of each trial routine of its agents (any running is running; any that did not
+ * finish is failed), and the tasks its agents' trial runs filed. One reading for Hire and Home.
+ */
+export async function trialOf(tx: Tx, ws: WorkspaceId, keys: string[], module: string): Promise<TeammateTrial> {
+  const agents = (await tx.query("select id from core.agents where workspace_id = $1 and key = any($2)", [ws, keys])).rows.map((r) => AgentId.parse(r.id));
+  const { latest, tasks } = await trialRuns(tx, ws, module, agents);
+  if (!latest.length) return { state: "none", found: [] };
+  const state = latest.some((r) => r.state === "running") ? "running" : latest.every((r) => r.state === "done") ? "done" : "failed";
+  const found = (
+    await tx.query(
+      `select t.number, t.title from core.tasks t where t.workspace_id = $1 and t.merged_into is null and t.created_by->>'kind' = 'agent'
+         and t.created_by->>'attempt' in (select a.id from core.attempts a where a.workspace_id = $1 and a.task_id = any($2::uuid[])) order by t.created_at desc limit 5`,
+      [ws, tasks],
+    )
+  ).rows.map((r) => z.object({ number: Num, title: z.string() }).parse(r));
+  return { state, found: found.map((f) => ({ identifier: identifier(f.number), title: f.title })) };
 }
 
 const TIER_ORDER = { official: 0, local: 1, "third-party": 2 } as const;
 /** Every teammate the loaded modules declare, official first; `first` follows Get started's recommendation. */
-export async function teammates(tx: Tx, ws: WorkspaceId, reg: Registry | undefined): Promise<Teammates> {
+/** Each teammate's staff by key, from the loaded modules' manifests. */
+export function teammateStaff(reg: Registry | undefined): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const m of reg?.modules.values() ?? []) {
+    for (const [key, a] of Object.entries(m.manifest.agents ?? {})) {
+      const t = teammateOf(a.teammate);
+      if (t) out.set(key, t.staff);
+    }
+  }
+  return out;
+}
+
+export async function teammates(tx: Tx, ws: WorkspaceId, reg: Registry | undefined, shipped: readonly Facts[] = []): Promise<Teammates> {
   if (!reg) return { rows: [], first: null };
   const agents = await tx.query("select key, enabled, module from core.agents where workspace_id = $1", [ws]);
   const live = new Map(agents.rows.map((x) => z.object({ key: z.string(), enabled: z.boolean(), module: z.string().nullable() }).parse(x)).map((a) => [a.key, a]));
@@ -293,7 +343,19 @@ export async function teammates(tx: Tx, ws: WorkspaceId, reg: Registry | undefin
       return [{ ref: `${m.name}:${key}`, key, name: a.name, job: t.job, sample: t.sample, module: m.name, onTeam: Boolean(g?.enabled && g.module === m.name), connections, face: t.face, staff: t.staff }];
     }),
   );
-  const pick = await recommended(tx, ws, conns.filter((c) => c.status === "connected").map((c) => c.name), teammateOrder(reg));
+  // A shipped module that is off isn't loaded, so its manifest facts stand in: the owner sees who it would add before turning it on.
+  const connected = new Set(conns.filter((c) => c.status === "connected").map((c) => c.name));
+  const offRows: TeammateRow[] = shipped.filter((f) => !reg.modules.has(f.name)).flatMap((f) =>
+    f.agents.flatMap((a) => {
+      const t = teammateOf(a.teammate);
+      // Its own module's connections and those of the modules it requires, as for a loaded teammate: the ones still to connect.
+      const mods = new Set([f.name, ...f.requires]);
+      const names = new Set([...conns.filter((c) => mods.has(c.module)).map((c) => c.name), ...shipped.filter((s) => mods.has(s.name)).flatMap((s) => s.connections)]);
+      return t ? [{ ref: `${f.name}:${a.key}`, key: a.key, name: a.name, job: t.job, sample: t.sample, module: f.name, onTeam: false, connections: [...names].filter((c) => !connected.has(c)).sort(), face: t.face, staff: t.staff }] : [];
+    }),
+  );
+  rows.push(...offRows);
+  const pick = await recommended(tx, ws, [...connected], teammateOrder(reg), teammateStaff(reg));
   return { rows, first: rows.find((r) => r.key === pick?.key)?.ref ?? null };
 }
 

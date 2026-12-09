@@ -3,7 +3,7 @@
 // opens the same drawer as a list row. The assignee on a card is the control that hands the task on (AssignPicker.tsx).
 import { Fragment, useState } from "react";
 import { AssignTrigger } from "./AssignTrigger";
-import type { Board, Card, WorkCard } from "./kernel-tasks";
+import { BUCKETS, type Board, type Card, type WorkCard } from "./kernel-tasks";
 import { assignable, filerOf, personOf, progressOf, shortName, sourceOf, waitingOf } from "./own-tasks";
 import { Button, Monogram, Segmented } from "./ui";
 import { hueClass } from "./ui/hue";
@@ -45,6 +45,9 @@ export function BoardCard({ c, board, active, onOpen, onAssign, assigning, onRet
   const who = personOf(board.assignees, c.assignee, c.assigneeName);
   const done = c.lane === "done_today";
   const tone = done ? "done" : c.failed || c.lane === "blocked" ? "bad" : c.lane === "working" ? "working" : c.lane === "needs_you" ? "wait" : "idle";
+  // The card's one line points at what it is about: the card that waits on the owner, the run that failed, the task it waits on.
+  const at = c.attention;
+  const parent = c.parent ? [...board.work, ...BUCKETS.flatMap((b) => board.buckets[b]), ...board.done].find((x) => x.id === c.parent) : undefined;
   return (
     <article className={`aw-card p-${c.priority}${done ? " done" : ""}${active ? " active" : ""}`} data-row={c.id} title={c.identifier} onClick={onOpen}>
       {c.projectId && <div className="aw-top"><Project board={board} c={c} /></div>}
@@ -56,6 +59,14 @@ export function BoardCard({ c, board, active, onOpen, onAssign, assigning, onRet
         <span>{progressOf(c)}</span>
         {c.failed && <Button size="sm" className="aw-retry" onClick={(e) => (stop(e), onRetry())}>Try again</Button>}
       </div>
+      {(at?.approval || at?.run || at?.blocker || parent) && (
+        <div className="aw-links">
+          {at?.approval && <a href={`#/approvals/${at.approval}`} onClick={stop}>Review the card</a>}
+          {at?.run && <a href={`#/r/${at.run}`} onClick={stop}>See why it failed</a>}
+          {at?.blocker && <a href={`#/t/${at.blocker.identifier}`} title={at.blocker.title} onClick={stop}>Waiting on {at.blocker.title}</a>}
+          {parent && <a href={`#/t/${parent.identifier}`} title={parent.title} onClick={stop}>Part of {parent.title}</a>}
+        </div>
+      )}
       <div className="aw-foot">
         {who && assignable(c) ? <AssignTrigger who={who} open={assigning === c.id} label={`Reassign ${c.title}, now ${shortName(who)}`} onOpen={(a) => onAssign(c, a)} /> : who && <><Monogram name={who.name} size={18} /><span className="aw-who">{shortName(who)}</span></>}
         <span className="aw-sp" />

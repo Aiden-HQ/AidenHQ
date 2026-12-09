@@ -291,9 +291,16 @@ function expectLegacyAsBefore(w: World) {
 // A call log entry may carry a trailing argument (the vault path): match on its start.
 const callIndex = (log: string[], name: string) => log.findIndex((l) => l === name || l.startsWith(`${name} `));
 
+test("every unit a legacy installer or setup leaves on a host is known: the cutover stops on none of them", () => {
+  // aidenhq-distro install.sh (disk_guard, and the units an uninstall lists), every ops/units file of the last legacy releases,
+  // and the bridge's own trigger (rehearsal on a fresh v2026.12.9 install, 2026-12-09: checked stopped on the disk guard).
+  const found = ["aidenhq-disk-guard.service", "aidenhq-disk-guard.timer", "prune-docker.service", "prune-docker.timer", "prune-runs.service", "prune-runs.timer", "aidenhq-runner.service", "aidenhq-gateway.service", "aidenhq-kernel.service", "aidenhq-computers.service", "aidenhq-host-setup.path", "aidenhq-host-setup.service", "aidenhq-kernel-updates.timer", "aidenhq-cutover.path", "aidenhq-cutover.service", "aidenhq-ci-runner@2.service"];
+  expect(unknownUnits(found)).toEqual([]);
+});
+
 describe("the checkpoint", () => {
   const PAST = manifest({ release: "core-2026.12.27", min_from: TARGET.release });
-  const needs = /core-2026\.12\.27 needs core-2026\.12\.20 installed first.*same cutover command.*with --release core-2026\.12\.20$/;
+  const needs = /core-2026\.12\.27 needs core-2026\.12\.20 installed first and carries no cutover.*same cutover command/;
 
   test("a legacy install cannot cut over straight to a release past the checkpoint: nothing runs, the command to run is named", async () => {
     const t = setup();
@@ -303,6 +310,11 @@ describe("the checkpoint", () => {
     expect(t.fsLog.filter((l) => l.startsWith("write"))).toEqual([]);
   });
 
+  test("a release past the checkpoint that names the legacy product it imports carries the cutover", async () => {
+    const t = setup();
+    const s = await cutover(t.deps(), ROOT, { ...opts, release: { ...PAST, legacy: "a".repeat(40) } });
+    expect(s).toMatchObject({ phase: "good", settled: true });
+  });
 });
 
 describe("cutover", () => {

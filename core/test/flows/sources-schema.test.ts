@@ -131,6 +131,11 @@ test("an app login reads only its declared sources' views", () =>
       const can = async (what: string) => (await w.db.owner.pool.query(`select has_table_privilege('app_probe', $1, 'select') as ok`, [what])).rows[0].ok;
       expect(await can("src_test.messages")).toBe(true);
       expect(await can("src_test.message")).toBe(false);
+      // A view that gains a column in the middle (Postgres's own replace refuses it) is dropped and created, its readers kept.
+      await w.apply(testDecl({ views: [{ name: "messages", select: "SELECT channel_id, ts, sent_at, user_id, text, deleted, baseline, seq FROM src_test.message" }] }));
+      const cols = await w.db.owner.pool.query("select column_name from information_schema.columns where table_schema = 'src_test' and table_name = 'messages' order by ordinal_position");
+      expect(cols.rows.map((r) => r.column_name)).toEqual(["channel_id", "ts", "sent_at", "user_id", "text", "deleted", "baseline", "seq"]);
+      expect(await can("src_test.messages")).toBe(true);
       expect(await can("src_other.v")).toBe(false);
       await grant(w, ["other"]);
       expect(await can("src_test.messages")).toBe(false);
@@ -145,4 +150,5 @@ test("an app login reads only its declared sources' views", () =>
       await w.db.owner.pool.query("drop owned by app_probe; drop role app_probe");
     }
   }));
+
 

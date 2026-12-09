@@ -212,8 +212,8 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
   const scopes = ["user", "system"] as const;
   async function listNames(scope: LegacyUnit["scope"]): Promise<string[]> {
     const c = await ctl(scope);
-    const files = await ok([...c, "list-unit-files", "--no-legend", "--plain", "aidenhq*", "prune-docker*"], `listing ${scope} unit files`);
-    const loaded = await ok([...c, "list-units", "--all", "--no-legend", "--plain", "aidenhq*", "prune-docker*"], `listing ${scope} units`);
+    const files = await ok([...c, "list-unit-files", "--no-legend", "--plain", "aidenhq*", "prune-docker*", "prune-runs*"], `listing ${scope} unit files`);
+    const loaded = await ok([...c, "list-units", "--all", "--no-legend", "--plain", "aidenhq*", "prune-docker*", "prune-runs*"], `listing ${scope} units`);
     const names = [...files.out.split("\n"), ...loaded.out.split("\n")].map((l) => l.trim().split(/\s+/)[0] ?? "").filter(Boolean);
     return [...new Set(names)];
   }
@@ -732,7 +732,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         await ok([...c, "daemon-reload"], `reloading ${scope} units`);
         // A unit that was stopped while it failed (a runner killed mid-job) stays loaded as `not-found failed` once its file is gone, and every
         // health read of the host counts it: its failed state is cleared now that nothing can start it again, and one that stays failed is an error.
-        const retired = async () => (await ok([...c, "list-units", "--all", "--no-legend", "--plain", "aidenhq*", "prune-docker*"], `listing ${scope} units`)).out.split("\n").map((l) => l.trim().split(/\s+/)).filter(([n]) => n && isLegacyUnit(n));
+        const retired = async () => (await ok([...c, "list-units", "--all", "--no-legend", "--plain", "aidenhq*", "prune-docker*", "prune-runs*"], `listing ${scope} units`)).out.split("\n").map((l) => l.trim().split(/\s+/)).filter(([n]) => n && isLegacyUnit(n));
         const ghosts = await retired();
         if (ghosts.length) await run([...c, "reset-failed", ...ghosts.map(([n]) => n ?? "")]);
         const stuck = (await retired()).filter(([, , active]) => active === "failed").map(([n]) => n);

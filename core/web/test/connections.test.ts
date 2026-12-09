@@ -30,7 +30,7 @@ class FakeEventSource {
 
 const tile = (name: string, view: object, more: object = {}) => ({
   name, module: name, title: name[0]!.toUpperCase() + name.slice(1), kind: "connection", view, account: null, lines: null, accounts: null,
-  connectedAt: null, lastOkAt: null, signin: { id: name, mode: "redirect", offer: false }, setup: null, bulkIngest: false, ...more,
+  connectedAt: null, lastOkAt: null, signin: { id: name, mode: "redirect", offer: false }, setup: null, bulkIngest: false, tools: { read: 0, write: 0 }, usedBy: [], ...more,
 });
 const github = tile("github", { state: "needs_reconnect", label: "Needs reconnecting", why: "The sign-in stopped working.", action: { kind: "reconnect", label: "Reconnect" } }, { lastOkAt: "2026-12-01T00:00:00Z" });
 const notion = tile("notion", { state: "connected", label: "Connected" }, { account: "alex@acme.test" });
@@ -91,6 +91,24 @@ describe("Connect through the Connections door: a pairing adapter", () => {
 });
 
 describe("Connections door", () => {
+  it("a module's connection counts its tools on the tile, and See its tools lists each with who holds it", async () => {
+    const sheets = tile("sheets", { state: "connected", label: "Connected" }, { tools: { read: 2, write: 1 }, usedBy: [{ agent: { key: "aiden", name: "Aiden" }, writes: false }] });
+    const held = (granted: boolean) => [{ name: "read_sheet", class: "read", granted }, { name: "find_sheet", class: "read", granted: false }, { name: "write_sheet", class: "write", granted: false }];
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), {
+      "GET /api/connections": () => ({ ...list, tiles: [sheets] }),
+      "GET /api/connections/added/sheets/access": () => ({ agents: [{ id: "a1", key: "aiden", name: "Aiden", job: null, rev: 0, tools: held(true) }, { id: "a2", key: "scout", name: "Scout", job: null, rev: 0, tools: held(false) }] }),
+    });
+    expect(el.querySelector(".ui-tile-facts")!.textContent).toContain("2 read, 1 write tools");
+    await act(async () => button(el, "Sheets").click());
+    await act(async () => button(document.body, "See its tools").click());
+    await settle();
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("Reads (2)");
+    expect(text).toContain("Writes (1)");
+    expect(text).toMatch(/read_sheet\s*Aiden/);
+    expect(text).toContain("No teammate holds it");
+  });
+
   it("the Connections tile shows the reconnect state for an expired connection, the door shows no banner, and a never-connected one shows none", async () => {
     const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => list });
     expect(el.querySelector(".ui-banner")).toBeNull();
@@ -259,6 +277,97 @@ describe("Setup flow", () => {
   });
 });
 
+describe("Setup flow: skip, a device, a reinstall", () => {
+  const guide = (steps: object[]) => ({ module: "push", flows: [{ id: "phone", label: "Phone", steps }] });
+  it("Skip this step keeps the skip on the module and leaves the page", async () => {
+    let done = false;
+    const { el, calls } = await mount(createElement(SetupFlow, { module: "push", onDone: () => (done = true), onSignIn: () => {} }), {
+      "GET /api/connections": () => list,
+      "GET /api/connections/setup/push": () => guide([{ id: "token", kind: "paste", secret: "tok" }]),
+      "POST /api/connections/setup/push/skip": () => ({ ok: true }),
+    });
+    await act(async () => button(el, "Skip this step").click());
+    await settle();
+    expect(calls.find((c) => c.path === "/api/connections/setup/push/skip")?.body).toEqual({ skipped: true });
+    expect(done).toBe(true);
+  });
+
+  it("a wait step with a link opens the page where the owner does it, with no sign-in wait text", async () => {
+    const { el } = await mount(createElement(SetupFlow, { module: "push", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => list,
+      "GET /api/connections/setup/push": () => guide([{ id: "pair", kind: "wait", title: "Turn on a device", link: { label: "Open Phone app settings", href: "#/settings/notifications" }, confirm: "I turned it on" }]),
+    });
+    expect(el.querySelector(".setup-step h2")?.textContent).toContain("Turn on a device");
+    expect(el.querySelector("a.btn.primary")?.getAttribute("href")).toBe("#/settings/notifications");
+    expect(el.textContent).not.toContain("Waiting for the sign-in");
+    await act(async () => button(el, "I turned it on").click());
+    await settle();
+    expect(el.textContent).toContain("Set up.");
+  });
+
+  it("a wait step with a confirm button ends when the owner presses it", async () => {
+    const { el } = await mount(createElement(SetupFlow, { module: "push", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => list,
+      "GET /api/connections/setup/push": () => guide([{ id: "reinstall", kind: "wait", title: "Reinstall the app", confirm: "I reinstalled it" }]),
+    });
+    await act(async () => button(el, "I reinstalled it").click());
+    await settle();
+    expect(el.textContent).toContain("Set up.");
+  });
+});
+
+describe("Connections door: a failed sign-in and dismissed suggestions", () => {
+  afterEach(() => void (location.hash = ""));
+  it("a sign-in that came back with error= says why on the tile's dialog, with the way to redo the setup, until dismissed", async () => {
+    location.hash = "#/connections?connect=linear&error=the%20vendor%20refused%20the%20sign-in%3A%20access_denied";
+    // A sign-in tile carries no `setup` of its own: the guide is what its module declares.
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), {
+      "GET /api/connections": () => list,
+      "GET /api/connections/setup/linear": () => ({ module: "linear", flows: [{ id: "app", label: "App", steps: [{ id: "id", kind: "paste", secret: "linear_client_id" }] }] }),
+    });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("The sign-in didn't finish: the vendor refused the sign-in: access_denied.");
+    expect(document.body.querySelector('a[href="#/connections/setup/linear"]')?.textContent).toBe("Review its setup steps");
+    await act(async () => button(document.body, "Dismiss").click());
+    expect(document.body.textContent).not.toContain("The sign-in didn't finish");
+    expect(location.hash).toBe("#/connections");
+    expect(el).toBeTruthy();
+  });
+
+  it("a failure names its connection: another tile's dialog does not show it", async () => {
+    location.hash = "#/connections?connect=github&error=denied";
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => list, "GET /api/connections/setup/github": () => ({ module: "github", flows: [] }) });
+    expect(([...document.querySelectorAll("dialog")].at(-1)?.textContent ?? "")).toContain("The sign-in didn't finish");
+    await act(async () => button(document.body, "Close").click());
+    await act(async () => void [...el.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent?.includes("Notion"))?.click());
+    await settle();
+    expect(([...document.querySelectorAll("dialog")].at(-1)?.textContent ?? "")).not.toContain("The sign-in didn't finish");
+    expect(el.querySelector(".ui-banner")?.textContent).toContain("denied");
+  });
+
+  it("without a connection to name, the page says it above the tiles", async () => {
+    location.hash = "#/connections?error=this%20sign-in%20link%20expired";
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => list });
+    expect(el.querySelector(".ui-banner")?.textContent).toContain("this sign-in link expired");
+  });
+
+  it("a suggestion line has a Dismiss that is kept on the connection", async () => {
+    let lines = [{ label: "Review as an App", value: "Not set up", state: "warn", key: "app-review" }];
+    const hub = tile("hub", { state: "connected", label: "Connected" }, { get lines() { return lines; } });
+    const { el, calls } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), {
+      "GET /api/connections": () => ({ ...list, tiles: [hub] }),
+      "POST /api/connections/hub/dismiss": () => ((lines = []), { ok: true }),
+    });
+    await act(async () => void el.querySelector<HTMLElement>(".ui-tile, [data-tile]")?.click());
+    const open = [...el.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent?.includes("Hub"));
+    await act(async () => open?.click());
+    await settle();
+    await act(async () => button(document.body, "Dismiss").click());
+    await settle();
+    expect(calls.find((c) => c.path === "/api/connections/hub/dismiss")?.body).toEqual({ key: "app-review" });
+  });
+});
+
 describe("Connect dialog", () => {
   it("redeems a pasted callback address through the kernel's finish route when the tab ended on a page this browser can't open", async () => {
     stubGlobal("open", () => null);
@@ -406,4 +515,56 @@ describe("the pairing step of a setup flow", () => {
     }
   });
 
+});
+
+describe("Connect dialog: paste way, device code", () => {
+  it("restarts the sign-in on the paste way with the same account, and the return address names the connection", async () => {
+    stubGlobal("open", () => null);
+    const { el, calls } = await mount(createElement(ConnectButton, { c: { id: "linear", label: "Linear", account: "work" } }), {
+      "POST /api/connections/linear/connect": () => ({ url: "https://linear.example/authorize" }),
+    });
+    await act(async () => button(el, "Connect").click());
+    await settle();
+    expect(calls[0]!.body).toMatchObject({ returnTo: "/#/connections?connected=linear", account: "work" });
+    await act(async () => button(document.body, "Use the paste way").click());
+    await settle();
+    const starts = calls.filter((c) => c.path === "/api/connections/linear/connect");
+    expect(starts.length).toBe(2);
+    expect(starts[1]!.body).toMatchObject({ paste: true, account: "work" });
+  });
+
+  it("shows a device code with Copy and cancels the unfinished code on close", async () => {
+    stubGlobal("open", () => null);
+    const { el, calls } = await mount(createElement(ConnectButton, { c: { id: "chatty", label: "Chatty" } }), {
+      "POST /api/connections/chatty/connect": () => ({ device: { code: "CODE-1", verifyUrl: "https://chatty.example/device" } }),
+      "POST /api/connections/chatty/test": () => ({ state: "pending" }),
+      "POST /api/connections/chatty/pair/cancel": () => ({ ok: true }),
+    });
+    await act(async () => button(el, "Connect").click());
+    await settle();
+    expect(document.body.textContent).toContain("CODE-1");
+    expect(button(document.body, "Copy")).toBeDefined();
+    await act(async () => button(document.body, "Close").click());
+    await settle();
+    expect(calls.some((c) => c.path === "/api/connections/chatty/pair/cancel")).toBe(true);
+  });
+});
+
+describe("Connections door: facts and banners", () => {
+  it("a tile says how many agents use it and how many lines need fixing, and a landed sign-in's tab says it can close", async () => {
+    history.replaceState(null, "", "#/connections?connected=notion");
+    const used = { ...notion, usedBy: [{ agent: { key: "a", name: "A" }, writes: false }, { agent: { key: "b", name: "B" }, writes: true }], lines: [{ label: "Calendar", value: "x", state: "warn" }] };
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, tiles: [used] }) });
+    history.replaceState(null, "", "#/");
+    expect(el.textContent).toContain("2 agents");
+    expect(el.textContent).toContain("1 to fix");
+    expect(el.textContent).toContain("Notion is connected. You can close this tab.");
+  });
+
+  it("an owner-added connection that is signed in with no tools offers Add its tools", async () => {
+    const def = { name: "notes", label: "Notes", kind: "mcp", url: "https://notes.example/mcp", auth: { mode: "oauth" }, tools: [], reviewAll: false, revision: 1 };
+    const added = { ...tile("notes", { state: "connected", label: "Connected" }), module: "added", def };
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, tiles: [], added: [added] }), "GET /api/connections/added/notes/access": () => ({ agents: [] }), "POST /api/connections/added/notes/refresh": () => ({ tools: [] }) });
+    expect(button(el, "Add its tools")).toBeDefined();
+  });
 });

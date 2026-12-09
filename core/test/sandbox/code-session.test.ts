@@ -10,6 +10,7 @@ import { codeHostFor, launcherClient, localCodeHost, type CodeResult } from "../
 import { comment, grant, type AttemptCtx } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
+import { codePart } from "../../src/code/index.ts";
 
 // code_session end to end: the kernel (real Postgres, its listener and reconciler), the real launcher as its own process,
 // real Docker (runc) and the real runner on the fake harness, over a local bare repo. On a Docker VM (macOS) boxes reach
@@ -102,6 +103,7 @@ afterEach(async () => {
 const limit = { max: 4 };
 async function kernel() {
   const x = await world({
+    parts: { code: codePart },
     http: { port: kernelPort },
     sandbox: {
       launcher: { url: `http://127.0.0.1:${controlPort}`, key: () => KEY, boxUrl: boxUrl() },

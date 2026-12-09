@@ -151,11 +151,22 @@ test("an owner call reaches the owner only while live state backs it", async () 
   const steward = await l.agent("steward", true);
   await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
   await l.q(
-    "insert into core.connections (workspace_id, name, module, transport, status, lines) values ($1, 'slack', 'conn', '{}', 'needs_connect', null), ($1, 'github', 'conn', '{}', 'connected', $2)",
-    [l.ws, JSON.stringify([{ key: "sso:agglayer", label: "agglayer", value: "needs SSO", state: "warn" }])],
+    `insert into core.connections (workspace_id, name, module, transport, status, lines) values
+       ($1, 'slack', 'conn', '{}', 'needs_connect', null), ($1, 'slack_user', 'conn', $3, 'needs_connect', null),
+       ($1, 'mail', 'conn', '{}', 'needs_connect', null), ($1, 'mail_user', 'conn', $4, 'needs_connect', null),
+       ($1, 'github', 'conn', '{}', 'connected', $2)`,
+    [l.ws, JSON.stringify([{ key: "sso:agglayer", label: "agglayer", value: "needs SSO", state: "warn" }]), JSON.stringify({ auth: { credential: "slack" } }), JSON.stringify({ auth: { credential: "mail" } })],
+  );
+  // A delivered write-permission page on Slack asks for a different fix: it does not stand in for the lost sign-in. Mail's
+  // sign-in page reached the owner already (delivered, naming the user connection that borrows it): one outage, one page.
+  const write = randomUUID();
+  await l.q(
+    `insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject, channels) values
+       ($1, 'test:slack-write', 'alert', 'pr_open is refused on velocity.', 'k1', 'delivered', $2, '{}'),
+       ($1, 'test:mail-page', 'alert', 'Mail needs connecting again.', 'k2', 'delivered', 'connection:mail_user', '{}')`,
+    [l.ws, `connection:slack:write:${write}`],
   );
   // pr_open on velocity failed two hours ago, and a release settled since.
-  const write = randomUUID();
   await l.q(
     `insert into core.writes (workspace_id, id, origin, connection, tool, args, digest, effect_key, authority, state, updated_at)
      values ($1, $2, '{"kind":"system","run":"t"}', 'github', 'pr_open', '{"repo":"o/velocity"}', 'd', $3, 'external', 'unknown', now() - interval '2 hours')`,
@@ -171,6 +182,9 @@ test("an owner call reaches the owner only while live state backs it", async () 
         alert("n2", "Velocity's PR needs the App's permission.", { class: "access", connection: "github" }),
         alert("n3", "pr_open is refused on velocity.", { class: "access", connection: "github", write }),
         alert("n4", "Slack lost its credential: reconnect it.", { class: "access", connection: "slack" }),
+        // One page per outage: the same need again, from anyone, or on a connection borrowing its sign-in, waits on the first page.
+        alert("n4b", "Mail still needs reconnecting.", { class: "access", connection: "mail" }),
+        alert("n4c", "Mail's user connection needs reconnecting.", { class: "access", connection: "mail_user" }),
         alert("n5", "agglayer needs SSO authorized.", { class: "access", connection: "github", need: "sso:agglayer" }),
         call("n6", "core__ask", { question: "Raise task_usd so #1 can publish?", owner: { class: "limit", setting: "task_usd", task: 1 } }),
         // One-tap answers ask something, whatever the kind says.
@@ -186,15 +200,131 @@ test("an owner call reaches the owner only while live state backs it", async () 
   expect(said[1]).toContain("reports nothing the owner must fix");
   expect(said[2]).toContain("release r9 settled after that failure");
   expect(said[3]).toContain("queued for the owner");
-  expect(said[4]).toContain("queued for the owner");
+  expect(said[4]).toContain("already_told");
+  expect(said[5]).toContain("already_told");
+  expect(said[6]).toContain("queued for the owner");
   // Task #1 (this run's own) has spent nothing: its cap is not what holds it.
-  expect(said[5]).toContain("not at the cap");
-  expect(said[6]).toContain("not_owner_only");
+  expect(said[7]).toContain("not at the cap");
+  expect(said[8]).toContain("not_owner_only");
   const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
   expect(told).toEqual([
     { text: "Slack lost its credential: reconnect it.", subject: "connection:slack" },
     { text: "agglayer needs SSO authorized.", subject: "connection:github:sso:agglayer" },
   ]);
+}, 30_000);
+
+// The pages that still reached the owner on 2026-12-09, replayed call for call. None reaches the owner now.
+const filedBy = (x: LoopWorld, by: AgentId, agent: AgentId, title: string, parent?: TaskId) =>
+  x.tx((t) => createTask(t, { title, assignee: { agent }, ...(parent ? { parent } : {}), by: { kind: "agent", agent: by, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+
+test("the Steward's disk alert claims no agent can act: the grants answer who can, or that the tool is a product gap, and the owner is not paged", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const rolf = await l.agent("server-manager");
+  await l.tool(rolf, "server_manager", "maintenance_run", { access: "destructive" });
+  await l.tool(rolf, "server_manager", "server_manager_host_key_reset", { access: "write" });
+  await l.q("delete from core.grants where tool = 'server_manager_host_key_reset'");
+  const alert = (id: string, owner?: unknown) => call(id, "core__notify", { kind: "alert", text: "Root disk will fill in 2-4 hours. No agent path: can you run the prune on the host?", ...(owner ? { owner } : {}) });
+  l.replyAs(
+    steward,
+    {
+      events: calls(
+        alert("d1"),
+        alert("d2", { class: "grant", connection: "server_manager", tool: "docker_prune" }),
+        alert("d3", { class: "grant", connection: "server_manager", tool: "maintenance_run" }),
+        alert("d4", { class: "security" }),
+        // A report goes at once only from a scheduled run: from an incident it is gated as an alert.
+        call("d6", "core__notify", { kind: "report", text: "Please run the disk prune now." }),
+        // A tool that exists and nobody holds is proposed as a grant, still not the owner's by hand.
+        alert("d5", { class: "grant", connection: "server_manager", tool: "server_manager_host_key_reset" }),
+      ),
+    },
+    { events: answer("Handed to the Server Manager.") },
+  );
+  const disk = await l.tx((t) => createTask(t, { title: "Alert (warning): filesystem / is over 80% full", assignee: { agent: steward }, by: { kind: "system" }, authority: "owner" }));
+  await l.settled(disk);
+  const said = texts(l, steward);
+  expect(said[0]).toContain("not_owner_only");
+  expect(said[1]).toContain("no tool server_manager.docker_prune exists");
+  expect(said[2]).toContain("server-manager holds server_manager.maintenance_run: hand it to it with task_create");
+  // A security call names its signal, and a disk filling is none of them.
+  expect(said[3]).toContain("schema");
+  expect(said[4]).toContain("not_owner_only");
+  expect(said[5]).toContain("propose the grant with core.change_authority");
+  expect((await l.events("notice.owner")).length).toBe(0);
+}, 30_000);
+
+test("Aiden's ladder on a task the Steward filed (an answerable security alert, a bare decision) never reaches the owner", async () => {
+  l = await loopWorld();
+  const chief = await l.agent("chief");
+  const steward = await l.agent("steward", true);
+  await l.q("update core.agents set reports_to = $2 where id = $1", [steward, chief]);
+  const text = "~3,000 pre-cutover security verdicts were lost at the cutover and cannot be restored. Accept the loss?";
+  l.replyAs(
+    chief,
+    {
+      events: calls(
+        call("v1", "core__ask", { question: text, owner: { class: "security", signal: "outside_grants" } }),
+        call("v2", "core__notify", { kind: "alert", text, owner: { class: "security", signal: "outside_grants" }, questions: [{ question: "Accept the loss?", options: ["Accept", "Check a backup"] }] }),
+        call("v3", "core__notify", { kind: "decision", text }),
+        // The one that paged: an alert carrying one-tap answers.
+        call("v4", "core__notify", { kind: "alert", text, owner: { class: "security", signal: "outside_grants" }, actions: ["Accept the loss", "Check a backup first"] }),
+        // Lost data is the fleet's to restore: no security signal names it.
+        call("v5", "core__notify", { kind: "alert", text, owner: { class: "security", signal: "data_deleted" } }),
+      ),
+    },
+    { events: answer("Back to the Steward.") },
+  );
+  const own = await fromSchedule(l, steward, "Fleet Ops: check");
+  await l.settled(own);
+  await l.q("update core.tasks set status = 'open' where id = $1", [own]);
+  const filed = await filedBy(l, steward, chief, "Owner decision: accept the loss of the verdicts", own);
+  await l.settled(filed);
+  const said = texts(l, chief);
+  expect(said[0]).toContain("alert_only");
+  expect(said[1]).toContain("alert_only");
+  expect(said[2]).toContain("not_owner_only");
+  expect(said[3]).toContain("alert_only");
+  expect(said[4]).toContain("schema");
+  expect((await l.events("notice.owner")).length).toBe(0);
+  // A security signal with no answers is still an alert the owner gets: the class is the model's word, not a check.
+  l.replyAs(chief, { events: calls(call("v6", "core__notify", { kind: "alert", text: "An agent's token was pasted in a public channel.", owner: { class: "security", signal: "secret_exposed" } })) }, { events: answer("Told.") });
+  await l.q("update core.tasks set status = 'open' where id = $1", [filed]);
+  await l.tx((t) => createTask(t, { title: "Secret check", assignee: { agent: chief }, parent: own, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+  await until("the alert", async () => (await l?.events("notice.owner"))?.length === 1);
+}, 30_000);
+
+test("a decision deep in fleet work (a task an engineer filed under the Steward's) goes nowhere near the owner, while the owner's own work still asks them", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const amara = await l.agent("amara");
+  const iris = await l.agent("iris");
+  const merge = "The app's PR #7 is blocked by a broken review gate: it needs your one-time manual merge.";
+  l.replyAs(iris, { events: calls(call("m1", "core__notify", { kind: "decision", text: merge, questions: [{ question: "Merged it?", options: ["Merged it - deploy", "Hold"] }] })) }, { events: answer("Asked the Steward.") });
+  const alert = await l.tx((t) => createTask(t, { title: "Alert: disk filling", assignee: { agent: steward }, by: { kind: "system" }, authority: "owner" }));
+  await l.settled(alert);
+  await l.q("update core.tasks set status = 'open' where id = $1", [alert]);
+  const churn = await filedBy(l, steward, amara, "Investigate postgres temp churn", alert);
+  await l.settled(churn);
+  await l.q("update core.tasks set status = 'open' where id = $1", [churn]);
+  const deploy = await filedBy(l, amara, iris, "Deploy the app with the new rollup interval", churn);
+  await l.settled(deploy);
+  expect(texts(l, iris)[0]).toContain("not_owner_only");
+  expect((await l.events("notice.owner")).length).toBe(0);
+
+  // A task the Steward put on the owner's board is fleet work too: a part's handoff there passes the same gate.
+  const boarded = await l.tx((t) => createTask(t, { title: "Merge the app's PR", assignee: { user: l!.ownerId }, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+  l.replyAs(iris, { events: calls(call("h1", "core__task_handoff", { comment: merge })) }, { events: answer("Back to the Steward.") });
+  const part = await filedBy(l, iris, iris, "Track the merge", boarded);
+  await l.settled(part);
+  expect(texts(l, iris).at(-1)).toContain("not_owner_only");
+
+  // The same decision on the owner's own task reaches them: the owner asked for that work.
+  l.replyAs(iris, { events: calls(call("m2", "core__notify", { kind: "decision", text: "Deploy the calendar change now?" })) }, { events: answer("Asked.") });
+  const owners = await l.task(iris, { title: "Ship the calendar change" });
+  await l.settled(owners);
+  expect(texts(l, iris).at(-1)).toContain("queued for the owner");
+  expect((await l.events("notice.owner")).length).toBe(1);
 }, 30_000);
 
 test("work the Steward files for the chief of staff that a decision settles goes back to the Steward and reaches the owner nowhere", async () => {

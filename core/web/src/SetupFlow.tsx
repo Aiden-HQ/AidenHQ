@@ -51,7 +51,7 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
   return (
     <div className="setup-overlay">
       <main className="st-page setup-page">
-        <PageHeader title={`Set up ${mine?.title ?? words(module)}`} />
+        <PageHeader title={`Set up ${mine?.title ?? words(module)}`} sub={mine?.view.why} />
         {body}
         {flows === null && <Button onClick={onDone}>Back</Button>}
       </main>
@@ -90,10 +90,27 @@ function Ways({ module, flows, done, pairings, inline, onDone, onSignIn }: { mod
   };
   const [finished, setFinished] = useState<Record<string, number>>(() => (pairing ? Object.fromEntries(flows.map((f) => [f.id, resume(f)])) : {}));
   const n = finished[way] ?? 0;
+  // Skipping is kept (the connection's tile reads "Skipped"), so the setup is the owner's to return to; it is not a failure.
+  const [skipping, setSkipping] = useState(false);
+  const [skipError, setSkipError] = useState("");
+  const skip = async () => {
+    setSkipping(true);
+    setSkipError("");
+    try {
+      await connectionsApi.skipSetup(module);
+      onDone();
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      else setSkipError(message(e));
+    } finally {
+      setSkipping(false);
+    }
+  };
   if (!flow) return <p className="setup-hint">This module has no setup.</p>;
   const complete = done || n >= flow.steps.length;
   return (
     <div className="setup-ways">
+      {done && new URLSearchParams(location.hash.split("?")[1] ?? "").get("change") === "1" && <Banner>Changing setup: your current choices are shown. Pasting a secret replaces the saved one (its value is never shown).</Banner>}
       {flows.length > 1 && <Segmented label="Way to set up" options={flows.map((f) => [f.id, f.label] as const)} value={way} onChange={setWay} />}
       {flow.steps.map((s, i) => (
         <StepCard key={`${flow.id}:${s.id}`} module={module} flow={flow.id} step={s} n={i + 1} state={complete || i < n ? "done" : i === n ? "open" : "wait"} onSignIn={onSignIn} onDone={() => setFinished((f) => ({ ...f, [way]: Math.max(f[way] ?? 0, i + 1) }))} />
@@ -105,6 +122,13 @@ function Ways({ module, flows, done, pairings, inline, onDone, onSignIn }: { mod
         </footer>
       )}
       {complete && inline && <p className="setup-ok-line">Set up.</p>}
+      {!complete && !inline && (
+        <footer className="setup-foot">
+          <span className="setup-hint">Not now? Skip it and finish later from <a href="#/agents/modules">Modules</a>.</span>
+          <Button disabled={skipping} onClick={() => void skip()}>Skip this step</Button>
+          {skipError && <span className="setup-error" role="alert">{skipError}</span>}
+        </footer>
+      )}
     </div>
   );
 }
@@ -154,11 +178,11 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
   // keeps only its last one, and a problem or another module's change must not count as a sign-in).
   useEffect(() => {
     // A pairing step ends when its own pairing lands: a connection event (the token just saved) must not end it.
-    if (step.kind !== "wait" || step.pairs || state !== "open") return;
+    if (step.kind !== "wait" || step.pairs || step.confirm || state !== "open") return;
     return subscribe(["connections"], () =>
       void connectionsApi.list().then((c) => c.tiles.some((t) => t.module === module && t.view.state === "connected") && onDone(), () => {}),
     );
-  }, [step.kind, step.pairs, state, module, onDone]);
+  }, [step.kind, step.pairs, step.confirm, state, module, onDone]);
   return (
     <Step n={n} title={step.title ?? words(step.id)} state={state}>
       {step.text && (state === "open" || names(step, requestedStep())) && <Steps text={step.text} />}
@@ -188,7 +212,13 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
         </>
       )}
       {(state === "open" || state === "done") && step.kind === "wait" && step.pairs && <OwnerPairing connection={step.pairs} check={step.check} onDone={onDone} />}
-      {state === "open" && step.kind === "wait" && !step.pairs && <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Waiting for the sign-in. <a href="#/connections">Connect it in Connections</a> if it hasn't started.</p>}
+      {state === "open" && step.kind === "wait" && (step.link || step.confirm) && (
+        <div className="setup-actions">
+          {step.link && <a className="btn primary" href={step.link.href}>{step.link.label}</a>}
+          {step.confirm && <Button variant="primary" onClick={onDone}>{step.confirm}</Button>}
+        </div>
+      )}
+      {state === "open" && step.kind === "wait" && !step.pairs && !step.confirm && !step.link && <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Waiting for the sign-in. <a href="#/connections">Connect it in Connections</a> if it hasn't started.</p>}
       {state === "open" && step.kind !== "paste" && error && <Banner tone="danger">{error}</Banner>}
     </Step>
   );

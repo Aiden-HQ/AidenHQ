@@ -2,7 +2,7 @@ import { refusalStatus } from "../models/index.ts";
 import { closeEnvelope, reserveEnvelope } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { errText, isMap, type WorkspaceId } from "../kinds/index.ts";
-import { emitted, forwardModel, type BoxProvider, type GatewayDeps } from "./gateway.ts";
+import { emitted, forwardModel, type BoxProvider, type GatewayDeps, type ModelRoute } from "./gateway.ts";
 
 // The post-update model canary: one minimal request per configured model, sent through `forwardModel`, the very path an agent's
 // box takes (the body rewrite, the spend envelope, the upstream call), so a release that breaks calls to one model is told at
@@ -10,9 +10,11 @@ import { emitted, forwardModel, type BoxProvider, type GatewayDeps } from "./gat
 // endpoint refusing the request: a problem. Anything else (a limit, a 5xx, a timeout, a stream that failed after output) says
 // nothing about the release and is not one.
 
-export type CanaryProblem = { model: string; status: number; error: string };
-/** A model and the provider whose gateway path calls it: agents' picks go through the provider in use, code review's through OpenRouter. */
-export type CanaryTarget = { model: string; provider: BoxProvider };
+export type CanaryProblem = { model: string; route: ModelRoute; status: number; error: string };
+/** A review combo's engine and the harness a `skill:` combo runs under, as the code-review module exports it. */
+export type ReviewTarget = { engine: string; model: string; harness?: string | undefined; route: ModelRoute };
+/** A model, the provider whose gateway path calls it and, for code review, the engine's route: agents' picks go through the provider in use, code review's through OpenRouter. */
+export type CanaryTarget = { model: string; provider: BoxProvider; engine?: string; route?: ModelRoute };
 export type CanaryReport = { release: string; problems: CanaryProblem[]; checked: number; costUsd: number };
 
 // What a harness call looks like: Responses, streamed, one small function. An output bound the vendors all accept (OpenAI's floor is 16).
@@ -22,6 +24,22 @@ const BODY = {
   stream: true,
   max_output_tokens: 256,
 };
+const MESSAGE_TOOL = { name: "canary", description: "Not needed: answer in text.", input_schema: { type: "object", properties: {}, additionalProperties: false } };
+const CHAT_TOOL = { type: "function", function: { name: "canary", description: "Not needed: answer in text.", parameters: { type: "object", properties: {}, additionalProperties: false } } };
+// A Messages or Chat Completions call: one small user message and function, streamed, the same output bound.
+const MESSAGES_BODY = {
+  messages: [{ role: "user", content: "Reply with the single word: ok." }],
+  tools: [MESSAGE_TOOL],
+  max_tokens: 256,
+  stream: true,
+};
+const CHAT_BODY = {
+  messages: [{ role: "user", content: "Reply with the single word: ok." }],
+  tools: [CHAT_TOOL],
+  max_tokens: 256,
+  stream: true,
+};
+const PATH: Record<ModelRoute, string> = { responses: "/v1/responses", "chat/completions": "/v1/chat/completions", messages: "/v1/messages" };
 const ENVELOPE_USD = 0.5;
 // How long a probe's upstream may stay silent before the gateway cuts it; a probe still open after twice that is given up on.
 const PROBE_IDLE_MS = 60_000;
@@ -44,7 +62,7 @@ function eventOf(data: string): { output: boolean; failure: boolean } {
  * The problem a probe's answer shows, or undefined when the model took the request or the answer says nothing about it. The provider's
  * own reading (`classify`) decides what a refusal is, so what the canary alerts on is what the gateway would pause a run for.
  */
-export function problemOf(model: string, provider: BoxProvider, a: Answer, classify: GatewayDeps["classify"]): CanaryProblem | undefined {
+export function problemOf(model: string, provider: BoxProvider, route: ModelRoute, a: Answer, classify: GatewayDeps["classify"]): CanaryProblem | undefined {
   if (!classify) return undefined;
   if (a.status >= 200 && a.status < 300) {
     // A failed stream rides a 200: a failure event before any output is the vendor refusing a call it never ran.
@@ -54,14 +72,14 @@ export function problemOf(model: string, provider: BoxProvider, a: Answer, class
       if (!e) continue;
       if (e.output) return undefined;
       const c = e.failure ? classify(provider, a.status, data) : undefined;
-      if (c?.kind === "refused") return { model, status: a.status, error: c.message.slice(0, MESSAGE_MAX) };
+      if (c?.kind === "refused") return { model, route, status: a.status, error: c.message.slice(0, MESSAGE_MAX) };
     }
     return undefined;
   }
   // 402 is the gateway's own spend refusal (or a vendor's no-credit): never the model's.
   if (!refusalStatus(a.status) || a.status === 402) return undefined;
   const c = classify(provider, a.status, a.text);
-  return c.kind === "refused" ? { model, status: a.status, error: c.message.slice(0, MESSAGE_MAX) } : undefined;
+  return c.kind === "refused" ? { model, route, status: a.status, error: c.message.slice(0, MESSAGE_MAX) } : undefined;
 }
 
 export type CanaryDeps = {
@@ -76,7 +94,7 @@ export type CanaryDeps = {
 
 /** Probes every target once, in parallel, and returns what failed. A model the spend limits cannot take a few tokens for is skipped. */
 export async function runCanary(d: CanaryDeps, targets: CanaryTarget[]): Promise<CanaryReport> {
-  const distinct = [...new Map(targets.map((t) => [`${t.provider}:${t.model}`, t])).values()];
+  const distinct = [...new Map(targets.map((t) => [`${t.provider}:${t.route ?? "responses"}:${t.model}`, t])).values()];
   if (!distinct.length) return { release: d.release, problems: [], checked: 0, costUsd: 0 };
   const check = `canary:${d.release}:${crypto.randomUUID()}`;
   const env = await d.store.tx(async (tx) => reserveEnvelope(tx, { ws: d.ws, check }, "canary", ENVELOPE_USD, await d.gateway.limits(tx, d.ws)));
@@ -87,14 +105,15 @@ export async function runCanary(d: CanaryDeps, targets: CanaryTarget[]): Promise
   const ref = { ws: d.ws, id: env.id };
   // The gateway cuts a silent upstream at its idle bound, so every call has ended (settled or aborted) before the envelope closes.
   const gateway = { ...d.gateway, idleMs: d.idleMs ?? PROBE_IDLE_MS };
-  const probe = async ({ model, provider }: CanaryTarget): Promise<CanaryProblem | undefined | "skipped"> => {
-    const req = new Request("http://gateway.invalid/v1/responses", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...BODY, model }) });
+  const probe = async ({ model, provider, route = "responses" }: CanaryTarget): Promise<CanaryProblem | undefined | "skipped"> => {
+    const body = route === "responses" ? BODY : route === "messages" ? MESSAGES_BODY : CHAT_BODY;
+    const req = new Request(`http://gateway.invalid${PATH[route]}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, model }) });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const asked = (async () => {
-        const res = await forwardModel({ env: ref, models: null, route: "responses", req, token: "", provider, affinity: `${d.ws}:canary` }, gateway);
+        const res = await forwardModel({ env: ref, models: null, route, req, token: "", provider, affinity: `${d.ws}:canary` }, gateway);
         // Read to its end: the call settles on its usage.
-        return problemOf(model, provider, { status: res.status, text: await res.text() }, gateway.classify);
+        return problemOf(model, provider, route, { status: res.status, text: await res.text() }, gateway.classify);
       })();
       // An upstream that keeps the stream alive without finishing holds no other model's answer back; its call is settled by the close below.
       return await Promise.race([asked, new Promise<"skipped">((r) => (timer = setTimeout(() => r("skipped"), 2 * gateway.idleMs)))]);
