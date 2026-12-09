@@ -1,13 +1,14 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { census, checkLegacy, importLegacy, stageCopy, transcript, verifyImport } from "../../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { importedWorld, KERNEL, type Imported } from "../cutover-world.ts";
+import { dropImportedTemplate, importedWorld, KERNEL, type Imported } from "../cutover-world.ts";
 
 setDefaultTimeout(60_000);
 
 let open: Imported | undefined;
+afterAll(dropImportedTemplate);
 afterEach(async () => {
   await open?.close();
   open = undefined;

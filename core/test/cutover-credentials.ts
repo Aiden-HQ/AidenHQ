@@ -63,6 +63,8 @@ export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault:
       }
       return { ok: true };
     },
+    // The registry view here follows a save at once, so no wait is owed.
+    pause: async () => undefined,
     probe: async (c) => (probes.push(c), d.probe?.(c) ?? { kind: "ok" }),
   };
 }
