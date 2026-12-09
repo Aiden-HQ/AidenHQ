@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { append, read, recordNotice, type Logged } from "../events/index.ts";
+import { AgentNotice, append, read, recordNotice, type Logged } from "../events/index.ts";
 import { Actor, AgentId, Authority, CHECK_INPUT_PREFIX, refuse, TaskId, WorkspaceId, type Refusal } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
@@ -24,6 +24,8 @@ export type ConsumerPorts = {
   subscribers?: SubscriberCalls;
   moduleCall?: ModuleCall;
   callsOf?(module: string): { as?: string; tools: Record<string, string[]> } | undefined;
+  // An official or local module (not third-party): the only ones whose subscribers may tell the owner (`notify`).
+  trusted?(module: string): boolean;
   // A source connection's designated read tools: absent means the connection is not a source's (no read gate), and an
   // empty list means nothing exposes it (a source that failed to load, an unknown connection).
   readsOf?(connection: string): readonly string[] | undefined;
@@ -71,6 +73,9 @@ export const Effect = z.discriminatedUnion("kind", [
   // (`{ position, task, outcome: "stopped" | "idle" | "refused", why? }`).
   z.strictObject({ kind: z.literal("stop"), position, agent: z.string().min(1) }),
   z.strictObject({ kind: z.literal("emit"), position, event: z.string().min(1).max(200), body: z.unknown() }),
+  // A line to the owner from the module itself (monitoring's critical alert), once per event and ordinal: legacy modules'
+  // notify_owner. A module with no agent of its own has no `calls.as` to send `core.notify` as.
+  z.strictObject({ kind: z.literal("notify"), position, notice: AgentNotice }),
   // With `ref`, how the call ended comes back to the module alone, as its own `call.outcome` event (`{ position, ref, connection,
   // tool, outcome: "delivered" | "failed" | "refused" | "unknown", why? }`), so the module records the outcome of that call.
   z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown(), ref: z.string().min(1).max(200).optional() }),
@@ -432,7 +437,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     try {
       await store.tx(async (tx) => {
         if (!(await stillAt(tx, s))) return;
-        await applyEffects({ ...deps, tx, ws: s.workspace_id }, s, done.effects, batch.events, (p, n) => `sub:${s.id}:${p}:${n}`, owns(s.module), ports.tap);
+        await applyEffects({ ...deps, tx, ws: s.workspace_id }, s, done.effects, batch.events, (p, n) => `sub:${s.id}:${p}:${n}`, owns(s.module), ports.tap, ports.trusted?.(s.module) === true);
         await advance(tx);
       });
     } catch (err) {
@@ -563,7 +568,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       const done = await runHandler(s, events, calls, keyOf);
       if ("error" in done) return refuse("handler_failed", done.error);
       await store.tx(async (tx) => {
-        await applyEffects({ ...deps, tx, ws }, s, done.effects, events, keyOf, owns(s.module), ports.tap);
+        await applyEffects({ ...deps, tx, ws }, s, done.effects, events, keyOf, owns(s.module), ports.tap, ports.trusted?.(s.module) === true);
         await record(tx);
       });
       return undefined;
@@ -585,17 +590,17 @@ async function stillAt(tx: Tx, s: { workspace_id: WorkspaceId; id: string; posit
 }
 
 // Every effect acts with the authority of the event it names; a module adds no authority of its own.
-async function applyEffects(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf, owns: (connection: string) => boolean, tap?: ConsumerPorts["tap"]) {
+async function applyEffects(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf, owns: (connection: string) => boolean, tap?: ConsumerPorts["tap"], trusted = false) {
   // Enqueues and comments hold their spawn: each target decides it once, after the whole batch is owed, so one batch is one attempt.
   const targets = new Map<string, { agent: AgentId; task: TaskId }>();
   // A `say` goes after the rest: a reply locks its task before anything appends to the log (the order a finishing run
   // takes), and the line can then name the task its event's reply landed on.
   const ordered = [...effects.filter((k) => k.effect.kind !== "say"), ...effects.filter((k) => k.effect.kind === "say")];
-  await applyEach(w, s, ordered, events, keyOf, targets, owns, tap);
+  await applyEach(w, s, ordered, events, keyOf, targets, owns, tap, trusted);
   for (const t of targets.values()) await applyPending(w, t, { kind: "due", now: w.now() });
 }
 
-async function applyEach(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf, targets: Map<string, { agent: AgentId; task: TaskId }>, owns: (connection: string) => boolean, tap?: ConsumerPorts["tap"]) {
+async function applyEach(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf, targets: Map<string, { agent: AgentId; task: TaskId }>, owns: (connection: string) => boolean, tap?: ConsumerPorts["tap"], trusted = false) {
   // The task each event's reply landed on, so a reply to that event's line (the voice echo) threads back to it.
   const landed = new Map<string, TaskId>();
   for (const { effect: e, n, result } of effects) {
@@ -734,6 +739,15 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         const on = landed.get(e.position);
         const sayTo = ev.actor.kind === "connector" ? eventConversation(ev.actor.connection, ev.body) : undefined;
         await recordNotice(w.tx, w.ws, { source: "core", key: yk, actor: { kind: "system" }, ...(on ? { task: on } : {}), notice: { kind: "reply", text: e.text, dedupe_key: yk, via: ev.actor.connection, ...(sayTo?.channel && sayTo.thread ? { channel: sayTo.channel, thread: sayTo.thread } : {}) } });
+        break;
+      }
+      case "notify": {
+        if (!trusted) {
+          await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: notify refused: only an official or local module tells the owner`, position: BigInt(e.position) });
+          break;
+        }
+        const nk = `sub:${s.id}:${e.position}:${n}:notify`;
+        await recordNotice(w.tx, w.ws, { source: s.module, key: nk, actor: { kind: "system" }, notice: { ...e.notice, dedupe_key: e.notice.dedupe_key ?? nk } });
         break;
       }
       case "decide": {

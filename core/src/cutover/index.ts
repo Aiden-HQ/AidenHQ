@@ -6,7 +6,7 @@ export type { LegacySources } from "./legacy.ts";
 export type { Counts, DumpSchema, ImportReport, ImportStep, Stage, StepCtx } from "./step.ts";
 export { pgDumpSchema, warehouseDiff } from "./warehouse.ts";
 export { TASK_STEPS } from "./tasks.ts";
-export { agentTextFinal, organisationTail, ROUTINE_RENAMES, ROUTINES_RETIRED, teamsFinal } from "./settings.ts";
+export { agentOverridesFinal, organisationTail, ROUTINE_RENAMES, ROUTINES_RETIRED, teamsFinal } from "./settings.ts";
 export { importBody } from "./resume.ts";
 export { importObligations } from "./effects.ts";
 export { eventsTail, routingTail } from "./events.ts";

@@ -168,11 +168,11 @@ test("work the Steward files for the chief of staff that a decision settles goes
 async function alertWorld(settler: boolean) {
   let effects: (e: Delivered) => unknown[] = () => [];
   const vendor = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
-  w = await world({ sources: { loaded: [], calls: vendor.calls, vault: memVault() }, consumer: { subscribers: { handle: async (_m, _h, events) => events.flatMap((e) => effects(e)) }, callsOf: () => ({ tools: {} }) } });
+  w = await world({ sources: { loaded: [], calls: vendor.calls, vault: memVault() }, consumer: { subscribers: { handle: async (_m, _h, events) => events.flatMap((e) => effects(e)) }, callsOf: () => ({ tools: {} }), trusted: () => true } });
   const aiden = await w.agent("chief-of-staff");
   const steward = settler ? await w.agent("fleet-steward", true) : undefined;
   await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "monitoring", [{ handler: "on_alert", filter: { connection: "monitoring", resource: "*", kind: ["monitoring.alert"] } }]));
-  effects = (e) => [{ kind: "create_task", position: e.position, agent: "chief-of-staff", prefer: "fleet_ops", title: "Alert (warning): disk filling", body: "Disk is 91% full." }];
+  effects = (e) => [{ kind: "create_task", position: e.position, agent: "chief-of-staff", prefer: "fleet_ops", title: "Alert (warning): disk filling", body: "Disk is 91% full." }, { kind: "notify", position: e.position, notice: { kind: "alert", text: "Critical: host down" } }];
   await w.tx((x) => append(x.tx, x.ws, { source: "monitoring", sourceId: "a1", kind: "monitoring.alert", actor: { kind: "connector", connection: "monitoring", externalId: "", attestedOwner: false }, body: { resource: "DiskFull", connection: "monitoring" } }));
   return { aiden, steward };
 }
@@ -188,6 +188,14 @@ const alertTask = async () => {
 test("an alert files a task for the Fleet Steward", async () => {
   const { steward } = await alertWorld(true);
   expect((await alertTask()).assignee_agent_id).toBe(steward);
+}, 30_000);
+
+test("a module's notify effect tells the owner once per event, with no agent of its own", async () => {
+  await alertWorld(true);
+  await alertTask();
+  const said = async () => (await w?.q("select body->>'text' as text from events.log where kind = 'notice.owner' and source = 'monitoring'")) ?? [];
+  for (let i = 0; i < 5; i++) await w?.core.pass();
+  expect((await said()).map((n) => n.text)).toEqual(["Critical: host down"]);
 }, 30_000);
 
 test("with the Fleet Steward off, the alert goes to Aiden", async () => {
