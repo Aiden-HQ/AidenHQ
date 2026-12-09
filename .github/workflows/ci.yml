@@ -203,6 +203,8 @@ jobs:
             until [ -f "$RUNNER_TEMP/$w.done" ]; do sleep 0.5; done
             [ "$(cat "$RUNNER_TEMP/$w.done")" = 0 ] || { cat "$RUNNER_TEMP/$w.log"; exit 1; }
           done
+          # A retried install passed, but its mirror diagnostics are the only clue to the intermittent failure: show them.
+          if grep -q '^install failed' "$RUNNER_TEMP/apt.log"; then cat "$RUNNER_TEMP/apt.log"; fi
           cd core
           # Every leg deals from the committed timings and measures its own share into a copy (--update-timings writes the first
           # --timings file: this shard's files only), for the `timings` job.
