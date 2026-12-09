@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { refuse, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type ModuleHost } from "../modhost/index.ts";
-import { KeptEntry, markUntrusted, publishScopeRefusal, unverifiedFacts, type CodeHost, type GitCache, type PublishFacts, type PushScope } from "../sandbox/index.ts";
+import { KeptEntry, markUntrusted, publishScopeRefusal, unverifiedFacts, type CodeHost, type GitCache, type PublishFacts, type PushScope, type ReviewTarget } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 
 // The kernel's side of the code host module: who owns a branch's open PRs (`publish_facts`, answered by the module that
@@ -219,6 +219,35 @@ export function reviewModelsFrom(host: ModuleHost | undefined, resolve: (model: 
     const list = "ok" in r ? z.array(z.string().min(1).max(200)).max(1000).safeParse(r.value) : undefined;
     // A role (`role:checker`) is allowed as the model it is on this install: the gateway resolves the box's call the same way.
     return list?.success ? [...new Set(list.data.map(resolve))] : [];
+  };
+}
+
+const ReviewTargets = z.array(z.object({ engine: z.string().min(1).max(100), model: z.string().min(1).max(200), harness: z.string().min(1).max(100).optional() })).max(2000);
+
+/** The gateway route a review engine's harness calls: Claude Code's Messages, the OpenAI-completion engines' chat, the rest Responses. */
+function reviewRoute(engine: string, harness?: string): ReviewTarget["route"] {
+  const e = engine.startsWith("skill:") ? harness ?? "" : engine;
+  return e === "claude-code" ? "messages" : e === "codegenie" || e === "deepsec" ? "chat/completions" : "responses";
+}
+
+/**
+ * Every review combo's engine and model (`review:targets` of the module declaring `provides: [review_gate]`): what the model canary
+ * probes on each engine's route. None loaded, or an answer that does not parse, is no targets.
+ */
+export function reviewTargetsFrom(host: ModuleHost | undefined, resolve: (model: string) => string = (m) => m): () => Promise<ReviewTarget[]> {
+  return async () => {
+    const m = [...(host?.registry.modules.values() ?? [])].find((x) => x.manifest.provides?.includes("review_gate"));
+    if (!host || !m) return [];
+    const r = await host.workers.invoke(m.name, "review:targets", {}, FACTS_MS);
+    const list = "ok" in r ? ReviewTargets.safeParse(r.value) : undefined;
+    if (!list?.success) return [];
+    const out = new Map<string, ReviewTarget>();
+    // A role (`role:checker`) is allowed as the model it is on this install: the gateway resolves the box's call the same way.
+    for (const t of list.data) {
+      const model = resolve(t.model);
+      out.set(`${t.engine}\u0000${t.harness ?? ""}\u0000${model}`, { ...t, model, route: reviewRoute(t.engine, t.harness) });
+    }
+    return [...out.values()];
   };
 }
 

@@ -5,7 +5,7 @@ import { HostRefused, type ModuleHost } from "../modhost/index.ts";
 // registered whether or not this core composes the code part, so the modules that answer them load and act alike.
 export function registerCodeOps(host: ModuleHost): void {
   host.registerOpNamespace("codehost", z.enum(["facts", "published"]));
-  host.registerOpNamespace("review", z.enum(["gate", "models"]));
+  host.registerOpNamespace("review", z.enum(["gate", "models", "targets"]));
   host.registerOpNamespace("maintained", z.literal("security_prs"));
   host.registerOpNamespace("runners", z.literal("plan"));
 }

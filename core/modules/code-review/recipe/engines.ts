@@ -35,7 +35,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deepsec } from "./deepsec.ts";
-import { rolloutError, run, stopped, untilNotLimited, upstreamLimit } from "./proc.ts";
+import { engineError, rolloutError, run, stopped, untilNotLimited, upstreamLimit } from "./proc.ts";
 import { answer, clean, downgrade } from "./brief.ts";
 import type { Severity } from "./brief.ts";
 import { place } from "./scope.ts";
@@ -241,7 +241,7 @@ async function deepsecEngine({ model, effort, root, base, trusted, minutes, scra
     const { review, setup } = await deepsec({ root, target: target ?? "pr", base, trusted: trusted ?? base, model, effort, max_cost_usd, scratch, setupFiles, minutes, carried, keep });
     return { message: JSON.stringify({ findings: review.findings, stale_guidance: [] }), read: true, covered: review.covered, ...(review.incomplete ? { incomplete: review.incomplete } : {}), ...(setup ? { setup } : {}) };
   } catch (e) {
-    return { message: "", read: false, cause: String((e as Error).message ?? e).slice(0, 300) };
+    return { message: "", read: false, cause: engineError(e) };
   }
 }
 
@@ -265,6 +265,10 @@ export function shellGuard() {
     return undefined;
   };
 }
+
+/** A failed codex turn's cause: its classified stop, then what its own error events said (the provider's message and request id). */
+const codexCause = (r: { code: number | null; stderr: string; timedOut: boolean; aborted?: string | undefined }, said: string) =>
+  `${stopped(r, said)}${said ? `: ${said}` : ""}`;
 
 async function codex({ prompt, instructions, model, effort, root, base, minutes, scratch, own }: EngineInput, sk?: Skill | undefined): Promise<EngineResult> {
   const tmp = mkdtempSync(join(scratch, "codex-"));
@@ -312,7 +316,7 @@ async function codex({ prompt, instructions, model, effort, root, base, minutes,
       stage(sk, n, base);
       const t = await turn(inv, session, skillTurnMinutes(until, minutes));
       if (t.r.timedOut && (t.thread ?? session)) { sk.cut = n; if (!t.acted) sk.idle?.add(n); session ??= t.thread; break; }
-      if (!t.done || !(t.thread ?? session)) return { message: "", read: false, calls, cause: t.done ? "codex gave no thread to continue" : stopped(t.r, t.said) };
+      if (!t.done || !(t.thread ?? session)) return { message: "", read: false, calls, cause: t.done ? "codex gave no thread to continue" : codexCause(t.r, t.said) };
       if (!t.acted) sk.idle?.add(n);
       session ??= t.thread;
     }
@@ -326,7 +330,7 @@ async function codex({ prompt, instructions, model, effort, root, base, minutes,
   const read = () => { try { message = readFileSync(out, "utf8"); } catch {} };
   read();
   if (sk && own && last.done && !skillsSaid(message, sk.invocations.map((v) => v.split(" ")[0]!), sk.cut)) { const first = message; last = await turn(REASK, last.thread ?? session, RESTATE_MINUTES); message = ""; read(); message = withSaid(first, message); }
-  return { message: last.done ? message : "", read: calls.some((c) => c.tool === "diff"), calls, cause: last.done ? undefined : stopped(last.r, last.said) };
+  return { message: last.done ? message : "", read: calls.some((c) => c.tool === "diff"), calls, cause: last.done ? undefined : codexCause(last.r, last.said) };
 }
 
 const CLAUDE_SETTINGS = { sandbox: { enabled: false } };
@@ -690,7 +694,7 @@ async function codexNative({ instructions, model, effort, root, files, head, lef
     }
     g.files.forEach((p) => unreviewed.add(p));
     // The engine's own error (its session log's) says why; the exit code and stderr's tail only say that it stopped.
-    failed.push(`part ${i + 1} of ${groups.length} (${g.files.slice(0, 3).join(", ")}${g.files.length > 3 ? ", …" : ""}): ${r.code === 0 && !r.timedOut ? "codex review gave no review" : `${stopped(r, said)}${logged ? `: ${logged.slice(0, 300)}` : ""}`}`);
+    failed.push(`part ${i + 1} of ${groups.length} (${g.files.slice(0, 3).join(", ")}${g.files.length > 3 ? ", …" : ""}): ${r.code === 0 && !r.timedOut ? "codex review gave no review" : `${stopped(r, said)}${logged ? `: ${logged}` : ""}`}`);
   }
   const note = failed.length ? failed.join("; ") : undefined;
   if (groups.length && !ok) return { message: "", read: true, cause: note };

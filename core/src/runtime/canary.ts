@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Http } from "../http/index.ts";
 import { AgentModels, ROLES, type Models, type ProviderId } from "../models/index.ts";
 import { probeAuthorized } from "../modhost/index.ts";
-import type { CanaryReport, CanaryTarget } from "../sandbox/index.ts";
+import type { CanaryReport, CanaryTarget, ReviewTarget } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 
@@ -14,10 +14,10 @@ const Row = z.object({ model: z.string(), models: z.unknown() });
 /**
  * Every distinct model this install has configured, with the provider whose gateway path calls it: each role's pick, each enabled
  * agent's own pick and declared model (on the provider in use; the Claude plan's agents call Anthropic themselves and are left out),
- * and the models code review runs (OpenRouter's, whatever runs the agents). A pick the provider no longer lists is not asked here: the
- * loop runs its role's model instead.
+ * and the models code review runs (OpenRouter's, whatever runs the agents), each on its engine's route and on Responses where that
+ * route differs. A pick the provider no longer lists is not asked here: the loop runs its role's model instead.
  */
-export async function configuredModels(d: { store: Store; ws: WorkspaceId; models: Pick<Models, "resolve" | "resolveAgent" | "provider">; review?(): Promise<string[]> }): Promise<CanaryTarget[]> {
+export async function configuredModels(d: { store: Store; ws: WorkspaceId; models: Pick<Models, "resolve" | "resolveAgent" | "provider">; review?(): Promise<ReviewTarget[]> }): Promise<CanaryTarget[]> {
   const provider = d.models.provider();
   const out: CanaryTarget[] = [];
   const add = (pick: () => string | undefined) => {
@@ -37,7 +37,11 @@ export async function configuredModels(d: { store: Store; ws: WorkspaceId; model
     if (id.startsWith("role:")) add(() => d.models.resolve(id).model);
     else if (id && provider === "openrouter") add(() => d.models.resolveAgent({ openrouter: { model: id, effort: "" } }, "default").model);
   }
-  for (const model of await (d.review?.() ?? Promise.resolve([])).catch(() => [])) out.push({ model, provider: "openrouter" });
+  for (const t of await (d.review?.() ?? Promise.resolve([])).catch(() => [])) {
+    out.push({ model: t.model, provider: "openrouter", engine: t.engine, route: t.route });
+    // Engineer self-review and CodeGenie's finding rechecks call review models over Responses whatever the engine's finder route.
+    if (t.route !== "responses") out.push({ model: t.model, provider: "openrouter", route: "responses" });
+  }
   return out;
 }
 
