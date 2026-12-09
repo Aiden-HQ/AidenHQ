@@ -114,9 +114,12 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // the tail tool's own (a miss).
       if (tail && id !== undefined) {
         const answers = (await readState(caller.ws, caller.sandbox)).answers ?? {};
-        const named = "call" in tail ? answers[`mcp:${caller.sandbox}:${caller.gen}:${id}:${hashOf([modelToolName(tail.call.connection, tail.call.tool), tail.call.args])}`] : undefined;
-        const answered = named ?? answers[signalStep];
-        if (answered) return { text: answered.text, isError: answered.isError };
+        // Only for a tool the run may still use (an untrusted run keeps the core's alone): its connection may just be down.
+        const c = "call" in tail && (!caller.untrusted || UNTRUSTED_OK(tail.call)) ? tail.call : undefined;
+        const named = c && answers[`mcp:${caller.sandbox}:${caller.gen}:${id}:${hashOf([modelToolName(c.connection, c.tool), c.args])}`];
+        if (named) return { text: named.text, isError: named.isError, as: modelToolName(c.connection, c.tool), ack: c.view ? asMcp(c.view).ack : false };
+        const own = answers[signalStep];
+        if (own) return { text: own.text, isError: own.isError };
       }
       if (tail && ("answer" in tail || !tail.call.view)) {
         // Answered here (find, schema, a tail call naming no tool of the run's): journaled and counted as any call is, so a retried
