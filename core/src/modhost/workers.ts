@@ -326,19 +326,23 @@ export function startWorkers(d: WorkersDeps): Workers {
   const READY_OP = "hook:ready";
   const ready = async (w: Worker, m?: LoadedModule): Promise<string | undefined> => {
     const limit = Math.max(10_000, 5 * d.livenessMs);
-    const ask = async (op: string) => {
+    const ask = async (op: string, input: unknown = null) => {
       const timer = new Promise<{ late: true }>((r) => setTimeout(() => r({ late: true }), limit));
-      return Promise.race([request(w, "invoke", { call: CallId.parse(randomUUID()), deadline: Date.now() + limit, module: m!.name, op, input: null }), timer]);
+      return Promise.race([request(w, "invoke", { call: CallId.parse(randomUUID()), deadline: Date.now() + limit, module: m!.name, op, input }), timer]);
     };
     const first = m ? await ask(READY_OP) : await Promise.race([request(w, "ping"), new Promise<{ late: true }>((r) => setTimeout(() => r({ late: true }), limit))]);
     if ("late" in first) return `its worker did not answer within ${limit / 1000} s`;
     if ("error" in first && first.error.code !== ERR.none) return first.error.message;
-    // Every page the manifest declares is served by the module's `page` op: a declared page nothing serves is a board frame that 502s.
-    for (const id of Object.keys(m?.manifest.pages ?? {})) {
+    // Every page the manifest declares is served by the module's `page` op, asked as the frame asks it: a page that is missing,
+    // throws or answers another view is a board frame that 502s.
+    for (const [id, page] of Object.entries(m?.manifest.pages ?? {})) {
       if (id === NATIVE_APPS_PAGE && m?.name === "apps-platform") continue;
-      const res = await ask(`page:${id}`);
+      const res = await ask(`page:${id}`, {});
       if ("late" in res) return `its worker did not answer within ${limit / 1000} s`;
-      if ("error" in res && res.error.code === ERR.none) return `the manifest declares the page ${id}, but the module serves no page:${id}`;
+      if ("error" in res) return res.error.code === ERR.none ? `the manifest declares the page ${id}, but the module serves no page:${id}` : `page:${id} failed: ${res.error.message}`;
+      const view = page.view ?? `ui://${m?.name}/page`;
+      const contents = typeof res.result === "object" && res.result !== null && "contents" in res.result && Array.isArray(res.result.contents) ? res.result.contents : [];
+      if (!contents.some((c: unknown) => typeof c === "object" && c !== null && "uri" in c && c.uri === view)) return `page:${id} does not serve its view ${view}`;
     }
     return undefined;
   };
