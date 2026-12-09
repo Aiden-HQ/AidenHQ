@@ -51,7 +51,8 @@ export const Effect = z.discriminatedUnion("kind", [
   // The same words, once, on each open task (open or waiting on the owner) carrying any of `markers`, the module's own key for the work: none is no error.
   z.strictObject({ kind: z.literal("comment_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000) }),
   // Ends each open task carrying any of `markers` that this module's own subscriber filed (create_task): cancelled, its run
-  // superseded and its computer stopped, with `body` as a notice that wakes no one. Any other task with the marker is left be.
+  // superseded and its computer stopped, with `body` as a notice that wakes no one. Any other task with the marker is left be,
+  // and so is one waiting on a delivery whose outcome is unknown.
   z.strictObject({ kind: z.literal("close_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000) }),
   // The owner's own reply from a source (a Slack tap), authored as the event's attested owner: refused unless that event
   // carries owner authority. With `wait`, it answers only that wait while the task still waits on it; without, it never
@@ -780,6 +781,8 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
            where t.workspace_id = $1 and t.status in ('open', 'waiting_owner')
              and exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($2::text[]))
              and ${filedByModule("$3")}
+             -- A send whose delivery is unknown is the owner's to resolve first (as a stop refuses): that task stays.
+             and t.waiting_on->>'kind' is distinct from 'delivery'
            order by t.id for no key update`,
           [w.ws, e.markers, s.module],
         );
