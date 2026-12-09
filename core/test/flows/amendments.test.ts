@@ -727,6 +727,28 @@ test("resume holds a held write to the rules it was recorded under and to the se
   expect((await x.q("select state from core.writes where id = $1", [w1.id]))[0].state).toBe("intent");
 });
 
+test("a self-task's resume while the owner has not decided sends nothing and says so", async () => {
+  const gate: SendGate = async () => "escalate";
+  const { agent, calls, world: x } = await writer({ access: "write", gate });
+  const resumed: ToolResult[] = [];
+  x.bodies.set(agent, async (ctx) => {
+    const [held] = await x.q("select id from core.writes where wait_task = $1", [ctx.task]);
+    if (held) resumed.push(await ctx.tool("resume", { resume: z.uuid().brand<"WriteId">().parse(held.id) }));
+    else await ctx.tool("w", { connection: "chat", tool: "send", args: { text: "x" }, detachDelivery: true });
+    return {};
+  });
+  const task = await x.task(agent, { title: "chat" });
+  await x.settled(task);
+  const [write] = await x.q("select * from core.writes where task_id = $1", [task]);
+  expect(write.state).toBe("awaiting_decision");
+  // Something other than the owner's decision wakes the self-task, and its agent tries to send the held write.
+  await x.tx((t) => comment(t, write.wait_task, { body: "any news?", by: x.owner }));
+  await until("the resume", async () => resumed.length === 1);
+  expect(resumed[0]).toMatchObject({ kind: "refused", code: "awaiting_owner" });
+  expect(calls).toEqual([]);
+  expect((await x.q("select state from core.decisions where write_id = $1", [write.id]))[0].state).toBe("pending");
+});
+
 test("a task's cap counts the spend retention pruned", async () => {
   w = await world({ limits: { dayUsd: 100, monthUsd: 1000, taskUsd: 0.05 } });
   const a = await w.agent("a");

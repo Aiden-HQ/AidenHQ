@@ -2,7 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { githubDoubtFacts, importObligations, openGate, pgDumpSchema, postReport, settleDoubts, type DoubtFacts, type PullFact, type PullState, type StepCtx } from "../../src/cutover/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { block } from "../../src/work/index.ts";
+import { assign, block } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, ToolPorts } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
 import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
@@ -326,6 +326,21 @@ describe("cutover effects", () => {
     await until("the self-task finishes", async () => (await s.w.q("select 1 from core.attempts a join core.writes x on x.wait_task = a.task_id where x.origin->>'legacy' = 'r5' and a.state <> 'running'")).length > 0);
     expect(s.calls).toEqual([]);
     expect((await writeOf(s, "r5")).state).toBe("intent");
+  });
+
+  test("an approved imported write is never sent by another agent that holds its self-task", async () => {
+    const s = await setup();
+    const bob = await s.w.agent("bob");
+    await s.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [s.w.ws, bob]);
+    rec(s, { id: "r6", state: "approved", decided_by: "account:owner" });
+    await importObligations(s.ctx);
+    const w = await writeOf(s, "r6");
+    // The self-task changes hands before it runs: bob, who is granted the tool, would run it.
+    await s.w.tx((t) => assign(t, w.wait_task, { to: { agent: bob }, by: s.w.owner, authority: "owner" }));
+    await s.reopen();
+    await until("the self-task's attempt ends", async () => (await s.w.q("select 1 from core.attempts a where a.task_id = $1 and a.agent_id = $2 and a.state <> 'running'", [w.wait_task, bob])).length > 0);
+    expect(s.calls).toEqual([]);
+    expect((await writeOf(s, "r6")).state).toBe("intent");
   });
 
   test("owed wakes keep their time and every obligation has a disposition", async () => {
