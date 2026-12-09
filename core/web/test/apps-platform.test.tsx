@@ -51,6 +51,11 @@ describe("reading the platform's answers", () => {
     expect(appStatus(apps[1]!)).toEqual({ tone: "idle", word: "Not ready yet" });
   });
 
+  it("reads an open incident's time from the `at` the platform sends", () => {
+    const { apps } = readApps([{ name: "alpha", status: null, last: null, incident: { kind: "unhealthy", detail: "no answer", at: "2026-12-09 06:00:00+00" } }]);
+    expect(apps[0]?.incident).toEqual({ at: "2026-12-09 06:00:00+00", kind: "unhealthy", detail: "no answer" });
+  });
+
   it("takes the build records from the rows' `build` (a build-only row is no app), and drops a malformed one", () => {
     const build = { name: "tracker", title: "Tracker", task: "T-9", builder: "claude", stage: "design", updated_at: 5, designs: [{ name: "A", does: "Dense", image: "/x.png" }, { name: 1 }], checks: { code: true } };
     const rows = [{ name: "alpha", status: null, last: null, build }, { name: "bad", status: null, last: null, build_only: true, build: { name: "bad", stage: "plan" } }, { name: "hire", status: null, last: null, build_only: true, build: { ...build, name: "hire", kind: "teammate" } }];
