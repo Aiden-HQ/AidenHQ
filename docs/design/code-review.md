@@ -203,7 +203,9 @@ whose push review completed (a superseded one doesn't count); later heads are sk
 as a repo with no mandatory `on_push` (the findings still open decide); `aiden review` and `aiden review always` still run. One trigger is a batch: one run per combo, each posting its own review; its first mandatory run (else its first)
 rechecks the PR's still-open findings (whichever combo found them). A new head is a push once any review of the PR (but a one-off)
 completed, whole or partial, whatever became of its post; a PR pushed to before that gets its first review (`on_open`)
-at the newest head. A skipped or superseded run never counts, so the opening batch never runs twice for one PR. A failed run
+at the newest head. A skipped or superseded run never counts, so the opening batch never runs twice for one PR. At a head, each mandatory
+combo is judged by its newest attempt there, whichever moment it ran: a later clean post passes it, a newer failed or skipped
+attempt keeps its failure, and a newer queued, running or not-posted attempt waits. A failed run
 retries by itself a minute later (a mandatory one up to three times, any other once); a check that
 failed before it got a computer spent nothing. A run's model calls count against the install's spend limit like any call (the
 gateway's 402 past it: the run waits 30 minutes, its attempt not counted, and a mandatory run waiting on it shows "install spend
@@ -400,6 +402,10 @@ same `verdict()`, by one writer (`mirror()`), one verdict per commit:
 | classifying, queued, running or being posted | nothing (expected) |
 | shown green, its verdict no longer final (a review asked again, a stricter tier, another PR at the commit) | pending "Being reviewed again" until the new verdict |
 
+- **Failure cause.** A mandatory run that failed past its retries has its whole `why` posted once as a PR comment naming the
+  combo and run id: the status description is capped at 140 characters and keeps a short reason. `runs.cause_position` claims
+  the one comment, and the trailing status call stores it in the position's `deliveries` row, so a retried delivery replays
+  it rather than recomputing under a spent claim.
 - **Per commit.** A status belongs to a commit, so the verdict does too: PRs at one head share one status, the worst of their
   verdicts (open findings, another failure, not final, success). Whatever changes a verdict without a new commit (a late post,
   an answer, a dismissal, a re-review, a setting) changes that commit's status on the next tick; a green is never left on a

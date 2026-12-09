@@ -126,3 +126,10 @@ test("a failed run's whole cause is readable in the PR output, past the 140-char
   // The status keeps its short description.
   expect(statusOf(verdict(f))!.description.length).toBeLessThanOrEqual(140);
 });
+
+test("only a failed run posts a whole-cause comment, not a skipped, refused or spend-limited one", () => {
+  expect(verdict(facts({ runs: [run({ id: "cr-skip", status: "skipped", posted: null, why: "draft" })] })).causes).toBeUndefined();
+  expect(verdict(facts({ runs: [run({ id: "cr-refused", status: "done", posted: "refused", why: "GitHub refused the review" })] })).causes).toBeUndefined();
+  expect(verdict(facts({ runs: [run({ id: "cr-cap", status: "running", posted: null, why: "install spend limit reached" })] })).causes).toBeUndefined();
+  expect(verdict(facts({ runs: [run({ id: "cr-failed", status: "failed", posted: null, why: "no finder finished" })] })).causes).toHaveLength(1);
+});

@@ -103,19 +103,16 @@ export function verdict(f: Facts): Verdict {
     if (r.status === "queued" || r.status === "running") {
       if (spend) {
         reasons.push({ code: "spend_limit", text: `install spend limit reached: the mandatory review of ${short(f.head)} can't run`, unblock: "raise the spend limit in Settings, or wait for it to reset" });
-        caused(r);
       } else reasons.push({ code: "running", text: `the mandatory review of ${short(f.head)} is ${r.status}`, unblock: "it resumes by itself when the review finishes" });
     } else if (r.status === "done" && r.posted !== "posted") {
       if (r.posted === "refused") {
         reasons.push({ code: "not_posted", text: `the mandatory review of ${short(f.head)} finished but wasn't posted (${(r.why ?? "refused").slice(0, 200)})`, unblock: "comment `aiden review` on the pull request to run it again" });
-        caused(r);
       } else reasons.push({ code: "running", text: `the mandatory review of ${short(f.head)} is being posted to GitHub`, unblock: "it resumes by itself once the post lands" });
     } else if (r.status === "failed") {
       reasons.push({ code: "failed", text: `the mandatory review of ${short(f.head)} failed past its retries (${(r.why ?? "").slice(0, 200)})`, unblock: "comment `aiden review` on the pull request to run it again" });
       caused(r);
     } else if (r.status === "skipped") {
       reasons.push({ code: "not_reviewed", text: `${short(f.head)} hasn't been reviewed by every mandatory reviewer (${(r.why ?? "").slice(0, 200)})`, unblock: "say `aiden review` on the pull request" });
-      caused(r);
     }
   }
   if (f.open.length) findings();
