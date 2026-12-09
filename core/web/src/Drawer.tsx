@@ -8,10 +8,11 @@ import { CloseIcon } from "./components";
 import { useEvents } from "./events";
 import { BUCKETS, numberOf, prefixOf, tasksApi, type Board, type IssueView, type TaskPlan } from "./kernel-tasks";
 import { assignable, personOf, shortName } from "./own-tasks";
-import { ScheduleField } from "./ScheduleField";
+import { Repeats } from "./TaskRepeats";
+import { TaskLineage } from "./Lineage";
+import { BringBack, MoveMenu } from "./TaskPlanning";
 import { SideChat } from "./SideChat";
 import { TaskEdit } from "./TaskEdit";
-import { cronText } from "./settings-format";
 import { LaterButton, MergeButton, TaskBody } from "./Tasks";
 import type { TasksState, Toast } from "./tasks-state";
 import { Button } from "./ui";
@@ -83,6 +84,7 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
             <>
               <Button variant="primary" disabled={busy} onClick={() => void run("update", () => tasksApi.close(issue.id, "done"), "Done")}><Icon name="check" size={14} /> Done</Button>
               {mine && board && <LaterButton card={issue} t={t} board={board} />}
+              {mine && !issue.parent && !issue.recurring && <MoveMenu issue={issue} t={t} onMoved={() => void load()} />}
               {mine && board && <MergeButton card={issue} targets={BUCKETS.flatMap((b) => board.buckets[b])} onPick={(into) => void t.actions.merge(issue, into).then(onClose)} />}
               {failed && <Button disabled={busy} onClick={() => void run("retry", () => tasksApi.retry(issue.id), "Trying again")}>Try again</Button>}
               {issue.lane === "working" && <Button variant="danger" disabled={busy} onClick={() => void run("stop", () => tasksApi.stop(issue.id), "Stopped")}>Stop</Button>}
@@ -103,6 +105,7 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
               ) : (
                 <h2 className="tk-title">{issue.title}</h2>
               )}
+              <TaskLineage issue={issue} />
               {issue.asideOf && <p className="tk-dwait calm">A side chat about <a href={`#/t/${issue.asideOf.id}`}>{issue.asideOf.title}</a></p>}
               {issue.mergedInto && <p className="tk-dwait calm">Merged into <a href={`#/t/${issue.mergedInto.identifier}`}>{issue.mergedInto.title}</a></p>}
               {issue.waiting?.toOwner && <p className="tk-dwait">{issue.waiting.kind === "decision" ? "A card waits on you" : issue.waiting.kind === "delivery" ? "Did it arrive? Say on Home" : "Waiting on your reply"} · {ago(issue.waiting.since)}</p>}
@@ -113,13 +116,14 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
                 {issue.lines.map((l) => <div key={l.id} className="tk-line-row"><dt>{l.label}</dt><dd className={l.tone ? `tk-line ${l.tone}` : undefined}>{l.text}</dd></div>)}
               </dl>
               {open && <Fields issue={issue} busy={busy} plan={(p) => run("save", () => tasksApi.plan(issue.id, p), "Saved")} />}
+              {open && mine && board && !issue.parent && !issue.recurring && <BringBack issue={issue} board={board} busy={busy} toast={toast} onDone={() => (void load(), void t.reload())} />}
               {issue.decisions.length > 0 && (
                 <section className="tk-area">
                   <h3>Waiting on your decision</h3>
                   <ul className="approval-list">{issue.decisions.map((d) => <ApprovalCard key={d.id} d={d} open={(task) => (location.hash = `#/t/${task}`)} inline unfold />)}</ul>
                 </section>
               )}
-              {issue.assignee !== "me" && issue.assignee && board && <Repeats issue={issue} zone={board.timezone} busy={busy} save={(cron, tz) => run("save", () => tasksApi.recurring(issue.id, cron, tz), "Repeats saved")} />}
+              {issue.assignee && board && <Repeats issue={issue} board={board} busy={busy} run={run} />}
               {open && board && <SubTask issue={issue} board={board} busy={busy} add={(title, to) => run("add", () => tasksApi.create({ title, assignee: to, parent: issue.id }), "Sub-task added")} />}
               <Files issue={issue} busy={busy} attach={(f) => run("attach", () => tasksApi.attach(issue.id, f), `Attached ${f.name}`)} />
               {issue.attempts.length > 0 && (
@@ -193,33 +197,6 @@ function SubTask({ issue, board, busy, add }: { issue: IssueView; board: Board; 
       </label>
       <Button size="sm" type="submit" disabled={busy || !title.trim()}>Add</Button>
     </form>
-  );
-}
-
-/** An agent's task can repeat: set once here; its time, pause and Run now are the schedule's, on Tasks › Scheduled. */
-function Repeats({ issue, zone, busy, save }: { issue: IssueView; zone: string; busy: boolean; save: (cron: string, tz: string) => Promise<boolean> }) {
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState("");
-  const r = issue.recurring;
-  if (r)
-    return (
-      <section className="tk-area">
-        <h3>Repeats</h3>
-        <p>{cronText(r.cron)} · {r.tz}{r.paused ? " · paused" : r.nextRunAt ? ` · next ${when(r.nextRunAt)}` : ""}</p>
-        <a href="#/tasks/scheduled">Change it in Scheduled</a>
-      </section>
-    );
-  if (!editing) return <Button disabled={busy || !assignable(issue)} onClick={() => setEditing(true)}>Make it repeat…</Button>;
-  const submit = () => void save(text.trim(), zone).then((ok) => ok && setEditing(false));
-  return (
-    <section className="tk-area">
-      <h3>Repeats</h3>
-      <ScheduleField value={text} onChange={setText} zone={zone} />
-      <div className="tk-acts">
-        <Button variant="primary" disabled={busy || !text.trim()} onClick={submit}>Save</Button>
-        <Button onClick={() => setEditing(false)}>Cancel</Button>
-      </div>
-    </section>
   );
 }
 

@@ -56,7 +56,6 @@
 }
 
 /* The page's filters and the keys beside them (in the page's tool row). */
-.tk-filters { display: flex; flex: none; gap: 6px; }
 .tk-sel { position: relative; display: inline-flex; align-items: center; }
 .tk-sel select { appearance: none; height: 28px; max-width: 12rem; padding: 0 26px 0 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); color: var(--text); font: inherit; font-size: var(--text-md); font-weight: 600; cursor: pointer; }
 .tk-sel select:focus-visible { outline: none; box-shadow: var(--ring); }
@@ -65,12 +64,10 @@
 .tk-keys { display: none; align-items: center; gap: 6px; color: var(--faint); font-size: var(--text-sm); white-space: nowrap; }
 .tk-keys .ui-kbd { margin-left: 4px; }
 @media (max-width: 600px) {
-  .tk-filters { flex: 1 1 100%; min-width: 0; }
   .tk-sel { flex: 1 1 0; min-width: 0; }
   .tk-sel select { width: 100%; max-width: none; padding-left: 8px; padding-right: 22px; }
 }
 @media (min-width: 1600px) and (hover: hover) { .tk-keys { display: inline-flex; } }
-/* Between a phone and a wide desktop the filters give way so the layout switch, search and New task all fit on the row. */
 @media (min-width: 861px) and (max-width: 1250px) { .tk-sel select { width: 6.75rem; } }
 
 /* The drawer (ui/RowDrawer.tsx): a head, the title, the actions, five facts, then the source and subtasks beside the activity. */
@@ -275,3 +272,75 @@
 .tk-edit { display: grid; gap: 12px; margin-bottom: 12px; }
 .tk-edit-body { width: 100%; min-height: 8rem; padding: 8px 10px; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); resize: vertical; }
 .tk-edit-body:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* The filter bar (TaskFilterBar.tsx): a chip per filter set, + Filter, Clear all; a phone's sheet lists every filter's values. */
+.tf-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.tf-chip { display: inline-flex; align-items: stretch; height: 28px; border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border)); border-radius: var(--radius-md); background: var(--accent-soft); color: var(--accent); font-size: var(--text-md); font-weight: 600; overflow: hidden; }
+.tf-chip button, .tf-add, .tf-clear { font: inherit; color: inherit; cursor: pointer; }
+.tf-chip button { padding: 0 8px; border: 0; background: none; }
+.tf-chip-k { opacity: .8; font-weight: 500; }
+.tf-chip-v { max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-chip-x { padding: 0 8px; border-left: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border)) !important; }
+.tf-chip button:hover { background: var(--hover); }
+.tf-chip button:focus-visible, .tf-add:focus-visible, .tf-clear:focus-visible { outline: none; box-shadow: var(--ring); }
+.tf-add { height: 28px; padding: 0 10px; border: 1px dashed var(--border-strong); border-radius: var(--radius-md); background: none; color: var(--muted); font-size: var(--text-md); font-weight: 600; }
+.tf-add:hover { background: var(--hover); color: var(--text); }
+.tf-clear { height: 28px; padding: 0 6px; border: 0; background: none; color: var(--muted); font-size: var(--text-sm); text-decoration: underline; }
+.tf-opt { display: flex; align-items: center; gap: 8px; width: 100%; }
+.tf-opt .menu-hint { margin-left: auto; }
+.tf-box { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 16px; height: 16px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-size: var(--text-2xs); }
+.tf-box.on { border-color: var(--accent); background: var(--accent); color: var(--accent-text); }
+.tf-sheet { display: grid; gap: 14px; }
+.tf-sheet fieldset { margin: 0; padding: 0; border: 0; display: grid; gap: 6px; }
+.tf-sheet legend { margin-bottom: 4px; color: var(--muted); font-size: var(--text-sm); font-weight: 600; }
+.tf-sheet .tf-opt { min-height: 36px; }
+.tk-incomplete { margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); color: var(--muted); font-size: var(--text-sm); }
+
+/* All's Recurring list: the schedules that file a task on their own. */
+.tk-recurring { margin-top: 16px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
+.tk-recurring h2 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; font-size: var(--text-base); }
+.tk-rec-link { margin-left: auto; font-size: var(--text-sm); font-weight: 400; }
+.tk-recurring ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.tk-recurring li { display: grid; gap: 2px; }
+.tk-recurring li.paused { opacity: .7; }
+.tk-recurring small { color: var(--muted); font-size: var(--text-sm); }
+
+/* The Delegated and Feature cost strips under a task's header (Lineage.tsx). */
+.lin-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 12px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); min-width: 0; }
+.fc-strip { gap: 14px; }
+.lin-lead { margin-right: 6px; font-size: var(--text-sm); font-weight: 600; white-space: nowrap; }
+.lin-num { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
+.lin-chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.lin-chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px 0 4px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); color: var(--text); font: inherit; font-size: var(--text-xs); white-space: nowrap; cursor: pointer; }
+.lin-chip:hover { border-color: var(--border-strong); }
+.lin-chip:focus-visible, .lin-fold:focus-visible, .lin-tog:focus-visible, .lin-more:focus-visible { outline: none; box-shadow: var(--ring); }
+.lin-chip-name { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+.lin-c { color: var(--muted); font-variant-numeric: tabular-nums; }
+.lin-c:empty { display: none; }
+.lin-chip.s-working { box-shadow: inset 0 -2px 0 var(--working); }
+.lin-chip.s-needs { box-shadow: inset 0 -2px 0 var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+.lin-chip.s-failed { box-shadow: inset 0 -2px 0 var(--urgent); }
+.lin-chip.s-done { opacity: .75; }
+.lin-chip.s-idle { border-style: dashed; }
+.lin-tog, .lin-more { margin-left: auto; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: var(--text-sm); font-weight: 600; white-space: nowrap; cursor: pointer; }
+.lin-more { margin-left: 0; }
+.lin-table-wrap { margin: -4px 0 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); max-height: 46vh; overflow: auto; }
+.lin-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+.lin-table th { position: sticky; top: 0; padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--surface-2); color: var(--muted); font-weight: 600; text-align: left; white-space: nowrap; }
+.lin-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; vertical-align: middle; }
+.lin-table .r { text-align: right; font-variant-numeric: tabular-nums; }
+.lin-ag { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
+.lin-fold { width: 16px; height: 16px; margin-right: 4px; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--muted); font-size: var(--text-2xs); line-height: 13px; cursor: pointer; }
+.lin-task { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+.lin-model { color: var(--muted); font-family: var(--mono); font-size: var(--text-2xs); }
+.lin-latest { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.lin-latest.bad { color: var(--bad-text); }
+.lin-table tr.lin-g td { background: var(--surface-2); color: var(--muted); font-size: var(--text-xs); }
+.lin-table tr.lin-g td:first-child { padding-left: 30px; }
+.lin-table tr.lin-tot td { background: var(--surface-2); font-weight: 600; border-bottom: 0; }
+@media (max-width: 860px) {
+  .lin-model, .lin-latest, .lin-table th:nth-child(3), .lin-table th:nth-child(5) { display: none; }
+  .lin-chip:nth-child(n + 3) { display: none; }
+}
+.aw-links { display: grid; gap: 2px; margin: 4px 0 2px; font-size: var(--text-xs); }
+.aw-links a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
