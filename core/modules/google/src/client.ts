@@ -86,4 +86,4 @@ export function request(method: PlanRequest["method"], url: string, o: { query?:
 export const fileIdFrom = (input: string): string => /\/d\/([A-Za-z0-9_-]+)/.exec(input)?.[1] ?? /[?&#]id=([A-Za-z0-9_-]+)/.exec(input)?.[1] ?? input.trim();
 
 /** What module code says when the owner's words or Google's state make a call impossible: the agent reads it. */
-export class Refused extends Error {}
+export { Refused } from "@aidenhq/core-sdk";

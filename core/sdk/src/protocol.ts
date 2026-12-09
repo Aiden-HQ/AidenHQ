@@ -92,8 +92,9 @@ export const Response = z.union([
 export type Response = z.infer<typeof Response>;
 
 // Error codes the kernel answers a host call with; a refusal never says more than which check failed.
+// `declined`: module code threw `Refused` (an argument or precondition it checked before sending anything).
 // `none`: the module defines no handler for the op (an optional hook it may leave out).
-export const ERR = { refused: 1, failed: 2, timeout: 3, cancelled: 4, none: 5, later: 6, parse: -32700, method: -32601 } as const;
+export const ERR = { refused: 1, failed: 2, timeout: 3, cancelled: 4, none: 5, later: 6, declined: 7, parse: -32700, method: -32601 } as const;
 
 export const encode = (msg: unknown): string => `${JSON.stringify(msg)}\n`;
 
