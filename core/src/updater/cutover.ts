@@ -4,16 +4,16 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type CoreManifest } from "./decide.ts";
-import { Paths, type Exposure } from "./compose.ts";
+import { Paths } from "./compose.ts";
 import { APP_HOST_ENV, Connections, StageOut, type CutoverResult, type CutoverState, checkedProblems, checkpointRefusal, ciRunnerCounts, ciRunnerLines, ciRunnersValue, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
 import { type CoreSide, type CutoverPaths, cutoverCore } from "./cutover-core.ts";
 import { adapterLine, adapterPlans } from "./adapters-plan.ts";
 import { serviceLine, servicePlans } from "./services-carry.ts";
 import { exec } from "./host.ts";
-import type { Switch } from "./exposure.ts";
 import { archKey, replaceBinary } from "./run.ts";
 import { hostSetup } from "./setup.ts";
 import { seedFiles } from "./seed.ts";
+import { carryExposure } from "./kept-addresses.ts";
 import { type LegacyHost, type LegacyRecord, hasWarehouse, isWarehouse, legacyHost } from "./legacy-host.ts";
 import { Refused, fetchPublished, github, verifyManifest } from "./manifest.ts";
 import { type CutoverStore, type StateStore, STATE_DIR, cutoverStore, withLock } from "./state.ts";
@@ -38,29 +38,6 @@ export const DRAIN_MS = 20 * 60_000;
 export const CLAIMED_MS = 30_000;
 const DRAIN_POLL_MS = 15_000;
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-/**
- * Carries legacy's served exposure into the new core, after its board is open and ready. The guard comes first: a resume after
- * the switch must not reset the new core's routes.
- */
-export async function carryExposure(o: {
-  legacy: Pick<LegacyHost, "exposureMode" | "exposureDomain" | "retireServe">;
-  current: Exposure;
-  resolve(mode: string, domain: string | undefined): Promise<Exposure>;
-  switch(previous: Exposure, next: Exposure): Promise<Switch>;
-}): Promise<void> {
-  const mode = await o.legacy.exposureMode();
-  if ((mode !== "tailscale" && mode !== "public" && mode !== "cloudflare") || o.current.mode !== "local") return;
-  // Legacy served its tailnet board through `tailscale serve` (443 to the old board): retired before the switch, so the board is
-  // only ever reached through the new route, or not at all.
-  if (mode === "tailscale") await o.legacy.retireServe();
-  const domain = mode === "cloudflare" ? ((await o.legacy.exposureDomain()) ?? undefined) : undefined;
-  if (mode === "cloudflare" && !domain) throw new Error("legacy's cloudflare exposure has no settings.domain in its instance: the board stays on local");
-  const next = await o.resolve(mode, domain);
-  const r = await o.switch(o.current, next);
-  const retry = mode === "cloudflare" ? `--exposure cloudflare --domain ${domain}` : `--exposure ${mode}`;
-  if (!r.ok) throw new Error(`the board's ${mode} route did not verify (${r.hop}); it stays on local: run the installer with ${retry}`);
-}
 
 const ownerArgs = (s: CutoverState) => (s.owner ? ["--owner", s.owner] : []);
 const recOf = (s: CutoverState): LegacyRecord => s.legacy ?? { units: [], containers: [] };
@@ -491,13 +468,21 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
         }
         await replaceBinary({ source, release: release.release, sha256: want, bin: BIN, stateDir: STATE_DIR });
       },
-      exposure: () =>
-        carryExposure({
-          legacy,
+      // Legacy's tailscale or public board, with the addresses it had (kept-addresses.ts): its serve rules go only where Caddy takes over.
+      exposure: async () => {
+        const notes = await carryExposure({
+          mode: await legacy.exposureMode(),
           current: w.expo.read(),
-          resolve: install.exposure.resolve,
-          switch: install.exposure.switch,
-        }),
+          addresses: () => legacy.addresses(),
+          domain: () => legacy.exposureDomain(),
+          resolve: (mode, domain) => install.exposure.resolve(mode, domain),
+          kept: w.kept,
+          front: w.cfg.read().front,
+          retire: (pick) => legacy.retireServe(pick),
+          switch: (previous, next) => install.exposure.switch(previous, next),
+        });
+        if (notes.length) await w.store.alert("cutover:addresses", `Your board kept its address, but ${notes.join("; ")}.`);
+      },
     });
     const store = cutoverStore(STATE_DIR);
     if (o.dryRun) return (await cutoverDryRun({ legacy, core, store, say }, root, (await verified()).manifest)).length ? 1 : 0;

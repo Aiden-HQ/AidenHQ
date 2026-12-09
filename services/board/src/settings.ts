@@ -134,6 +134,10 @@ interface CompiledAgent {
   roles?: string[];
   enabled_tools?: Record<string, string[]>;
 }
+interface CompiledEngine {
+  /** A router's model id prefix (`openrouter/`): the picker adds it back to a pick. */
+  model_prefix?: string;
+}
 export interface Compiled {
   owner_name?: string;
   settings?: Record<string, { value: unknown; set: boolean }>;
@@ -160,6 +164,8 @@ export interface Sources {
   recurring?: RecurringRow[];
   /** config/paperclip.yaml, parsed; null when the board can't read it (not mounted yet). */
   compiled: Compiled | null;
+  /** config/engines.json: each engine's model id prefix, when it has one. */
+  engines?: Record<string, CompiledEngine>;
   catalog: CatalogEntry[];
   grants: Grants | null;
   /** The last line of the grants table's revs.jsonl: the last applied change to any agent. */
@@ -196,9 +202,12 @@ export function readUpdates(file: string): UpdatesView | null {
 }
 
 /** Reads the files Settings needs; each missing file is simply absent (an older deploy). */
-export function readSources(files: { compiled?: string; catalog?: string; grants?: string }): Pick<Sources, "compiled" | "catalog" | "grants" | "lastRev"> {
+export function readSources(files: { compiled?: string; catalog?: string; grants?: string; engines?: string }): Pick<Sources, "compiled" | "catalog" | "grants" | "lastRev" | "engines"> {
   const text = (f?: string) => (f && existsSync(f) ? readFileSync(f, "utf8") : "");
   const compiled = text(files.compiled) ? (parseYaml(text(files.compiled)) as Compiled) : null;
+  // ignore: an engine list the board can't read (an older deploy, no mount) is no prefix, never a failed Settings page
+  let engines: Record<string, CompiledEngine> = {};
+  try { engines = text(files.engines) ? (JSON.parse(text(files.engines)) as Record<string, CompiledEngine>) : {}; } catch {} // as: config/engines.json is the compiler's own engine table (kind to model_prefix)
   const catalog = text(files.catalog) ? (JSON.parse(text(files.catalog)) as CatalogEntry[]) : [];
   const grants = text(files.grants) ? (JSON.parse(text(files.grants)) as Grants) : null;
   const last = files.grants ? text(join(dirname(files.grants), "revs.jsonl")).trim().split("\n").at(-1) : "";
@@ -207,7 +216,7 @@ export function readSources(files: { compiled?: string; catalog?: string; grants
     lastRev = last ? JSON.parse(last) : null;
   // ignore: an unreadable last revision reads as none
   } catch {}
-  return { compiled, catalog, grants, lastRev };
+  return { compiled, catalog, grants, lastRev, engines };
 }
 
 /** The Fleet Steward detector's allowance (`modules/fleet-steward/service/src/detector.ts`): the two views must agree. */
@@ -283,6 +292,8 @@ export function settingsView(s: Sources) {
       module: a.module ?? "",
       model: a.model ?? "",
       models: a.models ?? [],
+      // A router's prefix lives on the engine, not the current value: a role has none, and the picker still adds it back.
+      modelPrefix: a.engine ? s.engines?.[a.engine]?.model_prefix ?? "" : "",
       effort: a.reasoning_effort ?? "",
       heartbeatHours: a.heartbeat === true ? HEARTBEAT_DEFAULT_HOURS : typeof a.heartbeat === "number" ? a.heartbeat : null,
       /** Whether a heartbeat may be turned on (compile refuses one for an Engineer or a session, or one without the tools). */
