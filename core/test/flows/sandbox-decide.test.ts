@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { ComputerYaml, declaredEvidence, SessionSpec, type Evidence, type RunView, type SessionResult } from "../../launcher/protocol.ts";
-import { codeStatus, desiredRun, sandboxIdOf, sandboxStep, type ItemOwner, type SandboxEvent, type SandboxState } from "../../src/sandbox/index.ts";
+import { codeStatus, desiredRun, sandboxIdOf, sandboxStep, whyText, type ItemOwner, type SandboxEvent, type SandboxState } from "../../src/sandbox/index.ts";
 
 const HEAD = "b".repeat(40);
 const OTHER = "c".repeat(40);
@@ -97,6 +97,21 @@ test("oom is a failure, not a relaunch", () => {
   const r = run(row(), [{ kind: "observed", view: view(1, "exited", { oom: true, exitCode: 137 }), checkpoint: 2 }]);
   expect(r.effects.some((e) => e.kind === "relaunch")).toBe(false);
   expect(r.effects).toContainEqual({ kind: "exited", result: { exit: "harness_failed", why: "oom", checkpoint: 2 } });
+});
+
+test("an oom names the processes the runner sampled", () => {
+  const top = ["4242 4242 3145728 node /workspace/repo/build.js", "17 17 90000 bun test"];
+  const r = run(row(), [{ kind: "observed", view: view(1, "exited", { oom: true, exitCode: 137, topProcesses: top }), checkpoint: 2 }]);
+  expect(r.effects).toContainEqual({ kind: "exited", result: { exit: "harness_failed", why: "oom", checkpoint: 2, top } });
+  expect(whyText({ why: "oom", top })).toContain("4242 4242 3145728 node /workspace/repo/build.js | 17 17 90000 bun test");
+  expect(whyText({ why: "oom" })).toBe("oom");
+  expect(whyText({ why: "no_result" })).toBe("no_result");
+});
+
+test("a runner that survived the kill keeps its result, with the sampled processes beside its words", () => {
+  const failed = result({ exit: "harness_failed", why: "the harness failed" });
+  const r = run(row(), [{ kind: "observed", view: view(1, "exited", { oom: true, hasResult: true, topProcesses: ["4242 4242 3145728 node x.js"] }), result: failed }]);
+  expect(r.effects).toContainEqual({ kind: "exited", result: { ...failed, why: expect.stringContaining("the harness failed; oom: the box was killed for memory") } });
 });
 
 test("a session result ends the session", () => {

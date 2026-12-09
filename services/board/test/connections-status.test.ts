@@ -164,3 +164,34 @@ describe("the reconnect banner's rule", () => {
     expect(rows(google([{ email: "a@x.test", primary: true, state: "expired", since }]))).toEqual(["google_workspace"]);
   });
 });
+
+describe("connectionsView: a source's stale dot uses the detector's allowance", () => {
+  const stale = (source: string, minsAgo: number, failing: boolean) => connectionsView({
+    compiled: null,
+    catalog: [],
+    probes: {},
+    signIns: {},
+    google: null,
+    sources: [{ source, last_ok: new Date(Date.now() - minsAgo * 60_000).toISOString(), failing }],
+  }).sources[0]!.stale;
+
+  it("holds a failing source until 30 minutes, then raises it", () => {
+    expect(stale("docs", 29, true)).toBe(false);
+    expect(stale("docs", 31, true)).toBe(true);
+  });
+
+  it("keeps slack's one-hour failing allowance", () => {
+    expect(stale("slack", 45, true)).toBe(false);
+    expect(stale("slack", 61, true)).toBe(true);
+  });
+
+  it("marks github_feed stale after 15 minutes, not the default hour", () => {
+    expect(stale("github_feed", 14, false)).toBe(false);
+    expect(stale("github_feed", 16, false)).toBe(true);
+  });
+
+  it("gives security the daily allowance", () => {
+    expect(stale("security", 25 * 60, false)).toBe(false);
+    expect(stale("security", 27 * 60, false)).toBe(true);
+  });
+});

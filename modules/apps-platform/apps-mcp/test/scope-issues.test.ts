@@ -272,3 +272,30 @@ it("a security pass failure stays failing through a newer Zero Wire success, and
   await run("image:acme/board:local", 0.4, { source: "security", error: "absent from this pass's SBOM inventory: findings unverified" });
   expect((await sourceHealth(deps)).filter((r) => r.source === "security")).toEqual([{ source: "security", last_ok: expect.any(Date), failing: false }]);
 });
+
+it("a warehouse without the pass-counter columns yet has no short scopes instead of failing", async () => {
+  const pool = {
+    query: async (text: string) => {
+      if (text.includes("counted AS")) throw Object.assign(new Error("column i.finished does not exist"), { code: "42703" });
+      return { rows: [] };
+    },
+  };
+  // as: the fake pool stands in for pg.Pool at the read boundary; only query is used here.
+  const out = await scopeIssues({ pool } as unknown as Parameters<typeof scopeIssues>[0]);
+  expect(out).toEqual({ failing: [], short: [] });
+});
+
+it("a warehouse without the cut-detail column keeps its short scopes, without the detail", async () => {
+  const asked: string[] = [];
+  const pool = {
+    query: async (text: string) => {
+      asked.push(text);
+      if (text.includes("i.detail")) throw Object.assign(new Error("column i.detail does not exist"), { code: "42703" });
+      return { rows: [{ source: "github", scope: "org:short", total: 10, fetched: 8 }] };
+    },
+  };
+  // as: the fake pool stands in for pg.Pool at the read boundary; only query is used here.
+  const out = await scopeIssues({ pool } as unknown as Parameters<typeof scopeIssues>[0]);
+  expect(out.short).toEqual([{ source: "github", scope: "org:short", total: 10, fetched: 8 }]);
+  expect(asked.filter((t) => t.includes("counted AS"))).toHaveLength(2);
+});

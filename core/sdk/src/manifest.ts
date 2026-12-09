@@ -482,7 +482,7 @@ const Agent = z.strictObject({
   models: z.partialRecord(z.enum(["openrouter", "chatgpt", "claude"]), z.strictObject({ model: text, effort: z.string() })).optional(),
   effort: z.string().optional(),
   reports_to: name.optional(),
-  skills: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9-]*$/, "a skill id is <module>.<skill>")).optional(),
+  skills: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9-]*\??$/, "a skill id is <module>.<skill>, or <module>.<skill>? to hold it only while that skill is loaded")).optional(),
   connections: Grants.optional(),
   max_parallel: z.number().int().min(1).max(10).optional(),
   // Every agent may search and read the web (web.search, web.fetch) unless this says `disabled`: an agent that reads

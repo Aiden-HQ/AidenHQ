@@ -43,3 +43,25 @@ test("the emails scope finds each person's real address, skips the gone and the 
   await source.fetch("emails:acme", cursor("after:3"), "live", {});
   expect(asked.at(-1)).toBe("3");
 });
+
+test("a rate limit mid-pass keeps the people already found and resumes after them, so the round gets past it", async () => {
+  const gh = fakeGithub();
+  const now = Date.parse("2026-12-01T12:00:00Z");
+  const people = [{ user_id: "1", handle: "ada" }, { user_id: "2", handle: "bob" }, { user_id: "3", handle: "cy" }];
+  const source = githubSource({ http: gh.http, now: () => now, config: { ...config({ orgs: ["acme"] }), noEmail: async (after) => people.filter((p) => Number(p.user_id) > Number(after)) } });
+  gh.set("/users/ada", { id: 1, email: "ada@example.test" });
+  gh.set("/users/bob", { id: 2, email: null });
+  gh.set("/users/cy", { id: 3, email: "cy@example.test" });
+  // GitHub's secondary limit on commit search refuses bob's lookup.
+  gh.failures.push((req) => (new URL(req.url).pathname === "/search/commits" ? { status: 403, headers: { "retry-after": "45" }, body: JSON.stringify({ message: "You have exceeded a secondary rate limit." }) } : undefined));
+  const r = await source.fetch("emails:acme", cursor(""), "live", {});
+  if (!("page" in r)) throw new Error(JSON.stringify(r));
+  expect(r.page.items.map((i) => ("row" in i ? i.row : null))).toEqual([{ user_id: "1", email: "ada@example.test" }]);
+  expect(r.page.next).toEqual({ kind: "token", ...cursor("after:1") });
+  expect(r.page.retryAfterMs).toBe(45_000);
+  // Not done: the walk resumes after the wait rather than waiting for the next cadence.
+  expect(r.page.done).toBe(false);
+  // Limited before anyone was finished: nothing to keep, so it is the ordinary rate-limited pass.
+  const none = await source.fetch("emails:acme", cursor("after:1"), "live", {});
+  expect(none).toEqual({ rateLimited: { retryAfterMs: 45_000 } });
+});

@@ -23,7 +23,8 @@ export function toSlackMrkdwn(text: string, o: { boardUrl?: string; labelled?: b
   const board = boardOrigin(o.boardUrl);
   // Block syntax (headers, tables, bullets, quotes) is read on whole lines; link destinations are set aside so emphasis can't touch them.
   const kept: string[] = [];
-  const hold = (t: string) => `\u0000${kept.push(t) - 1}\u0000`;
+  // A held link carries its label's and destination's held code spans in full, so the one restore below never meets a nested marker.
+  const hold = (t: string) => `\u0000${kept.push(t.replace(/\u0000(\d+)\u0000/g, (_, n: string) => kept[Number(n)]!)) - 1}\u0000`;
   const blocks = (part: string) =>
     part
       .split("\n")
@@ -38,17 +39,12 @@ export function toSlackMrkdwn(text: string, o: { boardUrl?: string; labelled?: b
       b % 2 === 1
         ? block
         : blocks(block)
-            .split(/(`[^`\n]+`)/)
-            .map((part, i) =>
-              i % 2 === 1
-                ? part
-                : part
-                    .replace(/\[([^\]\n|]+)\]\((https?:\/\/(?:[^\s()"<>|]|\([^\s()"<>|]*\))+)\)/g, (_, label: string, url: string) => (o.labelled ? hold(`<${url}|${label}>`) : `${label} (${hold(`<${url}>`)})`))
-                    .replace(ROUTE_LINK, (_, label: string, route: string) => (board ? `${label} (${hold(`<${board}/#/${route}>`)})` : `[${label}](#/${route})`))
-                    .replace(/\*\*([^*\n]+)\*\*/g, "*$1*")
-                    .replace(/__([^_\n]+)__/g, "_$1_"),
-            )
-            .join(""),
+            // Inline code is set aside whole, so emphasis can wrap it (**`x`**) without touching what is inside it.
+            .replace(/`[^`\n]+`/g, hold)
+            .replace(/\[([^\]\n|]+)\]\((https?:\/\/(?:[^\s()"<>|]|\([^\s()"<>|]*\))+)\)/g, (_, label: string, url: string) => (o.labelled ? hold(`<${url}|${label}>`) : `${label} (${hold(`<${url}>`)})`))
+            .replace(ROUTE_LINK, (_, label: string, route: string) => (board ? `${label} (${hold(`<${board}/#/${route}>`)})` : `[${label}](#/${route})`))
+            .replace(/\*\*([^*\n]+)\*\*/g, "*$1*")
+            .replace(/__([^_\n]+)__/g, "_$1_"),
     )
     .join("")
     .replace(/\u0000(\d+)\u0000/g, (_, n: string) => kept[Number(n)]!);

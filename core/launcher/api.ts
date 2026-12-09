@@ -10,7 +10,7 @@ import { type Box, boxes, docker, ensureImage, exec, EXTRA, removeBox } from "./
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { claimAddresses, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, serviceArgs, serviceContainer, sessionSecrets } from "./kinds.ts";
-import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, AppVolume, PinnedImage, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, LABEL, PRODUCT_OUT_OF_SCOPE } from "./protocol.ts";
+import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, AppVolume, PinnedImage, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, LABEL, PRODUCT_OUT_OF_SCOPE, SAMPLE_FILE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
 import { ciNetworkReady, runnerBusy, startRunner } from "./runner.ts";
@@ -178,7 +178,12 @@ export function controlServer(cfg: Config, runtime: string) {
 
   const dir = (b: Box) => outDir(cfg.state, b.id, b.gen);
   const hasResult = (b: Box) => (b.kind === "session" ? has(dir(b), "result.json") : b.state === "exited");
-  const view = (b: Box): RunView => ({ id: b.id, gen: b.gen, state: b.state === "created" ? "missing" : b.state, exitCode: b.exitCode, oom: b.oom, hasResult: hasResult(b), startedAt: b.startedAt, finishedAt: b.finishedAt, ...(b.kind === "runner" ? { config: b.config } : {}) });
+  // What the box's runner left of its top processes by memory (image/runner/sampler.ts): the box writes it, so it is read as a bounded, linkless file and checked.
+  const topProcesses = (b: Box) => {
+    const top = z.array(z.string().max(400).regex(/^[^\u0000\ud800-\udfff]*$/u)).max(5).safeParse(readConfinedJson(dir(b), SAMPLE_FILE, 8 * 1024));
+    return top.success && top.data.length ? { topProcesses: top.data } : {};
+  };
+  const view = (b: Box): RunView => ({ id: b.id, gen: b.gen, state: b.state === "created" ? "missing" : b.state, exitCode: b.exitCode, oom: b.oom, ...(b.oom && b.kind === "session" ? topProcesses(b) : {}), hasResult: hasResult(b), startedAt: b.startedAt, finishedAt: b.finishedAt, ...(b.kind === "runner" ? { config: b.config } : {}) });
 
   // A fresh out folder for this generation, made by the launcher alone.
   const freshOut = (id: string, gen: number, kind: string) => {

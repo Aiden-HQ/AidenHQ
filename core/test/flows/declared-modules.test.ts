@@ -47,7 +47,7 @@ function standIns(): Map<string, { manifest: Obj; skills: string[] }> {
       if (!isObj(a)) continue;
       for (const [k, g] of Object.entries(isObj(a.connections) ? a.connections : {})) want(bare(k), g);
       for (const s of strings(a.skills)) {
-        const [owner = "", name = ""] = s.split(".");
+        const [owner = "", name = ""] = bare(s).split(".");
         if (!PORTED.includes(owner)) skills.set(owner, [...new Set([...(skills.get(owner) ?? []), name])]);
       }
     }
