@@ -22,6 +22,10 @@ export type UserId = z.infer<typeof UserId>;
 export type AttemptId = z.infer<typeof AttemptId>;
 export type WriteId = z.infer<typeof WriteId>;
 
+const RESERVE_MIN = 15_000_000_000;
+/** The disk every host step leaves free: max(15 GB, 10 % of the disk). The updater's floor and the volume reclaim's trigger. */
+export const reserveBytes = (total: number): number => Math.max(RESERVE_MIN, Math.ceil(total / 10));
+
 export const Authority = z.enum(["owner", "external"]);
 export type Authority = z.infer<typeof Authority>;
 
