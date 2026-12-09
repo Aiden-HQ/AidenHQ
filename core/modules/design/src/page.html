@@ -239,7 +239,7 @@
   function zoomable(img) {
     img.addEventListener("click", () => { const z = h("div", { className: "zoom", role: "dialog", ariaLabel: img.alt }, h("img", { src: img.src, alt: img.alt })); const done = () => { z.remove(); removeEventListener("keydown", esc); removeEventListener("message", place); };
       // The board shows this frame inline in its own scrolling page: the overlay covers the part the host shows (frameViewport), kept there as the host scrolls.
-      const place = () => { const v = frameViewport ?? { top: 0, height: innerHeight }; z.style.top = `${v.top}px`; z.style.height = `${v.height}px`; z.style.bottom = "auto"; }; place(); addEventListener("message", place); const esc = (e) => e.key === "Escape" && done(); z.addEventListener("click", done); addEventListener("keydown", esc); document.body.append(z); });
+      const place = () => { if (!frameViewport) return; z.style.top = `${frameViewport.top}px`; z.style.height = `${frameViewport.height}px`; z.style.bottom = "auto"; }; place(); addEventListener("message", place); const esc = (e) => e.key === "Escape" && done(); z.addEventListener("click", done); addEventListener("keydown", esc); document.body.append(z); });
     return img;
   }
   function shot(run, name) {
