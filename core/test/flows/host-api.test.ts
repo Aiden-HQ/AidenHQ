@@ -436,18 +436,18 @@ test("a module that is turned off leaves the degraded list, though its health ro
   await h.q("update core.modules set enabled = true where name = 'probe'");
 });
 test("a connection's grants never pass to its next owner", async () => {
-  await h.db.owner.pool.query("delete from core.grants where connection = 'probe'");
-  const bot = await h.agent("grant-bot");
-  const grants = () => h.q("select tool from core.grants where workspace_id = $1 and connection = 'probe'", [h.ws]);
-  await h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', 'peek')", [h.ws, bot]);
-  const m = h.host.registry.modules.get("probe");
+  await strict.db.owner.pool.query("delete from core.grants where connection = 'probe'");
+  const bot = await strict.agent("grant-bot");
+  const grants = () => strict.q("select tool from core.grants where workspace_id = $1 and connection = 'probe'", [strict.ws]);
+  await strict.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', 'peek')", [strict.ws, bot]);
+  const m = strict.host.registry.modules.get("probe");
   if (!m) throw new Error("probe did not load");
   // The owner's own new revision keeps them; a revision without the connection keeps them until the name is taken again.
-  expect(await h.host.publish(m)).toEqual({ ok: true });
-  expect(await h.host.publish({ ...m, manifest: { ...m.manifest, connections: {} } })).toEqual({ ok: true });
+  expect(await strict.host.publish(m)).toEqual({ ok: true });
+  expect(await strict.host.publish({ ...m, manifest: { ...m.manifest, connections: {} } })).toEqual({ ok: true });
   expect(await grants()).toEqual([{ tool: "peek" }]);
   // Another module publishing the name starts ungranted.
-  expect(await h.host.publish({ ...m, name: "usurper", manifest: { ...m.manifest, name: "usurper" } })).toEqual({ ok: true });
+  expect(await strict.host.publish({ ...m, name: "usurper", manifest: { ...m.manifest, name: "usurper" } })).toEqual({ ok: true });
   expect(await grants()).toEqual([]);
 }, 30_000);
 

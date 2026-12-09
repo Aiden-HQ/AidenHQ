@@ -23,7 +23,7 @@ const owner = { email: "owner@example.com", name: "Owner", password: "correct ho
 const MODULES = new URL("../../modules/", import.meta.url).pathname;
 const cleanups: (() => Promise<void>)[] = [];
 // One Board, one vendor and one world for the file. A test starts with no phones and the default Phone approvals setting;
-// the decisions it leaves pending are its own, so the one test that counts every pending decision runs first.
+// the decisions it leaves pending are rejected.
 let shared: Awaited<ReturnType<typeof build>>;
 beforeAll(async () => {
   shared = await build();
@@ -32,7 +32,11 @@ afterAll(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 }, 30_000);
 afterEach(async () => {
-  const { h, vendor } = shared;
+  const { h, vendor, user } = shared;
+  // Each test's decisions are its own: whatever it left pending is rejected, so a count of pending decisions starts at zero.
+  for (const d of await h.q("select id, digest from core.decisions where workspace_id = $1 and state = 'pending'", [h.ws])) {
+    await h.tx((x) => h.core.writes.decide(x.tx, x.ws, z.string().parse(d.id), { via: "board", by: { user }, digest: z.string().parse(d.digest), decision: "reject" }));
+  }
   vendor.state.answer = () => ({ status: 200, body: {} });
   await h.q("delete from core.push_subscriptions where workspace_id = $1", [h.ws]);
   await h.q("delete from core.devices where workspace_id = $1", [h.ws]);
@@ -147,7 +151,7 @@ settings:
     return { state: n?.state, requests: rendered.requests };
   };
   const card = async (write: string) => z.object({ path: z.array(z.string()) }).parse(await (await send("GET", `/api/writes/${write}`)).json());
-  return { h, vendor, send, phone, tap, ask, pushed, card, setting: (v: string) => h.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'push_decide', $2) on conflict (workspace_id, key) do update set value = excluded.value", [h.ws, JSON.stringify(v)]) };
+  return { h, user, vendor, send, phone, tap, ask, pushed, card, setting: (v: string) => h.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'push_decide', $2) on conflict (workspace_id, key) do update set value = excluded.value", [h.ws, JSON.stringify(v)]) };
 }
 
 test("an owner channel's Approve all decides every decision it delivered, each on its own digest, and names what it skipped", async () => {

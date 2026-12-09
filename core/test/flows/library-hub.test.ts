@@ -141,8 +141,7 @@ test("share refuses secret-shaped content and binds the digest", async () => {
   // The protocol 2 package: manifest, worker source and migrations, exactly as the instance commit holds them.
   const first = clean(await preview(w, "notes"));
   expect(first.sha).toBe(inst.sha);
-  // What the round trips install: the clean export, written out as a marketplace extract would.
-  exported = { dir: await extract(w, first), clean: first };
+  exported ??= { dir: await extract(w, first), clean: first };
   expect(first.files.map((f) => f.path)).toEqual(["agents/note-keeper/AGENTS.md", "manifest.yaml", "migrations/0001_notes.sql", "src/main.ts"]);
   const source = await textOf(w, "notes", "src/main.ts");
   expect(clean(await preview(w, "notes")).digest).toBe(first.digest);
@@ -236,8 +235,17 @@ async function extract(w: HostWorld, x: Clean): Promise<string> {
   return dir;
 }
 
+// The clean export of a fresh instance's `notes`, as a marketplace extract would write it (the first test leaves one).
+async function exportedShare() {
+  if (exported) return exported;
+  const inst = (current = instance());
+  await pin(hubWorld, inst, inst.sha);
+  const clean0 = clean(await preview(hubWorld, "notes"));
+  return (exported = { dir: await extract(hubWorld, clean0), clean: clean0 });
+}
+
 async function roundTrip(tier: "local" | "third-party") {
-  const { dir, clean: x } = exported ?? fail("the first test exports the share");
+  const { dir, clean: x } = await exportedShare();
   // A second instance installs the share: its digest is the one previewed, its migration runs on mod_notes, and its
   // write tool applies once with a kernel receipt.
   const b = await start(tier === "local" ? { local: dirname(dir) } : { thirdParty: [dir] });

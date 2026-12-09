@@ -127,7 +127,7 @@ describe("on a world with the kit and its peer", () => {
     const publish = async (title: string, description: string) => expect(await h.host.publish({ ...m, manifest: { ...m.manifest, agents: { "kit-bot": { ...decl0, title, description } } } })).toEqual({ ok: true });
     await publish("Module role", "Module routing text.");
     expect(await text()).toEqual({ title: "Module role", description: "Module routing text." });
-    const save = (field: "title" | "description", value: unknown) => ownerSave(h as HostWorld, { kind: "agent", agent: bot, field }, value);
+    const save = (field: "title" | "description", value: unknown) => ownerSave(h, { kind: "agent", agent: bot, field }, value);
     await save("description", "  Routes the instance's billing mail.  ");
     await save("title", "Billing triager");
     expect(await text()).toEqual({ title: "Billing triager", description: "Routes the instance's billing mail." });
@@ -251,16 +251,6 @@ describe("on a world with the kit's routine and a clock", () => {
     // 09:00 in Tokyo is 00:00 UTC, so the next slot moves by nine hours (modulo a day).
     const diffH = ((new Date(String(before?.next_at)).getTime() - new Date(String(after?.next_at)).getTime()) / 3_600_000 + 48) % 24;
     expect(diffH).toBe(9);
-  }, 60_000);
-
-  test("a paused or unconnected routine files nothing", async () => {
-    const m = mod(h, "kit");
-    const routine = m.manifest.routines?.["kit-daily"] ?? fail("no routine");
-    expect(await h.host.publish({ ...m, manifest: { ...m.manifest, routines: { "kit-daily": { ...routine, status: "paused", schedules: [{ schedule: "0 * * * *" }] } } } })).toEqual({ ok: true });
-    h.clock.offsetMs = await pastSlot(h, "kit.kit-daily");
-    const before = (await h.q("select 1 from core.tasks")).length;
-    await h.core.pass();
-    expect(await h.q("select 1 from core.tasks")).toHaveLength(before);
   }, 60_000);
 });
 
@@ -470,6 +460,17 @@ test("a routine's event block is its agent's subscription (a bare resource is a 
   expect(await x.q("select 1 from core.subscriptions where routine = 'kit.kit-events'")).toEqual([]);
 }, 60_000);
 
+
+test("a paused or unconnected routine files nothing", async () => {
+  h = await world({ local: root({ kit }) });
+  const m = mod(h, "kit");
+  const routine = m.manifest.routines?.["kit-daily"] ?? fail("no routine");
+  expect(await h.host.publish({ ...m, manifest: { ...m.manifest, routines: { "kit-daily": { ...routine, status: "paused", schedules: [{ schedule: "0 * * * *" }] } } } })).toEqual({ ok: true });
+  h.clock.offsetMs = await pastSlot(h, "kit.kit-daily");
+  const before = (await h.q("select 1 from core.tasks")).length;
+  await h.core.pass();
+  expect(await h.q("select 1 from core.tasks")).toHaveLength(before);
+}, 60_000);
 
 test("a local module's agent_skills reach another module's agent and go when it stops listing them, and re-pinning it to a commit this install never placed changes them again", async () => {
   const scratch = mkdtempSync(join(tmpdir(), "ahq-repin-"));
