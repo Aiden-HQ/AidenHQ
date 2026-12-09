@@ -40,10 +40,10 @@ test("a tier no combo gates asks for no review, only what an earlier mandatory r
 test("a push review is waited on only once a push queued it, and rounds used up leave the opening review standing", () => {
   const sensitive = { name: "sensitive" as const, cfg: entry.tiers.sensitive };
   const B = "b".repeat(40);
-  const opener = run({ engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "medium" });
+  const opener = run({ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "medium" });
   // Moved to B with rounds left: B waits on its own review.
   expect(codes(facts({ tier: sensitive, head: B, seen: B, runs: [opener] }))).toEqual(["not_started"]);
-  const push = run({ head: B, moment: "push", engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "low", status: "running", posted: null });
+  const push = run({ head: B, moment: "push", engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", status: "running", posted: null });
   expect(codes(facts({ tier: sensitive, head: B, seen: B, runs: [opener, push] }))).toEqual(["running"]);
   // Rounds used up: the opening review stands for B.
   const spent = facts({ tier: { name: "standard", cfg: { ...entry.tiers.standard, push_rounds: 1 } }, head: B, seen: B, rounds: 1, runs: [run()] });
@@ -92,7 +92,7 @@ test("the commit status says pass, what is open, what cannot run, or that a revi
 
 test("a review of an earlier head still unposted holds the head the PR moved on to", () => {
   const B = "b".repeat(40);
-  const earlier = run({ head: B, moment: "push", engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "low", status: "done", posted: "pending" });
+  const earlier = run({ head: B, moment: "push", engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", status: "done", posted: "pending" });
   const standing = { name: "standard" as const, cfg: { ...entry.tiers.standard, push_rounds: 1 } };
   expect(codes(facts({ tier: standing, head: "c".repeat(40), seen: "c".repeat(40), rounds: 1, runs: [run(), earlier] }))).toEqual(["running"]);
   expect(verdict(facts({ tier: standing, head: "c".repeat(40), seen: "c".repeat(40), rounds: 1, runs: [run(), { ...earlier, posted: "posted" }] })).verdict).toBe("pass");
@@ -166,4 +166,36 @@ test("an opening review refused at an earlier head is missing, never replaced by
   expect(codes(facts({ ...standing, runs: [run({ head: A, created: 1 }), run({ head: B, posted: "refused", why: "moved", created: 2 })] }))).toEqual(["not_started"]);
   // Refused at this head, it says so: it runs again by itself.
   expect(codes(facts({ ...standing, runs: [run({ head: A, created: 1 }), run({ posted: "refused", why: "moved", created: 2 })] }))).toEqual(["not_posted"]);
+});
+
+test("a failed run of a combo the tier no longer names blocks nothing; a failed run of a named combo still does", () => {
+  const retired = run({ engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "medium", status: "failed", posted: null, why: "no finder finished" });
+  expect(verdict(facts({ runs: [run(), retired] })).verdict).toBe("pass");
+  expect(codes(facts({ runs: [run(), { ...retired, engine: "codex", model: "~deepseek/deepseek-flash-latest", created: 2 }] }))).toEqual(["failed"]);
+});
+
+test("a retired model's failed push review keeps the head waiting until a run the tier names replaces it", () => {
+  const A = "a".repeat(40), B = "b".repeat(40);
+  // The push round is spent, so the opening review at A stands for B: the retired push failure must not pass B unseen.
+  const spent = { name: "standard" as const, cfg: { ...entry.tiers.standard, push_rounds: 1 } };
+  const opener = run({ head: A });
+  const retired = run({ head: B, moment: "push", engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "low", status: "failed", posted: null, why: "no finder finished", created: 2 });
+  expect(codes(facts({ tier: spent, head: B, seen: B, rounds: 1, runs: [opener, retired] }))).toEqual(["failed"]);
+  // Once a run the tier names tries the same moment at B, the retired failure is history.
+  const replacement = run({ head: B, moment: "push", engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", status: "running", posted: null, created: 3 });
+  expect(codes(facts({ tier: spent, head: B, seen: B, rounds: 1, runs: [opener, retired, replacement] }))).toEqual(["running"]);
+  // A tier that no longer takes push reviews has no replacement to queue: the retired failure blocks nothing.
+  const openOnly = { name: "standard" as const, cfg: { ...entry.tiers.standard, on_push: [], push_rounds: 0 } };
+  expect(codes(facts({ tier: openOnly, head: B, seen: B, rounds: 0, runs: [opener, retired] }))).toEqual([]);
+  // A tier with two mandatory push reviewers: the second one's run at B is no replacement for the one that retired.
+  const one = run({ head: B, moment: "push", engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low" });
+  const two = { name: "standard" as const, cfg: { ...spent.cfg, on_push: [...spent.cfg.on_push, { ...spent.cfg.on_push[0]!, effort: "high" }] } };
+  expect(codes(facts({ tier: two, head: B, seen: B, rounds: 1, runs: [opener, retired, one] }))).toEqual(["failed"]);
+  expect(codes(facts({ tier: two, head: B, seen: B, rounds: 1, runs: [opener, retired, one, { ...one, effort: "high", created: 4 }] }))).toEqual([]);
+  // A retired combo's newer failed retry never resurrects its older refused attempt once the replacement has run.
+  const refused = run({ head: B, moment: "push", engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "low", status: "done", posted: "refused", why: "moved", created: 1 });
+  const retried = run({ head: B, moment: "push", engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "low", status: "failed", posted: null, why: "no finder finished", created: 2 });
+  const terra = run({ head: B, moment: "push", engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low" });
+  expect(codes(facts({ tier: spent, head: B, seen: B, rounds: 1, runs: [opener, refused, retried, terra] }))).toEqual([]);
+  expect(codes(facts({ tier: spent, head: B, seen: B, rounds: 1, runs: [opener, refused, terra] }))).toEqual([]);
 });
