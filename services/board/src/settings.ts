@@ -207,7 +207,7 @@ export function readSources(files: { compiled?: string; catalog?: string; grants
   const compiled = text(files.compiled) ? (parseYaml(text(files.compiled)) as Compiled) : null;
   // ignore: an engine list the board can't read (an older deploy, no mount) is no prefix, never a failed Settings page
   let engines: Record<string, CompiledEngine> = {};
-  try { engines = text(files.engines) ? (JSON.parse(text(files.engines)) as Record<string, CompiledEngine>) : {}; } catch {}
+  try { engines = text(files.engines) ? (JSON.parse(text(files.engines)) as Record<string, CompiledEngine>) : {}; } catch {} // as: config/engines.json is the compiler's own engine table (kind to model_prefix)
   const catalog = text(files.catalog) ? (JSON.parse(text(files.catalog)) as CatalogEntry[]) : [];
   const grants = text(files.grants) ? (JSON.parse(text(files.grants)) as Grants) : null;
   const last = files.grants ? text(join(dirname(files.grants), "revs.jsonl")).trim().split("\n").at(-1) : "";
