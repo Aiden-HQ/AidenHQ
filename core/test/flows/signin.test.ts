@@ -1,6 +1,7 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,8 @@ import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { z } from "zod";
 import { until } from "../until.ts";
 
+setDefaultTimeout(30_000);
+
 let h: HostWorld | undefined;
 let vendor: ReturnType<typeof oauthServer> | undefined;
 afterEach(async () => {
@@ -18,7 +21,7 @@ afterEach(async () => {
   await vendor?.stop();
   h = undefined;
   vendor = undefined;
-});
+}, 30_000);
 
 // A module whose connections sign in to the fake vendor, written at test start because the manifest carries its port.
 function signinModule(base: string): string {
@@ -40,6 +43,8 @@ connections:
   sgn-device: ${mcp("{ oauth: { register: preregistered, device: true, client: { id_secret: device_id }, scopes: { always: [read] } } }")}
   sgn-public: ${mcp("{ oauth: { register: preregistered, device: true, client: { id: \"${settings.public_client}\" }, scopes: { always: [read] } } }")}
   sgn-borrow: ${mcp("{ credential: sgn-public }")}
+  sgn-lend: ${mcp("{ oauth: { register: preregistered, client: { id_secret: lend_id }, scopes: { always: [read] } } }", "many")}
+  sgn-use: { transport: { kind: http, base: "${base}/api", auth: { credential: sgn-lend } }, accounts: many, tools: { read: [], write: [], destructive: [] } }
   sgn-dialect: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id }, scope_separator: \",\", token_in: authed_user, authorize_params: { access_type: offline, state: forged }, scopes: { always: [read, more], optional: { write: [post] } } } }")}
 signins:
   - { id: sgn-dialect, label: Dialect, connection: sgn-dialect, route: {}, missing: not connected, stopped: stopped }
@@ -49,6 +54,7 @@ signins:
   - { id: sgn-bound, label: Bound, connection: sgn-bound, route: {}, missing: not connected, stopped: stopped }
   - { id: sgn-device, label: Device, connection: sgn-device, route: {}, missing: not connected, stopped: stopped }
   - { id: sgn-public, label: Public, connection: sgn-public, route: {}, missing: not connected, stopped: stopped }
+  - { id: sgn-lend, label: Lend, connection: sgn-lend, route: {}, missing: not connected, stopped: stopped }
 settings:
   public_client: { title: Public client, default: public-client }
 `,
@@ -72,6 +78,7 @@ async function setup(o: { probeKey?: string; expiresIn?: number; openid?: boolea
   w.vault.put("secrets/sgnvendor/google_secret", "google-secret-value");
   w.vault.put("secrets/sgnvendor/device_id", "device-client");
   w.vault.put("secrets/sgnvendor/bound_id", "app-one");
+  w.vault.put("secrets/sgnvendor/lend_id", "lend-client");
   const http = w.core.http;
   if (!http) throw new Error("no http listener");
   // The kernel's identity on the same database and secret: the owner signs in for real (password and TOTP).
@@ -153,6 +160,82 @@ test("fresh connect and reconnect", async () => {
   // The registered client is reused while its redirect stands.
   expect(s.v.stats.register).toBe(1);
   expect(await (await s.post("/c/sgn-dyn/auth/check", {})).json()).toEqual({ ok: true });
+});
+
+test("a sign-in that was only expired while the kernel was held refreshes and reads connected on open", async () => {
+  const s = await setup();
+  await s.connect("sgn-lend");
+  expect(await s.status("sgn-use")).toEqual({ status: "connected", problem: null });
+  // As a held kernel leaves it: the token ran out, the check wrote `needs_connect`, and nothing refreshed.
+  const file = tokenFile(s.w, "sgn-lend", "default");
+  const token = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...token, expires_at: Date.now() - 1000 }));
+  await s.w.q("update core.connections set status = 'needs_connect', problem = null, unbound = false where workspace_id = $1 and name = any($2)", [s.w.ws, ["sgn-lend", "sgn-use"]]);
+  const before = s.v.stats.refresh;
+  expect(await s.w.host.signin.resumeSignins()).toEqual({ resumed: ["sgn-lend"], retry: [] });
+  expect(s.v.stats.refresh).toBe(before + 1);
+  expect(await s.status("sgn-lend")).toEqual({ status: "connected", problem: null });
+  // The borrower has no account of its own: it reads connected with the lending sign-in.
+  expect(await s.status("sgn-use")).toEqual({ status: "connected", problem: null });
+  expect(await s.w.host.credentials.get("sgn-use")).toMatchObject({ account: "default" });
+  // The vendor's refusal is the owner's to fix: the row stays signed out.
+  const refreshed = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...refreshed, expires_at: Date.now() - 1000 }));
+  s.v.cfg.revoked = true;
+  await s.w.q("update core.connections set status = 'needs_connect', problem = null, unbound = false where workspace_id = $1 and name = any($2)", [s.w.ws, ["sgn-lend", "sgn-use"]]);
+  expect(await s.w.host.signin.resumeSignins()).toEqual({ resumed: [], retry: [] });
+  expect(await s.status("sgn-lend")).toEqual({ status: "needs_connect", problem: null });
+  expect(await s.status("sgn-use")).toEqual({ status: "needs_connect", problem: null });
+});
+
+test("a vendor outage during the open-time re-check is tried again, not read as a sign-out", async () => {
+  const s = await setup();
+  await s.connect("sgn-dyn");
+  const file = tokenFile(s.w, "sgn-dyn", "default");
+  const token = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...token, expires_at: Date.now() - 1000 }));
+  await s.w.q("update core.connections set status = 'needs_connect', problem = null, unbound = false where workspace_id = $1 and name = 'sgn-dyn'", [s.w.ws]);
+  // The vendor answers with an outage, not a refusal: the row stays put and the name is handed back for a later pass.
+  s.v.cfg.failStatus = 500;
+  s.v.cfg.failRefresh = 1;
+  expect(await s.w.host.signin.resumeSignins()).toEqual({ resumed: [], retry: ["sgn-dyn"] });
+  expect(await s.status("sgn-dyn")).toEqual({ status: "needs_connect", problem: null });
+  expect(await s.w.host.signin.resumeSignins({ only: ["sgn-dyn"] })).toEqual({ resumed: ["sgn-dyn"], retry: [] });
+  expect(await s.status("sgn-dyn")).toEqual({ status: "connected", problem: null });
+});
+
+test("a new revision that adds a borrower's declared host asks for a sign-in instead of sending the saved sign-in there", async () => {
+  const s = await setup();
+  await s.connect("sgn-lend");
+  expect(await s.status("sgn-lend")).toEqual({ status: "connected", problem: null });
+  expect(await s.status("sgn-use")).toEqual({ status: "connected", problem: null });
+  // The token as the release before this one saved it: the borrower fingerprint was folded into the lender's tenant.
+  const file = tokenFile(s.w, "sgn-lend", "default");
+  const token = JSON.parse(readFileSync(file, "utf8"));
+  const legacy = createHash("sha256").update(JSON.stringify(["", [["sgn-use", `${s.v.base}/api`, ""]]])).digest("hex");
+  writeFileSync(file, JSON.stringify({ ...token, tenant: legacy, borrowers: undefined }));
+  const saved = readFileSync(file, "utf8");
+  const dir = s.w.host.registry.modules.get("sgnvendor")?.dir;
+  if (!dir) throw new Error("sgnvendor has no folder");
+  const manifest = join(dir, "manifest.yaml");
+  const before = readFileSync(manifest, "utf8");
+  const after = before.replace(
+    'auth: { credential: sgn-lend } }, accounts: many, tools: { read: [], write: [], destructive: [] }',
+    'auth: { credential: sgn-lend } }, accounts: many, tools: { read: [], write: [], destructive: [] }, hosts: ["api.example"]',
+  );
+  expect(after).not.toBe(before);
+  writeFileSync(manifest, after);
+  const again = await s.w.restart();
+  try {
+    expect(await s.status("sgn-lend")).toEqual({ status: "needs_connect", problem: null });
+    const host = again.modules;
+    if (!host) throw new Error("the restarted core has no module host");
+    // A credentialed read may reach the newly declared host: the saved grant is never sent there.
+    expect(await host.credentials.get("sgn-use")).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(saved);
+  } finally {
+    await again.close();
+  }
 });
 
 test("disconnect revokes the grant at the vendor; a vendor that refuses still disconnects", async () => {

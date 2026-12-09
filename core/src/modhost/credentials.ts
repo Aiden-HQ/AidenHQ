@@ -29,6 +29,9 @@ export type CredentialStore = Credentials & {
   // Whether calls naming no account get nothing: no default account, or its token no longer matches the connection's
   // destination. Always false for a connection that holds no credentials.
   unbound(connection: string): Promise<boolean>;
+  // After the saved sign-in answers, every row that sends it reads connected again, when an account is still saved.
+  // False when nothing changed (already connected, or the sign-in was removed meanwhile).
+  resume(connection: string): Promise<boolean>;
   // Whether the default account was granted to another sign-in app than the one configured now (a `client_bound` connection after the owner pasted another client id).
   appChanged(connection: string): Promise<boolean>;
   // Deletes the account and returns the token it held, so the caller can revoke it at the vendor.
@@ -48,7 +51,7 @@ export type CredentialStore = Credentials & {
   setStatus(connection: string, status: "connected" | "needs_connect", tx?: Tx): Promise<void>;
 };
 
-type Binding = Pick<StoredToken, "endpoint" | "resource" | "tenant" | "auth">;
+type Binding = Pick<StoredToken, "endpoint" | "resource" | "tenant" | "auth" | "borrowers">;
 export const ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 // A token due within this window is refreshed before use.
 const REFRESH_AHEAD_MS = 60_000;
@@ -98,18 +101,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     }
   };
 
-  // The destination a token is for: the MCP address or API base, the RFC 8707 resource, the tenant headers' hash and
-  // the auth kind. Every saved token carries it.
-  const binding = (borrower: string): Binding => {
-    const connection = lender(borrower);
-    const own = destination(connection);
-    const others = borrowers(connection).slice(1);
-    if (!others.length || !own.endpoint) return own;
-    // The token goes to every borrower's destination and declared hosts too: a borrower added, moved or widened needs a
-    // new sign-in.
-    const where = others.map((n) => [n, destination(n).endpoint ?? "", destination(n).tenant ?? "", ...[...(connOf(n)?.hosts ?? [])].sort()]).sort();
-    return { ...own, tenant: createHash("sha256").update(JSON.stringify([own.tenant ?? "", where])).digest("hex") };
-  };
+  // The lending connection's own destination: the MCP address or API base, the RFC 8707 resource, the tenant headers'
+  // hash and the auth kind. A token that does not match it is never sent.
   const destination = (connection: string): Binding => {
     const c = connOf(connection);
     if (c?.transport.kind !== "mcp" && c?.transport.kind !== "http") return {};
@@ -124,15 +117,70 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const tenant = h && Object.keys(h).length ? createHash("sha256").update(canonicalJson(Object.entries(h).map(([k, v]) => [k.toLowerCase(), v]).sort())).digest("hex") : undefined;
     return { endpoint: c.transport.url, ...(resource ? { resource } : {}), ...(tenant ? { tenant } : {}), ...(kind ? { auth: kind } : {}) };
   };
+  // What the borrowing connections add to the lender's destination: their names, addresses, tenant headers and declared
+  // hosts. A credentialed read may go to any declared host, so a borrower that moved or widened needs a new sign-in.
+  const borrowerFingerprint = (connection: string): string | undefined => {
+    const own = destination(connection);
+    const others = borrowers(connection).slice(1);
+    if (!others.length || !own.endpoint) return undefined;
+    const where = others.map((n) => [n, destination(n).endpoint ?? "", destination(n).tenant ?? "", ...[...(connOf(n)?.hosts ?? [])].sort()]).sort();
+    return createHash("sha256").update(JSON.stringify(where)).digest("hex");
+  };
+  // What a saved token must match: the lender's own destination and the connection set that sends it.
+  const binding = (borrower: string): Binding => {
+    const connection = lender(borrower);
+    const own = destination(connection);
+    const borrowing = borrowerFingerprint(connection);
+    return borrowing ? { ...own, borrowers: borrowing } : own;
+  };
+  // Stamps every field the binding owns, including the ones this destination no longer has: spreading a binding alone
+  // would leave an old tenant or borrower fingerprint in place.
+  const stamp = (connection: string, t: StoredToken): StoredToken => {
+    const b = binding(connection);
+    return { ...t, endpoint: b.endpoint, resource: b.resource, tenant: b.tenant, auth: b.auth, borrowers: b.borrowers };
+  };
+  // Releases before borrowers were hashed on their own folded them into the lender's tenant, hosts included. A token
+  // in that shape reads as bound while it still matches, and is restamped in the current shape.
+  const folded = (connection: string): Binding | undefined => {
+    const own = destination(connection);
+    const others = borrowers(connection).slice(1);
+    if (!others.length || !own.endpoint) return undefined;
+    const where = others.map((n) => [n, destination(n).endpoint ?? "", destination(n).tenant ?? "", ...[...(connOf(n)?.hosts ?? [])].sort()]).sort();
+    return { ...own, tenant: createHash("sha256").update(JSON.stringify([own.tenant ?? "", where])).digest("hex") };
+  };
   // A token saved for another destination or auth kind reads as signed out: it never reaches an endpoint it wasn't
   // issued for. So does a pasted key saved before keys had a floor: it could not be redacted from vendors' answers.
-  const bound = (connection: string, t: StoredToken) => {
-    const b = binding(connection);
+  const bindingState = (connection: string, t: StoredToken): "bound" | "legacy" | "miss" => {
+    const own = destination(connection);
     const c = connOf(connection);
     const auth = c ? authOf(c) : "none";
-    if (typeof auth === "object" && !("oauth" in auth) && tooShort(t.access_token)) return false;
-    return t.endpoint === b.endpoint && t.resource === b.resource && t.tenant === b.tenant && t.auth === b.auth && !appChanged(connection, t);
+    if (typeof auth === "object" && !("oauth" in auth) && tooShort(t.access_token)) return "miss";
+    if (t.endpoint !== own.endpoint || t.resource !== own.resource || t.auth !== own.auth || appChanged(connection, t)) return "miss";
+    const want = borrowerFingerprint(connection);
+    if (want === undefined) return t.tenant === own.tenant && t.borrowers === undefined ? "bound" : "miss";
+    if (t.borrowers !== undefined) return t.tenant === own.tenant && t.borrowers === want ? "bound" : "miss";
+    // Saved before borrowers were hashed on their own; the lender's tenant held the borrower fingerprint. It named the
+    // same destination when the hash still matches, and is restamped in the current shape on first read.
+    const was = folded(connection);
+    if (was && t.tenant === was.tenant) return "legacy";
+    // A mismatch cannot prove only hosts moved: a borrower's address or tenant may have, so the grant is not reused.
+    return "miss";
   };
+  const restamp = (connection: string, account: string, t: StoredToken): StoredToken => {
+    const restamped = stamp(connection, t);
+    d.vault.put(tokenPath(connection, account), JSON.stringify(restamped));
+    return restamped;
+  };
+  // A token whose borrower fingerprint moved is restamped under the account lock, so a sign-in that landed meanwhile wins.
+  const restampLocked = (connection: string, account: string): Promise<StoredToken | undefined> =>
+    d.store.tx(async (tx) => {
+      await lock(tx, lockKey(d.ws, connection, account));
+      const t = read(connection, account);
+      if (!t) return undefined;
+      const state = bindingState(connection, t);
+      if (state === "miss") return undefined;
+      return state === "bound" ? t : restamp(connection, account, t);
+    });
   // A `client_bound` grant made with a client id other than the one configured now. No configured id, or a grant that records none, compares nothing.
   const appChanged = (connection: string, t: StoredToken) => {
     const c = connOf(connection);
@@ -199,8 +247,11 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const p = d.store
       .tx(async (tx) => {
         await lock(tx, key);
-        const t = read(connection, account);
-        if (!t || !bound(connection, t)) return undefined;
+        const found = read(connection, account);
+        if (!found) return undefined;
+        const state = bindingState(connection, found);
+        if (state === "miss") return undefined;
+        const t = state === "legacy" ? restamp(connection, account, found) : found;
         if (!t.expires_at || t.expires_at - REFRESH_AHEAD_MS > Date.now()) return t;
         // No refresh token: the access token serves until it runs out, then the owner connects again.
         if (!t.refresh_token) {
@@ -230,6 +281,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         }
         // The answer replaces the expiry too: one it omits is no longer the old token's.
         const { expires_at: _old, ...kept } = t;
+        // The answer updates the pair, never the binding: the saved shape stays the one checked before the vendor call.
         const saved: StoredToken = { ...kept, ...next };
         d.vault.put(tokenPath(connection, account), JSON.stringify(saved));
         await syncAccounts(connection, tx, { account, expired: false });
@@ -266,7 +318,15 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const name = await resolve(connection, account);
     if (!name) return undefined;
     let t = read(connection, name);
-    if (!t || !bound(connection, t)) return undefined;
+    if (!t) return undefined;
+    const state = bindingState(connection, t);
+    if (state === "miss") return undefined;
+    // A carried token in the old folded shape is restamped once the release is open: never while it is held, so a
+    // rollback to the release before this one still reads the shape it wrote.
+    if (state === "legacy" && !d.held?.()) {
+      t = await restampLocked(connection, name);
+      if (!t) return undefined;
+    }
     if ("oauth" in auth && t.expires_at && t.expires_at - REFRESH_AHEAD_MS <= Date.now()) {
       // Held: the token serves until it runs out, and nothing refreshes it until the kernel opens.
       if (d.held?.()) {
@@ -327,7 +387,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         for (const r of replaced) await accountEvent(tx, connection, r, false);
         await accountEvent(tx, connection, account, true);
         // The file last, so a refused row leaves no token behind.
-        d.vault.put(tokenPath(connection, account), JSON.stringify({ ...token, ...binding(connection) }));
+        d.vault.put(tokenPath(connection, account), JSON.stringify(stamp(connection, token)));
         return true;
       });
     },
@@ -342,7 +402,26 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (typeof auth === "object" && "secret_map" in auth) return false;
       const account = await resolve(connection);
       const t = account ? read(connection, account) : undefined;
-      return !t || !bound(connection, t);
+      return !t || bindingState(connection, t) === "miss";
+    },
+    async resume(borrower) {
+      const connection = lender(borrower);
+      return d.store.tx(async (tx) => {
+        // Every row that sends the sign-in, locked in the order a status report takes them.
+        const { rows } = await tx.query(
+          `select name, status from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`,
+          [d.ws, borrowers(connection)],
+        );
+        const saved = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 limit 1", [d.ws, connection]);
+        if (!saved.rowCount) return false;
+        let changed = false;
+        for (const r of rows) {
+          if (r.status !== "needs_connect") continue;
+          await reportStatus(tx, d.ws, z.string().parse(r.name), { status: "connected" });
+          changed = true;
+        }
+        return changed;
+      });
     },
     async grantedScopes(borrower, which) {
       const connection = lender(borrower);

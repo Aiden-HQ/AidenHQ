@@ -55,6 +55,12 @@ export type Signin = {
   // What Connect may ask for this connection: `readOnly`, the organisation's read-only shared app is its client in place (no optional scope group is asked), and
   // `granted`, per account, the optional groups its grant already holds (the picker starts from the account being connected), for the grants that record their scopes.
   access(connection: string): Promise<{ readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string; /** The saved accounts: what the tile lists when no module reported its own. */ accounts?: string[] }>;
+  /**
+   * Re-checks every connection that reads signed out but still has a saved account: one that was only expired while the
+   * kernel was held refreshes now and reads connected again. A vendor outage is returned in `retry`, for a later pass; a
+   * refusal is left for the owner.
+   */
+  resumeSignins(o?: { only?: string[] }): Promise<{ resumed: string[]; retry: string[] }>;
   /** Asks each adapter connection still `needs_connect` whether its adapter is signed in already (a carried session): those that are read connected. Returns them. */
   attestAdapters(): Promise<string[]>;
   stop(): void;
@@ -551,6 +557,37 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       }
       const defaultAccount = accounts.find((a) => a.isDefault)?.account;
       return { readOnly, ...(Object.keys(granted).length ? { granted } : {}), ...(defaultAccount ? { defaultAccount } : {}), ...(accounts.length ? { accounts: accounts.map((a) => a.account) } : {}) };
+    },
+    async resumeSignins(o: { only?: string[] } = {}) {
+      const { rows } = await d.store.pool.query(
+        `select c.name from core.connections c where c.workspace_id = $1 and c.status = 'needs_connect'
+           and exists (select 1 from core.connection_accounts a where a.workspace_id = c.workspace_id and a.connection = c.name)
+         order by c.name`,
+        [d.ws],
+      );
+      const only = o.only ? new Set(o.only) : undefined;
+      const resumed: string[] = [];
+      const retry: string[] = [];
+      for (const r of rows) {
+        const name = z.string().parse(r.name);
+        if (only && !only.has(name)) continue;
+        const c = d.registry.ownerOf(name)?.manifest.connections?.[name];
+        if (!c || c.transport.kind === "adapter") continue;
+        const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
+        if (auth === "none" || (typeof auth === "object" && "secret_map" in auth)) continue;
+        // An outage leaves the row as it is and is tried again while it lasts; a refusal (no credential, no throw) waits
+        // for the owner.
+        const cred = await d.creds.get(name).catch((err: unknown) => {
+          if (!(err instanceof SignInUnavailable)) throw err;
+          retry.push(name);
+          return undefined;
+        });
+        if (!cred) continue;
+        // Only a positive answer, and only to rows still signed out with the account saved when it lands. A borrowing
+        // connection has no account of its own, so its row is restored with the lending one.
+        if (await d.creds.resume(name)) resumed.push(name);
+      }
+      return { resumed, retry };
     },
     async attestAdapters() {
       const adapters = [...d.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).filter(([, c]) => c.transport.kind === "adapter").map(([name]) => name));

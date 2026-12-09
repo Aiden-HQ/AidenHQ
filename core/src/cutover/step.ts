@@ -73,5 +73,5 @@ export type CredentialsPort = {
   /** The wait before the kernel's view of a saved setting is read again, and before a failed probe is retried (real time by default). */
   pause?(ms: number): Promise<void>;
 };
-export type Binding = Pick<StoredToken, "endpoint" | "resource" | "tenant" | "auth">;
+export type Binding = Pick<StoredToken, "endpoint" | "resource" | "tenant" | "auth" | "borrowers">;
 

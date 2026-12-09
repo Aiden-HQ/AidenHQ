@@ -1,11 +1,13 @@
 import { afterAll, afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { connectionsFor, credentialsCheck, importLegacy, verifyImport } from "../../src/cutover/index.ts";
 import { connectionDir, type NetPolicy } from "../../src/modhost/index.ts";
 import { createSettings, NO_MODULES, urlProblem } from "../../src/settings/index.ts";
-import { credentialsPort, manifestOf } from "../cutover-credentials.ts";
+import { credentialsPort, fullVault, manifestOf } from "../cutover-credentials.ts";
+import { world } from "../fixture.ts";
 import { EVENTS as KERNEL_EVENTS, dropImportedTemplate, importedWorld, KERNEL, type Imported } from "../cutover-world.ts";
 
 setDefaultTimeout(60_000);
@@ -495,6 +497,87 @@ describe("Slack against the release's own manifest", () => {
     const states = await credentialsCheck({ ws: i.w.ws, store: i.w.core.store, vault: i.vault, credentials: port, now: () => new Date() });
     expect(states.filter((x) => x.problem)).toEqual([]);
     expect(states.map((x) => `${x.connection}/${x.account}`).sort()).toEqual(["slack/default", "slack_bot/default"]);
+  });
+});
+
+// A lender whose sign-in one borrowing connection sends, as `slack_user` borrows `slack`.
+function borrowing(o: { hosts?: string[]; second?: boolean; lendingUrl?: string } = {}) {
+  const hosts = o.hosts ? `\n    hosts: [${o.hosts.map((h) => `"${h}"`).join(", ")}]` : "";
+  return manifestOf(`
+protocol: 2
+name: borrowing
+title: Borrowing
+description: test
+connections:
+  slack:
+    transport: { kind: mcp, url: "${o.lendingUrl ?? "https://mcp.example/mcp"}", auth: { oauth: { register: preregistered, client: { id_secret: lending_id }, scopes: { always: [] } } } }
+    tools: { read: [], write: [], destructive: [] }
+    accounts: many
+  slack_user:
+    transport: { kind: http, base: "https://api.example", auth: { credential: slack } }
+    tools: { read: [], write: [], destructive: [] }
+    accounts: many${hosts}${o.second ? `
+  slack_user_too:
+    transport: { kind: http, base: "https://other.example/api", auth: { credential: slack } }
+    tools: { read: [], write: [], destructive: [] }
+    accounts: many` : ""}
+`);
+}
+
+describe("a saved sign-in whose borrowing connections move", () => {
+  const closers: (() => Promise<void>)[] = [];
+  afterEach(async () => {
+    for (const c of closers.splice(0).reverse()) await c();
+  });
+  const fresh = async () => {
+    const w = await world();
+    closers.push(() => w.close());
+    return { w, vault: fullVault() };
+  };
+  const borrowed = (w: Awaited<ReturnType<typeof fresh>>["w"]) => `${connectionDir(w.ws, "slack")}/default.json`;
+  const save = (port: Awaited<ReturnType<typeof credentialsPort>>) =>
+    port.put("slack", "default", { access_token: "at-lending", refresh_token: "rt-lending", expires_at: FAR, client_id: "c1", token_endpoint: "https://t.example/token" });
+
+  test("a revision that adds a borrower's declared host asks for a sign-in instead of sending the saved grant there", async () => {
+    const { w, vault } = await fresh();
+    const port = await credentialsPort({ store: w.core.store, ws: w.ws, vault, manifests: [borrowing()] });
+    await save(port);
+    const widened = await credentialsPort({ store: w.core.store, ws: w.ws, vault, manifests: [borrowing({ hosts: ["api.example"] })] });
+    expect(await widened.get("slack")).toBeUndefined();
+    expect(await widened.unbound("slack")).toBe(true);
+    // The token as the release before this one saved it: the borrower fingerprint was folded into the lender's tenant.
+    const legacy = createHash("sha256").update(JSON.stringify(["", [["slack_user", "https://api.example", ""]]])).digest("hex");
+    const token = JSON.parse(vault.get(borrowed(w)) ?? "null");
+    vault.put(borrowed(w), JSON.stringify({ ...token, tenant: legacy, borrowers: undefined }));
+    // The old folded hash cannot prove only a host moved, so it is not reused for the widened destination either.
+    expect(await widened.get("slack")).toBeUndefined();
+    expect(await widened.unbound("slack")).toBe(true);
+  });
+
+  test("a new borrower destination, or a changed lender address, still asks for a sign-in", async () => {
+    const { w, vault } = await fresh();
+    const one = await credentialsPort({ store: w.core.store, ws: w.ws, vault, manifests: [borrowing()] });
+    await save(one);
+    const added = await credentialsPort({ store: w.core.store, ws: w.ws, vault, manifests: [borrowing({ second: true })] });
+    expect(await added.get("slack")).toBeUndefined();
+    expect(await added.unbound("slack")).toBe(true);
+    const elsewhere = await credentialsPort({ store: w.core.store, ws: w.ws, vault, manifests: [borrowing({ lendingUrl: "https://other.example/mcp" })] });
+    expect(await elsewhere.get("slack")).toBeUndefined();
+    expect(await elsewhere.unbound("slack")).toBe(true);
+  });
+
+  test("a token saved under the folded hash is restamped to the current shape when it is read", async () => {
+    const { w, vault } = await fresh();
+    const port = await credentialsPort({ store: w.core.store, ws: w.ws, vault, manifests: [borrowing()] });
+    await save(port);
+    const legacy = createHash("sha256").update(JSON.stringify(["", [["slack_user", "https://api.example", ""]]])).digest("hex");
+    const token = JSON.parse(vault.get(borrowed(w)) ?? "null");
+    vault.put(borrowed(w), JSON.stringify({ ...token, tenant: legacy, borrowers: undefined }));
+    const same = await credentialsPort({ store: w.core.store, ws: w.ws, vault, manifests: [borrowing()] });
+    expect(await same.get("slack")).toMatchObject({ value: "at-lending" });
+    const migrated = JSON.parse(vault.get(borrowed(w)) ?? "null");
+    expect(migrated.borrowers).toBe(same.binding("slack").borrowers);
+    expect(migrated.tenant).toBeUndefined();
   });
 });
 

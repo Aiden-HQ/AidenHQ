@@ -20,7 +20,7 @@ export function manifestOf(yaml: string): Manifest {
   return p.manifest;
 }
 
-export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault: TestVault; manifests: Manifest[]; settings?: Map<string, unknown>; held?: () => boolean; net?: NetPolicy; probe?: (connection: string) => { kind: "ok" | "skipped" | "failed"; why?: string } }): Promise<CredentialsPort & { probes: string[]; get(connection: string): Promise<unknown> }> {
+export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault: TestVault; manifests: Manifest[]; settings?: Map<string, unknown>; held?: () => boolean; net?: NetPolicy; probe?: (connection: string) => { kind: "ok" | "skipped" | "failed"; why?: string } }): Promise<CredentialsPort & { probes: string[]; get(connection: string): Promise<unknown>; unbound(connection: string): Promise<boolean> }> {
   const modules = new Map(d.manifests.map((m) => [m.name, { manifest: m }]));
   // The registry's view: an MCP address's `${settings.x}` replaced by the setting's value, as the kernel's loader does.
   const sub = (m: Manifest): Manifest => ({
@@ -52,6 +52,7 @@ export async function credentialsPort(d: { store: Store; ws: WorkspaceId; vault:
     binding: (c) => creds.binding(c),
     destination: (c) => creds.destination(c),
     put: (c, a, t) => creds.put(c, a, t),
+    unbound: (c) => creds.unbound(c),
     // The module host's writer: the file, and the sign-in of a connection that signs with it.
     async saveSecret(module, name, value) {
       const m = modules.get(module);
