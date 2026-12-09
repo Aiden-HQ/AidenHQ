@@ -11,7 +11,7 @@ connections:
     transport: { kind: worker }
     returns: untrusted
     tools:
-      read: [intake_items, intake_rules]
+      read: [intake_items, intake_rules, intake_decisions_recent]
       write: [intake_decide, intake_day0, intake_rule_add, intake_rule_undo]
       # A learned rule settles a sender's future items without anyone seeing them: the AI reviewer checks it first.
       destructive: [intake_rule_learn]
@@ -61,7 +61,7 @@ agents:
       # gmail_label: clears `Aiden` from a thread whose task is closed; the owner's own labels only, checked in code.
       google_workspace?: [gmail_search, gmail_read_thread, gmail_label]
       microsoft_365?: [outlook_search, outlook_read_thread]
-      intake: [intake_items, intake_rules, intake_decide, intake_day0, intake_rule_learn]
+      intake: [intake_items, intake_rules, intake_decisions_recent, intake_decide, intake_day0, intake_rule_learn]
 routines:
   # The standing task Intake's judgment and day-0 work is enqueued onto (`routine: intake.intake-work`). Its own filter
   # matches nothing: the work arrives only as enqueued input.

@@ -14,6 +14,10 @@ const DECLARED = {
       input_schema: objectSchema({ after: { type: "string", description: "the previous page's `next`" } }),
     },
     intake_rules: { description: "Intake's queue (pending, the oldest waiting, today's counts) and its rules (owner, module, learned, builtin) with how often each matched.", input_schema: objectSchema({}) },
+    intake_decisions_recent: {
+      description: "Your recent decisions, newest first: what you decided on each item (`by: agent`, with its source, sender, link and a clip of its text) and what Intake's rules set aside in code (`by: code`). Answer \"what did you last handle\" from this, never from a warehouse guess. `n` (default 20, at most 50), `since` and `before` (ISO times); a reply that names `more_before` was cut for size: ask again with `before` set to it.",
+      input_schema: objectSchema({ n: { type: "integer", minimum: 1, maximum: 50 }, since: { type: "string", description: "only decisions after this ISO time" }, before: { type: "string", description: "only decisions before this ISO time" } }),
+    },
     intake_decide: {
       description:
         "Record your outcome for each item: `nothing`, `owner` (you filed an owner task: pass its id as `task`), `agent` (you filed a task for `agent`: pass `task`), `alert` (no task: give `text`, one line saying what, who and what is needed; Intake sends the alert, one per conversation an hour, and a later message that changes the ask is `alert` again with `changed: true`), `note` (it belongs to `task`) or `closed` (you closed the task a code-decided close names). Until you decide an item it stays waiting. The answer's `close` lists tasks you filed for asks answered meanwhile: close each. Its `quiet` lists alerts held back as repeats; its `refused` lists alerts the owner's notice limit refused (their items stay waiting). Its `propose` lists learned rules your decisions now support: propose each with intake_rule_learn.",
