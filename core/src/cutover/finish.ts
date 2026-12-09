@@ -2,9 +2,10 @@ import { z } from "zod";
 import { taskIdentifier } from "../board/index.ts";
 import type { Engine } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
-import { UserId, WorkspaceId } from "../kinds/index.ts";
+import { TaskId, UserId, WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { createTask, type WorkDeps } from "../work/index.ts";
+import { close, createTask, type WorkDeps } from "../work/index.ts";
+import type { Counts, StepCtx } from "./step.ts";
 
 // The cutover's last kernel verbs, run against the core's database: the accounts going live at the commit point, and the
 // import report told to the owner once the core is open.
@@ -65,6 +66,27 @@ function reportBody(rows: Row[]): string {
 /** The report task's Board page; without `AIDENHQ_BOARD_ORIGIN` (the runtime's own value) there is none to name. */
 const boardLink = (number: number) => (process.env.AIDENHQ_BOARD_ORIGIN ? `${process.env.AIDENHQ_BOARD_ORIGIN}/#/t/${taskIdentifier(number)}` : undefined);
 
+// The cutover's end as state a task can wait on: this task is open from the import's tail until the report is posted (the post-good
+// step), and a task blocked on it resumes by itself when it closes. Agents wait on it instead of polling a chat for "done".
+const GATE_MARKER = "import:cutover-gate";
+const GATE_TITLE = "The move to the new core is finishing";
+const GATE_BODY = "Open while the move to the new core finishes; it closes by itself when the move is done. Block a task on this one to wait for that.";
+
+/** Opens the cutover's gate (import step, tail): once by its effect key, a rerun reuses it. Held by the owner, whom it never asks for anything. */
+export async function openGate(ctx: StepCtx): Promise<Counts> {
+  const counts: Counts = { legacy: 0, imported: 0, dropped: {} };
+  if (!ctx.work) return counts;
+  const work = ctx.work;
+  await ctx.store.tx(async (tx) => {
+    const owner = (await tx.query("select id from core.users where workspace_id = $1 and role = 'owner'", [ctx.ws])).rows[0];
+    if (!owner) return;
+    const gate = await createTask({ ...work, tx, ws: ctx.ws }, { title: GATE_TITLE, body: GATE_BODY, assignee: { user: UserId.parse(owner.id) }, markers: [GATE_MARKER], by: { kind: "system" }, authority: "owner", effect: { key: GATE_MARKER, item: GATE_MARKER } });
+    // The import's own task, as its other self-tasks are: verification reads it as owned by an obligation.
+    await tx.query("insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, task_id, payload) values ($1, $2, 'core', 'cutover-gate', 'imported', $3, '{}') on conflict do nothing", [ctx.ws, GATE_MARKER, gate]);
+  });
+  return counts;
+}
+
 const MAX_NAMED = 10;
 const MAX_LINE = 160;
 /** `aidenhq import --report --post`: what the cutover carried and what it listed, to the owner channel once (keyed). */
@@ -117,6 +139,9 @@ export async function postReport(store: Store, deps?: WorkDeps): Promise<string>
     }
     posted = text(where);
     await recordNotice(tx, ws, { source: "import", key: "report", actor: { kind: "system" }, notice: { kind: "report", text: posted } });
+    // The move is done: whatever waits on the gate resumes.
+    const gate = (await tx.query("select t.id from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where t.workspace_id = $1 and m.marker = $2 and t.status not in ('done', 'cancelled')", [ws, GATE_MARKER])).rows[0];
+    if (gate) await close({ ...work, tx, ws }, TaskId.parse(gate.id), "done", { kind: "system" }, { key: `${GATE_MARKER}:done`, item: `${GATE_MARKER}:done` });
   });
   return posted;
 }

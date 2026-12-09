@@ -13,6 +13,7 @@ import { spendFinal } from "./spend.ts";
 import { pgDumpSchema, warehousePre, warehouseTail } from "./warehouse.ts";
 import { TASK_STEPS } from "./tasks.ts";
 import { importObligations } from "./effects.ts";
+import { openGate } from "./finish.ts";
 import { readerPositions, sourceScopes } from "./cursors.ts";
 import { importModuleStores } from "./modules.ts";
 import { localModulesFinal, localModulesTask } from "./local-modules.ts";
@@ -73,6 +74,8 @@ export const STEPS: ImportStep[] = [
   // After `modules`: the apps platform's import has put each app's own Access-list default in first.
   { name: "apps", stage: "tail", run: importApps },
   { name: "obligations", stage: "tail", run: importObligations },
+  // Last before reopen: agents that start then find the move still open, and wait on it instead of asking a chat.
+  { name: "gate", stage: "tail", run: openGate },
   { name: "archive", stage: "tail", run: archiveTail },
 ];
 

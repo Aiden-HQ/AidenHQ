@@ -15,6 +15,7 @@ import { AppHost, appsPlan, legacyApps, loadedApps, type AppPlan } from "./apps.
 import { carriedStates, type CarriedState } from "./credentials.ts";
 import { checkRelease } from "./decide.ts";
 import { importLegacy } from "./import.ts";
+import { postReport } from "./finish.ts";
 import { CI_RUNNERS } from "./settings.ts";
 import { LEGACY_RELEASE } from "./map.ts";
 import { ArchiveOut } from "./archive.ts";
@@ -186,6 +187,8 @@ export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
           return json(200, { ok: true, report: await serial(() => runStage(d, r)) });
         }
         if (url.pathname === "/signin-check") return json(200, { ok: true, failed: await serial(() => signinCheck(d)) });
+        // The report ends the move (it closes the gate agents wait on, which wakes them): only the kernel's own engine may do that.
+        if (url.pathname === "/report") return json(200, { ok: true, text: await serial(() => postReport(d.store, d.work)) });
         if (url.pathname === "/credentials") return json(200, { ok: true, carried: await serial(() => credentialsCheck(d)) });
         if (url.pathname === "/apps") {
           const r = AppsRequest.parse(await req.json());
@@ -203,7 +206,7 @@ export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
 }
 
 /** The CLI's side: one control request to the held kernel, waiting as long as the stage takes. */
-export async function askKernel(path: string, control: "/import" | "/signin-check" | "/credentials" | "/apps", body: unknown): Promise<unknown> {
+export async function askKernel(path: string, control: "/import" | "/signin-check" | "/credentials" | "/apps" | "/report", body: unknown): Promise<unknown> {
   // as: Bun's own fetch options (a Unix socket, no timeout), which the DOM type does not name.
   const res = await fetch(`http://kernel${control}`, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" }, unix: path, timeout: false } as RequestInit);
   const out = z.object({ ok: z.boolean().optional(), error: z.string().optional() }).loose().parse(await res.json());

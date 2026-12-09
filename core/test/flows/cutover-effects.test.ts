@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { importObligations, pgDumpSchema, type StepCtx } from "../../src/cutover/index.ts";
+import { importObligations, openGate, pgDumpSchema, postReport, settleDoubts, type DoubtFacts, type PullState, type StepCtx } from "../../src/cutover/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
+import { block } from "../../src/work/blockers.ts";
 import type { Executor, ReviewHook, ToolPorts } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
 import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
@@ -283,5 +284,82 @@ describe("cutover effects", () => {
       ["waiting:5", "decision", "Ship it?"],
     ]);
     expect((await s.w.q("select legacy_state, disposition from cutover.obligations order by key")).map((r) => [r.legacy_state, r.disposition])).toEqual([["channel_outbox", "imported"], ["digest", "imported"], ["digest", "imported"], ["waiting", "imported"], ["waiting", "imported"], ["waiting", "imported"]]);
+  });
+  test("wakes and reminders long past run late, one a minute apart, never together and never dropped", async () => {
+    const s = await setup();
+    const chat = await s.w.task(s.ada, { title: "chat" });
+    await channelChat(s.w.q, s.ada, chat);
+    const weeks = Date.now() - 21 * 86_400_000;
+    for (const [i, k] of ["a", "b"].entries()) s.mini.insert(KERNEL, "wakes", { key: k, task: "pc-task", agent: "pc-ada", cause: `check ${k}`, at: weeks + i, state: "open", job: null, until: weeks + i });
+    for (const n of ["day check one", "day check two"]) s.mini.insert(LANE, "lane_wakes", { agent: "ada", due_at: weeks, note: n, task: null, created_at: 1, fired_at: null, done_at: null });
+    await importObligations(s.ctx);
+    const wakes = await s.w.q("select key, due_at from core.wakes where key like 'import:wake:%' order by key");
+    const at = (k: string) => wakes.find((x) => x.key === `import:wake:${k}`)?.due_at.getTime() as number;
+    // Each late timed one follows the one before by a minute.
+    expect(at("b") - at("a")).toBe(60_000);
+    expect(at("a")).toBeLessThan(Date.now() + 5_000);
+    const due = (await s.w.q("select p.due_at from core.tasks t join core.pending p on p.task_id = t.id where t.title like 'day check%' order by t.title")).map((r) => r.due_at.getTime() as number);
+    expect(due).toHaveLength(2);
+    expect(due[1]! - due[0]!).toBe(60_000);
+    const [body] = await s.w.q("select body from core.tasks where title like 'day check one%'");
+    expect(body.body).toContain("it was due");
+  });
+
+  describe("an import's delivery doubts", () => {
+    const facts = (pulls: Record<string, PullState>): DoubtFacts => ({ pull: async (repo, q) => pulls["number" in q ? `${repo}#${q.number}` : `${repo}:${q.branch}`] ?? "none" });
+    const settle = (s: Setup, f: DoubtFacts) => settleDoubts({ store: s.w.core.store, writes: s.w.core.writes, work: s.ctx.work!, facts: f });
+    const doubt = (s: Setup, id: string, kind: string, args: unknown) => rec(s, { id, state: "unknown", kind, args });
+    const stateOf = async (s: Setup, id: string) => (await writeOf(s, id)).state;
+    const holderOf = async (s: Setup, id: string) => (await s.w.q("select status from core.tasks where id = $1", [(await writeOf(s, id)).wait_task]))[0].status;
+
+    test("a pull request that exists, a merge that happened and a closed task settle by proof; the rest stays the owner's", async () => {
+      const s = await setup();
+      const only = (branch: string) => ({ only: [{ repo: "o/r", branch, sha: "a".repeat(40) }] });
+      doubt(s, "opened", "github.pr", only("made"));
+      doubt(s, "never", "github.pr", only("lost"));
+      doubt(s, "merged", "github.merge", { prs: [{ repo: "o/r", number: 7, head: "b".repeat(40) }] });
+      doubt(s, "open-pr", "github.merge", { prs: [{ repo: "o/r", number: 8, head: "b".repeat(40) }] });
+      doubt(s, "finished", "paperclip_tasks.task_finish", { comment: "done" });
+      doubt(s, "other", "paperclip_tasks.task_comment", { body: "x" });
+      await importObligations(s.ctx);
+      expect(await s.w.q("select 1 from core.tasks where status = 'waiting_owner' and waiting_on->>'kind' = 'delivery'")).toHaveLength(6);
+      await s.w.q("update core.tasks set status = 'done' where id = $1", [s.task]);
+      expect(await settle(s, facts({ "o/r:made": "merged", "o/r#7": "merged", "o/r#8": "open" }))).toEqual({ settled: 5, kept: 1 });
+      expect(await Promise.all(["opened", "never", "merged", "open-pr", "finished", "other"].map((id) => stateOf(s, id)))).toEqual(["delivered", "failed", "delivered", "failed", "delivered", "unknown"]);
+      // The settled doubts' holders are closed, without waking anyone; the unproven one still waits on the owner.
+      expect(await Promise.all(["opened", "never", "other"].map((id) => holderOf(s, id)))).toEqual(["done", "done", "waiting_owner"]);
+      // The system's proof is the write's outcome, never sent again.
+      expect((await writeOf(s, "opened")).outcome).toMatchObject({ resolvedBy: "proof" });
+      expect(s.calls).toEqual([]);
+      expect(await settle(s, facts({}))).toEqual({ settled: 0, kept: 1 });
+    });
+
+    test("a vendor that cannot be read leaves the doubt for the next pass, and a pass without a code host asks nothing", async () => {
+      const s = await setup();
+      doubt(s, "p", "github.pr", { only: [{ repo: "o/r", branch: "b", sha: "a".repeat(40) }] });
+      await importObligations(s.ctx);
+      const down: DoubtFacts = { pull: async () => { throw new Error("GitHub said 502"); } };
+      expect(await settle(s, down)).toEqual({ settled: 0, kept: 1 });
+      expect(await settle(s, {})).toEqual({ settled: 0, kept: 1 });
+      expect(await stateOf(s, "p")).toBe("unknown");
+      expect(await settle(s, facts({ "o/r:b": "open" }))).toEqual({ settled: 1, kept: 0 });
+    });
+  });
+
+  test("the move's gate stays open until the report is posted, then frees the tasks blocked on it", async () => {
+    const s = await setup();
+    expect(await openGate(s.ctx)).toMatchObject({ imported: 0 });
+    await openGate(s.ctx);
+    const gates = await s.w.q("select id, status, assignee_user_id from core.tasks where title like 'The move to the new core is finishing'");
+    expect(gates).toHaveLength(1);
+    expect(gates[0]).toMatchObject({ status: "open", assignee_user_id: s.w.ownerId });
+    const waiting = await s.w.task(s.ada, { title: "waits for the move" });
+    const blocked = await s.w.tx((x) => block({ ...s.ctx.work!, tx: x.tx, ws: x.ws }, waiting, [gates[0].id], { actor: { kind: "agent", agent: s.ada, attempt: "x" as never }, authority: "external" }));
+    expect(blocked).toEqual({ ok: true });
+    expect(await s.w.q("select 1 from core.task_blockers where task_id = $1", [waiting])).toHaveLength(1);
+    await postReport(s.w.db.owner, s.ctx.work);
+    expect((await s.w.q("select status from core.tasks where id = $1", [gates[0].id]))[0].status).toBe("done");
+    expect(await s.w.q("select 1 from core.task_blockers where task_id = $1", [waiting])).toHaveLength(0);
+    expect((await s.w.q("select body->>'kind' k from core.inputs where task_id = $1", [waiting])).map((r) => r.k)).toContain("unblocked");
   });
 });

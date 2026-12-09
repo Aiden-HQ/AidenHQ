@@ -1,0 +1,122 @@
+import { z } from "zod";
+import type { CodeHost } from "../sandbox/index.ts";
+import { WorkspaceId, type TaskId } from "../kinds/index.ts";
+import type { Store } from "../store/index.ts";
+import { close, type WorkDeps } from "../work/index.ts";
+import type { Writes } from "../writes/index.ts";
+
+// A write that may have been sent before the cutover is imported `unknown` and held by a self-task that waits on the owner. The
+// owner cannot know either, so each is settled here from the system of record, keyed by the legacy kind the import kept in the
+// write's origin: a pull request that exists, a merge that happened, a task that is closed. Only a doubt no proof settles stays
+// the owner's. The pass reads every imported unknown write, so it settles a cutover's doubts however long ago they were imported.
+
+export type PullState = "open" | "merged" | "closed" | "none";
+export type DoubtFacts = {
+  /** The state of the pull request `repo#number`, or of the newest one whose head is `branch` (`none`: no pull request at all). */
+  pull?(repo: string, q: { number: number } | { branch: string }): Promise<PullState>;
+};
+
+const Row = z.object({ id: z.string(), kind: z.string(), args: z.unknown(), task_id: z.string().nullable(), status: z.string().nullable() });
+const Pushes = z.object({ only: z.array(z.object({ repo: z.string(), branch: z.string() })).min(1) });
+const Merges = z.object({ prs: z.array(z.object({ repo: z.string(), number: z.number().int() })).min(1) });
+const TERMINAL = new Set(["done", "cancelled"]);
+
+type Verdict = { outcome: "delivered" | "failed"; proof: string } | undefined;
+
+/** `delivered` when every state is `yes`, `failed` when none is, else undecided: a partly applied write is the owner's to look at. */
+function all<T>(states: T[], yes: (s: T) => boolean, said: { yes: string; no: string }): Verdict {
+  if (states.every(yes)) return { outcome: "delivered", proof: said.yes };
+  if (!states.some(yes)) return { outcome: "failed", proof: said.no };
+  return undefined;
+}
+
+async function judge(r: z.infer<typeof Row>, facts: DoubtFacts): Promise<Verdict> {
+  switch (r.kind) {
+    case "github.pr": {
+      const a = Pushes.safeParse(r.args);
+      if (!a.success || !facts.pull) return undefined;
+      const states = await Promise.all(a.data.only.map((p) => facts.pull?.(p.repo, { branch: p.branch }) ?? "none"));
+      return all(states, (s) => s !== "none", { yes: "a pull request exists for each branch", no: "no pull request exists for any of its branches" });
+    }
+    case "github.merge": {
+      const a = Merges.safeParse(r.args);
+      if (!a.success || !facts.pull) return undefined;
+      const states = await Promise.all(a.data.prs.map((p) => facts.pull?.(p.repo, { number: p.number }) ?? "none"));
+      return all(states, (s) => s === "merged", { yes: "each pull request is merged", no: "none of its pull requests is merged" });
+    }
+    // The finish named no task but its own: closed since means it took effect (an open task proves nothing either way).
+    case "paperclip_tasks.task_finish":
+      return r.status && TERMINAL.has(r.status) ? { outcome: "delivered", proof: `the task is ${r.status}` } : undefined;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Settles each imported write whose delivery is unknown that the system of record proves, and closes the self-task that held it.
+ * One that cannot be read (a vendor down, no code host) stays unknown and is tried again by the next pass.
+ */
+export async function settleDoubts(d: { store: Store; writes: Writes; work: WorkDeps; facts: DoubtFacts }): Promise<{ settled: number; kept: number }> {
+  const { rows } = await d.store.pool.query(
+    `select w.workspace_id, w.id, w.args, w.task_id, w.origin->'request'->>'kind' as kind, t.status
+     from core.writes w left join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
+     where w.state = 'unknown' and w.origin->>'kind' = 'import' and w.wait_task is not null order by w.created_at`,
+  );
+  let settled = 0;
+  let kept = 0;
+  for (const raw of rows) {
+    const ws = WorkspaceId.parse(raw.workspace_id);
+    const r = Row.parse({ ...raw, kind: raw.kind ?? "" });
+    try {
+      const v = await judge(r, d.facts);
+      if (!v) {
+        kept++;
+        continue;
+      }
+      await d.store.tx(async (tx) => {
+        const s = await d.writes.settleUnknown(tx, ws, r.id, v.outcome, v.proof);
+        // Someone else's word got there first: nothing left to settle.
+        if ("kind" in s) return;
+        if (s.waitTask) await close({ ...d.work, tx, ws }, s.waitTask as TaskId, "done", { kind: "system" }, { key: `import:doubt:${r.id}`, item: `import:doubt:${r.id}` });
+        settled++;
+      });
+    } catch (err) {
+      // One vendor's failed lookup never holds up the other doubts; the next pass reads this one again.
+      console.error(`cutover: settling the delivery of ${r.id} failed`, err);
+      kept++;
+    }
+  }
+  return { settled, kept };
+}
+
+const Pull = z.looseObject({ number: z.number().int(), state: z.string(), merged_at: z.string().nullable().optional(), head: z.looseObject({ ref: z.string() }).optional() });
+
+/** Pull-request facts over GitHub's REST as the install's own credential (`codeHost.as`, a read); an answer it cannot read throws. */
+export function githubDoubtFacts(d: { codeHost: Pick<CodeHost, "as">; fetchImpl?: typeof fetch; api?: string }): DoubtFacts {
+  const f = d.fetchImpl ?? fetch;
+  const api = d.api ?? "https://api.github.com";
+  const get = async (repo: string, path: string): Promise<{ status: number; json: unknown }> => {
+    const { token } = await d.codeHost.as(repo, "pulls");
+    const res = await f(`${api}/repos/${repo}${path}`, {
+      headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aidenhq" },
+      signal: AbortSignal.timeout(20_000),
+    });
+    return { status: res.status, json: await res.json().catch(() => undefined) };
+  };
+  const stateOf = (p: z.infer<typeof Pull>): PullState => (p.merged_at ? "merged" : p.state === "open" ? "open" : "closed");
+  return {
+    async pull(repo, q) {
+      if ("number" in q) {
+        const r = await get(repo, `/pulls/${q.number}`);
+        if (r.status === 404) return "none";
+        if (r.status !== 200) throw new Error(`GitHub said ${r.status} for ${repo}#${q.number}`);
+        return stateOf(Pull.parse(r.json));
+      }
+      // The head filter finds a closed or merged pull request after its branch is gone, as it keeps the head's label.
+      const r = await get(repo, `/pulls?state=all&per_page=5&head=${encodeURIComponent(`${repo.split("/")[0]}:${q.branch}`)}`);
+      if (r.status !== 200) throw new Error(`GitHub said ${r.status} for ${repo}'s pull requests on ${q.branch}`);
+      const found = z.array(Pull).parse(r.json).filter((p) => p.head?.ref === q.branch);
+      return found[0] ? stateOf(found[0]) : "none";
+    },
+  };
+}
