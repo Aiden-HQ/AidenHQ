@@ -19,6 +19,15 @@ const zoneOk = (z: string) => {
   }
 };
 const Answer = z.object({ timezone: z.string().refine(zoneOk, "a time zone"), events: z.array(z.object({ id: z.string(), start: z.string().refine((v) => !Number.isNaN(Date.parse(v)), "an instant or a date"), title: z.string(), all_day: z.boolean(), url: z.string().optional() })) });
+/** An instant written as local time in `zone` with its offset (`2026-12-09T09:30:00+04:00`); a date (an all-day event) stays as it is. Sources
+ * answer in the offset of the calendar each event came from, so every start is rendered in the one zone the card names. */
+export function inZone(start: string, zone: string): string {
+  if (!/T\d{2}:\d{2}/.test(start)) return start;
+  const f = new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "longOffset" });
+  const p = Object.fromEntries(f.formatToParts(new Date(start)).map((x) => [x.type, x.value]));
+  const off = (p.timeZoneName ?? "GMT").replace("GMT", "") || "+00:00";
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}${off}`;
+}
 const KEEP_MS = 5 * 60_000;
 type Today = NonNullable<Awaited<ReturnType<TodayPort["today"]>>>;
 
@@ -40,7 +49,7 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
       if (day?.success && day.data.events.length) {
         const open = await store.pool.query("select number, body from core.tasks where workspace_id = $1 and status in ('open', 'waiting_owner') and exists (select 1 from unnest($2::text[]) e where strpos(body, e) > 0)", [ws, day.data.events.map((e) => e.id)]);
         const prep = (id: string) => open.rows.find((r) => String(r.body).includes(id))?.number;
-        value = { timezone: day.data.timezone, events: day.data.events.map((e) => ({ ...e, ...(prep(e.id) === undefined ? {} : { prep: taskIdentifier(Number(prep(e.id))) }) })) };
+        value = { timezone: day.data.timezone, events: day.data.events.map((e) => ({ ...e, start: inZone(e.start, day.data.timezone), ...(prep(e.id) === undefined ? {} : { prep: taskIdentifier(Number(prep(e.id))) }) })) };
       }
       cache.set(ws, { at: now(), value });
       return value;

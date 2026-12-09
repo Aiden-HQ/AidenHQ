@@ -43,6 +43,8 @@ const Node = z.looseObject({
   state: z.string().nullish(),
   description: z.string().nullish(),
   createdAt: z.string().nullish(),
+  // Whether the base branch's rules (rulesets or branch protection) require this check for the PR; GitHub's own answer, never cached here.
+  isRequired: z.boolean().nullish(),
 });
 type Node = z.infer<typeof Node>;
 const Rollup = z.looseObject({ contexts: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(Node) }) }).nullish();
@@ -92,7 +94,7 @@ export const MergeState = z.looseObject({
 export type MergeState = z.infer<typeof MergeState>;
 type Pr = NonNullable<NonNullable<MergeState["repository"]>["pullRequest"]>;
 
-type Check = { name: string; status: string | null; kind: "run" | "status"; rank?: number; ok: boolean; success: boolean; pending: boolean; skipped: boolean; at?: string };
+type Check = { name: string; status: string | null; kind: "run" | "status"; required?: boolean; rank?: number; ok: boolean; success: boolean; pending: boolean; skipped: boolean; at?: string };
 
 const PASS = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 const PENDING = new Set(["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"]);
@@ -116,9 +118,12 @@ function contextChecks(rollup: Rollup): Check[] {
     const status = statusOf(n);
     const rank = rankOf(n);
     const at = n.completedAt ?? n.createdAt;
-    return [{ name, status, kind: kindOf(n), ...(rank === undefined ? {} : { rank }), ...(at ? { at } : {}), ok: status !== null && PASS.has(status), success: status === "SUCCESS", pending: status === null || PENDING.has(status), skipped: status === "SKIPPED" }];
+    return [{ name, status, kind: kindOf(n), ...(typeof n.isRequired === "boolean" ? { required: n.isRequired } : {}), ...(rank === undefined ? {} : { rank }), ...(at ? { at } : {}), ok: status !== null && PASS.has(status), success: status === "SUCCESS", pending: status === null || PENDING.has(status), skipped: status === "SKIPPED" }];
   });
 }
+
+/** The checks that gate a merge: the ones the base branch requires, informational ones (a non-required red `legacy-tree`) apart. A branch that requires none, or checks GitHub did not say, gates on every one. */
+const gating = (checks: Check[]): Check[] => (checks.some((c) => c.required === true) ? checks.filter((c) => c.required !== false) : checks);
 
 /** One judgement per name and kind: each name's newest run and newest status (a tie, or one with no rank, all stay, so the worst counts). */
 function latestChecks(checks: Check[]): Check[] {
@@ -216,7 +221,7 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
   if (!all.some((c) => isPrGateCheck(c.name)) && pr.baseRef?.target?.statusCheckRollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its base, so its aggregate gate can't be ruled out" };
   // The base's rollup has the PR's aggregate gate and the head's does not yet: its jobs are still running. A scheduled run's `nightly-required` on either is not the PR's gate.
   const gateComing = names(pr.baseRef?.target?.statusCheckRollup).some((n) => isPrGateCheck(n)) && !all.some((c) => isPrGateCheck(c.name));
-  const named = latestChecks(judgedRuns(all));
+  const named = latestChecks(judgedRuns(gating(all)));
   if (!named.length) return { do: "wait", why: "no checks on its head yet" };
   // Check names are set by whoever can push to the repo: counted, never quoted.
   const red = named.filter((c) => !c.ok && !c.pending);
@@ -231,7 +236,7 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
   switch (pr.mergeStateStatus) {
     case "CLEAN":
     case "HAS_HOOKS":
-    // Only an advisory context isn't green: every named one is, above.
+    // Only an informational (non-required) or advisory context isn't green: every gating one is, above.
     case "UNSTABLE":
       return review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "merge", method, via: path.queue ? "queue" : "direct" };
     case "DIRTY":
@@ -253,10 +258,11 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
   }
 }
 
-/** A PR head's checks by name as the merge rule judges them (each name's newest run that judged the head), as pr_state shows them. The aggregate gate with no run that judged the head (its newest was skipped or cancelled, no run replacing it) is shown pending: `decide` waits on it, so a reader that only looks at `checks` (Ship's CI facts) must see a check still to finish, never a green head. */
-export function checksOf(pr: Pr): { name: string; status: string | null }[] {
+/** A PR head's checks by name as the merge rule judges them (each name's newest run that judged the head), as pr_state shows them; `required: false` marks an informational one (the base branch does not require it), which no merge waits on. The aggregate gate with no run that judged the head (its newest was skipped or cancelled, no run replacing it) is shown pending: `decide` waits on it, so a reader that only looks at `checks` (Ship's CI facts) must see a check still to finish, never a green head. */
+export function checksOf(pr: Pr): { name: string; status: string | null; required?: false }[] {
   const all = contextChecks(rollupOf(pr)).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status"));
-  const named: { name: string; status: string | null }[] = latestChecks(judgedRuns(all)).map((c) => ({ name: c.name, status: c.status ?? null }));
+  const gates = new Set(gating(all));
+  const named: { name: string; status: string | null; required?: false }[] = latestChecks(judgedRuns(all)).map((c) => ({ name: c.name, status: c.status ?? null, ...(gates.has(c) ? {} : { required: false as const }) }));
   // The aggregate is unsettled exactly when some spelling is on the head and no run of it survived judgement (judgedCheck's undefined).
   if (all.some((c) => isGateCheck(c.name)) && !judgedCheck(all, GATE_CHECK)) named.push({ name: GATE_CHECK, status: "PENDING" });
   return named;

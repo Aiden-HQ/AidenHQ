@@ -170,14 +170,17 @@ export type OwnerTool = {
 
 /** One typed tool: its handler sees the parsed input. */
 export function ownerTool<S extends z.ZodObject>(d: { name: OwnerToolName; description: string; input: S; access: OwnerTool["access"]; run(c: ToolCtx, a: z.infer<S>): Promise<ToolOut | Refusal> }): OwnerTool {
+  // Strict, so an argument the tool doesn't take is refused (and the MCP server advertises that), never dropped: a call that passed
+  // `instructions` to a tool whose text is `description` started an empty task.
+  const input = d.input.strict();
   return {
     name: d.name,
     description: d.description,
-    input: d.input,
+    input,
     access: d.access,
     run(c, a) {
-      const parsed = d.input.safeParse(a);
-      return parsed.success ? d.run(c, parsed.data) : Promise.resolve(refuse("invalid_input", parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")));
+      const strict = input.safeParse(a);
+      return strict.success ? d.run(c, d.input.parse(a)) : Promise.resolve(refuse("invalid_input", strict.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")));
     },
   };
 }

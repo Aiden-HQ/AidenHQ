@@ -333,9 +333,10 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         // A task keeps the total of what is pruned, so its spend cap holds however old its calls are. The delete and the
         // sum are one statement, so two passes never count the same row twice.
         await w.tx.query(
-          `with gone as (delete from core.spend where workspace_id = $1 and status <> 'reserved' and at < $2 returning attempt_id, cost_usd)
+          // An estimate was never a price: it rolls up as nothing, so a row retention reaches before the reconciler does never counts.
+          `with gone as (delete from core.spend where workspace_id = $1 and status <> 'reserved' and at < $2 returning attempt_id, cost_usd, status)
            insert into core.task_spend_pruned (workspace_id, task_id, usd)
-           select $1, a.task_id, sum(coalesce(g.cost_usd, 0)) from gone g join core.attempts a on a.workspace_id = $1 and a.id = g.attempt_id group by a.task_id
+           select $1, a.task_id, sum(case when g.status = 'estimated' then 0 else coalesce(g.cost_usd, 0) end) from gone g join core.attempts a on a.workspace_id = $1 and a.id = g.attempt_id group by a.task_id
            on conflict (workspace_id, task_id) do update set usd = core.task_spend_pruned.usd + excluded.usd`,
           [ws, record],
         );

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { AgentId, AttemptId, type AttemptRef, Authority, errText, isMap, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
-import { appOf, planNeed, type AppMints } from "./app-account.ts";
+import { appOf, LACKED, lacks, planNeed, type AppMints } from "./app-account.ts";
 import type { CredentialStore } from "./credentials.ts";
 import { TOKEN_SLOT, type Credentials } from "./host-api.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
@@ -468,6 +468,11 @@ export function createExecutor(d: Deps): Executor {
         const shown = redact(text).slice(0, 300);
         // A refused App reads its installation again before the next filing chooses who sends.
         if (app && (res.status === 401 || res.status === 403)) d.mints?.[app.identity]?.forget(app.target);
+        // A token short of a permission is told once per target (the next such write is refused when filed), in words that name what is missing.
+        if (app && i === 0 && LACKED.test(`${res.status} ${text}`)) {
+          d.mints?.[app.identity]?.refused?.(app.target, app.permissions);
+          return failed(`the vendor refused the write: ${res.status} ${shown} (${lacks(app)})`);
+        }
         if (i === 0 && (definiteRefusal(res.status) || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`);
         return { outcome: "unknown", why: `the vendor answered ${res.status} to request ${i}: ${shown}`, sent };
       }

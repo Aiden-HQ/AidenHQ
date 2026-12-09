@@ -111,7 +111,7 @@ export function computersOpts(env: Env, o: { vault: ReturnType<typeof fileVault>
   const listed = (repo: string) => {
     const at = repo.toLowerCase();
     if (at === o.instanceRepo()?.toLowerCase()) return false;
-    return repo.startsWith("local/") || o.agentsOrgs().some((org) => repo.startsWith(`${org}/`)) || at === o.productRepo()?.toLowerCase() || (o.listed?.() ?? []).some((r) => r.toLowerCase() === at);
+    return repo.startsWith("local/") || o.agentsOrgs().some((org) => at.startsWith(`${org.toLowerCase()}/`)) || at === o.productRepo()?.toLowerCase() || (o.listed?.() ?? []).some((r) => r.toLowerCase() === at);
   };
   return {
     launcher: { url, boxUrl, key: () => readFileSync(keyFile, "utf8").trim() },

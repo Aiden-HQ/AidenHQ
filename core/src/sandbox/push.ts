@@ -248,7 +248,14 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     const defaultBranch = await d.codeHost.defaultBranch(repo);
     const mb = await git.mergeBase(repo, head, defaultBranch);
     const bases = [mb, ...(remoteBefore && remoteBefore !== mb ? [remoteBefore] : [])];
-    const [changes, defaultTip] = await Promise.all([git.publishes(repo, head, bases, DIFF_MAX), git.resolve(repo, `refs/heads/${defaultBranch}`)]);
+    const [own, defaultTip] = await Promise.all([git.publishes(repo, head, [mb], DIFF_MAX), git.resolve(repo, `refs/heads/${defaultBranch}`)]);
+    // The branch's own earlier changes that the head no longer differs from the default branch in (put back as the default has
+    // them) are still reviewed. Only paths the branch itself changed count: a merge of the default branch brings in changes
+    // nobody on this branch wrote, which neither review nor size should carry.
+    const earlier = remoteBefore ? (await git.publishes(repo, remoteBefore, [await git.mergeBase(repo, remoteBefore, defaultBranch)], 0)).files.filter((f) => !own.files.includes(f)) : [];
+    // The paths always count for the publish rules; only the patch text is capped.
+    const back = remoteBefore && earlier.length ? await git.publishes(repo, head, [remoteBefore], Math.max(0, DIFF_MAX - own.diff.length), earlier) : undefined;
+    const changes = back ? { files: [...own.files, ...back.files], diff: own.diff + back.diff, cut: own.cut || back.cut } : own;
     const instanceRepo = d.scope.instanceRepo(), productRepo = d.scope.productRepo();
     const state = {
       agentsOrgs: d.scope.agentsOrgs(),
