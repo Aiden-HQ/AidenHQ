@@ -66,7 +66,8 @@ test("late stamp after reclaim touches nothing", async () => {
   const gate = new Promise<void>((r) => (lateHeaders = r));
   or.reply({ headersGate: gate, headers: { "x-generation-id": "gen-late" }, events: answer("one", { cost: 0.01 }) }, { events: answer("two", { cost: 0.02 }) });
   const first = step("model#1", { schema: Turn, estimateUsd: 0.5, call: modelCall(models, req("m"), ports(db.store, a.ref.ws)) });
-  await until("try 1's reservation", async () => (await db.store.tx((tx) => tx.query("select 1 from core.spend where workspace_id = $1", [a.ref.ws]))).rows.length === 1);
+  // Try 1 has reserved and reached the server (which hands it the gated reply) before try 2 starts.
+  await until("try 1's request", async () => or.requests.length === 1);
   const second = await step("model#1", { schema: Turn, estimateUsd: 0.5, call: modelCall(models, req("m"), ports(db.store, a.ref.ws)) });
   expect(second).toMatchObject({ kind: "final", text: "two" });
   const mid = await rows(db.store, a.ref.ws);
