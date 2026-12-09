@@ -732,6 +732,10 @@ async function onGithub(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise
   return out;
 }
 
+/** What the current work pass left (one pass at a time runs on Ship's own subscription): a full page asks for another pass at
+ *  once, unless something in it failed (the tick then tries again, so a failing read never loops). Reset as each pass starts. */
+export const pass = { more: false, failed: false };
+
 /** Most pending events one work pass takes: each may read GitHub. */
 const PENDING_PER_PASS = 50;
 /** The effects after which a pass takes no more pending events. */
@@ -750,10 +754,14 @@ export async function drainPending(q: Query, ctx: HostApi, position: string, cfg
     and not exists (select 1 from pending o where o.repo = p.repo and o.number = p.number and o.position::bigint < p.position::bigint and o.ready_at > now())
     order by position::bigint, repo, number limit ${PENDING_PER_PASS}`);
   const stuck = new Set<string>();
+  if (rows.length === PENDING_PER_PASS) pass.more = true;
   for (const r of rows) {
     const repo = String(r.repo), n = Number(r.number), key = prKey(repo, n);
     // Room for the rounds after, and within a reply's 500 effects (a round may add dozens).
-    if (!roomFor(ctx) || out.length >= PENDING_EFFECTS) break;
+    if (!roomFor(ctx) || out.length >= PENDING_EFFECTS) {
+      pass.more = true;
+      break;
+    }
     if (stuck.has(key)) continue;
     // Each item's reads come before its writes (the opening's facts, a hand-off's access and fork, a start's state), so a read
     // that fails leaves nothing half done; the item waits a minute, as a vendor failure in the tick's other parts does.
@@ -764,6 +772,7 @@ export async function drainPending(q: Query, ctx: HostApi, position: string, cfg
       out.push(...mine.map((x) => ({ ...x, position })));
     } catch (err) {
       stuck.add(key);
+      pass.failed = true;
       // A third failure drops the event, as the kernel poisons an event a handler fails three times, so the PR's later events go on.
       const why = err instanceof Error ? err.message.slice(0, 300) : String(err);
       // GitHub's budget is used up until a known reset: the event waits for it, and no try is counted (as the kernel parks a subscription).
@@ -803,11 +812,12 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, extr
   // A replay returns what the first delivery owed, except Ship's own writes once it is paused: the kill switch holds them.
   const stored = (effects: unknown) => Stored.parse(effects).filter((x) => !(cfg.paused && x.kind === "call"));
   const run = (e: { position: string; raw: unknown }, { query: q }: { query: Query }) => fn(q, ctx, e.raw, cfg);
+  if (handler === "on_ship") Object.assign(pass, { more: false, failed: false });
   // The work pass (the tick, `ship.due`, and the outcomes riding its subscription) reads GitHub: each event commits on its own and a
   // batch past the event budget hands the rest back (deliverEach). The event handlers are database work only: one transaction.
   const out = handler === "on_ship" ? await deliverEach(ctx, events, stored, run) : await deliverBatch(ctx, events, stored, run);
   // The work pass asks for another only when it ran out of room or an outcome it heard put a PR off; else the tick takes what is
   // left (a PR put off in a repo Ship no longer works, or while it is paused, would otherwise ask again at once, forever).
-  const asks = handler !== "on_ship" || !roomFor(ctx) || events.some((e) => z.object({ kind: z.literal("call.outcome") }).loose().safeParse(e.raw).success);
+  const asks = handler !== "on_ship" || !roomFor(ctx) || (pass.more && !pass.failed) || events.some((e) => z.object({ kind: z.literal("call.outcome") }).loose().safeParse(e.raw).success);
   return asks ? [...out, ...(await wake(ctx.db.query, events.at(-1)?.position))] : out;
 }

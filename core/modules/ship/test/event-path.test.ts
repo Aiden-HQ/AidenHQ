@@ -40,3 +40,36 @@ test("a burst of feed events across many PRs costs milliseconds each, and the wo
   const read = (await h.asked()).slice(before).map((a) => Number(a.number));
   expect([...new Set(read)].sort()).toEqual(numbers);
 });
+
+const due = (h: ShipWorld, position: number) => h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.due", actor: { kind: "system" }, body: {} }] }, 30_000, {});
+const emits = (v: unknown) => (Array.isArray(v) ? v : []).filter((e) => typeof e === "object" && e !== null && "kind" in e && e.kind === "emit").length;
+
+test("a pass that rounds a full page asks for the next at once, and the last page asks for none", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  const numbers = Array.from({ length: 25 }, (_, k) => 500 + k);
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head, handed_by, rounded_at) select $1, n, 'active', 'label', 'h1', 'maya', 'epoch' from unnest($2::int[]) as n", [REPO, numbers]);
+  const first = await due(h, 70_000);
+  if (!("ok" in first)) throw new Error(first.why);
+  expect(emits(first.value)).toBe(1);
+  const second = await due(h, 70_001);
+  if (!("ok" in second)) throw new Error(second.why);
+  expect(emits(second.value)).toBe(0);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.adoptions where rounded_at = 'epoch'")).rows[0]?.n).toBe(0);
+});
+
+test("an opening that waits while Ship is paused is adopted once Ship resumes", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ task: "t1", checks: { state: "pending", failing: 0 } });
+  const opened = { position: "71000", source: "github", kind: "pull_request.opened", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, author: "aidenhq", data: { number: 600, head: "h1" } } };
+  const r = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened] }, 30_000, {});
+  if (!("ok" in r)) throw new Error(r.why);
+  await h.setting("ship_paused", true);
+  await due(h, 71_001);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending")).rows[0]?.n).toBe(1);
+  await h.setting("ship_paused", false);
+  await due(h, 71_002);
+  expect((await h.db.owner.pool.query("select state, via from mod_ship.adoptions where number = 600")).rows).toEqual([{ state: "active", via: "task" }]);
+});

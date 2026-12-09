@@ -14,7 +14,7 @@ import { retryAtOf, z } from "@aidenhq/core-sdk";
 import { CLOSE, DELETE_BRANCH, NOTE, readFacts, sweepPage } from "./codehost.ts";
 import { health, passKey } from "./health.ts";
 import { effective } from "./settings.ts";
-import { again, call, drainPending, MERGE_WAIT, PUT_OFF, QUIET_MARKER, type Cfg, type Effect, type Query } from "./subscriber.ts";
+import { again, call, drainPending, MERGE_WAIT, pass, PUT_OFF, QUIET_MARKER, type Cfg, type Effect, type Query } from "./subscriber.ts";
 
 const DAILY = "20 hours";
 const WAITING_PER_TICK = 20;
@@ -171,6 +171,8 @@ async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt:
   const unreached = async (prs: { repo: string; number: number }[]) => void (await q(`update adoptions set rounded_at = ${PUT_OFF} where (repo, number) in (select * from unnest($1::text[], $2::int[]))`, [prs.map((p) => p.repo), prs.map((p) => p.number)]));
   // In the order picked (a round can be cut short by the call's room, subscriber.ts `again`): the longest waiting first.
   rows.sort((x, y) => (x.prior === null ? -1 : y.prior === null ? 1 : new Date(String(x.prior)).getTime() - new Date(String(y.prior)).getTime()));
+  // A full page with no failure leaves more to round now: the pass asks for another (`pass.more`).
+  if (rows.length === WAITING_PER_TICK) pass.more = true;
   const putOff = new Set(rows.filter((r) => r.prior !== null && new Date(String(r.prior)).getTime() === 0).map((r) => `${String(r.repo)}#${String(r.number)}`));
   return each("the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), async (pr) => {
     try {
@@ -178,18 +180,21 @@ async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt:
     } catch (err) {
       // A round an event put off stays due when its read fails (a held PR is rounded only while put off): the next pass tries again.
       if (putOff.has(`${pr.repo}#${pr.number}`)) await unreached([pr]);
+      // A failing round asks for no pass at once: the tick tries it again.
+      pass.failed = true;
       throw err;
     }
   }, halt, unreached);
 }
 
-/** The tick's handler, and `ship.due`'s (`asked`: the event handlers' ask, which runs no daily duty): the pending events land
- *  even while Ship is paused (stops, drafts, closes); nothing else runs then. Its effects stay within a subscriber reply's 500
+/** The tick's handler, and `ship.due`'s (`asked`: the event handlers' ask, which runs no daily duty); nothing runs while Ship
+ *  is paused. Its effects stay within a subscriber reply's 500
  *  (a daily duty pages: what it leaves is due on the next tick). */
 export async function onTick(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg, asked = false): Promise<Effect[]> {
   const position = z.object({ position: z.string() }).loose().parse(raw).position;
+  // Paused, nothing runs and the pending events wait (an opening or a hand-off adopts once Ship resumes, as it would have).
+  if (cfg.paused) return [];
   const pending = await drainPending(q, ctx, position, cfg);
-  if (cfg.paused) return pending;
   const halt: Halt = {};
   const out = [...pending, ...(await waiting(q, ctx, position, cfg, halt))];
   if (asked) return out;
