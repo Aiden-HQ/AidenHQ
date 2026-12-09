@@ -63,6 +63,9 @@ async function setup(o: { review?: ReviewHook; botFirst?: boolean; botRefuses?: 
       const r = await lw.q("select task_id from core.summon_claims where state = 'filed' order by opened_at");
       return r.length >= n ? r : undefined;
     });
+    // The router holds a line's input for its debounce (5 s) so the assignee's first attempt reads them all: the clock moves past it.
+    lw.clock.offsetMs += 6_000;
+    await lw.core.pass();
     return z.string().parse(rows.at(-1)?.["task_id"]) as TaskId;
   };
   const writes = (tool: string) => lw.q("select connection, tool, account, args, state, agent_id, rules from core.writes where tool = $1 order by created_at", [tool]);
