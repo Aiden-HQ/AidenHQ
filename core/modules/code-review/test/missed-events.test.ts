@@ -118,6 +118,21 @@ test("a PR comment holding several answers closes each, and a title names a find
   expect(await rows(h, `select id, outcome from ${T}.findings order by id`)).toEqual([{ id: "f1", outcome: "fixed" }, { id: "f2", outcome: "dismissed" }, { id: "f3", outcome: "fixed" }]);
   expect(out).toContainEqual(expect.objectContaining({ tool: "github_commit_status", args: expect.objectContaining({ state: "success" }) }));
 });
+// A title names a finding only whole and unambiguously: a sentence that starts with it, or a title two open findings share, closes nothing.
+test("an answer by title closes nothing when the title only starts a sentence or two open findings share it", async () => {
+  h = await fresh({ code_review: WATCHED }, FILES, {}, { pr: null });
+  await deliver(h, event("pull_request.opened", pr(7, A)));
+  const [t] = await newRuns(h);
+  const run = t!.markers[0]!.replace("review:", "");
+  const f = (id: string, title: string) => ({ id, severity: "important", path: "src/untouched.ts", line: 9, title, why: "w", evidence: "e" });
+  await finishCheck(h, run, { findings: [f("g1", "null check"), f("g2", "twin finding"), f("g3", "twin finding")] });
+  await postOutcome(h, run);
+  const top = (text: string) => event("issue_comment.created", { number: 7, pr: true, author_kind: "outside" }, { author: "dev", text });
+  await deliver(h, top("fixed: 900cb9085 null check was never the problem here\n\nfixed: 900cb9085 twin finding: done"));
+  expect(await rows(h, `select outcome from ${T}.findings where outcome is not null`)).toEqual([]);
+  await deliver(h, top("fixed: 900cb9085 Null check: guarded."));
+  expect(await rows(h, `select id, outcome from ${T}.findings where outcome is not null`)).toEqual([{ id: "g1", outcome: "fixed" }]);
+});
 // A finding off the diff sits only in the review's body: it has no thread, so it is answered, and rechecked at the next push, by id.
 test("a finding posted only in the review body is answered by a PR comment naming its id, and the next push's recheck carries it", async () => {
   const both = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE], on_push: [GATE] } } }] };
