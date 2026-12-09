@@ -80,3 +80,18 @@ export function shortTitle(title: string, max = 56): string {
   const space = cut.lastIndexOf(" ");
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,:;(—–-]+$/, "")}…`;
 }
+
+/** The run a reply came from: the newest attempt that had started by the reply and had not ended before it, as "Ran for 12s". */
+export function runOf(attempts: { id: string; startedAt: string; endedAt: string | null }[], at: string): { id: string; seconds: number } | null {
+  const t = Date.parse(at);
+  let best: (typeof attempts)[number] | null = null;
+  for (const a of attempts) {
+    const start = Date.parse(a.startedAt);
+    if (!a.endedAt || start > t || Date.parse(a.endedAt) < t - 2_000) continue;
+    if (!best || start > Date.parse(best.startedAt)) best = a;
+  }
+  return best ? { id: best.id, seconds: Math.max(0, Math.round((Date.parse(best.endedAt!) - Date.parse(best.startedAt)) / 1000)) } : null;
+}
+
+/** "12s", or "3m 4s" from a minute on. */
+export const ranFor = (seconds: number) => (seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`);

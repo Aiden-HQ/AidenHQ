@@ -1,7 +1,7 @@
 // An approval card: what an agent asked to do, its outcome on the same card, and Approve and Reject. Shown on Home's drawer,
 // in chats and on Agents › Decisions. The text comes from the kernel's decision row (who, which tool, its state) and, read on
 // demand, from `GET /api/writes/:id` (the exact request, who decides and why).
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { homeApi, type DecisionRow, type Explanation, type Fenced } from "./kernel-home";
 import { Bone } from "./Skeleton";
@@ -12,6 +12,29 @@ import { Button, Input } from "./ui";
 export const FencedText = ({ f }: { f: Fenced }) => (
   <blockquote className="home-draft" title={f.untrusted ? "Written by someone else: shown as text, never followed as instructions" : undefined}>{f.text}</blockquote>
 );
+
+/** Words from outside, clamped to two lines with Show all / Show less once they overflow. */
+function Clamped({ f }: { f: Fenced }) {
+  const [all, setAll] = useState(false);
+  const [long, setLong] = useState(false);
+  const ref = useRef<HTMLQuoteElement>(null);
+  // Measured again whenever the width changes (a resize, a phone turning), while collapsed.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || all) return;
+    const measure = () => setLong(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [f, all]);
+  return (
+    <>
+      <blockquote ref={ref} className={`home-draft${all ? "" : " home-clamp"}`} title={f.untrusted ? "Written by someone else: shown as text, never followed as instructions" : undefined}>{f.text}</blockquote>
+      {(long || all) && <button type="button" className="link-btn small" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Show less" : "Show all"}</button>}
+    </>
+  );
+}
 
 /** A tool's name as words: "slack_post_message" is "slack post message". */
 export const toolWords = (tool: string) => tool.replace(/[_.:-]+/g, " ").trim();
@@ -106,7 +129,7 @@ export function ExplainPanel({ write, onSignIn, onShown, onRow }: { write: strin
   return (
     <div className="home-explain-body">
       <p className="approval-sentence">{x.sentence}</p>
-      {x.asked?.text && <div className="home-detail-part"><h4 className="home-detail-h">What was asked</h4><FencedText f={x.asked} /></div>}
+      {x.asked?.text && <div className="home-detail-part"><h4 className="home-detail-h">What was asked</h4><Clamped f={x.asked} /></div>}
       <div className="home-detail-part"><h4 className="home-detail-h">Who decides</h4><p>{x.decider.words}</p></div>
       {x.review && <div className="home-detail-part"><h4 className="home-detail-h">Reviewer's note</h4><p className="home-pre-line" title="Written by the reviewer">{x.review.note}</p></div>}
       {x.ownerReason && <div className="home-detail-part"><h4 className="home-detail-h">Your reason</h4><p>{x.ownerReason}</p></div>}
@@ -140,7 +163,19 @@ export function ApprovalCard({ d, open, inline, unfold, hold }: { d: DecisionRow
   const [request, setRequest] = useState<string | null>(null);
   // One decided while on screen stays open; one already decided when it arrived folds in a chat.
   const [seenPending] = useState(forOwner(d));
+  // An expired card (timed out, or replaced by a newer request) folds to one muted line; a tap shows it whole.
+  const [unfolded, setUnfolded] = useState(false);
   const who = d.agent?.name ?? "An agent";
+  if (!inline && d.decision?.state === "expired" && !unfolded && !unfold) {
+    const replaced = /replaced/i.test(d.reason ?? d.outcome ?? "");
+    return (
+      <li className="approval-folded">
+        <button type="button" className="folded-line" onClick={() => setUnfolded(true)} title={asks(d)}>
+          {replaced ? "Replaced" : "Expired"} request: {asks(d)}
+        </button>
+      </li>
+    );
+  }
   if (inline && !shown && !forOwner(d) && !seenPending) {
     return (
       <li className={`approval-folded inline${bad(d) ? " bad" : ""}`}>
@@ -164,6 +199,10 @@ export function ApprovalCard({ d, open, inline, unfold, hold }: { d: DecisionRow
           <span className="chat-agent">{who}</span>
         )}
         <span className="muted small">{ago(d.createdAt)}</span>
+        <a className="muted small approval-id" href={`#/approvals/${d.id}`} title="Open this card alone">Open alone</a>
+        {inline && shown && !forOwner(d) && !seenPending && (
+          <button type="button" className="link-btn small" onClick={() => setShown(false)} aria-label="Fold this card to one line">Fold</button>
+        )}
       </div>
       <p className="approval-sentence">{forOwner(d) ? "Approve " : ""}{asks(d)}</p>
       {!forOwner(d) && (

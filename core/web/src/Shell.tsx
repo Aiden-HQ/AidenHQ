@@ -11,6 +11,7 @@ import { openAsk, useAskOpen } from "./AskAiden";
 import type { C, Of } from "./kernel";
 import { takesChat, type RosterAgent } from "./kernel-agents";
 import type { ModuleRow } from "./kernel-modules";
+import { appsApi } from "./modules/apps-platform/apps-api";
 import { Face, Kbd } from "./ui";
 import { Icon, isIcon, type IconName } from "./ui/icons";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
@@ -308,6 +309,14 @@ export function Palette({ open, onClose, go, roster, onNewTask, tasks = [] }: { 
     void Promise.all(roster.filter(takesChat).map((a) => chatApi.chats(a.key).then((c) => c.earlier.map((e) => ({ agent: a, id: e.task.id, title: e.task.title })), () => []))).then((rows) => live && setEarlier(rows.flat()));
     return () => void (live = false);
   }, [open, roster]);
+  // The apps the apps platform runs, read each time the palette opens (none when that module is off).
+  const [apps, setApps] = useState<{ name: string; title?: string }[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    appsApi.list().then((d) => live && setApps(d.apps), () => live && setApps([]));
+    return () => void (live = false);
+  }, [open]);
   const entries = useMemo<Entry[]>(() => {
     if (!open) return [];
     const nav = (hash: string) => () => (onClose(), go(hash));
@@ -324,10 +333,11 @@ export function Palette({ open, onClose, go, roster, onNewTask, tasks = [] }: { 
       ...roster.filter(takesChat).map((a) => ({ id: `a-${a.key}`, kind: "Teammate", label: a.name, icon: "agents" as const, run: nav(`#/agents/t/${a.key}`) })),
       ...roster.filter((a) => !takesChat(a)).map((a) => ({ id: `a-${a.key}`, kind: "Agent", label: a.name, icon: "agents" as const, run: nav(`#/agents/all/${a.key}`) })),
       ...earlier.map((c) => ({ id: `chat-${c.id}`, kind: "Chat", label: c.title, hint: c.agent.name, icon: "chat" as const, run: nav(`#/agents/t/${c.agent.key}/c/${c.id}`) })),
+      ...apps.map((a) => ({ id: `app-${a.name}`, kind: "App", label: a.title || a.name, icon: "apps" as const, run: nav(`#/agents/m/apps/${a.name}`) })),
       ...modules.map((m) => ({ id: `m-${m.name}`, kind: "Module", label: m.title || m.name, hint: m.description, icon: "modules" as const, run: nav(`#/agents/modules/${m.name}`) })),
       { id: "help", kind: "Go to", label: "Keyboard shortcuts", icon: "help", run: nav("#/help") },
     ];
-  }, [open, roster, earlier, go, onClose, onNewTask, tasks, theme]);
+  }, [open, roster, earlier, apps, go, onClose, onNewTask, tasks, theme]);
 
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase();

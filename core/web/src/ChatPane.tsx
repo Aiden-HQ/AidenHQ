@@ -6,7 +6,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { AnswerForm } from "./AnswerForm";
 import { ApprovalCard } from "./ApprovalCard";
 import { CloseIcon } from "./components";
-import { agentReplies, addDelta, foldNotes, lineOf, liveOf, prefixOf, shortTitle, type Line, type Stream } from "./conversation";
+import { agentReplies, addDelta, foldNotes, lineOf, liveOf, prefixOf, ranFor, runOf, shortTitle, type Line, type Stream } from "./conversation";
 import { useEvents } from "./events";
 import { takesChat } from "./kernel-agents";
 import { StaleAnswer } from "./kernel-tasks";
@@ -188,11 +188,11 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
         return (
           <div key={"type" in l ? l.key : l.id} className="conv-item">
             {sep && <div className="day-sep">{dayLabel(at)}</div>}
-            {"type" in l ? <NoteFold lines={l.items} from={l.at} until={l.until} prefix={prefix} /> : <LineView l={l} mates={mates} prefix={prefix} notRight={notRight} />}
+            {"type" in l ? <NoteFold lines={l.items} from={l.at} until={l.until} prefix={prefix} /> : <LineView l={l} mates={mates} prefix={prefix} notRight={notRight} run={l.who === "agent" ? runOf(thread?.attempts ?? [], l.at) : null} />}
           </div>
         );
       }),
-    [lines, mates, prefix, notRight],
+    [lines, mates, prefix, notRight, thread?.attempts],
   );
 
   const head = (
@@ -206,6 +206,9 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
         <button className="btn" disabled={settling} onClick={() => void settle(!thread.chat!.settled)} title={thread.chat.settled ? "Back to the active chats" : "Out of the active chats until something is said on it"}>
           {thread.chat.settled ? "Bring back" : compact ? "Archive" : "Settle"}
         </button>
+      )}
+      {thread && thread.attempts.length > 0 && !compact && (
+        <a className="btn last-run-btn" href={`#/r/${thread.attempts[0]!.id}`} title="The trace of this chat's latest run">Last run</a>
       )}
       {thread && (
         <button className={`btn details-btn${sheet ? " on" : ""}`} aria-expanded={sheet} onClick={() => setSheet(!sheet)} title="State, delegated work and files">
@@ -385,7 +388,7 @@ export function NewChat({ agent, mobile, mates, onSignIn, started }: Pick<Chat, 
 
 // ------------------------------------------------------------------ lines
 
-const LineView = memo(function LineView({ l, mates, prefix, notRight }: { l: Line; mates: Mate[]; prefix: string; /** Files a correction on this reply (a live chat's agent replies only). */ notRight?: (reply: string, text: string) => Promise<unknown> }) {
+const LineView = memo(function LineView({ l, mates, prefix, notRight, run }: { run: { id: string; seconds: number } | null; l: Line; mates: Mate[]; prefix: string; /** Files a correction on this reply (a live chat's agent replies only). */ notRight?: (reply: string, text: string) => Promise<unknown> }) {
   const [expanded, setExpanded] = useState(false);
   const [fixing, setFixing] = useState(false);
   const [fix, setFix] = useState("");
@@ -424,6 +427,7 @@ const LineView = memo(function LineView({ l, mates, prefix, notRight }: { l: Lin
         )}
       </div>
       {long && <button className="link-btn small" onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show more"}</button>}
+      {run && <a className="run-line muted small" href={`#/r/${run.id}`} title="Open this run's steps">Ran for {ranFor(run.seconds)} ›</a>}
       {l.who === "agent" && notRight && !l.corrected && (
         <>
           <div className="msg-actions">
@@ -541,6 +545,7 @@ function Details({ thread, go }: { thread: Thread; go: (h: string) => void }) {
       <dl className="panel-context" aria-label="Context">
         <div><dt>State</dt><dd>{{ working: "working", queued: "queued", failed: "stopped", asking: "waiting for you", idle: "idle" }[state]}</dd></div>
         <div><dt>On you</dt><dd className={onYou ? "needs" : ""}>{onYou || "nothing"}</dd></div>
+        {thread.attempts.length > 0 && <div className="panel-run"><dt>Run</dt><dd><a href={`#/r/${thread.attempts[0]!.id}`} onClick={(e) => (e.preventDefault(), go(`#/r/${thread.attempts[0]!.id}`))}>the latest</a></dd></div>}
         {thread.parentRef && <div className="wide"><dt>From</dt><dd>{link(thread.parentRef)}</dd></div>}
       </dl>
       {thread.children.length > 0 && (
@@ -758,6 +763,7 @@ export function Composer({ initialText, onSeeded, placeholder, draftKey, mobile,
       {note && (
         <div className="composer-note" role="status" onClick={() => setNote("")}>
           {note}
+          {note.includes("Connect a model") && <> <a href="#/settings/model" onClick={(e) => e.stopPropagation()}>Connect a model</a></>}
         </div>
       )}
     </footer>

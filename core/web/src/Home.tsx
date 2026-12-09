@@ -12,13 +12,15 @@ import { CardAlone, RowDetail, WaitingDetail, type Acts, type Receipt } from "./
 import { LaterMenu, localInstant } from "./LaterMenu";
 import { doneAction, needDom, needKey, laterRef, useNeedsKeys } from "./needs";
 import { QUERIES, useQuery } from "./queries";
+import { clearDelivered, hereId, pushSupported } from "./phone";
 import { GetStartedCard, HomeAsk, ModelPauseCard, Tips } from "./GettingStarted";
 import { Bone } from "./Skeleton";
-import { Banner, Button, DigestList, DigestRow, type DigestItem, Face, Kbd, Monogram, Page, SectionCard, Tile, type FaceState } from "./ui";
+import { Banner, Button, Input, LinkButton, DigestList, DigestRow, type DigestItem, Face, Kbd, Monogram, Page, SectionCard, Tile, type FaceState } from "./ui";
 import { addDays, ago, clockOpts, todayIn, untilLabel } from "./util";
 import "./home.css";
 
 /** How long a handled row shows its receipt before it slides away (home.css `need-out`). */
+const NOTIFY_KEY = "aidenhq.notify-ask";
 const RECEIPT_MS = 1800;
 type Toast = (text: string, action?: { label: string; run: () => void }) => void;
 /** What the detail drawer shows: a Needs row (by its key), a You're waiting on row (by its task's id), or a card that isn't in Needs (#/approvals/<id>). */
@@ -96,6 +98,28 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
   const data = q.data;
   const reload = q.reload;
   const [pane, setPane] = useState<Pane>(null);
+  // Home is open (or comes back to the front): what the phone showed is read, so its notifications and badge clear.
+  useEffect(() => {
+    if (!front) return;
+    const clear = () => document.visibilityState === "visible" && void clearDelivered();
+    clear();
+    document.addEventListener("visibilitychange", clear);
+    return () => document.removeEventListener("visibilitychange", clear);
+  }, [front]);
+  const [notify, setNotify] = useState(() => {
+    try {
+      return pushSupported() && !hereId() && localStorage.getItem(NOTIFY_KEY) !== "no";
+    } catch {
+      return pushSupported() && !hereId();
+    }
+  });
+  const dismissNotify = () => {
+    setNotify(false);
+    try {
+      localStorage.setItem(NOTIFY_KEY, "no");
+    // ignore: no storage: the choice isn't kept
+    } catch {}
+  };
   const [viewAll, setViewAll] = useState(false);
   const allNeeds = useAllNeeds(viewAll, data?.asOf, onSignIn);
   // The newest rows Home read, then (View all) the rest of the list below them.
@@ -142,6 +166,9 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
   const live = shown.filter((r) => !receipts.has(needKey(r)));
   // Select: tick several cards, then review and approve them together or reject them. Only cards with a pending decision can be ticked.
   const [selecting, setSelecting] = useState(false);
+  // Reject n asks for one reason first (optional): every agent is told it.
+  const [rejectAsk, setRejectAsk] = useState(false);
+  const [reason, setReason] = useState("");
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   const [reviewing, setReviewing] = useState(false);
   const [rejecting, setRejecting] = useState(false);
@@ -151,7 +178,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
   useEffect(() => {
     if (reviewing && !picked.length) setReviewing(false);
   }, [reviewing, picked.length]);
-  const stopSelecting = () => (setSelecting(false), setTicked(new Set()), setReviewing(false));
+  const stopSelecting = () => (setSelecting(false), setTicked(new Set()), setReviewing(false), setRejectAsk(false));
   const tick = (k: string) => setTicked((t) => { const n = new Set(t); if (n.has(k)) n.delete(k); else n.add(k); return n; });
 
   // Home is marked seen once its Since card has been on screen: the visit's first snapshot, then only a later one that lists
@@ -252,7 +279,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
     for (const r of picked) {
       const d = r.decision.decision!;
       try {
-        await homeApi.decide(d.id, d.digest, "reject");
+        await homeApi.decide(d.id, d.digest, "reject", reason.trim() || undefined);
         acts.decided(r, "reject");
       } catch (e) {
         failed++;
@@ -261,7 +288,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
     }
     setRejecting(false);
     if (failed) toast(`${failed} could not be rejected: they changed or were already handled`);
-    else stopSelecting();
+    else (stopSelecting(), setReason(""));
     void reload();
   };
   // ignore: a failed key action was already said by fail()
@@ -318,6 +345,11 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
         <p className="home-date">{date}</p>
         <h1>{`${hello}${needsLine(n)}`.trim()}</h1>
       </header>
+      {notify && gs?.phase !== "open" && (
+        <Banner action={<span className="home-banner-actions"><LinkButton size="sm" variant="primary" href="#/settings/notifications">Set up</LinkButton><Button size="sm" variant="quiet" onClick={dismissNotify}>Not now</Button></span>}>
+          Get a notification on this device when something needs you.
+        </Banner>
+      )}
       {gs && <GetStartedCard gs={gs} reload={reload} onSignIn={onSignIn} />}
       {/* A pause stays on Home through setup and after it, until the cause is fixed, not only a notice that goes once seen. */}
       {gs && <ModelPauseCard model={gs.model} />}
@@ -359,8 +391,18 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
                 {selecting && (
                   <div className="home-batch-bar" role="group" aria-label="Selected requests">
                     <span>{picked.length ? `${picked.length} selected` : "Tick the requests to decide together"}</span>
-                    <Button size="sm" variant="primary" disabled={!picked.length || rejecting} onClick={() => setReviewing(true)}>{picked.length ? `Review ${picked.length}` : "Review"}</Button>
-                    <Button size="sm" disabled={!picked.length || rejecting} onClick={() => void rejectPicked()}>{rejecting ? "Rejecting…" : "Reject"}</Button>
+                    {rejectAsk ? (
+                      <form className="home-batch-reject" onSubmit={(e) => (e.preventDefault(), void rejectPicked())}>
+                        <Input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder="Why not? (optional, each agent is told)" aria-label="Reason for rejecting" autoFocus />
+                        <Button type="submit" size="sm" variant="danger" disabled={!picked.length || rejecting}>{rejecting ? "Rejecting…" : `Reject ${picked.length}`}</Button>
+                        <Button size="sm" variant="quiet" disabled={rejecting} onClick={() => setRejectAsk(false)}>Cancel</Button>
+                      </form>
+                    ) : (
+                      <>
+                        <Button size="sm" variant="primary" disabled={!picked.length || rejecting} onClick={() => setReviewing(true)}>{picked.length ? `Review ${picked.length}` : "Review"}</Button>
+                        <Button size="sm" disabled={!picked.length || rejecting} onClick={() => setRejectAsk(true)}>{picked.length ? `Reject ${picked.length}…` : "Reject…"}</Button>
+                      </>
+                    )}
                   </div>
                 )}
               </SectionCard>
