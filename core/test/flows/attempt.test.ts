@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
-import { assign, comment, createTask, partitionUpkeep, retry, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
+import { assign, comment, createTask, fleetStatus, partitionUpkeep, retry, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -449,6 +449,30 @@ test("missed schedule slots fire once", async () => {
   expect((await w.q("select 1 from core.tasks where title = 'daily'")).length).toBe(5);
   expect((await w.q("select 1 from core.tasks t join core.schedules s on s.id = t.schedule_id where t.title = 'daily'")).length).toBe(5);
   expect(new Date((await w.q("select last_slot from core.schedules"))[0].last_slot).getTime()).toBe(minute);
+});
+
+test("slots a routine cannot file pass with one skip event per pass saying why, and fleet status lists the routine", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const off = await w.agent("off");
+  await w.q("update core.agents set enabled = false where id = $1", [off]);
+  const minute = Math.floor(Date.now() / 60_000) * 60_000;
+  const add = (agent: AgentId, key: string, needs: string[]) =>
+    w!.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, needs) values ($1, $2, '{\"title\": \"held\"}', '* * * * *', 'UTC', $3, 'm', $4, $5)", [w!.ws, agent, new Date(minute - 2 * 60_000), key, needs]);
+  await add(off, "m.disabled", []);
+  await add(a, "m.unmet", ["zeta", "alpha"]);
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => new Date(minute), attests: () => false });
+  await s.pass();
+  await s.close();
+  expect(await w.q("select 1 from core.tasks where title = 'held'")).toEqual([]);
+  const skipped = (await w.events("schedule.skipped")).map((e) => z.object({ slots: z.number(), why: z.string(), slot: z.string() }).parse(e.body));
+  expect(skipped.map((b) => [b.slots, b.why]).sort()).toEqual([[3, "its agent is disabled"], [3, "needs alpha, zeta connected"]]);
+  expect(skipped.every((b) => b.slot === new Date(minute - 2 * 60_000).toISOString())).toBe(true);
+  const status = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(minute)));
+  expect(status.held_routines.items.map((r) => [r.routine, r.agent, r.why])).toEqual([
+    ["m.disabled", "off", "its agent off is disabled"],
+    ["m.unmet", "a", "needs alpha, zeta connected"],
+  ]);
 });
 
 test("skip_if_active: an overlapping slot is skipped and recorded, a slot after the run ends files", async () => {

@@ -42,6 +42,8 @@ const Failing = z.object({ name: z.string(), last_why: z.string().nullable() });
 // revision of its `paused` field.
 const Routine = z.object({ routine: z.string(), agent: z.string(), schedule: z.string(), paused_rev: z.coerce.number() });
 const Missed = Routine.extend({ next_at: z.date() });
+// A routine that is not paused yet files nothing: its agent is disabled, or a connection it needs is not connected (`why`).
+const Held = Routine.extend({ why: z.string() });
 const FailingRoutine = Routine.extend({ last_why: z.string().nullable() });
 // A connected source that keeps failing, lost its place (`needs_resync`) or waits on the owner to authorize it
 // (`needs_authorization`): what the runner's own cursor repair or authorization backoff left.
@@ -100,6 +102,7 @@ type FleetStatus = {
   failing_routines: List<z.infer<typeof FailingRoutine>>;
   missed_routines: List<z.infer<typeof Missed>>;
   paused_routines: List<z.infer<typeof Routine>>;
+  held_routines: List<z.infer<typeof Held>>;
   failing_sources: List<z.infer<typeof Source>>;
   incomplete_sources: List<z.infer<typeof Incomplete>>;
   all_sources_silent: List<z.infer<typeof Silent>>;
@@ -191,6 +194,16 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       Routine,
       `select ${ROUTINE_COLS} from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
        where s.workspace_id = $1 and s.key is not null and s.paused order by s.key`,
+      [ws],
+    ),
+    held_routines: await list(
+      tx,
+      Held,
+      `select ${ROUTINE_COLS}, case when not a.enabled then 'its agent ' || a.key || ' is disabled' else 'needs ' || u.names || ' connected' end as why
+       from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
+       cross join lateral (select string_agg(n, ', ' order by n) as names from unnest(s.needs) n
+                           where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected')) u
+       where s.workspace_id = $1 and s.key is not null and not s.paused and (not a.enabled or u.names is not null) order by s.key`,
       [ws],
     ),
     failing_sources: await list(

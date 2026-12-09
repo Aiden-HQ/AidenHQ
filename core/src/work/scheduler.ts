@@ -236,9 +236,11 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         const locked = await w.tx.query("select * from core.schedules where workspace_id = $1 and id = $2 and next_at <= $3 for update skip locked", [w.ws, r.id, now]);
         if (!locked.rowCount) return;
         const s = Schedule.parse(locked.rows[0]);
-        const unmet = await w.tx.query("select 1 from unnest($2::text[]) n where not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = n and c.status = 'connected')", [w.ws, s.needs]);
+        const unmet = await w.tx.query("select n from unnest($2::text[]) n where not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = n and c.status = 'connected') order by n", [w.ws, s.needs]);
         const enabled = await w.tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, s.agent_id]);
-        const files = !s.paused && !unmet.rowCount && Boolean(enabled.rowCount);
+        // Why its slots pass without a task, if they do.
+        const held = s.paused ? "the routine is paused" : !enabled.rowCount ? "its agent is disabled" : unmet.rowCount ? `needs ${unmet.rows.map((r) => String(r.n)).join(", ")} connected` : undefined;
+        const files = held === undefined;
         let slot = s.last_slot ? nextSlot(s.cron, s.tz, s.last_slot) : s.next_at;
         let last = s.last_slot;
         // `skip_if_active`: while an earlier run of the routine is still going, its slots pass with one event saying why.
@@ -246,13 +248,18 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         // One claim at a time across the routine's cron lines (sibling rows, other schedulers): the check and the filing are one step.
         if (skipping) await w.tx.query("select pg_advisory_xact_lock(hashtext('core.routine:' || $1 || ':' || $2 || ':' || split_part($3, '#', 1)))", [w.ws, s.module ?? "", s.key ?? ""]);
         let running = skipping && (await active(w, s.id));
+        const dropped: Date[] = [];
         while (slot && slot <= now) {
           if (running) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "an earlier run is still active" } });
           else if (files) await fileRun(w, s, { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString() } });
+          else dropped.push(slot);
           if (skipping) running = true;
           last = slot;
           slot = nextSlot(s.cron, s.tz, slot);
         }
+        // Slots that pass without a task say so once per pass, so a routine that never runs is visible (fleet_status lists it too).
+        const [first] = dropped;
+        if (first && held) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: first.toISOString(), slots: dropped.length, why: held } });
         await w.tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [w.ws, s.id, last, slot]);
       });
     }
