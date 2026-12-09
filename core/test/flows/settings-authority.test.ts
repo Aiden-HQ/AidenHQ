@@ -671,6 +671,10 @@ test("the owner's quote lifts the guard only for the subject it names, and self_
   const unrelated = "Please tell me why it was paused.";
   const offTopic = await callOn(x, agent, "change_settings", { changes: [set("summon", "on", 1)], quote: unrelated }, unrelated);
   expect(offTopic.results[0]).toMatchObject({ kind: "refused", code: "owner_set" });
+  // A name inside another word is not the name.
+  const inside = "Turn it on, summoning is fine.";
+  const substring = await callOn(x, agent, "change_settings", { changes: [set("summon", "on", 1)], quote: inside }, inside);
+  expect(substring.results[0]).toMatchObject({ kind: "refused", code: "owner_set" });
   // The owner saved this agent's handbook: the agent's own change to it needs their words naming it.
   await x.grantTools(agent, "core", ["self_change"]);
   const field = (await x.q("select module from core.agents where id = $1", [agent]))[0]?.module === null ? ("handbook" as const) : ("rules" as const);

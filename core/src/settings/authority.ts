@@ -88,7 +88,7 @@ export async function ownerSave(tx: Tx, ws: WorkspaceId, user: UserId, changes: 
 
 /**
  * An agent never undoes the owner's own settings change: a subject whose newest revision is a person's (the owner's account,
- * or their attested channel) changes only on the owner's own words (`quote`, when the path can carry one) that name the subject: `named` says whether the quote does. Read under the same
+ * or their attested channel) changes only on the owner's own words (`quote`, when the path can carry one) that name each such subject: `named` says whether the quote does. Read under the same
  * locks at prepare and execute; every write path an agent reaches (`change_settings`, a module's writer tool) applies it.
  */
 export async function ownerSet(tx: Tx, ws: WorkspaceId, effective: { key: string }[], named?: (key: string) => Promise<boolean>): Promise<Refusal | undefined> {
@@ -102,11 +102,16 @@ export async function ownerSet(tx: Tx, ws: WorkspaceId, effective: { key: string
     if (!last.success || !(last.data.by.kind === "user" || (last.data.by.kind === "connector" && last.data.by.attestedOwner))) continue;
     theirs.push({ key: e.key, via: last.data.via, at: last.data.at });
   }
-  // The owner's words lift the guard for one subject: a quote about one change never covers several the owner set.
+  // The owner's words lift the guard only for the subjects they name: each owner-set subject in the change must be named.
   const [first] = theirs;
-  if (!first || (named !== undefined && theirs.length === 1 && (await named(first.key)))) return undefined;
+  if (!first) return undefined;
+  if (named !== undefined) {
+    let all = true;
+    for (const t of theirs) all = all && (await named(t.key));
+    if (all) return undefined;
+  }
   const many = theirs.length > 1;
-  return refuse("owner_set", `${theirs.map((t) => t.key).join(", ")} ${many ? "were" : "was"} set by the owner (via ${first.via}, ${first.at.toISOString()}): ask the owner instead of changing ${many ? "them" : "it"}${named ? "; only their own words asking for one such change and naming it (`quote`, copied exactly from their message this run answers) let you" : ""}`);
+  return refuse("owner_set", `${theirs.map((t) => t.key).join(", ")} ${many ? "were" : "was"} set by the owner (via ${first.via}, ${first.at.toISOString()}): ask the owner instead of changing ${many ? "them" : "it"}${named ? "; only their own words asking for the change and naming each such subject (`quote`, copied exactly from their message this run answers) let you" : ""}`);
 }
 
 /**

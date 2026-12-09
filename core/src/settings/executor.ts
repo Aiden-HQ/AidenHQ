@@ -112,16 +112,16 @@ async function names(tx: Tx, ws: WorkspaceId, key: string, ctx: ReturnType<typeo
     return [key.slice(8), ...(d ? [d.module] : [])];
   }
   if (kind === "module" || kind === "marketplace") return [key.slice(kind.length + 1)];
-  const keyOf = async (sql: string) => z.array(z.object({ k: z.string() })).parse((await tx.query(sql, [ws, id])).rows).map((r) => r.k);
+  const keyOf = async (sql: string) => z.array(z.object({ k: z.string().nullable() })).parse((await tx.query(sql, [ws, id])).rows).flatMap((r) => (r.k === null ? [] : [r.k]));
   if (kind === "agent") return keyOf("select key as k from core.agents where workspace_id = $1 and id::text = $2");
   if (kind === "grant") return [rest, ...(await keyOf("select key as k from core.agents where workspace_id = $1 and id::text = $2"))];
-  if (kind === "schedule") return keyOf("select s.key as k from core.schedules s where s.workspace_id = $1 and s.id::text = $2 union all select a.key from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id where s.workspace_id = $1 and s.id::text = $2");
+  if (kind === "schedule") return keyOf("select coalesce(s.key, s.id::text) as k from core.schedules s where s.workspace_id = $1 and s.id::text = $2 union all select a.key from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id where s.workspace_id = $1 and s.id::text = $2");
   return [];
 }
 
-// A name as the owner writes it: case, spaces, hyphens and underscores alike.
-const wording = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, " ").trim();
-const namesIn = (quote: string, ns: string[]) => ns.some((n) => wording(n).length > 0 && wording(quote).includes(wording(n)));
+// A name as the owner writes it: case, spaces, punctuation, hyphens and underscores alike, as whole words ("ops" is not in "stops").
+const wording = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const namesIn = (quote: string, ns: string[]) => ns.some((n) => wording(n).length > 0 && ` ${wording(quote)} `.includes(` ${wording(n)} `));
 
 /**
  * Whether the owner's own words that this attempt's work item received (a comment with owner authority from the owner's account
