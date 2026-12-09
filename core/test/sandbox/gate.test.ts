@@ -404,7 +404,14 @@ test("oom is a failure, not a relaunch", async () => {
   // The box's memory limit, lowered under what the fake will hold (the product's fixed limit is too large to fill here).
   sh("docker", ["update", "--memory", "96m", "--memory-swap", "96m", `aidenhq-sbx-${id}-g1`]);
   release(id, "o1");
-  await finished(task);
+  try { await finished(task, 25_000); } catch (e) {
+    const sh2 = (a: string[]) => { try { return sh("docker", a); } catch (x) { return String(x); } };
+    console.log("DIAG sandboxes", JSON.stringify(await g!.q("select id, state, gen, relaunches, stop_reason, result from core.sandboxes where task_id = $1", [task])));
+    console.log("DIAG ps", sh2(["ps", "-a", "--format", "{{.Names}} {{.Status}}"]));
+    for (const n of sh2(["ps", "-aq", "--filter", `label=aidenhq.sandbox=${id}`]).split("\n").filter(Boolean)) console.log("DIAG inspect", sh2(["inspect", "-f", "{{.Name}} {{json .State}} {{.HostConfig.Memory}}", n]));
+    console.log("DIAG attempts", JSON.stringify(await g!.q("select id, state from core.attempts where task_id = $1", [task])));
+    throw e;
+  }
   const row = await sessionOf(task);
   expect(row).toMatchObject({ state: "collected", gen: 1, relaunches: 0 });
   expect(row.result).toMatchObject({ exit: "harness_failed", why: "oom" });
