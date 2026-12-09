@@ -16,6 +16,9 @@ export type AppIdentity = { id: string; login: string };
 export type AppMint = {
   token(target: string, permissions: Record<string, Level>, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>;
   forget(target: string): void;
+  /** A write GitHub refused for a permission the App's installation claims but the token lacked: remembered per target and permissions, so the next one is refused when filed (`lacks`) instead of sent again. */
+  refused?(target: string, permissions: Record<string, Level>): void;
+  lacks?(target: string, permissions: Record<string, Level>): boolean;
   /** The App's id and bot login, read once and cached; undefined when it is not set up, a throw when the read fails. */
   identity?(): Promise<AppIdentity | undefined>;
 };
@@ -23,6 +26,11 @@ export type AppMint = {
 export type GithubAppId = "install" | "checker";
 export type AppMints = Partial<Record<GithubAppId, AppMint>>;
 type AppNeed = { target: string; permissions: Record<string, Level>; identity: GithubAppId };
+
+/** GitHub's refusal of a token that was short of a permission for the request. */
+export const LACKED = /^403 [\s\S]*Resource not accessible by integration/;
+/** What is known of a refused App write: which App's token was refused what, where. */
+export const lacks = (n: AppNeed) => `GitHub refused the ${n.identity} App's token (it asked for ${Object.entries(n.permissions).map(([p, l]) => `${p} ${l}`).join(" and ")} on ${n.target}) as short of a permission; not asked again for a few minutes. If the installation lacks one of them, the owner must grant it in GitHub`;
 
 const TARGET = /^(?!\.\.?\/)[A-Za-z0-9_.-]{1,100}\/(?!\.\.?$)[A-Za-z0-9_.-]{1,100}$/;
 const whole = (source: string) => new RegExp(`^(?:${source})$`);

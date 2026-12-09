@@ -9,7 +9,7 @@ import { installLocalTools, installWebTools, resultText, type HostPorts } from "
 import { refuse, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId } from "../kinds/index.ts";
 import { appSources, appUrl, appUrls, asText, createGate, gateSecret, identityKeys, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
-import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleKeyed, type BilledOpts, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
+import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleEstimates, settleKeyed, type BilledOpts, type GenerationLookup, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { routineDue } from "./routine-due.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
@@ -20,7 +20,7 @@ import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSou
 import { gitTokenGate, agentRuns, filingGate, appCode, checkResult, CODE, codePush, githubPulls, ownerTickets, PublishArgs, publishRefusal, repoRefusal, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, securityPrsOpen, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type AgentCalls, type AgentInbox, type AgentRuns, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type GitCache, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
-import { attemptHandler, boxAttempt, startConsumer, startScheduler, taskWaits, type AttemptBody, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
+import { attemptHandler, boxAttempt, resumeCapped, startConsumer, startScheduler, taskWaits, type AttemptBody, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { SandboxOpts } from "./computers.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
@@ -107,6 +107,8 @@ type CoreDeps = {
   // transaction. The provider's cost lookup for interrupted calls.
   limits?: LimitsOf;
   trueUp?: TrueUp;
+  // The provider's record of a generation, to settle old calls nothing ever priced.
+  generation?: GenerationLookup;
   // Kernel-composed receipts allowed as system writes, such as the summon reaction.
   systemTools?: readonly { connection?: string; tool: string }[];
   // The owner's notice transports without the module host (tests); with it, every loaded module's declared `channel`.
@@ -415,6 +417,7 @@ export async function startCore(
   const DOUBTS_MS = 3_600_000;
   let lastDoubts = 0;
   let doubting = false;
+  let estimating = false;
   const schemaDeps = srcCfg ? { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
   if (host && deps.apps && deps.modules && schemaDeps) {
     bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps), ...(deps.apps.runWaitMs === undefined ? {} : { runWaitMs: deps.apps.runWaitMs }) });
@@ -679,6 +682,16 @@ export async function startCore(
       ...(deps.moduleTicks === false ? { ticks: false } : {}),
       reconcile: async () => {
         await reconcileSpend(store, deps.trueUp);
+        // A task refused at its cap runs again once the spend the cap counts is back under it.
+        await resumeCapped(store, work, limits).catch((err: unknown) => console.error("spend: resuming tasks held at their cap failed", err));
+        // On its own pass: a slow vendor lookup holds up nothing below and never overlaps itself.
+        if (!estimating) {
+          estimating = true;
+          void settleEstimates(store, deps.generation)
+            .then((n) => void (n && console.error(`spend: settled ${n} calls that were closed at their estimate`)))
+            .catch((err: unknown) => console.error("spend: settling estimated calls failed", err))
+            .finally(() => void (estimating = false));
+        }
         await modulesLive?.kick();
         await w.reconcileSends();
         // On its own pass, so a slow vendor holds up nothing below and never overlaps itself.

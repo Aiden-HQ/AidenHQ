@@ -757,13 +757,20 @@ test("a stop in a thread with no chat of its own stops nothing, never the DM's c
           ? { kind: "stop", position: e.position, agent: "aide" }
           : { kind: "reply", position: e.position, agent: "aide", body: (e.body as { text: string }).text },
       );
-    await s.post({ id: "s1", text: "start", owner: true });
-    await s.post({ id: "s2", text: "/stop", owner: true, thread: "9.9" });
-    await drained(s, sub);
-    // The stop names no run in that thread, so it is idle; the DM's run was never touched.
-    expect((await s.w.q("select body from events.log where kind = 'stop.outcome' order by position")).map((r) => r.body.outcome)).toEqual(["idle"]);
-    expect((await s.w.attempts(dm)).some((a) => a.state === "running")).toBe(true);
-    gate.resolve();
+    // A failed check below must still release the run: a held run keeps the world from closing, and the timeout would hide the failure.
+    try {
+      await s.post({ id: "s1", text: "start", owner: true });
+      await drained(s, sub);
+      // The run the reply started is claimed on its own, after the subscription has read the reply.
+      await until("the DM's run is live", async () => (await s.w.attempts(dm)).some((a) => a.state === "running"));
+      await s.post({ id: "s2", text: "/stop", owner: true, thread: "9.9" });
+      await drained(s, sub);
+      // The stop names no run in that thread, so it is idle; the DM's run was never touched.
+      expect((await s.w.q("select body from events.log where kind = 'stop.outcome' order by position")).map((r) => r.body.outcome)).toEqual(["idle"]);
+      expect((await s.w.attempts(dm)).some((a) => a.state === "running")).toBe(true);
+    } finally {
+      gate.resolve();
+    }
   }));
 
 test("a /stop written in a thread without a mention reaches the chat the bot mention opened, and answers as its entry", () =>
@@ -929,13 +936,15 @@ test("a refused module's subscriptions resume where they stood, within the repla
     await s.w.q("delete from core.subscriptions where module = 'watcher' or routine = 'watcher.sees'");
     await s.post({ id: "p2", text: "invoice while refused" });
     await s.post({ id: "p3", text: "invoice while refused too" });
-    // Loaded again: the same subscriptions are made again and read what was logged meanwhile, each once.
+    // Loaded again: the same subscriptions are made again and read what was logged meanwhile, each once. The consumer runs on
+    // its own (every append kicks it), so it may deliver the moment the subscription exists: what it hands the handler is
+    // counted from before, and where the subscription stood is read from what was delivered, not from a position that moves.
+    s.handled.length = 0;
     const again = await s.sub();
-    expect((await s.subRow(again)).position).toBe(stood);
     // The same subscription as before, so what it filed under its id is found again.
     expect(again).toBe(sub);
+    expect(BigInt((await s.subRow(again)).position) >= BigInt(stood)).toBe(true);
     await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "watcher.sees", agent: r.agent, filter, schedule: r.sched }));
-    s.handled.length = 0;
     await drained(s, again);
     expect(s.handled.flatMap(ids)).toEqual(["p2", "p3"]);
     expect(await routineIds(s, await r.task())).toEqual(["p2", "p3"]);

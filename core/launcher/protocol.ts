@@ -110,6 +110,8 @@ export const AgentSessionSpec = z
     fullPrompt: z.string().optional(),
     handbook: z.string(),
     fresh: z.boolean(),
+    // Which tools this run's attempt was offered (a digest of their names): a thread resumes only under the set it began with.
+    toolSet: z.string().regex(/^[0-9a-f]{64}$/).optional(),
     // The kernel replaced a box that went away: the thread its volume holds is resumed, never forgotten for `fresh`.
     replaced: z.boolean().optional(),
     repos: z.array(z.string().regex(AGENT_REPO, "owner/name")).max(AGENT_REPOS_MAX),

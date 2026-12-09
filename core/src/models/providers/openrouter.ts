@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { OpenRouterModels, openRouterModel } from "../prices.ts";
-import type { CatalogModel, Classified, Picks, Provider, RequestBody, SecretPort } from "../types.ts";
+import type { CatalogModel, Classified, GenerationRecord, Picks, Provider, RequestBody, SecretPort } from "../types.ts";
 
 export const OPENROUTER = "https://openrouter.ai/api/v1";
 /** The vault secret holding the pasted OpenRouter key. */
@@ -111,6 +111,20 @@ export async function servedBy(o: { upstream: string; key: string; generation: s
 export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): Provider {
   const upstream = o.upstream ?? OPENROUTER;
   const key = () => o.secret.secret(OPENROUTER_KEY) ?? "";
+  // OpenRouter answers 404 for an id it never billed (a refused or rate-limited call that still named one).
+  const generation = async (gen: string): Promise<GenerationRecord | undefined> => {
+    const k = key();
+    if (!k) return undefined;
+    const res = await fetch(`${upstream}/generation?id=${encodeURIComponent(gen)}`, {
+      headers: { authorization: `Bearer ${k}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (res.status === 404) return "absent";
+    if (!res.ok) return undefined;
+    const g = Generation.safeParse(await res.json());
+    const cost = g.success ? g.data.data?.total_cost : undefined;
+    return cost === undefined ? undefined : { cost };
+  };
   return {
     id: "openrouter",
     terms: "Zero data retention on every call.",
@@ -148,16 +162,10 @@ export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): 
         signal: x.signal,
       });
     },
+    generation,
     async trueUp(gen) {
-      const k = key();
-      if (!k) return undefined;
-      const res = await fetch(`${upstream}/generation?id=${encodeURIComponent(gen)}`, {
-        headers: { authorization: `Bearer ${k}` },
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (!res.ok) return undefined;
-      const g = Generation.safeParse(await res.json());
-      return g.success ? g.data.data?.total_cost : undefined;
+      const r = await generation(gen);
+      return r === undefined || r === "absent" ? undefined : r.cost;
     },
     classify: classifyOpenRouter,
   };

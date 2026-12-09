@@ -55,6 +55,17 @@ const maintained = async () => {
   await g!.setting("maintainer_repos", { repos: ["acme/api"] });
 };
 
+test("a pull request takes the legacy label and no other; an issue never takes it", async () => {
+  g = await githubWorld({ app: () => mint() });
+  await maintained();
+  serve(g, { timeline: [], issue: issue({ pr: true, labels: [] }) });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "legacy" })).toMatchObject({ kind: "ok" });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "agent-fix" })).toMatchObject({ kind: "refused", why: expect.stringContaining("only the legacy label") });
+  expect(writes(g).map((r) => `${r.method} ${path(r)}`)).toEqual(["POST /repos/acme/api/issues/7/labels"]);
+  serve(g, { timeline: [], issue: issue({ labels: [] }) });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "legacy" })).toMatchObject({ kind: "refused", why: expect.stringContaining("is an issue") });
+});
+
 test("the App's bot login with no performed_via_github_app is trusted, so comment, label removal and state go through", async () => {
   g = await githubWorld({ app: () => mint() });
   await maintained();
@@ -94,7 +105,6 @@ test("the same bot login on a pull request is untrusted, so every write refuses"
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { events: [{ actor: APP.login, trusted: false }] } });
   for (const [tool, args] of [
     ["github_issue_comment", { repo: "acme/api", number: 7, body: "hello" }],
-    ["github_issue_label", { repo: "acme/api", number: 7, action: "remove" }],
     ["github_issue_state", { repo: "acme/api", number: 7, state: "closed" }],
   ] as const) expect(await g.call(tool, args)).toMatchObject({ kind: "refused", why: expect.stringContaining("untrusted") });
   expect(writes(g)).toEqual([]);

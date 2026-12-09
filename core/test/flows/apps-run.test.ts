@@ -415,7 +415,8 @@ test("an agent acts only on the apps it owns, an app only on itself", async () =
   await expect(a.read("app_status", { name: "pad" }, dashBot)).rejects.toThrow("only app pad's owner (pad-bot)");
   expect(await a.read("app_status", { name: "dash" }, dashBot)).toMatchObject({ name: "dash" });
   // Each caller lists the apps it may act on.
-  expect(await a.read("app_list", {}, dashBot)).toMatchObject([{ name: "dash" }]);
+  // The rest are counted with the reason, never dropped silently.
+  expect(await a.read("app_list", {}, dashBot)).toMatchObject([{ name: "dash" }, { not_listed: 1, why: expect.stringContaining("can't read") }]);
   // A write filed for an app (an app's own call) acts on that app alone.
   const asApp = await a.core.writes.moduleWrite(a.ws, { ...dashBot, authority: "external", key: "app-call", connection: "apps", tool: "app_restart", args: { name: "pad" }, app: { name: "dash", live: async () => undefined } });
   expect(asApp).toMatchObject({ kind: "ok", result: { ok: false, detail: expect.stringContaining("app dash acts only on itself") } });

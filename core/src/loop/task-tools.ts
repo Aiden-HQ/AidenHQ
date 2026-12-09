@@ -15,6 +15,7 @@ import {
   claimEffect,
   edit,
   fleetCatalog,
+  connectionGrants,
   fleetCosts,
   merge,
   onePart,
@@ -611,8 +612,8 @@ export const TASK_TOOLS = {
   }),
   fleet_catalog: taskTool({
     access: "read", fenced: true, granted: true,
-    text: "What the fleet can do and who owns what (use it when unsure who owns or can do something, before proposing a new agent, or when the owner asks what you can do): its agents (id, key, description, module, who they report to, their routines with each schedule id, cron, tz, paused and the revision of each), modules, apps and connections. `section` picks one; `query` filters rows by text. `section: \"setup\"` with `query: \"<module>\"` reads how to set that module's connection up (its ways to do it; `query: \"<module>/<way>\"` gives one way's steps), for walking the owner through it in chat.",
-    schema: z.object({ section: z.enum([...CATALOG_SECTIONS, "setup"]).optional(), query: z.string().max(100).optional() }),
+    text: "What the fleet can do and who owns what (use it when unsure who owns or can do something, before proposing a new agent, or when the owner asks what you can do): its agents (id, key, description, module, who they report to, their routines with each schedule id, cron, tz, paused and the revision of each), modules, apps and connections. `section` picks one; `query` filters rows by text. `section: \"grants\"` with `query: \"<connection>\"` lists who can use that connection, the agents holding its tools and which, from the grant table (answer \"who can use X\" from it, never from a module's description). `section: \"setup\"` with `query: \"<module>\"` reads how to set that module's connection up (its ways to do it; `query: \"<module>/<way>\"` gives one way's steps), for walking the owner through it in chat.",
+    schema: z.object({ section: z.enum([...CATALOG_SECTIONS, "grants", "setup"]).optional(), query: z.string().max(100).optional() }),
     run: async ({ e, a, ws, name, read }, p) => {
       if (p.section === "setup") {
         const [module = "", way] = (p.query ?? "").trim().split("/");
@@ -621,6 +622,12 @@ export const TASK_TOOLS = {
         const port = e.setupGuide;
         const guide = port ? await a.step(name, () => port(module)) : undefined;
         return guide ? ok(setupText(module, guide, way)) : error("unknown_module", `no module ${module.slice(0, 60)} with setup steps`);
+      }
+      if (p.section === "grants") {
+        const connection = (p.query ?? "").trim();
+        if (!connection) return error("need_connection", "name the connection in `query` (a name from section \"connections\"): the answer lists the agents holding its tools");
+        const who = await read((tx) => connectionGrants(tx, ws, connection));
+        return "unknown" in who ? error("unknown_connection", `no connection ${connection.slice(0, 60)}; the connections are ${who.unknown.join(", ")}`) : ok(JSON.stringify(who));
       }
       const all = await read((tx) => fleetCatalog(tx, ws));
       const q = p.query?.toLowerCase();

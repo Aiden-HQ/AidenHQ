@@ -206,6 +206,9 @@ test("a plan session whose task is marked untrusted before its box starts never 
   const [r] = await x.q("select task_id from core.sandboxes where id = $1", [row.id]);
   await x.tx((t) => markUntrusted(t.tx, x.ws, r.task_id, "a later session's fork head"));
   await until("the session to end", async () => (await x.q("select state from core.sandboxes where id = $1", [row.id]))[0]?.state === "exited" || undefined, 30_000);
-  // The mark stops the plan box at once; one the mark missed (a relaunch) ends as untrusted at its start.
-  expect((await x.q("select result, stop_reason from core.sandboxes where id = $1", [row.id]))[0]).toMatchObject({ result: { exit: "stopped" }, stop_reason: "stopped" });
+  // The reconciler runs beside the mark, so the box ends one of two ways, both without the login: the mark stops it at once, or
+  // the reconciler reads the mark at the box's start and ends it as untrusted (as it does for a relaunch).
+  const ended = (await x.q("select result, stop_reason from core.sandboxes where id = $1", [row.id]))[0];
+  expect(ended.stop_reason).toBe("stopped");
+  expect(ended.result.exit === "stopped" || (ended.result.exit === "lost" && ended.result.why === "untrusted")).toBe(true);
 });
