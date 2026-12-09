@@ -318,7 +318,10 @@ export async function teammates(tx: Tx, ws: WorkspaceId, reg: Registry | undefin
   const offRows: TeammateRow[] = shipped.filter((f) => !reg.modules.has(f.name)).flatMap((f) =>
     f.agents.flatMap((a) => {
       const t = teammateOf(a.teammate);
-      return t ? [{ ref: `${f.name}:${a.key}`, key: a.key, name: a.name, job: t.job, sample: t.sample, module: f.name, onTeam: false, connections: f.connections.filter((c) => !connected.has(c)), face: t.face, staff: t.staff }] : [];
+      // Its own module's connections and those of the modules it requires, as for a loaded teammate: the ones still to connect.
+      const mods = new Set([f.name, ...f.requires]);
+      const names = new Set([...conns.filter((c) => mods.has(c.module)).map((c) => c.name), ...shipped.filter((s) => mods.has(s.name)).flatMap((s) => s.connections)]);
+      return t ? [{ ref: `${f.name}:${a.key}`, key: a.key, name: a.name, job: t.job, sample: t.sample, module: f.name, onTeam: false, connections: [...names].filter((c) => !connected.has(c)).sort(), face: t.face, staff: t.staff }] : [];
     }),
   );
   rows.push(...offRows);

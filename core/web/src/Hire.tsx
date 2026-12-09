@@ -289,7 +289,7 @@ function HirePane({ pane, mates, mods, tiles, owner, onClose, onAdd }: { pane: {
   const row = pane && "mate" in pane ? mates.find((r) => r.ref === pane.mate) : undefined;
   const mod = pane ? mods.find((m) => m.name === ("mate" in pane ? row?.module : pane.module)) : undefined;
   const title = row ? `${row.name} · ${row.job}` : mod?.title ?? "";
-  const needs = row?.onTeam ? row.connections : [];
+  const needs = row?.connections ?? [];
   return (
     <Dialog
       open={!!pane && !!(row || mod)}
