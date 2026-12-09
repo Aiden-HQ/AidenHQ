@@ -5,7 +5,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/core-sdk/fence";
 import type { Executor, ToolCall, ToolPorts } from "../writes/index.ts";
-import { rate, validateSettings } from "./authority.ts";
+import { ownerSet, rate, validateSettings } from "./authority.ts";
 import { Subject, withDecision } from "./decide.ts";
 import type { SettingsPorts } from "./kinds.ts";
 import { ctxOf, read, save } from "./revisions.ts";
@@ -307,25 +307,6 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
         return refuse("not_your_pause", `${e.key} was not paused by you: you resume only your own pauses; resuming another's is the owner's`);
     }
     return undefined;
-  }
-
-  // An agent never undoes the owner's own settings change: a subject whose newest revision is a person's (the owner's account,
-  // or their attested channel) changes only on the owner's own words (`quote`). Read under the same locks at prepare and execute.
-  async function ownerSet(tx: Tx, ws: WorkspaceId, effective: { key: string }[], asked: boolean): Promise<Refusal | undefined> {
-    const theirs: { key: string; via: string; at: Date }[] = [];
-    for (const e of effective) {
-      const { rows } = await tx.query(
-        "select r.by, r.via, r.at from core.revision_changes c join core.revisions r on r.workspace_id = c.workspace_id and r.id = c.revision_id where c.workspace_id = $1 and c.subject_key = $2 order by c.rev desc limit 1",
-        [ws, e.key],
-      );
-      const last = z.object({ by: Actor, via: z.string(), at: z.date() }).safeParse(rows[0]);
-      if (!last.success || !(last.data.by.kind === "user" || (last.data.by.kind === "connector" && last.data.by.attestedOwner))) continue;
-      theirs.push({ key: e.key, via: last.data.via, at: last.data.at });
-    }
-    // The owner's words lift the guard for one subject: a quote about one change never covers several the owner set.
-    const [first] = theirs;
-    if (!first || (asked && theirs.length === 1)) return undefined;
-    return refuse("owner_set", `${theirs.map((t) => t.key).join(", ")} ${theirs.length > 1 ? "were" : "was"} set by the owner (via ${first.via}, ${first.at.toISOString()}): ask the owner instead of changing ${theirs.length > 1 ? "them" : "it"}; only their own words asking for one such change (\`quote\`, copied exactly from their message this run answers) let you`);
   }
 
   async function claimantRefusal(tx: Tx, ws: WorkspaceId, attempt: string, tool: string): Promise<string | undefined> {

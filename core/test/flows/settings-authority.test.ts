@@ -605,6 +605,29 @@ test("an agent never pauses the chief of staff or the settler; the owner can", a
   expect(await x.s.ownerSave(x.ws, x.ownerId, off(steward, 0).changes, "board")).toMatchObject({ rev: { [`agent:${steward}:enabled`]: 1 } });
 }, 60_000);
 
+test("a module's writer tool never changes a setting the owner set", async () => {
+  const { x } = await open();
+  const r = ROLES[0]!;
+  const [connection = "", tool = ""] = r.tool.split(".");
+  await x.tool(connection, tool);
+  await x.addModule(moduleFacts(r.module, { writeTools: [r.tool], settings: { [r.key]: { title: r.key, type: "string", writers: [r.tool] } } }), true);
+  const holder = await x.agent("holder");
+  await x.grantTools(holder, connection, [tool]);
+  await x.s.ownerSave(x.ws, x.ownerId, [set(r.key, "8-12")], "board");
+  const out: unknown[] = [];
+  x.bodies.set(holder, async (ctx) => {
+    const [a] = await x.q("select fence from core.attempts where id = $1", [ctx.attempt]);
+    const ref: AttemptRef = { ws: ctx.ws, agent: ctx.agent, task: ctx.task, attempt: ctx.attempt, fence: a.fence, authority: ctx.authority };
+    out.push(await x.s.moduleSave(ctx.ws, { module: r.module, tool: r.tool, ref }, [set(r.key, "9-17", 1)]));
+    return {};
+  });
+  await x.settled(await x.task(holder));
+  expect(out[0]).toMatchObject({ code: "owner_set" });
+  expect(JSON.stringify(out[0])).toContain("set by the owner (via board");
+  expect(JSON.stringify(out[0])).not.toContain("quote");
+  expect(await x.q("select count(*)::int as n from core.revisions")).toEqual([{ n: 1 }]);
+});
+
 test("an agent never changes a subject the owner set, unless the owner's own words ask for it", async () => {
   const { x } = await open();
   const agent = await agentWith(x);
