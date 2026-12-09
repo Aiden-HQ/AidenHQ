@@ -42,6 +42,8 @@ export const CoreManifest = z
     /** How many migrations the release packages (applied out of number order, so a count rather than the highest id). */
     schema: z.number().int().nonnegative(),
     min_from: z.string().regex(CORE_NAME).nullable(),
+    /** The legacy product sha this release's importer reads (release-core's `legacy_sha`): only such a release carries a legacy install's cutover. */
+    legacy: z.string().regex(SHA40, "legacy is not a full 40-hex product sha").optional(),
     upgrade: z.enum(["auto", "manual"]),
     notes: z.array(z.string()),
     // The release workflow's run URL, present only on the published asset.
