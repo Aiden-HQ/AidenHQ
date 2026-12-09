@@ -217,11 +217,12 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           const retry = t.expires_at <= Date.now();
           next = await refresh({ net: d.net, vendor: vendorOf(connection), ...(d.wait ? { wait: d.wait } : {}), retry }, t, oauth?.token_in);
         } catch (err) {
-          // A vendor outage leaves the sign-in alone and is passed on; a token not yet expired is used meanwhile.
+          // Only a refusal ends a sign-in. Any other failure (an outage, a rate limit, an answer that can't be read) leaves
+          // it alone: a token not yet expired is used meanwhile, and an expired one is reported as the vendor being
+          // unavailable, never as signed out, so no check marks the connection for a reconnect that would not help.
           if (!(err instanceof SignInUnavailable)) console.error(`credentials: refreshing ${connection}/${account} failed: ${errText(err)}`);
           if (t.expires_at > Date.now()) return t;
-          if (err instanceof SignInUnavailable) throw err;
-          return undefined;
+          throw err instanceof SignInUnavailable ? err : new SignInUnavailable(`${vendorOf(connection)} could not renew its sign-in: ${errText(err)}`);
         }
         if ("refused" in next) {
           await lapsed(connection, account, tx);

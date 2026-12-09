@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createIdentity } from "../../src/identity/index.ts";
-import { accountIdentityFns, netPolicy, reportStatus, resolveRoute, SIGNIN_LOOPBACK, type LiveCall, type RouteInput } from "../../src/modhost/index.ts";
+import { accountIdentityFns, netPolicy, reportStatus, resolveRoute, SIGNIN_LOOPBACK, SignInUnavailable, type LiveCall, type RouteInput } from "../../src/modhost/index.ts";
 import { oauthServer } from "../fakes/oauth-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { z } from "zod";
@@ -252,6 +252,21 @@ test("a malformed token answer never reaches the owner", async () => {
     expect(page).toContain("not a valid OAuth answer");
     expect(page).not.toContain("SECRET-MARKER");
   }
+});
+
+test("an expired sign-in whose refresh answer can't be read is kept and reads as the vendor unavailable, never as signed out", async () => {
+  const s = await setup({ expiresIn: 1 });
+  await s.connect("sgn-dyn");
+  const held = readFileSync(tokenFile(s.w, "sgn-dyn", "default"), "utf8");
+  await Bun.sleep(1_100);
+  s.v.cfg.tokenBody = JSON.stringify({ ok: true });
+  expect(await s.w.host.credentials.get("sgn-dyn").catch((err: unknown) => err)).toBeInstanceOf(SignInUnavailable);
+  // The check says so and asks for no reconnect; the saved grant and the connected status stay for the next refresh.
+  expect(await s.w.host.signin.check("sgn-dyn")).toMatchObject({ ok: false, outage: true });
+  expect(await s.status("sgn-dyn")).toEqual({ status: "connected", problem: null });
+  expect(readFileSync(tokenFile(s.w, "sgn-dyn", "default"), "utf8")).toBe(held);
+  delete s.v.cfg.tokenBody;
+  expect((await s.w.host.credentials.get("sgn-dyn"))?.value).toMatch(/^at-/);
 });
 
 test("a vendor's discovery document missing a field the sign-in never needs still connects", async () => {

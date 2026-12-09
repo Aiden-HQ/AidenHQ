@@ -250,13 +250,12 @@ export async function authorize(ep: Endpoints, o: { client: string; redirectUri:
 
 // A token answer read leniently, as the pre-SDK code did: only `access_token` is required (a number or a numeric string
 // `expires_in`), and `token_type` is never asked for. `tokenIn` names a vendor that nests its user token (Slack's
-// `authed_user`) in the code exchange; its refresh answers carry the token at the top level, so the nest is read only
-// when it holds a token. A non-JSON body is "not a valid OAuth answer" with its text kept out of the message.
+// `authed_user`). A non-JSON body is "not a valid OAuth answer" with its text kept out of the message.
 function parsePair(raw: unknown, tokenIn?: "authed_user", now = Date.now()): Pair {
   if (!isMap(raw)) throw new SignInError("its answer was not a valid OAuth answer");
   if (typeof raw.error === "string") throw new SignInError(`the vendor refused: ${String(raw.error_description ?? raw.error).slice(0, 200)}`);
   const nested = tokenIn ? raw[tokenIn] : undefined;
-  const from: Record<string, unknown> = isMap(nested) && str(nested.access_token) ? nested : raw;
+  const from: Record<string, unknown> = tokenIn ? (isMap(nested) ? nested : {}) : raw;
   const access = str(from.access_token);
   if (!access) throw new SignInError("its answer was not a valid OAuth answer: no access token");
   const expiresIn = Number(from.expires_in ?? raw.expires_in);
@@ -341,7 +340,10 @@ export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_use
     return { refused: said };
   }
   // Otherwise a 2xx answer is read as the pre-SDK code read it: a bad body throws so the sign-in is kept and retried.
-  const p = parsePair(r.body, tokenIn);
+  // A vendor that nests the user's token in the sign-in answers its refresh at the top level (Slack's
+  // oauth.v2.user.access), so the nest is read only when it holds a token; the code exchange still requires it.
+  const nest = tokenIn && r.body && isMap(r.body[tokenIn]) && str(r.body[tokenIn].access_token) ? tokenIn : undefined;
+  const p = parsePair(r.body, nest);
   return { ...p, refresh_token: p.refresh_token ?? t.refresh_token, scope: p.scope ?? t.scope };
 }
 
