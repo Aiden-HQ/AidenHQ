@@ -440,11 +440,16 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
       // The vendor refusing in the stream before any output (an upstream's rate limit) ran nothing: it cost nothing, though a
       // generation id was already named.
       if (unbilled) return void (await releaseChild(d.store, c));
-      // Cut off before its usage: OpenRouter's record of the generation says what it cost.
-      const cost = generation && d.trueUp ? await d.trueUp(generation).catch(() => undefined) : undefined;
-      if (generation && cost !== undefined) await settleChild(d.store, c, { costUsd: cost, generationId: generation, tokens: {} });
-      // The call is over and nothing priced it: it stops holding its worst case, and the reconciler prices it later.
-      else await leaveUnpriced(d.store, c);
+      // Cut off before its usage: the call is over, so it stops holding its worst case before the box sees the end; OpenRouter's
+      // record of the generation, when it already has one, then says what it cost (else `settleEstimates` asks later).
+      await leaveUnpriced(d.store, c);
+      if (generation && d.trueUp) {
+        const gen = generation;
+        void d.trueUp(gen).then(
+          (cost) => (cost === undefined ? undefined : settleChild(d.store, c, { costUsd: cost, generationId: gen, tokens: {} })),
+          () => undefined,
+        ).catch((e) => console.error("sandbox gateway: pricing a cut-off call failed", e));
+      }
     };
     const reader = res.body.getReader();
     // One upstream read: the idle timer, the tap (the generation is stamped before the chunk that named it goes on), and
@@ -457,12 +462,10 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
         poke();
         const { done, value } = await reader.read();
         clearTimeout(idle);
-        // An answer that reported its usage is settled before the box sees its end, so its next call is judged on the real
-        // cost; one that did not settles beside it (a true-up may take a while).
+        // A call is settled (or, with no usage, closed unpriced) before the box sees its end, so its next call is judged on
+        // what the ledger holds now, never on the finished call's reservation.
         if (done) {
-          const reported = (await tap.end().catch(() => ({ usage: undefined }))).usage !== undefined;
-          const s = settle();
-          if (reported) await s;
+          await settle();
           return undefined;
         }
         await tap.feed(value);
@@ -470,7 +473,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
         if (streamed && tap.reported()) await settle();
         return value;
       } catch (e) {
-        void settle();
+        await settle();
         throw e;
       }
     };

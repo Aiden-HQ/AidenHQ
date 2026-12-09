@@ -57,7 +57,7 @@ async function makeRepo(bare: string, n: number): Promise<string[]> {
 }
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
-async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; trueUp?: () => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "unlisted"; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void } = {}) {
+async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; trueUp?: (generation: string) => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "unlisted"; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void } = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -455,22 +455,6 @@ test("a refused or unreachable upstream holds nothing", async () => {
   ]);
 });
 
-test("a call that ends unpriced stops holding its worst case against the task's cap", async () => {
-  const w = await world({ trueUp: async () => undefined });
-  const spent = () => w.db.store.tx((tx) => taskSpentUsd(tx, w.ws, w.ref.task));
-  const before = await spent();
-  // A stream that fails in the 5xx way after naming its generation: the vendor's record is not there yet.
-  w.or.reply(sse({ type: "response.created", response: { id: "gen-lag" } }, { type: "error", code: 502, message: "upstream went away" }));
-  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true })).text()).toContain("went away");
-  const [kid] = await until("the ended call left its hold", async () => {
-    const k = await w.children();
-    return k[0]?.status === "reserved" ? undefined : k;
-  });
-  expect(kid).toMatchObject({ status: "estimated", generation_id: "gen-lag" });
-  // Its estimate no longer counts: the envelope's room shrank by it, and nothing else grew.
-  expect(await spent()).toBeCloseTo(before - (kid?.cost ?? 0), 6);
-});
-
 test("a 402 costs nothing in every shape the vendor sends it: an answer, a typed stream failure, a chat-shaped error chunk", async () => {
   const w = await world();
   const credits = { error: { code: 402, message: "Insufficient credits" } };
@@ -491,8 +475,10 @@ test("a 402 costs nothing in every shape the vendor sends it: an answer, a typed
   ]);
 });
 
-test("a stream that fails before any output costs nothing; one that fails after output is trued up", async () => {
-  const w = await world();
+test("a stream that fails before any output costs nothing; one that fails after output is trued up, and one the vendor cannot price yet stops holding its worst case", async () => {
+  const w = await world({ trueUp: async (g) => (g === "gen-lag" ? undefined : 0.25) });
+  const spent = () => w.db.store.tx((tx) => taskSpentUsd(tx, w.ws, w.ref.task));
+  const before = await spent();
   // An upstream's rate limit, reported in the stream after the generation was named: nothing ran, so nothing is owed.
   w.or.reply(sse({ type: "response.created", response: { id: "gen-rl" } }, { type: "response.failed", response: { id: "gen-rl", status: "failed", error: { code: 429, message: "temporarily rate-limited upstream" } } }));
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true })).text()).toContain("response.failed");
@@ -502,14 +488,21 @@ test("a stream that fails before any output costs nothing; one that fails after 
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true })).text()).toContain("response.failed");
   w.or.reply(sse({ type: "response.created", response: { id: "gen-5xx" } }, { type: "error", code: 502, message: "upstream went away" }));
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true })).text()).toContain("went away");
-  expect(await until("all settled", async () => {
+  // The vendor's record is not there yet: the ended call is closed at its estimate, which no limit counts, before the box sees its end.
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-lag" } }, { type: "error", code: 502, message: "upstream went away" }));
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "d", stream: true })).text()).toContain("went away");
+  expect((await w.children())[3]).toMatchObject({ status: "estimated", generation_id: "gen-lag" });
+  expect(await until("all closed", async () => {
     const k = await w.children();
-    return k.every((c) => c.status === "settled") && k.length === 3 ? k : undefined;
+    return k.every((c) => c.status !== "reserved") && k.length === 4 ? k : undefined;
   })).toEqual([
     { status: "settled", cost: 0, generation_id: "gen-rl" },
     { status: "settled", cost: 0.25, generation_id: "gen-mid" },
     { status: "settled", cost: 0.25, generation_id: "gen-5xx" },
+    { status: "estimated", cost: expect.any(Number), generation_id: "gen-lag" },
   ]);
+  // Its estimate counts nowhere: the envelope's room shrank by it, and nothing else grew.
+  expect(await spent()).toBeCloseTo(before - ((await w.children())[3]?.cost ?? 0), 6);
 });
 
 test("the box's own token never reaches the model, wherever it shows up in the call", async () => {
