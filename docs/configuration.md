@@ -452,7 +452,7 @@ Agents run on the instance's model provider (OpenRouter by default, `modules/mod
 | UI/UX Designer (mockups) | `~deepseek/deepseek-flash-latest` at high effort |
 | UI Reviewer (screenshot reviews of UI PRs) | `role:advisor` (`~openai/gpt-sol-latest`) at medium effort |
 | Red Teamer (fewer refusals on offensive security work) | `~z-ai/glm-flash-latest` (high effort) |
-| Advisor (`advisor_ask`, and `aidenhq advise` for Engineers: a second opinion at a decision point) | `~openai/gpt-sol-latest` (the core: `amazon/ergo-1.0` at medium, ADR 0029) |
+| Advisor (`advisor_ask`, and `aidenhq advise` for Engineers: a second opinion at a decision point) | `~openai/gpt-sol-latest` (the core: `amazon/ergo-1.0` at medium, ADR 0030) |
 | Engineers (coding jobs in agent computers) | `~deepseek/deepseek-flash-latest`, with a picker of others in `modules/engineering/module.yaml` |
 | AI reviewer (Tier 1 approvals) and grader | `~openai/gpt-luna-latest` (medium effort), or `~deepseek/deepseek-flash-latest` (high) for an OpenAI-family requester: never the requesting model's family |
 | Chat lane | `~z-ai/glm-flash-latest` |

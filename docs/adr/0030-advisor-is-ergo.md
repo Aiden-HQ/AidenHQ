@@ -1,4 +1,4 @@
-# ADR 0029: The OpenRouter advisor is Ergo 1.0 at medium effort
+# ADR 0030: The OpenRouter advisor is Ergo 1.0 at medium effort
 
 Status: accepted (2026-12-09)
 
