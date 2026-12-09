@@ -12,7 +12,7 @@ import type { TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
 import { pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 import { requesterOf } from "./requester.ts";
-import { issueRefs } from "@aidenhq/core-sdk";
+import { issueRefs, type OnlyIf } from "@aidenhq/core-sdk";
 
 export const ATTEMPT_CONTRACT = 1;
 export type WorkDeps = {
@@ -23,6 +23,9 @@ export type WorkDeps = {
   failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>;
   // A task's page on the Board (its number), for a notice that points there; absent, notices say "on the Board".
   taskLink?(number: number): string;
+  // A scheduled slot's pre-check (`only_if: { tool, nonempty }`), made as the routine's agent: whether the routine has anything to do.
+  // False only when the tool answered, and every key it names is empty; any failure files the run. Absent, every slot files.
+  due?(agent: AgentId, check: Exclude<OnlyIf, "open_work">): Promise<boolean>;
 };
 export type W = WorkDeps & { tx: Tx; ws: WorkspaceId };
 export const AttemptInput = z.object({ ws: WorkspaceId, agent: AgentId, task: TaskId, item: z.string() });
