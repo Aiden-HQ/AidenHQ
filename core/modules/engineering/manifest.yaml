@@ -49,6 +49,8 @@ agents:
         - pr_merge
         - pr_close
         - pr_hold
+        # A task that opened a PR waits on it here: the feed wakes the task when the PR merges or closes.
+        - github_wait
         # A new app's repository (a private repo with a README; the app's own code is its first change).
         - repo_create
       # Repos of org `local` (no GitHub): its own change requests, merged once their check passed (the merge is AI-reviewed).

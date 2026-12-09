@@ -14,6 +14,7 @@ import { claude } from "./harness-claude.ts";
 import { codex } from "./harness-codex.ts";
 import { ensureIdentity, seedHome } from "./home.ts";
 import { git, killGroup, run } from "./proc.ts";
+import { startSampler } from "./sampler.ts";
 
 const env = process.env;
 const OUT = env.AIDENHQ_OUT ?? "/aidenhq-out";
@@ -172,6 +173,7 @@ async function summary(base: string): Promise<Pick<SessionResult, "head" | "dirt
 async function main() {
   mkdirSync(OUT, { recursive: true });
   mkdirSync(STATE, { recursive: true });
+  startSampler(OUT);
   let spec: SessionSpec;
   try {
     spec = SessionSpec.parse(JSON.parse(readFileSync(join(OUT, "session.json"), "utf8")));
