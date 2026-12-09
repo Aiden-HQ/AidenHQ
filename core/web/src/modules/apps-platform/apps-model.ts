@@ -16,11 +16,14 @@ export function shownStages(kind: "app" | "teammate", b?: BuildRow): readonly St
 /** "velocity-tracker" → "Velocity tracker", for an app whose registry names no title. */
 export const titleOf = (x: { name: string; title?: string }) => x.title || x.name.replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 
-/** The platform's state (healthy, unhealthy, failed, not deployed, unknown) in the board's status words. */
+/** The platform's state (healthy, unhealthy, failed, not deployed, pending, unknown) in the board's status words. */
 export function appStatus(a: AppRow): { tone: StatusTone; word: string } {
   if (a.healthy) return { tone: "ok", word: "Live" };
   if (a.state === "unhealthy") return { tone: "failed", word: "Not running" };
   if (a.state === "failed") return { tone: "failed", word: "Its last deploy failed" };
+  // No deploy on this core yet, or its module is not loaded: waiting on the platform, never a failure.
+  if (a.state === "pending") return { tone: "idle", word: "Awaiting its first deploy" };
+  if (a.state === "unknown") return { tone: "idle", word: "Not ready yet" };
   if (a.state === "not deployed") return { tone: "idle", word: "Not deployed yet" };
   return { tone: "idle", word: "Checking" };
 }

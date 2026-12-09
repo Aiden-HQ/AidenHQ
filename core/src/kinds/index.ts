@@ -114,6 +114,9 @@ export const HostConfig = z.strictObject({
   module_door: z.boolean().default(false),
   // Local and third-party modules' own containers, placed by the updater (phase 3b Task 10).
   module_services: z.array(ModuleServiceSpec),
+  // Enabled modules the kernel has not loaded (still loading, or refused): their runtime is no desired state of this push, so the updater
+  // leaves whatever of theirs it runs as it is, and only an owner turning the module off removes it.
+  foreign_hold: z.array(z.string()).default([]),
 });
 export type HostConfig = z.infer<typeof HostConfig>;
 export const HostResult = z.strictObject({ revision: z.string().min(1), state: z.enum(["applied", "failed"]), detail: z.string().optional() });

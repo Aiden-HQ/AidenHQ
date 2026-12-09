@@ -11,7 +11,7 @@ import { buildModule } from "./bundle.ts";
 import type { LoadedModule } from "./module.ts";
 
 export type { LoadedModule } from "./module.ts";
-import { retractApps, writeApps } from "./apps.ts";
+import { writeApps } from "./apps.ts";
 import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, seedGrants, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
 import { reportModuleStatus, reportStatus } from "./status.ts";
@@ -297,14 +297,14 @@ async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Ti
 
 // A refused module keeps its row with the reason; its connections show the problem (an owner's `disabled` stays) and
 // its tools are retracted, so nothing still recorded reaches a module that no longer runs. A good revision writes them
-// again. The others load on.
+// again. The others load on. Its apps stay enabled rows: every app path also requires the module loaded, so a refused module's
+// apps read as unavailable (app_list names them), while only the module leaving or a revision dropping an app disables it.
 export async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: Tier, why: string, digest = "") {
   await store.tx(async (tx) => {
     await upsertModule(tx, ws, name, { tier, digest, why, later: {}, services: {} });
     await reportModuleStatus(tx, ws, name, { status: "problem", problem: `module refused: ${why}` });
     await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
     await retractDeclarations(tx, ws, name);
-    await retractApps(tx, ws, name);
   });
 }
 

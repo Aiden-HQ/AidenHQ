@@ -69,7 +69,7 @@ if (cmd === "selftest") {
   if (!dryRun) mkdirSync(w.dir, { recursive: true, mode: 0o700 });
   const code = await (dryRun ? run() : withLock(w.dir, run)).catch((e: unknown) => {
     // The new updater binary is on disk and the run is recorded: it carries on from there, with the same arguments.
-    if (e instanceof Restart || e instanceof SelfUpdated) return Bun.spawnSync([process.execPath, ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] }).exitCode;
+    if (e instanceof Restart || e instanceof SelfUpdated) return Bun.spawnSync([process.execPath, ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] }).exitCode ?? 1;
     throw e;
   });
   process.exit(code);
