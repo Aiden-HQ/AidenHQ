@@ -113,10 +113,10 @@ const Ingress = z.object({ tunnel: z.string().optional(), ingress: z.array(z.obj
 const BOARD_SERVICE = "http://127.0.0.1:3121";
 const ADMIN_SERVICE = "http://127.0.0.1:3120";
 
-/** The tunnel's routes from legacy's compiled cloudflared config. The zone is `base`, the doors' base of legacy's gate config (its
- * `domain`), whose `*.<domain>` rule must be there; an install without a domain has none, which the core's cloudflare mode needs, so
- * it fails here and the owner reruns the installer. */
-export function legacyTunnel(yaml: string, base: string | undefined): LegacyTunnel {
+/** The tunnel's routes from legacy's compiled cloudflared config. The zone is legacy's `domain` setting, whose `*.<domain>` rule must
+ * be there; an install without a domain has none, which the core's cloudflare mode needs, so it fails here and the owner reruns the
+ * installer. */
+export function legacyTunnel(yaml: string, base: string | null | undefined): LegacyTunnel {
   const parsed = Ingress.parse(Bun.YAML.parse(yaml));
   const rules = parsed.ingress.flatMap((r) => (r.hostname ? [{ host: r.hostname, service: r.service }] : []));
   const wild = base && rules.some((r) => r.host === `*.${base}`) ? base : undefined;
@@ -138,10 +138,11 @@ type CarryDeps = {
   addresses(): Promise<LegacyAddresses>;
   /** The Exposure for a mode on this host (wire.ts resolve, which applies a kept record itself). */
   resolve(mode: string, domain?: string): Promise<Exposure>;
-  /** Legacy's tunnel: its compiled config, and (read only when the core's vault has none) its credentials. */
-  tunnel(): Promise<{ yaml: string; base: string | undefined; credentials(): Promise<string> }>;
-  /** The core's vault: the tunnel's credentials go in once, in place. */
-  vault: { get(name: string): string | undefined; put(name: string, value: string): void };
+  /** Legacy's cloudflare domain (its `domain` setting), and its tunnel's compiled config. */
+  domain(): Promise<string | null>;
+  tunnel(): Promise<string>;
+  /** The core's vault, which the import filled with legacy's tunnel credentials (`VAULT_NAMES`). */
+  vault: { get(name: string): string | undefined };
   kept: { read(): Kept | null; write(k: Kept): void };
   /** Turns off legacy's `tailscale serve` rules that `pick` names, and only those. */
   retire(pick: (r: Served) => boolean): Promise<void>;
@@ -179,17 +180,16 @@ export async function carryExposure(d: CarryDeps): Promise<string[]> {
 }
 
 /**
- * Legacy's cloudflare exposure carried onto the core: the same tunnel (its credentials, in the vault once), the same zone, the board at
+ * Legacy's cloudflare exposure carried onto the core: the same tunnel (its credentials, which the import put in the vault), the same zone, the board at
  * its own hostname and the sign-in hostname redirecting to it where they are not the core's `board.<domain>` and `signin.<domain>`, and
  * the apps' hostnames routed until the kernel's first settings push names them. Legacy's cloudflared is stopped by then, so the tunnel
  * has one connector.
  */
 async function carryTunnel(d: CarryDeps): Promise<string[]> {
-  const legacy = await d.tunnel();
-  const t = legacyTunnel(legacy.yaml, legacy.base);
+  const t = legacyTunnel(await d.tunnel(), await d.domain());
   const held = d.vault.get(TUNNEL_CREDENTIALS);
-  if (held === undefined) d.vault.put(TUNNEL_CREDENTIALS, await legacy.credentials());
-  else if (t.tunnel && tunnelId(held) !== t.tunnel) throw new Error(`the core's vault holds credentials for another tunnel (${tunnelId(held) ?? "unreadable"}) than legacy's (${t.tunnel}): keep one, and run the installer with --exposure cloudflare --domain ${t.domain}`);
+  if (held === undefined) throw new Error("the core's vault has no cloudflared_credentials.json: link the tunnel, then run the installer with --exposure cloudflare --domain " + t.domain);
+  if (t.tunnel && tunnelId(held) !== t.tunnel) throw new Error(`the core's vault holds credentials for another tunnel (${tunnelId(held) ?? "unreadable"}) than legacy's (${t.tunnel}): keep one, and run the installer with --exposure cloudflare --domain ${t.domain}`);
   const board = t.board !== `board.${t.domain}` ? t.board : undefined;
   const admin = t.admin !== undefined && t.admin !== `signin.${t.domain}` ? t.admin : undefined;
   // The core keeps board.<domain> and signin.<domain> for the board and sign-in; an app legacy served there would be taken over.

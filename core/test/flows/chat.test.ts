@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { ACK } from "../../src/loop/index.ts";
-import { comment, resumeWait, startChat } from "../../src/work/index.ts";
+import { block, close, comment, createTask, resumeWait, startChat } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -88,6 +88,44 @@ test("slow first run posts the acknowledgement once, before the reply", async ()
   const said = await l.comments(chat);
   expect(said.filter((c) => c.body === ACK).map((c) => c.kind)).toEqual(["notice"]);
   expect(said.findIndex((c) => c.body === ACK)).toBeLessThan(said.findIndex((c) => c.body === "Here it is."));
+});
+
+// A chat run the test answers with boxes it ends itself, each kept open past the acknowledgement's delay, until the run ends.
+async function slowRun(l: LoopWorld, chat: TaskId, attempts: number) {
+  await until("the woken run", async () => (await l.q("select 1 from core.attempts where task_id = $1", [chat])).length >= attempts || undefined);
+  const running = async () => (await l.q("select 1 from core.attempts where task_id = $1 and state = 'running'", [chat])).length > 0;
+  for (let n = 0; n < 3 && (await running()); n++) {
+    const b = await box(l, chat);
+    await Bun.sleep(600);
+    await ends(l, b, { exit: "done", final: "Noted.", harnessSession: "t" });
+    const latest = async () => String((await l.q("select id from core.sandboxes where task_id = $1 order by created_at desc limit 1", [chat]))[0]?.id);
+    await until("the run ends or takes another turn", async () => !(await running()) || (await latest()) !== b.id || undefined);
+  }
+  await l.settled(chat, attempts);
+}
+
+test("a slow run woken only by the fleet posts no acknowledgement, even with the owner's authority: it owes the owner no answer", async () => {
+  w = await loopWorld({ ackAfterMs: 300, manualBoxes: true });
+  const l = w;
+  const agent = await l.agent("aiden");
+  const made = await l.tx((x) => startChat(x, agent, l.owner, "dig into last quarter"));
+  if ("code" in made) throw new Error(made.why);
+  const chat = made.task;
+  const first = await box(l, chat);
+  await until("the acknowledgement", async () => (await l.comments(chat)).some((c) => c.body === ACK) || undefined);
+  await ends(l, first, { exit: "done", final: "Here it is.", harnessSession: "t" });
+  await l.settled(chat, 1);
+  // An event on the chat (external), then a blocker the chat waited on with the owner's authority closing (`unblocked`).
+  await l.tx((x) => comment(x, chat, { body: "GitHub: the pull request merged.", by: { kind: "system" } }));
+  await slowRun(l, chat, 2);
+  const side = await l.tx((x) => createTask(x, { title: "side work", assignee: { user: l.ownerId }, by: l.owner, authority: "owner" }));
+  await l.tx(async (x) => {
+    const r = await block(x, chat, [side], { actor: { kind: "agent", agent, attempt: "a" } as never, authority: "owner" });
+    if ("code" in r) throw new Error(r.why);
+  });
+  await l.tx((x) => close(x, side, "done", l.owner));
+  await slowRun(l, chat, 3);
+  expect((await l.comments(chat)).filter((c) => c.body === ACK)).toHaveLength(1);
 });
 
 test("deferred promise continues the same attempt", async () => {

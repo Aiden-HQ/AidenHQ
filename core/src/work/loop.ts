@@ -2,7 +2,9 @@
 export function serialPass(name: string, pass: () => Promise<void>, backstopMs: number) {
   let running: Promise<void> | undefined;
   let again = false;
+  let closing = false;
   const kick = () => {
+    if (closing) return;
     if (running) {
       again = true;
       return;
@@ -24,6 +26,9 @@ export function serialPass(name: string, pass: () => Promise<void>, backstopMs: 
       while (running) await running;
     },
     async close() {
+      // The running pass finishes; nothing, not even a pass's own catch-up kick, starts another.
+      closing = true;
+      again = false;
       clearInterval(timer);
       while (running) await running;
     },

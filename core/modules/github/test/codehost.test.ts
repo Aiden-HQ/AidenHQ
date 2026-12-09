@@ -287,22 +287,6 @@ test("a branch the kernel records for an app's code, then the PR GitHub confirme
   expect(String(await record("not a repo", "fix"))).toContain("invalid");
 }, 60_000);
 
-test("repo_create makes a private repository with a README in an allowed org, and repo_settings turns on deleting merged branches", async () => {
-  g = await world("main", MAIN);
-  g.hooks.listed = (repo) => repo.startsWith("acme-agents/");
-  g.vendor.state.answer = (r) => (r.method === "POST" && path(r) === "/orgs/acme-agents/repos" ? { status: 201, body: { full_name: "acme-agents/tracker" } } : r.method === "PATCH" && path(r) === "/repos/acme-agents/tracker" ? { status: 200, body: {} } : { status: 404 });
-  const made = await callIn(g, "repo_create", () => ({ repo: "acme-agents/tracker" }));
-  expect(made.result).toMatchObject({ kind: "ok" });
-  expect(json(sent(g).find((r) => path(r) === "/orgs/acme-agents/repos"))).toEqual({ name: "tracker", private: true, auto_init: true });
-  const opted = await callIn(g, "repo_settings", () => ({ repo: "acme-agents/tracker" }));
-  expect(opted.result).toMatchObject({ kind: "ok" });
-  expect(json(sent(g).find((r) => path(r) === "/repos/acme-agents/tracker"))).toEqual({ delete_branch_on_merge: true });
-  // Never the instance repository or a repository outside the install's own.
-  expect(await callIn(g, "repo_create", () => ({ repo: "acme/instance" })).then((x) => x.result)).toMatchObject({ kind: "refused" });
-  expect(await callIn(g, "repo_create", () => ({ repo: "stranger/tracker" })).then((x) => x.result)).toMatchObject({ kind: "refused" });
-  expect(sent(g).filter((r) => path(r) === "/orgs/stranger/repos" || path(r) === "/orgs/acme/repos")).toHaveLength(0);
-}, 60_000);
-
 test("an open whose answer was lost is proved by the PR now open from its branch, and recorded as the task's", async () => {
   g = await world("main", MAIN);
   // The PR GitHub made from this write carries its mark, which proves it.

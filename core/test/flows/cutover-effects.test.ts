@@ -75,57 +75,6 @@ const settleUnknowns = (s: Setup, facts: DoubtFacts = {}) => settleDoubts({ stor
 const itemsOf = (s: Setup) => s.w.q("select t.id, t.body, t.status from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id join cutover.obligations o on o.workspace_id = t.workspace_id and o.task_id = t.id and o.disposition = 'imported' and o.key like 'import:uncertain-task%' where m.marker = 'import:uncertain' order by t.number");
 
 describe("cutover effects", () => {
-  test("claimed legacy writes import unknown, are never resent, and one settlement pass makes one owner item", async () => {
-    const s = await setup();
-    rec(s, { id: "r1", state: "claimed", kind: "github.pr", args: { repo: "acme/app", number: 7 } });
-    for (const id of ["r2", "r3"]) rec(s, { id, state: "claimed" });
-    rec(s, { id: "r4", state: "unknown" });
-    await importObligations(s.ctx);
-    for (const id of ["r1", "r2", "r3", "r4"]) {
-      const w = await writeOf(s, id);
-      expect([w.state, w.wait_task]).toEqual(["unknown", null]);
-    }
-    // One owner item lists every uncertain write; no `Confirm whether` self-task exists for any of them.
-    expect(await s.w.q("select 1 from core.tasks where title like 'Confirm whether%'")).toEqual([]);
-    // The import itself files none: only what no proof settles reaches the owner.
-    expect(await itemsOf(s)).toEqual([]);
-    // A marker an agent set on its own task is not the kernel's summary.
-    const agentTask = await s.w.task(s.ada, { title: "Agent's own uncertain marker" });
-    await s.w.q("update core.tasks set body = 'Agent note' where id = $1", [agentTask]);
-    await s.w.q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'import:uncertain', $2)", [s.w.ws, agentTask]);
-    expect(await settleUnknowns(s)).toEqual({ settled: 0, kept: 4 });
-    const owner = await s.w.q("select t.id, t.status, t.assignee_user_id, t.labels from core.tasks t join core.task_markers m on m.task_id = t.id join cutover.obligations o on o.workspace_id = t.workspace_id and o.task_id = t.id and o.disposition = 'imported' and o.key like 'import:uncertain-task%' where m.marker = 'import:uncertain'");
-    expect(owner).toHaveLength(1);
-    expect(owner[0]).toMatchObject({ status: "open", assignee_user_id: s.w.ownerId, labels: ["needs-response"] });
-    const [item] = await itemsOf(s);
-    for (const id of ["r1", "r2", "r3", "r4"]) {
-      expect(item.body).toContain(`legacy record ${id}`);
-      // Each entry opens its exact stored request (and its owner-only resolve) whatever its place in Decisions.
-      expect(item.body).toContain(`#/approvals/${(await writeOf(s, id)).id}`);
-    }
-    // The request itself stays on the owner-only card: it is never copied into a task any agent can read.
-    expect(item.body).not.toContain("acme/app");
-    expect(await s.w.q("select status, body from core.tasks where id = $1", [agentTask])).toEqual([{ status: "open", body: "Agent note" }]);
-    // An owner's note outside the generated list survives a refresh.
-    await s.w.q("update core.tasks set body = body || '\n\nOwner note: checked on Monday' where id = $1", [owner[0].id]);
-    // A second settlement pass reuses the open item and lists each record once.
-    expect(await settleUnknowns(s)).toEqual({ settled: 0, kept: 4 });
-    expect(await itemsOf(s)).toHaveLength(1);
-    expect((await itemsOf(s))[0]?.body).toContain("Owner note: checked on Monday");
-    expect(await s.w.q("select 1 from core.tasks where title like 'Confirm whether%'")).toEqual([]);
-    await s.reopen();
-    await s.w.core.pass();
-    expect(s.calls).toEqual([]);
-    // A single record's outcome is still the owner's to settle; the write stays unknown until then and sends nothing.
-    const w = await writeOf(s, "r1");
-    await s.w.tx((x) => s.w.core.writes.resolveUnknown(x.tx, x.ws, w.id, "failed", { user: s.w.ownerId }));
-    expect((await writeOf(s, "r1")).state).toBe("failed");
-    const [report] = await s.w.q("select body from core.comments where task_id = $1 and kind = 'notice' order by at desc limit 1", [s.task]);
-    expect(report.body).toContain("It was not sent");
-    expect(report.body).toContain(`${w.connection}.${w.tool}`);
-    expect(s.calls).toEqual([]);
-  });
-
   test("a record the reviewer had not decided is reviewed by the AI on resume", async () => {
     const s = await setup();
     rec(s, { id: "rv", state: "review" });

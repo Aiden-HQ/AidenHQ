@@ -17,7 +17,7 @@ import { authorize, deviceStart, devicePoll, discover, exchange, register, revok
 import { hasSettingRef, type LoadedModule, type Registry } from "./registry.ts";
 import { hostMatches } from "./host-api.ts";
 import { resolveRoute, type Redirect, type Route } from "./route.ts";
-import { reportStatus } from "./status.ts";
+import { legacySignedOut, reportStatus } from "./status.ts";
 
 // Sign-ins for a module's connections, held by the kernel: the browser flow (PKCE state single use, 10 minutes, bound
 // to its callback path and redirect), the device flow, and the live check. The owner's routes call these; the
@@ -59,6 +59,12 @@ export type Signin = {
   // What Connect may ask for this connection: `readOnly`, the organisation's read-only shared app is its client in place (no optional scope group is asked), and
   // `granted`, per account, the optional groups its grant already holds (the picker starts from the account being connected), for the grants that record their scopes.
   access(connection: string): Promise<{ readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string; /** The saved accounts: what the tile lists when no module reported its own. */ accounts?: string[] }>;
+  /**
+   * Re-checks every connection that reads signed out but still has a saved account: one that was only expired while the
+   * kernel was held refreshes now and reads connected again. A vendor outage is returned in `retry`, for a later pass; a
+   * refusal is left for the owner.
+   */
+  resumeSignins(o?: { only?: string[] }): Promise<{ resumed: string[]; retry: string[] }>;
   /** Asks each adapter connection still `needs_connect` whether its adapter is signed in already (a carried session): those that are read connected. Returns them. */
   attestAdapters(): Promise<string[]>;
   stop(): void;
@@ -380,7 +386,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         return lost("bad_callback", "the sign-in answer came from another server than the one it started with; start again from the board");
       }
       // The grant is for the destination the sign-in started with: one that changed since is refused, never relabelled.
-      if (row.binding !== JSON.stringify(d.creds.binding(row.connection))) {
+      if (!d.creds.bindingMatches(row.connection, row.binding)) {
         await spend();
         return lost("changed", `${row.connection}'s address changed since this sign-in started; start again from the board`);
       }
@@ -411,7 +417,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         await spend();
         return lost("vendor", `the vendor refused the sign-in: ${words(err)}`);
       }
-      const saved = await d.creds.put(row.connection, row.account, tokenFor(pair, client, { token: row.token_endpoint, issuer: row.issuer }), async (tx) => row.binding === JSON.stringify(d.creds.binding(row.connection)) && !replaced() && (await spend(tx)).rowCount === 1);
+      const saved = await d.creds.put(row.connection, row.account, tokenFor(pair, client, { token: row.token_endpoint, issuer: row.issuer }), async (tx) => d.creds.bindingMatches(row.connection, row.binding) && !replaced() && (await spend(tx)).rowCount === 1);
       if (!saved) return lost("disconnected", `${row.connection} was disconnected or its address changed while this sign-in finished; connect again from the board`);
       await d.store.pool.query(
         `insert into core.signin_redirects (workspace_id, connection, client_id, origin) values ($1, $2, $3, $4)
@@ -617,6 +623,41 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       }
       const defaultAccount = accounts.find((a) => a.isDefault)?.account;
       return { readOnly, ...(Object.keys(granted).length ? { granted } : {}), ...(defaultAccount ? { defaultAccount } : {}), ...(accounts.length ? { accounts: accounts.map((a) => a.account) } : {}) };
+    },
+    async resumeSignins(o: { only?: string[] } = {}) {
+      const { rows } = await d.store.pool.query(
+        `select c.name, a.account from core.connections c
+           join core.connection_accounts a on a.workspace_id = c.workspace_id and a.connection = c.name and a.is_default
+         where c.workspace_id = $1 and c.status = 'needs_connect'
+         order by c.name`,
+        [d.ws],
+      );
+      const only = o.only ? new Set(o.only) : undefined;
+      const resumed: string[] = [];
+      const retry: string[] = [];
+      const signedOut = await legacySignedOut(d.store.pool, d.ws);
+      for (const r of rows) {
+        const name = z.string().parse(r.name);
+        const account = z.string().parse(r.account);
+        if (only && !only.has(name)) continue;
+        // A connection legacy itself had signed out waits for the owner, as its import report says, whatever token it carried.
+        if (signedOut.has(`${name}/${account}`)) continue;
+        const c = d.registry.ownerOf(name)?.manifest.connections?.[name];
+        if (!c || c.transport.kind === "adapter") continue;
+        const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
+        if (auth === "none" || (typeof auth === "object" && "secret_map" in auth)) continue;
+        // An outage or an unreadable token leaves the row as it is and is tried again; a refusal (no credential) waits for the owner.
+        const cred = await d.creds.get(name).catch((err: unknown) => {
+          if (!(err instanceof SignInUnavailable)) console.error(`modhost: re-checking ${name}'s saved sign-in failed`, err);
+          retry.push(name);
+          return undefined;
+        });
+        if (!cred) continue;
+        // Only a positive answer, and only to rows still signed out with the account saved when it lands. A borrowing
+        // connection has no account of its own, so its row is restored with the lending one.
+        if (await d.creds.resume(name)) resumed.push(name);
+      }
+      return { resumed, retry };
     },
     async attestAdapters() {
       const adapters = [...d.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).filter(([, c]) => c.transport.kind === "adapter").map(([name]) => name));

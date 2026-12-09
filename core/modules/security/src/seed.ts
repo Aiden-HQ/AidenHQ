@@ -18,14 +18,13 @@ const DECLARE = COLS.map(([c, t]) => `${c} ${t}`).join(", ");
 
 /** The columns a legacy finding row is read with: the mirror's `finding` table, from `after` (a finding id), one page. */
 export const SEED_READ = `select ${COLS.map(([c]) => c).join(", ")} from src_security.finding where workspace_id = $1 and finding_id > $2 order by finding_id limit ${PAGE}`;
-export const SEED_ZEROWIRE_READ = "select guid, title, url, published, summary, cves, exploitation from src_security.zerowire_entry where workspace_id = $1 order by guid";
+export const SEED_ZEROWIRE_READ = "select guid, title, url, published, summary, cves, exploitation, ingested_at from src_security.zerowire_entry where workspace_id = $1 order by guid";
 
 /**
  * Writes legacy finding rows beside whatever the store holds (a row it already has is left). The rows keep their ids, first sight
  * and the time legacy last changed them (an old change reads as history, never news); a verdict keeps the snapshot it judged, the
- * row as it stands. The mirror already holds the rows, so a row without a verdict gets sequence 0 and is not sent to it again; a row
- * carrying a verdict is news to the mirror, so it gets a new sequence. The row keeps legacy's change time, so a restored verdict is
- * delivered as history and never announced as a new finding.
+ * row as it stands. The mirror already holds the rows, so each gets a sequence and the source republishes it as history, filling
+ * finding_seq without announcing a finding that did not change.
  */
 export async function seedRows(q: Query, rows: Record<string, unknown>[]): Promise<number> {
   const usable = rows.filter((r) => isMap(r) && typeof r.finding_id === "string" && typeof r.target === "string" && typeof r.package === "string" && typeof r.version === "string" && typeof r.vuln_id === "string");
@@ -33,16 +32,21 @@ export async function seedRows(q: Query, rows: Record<string, unknown>[]): Promi
   await q("select pg_advisory_xact_lock(hashtext('security.seq'))");
   const names = COLS.map(([c]) => c).filter((c) => c !== "ingested_at" && c !== "first_seen_at" && c !== "last_seen");
   const r = await q(
-    `insert into findings (${names.join(", ")}, last_seen, first_seen_at, changed_at, at_severity, at_fixed_version, at_fix_state, at_present, seq)
+     `insert into findings (${names.join(", ")}, last_seen, first_seen_at, changed_at, at_severity, at_fixed_version, at_fix_state, at_present, at_kev, at_kev_added, republish_seq, seq)
      select ${names.map((c) => (c === "tool" ? "coalesce(tool, 'grype')" : c === "locations" || c === "aliases" ? `coalesce(${c}, '{}')` : c === "present" ? "coalesce(present, true)" : c === "severity" ? "coalesce(severity, 'unknown')" : c === "target_kind" ? "coalesce(target_kind, 'other')" : c)).join(", ")},
        coalesce(last_seen, ingested_at, now()), coalesce(first_seen_at, ingested_at, now()), coalesce(ingested_at, last_seen, verdict_at, now()),
        case when verdict is not null then severity end, case when verdict is not null then fixed_version end, case when verdict is not null then fix_state end, case when verdict is not null then coalesce(present, true) end,
-       case when verdict is not null then nextval('seq') else 0 end
+       case when verdict is not null and kev is not true then kev end, case when verdict is not null and kev is not true then kev_added end,
+       0,
+       nextval('seq')
      from jsonb_to_recordset($1::jsonb) as x(${DECLARE})
      on conflict do nothing`,
     [JSON.stringify(usable)],
   );
   await applyLegacyVerdicts(q, usable.map((x) => String(x.finding_id)));
+  // The rows are sent again so the mirror fills finding_seq; a mark makes the source treat them as history, and later live
+  // changes (a higher sequence) go out as news.
+  await q("insert into republish (id, high) select 1, max(seq) from findings where finding_id = any($1::text[]) having max(seq) > 0 on conflict (id) do update set high = greatest(republish.high, excluded.high)", [usable.map((x) => x.finding_id)]);
   return r.rowCount;
 }
 
@@ -58,6 +62,8 @@ export async function applyLegacyVerdicts(q: Query, ids?: string[]): Promise<num
   const r = await q(
     `update findings f set verdict = d.verdict, verdict_reason = d.reason, verdict_by = d.by_agent, verdict_at = d.decided_at,
        at_severity = f.severity, at_fixed_version = f.fixed_version, at_fix_state = f.fix_state, at_present = f.present,
+       at_kev = case when f.kev is not true then f.kev end, at_kev_added = case when f.kev is not true then f.kev_added end,
+       -- The verdict is news to the source mirror: a row whose sequence it already passed must move so it fetches it.
        seq = nextval('seq')
      from legacy_verdicts d
      where d.finding_id = f.finding_id and f.verdict is null and ($1::text[] is null or f.finding_id = any($1::text[]))
@@ -75,11 +81,13 @@ async function seedZerowire(q: Query, rows: Record<string, unknown>[]): Promise<
   if (!usable.length) return 0;
   await q("select pg_advisory_xact_lock(hashtext('security.seq'))");
   const r = await q(
-    `insert into zerowire (guid, title, url, published, summary, cves, exploitation, ingested_at, seq)
-     select guid, title, url, published, summary, coalesce(cves, '{}'), exploitation, now(), 0
-     from jsonb_to_recordset($1::jsonb) as x(guid text, title text, url text, published timestamptz, summary text, cves text[], exploitation text) on conflict do nothing`,
+    `insert into zerowire (guid, title, url, published, summary, cves, exploitation, ingested_at, republish_seq, seq)
+     select guid, title, url, published, summary, coalesce(cves, '{}'), exploitation, coalesce(ingested_at, now()), 0, nextval('seq')
+     from jsonb_to_recordset($1::jsonb) as x(guid text, title text, url text, published timestamptz, summary text, cves text[], exploitation text, ingested_at timestamptz) on conflict do nothing`,
     [JSON.stringify(usable)],
   );
+  // The rows are sent again so the mirror fills zerowire_seq; a mark makes the source treat them as history.
+  await q("insert into republish (id, high) select 1, max(seq) from zerowire where guid = any($1::text[]) having max(seq) > 0 on conflict (id) do update set high = greatest(republish.high, excluded.high)", [usable.map((x) => x.guid)]);
   return r.rowCount;
 }
 

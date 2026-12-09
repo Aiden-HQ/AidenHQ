@@ -135,7 +135,7 @@ test("aiden and the researcher load with handbook, skills, prompts and grants", 
   const cos = h.host.registry.modules.get("chief-of-staff");
   if (!cos) throw new Error("chief-of-staff did not load");
   expect(await h.host.publish(cos)).toEqual({ ok: true });
-  expect(await grantsOf("chief-of-staff")).toContain("core.change_settings");
+  expect(await grantsOf("chief-of-staff")).toEqual(expect.arrayContaining(["core.change_settings", "core.change_authority"]));
   expect(await grantsOf("assistant")).not.toContain("core.change_settings");
   // Prompts: the `order: first` ones are marked first, and Aiden's settling prompt reaches only Aiden.
   const prompts = await h.q("select id, first, applies from core.module_prompts where module = 'chief-of-staff' order by id");
