@@ -96,7 +96,7 @@ jobs:
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outcome == 'success' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.bun/install/cache
+          path: ${{ steps.bun.outputs.paths }}
           key: ${{ steps.bun.outputs.key }}
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outcome == 'success' && steps.go.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -128,23 +128,17 @@ jobs:
       LEGS: ${{ github.event_name == 'pull_request' && 24 || 16 }}
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - id: scope
+      # The checkout, in shell: actions/checkout is a Node action whose start-up costs ~4 s around a 1 s fetch, and it is the first
+      # thing every leg waits for. The same depth-2 fetch of the tested commit (a PR's merge commit and both parents, as base.sh
+      # reads them), the token on that one command line only and nothing persisted (the images job's base fetch does the same).
+      # The apt packages start first: they need nothing from the tree.
+      - name: Checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          BASE=$(bash .github/ci/base.sh); export BASE
-          echo "base=$BASE" >> "$GITHUB_OUTPUT"
-          scope=$(node .github/ci/select.ts core-scope)
-          echo "Core's flow tests: $scope"
-          case "$scope" in none) ;; some|all) echo "run=1" >> "$GITHUB_OUTPUT" ;; *) exit 1 ;; esac
-      # Postgres pulls and starts, and bubblewrap and poppler install, while the job goes on; the test step waits for both. The module
-      # sandbox tests fail, never skip, on Linux without bubblewrap; hosted Ubuntu restricts unprivileged user namespaces through
-      # AppArmor, so bwrap gets a profile that lets it create them.
-      - if: steps.scope.outputs.run
-        run: |
-          { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
+          # bubblewrap and poppler install while the job goes on; the test step waits. The module sandbox tests fail, never skip, on
+          # Linux without bubblewrap; hosted Ubuntu restricts unprivileged user namespaces through AppArmor, so bwrap gets a profile
+          # that lets it create them.
           bwrap_setup() {
             # The runner image's package lists are fresh enough to install from (the update is ~8 s); refresh them only if that fails.
             { sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils; }; } &&
@@ -152,6 +146,21 @@ jobs:
               sudo apparmor_parser -r /etc/apparmor.d/bwrap
           }
           { if bwrap_setup; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/apt.st"; mv "$RUNNER_TEMP/apt.st" "$RUNNER_TEMP/apt.done"; } > "$RUNNER_TEMP/apt.log" 2>&1 &
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git -c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch -q --no-tags --depth=2 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      # Postgres pulls and starts in the background from the first second the tree exists, before the scope is known (a leg with
+      # nothing to run ends at once and abandons it); the test step waits for it and for the apt packages.
+      - run: |
+          { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
+      - id: scope
+        run: |
+          BASE=$(bash .github/ci/base.sh); export BASE
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          scope=$(node .github/ci/select.ts core-scope)
+          echo "Core's flow tests: $scope"
+          case "$scope" in none) ;; some|all) echo "run=1" >> "$GITHUB_OUTPUT" ;; *) exit 1 ;; esac
       - id: bun
         if: steps.scope.outputs.run
         uses: ./.github/actions/bun
@@ -200,7 +209,7 @@ jobs:
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.bun.outcome == 'success' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.bun/install/cache
+          path: ${{ steps.bun.outputs.paths }}
           key: ${{ steps.bun.outputs.key }}
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.pw.outcome == 'success' && steps.pw.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

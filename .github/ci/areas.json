@@ -1,5 +1,5 @@
 {
-  "everything": [".github"],
+  "everything": [".github", "ops/lib/bun.sh"],
   "retired": ["kernel", "modules", "services", "scripts", "ops", "fixtures", "deploy", "config", "data", "compose.yaml", "compose.base.yaml", ".env.example"],
   "tiers": {"sandbox": [".github/workflows/tiers.yml", "core/src/sandbox", "core/src/apps/app-images.ts", "core/launcher", "core/image", "core/test/sandbox"], "image": [".github/workflows/tiers.yml", "core/Dockerfile", "core/Dockerfile.dockerignore", "core/release-pins.json", "core/bin", "core/package.json", "core/bun.lock", "core/image", "core/src/updater/profiles", "core/test/image"], "restart": ["core/test/restart"], "bench": ["core/test/bench"]},
   "markdown": ["SETUP.md", "docs/setup.md", ".claude", "scripts/test/fixtures", "docs", "CLAUDE.md", "AGENTS.md", "CONTRIBUTING.md", "GLOSSARY.md", "README.md", "SECURITY.md"],

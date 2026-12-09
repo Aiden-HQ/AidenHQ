@@ -482,10 +482,28 @@ export async function dateApt(p: Pin, lookup: typeof publishedAt = publishedAt) 
 }
 
 const git = (...a: string[]) => execFileSync("git", a, { encoding: "utf8", maxBuffer: 1 << 28 });
-function scanRef(ref: string) {
+/** The text of each path at `ref`, from one `git cat-file --batch` (a git process per file takes ~15 s over this tree, twice). */
+function showAll(ref: string, paths: string[], cwd?: string): string[] {
+  const out = execFileSync("git", ["cat-file", "--batch"], { cwd, input: paths.map((p) => `${ref}:${p}\n`).join(""), maxBuffer: 1 << 29 });
+  const texts: string[] = [];
+  let at = 0;
+  for (const path of paths) {
+    const nl = out.indexOf(10, at);
+    const [, type, size] = out.toString("latin1", at, nl).split(" ");
+    if (type !== "blob") throw new Error(`${ref}:${path} is not a readable file`);
+    texts.push(out.toString("utf8", nl + 1, nl + 1 + Number(size)));
+    at = nl + 2 + Number(size);
+  }
+  return texts;
+}
+
+export function scanRef(ref: string, cwd?: string) {
   const pins: Pin[] = [], problems: string[] = [];
-  for (const path of git("ls-tree", "-r", "-z", "--name-only", ref).split("\0").filter(wanted)) {
-    const text = git("show", `${ref}:${path}`);
+  const paths = execFileSync("git", ["ls-tree", "-r", "-z", "--name-only", ref], { cwd, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter(wanted);
+  if (paths.some((path) => path.includes("\n"))) throw new Error(`${ref} has a path with a newline in it`);
+  const texts = showAll(ref, paths, cwd);
+  for (const [i, path] of paths.entries()) {
+    const text = texts[i]!;
     if (CODE.test(path) && !text.includes("@sha256:")) continue;
     const r = scanFile(path, text);
     pins.push(...r.pins);
