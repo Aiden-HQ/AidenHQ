@@ -217,7 +217,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     const until = new Date(deps.now().getTime() + Math.max(retryAfterMs ?? 0, RATE_LIMIT_MIN_MS));
     await deps.store.tx((tx) =>
       tx.query(
-        `update core.source_scopes set next_at = $4 where workspace_id = $1 and source = $2 and account = $3 and live_run is null and state in ('starting', 'history', 'live') and next_at < $4`,
+        `update core.source_scopes set next_at = $4 where workspace_id = $1 and source = $2 and account = $3 and state in ('starting', 'history', 'live') and next_at < $4`,
         [ws, key.source, key.account, until],
       ),
     );
@@ -235,6 +235,10 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     return stop;
   };
   try {
+    // A run is queued with its scope due, so a later next_at is a pause a sibling's rate limit put on the account while this run waited:
+    // it waits out the same pause without a vendor call.
+    const paused = s.nextAt && s.nextAt.getTime() - deps.now().getTime();
+    if (paused && paused > 0) return limited(paused);
     if (s.state === "starting") {
       // S2: the live cursor is taken before any history page is read, so nothing between the two is missed.
       const liveSince = deps.now();
