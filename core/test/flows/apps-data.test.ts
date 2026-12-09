@@ -182,7 +182,7 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   expect(await a.write("app_api", { name: "nope", method: "GET", path: "/x" })).toMatchObject({ ok: false, error: expect.stringContaining("no enabled app nope") });
 }, 120_000);
 
-test("an app_api answer past the old 30 s cap is recorded delivered, with no owner confirmation", async () => {
+test("an app_api call forwards a budget past 30 s and records the answer delivered, with no owner confirmation", async () => {
   const a = await dataWorld({ answerAfterMs: 40 });
   h = a;
   const agent = String((await a.q("select id from core.agents where workspace_id = $1 and key = 'tracker-bot'", [a.ws]))[0]?.id);

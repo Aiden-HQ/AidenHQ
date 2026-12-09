@@ -2,8 +2,7 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import http from "node:http";
 import { readAppResponse } from "../../launcher/api.ts";
 
-// The old fixed 30 s cap, on a scaled clock: AbortSignal.timeout gets a hundredth of the budget it asks for, so 10 ms real is
-// 1 s of launcher wait. The app answers at 800 ms = 80 s, later than any 30 s cap, which a clamp would abort at 300 ms.
+// Scale the timeout a hundredth: an 800 ms answer is 80 s of launcher wait, so a 30 s clamp would abort at 300 ms.
 const SCALE = 100;
 const scaleClock = () => {
   const real = AbortSignal.timeout.bind(AbortSignal);
@@ -28,7 +27,7 @@ const app = async (answerAfterMs: number) => {
   return { url: new URL(`http://127.0.0.1:${port}/api/agent/scores`), received: got, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
 };
 
-test("an app that answers past the old 30 s cap is read within the caller's budget", async () => {
+test("an app that answers past 30 s is read within the caller's budget", async () => {
   const clock = scaleClock();
   const slow = await app(800);
   try {

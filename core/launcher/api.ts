@@ -137,8 +137,7 @@ export async function sweepJobs(state: string, list: Box[], now: number): Promis
   await sweepCanaryNetworks(new Set(list.filter((b) => b.kind === "job").map((b) => b.id)), now);
 }
 
-// The app request's own fetch, bounded by the caller's remaining budget (`timeoutMs`) and never by a fixed cap, so an app that
-// commits a write and answers slowly is still read. `gone` ends it when the caller stops waiting.
+// The app request's fetch, bounded only by the caller's remaining budget (`timeoutMs`); `gone` ends it when the caller stops.
 export async function readAppResponse(url: URL, r: AppRequest, timeoutMs: number, gone: AbortSignal): Promise<AppResponse> {
   if (gone.aborted) throw new Problem(409, "caller_gone", "the caller stopped waiting");
   const res = await fetch(url, { method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), redirect: "manual", signal: AbortSignal.any([AbortSignal.timeout(Math.max(1, Math.floor(timeoutMs))), gone]) }).catch((e: unknown) => {
