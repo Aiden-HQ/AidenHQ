@@ -67,6 +67,7 @@ beforeAll(() => {
 
 afterAll(async () => {
   await tools?.catch(() => undefined);
+  spawnSync("docker", ["rm", "-f", TOOLS_BOX]);
   rmSync(toolsOut, { recursive: true, force: true });
   for (const c of containers) spawnSync("docker", ["rm", "-f", c]);
   void kernel.stop(true);
@@ -149,18 +150,20 @@ const ToolsResults = z.object({
 });
 const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]));
 const tokenOf = (repo: string) => `ghs_${repo.replace("/", "_")}_0123456789abcdef`;
-const spawned = async (cmd: string[], what: string) => {
-  const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
+const spawned = async (cmd: string[], what: string, timeout: number) => {
+  const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe", timeout });
   const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   if (code !== 0) throw new Error(`${what}: ${stdout}${stderr}`);
 };
+const TOOLS_BOX = `aidenhq-tools-world-${Math.random().toString(36).slice(2, 8)}`;
 async function toolsWorld() {
-  await spawned(["docker", "build", "-q", "-f", join(ROOT, "core/test/sandbox/fake/tools.Dockerfile"), "-t", TOOLS_IMAGE, ROOT], "the tools image did not build");
+  await spawned(["docker", "build", "-q", "-f", join(ROOT, "core/test/sandbox/fake/tools.Dockerfile"), "-t", TOOLS_IMAGE, ROOT], "the tools image did not build", 600_000);
   chmodSync(toolsOut, 0o777);
   // api.github.com and github.com are this container's own https server (port 443 needs no root); Chrome's sandbox needs user namespaces.
   await spawned(
-    ["docker", "run", "--rm", "--user", "1000:1000", "--add-host", "api.github.com:127.0.0.1", "--add-host", "github.com:127.0.0.1", "--sysctl", "net.ipv4.ip_unprivileged_port_start=0", "--security-opt", "seccomp=unconfined", "--shm-size", "1g", "-v", `${toolsOut}:/aidenhq-out`, "-v", `${join(ROOT, "core/test/sandbox/fake/tools-world.ts")}:/tools-world.ts:ro`, "--entrypoint", "bun", TOOLS_IMAGE, "/tools-world.ts"],
+    ["docker", "run", "--rm", "--name", TOOLS_BOX, "--user", "1000:1000", "--add-host", "api.github.com:127.0.0.1", "--add-host", "github.com:127.0.0.1", "--sysctl", "net.ipv4.ip_unprivileged_port_start=0", "--security-opt", "seccomp=unconfined", "--shm-size", "1g", "-v", `${toolsOut}:/aidenhq-out`, "-v", `${join(ROOT, "core/test/sandbox/fake/tools-world.ts")}:/tools-world.ts:ro`, "--entrypoint", "bun", TOOLS_IMAGE, "/tools-world.ts"],
     "the tools world failed",
+    240_000,
   );
   const got = ToolsResults.parse(JSON.parse(readFileSync(join(toolsOut, "results.json"), "utf8")));
   return {

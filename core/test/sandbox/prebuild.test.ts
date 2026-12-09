@@ -232,6 +232,8 @@ async function retentionAndLostImage(x: World) {
     git(work, "commit", "-q", "-am", "mend setup");
     commit("lock.txt", "a\n");
     await prebuild(x);
+    // A pass of retention once the third is ready, with the holder still there: the oldest stays.
+    await x.core.sandbox?.prebuild();
     const kept = (await images(x)).filter((r) => r.state === "ready").map((r) => r.image);
     expect(kept).toHaveLength(3);
     expect(kept).toContain(oldest);
