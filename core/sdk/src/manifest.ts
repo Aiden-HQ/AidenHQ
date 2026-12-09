@@ -45,7 +45,9 @@ const Shape = z.strictObject({
 });
 // `box`: a map of logins the owner supplied for sites (never a vendor connection's credential), whose entries the module's box
 // op may have the kernel sign in with for a session's box, which gets only the signed-in session (core/src/runtime/box-ops.ts).
-const Secret = z.strictObject({ header: text, prefix: z.string().optional(), hosts: z.array(Host).min(1), shape: Shape.optional(), box: z.literal(true).optional() });
+// `service`: a map the owner supplied for one of the module's own containers (SSH keys), which the module's worker may have the kernel
+// send that service as a request body (`services.call` `body_secret`) without the worker ever reading it.
+const Secret = z.strictObject({ header: text, prefix: z.string().optional(), hosts: z.array(Host).min(1), shape: Shape.optional(), box: z.literal(true).optional(), service: name.optional() });
 
 const Auth = z.union([
   z.literal("none"),
@@ -879,6 +881,9 @@ export const Manifest = z.strictObject({
       }
     }
     for (const key of Object.keys(def.when ?? {})) if (!CONNECTED_KEY.test(key) && (!m.settings || !Object.hasOwn(m.settings, key))) fail(["services", svc, "when", key], `${key} names no setting of this module`);
+  }
+  for (const [secret, def] of Object.entries(m.secrets ?? {})) {
+    if (def.service !== undefined && !Object.hasOwn(m.services ?? {}, def.service)) fail(["secrets", secret, "service"], `${def.service} is not one of this module's services`);
   }
   for (const [c, def] of Object.entries(m.connections ?? {})) {
     const t = def.transport;

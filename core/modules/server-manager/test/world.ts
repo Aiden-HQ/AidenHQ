@@ -71,13 +71,13 @@ async function hostWorld(o: { dirs: { official: string }; livenessMs: number; se
   return { ...w, host, vault: { dir: vaultDir, vault: fileVault(vaultDir), put: () => undefined }, runDir: modules.runDir, restart };
 }
 
+export const KEYS_SECRET = "secrets/server-manager/servers_keys";
 export type Seen = { method: string; path: string; fields: string[] };
 
 export async function serversWorld(o: { host?: Parameters<typeof fakeHost>[0]; machines?: Record<string, unknown>[]; settings?: SettingsView } = {}) {
   const host = fakeHost(o.host);
   const stateDir = join(host.root, "data");
   const keys = new KeyFiles(stateDir);
-  keys.set("vm-one-key", KEY);
   let machines = o.machines ?? [{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: "00:00", quiet_end: "00:00" }];
   const api = createApi({ machines: () => JSON.stringify(machines), timeZone: () => "UTC", keys, transport: host.transport, stateDir, log: () => undefined });
   const seen: Seen[] = [];
@@ -100,6 +100,8 @@ export async function serversWorld(o: { host?: Parameters<typeof fakeHost>[0]; m
     },
   });
   const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, serviceUrl: () => server.url.href, ...(o.settings ? { settings: o.settings } : {}) });
+  // The owner's key, typed into the Sign-ins panel: it reaches the service only through the kernel's `services.call` body.
+  h.vault.vault.put(KEYS_SECRET, JSON.stringify({ "vm-one-key": { private_key: KEY } }));
   const refused = h.host.registry.refused.get("server-manager");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("server-manager")) throw new Error(`server-manager did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   const close = async () => {

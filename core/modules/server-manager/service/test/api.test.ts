@@ -323,22 +323,19 @@ test("no request carries a command, keys are set and cleared by name, and a re-p
     assert.equal(h.read().length, 0, "no host was reached");
   });
 
-  await step("a key is set and cleared by name; a clear is refused while a machine names it; a pasted value that is no key is refused", async () => {
+  await step("the owner's keys replace the service's set; one that is no key is refused by name and its text is never returned", async () => {
     const h = fakeHost();
     const s = service(h, [ONE], false);
     assert.equal((await s.call("GET", "/machines")).body.keys.length, 0);
-    assert.equal((await s.call("PUT", "/keys/vm-one-key", "not a key")).status, 400);
-    assert.equal((await s.call("PUT", "/keys/Bad Name", KEY)).status, 400);
-    const set = await s.call("PUT", "/keys/vm-one-key", KEY);
-    assert.deepEqual(set.body, { key: "vm-one-key", set: true });
+    assert.equal((await s.call("PUT", "/keys", "not json")).status, 400);
+    assert.equal((await s.call("PUT", "/keys", JSON.stringify({ a: 1 }))).status, 400);
+    const set = await s.call("PUT", "/keys", JSON.stringify({ "vm-one-key": KEY, spare: "not a key" }));
+    assert.equal(set.status, 200);
+    assert.deepEqual(set.body.refused.map((x: { key: string }) => x.key), ["spare"]);
     assert.ok(!JSON.stringify(set.body).includes("PRIVATE KEY"), "a key is never returned");
     assert.deepEqual((await s.call("GET", "/machines")).body.keys, ["vm-one-key"]);
-    const refused = await s.call("DELETE", "/keys/vm-one-key");
-    assert.equal(refused.status, 409);
-    assert.match(refused.body.error, /still used by vm-one/);
-    assert.equal((await s.call("PUT", "/keys/spare", KEY)).status, 200);
-    assert.equal((await s.call("DELETE", "/keys/spare")).status, 200);
-    assert.deepEqual((await s.call("GET", "/machines")).body.keys, ["vm-one-key"]);
+    assert.equal((await s.call("PUT", "/keys", "{}")).status, 200);
+    assert.deepEqual((await s.call("GET", "/machines")).body.keys, []);
   });
 
   await step("the re-pin writes the pin only when the host presents the fingerprint the owner was shown", async () => {

@@ -83,6 +83,10 @@ test("services need a pinned image and limits", () => {
   // A setting the module declares under such a name stays its own.
   expect(errors(manifest({ image: pinned, port: 80, limits, when: { connected_to_vendor: "yes" } }, { settings: { connected_to_vendor: { title: "Connected", default: "no" } } }))).toEqual([]);
   expect(errors(manifest({ image: pinned, port: 80, limits, when: { nope: "true" } }))).toEqual([expect.stringContaining("nope names no setting of this module")]);
+  // A secret may be sent to the module's own service as a body (SSH keys), and to no service that isn't the module's.
+  const keys = (service: string) => ({ secrets: { keys: { header: "x-k", hosts: ["k.invalid"], service } } });
+  expect(errors(manifest({ image: pinned, port: 80, limits }, keys("s")))).toEqual([]);
+  expect(errors(manifest({ image: pinned, port: 80, limits }, keys("other")))).toEqual([expect.stringContaining("other is not one of this module's services")]);
   expect(errors(manifest({ image: pinned, port: 80, limits, mounts: ["/var/run/docker.sock"] }))).toEqual(["services.s.mounts: unknown key: remove it"]);
 });
 
@@ -115,6 +119,8 @@ test("a local module's service is placed and reached only by its module", async 
   expect(await call(x, "svc", { service: "echo", path: "//evil.example/x" })).not.toMatchObject({ ok: true });
   expect(await call(x, "svc", { service: "echo", path: "http://evil.example/x" })).not.toMatchObject({ ok: true });
   expect(await call(x, "svc", { service: "echo", path: "/x", headers: { Authorization: "Bearer k" } })).toMatchObject({ why: expect.stringContaining("header Authorization is not sent to a service") });
+  // A body is built from a secret only when the module declared that secret for this very service.
+  expect(await call(x, "svc", { service: "echo", path: "/k", method: "PUT", body_secret: { secret: "keys", field: "private_key" } })).toMatchObject({ why: expect.stringContaining("is not declared for service echo") });
   const hop = await call(x, "svc", { service: "echo", path: "/hop" });
   expect(hop).toMatchObject({ ok: true, value: { status: 302 } });
   expect(seen.filter((s) => s.who === "peer/echo")).toHaveLength(1);
