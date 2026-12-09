@@ -178,13 +178,13 @@ describe("Settings", () => {
   it("Updates says when the update installs, links every change since the running release and tells the last update", async () => {
     updater.status = status({ last: { release: "core-2026.12.01", outcome: "installed", at: "2026-12-01T22:00:00Z", why: null } });
     const el = await mount(kernel([row("auto_update", "on", { title: "Install updates automatically", values: ["on", "off"] }, { default: "on" })]), "updates");
-    expect(el.textContent).toMatch(/It installs tonight between 2:00.?AM and 5:00.?AM \(Asia\/Dubai\)/);
+    expect(el.textContent).toMatch(/it installs overnight between 2:00.?AM and 5:00.?AM \(Asia\/Dubai\)/);
     expect(el.querySelector<HTMLAnchorElement>('a[href="' + COMPARE + '"]')?.textContent).toBe("Every change since core-2026.12.01");
     expect(el.textContent).toContain("core-2026.12.01 installed");
     updater.status = status({ auto: false, last: { release: "core-2026.12.05", outcome: "failed", at: null, why: "the health check failed" } });
     const off = await mount(kernel([row("auto_update", "off", { title: "Install updates automatically", values: ["on", "off"] }, { default: "on" })]), "updates");
     expect(off.textContent).toContain("Automatic updates are off: install it when you are ready.");
-    expect(off.textContent).toContain("core-2026.12.05 did not install: the health check failed");
+    expect(off.textContent).toContain("core-2026.12.05 did not finish installing: the health check failed");
     updater.status = status({});
   });
 

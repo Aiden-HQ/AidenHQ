@@ -15,6 +15,7 @@ import { Page, useSettingsRead, type SettingsHook } from "./settings-ui";
 import "./settings.css";
 import { Banner, Button, Disclosure, FieldRow, Segmented, Select, StatusDot, safeHref } from "./ui";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
+import { useEvents } from "./events";
 import { clockTime } from "./util";
 
 // Settings: categories in a side nav (a selector at phone width), each a page of cards (#/settings/<category>). A card
@@ -248,10 +249,11 @@ function NotificationsPage({ core, owner, onSignIn }: { core: SettingsHook; owne
   const rows = core.data ? pick(core.data.rows, PAGE_SETTINGS.notifications) : [];
   // Which installed channels can send now: the dot beside each; unknown (no dot) until the kernel answers.
   const [up, setUp] = useState<Record<string, boolean> | undefined>(undefined);
-  useEffect(() => {
-    if (!owner) return;
-    pushApi.channels().then((r) => setUp(Object.fromEntries(r.channels.map((c) => [c.module, c.up]))), (e) => e instanceof SignInRequired && onSignIn());
-  }, [owner]);
+  const readChannels = () => {
+    if (owner) pushApi.channels().then((r) => setUp(Object.fromEntries(r.channels.map((c) => [c.module, c.up]))), (e) => e instanceof SignInRequired && onSignIn());
+  };
+  useEffect(readChannels, [owner]);
+  useEvents(["connections"], readChannels);
   const ready = (id: string) => (up ? (up[id] ?? false) : undefined);
   const transports = rows.find((r) => r.key === "setting:channels");
   const candidates = [...new Set([...([transports?.default] as unknown[]).flat(), ...([transports?.value] as unknown[]).flat()].filter((x): x is string => typeof x === "string"))];
@@ -300,6 +302,8 @@ function VersionRow({ onSignIn }: { onSignIn: () => void }) {
       (e) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)),
     );
   useEffect(() => void read(), []);
+  // Saving or undoing the automatic-updates setting changes what the banner promises.
+  useEvents(["settings"], () => void read());
   useEffect(() => {
     if (!said?.startsWith("updating")) return;
     const timer = setInterval(() => void read(), 4_000);
@@ -337,7 +341,7 @@ function VersionRow({ onSignIn }: { onSignIn: () => void }) {
       {status && available && (
         <Banner>
           {available.release} is available.{" "}
-          {status.auto ? `It installs tonight between ${hour(status.window.from)} and ${hour(status.window.to)} (${status.timezone}).` : "Automatic updates are off: install it when you are ready."}
+          {status.auto ? `Once the reviewer approves it, it installs overnight between ${hour(status.window.from)} and ${hour(status.window.to)} (${status.timezone}).` : "Automatic updates are off: install it when you are ready."}
         </Banner>
       )}
       <div className="st-rows">
@@ -345,7 +349,7 @@ function VersionRow({ onSignIn }: { onSignIn: () => void }) {
           <Button variant={status?.available ? "primary" : undefined} onClick={() => void go()} disabled={busy || !status}>{busy ? "Updating…" : "Update now"}</Button>
         </FieldRow>
         {last && (
-          <FieldRow title="Last update" help={`${last.release} ${last.outcome === "installed" ? "installed" : "did not install"}${last.at ? `, ${new Date(last.at).toLocaleString(undefined, { month: "short", day: "numeric" })} ${clockTime(last.at)}` : ""}${last.why ? `: ${last.why}` : "."}`} />
+          <FieldRow title="Last update" help={`${last.release} ${last.outcome === "installed" ? "installed" : "did not finish installing"}${last.at ? `, started ${new Date(last.at).toLocaleString(undefined, { month: "short", day: "numeric" })} ${clockTime(last.at)}` : ""}${last.why ? `: ${last.why}` : "."}`} />
         )}
       </div>
       {available && (

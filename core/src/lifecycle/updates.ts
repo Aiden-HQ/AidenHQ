@@ -159,7 +159,7 @@ export function ownerUpdates(d: Deps): { updateNow(): Promise<string>; retryRefu
           : null;
       return {
         running: s.running,
-        available: s.available ? { release: s.available.release, notes: s.available.notes, compare: compareLink(s.running_kernel, s.available.kernel) } : null,
+        available: s.available && (!s.running || compareCore(s.available.release, s.running) > 0) ? { release: s.available.release, notes: s.available.notes, compare: compareLink(s.running_kernel, s.available.kernel) } : null,
         phase: s.phase,
         settled: s.phase === "good" || s.phase === "none" || failed,
         error: s.last_run.error ?? null,

@@ -18,3 +18,7 @@ test("the last update is the installed release, or the one that failed with its 
   expect((await status(state({ phase: "failed:health", failed: "core-2026.12.05", why: "the health check failed" }))).last).toMatchObject({ release: "core-2026.12.05", outcome: "failed", why: "the health check failed" });
   expect((await status(state({ previous: null }))).last).toBeNull();
 });
+
+test("a release already running is not offered as waiting", async () => {
+  expect((await status(state({ available: { release: "core-2026.12.01", kernel: "aaa", notes: [] } }))).available).toBeNull();
+});
